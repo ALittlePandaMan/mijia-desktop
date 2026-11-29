@@ -129,6 +129,8 @@ async function checkWindows(checks){
  const child=await connect((await pages(9444)).find(page=>page.id===targetId));
  try{
   await child.call('Page.enable');
+  const viewport=(width,height)=>child.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1.5,mobile:false});
+  await viewport(1120,650);
   await prepare(child,'monitor-fixture');
   await child.call('Page.navigate',{url:address+'/monitor.html'});
   await until(child,'document.querySelector(".monitor-tile")?.dataset.did==="camera-a"&&monitorFixture.calls.some(c=>c.command==="read_monitor_all")');
@@ -139,6 +141,15 @@ async function checkWindows(checks){
   await move(100);
   await check('detached wall uses the full viewport with the title bar hidden',child,
    'document.querySelector(".monitor-wall").getBoundingClientRect().top===0&&getComputedStyle(document.querySelector(".desktop-titlebar")).opacity==="0"');
+  const toolbarHeight=(height)=>'document.querySelector(".monitor-tile-tools").getBoundingClientRect().height==='+height;
+  await check('the detached camera toolbar is 40 CSS pixels high at 150% display scale',child,toolbarHeight(40));
+  await viewport(1120,260);
+  await until(child,'document.querySelector(".monitor-tile").getBoundingClientRect().width<=480');
+  await check('narrow camera tiles use a 36-pixel toolbar even in a wide window',child,toolbarHeight(36));
+  await viewport(720,500);
+  await until(child,'innerWidth===720&&document.querySelector(".monitor-tile").getBoundingClientRect().width>480');
+  await check('the toolbar stays slim in a narrow window',child,toolbarHeight(36));
+  await viewport(1120,650);
   await move(12);
   await check('pointer enters the shared monitor title bar without an animation delay',child,
    'getComputedStyle(document.querySelector(".desktop-titlebar")).opacity==="1"&&document.querySelector(".desktop-monitor-actions").lastElementChild.matches(".monitor-home-picker")');
