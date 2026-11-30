@@ -58,7 +58,7 @@ const benefits:[Glyph,string,string][]=[
  ['home','按房间管理设备','从左上角切换家庭，再按客厅、卧室等房间查找设备。也可以在「全屋」浏览当前家庭的设备，点开卡片查看详情，例如温湿度计的历史曲线。'],
  ['cloud','扫码登录米家','用手机上的米家 App 扫描电脑上的登录二维码，确认后即可查看账号中的家庭和设备。智能家居助手会在后台连接，需要时可在设置里开启 MCP。'],
  ['grid','多路监控同屏','在设置中勾选支持的摄像机，可以只看当前家庭，也可以把多个家庭的画面排在同一屏。需要看细节时可放大单路，长时间查看可将整面监控墙切到全屏。'],
- ['sliders','卡片快捷控制','设备卡片有小、中、大三种尺寸，按住拖动可调整顺序，右键可切换大小。支持快捷控制的设备能在大卡片上直接操作，例如调空调温度、调灯光亮度或打开窗帘。'],
+ ['sliders','米家桌面小组件','把常用设备卡片固定到 Windows 桌面。拖动可排序，右键可切换小、中、大三种尺寸。支持快捷控制的型号可以直接调节空调温度、灯光亮度或窗帘位置。'],
  ['folder','截图录像保存到电脑','在支持的摄像机画面上可以截图或录制视频。文件默认保存在系统的「视频／米家Desktop」目录，可在设置中更改保存位置或直接打开文件夹。'],
  ['code','免费开源','提供 Windows 安装版和便携版。安装版按提示安装，便携版完整解压后运行。原创代码采用 MIT 协议，可在 GitHub 查看源码、反馈问题或贡献代码。']
 ];
@@ -68,7 +68,7 @@ const mcpSection = (
   <div className="section-heading mcp-heading" data-reveal="heading">
    <span className="eyebrow">智能家居 MCP</span>
    <h2 id="mcp-title">用 AI 助手<span>控制米家设备</span></h2>
-   <p>接入兼容的 AI 助手后，可以用自然语言控制设备、查询状态和启动场景。指令由米家云端执行。</p>
+   <p>开启米家 MCP 服务，通过 Model Context Protocol 接入兼容的 AI 助手，就能用自然语言控制设备、查询状态和启动场景。指令由米家云端执行。</p>
   </div>
   <figure className="mcp-conversation" data-reveal="preview">
    <figcaption>对话示例</figcaption>
@@ -98,7 +98,7 @@ function Downloads({release}:{release:WindowsRelease|null}){
   <section className="download-section" id="download" aria-labelledby="download-title">
    <div className="shell download-content" data-reveal="download">
     <h2 id="download-title">下载米家Desktop</h2>
-    <p className="download-description">安装后，用小米账号扫码登录，即可在电脑上管理米家设备。</p>
+    <p className="download-description">米家电脑版提供 x64 安装版和便携版。安装或解压后，用手机米家 App 扫码登录，即可在电脑上管理设备。</p>
     <div className="download-actions">
      <a className="button download-primary" href={release?.installer??releasePage}><Icon name="download"/>下载 Windows 版</a>
      <a className="button download-secondary" href={repo} target="_blank" rel="noreferrer">查看源码<Icon name="arrow"/></a>
@@ -121,7 +121,7 @@ function Downloads({release}:{release:WindowsRelease|null}){
       ))}
      </ul>
     </div>
-    <p className="download-platform">支持 Windows · <span>macOS 和 Linux 正在适配中</span></p>
+    <p className="download-platform">Windows 10 / 11（x64）· 需要 Microsoft Edge WebView2 Runtime · <span>macOS 和 Linux 正在适配中</span></p>
    </div>
   </section>
  );
@@ -184,11 +184,11 @@ export default function Promo(){
   </main><footer className="site-footer" inert={menu}><div className="shell footer-content">
    <div className="footer-main">
 
-    <nav className="footer-column" aria-labelledby="footer-product"><h3 id="footer-product">了解产品</h3><a href="#features">功能亮点</a><a href="#showcase">交互演示</a><a href="#download">免费下载</a></nav>
+    <nav className="footer-column" aria-labelledby="footer-product"><h3 id="footer-product">了解产品</h3><a href="#features">功能亮点</a><a href="#showcase">交互演示</a><a href={siteAsset('demo/')}>打开独立演示</a><a href="#download">免费下载</a></nav>
     <nav className="footer-column" aria-labelledby="footer-resources"><h3 id="footer-resources">使用帮助</h3><a href={docs} target="_blank" rel="noreferrer">使用指南</a><a href={repo+'/blob/main/docs/PLATFORMS.md'} target="_blank" rel="noreferrer">平台支持</a><a href={repo+'/blob/main/CHANGELOG.md'} target="_blank" rel="noreferrer">更新日志</a><a href={siteAsset('licenses/THIRD_PARTY_NOTICES.md')} target="_blank" rel="noreferrer">第三方说明</a></nav>
     <nav className="footer-column" aria-labelledby="footer-community"><h3 id="footer-community">开源社区</h3><a href={repo} target="_blank" rel="noreferrer">查看源码</a><a href={repo+'/pulls'} target="_blank" rel="noreferrer">参与贡献</a><a href={repo+'/issues'} target="_blank" rel="noreferrer">问题反馈</a></nav>
    </div>
-   <div className="footer-bottom"><div className="footer-legal"><p>© 2026 米家Desktop · 原创代码采用 <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT 协议</a></p></div><p className="footer-credit">开发者 <a href="https://github.com/ALittlePandaMan" target="_blank" rel="noreferrer">ALittlePandaMan</a></p></div>
+   <div className="footer-bottom"><div className="footer-legal"><p>米家 Desktop（Mijia Desktop）是基于 Tauri 2、Rust 和 TypeScript 的第三方 Xiaomi Home 客户端。</p><p>© 2026 米家Desktop · 原创代码采用 <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT 协议</a></p></div><p className="footer-credit">开发者 <a href="https://github.com/ALittlePandaMan" target="_blank" rel="noreferrer">ALittlePandaMan</a></p></div>
   </div></footer>
  </div>;
 }
