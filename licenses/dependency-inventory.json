@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "cargoLock": "8c26a10e34dd928ef454d8701120c84bbc65385d5ed5206bdf683ecb37c72711",
-    "packageLock": "fefa783dabdd2d50d0b515eadb8e3c0167c5e65683a5678cb6875c3eb260bdeb",
+    "cargoLock": "316a7d60d71ad06570916140d136f544d1cb5c34053f3cc0a8ff6800a6fa8d9a",
+    "packageLock": "72fb95ff357a586a130ef34c9306396ebf29b7eb00f431e16492d2f3de12e7a3",
     "platform": "x86_64-pc-windows-msvc"
   },
   "limitations": [

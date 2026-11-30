@@ -77,6 +77,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Verify the compiled application excludes development resources
         run: node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/${{ matrix.target }}/release/mijia-desktop.exe
+      - name: Smoke-test installed and portable launches
+        shell: pwsh
+        run: ./scripts/check-windows-package-launch.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packages-${{ matrix.platform }}

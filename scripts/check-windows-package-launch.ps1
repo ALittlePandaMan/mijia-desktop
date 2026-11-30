@@ -1,0 +1,85 @@
+# Launch the signed packages on an isolated Windows release runner.
+param([string]$ArtifactDirectory = 'artifacts/windows-x64')
+
+$ErrorActionPreference = 'Stop'
+
+function Start-Client($Executable, $DataDirectory, [string[]]$Arguments = @()) {
+    $launch = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $launch.UseShellExecute = $false
+    $launch.WorkingDirectory = Split-Path -Parent $Executable
+    $launch.Environment['LOCALAPPDATA'] = $DataDirectory
+    $launch.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $DataDirectory 'webview'
+    foreach ($argument in $Arguments) { $launch.ArgumentList.Add($argument) }
+    [Diagnostics.Process]::Start($launch)
+}
+
+function Wait-ForClientWindow($Process) {
+    for ($attempt = 0; $attempt -lt 160; $attempt++) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Client exited during launch ($($Process.ExitCode))." }
+        if ($Process.MainWindowHandle -ne [IntPtr]::Zero) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'Client window did not become visible.'
+}
+
+$version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+$prefix = "mijia-desktop-v$version-windows-x64"
+$work = Join-Path $env:RUNNER_TEMP ('mijia-package-smoke-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+
+$install = Join-Path $work 'installed'
+$installer = (Resolve-Path -LiteralPath (Join-Path $ArtifactDirectory "$prefix-setup.exe")).Path
+$setup = Start-Process -FilePath $installer -ArgumentList "/S /D=$install" -WindowStyle Hidden -PassThru
+try {
+    if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw 'Silent NSIS installation failed.' }
+} finally {
+    if (!$setup.HasExited) { $setup.Kill() }
+}
+$portable = Join-Path $work 'portable'
+Expand-Archive -LiteralPath (Join-Path $ArtifactDirectory "$prefix-portable.zip") -DestinationPath $portable
+if (!(Test-Path -LiteralPath (Join-Path $portable '.mijia-desktop-portable'))) {
+    throw 'Portable archive is missing its launch marker.'
+}
+
+foreach ($variant in @(@{ Name = 'installed'; Path = $install }, @{ Name = 'portable'; Path = $portable })) {
+    $executable = (Resolve-Path -LiteralPath (Join-Path $variant.Path 'mijia-desktop.exe')).Path
+    $dataDirectory = Join-Path $work ($variant.Name + '-profile')
+    $settings = Join-Path $dataDirectory 'io.mijiadesktop.client'
+    New-Item -ItemType Directory -Path $settings -Force | Out-Null
+    '{"autoCheckUpdates":false,"silentAutostart":true}' |
+        Set-Content -LiteralPath (Join-Path $settings 'desktop-options-v1.json') -Encoding utf8NoBOM
+
+    $client = Start-Client $executable $dataDirectory
+    try {
+        Wait-ForClientWindow $client
+        Write-Host "$($variant.Name): window visible."
+    } finally {
+        if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }
+    }
+
+    if ($variant.Name -eq 'installed') {
+        $client = Start-Client $executable $dataDirectory @('--autostart')
+        try {
+            for ($attempt = 0; $attempt -lt 24; $attempt++) {
+                $client.Refresh()
+                if ($client.HasExited -or $client.MainWindowHandle -ne [IntPtr]::Zero) {
+                    throw 'Silent startup must keep the client running with its window hidden.'
+                }
+                Start-Sleep -Milliseconds 250
+            }
+            $activation = Start-Client $executable $dataDirectory
+            try {
+                Wait-ForClientWindow $client
+                if (!$activation.WaitForExit(10000) -or $activation.ExitCode -ne 0) {
+                    throw 'Manual launch did not reuse the running client.'
+                }
+            } finally {
+                if (!$activation.HasExited) { $activation.Kill() }
+            }
+            Write-Host 'installed: silent startup and manual restoration passed.'
+        } finally {
+            if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }
+        }
+    }
+}
