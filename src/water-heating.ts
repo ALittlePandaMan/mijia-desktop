@@ -23,22 +23,22 @@ export function waterHeatingBindings(panel:DevicePanel|undefined,category:WaterH
   const primary=services.filter(s=>s.name===category);
   const service=primary.length===1?primary[0]:undefined;
   const get=(name:string)=>service&&detailProperty(service,name);
-  const target=waterTemperature(get(category==='teabar'?'boiling-point':'target-temperature'));
+  const healthPot=category==='health-pot';
+  const target=healthPot?undefined:waterTemperature(get(category==='teabar'?'boiling-point':'target-temperature'));
   if(category==='water-dispenser')return {target};
   let warm=waterTemperature(get('keep-warm-temperature'));
   if(!warm&&panel?.model==='xiaomi.kettle.mek21'&&panel.specType==='urn:miot-spec-v2:device:kettle:0000A009:xiaomi-mek21:3'){
     const verified=service?.properties.filter(p=>p.name==='keep-warm-temperature'&&p.piid===29&&p.siid===service.siid&&p.access.includes('read')&&!p.unsupportedReason);
     if(verified?.length===1&&service?.properties.filter(p=>p.piid===29).length===1)warm=waterTemperature(verified[0]);
   }
-  const mode=category==='health-pot'?get('mode'):category==='teabar'?get('cook-mode'):undefined;
-  const current=category==='teabar'?waterTemperature(get('temperature')):undefined;
-  if(category==='health-pot'&&panel?.model==='viomi.health_pot.c2'){
+  const mode=healthPot?get(panel?.model==='xiaomi.health_pot.p1pro'?'cook-mode':'mode')??get('cook-mode')
+    :category==='teabar'?get('cook-mode'):undefined;
+  if(healthPot&&panel?.model==='viomi.health_pot.c2'){
     const custom=services.filter(s=>s.name==='custom-keep-warm');
     if(custom.length===1)warm??=waterTemperature(detailProperty(custom[0],'keep-warm'));
   }
-  const soaking=category==='health-pot'&&panel?.model==='xiaomi.health_pot.p1pro'?services.filter(s=>s.name==='custom'):undefined;
-  return {power:powerSwitchBinding(get('on')),target,warm,current,mode:mode&&mode.access.includes('write')&&validChoices(mode)?mode:undefined,
-    soaking:soaking?.length===1?waterTemperature(detailProperty(soaking[0],'soaking-temperature')):undefined};
+  return {power:powerSwitchBinding(get('on')),target,warm,
+    mode:mode&&validChoices(mode)&&(healthPot||mode.access.includes('write'))?mode:undefined};
 }
 
 export function adjustableWaterTemperature(property:Property):boolean {

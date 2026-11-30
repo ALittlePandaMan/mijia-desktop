@@ -108,6 +108,7 @@ pub(crate) struct ConfigBundle {
 pub struct HomeCardRepository {
     presentation_cache: Mutex<HashMap<String, presentation::CachedPresentation>>,
     presentation_flight: Mutex<()>,
+    sensor_hours: Mutex<HashMap<String, presentation::CachedSensorHours>>,
     presentation_clock: std::sync::atomic::AtomicU64,
     presentation_requests: Mutex<HashMap<String, presentation::RequestRecord>>,
     hits: std::sync::atomic::AtomicU64,
@@ -140,6 +141,7 @@ impl HomeCardRepository {
         Ok(Self {
             presentation_cache: Default::default(),
             presentation_flight: Default::default(),
+            sensor_hours: Default::default(),
             presentation_clock: Default::default(),
             presentation_requests: Default::default(),
             hits: Default::default(),

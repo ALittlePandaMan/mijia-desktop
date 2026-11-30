@@ -2,7 +2,7 @@ import rules from './device-capability-rules.json';
 import type {Property,Service} from './types';
 const key=(text:string)=>text.trim().toLowerCase().replace(/[\s_.-]+/g,'');
 const choices:Record<string,string>={
- on:'开启',off:'关闭',true:'是',false:'否',auto:'自动',automatic:'自动',manual:'手动',normal:'标准',standard:'标准',smart:'智能',low:'低档',middle:'中档',medium:'中档',high:'高档',weak:'弱',strong:'强',none:'未确定',null:'未设置',other:'其他',custom:'自定义',userdefined:'自定义',invalid:'无效',
+ on:'开启',off:'关闭',true:'是',false:'否',auto:'自动',automatic:'自动',manual:'手动',normal:'标准',standard:'标准',smart:'智能',low:'低档',middle:'中档',medium:'中档',high:'高档',weak:'弱',strong:'强',none:'无',null:'未设置',other:'其他',custom:'自定义',userdefined:'自定义',invalid:'无效',
  idle:'空闲',working:'运行中',busy:'运行中',paused:'已暂停',pause:'暂停',stopped:'已停止',stop:'停止',playing:'播放中',play:'播放',standby:'待机',sleep:'睡眠',silent:'静音',favorite:'喜爱',open:'打开',opened:'已打开',close:'关闭',closed:'已关闭',day:'日间',night:'夜间',local:'本机',
  cool:'制冷',heat:'制热',dry:'除湿',fan:'送风',defog:'除雾',quickdefog:'快速除雾',quickheat:'快速制热',heating:'制热中',ventilation:'换气',blow:'吹风',
  noone:'无人',hasone:'有人',hassomeone:'有人',haspeople:'有人',occupied:'有人',unoccupied:'无人',presence:'有人',absence:'无人',quickcheck:'快速检测',detected:'已检测到',notdetected:'未检测到',
@@ -20,7 +20,8 @@ Object.assign(choices,{locked:'已上锁',unlocked:'已开锁',indoor:'门内',o
 Object.assign(services,{hood:'烟机','kitchen-stove':'灶具',screen:'屏幕','indicator-light':'指示灯',alarm:'提示音','air-purifier-favorite':'喜爱风速','motor-speed':'风机','ambient-light':'氛围灯',doorbell:'门铃','video-doorbell':'可视门铃','door-lock-camera':'门锁摄像头','lock-volume-management':'门锁声音','customized-wifi-lock':'门锁设置'});
 export function deviceChoiceLabel(description:string,fallback?:string,context?:'state'):string{
  if(/[\u3400-\u9fff]/.test(description))return description;
- const normalized=key(description),known=choices[normalized];if(context==='state'&&normalized==='normal')return '正常';if(known)return known;
+ const normalized=key(description);if(context==='state'&&normalized==='normal')return '正常';
+ if(Object.hasOwn(choices,normalized))return choices[normalized];
  const level=/^(?:level|gear|speed)(\d+)$/i.exec(normalized);if(level)return `${level[1]}档`;
  const input=/^hdmi(\d*)$/.exec(normalized);if(input)return `高清接口${input[1]?' '+input[1]:''}`;
  if(/^[+\-−]?\d+(?:\.\d+)?(?:[℃°%]|\s*(?:K|W|V|A))?$/.test(description.trim()))return description.trim();
@@ -29,11 +30,19 @@ export function deviceChoiceLabel(description:string,fallback?:string,context?:'
 
 /** A protocol slot number is not a program name. Prefer the published label
  * and keep descriptive vendor names when there is no local translation. */
+export function modePlaceholder(description:string):boolean {
+ return /^(?:unknown(?:mode)?|unselected|none|nomode|nil|null|invalid|undefined|undetermined|unspecified|notset|unset|reserved|n\/a|schemaless|未识别状态|未识别模式|未确定(?:模式)?|未定义|未设置|未选择|未知(?:模式)?|无效|保留|无(?:模式(?:状态)?)?|—)$/.test(key(description));
+}
+
+export function modeProperty(name:string,label=''):boolean {
+ return /(?:^|-)mode$|^(?:program|washing-program|fan-level|fan-speed|wind-speed|speed-level|drying-level|ventilation-level|ventilate-level|ventilate-gear|blow-level)$/.test(name)
+  || /(?:模式|程序|档位|挡位)$/.test(label);
+}
+
 export function deviceModeLabel(...descriptions:(string|undefined)[]):string|undefined{
  for(const description of descriptions){
   const label=description?.trim();if(!label)continue;
-  if(/^(?:unknown|unselected|none|null|invalid|未识别状态|未识别模式|未确定|未设置|未知|无效)$/i.test(label)||
-    /^(?:(?:mode|program|preset|option|模式|程序|选项|p)[\s_:#-]*)?\d+$/i.test(label))continue;
+  if(modePlaceholder(label)||/^(?:(?:mode|program|preset|option|模式|程序|选项|p)[\s_:#-]*)?\d+$/i.test(label))continue;
   return deviceChoiceLabel(label,label);
  }
 }

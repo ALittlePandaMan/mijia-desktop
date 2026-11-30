@@ -4,8 +4,11 @@ import {DECODER_WAITING,playbackMessage} from './playback-error';
 import {CameraFrameClock,type CameraRecordingPoint} from './camera-frame-clock';
 import {decodeCameraPacket} from './camera-packet';
 import type {CameraEvent} from './camera-types';
+import {cameraConnectDots} from './ui/camera-control-view';
+import {element} from './ui/dom';
 
 interface CameraLensFrameStats {count:number;width:number;height:number}
+type LensStatus='waiting-frame'|'decoder-wait'|'playing'|'stopped'|'error';
 const BUFFER_LIMIT=4*1024*1024;
 const FRAME_TIMEOUT=15000;
 
@@ -13,7 +16,9 @@ const FRAME_TIMEOUT=15000;
 export class CameraLensPlayer {
  readonly viewport=document.createElement('div');
  readonly video=document.createElement('video');
- private status=document.createElement('p');
+ private dots=cameraConnectDots();
+ private message=element('p','camera-state');
+ private status=element('div','camera-secondary-state',this.dots,this.message);
  private player?:NativeVideoPlayer;
  private revision=-1;
  private quality?:string;
@@ -23,22 +28,21 @@ export class CameraLensPlayer {
  private request?:number;
  private timeout?:ReturnType<typeof setTimeout>;
  private presentationHidden=false;
+ private statusVisible=true;
  private disposed=false;
  private hasFrame=false;
  private warned=false;
  private decoderFailed=false;
  private stats:CameraLensFrameStats={count:0,width:0,height:0};
 
- constructor(readonly lensId:number,private onFrame:(stats:CameraLensFrameStats)=>void=()=>{},private onError:(message:string)=>void=()=>{}) {
+ constructor(readonly lensId:number,private onFrame:(stats:CameraLensFrameStats)=>void=()=>{},private onError:(message:string,stalled:boolean)=>void=()=>{},private preview=false) {
   this.viewport.className='camera-secondary-viewport';
   this.viewport.dataset.lensId=String(lensId);
   this.viewport.style.cssText='background:#000;aspect-ratio:16/9;overflow:hidden';
   mediaView(this.video).muted=true;this.video.autoplay=true;this.video.playsInline=true;
   this.video.setAttribute('aria-label',`摄像机镜头 ${lensId} 实时画面`);
   this.video.style.cssText='position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain;object-position:center;background:#000';
-  this.status.className='camera-secondary-state';
-  this.status.setAttribute('role','status');
-  this.status.style.cssText='position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:8px;color:#aaa;font-size:12px;text-align:center;pointer-events:none';
+  this.message.setAttribute('role','status');
   this.viewport.append(this.video,this.status);
 
   this.reset();
@@ -56,19 +60,24 @@ export class CameraLensPlayer {
   if(hidden||this.player)this.armMissing(this.epoch);
  }
 
+ setStatusVisible(visible:boolean):void{
+  if(this.statusVisible===visible)return;
+  this.statusVisible=visible;this.updateStatusVisibility();
+ }
+
  feed(event:CameraEvent&{lensId?:number}):void {
   if(this.disposed||event.lensId!==undefined&&event.lensId!==this.lensId)return;
   const revision=event.streamRevision??0;
   if(revision<this.revision)return;
   if(event.error){this.unavailable(event.error.message);return;}
   if(event.state==='stopped'){this.reset('此镜头已停止');return;}
-  if(event.state==='waiting-frame'&&!this.hasFrame&&!this.waitingForDecoder)this.show('等待画面…');
+  if(event.state==='waiting-frame'&&!this.hasFrame&&!this.waitingForDecoder)this.show('waiting-frame','等待画面…');
   if(event.state!=='media'||!event.data)return;
   if(revision===this.revision&&this.decoderFailed)return;
   if(revision>this.revision||!this.player){
    if(event.keyframe===false)return;
    this.clearDecoder();this.revision=revision;
-   this.hasFrame=false;this.warned=false;this.decoderFailed=false;this.show('等待画面…');
+   this.hasFrame=false;this.warned=false;this.decoderFailed=false;this.show('waiting-frame','等待画面…');
    this.attach();
   }
   if(!this.player)return;
@@ -82,18 +91,19 @@ export class CameraLensPlayer {
  }
 
  /** A session restart resets its independent revision, buffers and frame counter. */
- reset(message='等待画面…'):void {
+ reset(stoppedMessage?:string):void {
   if(this.disposed)return;
   this.clearDecoder();this.revision=-1;this.hasFrame=false;this.warned=false;this.decoderFailed=false;
   this.lastRecordingPoint={};
   this.stats={count:0,width:0,height:0};
   this.viewport.dataset.decodedFrames='0';delete this.viewport.dataset.videoWidth;delete this.viewport.dataset.videoHeight;
-  this.show(message);
+  if(stoppedMessage)this.show('stopped',stoppedMessage);
+  else this.show('waiting-frame','等待画面…');
  }
 
  unavailable(message:string):void {
   if(this.disposed)return;
-  this.clearDecoder();this.hasFrame=false;this.show(message);
+  this.clearDecoder();this.hasFrame=false;this.show('error',message);
  }
 
  dispose():void {
@@ -101,8 +111,24 @@ export class CameraLensPlayer {
   this.disposed=true;this.clearDecoder();this.hasFrame=false;
  }
 
- private show(message:string):void {this.status.textContent=message;this.status.hidden=!message;this.status.style.display=message?'grid':'none';this.viewport.dataset.videoState=message?'waiting-frame':'playing';}
- private fail(message:string,terminal=false):void {if(terminal){this.clearDecoder();this.decoderFailed=true;}this.hasFrame=false;this.show(message);if(!this.warned){this.warned=true;this.onError(message);}}
+ private updateStatusVisibility():void {
+  this.status.hidden=!this.statusVisible||this.viewport.dataset.videoState==='playing';
+ }
+ private show(state:LensStatus,message=''):void {
+  const loading=state==='waiting-frame'||state==='decoder-wait';
+  const caption=loading?'':message;
+  this.viewport.dataset.videoState=state;
+  this.dots.hidden=!loading;
+  if(loading&&this.dots.getAttribute('aria-label')!==message)this.dots.setAttribute('aria-label',message);
+  this.message.hidden=!caption;
+  if(this.message.textContent!==caption)this.message.textContent=caption;
+  this.updateStatusVisibility();
+ }
+ private fail(message:string,terminal=false):void {
+  if(terminal||this.hasFrame)this.clearDecoder();
+  this.decoderFailed=terminal;this.hasFrame=false;this.show('error',message);
+  if(!this.warned){this.warned=true;this.onError(message,!terminal);}
+ }
  private attach():void {
   if(!nativeVideoSupported()){this.fail('当前环境不支持此镜头的视频播放',true);return;}
   const epoch=this.epoch;
@@ -110,9 +136,9 @@ export class CameraLensPlayer {
    const player=nativeVideoPlayer(this.video,kind=>{if(epoch===this.epoch&&!this.disposed)this.fail(playbackMessage(kind),true);},true,waiting=>{
     if(epoch!==this.epoch||this.disposed)return;
     if(waiting)this.hasFrame=false;
-    this.show(waiting?DECODER_WAITING:'等待画面…');
+    this.show(waiting?'decoder-wait':'waiting-frame',waiting?DECODER_WAITING:'等待画面…');
     this.armMissing(epoch);
-   });
+   },this.preview);
    if(epoch!==this.epoch||this.disposed){player.destroy();return;}
    this.player=player;
    this.watchFrame(epoch);this.armMissing(epoch);
@@ -130,7 +156,8 @@ export class CameraLensPlayer {
    this.viewport.dataset.decodedFrames=String(this.stats.count);
    this.viewport.dataset.videoWidth=String(this.stats.width);this.viewport.dataset.videoHeight=String(this.stats.height);
    if(this.stats.width>0&&this.stats.height>0)this.viewport.style.aspectRatio=`${this.stats.width}/${this.stats.height}`;
-   this.show('');this.armMissing(epoch);this.onFrame(this.stats);this.watchFrame(epoch);
+   if(this.viewport.dataset.videoState!=='playing')this.show('playing');
+   this.armMissing(epoch);this.onFrame(this.stats);this.watchFrame(epoch);
   });
  }
 
@@ -165,7 +192,9 @@ export function captureCameraLens(video:HTMLVideoElement):string{
 function visibleLayout(container:HTMLElement,video:HTMLVideoElement):VideoLayout|undefined {
  const visual=softwareSurface(video)?.canvas??video;
  if(!visual.isConnected||!container.contains(visual)||!visual.getClientRects().length)return;
- const rect=visual.getBoundingClientRect(),bounds=container.getBoundingClientRect();
+ const viewport=visual.parentElement;
+ const rect=(viewport?.hasAttribute('data-camera-zoomed')?viewport:visual).getBoundingClientRect();
+ const bounds=container.getBoundingClientRect();
  if(rect.width<=0||rect.height<=0||bounds.width<=0||bounds.height<=0)return;
  const clip={left:Math.max(rect.left,bounds.left),top:Math.max(rect.top,bounds.top),right:Math.min(rect.right,bounds.right),bottom:Math.min(rect.bottom,bounds.bottom)};
  for(let current:HTMLElement|null=visual;current;current=current.parentElement){

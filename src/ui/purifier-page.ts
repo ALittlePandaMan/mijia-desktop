@@ -6,12 +6,14 @@ import {deviceUnit} from '../device-labels';
 import {element,button} from './dom';
 import {deviceUnavailablePage} from './device-unavailable';
 import {missingReadingText} from '../logic';
+import {deviceSurfaces} from './device-surfaces';
 
 /** Desktop purifier is a status-only page. */
-export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;softener?:boolean}):HTMLElement{
- const {tds,temperature,report,tdsReading,temperatureReading}=purifierReadings(p.device,p.panel);
+export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;softener?:boolean;cached?:boolean}):HTMLElement{
+ const {tds,temperature,report,filters,tdsReading,temperatureReading}=purifierReadings(p.device,p.panel);
  const hardness=p.softener?waterHardness(p.device,p.panel):undefined;
- if(!p.softener&&!tds&&!temperature&&!report)return deviceUnavailablePage(p.device,p.back);
+ const displayedSource=(source:string)=>source==='reported'?' · 最近上报':source==='recent'||p.cached?' · 上次读取':'';
+ if(!p.softener&&!tds&&!temperature&&!report&&!filters.length)return deviceUnavailablePage(p.device,p.back);
  const stage=element('div','device-stage'),page=element('section','device-page page-purifier purifier-status-only');
  stage.append(page);page.dataset.purifierView='home';page.dataset.presentationTemplate=p.softener?'water-softener':'purifier';
  const back=button('','page-icon-button',p.back,'back');back.setAttribute('aria-label','返回家庭');page.append(element('header','device-page-header',back,element('div','device-page-title',element('h2','',p.device.name))));
@@ -29,18 +31,34 @@ export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;s
    }else{digits.classList.add('reading-unavailable');digits.append(missingReadingText);}
    const unit=deviceUnit(hardness?.unit);
    const label=p.softener?`当前水硬度${unit?` (${unit})`:''}`:'直饮水 TDS';
-   hero.append(element('p','purifier-tds-label',reading.source==='reported'&&value!=null?`${label} · 最近上报`:label),digits);
+   hero.append(element('p','purifier-tds-label',label+(value===undefined?'':displayedSource(reading.source))),digits);
   }
   if(!p.softener&&(temperature||report?.temperature!=null)){
    const {value,source}=temperatureReading;
    const valid=value!==undefined;
    hero.append(element('p',valid?'purifier-temperature':'purifier-temperature reading-unavailable',valid?String(value):missingReadingText),
-     element('p','purifier-temperature-label',source==='reported'?'自来水水温(℃) · 最近上报':'自来水水温(℃)'));
+     element('p','purifier-temperature-label','自来水水温(℃)'+(valid?displayedSource(source):'')));
   }
   const wave=element('div','purifier-wave');wave.setAttribute('aria-hidden','true');
   for(const [index,color]of ['#cbd9e5','#b4cbdf','#a4bfd5'].entries()){
    const layer=element('div',`purifier-wave-layer wave-${index}`);layer.style.setProperty('--water-color',`var(--water-layer-${index},${color})`);layer.innerHTML='<svg viewBox="0 0 1500 120" preserveAspectRatio="none"><path d="M0 50Q187.5 10 375 50T750 50Q937.5 10 1125 50T1500 50V120H0Z" fill="var(--water-color)"/></svg>';wave.append(layer);
   }
   hero.append(wave);body.append(hero);
- return stage;
+ if(!p.softener&&filters.length){
+  const list=element('ul','purifier-filter-card native-card');
+  list.setAttribute('aria-label','滤芯余量');
+  filters.forEach((filter,index)=>{
+   const badge=element('span','purifier-number device-function-disc',String(index+1));
+   badge.setAttribute('aria-hidden','true');
+   const value=filter.percent===undefined?missingReadingText:'剩余'+String(filter.percent)+'%';
+   const source=displayedSource(filter.source);
+   const reading=element('span',filter.percent===undefined?'reading-unavailable':'',value);
+   if(filter.percent!==undefined&&source)reading.setAttribute('aria-label',value+source);
+   const row=element('li','device-list-row',badge,element('div','device-row-copy',element('strong','',filter.name),reading));
+   row.dataset.surfaceRow='two-line';
+   list.append(row);
+  });
+  body.append(element('div','purifier-filter-footer',list));
+ }
+ return deviceSurfaces(stage);
 }

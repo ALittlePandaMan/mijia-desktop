@@ -2,6 +2,7 @@ import {kitchenCycleBindings,kitchenFanBindings,switchState,type KitchenCycleCat
 import type {Device,DevicePanel,Json,Property} from '../types';
 import {deviceChoiceLabel,deviceUnit} from '../device-labels';
 import {button,element} from './dom';
+import {actionFooter,footerButton} from './action-footer';
 import {waterHeatingFrame} from './bathroom-page';
 import {washerGlyph,washerHomeHero,washerProgramGrid,washerProgramList,washerStatusCard} from './washer-page';
 import {washerRuntimeFrame} from './washer-runtime-page';
@@ -25,7 +26,7 @@ export function hoodPage(p:KitchenPageProps,category:'hood'|'integrated-stove'):
   const locked=!!on&&switchState(on)!==true;
   if(on)cards.push(p.control({name:'Power',props:{...on,label:'烟机',openLabel:'启动',closeLabel:'关闭'}}));
   if(light)cards.push(p.control({name:'Power',props:{...light,label:'照明',glyph:'light',openLabel:'打开照明',closeLabel:'关闭照明'}}));
-  if(mode)cards.push(p.control({name:'Selector',props:{property:mode,label:'模式',showValue:true,locked,
+  if(mode)cards.push(p.control({name:'Selector',props:{property:mode,label:'模式',locked,
     choiceLabel:description=>mode.valueList?.find(choice=>choice.description===description)?.localizedDescription??deviceChoiceLabel(description)}}));
   if(speed)cards.push(p.control({name:'Slider',props:{property:speed,label:speed.valueList?'风速档位':'风速',unit:deviceUnit(speed.unit),theme:'fan',
     discrete:!!speed.valueList,locked,choiceLabel:description=>speed.valueList?.find(choice=>choice.description===description)?.localizedDescription??description}}));
@@ -63,11 +64,11 @@ export function kitchenCyclePage(p:KitchenPageProps&{cached:boolean;readAt?:numb
     const actual=program.label===selected?.label;
     scroll.append(element('div','washer-program-hero',washerGlyph(program.glyph),actual&&duration?element('div','washer-program-time',`${duration} 分钟`):null));
     if(mode?.access.includes('write')){
-      const apply=button(actual?'当前模式':'应用模式','washer-program-command washer-program-start',()=>{
+      const apply=footerButton(actual?'当前模式':'应用模式',()=>{
         if(!apply.disabled)p.write(mode,program.value);
-      });
+      },'primary');
       apply.disabled=actual||!canSelect||!!p.device.sharedReadOnly||!!controlReason(mode,p.device.online,p.cached);
-      apply.dataset.focusKey='washer-program-mode';page.append(element('footer','washer-program-footer',apply));
+      apply.dataset.focusKey='washer-program-mode';page.append(actionFooter('washer-program-footer',apply));
     }
   }else{
     const controls=element('div','washer-home-controls');

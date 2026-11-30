@@ -114,11 +114,7 @@ export function renderCategoryPage(p: CategoryPageProps): HTMLElement {
           style: binding.name === 'target-temperature' && binding.unit === 'celsius' ? 'temperature' : undefined } }, env);
         break;
       case 'enum':
-        node = renderControl({ name: 'Selector', props: { property, label, disabledReason, showValue: true,
-          choiceIcon: description => {
-            const name = description.toLowerCase();
-            return /auto|smart/.test(name) ? 'leaf' : /sleep|silent/.test(name) ? 'moon' : /heat/.test(name) ? 'sun' : /cool/.test(name) ? 'snowflake' : /dry/.test(name) ? 'droplet' : 'menu';
-          } } }, env);
+        node = renderControl({ name: 'Selector', props: { property, label, disabledReason } }, env);
         break;
       case 'reading':
         node = renderControl({ name: 'Status', props: { property, label, unit, serviceName:binding.service,displayValue:deviceReadingDisplay(p.panel,property) } }, env);

@@ -91,6 +91,30 @@ impl AppState {
     pub async fn monitor_catalog_view(&self, force: bool) -> Result<View> {
         self.monitor_catalog_for(force, None).await
     }
+    /// A manually selected camera has its own media state, independent of the
+    /// foreground home and of which devices are enabled on the automatic wall.
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn gallery_camera_context(
+        &self, scope: &str, generation: u64, home: &str, did: &str,
+        alive: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self> {
+        let view = self.monitor_catalog_view(false).await?;
+        let (household, device) = view.camera_member(scope, generation, home, did)?;
+        let mut state = self.shared_context(false, None).await?;
+        state.camera_lifecycle = Arc::new(Mutex::new(()));
+        state.cloud_playbacks = Arc::new(Default::default());
+        let mut inner = state.inner.lock().await;
+        if !inner.authenticated() || inner.auth_version != generation {
+            return Err(AppError::stale());
+        }
+        inner.selected = Some(home.to_owned());
+        inner.generation = generation;
+        inner.homes = vec![household.clone()];
+        inner.devices = vec![device.clone()];
+        inner.monitor_alive = Some(alive);
+        drop(inner);
+        Ok(state)
+    }
     pub(crate) async fn monitor_catalog_for(&self, force: bool, home_id: Option<&str>) -> Result<View> {
         if home_id.is_some_and(|id| id.is_empty() || id.len() > 256) {
             return Err(AppError::invalid("请选择要监控的家庭。"));
@@ -127,6 +151,7 @@ impl AppState {
             scope,
             generation,
             all_homes: home_id.is_none() && all_homes,
+            split_lenses: None,
             homes,
             available_homes: choices,
             incomplete,
@@ -180,18 +205,23 @@ impl AppState {
             return Err(AppError::stale());
         }
         let members = monitor_catalog::selected_page(&view.homes, &dids)?;
+        #[cfg(feature = "desktop")]
+        for home in &view.homes {
+            for did in &dids { crate::camera_card_preview::release_camera(&home.home.id, did).await; }
+        }
         let _lifecycle = self.camera_lifecycle.lock().await;
         let (_, current, scope) = self.monitor_account().await?;
         if current != generation || scope != view.scope {
             return Err(AppError::stale());
         }
         self.close_camera_sessions().await?;
+        let preferred = Self::camera_quality_preferences(view.scope.clone()).await;
         let (cloud, current, scope) = self.monitor_account().await?;
         if current != generation || scope != view.scope {
             return Err(AppError::stale());
         }
         self.monitors
-            .create_members(cloud, members, generation, true)
+            .create_members(cloud, members, generation, true, &preferred)
     }
     async fn aggregate_monitor(
         &self,

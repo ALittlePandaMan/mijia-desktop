@@ -9,6 +9,7 @@ import {deviceWait} from './device-loading';
 import {dismissOnBackdrop} from './dialog-dismiss';
 import {washerHomeStatus,washerProgramsLocked,washerRuntimeFinish,washerRuntimeMode,type WasherRuntimeSnapshot} from '../washer-runtime';
 import {reservationPicker} from './reservation-picker';
+import {actionFooter,footerButton} from './action-footer';
 
 export type WasherView='home'|'more'|'program'|'runtime';
 interface Props {
@@ -142,20 +143,22 @@ export function washerPage(props:Props):HTMLElement {
   }
   scroll.append(hero);
   if(rows.childElementCount)scroll.append(rows);
-  const footer=element('footer','washer-program-footer');
+  const footer=actionFooter('washer-program-footer');
   const needsRead=!!props.commands.requestId;
   const canStart=!locked&&props.commands.canStart;
   const estimate=props.commands.preview?.estimatedMinutes??duration,lead=estimate+6;
-  const order=button('预约','washer-program-command washer-program-order',()=>props.order?.());
+  const order=footerButton('预约',()=>props.order?.());
+  order.classList.add('washer-program-order');
   order.dataset.focusKey='washer-program-order';
   order.disabled=!props.order||!selected.isOrder||!canStart||lead>=1440||dryer&&estimate<=0;
-  const start=button(needsRead?'刷新状态':'开始','washer-program-command washer-program-start',needsRead?props.confirm:props.start);
+  const start=footerButton(needsRead?'刷新状态':'开始',needsRead?props.confirm:props.start,'primary');
+  start.classList.add('washer-program-start');
   start.disabled=needsRead?props.commands.pending:!canStart;
   if(!props.modeOnly){
    start.setAttribute('aria-busy',String(props.commands.pending));footer.append(order,start);page.append(footer);
   }else if(props.modeSetting){
    const mode=props.modeSetting;
-   const apply=button(mode.selected?'当前模式':'应用模式','washer-program-command washer-program-start',mode.apply);
+   const apply=footerButton(mode.selected?'当前模式':'应用模式',mode.apply,'primary');
    apply.dataset.focusKey='washer-program-mode';
    apply.disabled=locked||mode.disabled||mode.selected;
    footer.append(apply);page.append(footer);

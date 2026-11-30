@@ -15,10 +15,16 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub(crate) struct Viewer {
     label: String,
-    pub(crate) home_id: Option<String>,
+    home_id: Option<String>,
     account_epoch: u64,
     alive: Arc<AtomicBool>,
     state: Arc<AppState>,
+}
+
+impl Viewer {
+    pub(crate) fn catalog_home<'a>(&'a self, requested: Option<&'a str>, all_homes: bool) -> Option<&'a str> {
+        if all_homes { requested } else { requested.or(self.home_id.as_deref()) }
+    }
 }
 
 #[derive(Default)]
@@ -70,24 +76,14 @@ impl DetachedMonitor {
     // Called from asynchronous commands and deferred tray callbacks. On Windows
     // WebView2 creation must not block the native event loop that creates it.
     pub(crate) async fn open(&self, app: &AppHandle, target: StartupTarget) -> Result<Option<String>> {
+        self.open_request(app, target, false).await
+    }
+
+    async fn open_request(&self, app: &AppHandle, target: StartupTarget, explicit_target: bool) -> Result<Option<String>> {
         let _opening = self.opening.lock().await;
         let runtime = app.state::<Runtime>();
         if runtime.is_exiting() {
             return Err(AppError::stale());
-        }
-        if let Some(label) = self.focus(app) {
-            return Ok(Some(label));
-        }
-        if let Some(label) = self.label() {
-            if app.get_webview_window(&label).is_some() {
-                return Err(unavailable());
-            }
-            self.remove(app, |view| view.label == label);
-        }
-        if !runtime.settings.desktop_options().monitor_separate_window
-            || runtime.monitor.load(Ordering::Acquire)
-        {
-            return Ok(None);
         }
         let (scope, home_id) = match target {
             StartupTarget::Home(home) if !home.home_id.is_empty() && home.home_id.len() <= 256 => {
@@ -96,6 +92,34 @@ impl DetachedMonitor {
             StartupTarget::All { scope, all_homes: true } => (scope, None),
             _ => return Err(AppError::invalid("请选择要监控的家庭。")),
         };
+        if explicit_target {
+            let state = app.state::<AppState>();
+            if state.account_scope().await? != scope {
+                return Err(AppError::stale());
+            }
+            if let Some(home_id) = home_id.as_deref() {
+                if state.context_identity().await?.0 != home_id {
+                    return Err(AppError::stale());
+                }
+            }
+        }
+        if let Some(label) = self.focus(app) {
+            if explicit_target {
+                let _ = app.emit_to(&label, "desktop-monitor-select-home", &home_id);
+            }
+            return Ok(Some(label));
+        }
+        if let Some(label) = self.label() {
+            if app.get_webview_window(&label).is_some() {
+                return Err(unavailable());
+            }
+            self.remove(app, |view| view.label == label);
+        }
+        if (!explicit_target && !runtime.settings.desktop_options().monitor_separate_window)
+            || runtime.monitor.load(Ordering::Acquire)
+        {
+            return Ok(None);
+        }
         let label = format!("monitor-{}", uuid::Uuid::new_v4());
         let alive = Arc::new(AtomicBool::new(true));
         let (state, account_epoch) = Box::pin(app.state::<AppState>()
@@ -236,9 +260,9 @@ pub(crate) async fn media_state<'a>(app: &'a AppHandle, label: &str) -> Result<M
 }
 
 #[tauri::command]
-pub async fn open_detached_monitor(window: WebviewWindow, target: StartupTarget) -> Result<Option<String>> {
+pub async fn open_detached_monitor(window: WebviewWindow, target: StartupTarget, explicit_target: Option<bool>) -> Result<Option<String>> {
     let app = window.app_handle();
-    app.state::<Runtime>().detached_monitor.open(app, target).await
+    app.state::<Runtime>().detached_monitor.open_request(app, target, explicit_target.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -258,9 +282,9 @@ pub async fn close_detached_monitor(window: WebviewWindow, label: String) -> Res
 }
 
 #[tauri::command]
-pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generation: u64, did: String) -> Result<bool> {
+pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generation: u64, did: String, gallery_id: Option<String>) -> Result<bool> {
     let app = window.app_handle();
-    let state = media_state(app, window.label()).await?;
+    let state = crate::camera_gallery::camera_state(app, window.label(), gallery_id.as_deref()).await?;
     state.validate_camera_decoder(&home_id, generation, &did).await?;
     let Some(owner) = state.current_media_owner(&did).filter(|owner| owner != window.label()) else {
         return Ok(false);
@@ -326,7 +350,7 @@ mod tests {
     #[ignore = "requires a Windows desktop and WebView2"]
     fn separate_window_survives_main_close_in_native_webview() {
         use super::*;
-        use crate::app_settings::{DesktopOption, HomeTarget, Store};
+        use crate::app_settings::{HomeTarget, Store};
         use std::{borrow::Cow, time::Duration};
 
         struct OfflineAssets;
@@ -354,7 +378,6 @@ mod tests {
         let mut options = store.get();
         options.close_to_tray = false;
         store.save(options).unwrap();
-        store.change_desktop_option(DesktopOption::MonitorSeparateWindow, true).unwrap();
         let mut context = tauri::generate_context!();
         context.config_mut().identifier = "io.mijiadesktop.offline-monitor-test".into();
         context.config_mut().build.dev_url = None;
@@ -366,7 +389,7 @@ mod tests {
             .on_window_event(Runtime::event)
             .manage(AppState::with_session(Some(Arc::new(cloud)), None).unwrap())
             .setup(move |app| {
-                Runtime::manage(app.handle(), store);
+                Runtime::manage(app.handle(), store, false);
                 crate::desktop_idle::Idle::install(app.handle());
                 crate::resources::Resources::install(app.handle());
                 let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -376,14 +399,17 @@ mod tests {
                     let result = tokio::time::timeout(Duration::from_secs(20), async {
                         let runtime = app.state::<Runtime>();
                         let root = app.state::<AppState>();
+                        let scope = root.account_scope().await?;
                         let target = StartupTarget::Home(HomeTarget {
-                            scope: root.account_scope().await?, home_id: "offline-home".into(),
+                            scope: scope.clone(), home_id: "offline-home".into(),
                         });
                         let host = &runtime.detached_monitor;
                         main.show().map_err(|_| unavailable())?;
                         let original_size = main.inner_size().map_err(|_| unavailable())?;
                         let original_position = main.outer_position().map_err(|_| unavailable())?;
-                        let label = host.open(&app, target.clone()).await?.ok_or_else(unavailable)?;
+                        assert!(host.open(&app, target.clone()).await?.is_none());
+                        let all_homes = StartupTarget::All { scope, all_homes: true };
+                        let label = host.open_request(&app, all_homes, true).await?.ok_or_else(unavailable)?;
                         let window = app.get_webview_window(&label).ok_or_else(unavailable)?;
                         window.show().map_err(|_| unavailable())?;
                         {

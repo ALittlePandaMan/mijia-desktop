@@ -21,6 +21,7 @@ async function homeSelection(checks){
   const washer={did:washerPanel.did,model:washerPanel.model,specType:washerPanel.specType,name:'洗衣机',online:true,roomId:'',roomName:''};
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[],shared:false}));
   window.selectedHomes=[];window.heldHome=null;window.finishHeldHome=null;
+  window.holdDetailReads=new Set();window.releaseDetailReads=new Map();
   window.startupErrors=[];window.mockCommands=[];
   Object.defineProperty(document,'hidden',{get:()=>false});
   addEventListener('error',event=>startupErrors.push(event.message));
@@ -30,6 +31,7 @@ async function homeSelection(checks){
   let sequence=0;
   window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>++sequence,invoke:async(command,args={})=>{
    mockCommands.push(command);
+   if(holdDetailReads.delete(command))await new Promise(resolve=>releaseDetailReads.set(command,resolve));
    switch(command){
     case 'plugin:event|listen':case 'plugin:event|unlisten':return ++sequence;
     case 'session':return {loggedIn:true,userId,region};
@@ -60,6 +62,7 @@ async function homeSelection(checks){
  };
  const choose=id=>c.evaluate(`(()=>{document.querySelector('.home-title').click();document.querySelector('[data-focus-key=home-choice-${id}]').click();})()`);
  const saved=id=>`localStorage.getItem('mijia.last-home.v1:'+JSON.stringify(['cn','simulated-a']))===${JSON.stringify(id)}`;
+ await c.evaluate("for(const account of ['simulated-a','simulated-b'])localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn',account]))");
  await open('case=first','first');
  await choose('second');await until(c,saved('second'));
  await open('case=reopen','second');
@@ -72,8 +75,21 @@ async function homeSelection(checks){
  checks.push({name:'another account or missing home falls back without replacing the original choice',passed:true});
  await open('washer','second');
  await until(c,"!!document.querySelector('.device-card-open')",40);
- await c.evaluate("document.querySelector('.device-card-open').click()");
- await until(c,"!!document.querySelector('.washer-home-status')&&!document.querySelector('.washer-runtime-page')&&!document.querySelector('.device-opening')",40);
+ const onlyLoader="!!document.querySelector('.device-page-opening .device-loading-dots')&&!document.querySelector('.washer-home-status,.native-card')";
+ const record=async(name,expression)=>{
+  const passed=!!await c.evaluate(expression);
+  checks.push({name,passed});if(!passed)throw Error(name);
+ };
+ await c.evaluate("holdDetailReads.add('device_panel');holdDetailReads.add('washer_config');document.querySelector('.device-card-open').click()");
+ await until(c,"releaseDetailReads.size===2");
+ await record('opening a device immediately shows the shared loader',onlyLoader);
+ await c.evaluate("window.firstLoadingPage=document.querySelector('.device-page-opening');releaseDetailReads.get('device_panel')();releaseDetailReads.delete('device_panel')");
+ await record('the same loader stays mounted until the first-view program settings settle',`(async()=>{
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  return document.querySelector('.device-page-opening')===firstLoadingPage&&${onlyLoader};
+ })()`);
+ await c.evaluate("releaseDetailReads.get('washer_config')();releaseDetailReads.delete('washer_config')");
+ await until(c,"!!document.querySelector('.washer-home-status')&&!document.querySelector('.washer-runtime-page,.device-page-opening')",40);
  const summary=await c.evaluate("(()=>{const b=document.querySelector('.washer-home-status');return b.textContent.includes('主洗中')&&b.textContent.includes('智能洗')&&/预计.*完成/.test(b.textContent);})()");
  checks.push({name:'an active washer initially opens the overview with a real phase and finish estimate',passed:!!summary});if(!summary)throw Error('washer overview');
  await c.evaluate("document.querySelector('.washer-home-status').click()");
@@ -83,4 +99,14 @@ async function homeSelection(checks){
  await c.evaluate("document.querySelector('.washer-runtime-page .page-icon-button').click()");
  await until(c,"document.activeElement===document.querySelector('.washer-home-status')&&!document.querySelector('.washer-runtime-page')");
  checks.push({name:'returning from the timeline restores the overview and progress card focus',passed:true});
+ await c.evaluate("document.querySelector('.page-washer .page-icon-button').click()");
+ await until(c,"!document.querySelector('.device-page,.device-card[data-card-press=activate]')&&!!document.querySelector('.device-card-open')");
+ await c.evaluate("holdDetailReads.add('device_panel');document.querySelector('.device-card-open').click()");
+ await until(c,"releaseDetailReads.has('device_panel')");
+ await record('an already visited device waits for a fresh read before revealing cards',onlyLoader);
+ await c.evaluate("document.querySelector('[data-focus-key=device-opening-back]').click();releaseDetailReads.get('device_panel')()");
+ await record('closing during the read prevents late replies from reopening the device',`(async()=>{
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  return !document.querySelector('.device-page')&&document.activeElement?.classList.contains('device-card-open');
+ })()`);
 }

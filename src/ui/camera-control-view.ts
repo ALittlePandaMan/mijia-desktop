@@ -4,12 +4,19 @@ import {button,element} from './dom';
 import {icon,officialIcon,type IconName} from '../icons';
 import {cameraQualityOptions,type CameraQualitySizes} from '../camera-quality';
 import type {CameraFeatures} from '../camera-types';
-import {monitorPresetGrid,monitorPresets,type MonitorPreset} from '../monitor-layout';
+import {monitorGridLayout,monitorPresets,type MonitorPreset} from '../monitor-layout';
 import type {MonitorHome} from '../types';
 import {dropdownMenu,type DropdownOption} from './dropdown';
 import {dismissOutsideMenu} from './dialog-dismiss';
+import './camera-quality.css';
 
 const cameraGlyphs:Partial<Record<IconName,string>>={power:'power',microphone:'microphone',camera:'snapshot',video:'record',ptz:'ptz',volume:'sound','volume-off':'muted',fullscreen:'fullscreen',play:'playback'};
+export function cameraConnectDots():HTMLElement {
+ const dots=element('span','camera-connect-dots',element('i'),element('i'),element('i'));
+ dots.setAttribute('role','status');
+ dots.setAttribute('aria-label','等待画面…');
+ return dots;
+}
 export function cameraIcon(glyph:IconName):SVGSVGElement {
  if(glyph==='power'||glyph==='fullscreen')return cameraOutlineIcon(glyph);
  return cameraGlyphs[glyph]?officialIcon('camera:'+cameraGlyphs[glyph]):icon(glyph);
@@ -64,8 +71,9 @@ function restoreCameraQualityFocus(menu:HTMLElement,options:ReturnType<typeof ca
 }
 export function monitorGridView():HTMLDivElement {return element('div','monitor-grid');}
 
-export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset,count:number):void {
- const {columns,rows}=monitorPresetGrid(preset);
+export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset):void {
+ const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile')];
+ const {columns,rows,cells}=monitorGridLayout(preset,tiles.map(tile=>tile.classList.contains('monitor-secondary-tile')));
  const bounds=wall.getBoundingClientRect(),horizontalGap=columns-1,verticalGap=rows-1;
  const tileWidth=Math.max(0,Math.min((bounds.width-horizontalGap)/columns,(bounds.height-verticalGap)/rows*16/9));
  const tileHeight=tileWidth*9/16;
@@ -74,13 +82,28 @@ export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:Monitor
  grid.style.gridTemplateColumns=`repeat(${columns},${tileWidth}px)`;
  grid.style.gridTemplateRows=`repeat(${rows},${tileHeight}px)`;
  wall.dataset.columns=String(columns);wall.dataset.rows=String(rows);
- const required=Math.max(0,columns*rows-count),blanks=grid.querySelectorAll('.monitor-blank');
+ for(const [index,tile] of tiles.entries()){
+  const cell=cells?.[index];
+  tile.style.gridColumnStart=cell===undefined?'':String(cell%columns+1);
+  tile.style.gridRowStart=cell===undefined?'':String(Math.floor(cell/columns)+1);
+ }
+ const required=Math.max(0,columns*rows-tiles.length),blanks=grid.querySelectorAll('.monitor-blank');
  for(const blank of [...blanks].slice(required))blank.remove();
  for(let i=blanks.length;i<required;i++){
   const blank=element('div','monitor-blank');
   blank.setAttribute('aria-hidden','true');
   grid.append(blank);
  }
+}
+
+export function paintMonitorRecord(control:HTMLButtonElement,recording:boolean,disabled:boolean):void {
+ if(control.disabled!==disabled)control.disabled=disabled;
+ if(control.dataset.recording===String(recording))return;
+ const label=recording?'结束录像':'开始录像';
+ control.replaceChildren(cameraOutlineIcon(recording?'stop':'record'));
+ control.dataset.recording=String(recording);
+ control.setAttribute('aria-label',label);control.setAttribute('aria-description',label);
+ control.setAttribute('aria-pressed',String(recording));
 }
 
 export function monitorSplitMenu(current:MonitorPreset,max:MonitorPreset,blocked:(preset:MonitorPreset)=>boolean,

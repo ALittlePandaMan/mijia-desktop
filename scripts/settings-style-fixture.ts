@@ -3,6 +3,7 @@ import '../src/style.css';import '../src/theme.css';import '../src/ui/app-font.c
 import {ApplicationSettingsController} from '../src/ui/application-settings';
 import {settingsPage,createSettingsViewState,captureSettingsView,restoreSettingsView,type SettingsCategory} from '../src/ui/settings-page';
 import type {DesktopGridSettings} from '../src/desktop-widgets';
+import type {LocalPreferences} from '../src/local-preferences';
 const params=new URLSearchParams(location.search),root=document.querySelector<HTMLElement>('#app')!;
 const view=createSettingsViewState((params.get('category')??'mcp')as SettingsCategory),calls:{command:string;args:any}[]=[];
 let auth=params.get('auth')??'authorized',failSave=false,qrCount=0,clipboard='',delay=30;
@@ -14,7 +15,8 @@ const invoke=async(command:string,args:any={})=>{
  calls.push({command,args:structuredClone(args)});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
   case'application_settings':return structuredClone(storedData);
-  case'change_application_settings':if(failSave){failSave=false;throw{message:'模拟保存失败'};}storedData.settings=structuredClone(args.value);return structuredClone(storedData);
+  case'change_application_settings':if(failSave){failSave=false;throw{message:'模拟保存失败'};}storedData.settings=structuredClone(args.value);if(typeof args.autostart==='boolean')storedData.autostart=args.autostart;return structuredClone(storedData);
+  case'change_desktop_option':if(args.option==='silentAutostart'){storedData.desktopOptions.silentAutostart=args.enabled;return structuredClone(storedData);}throw Error('Mock denied desktop option');
   case'assistant_status':if(args.refresh)auth='authorized';return status();
   case'start_assistant_authorization':qrCount++;return{attemptId:'mock-only',qrDataUrl:qr,expiresAt:Math.floor(Date.now()/1000)+180};
   case'poll_assistant_authorization':return{status:'pending',authorization:status()};
@@ -34,7 +36,8 @@ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:
 const controller=new ApplicationSettingsController(()=>render());
 controller.data={settings:{version:1,startupMonitor:false,startupHome:null,closeToTray:true,keepAwake:false,mcp:{enabled:true,localPort:8765,excludedHomes:[{scope:'mock-account',homeId:'mock-three'}]}},desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},autostart:false,scope:params.has('loggedOut')?null:'mock-account',mcpStatus:{state:'running'},update:{revision:1,state:'idle',currentVersion:'mock',latestVersion:null,notes:null,checkedAt:null,downloadedBytes:0,totalBytes:null,message:'',packageKind:'portable',supported:false,canInstall:false,canDownload:false}};
 const storedData=structuredClone(controller.data);
-function render(){captureSettingsView(root,view);root.replaceChildren(settingsPage({homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
+const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
+function render(){captureSettingsView(root,view);root.replaceChildren(settingsPage({homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
 (window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
 if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 render();

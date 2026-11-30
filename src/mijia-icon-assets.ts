@@ -1,3 +1,4 @@
+import cameraGroupArtwork from './assets/mijia/library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp?url&no-inline';
 import cardSizeOriginalLarge from './assets/mijia/library/f0039cdb0d53b4fbedc35d3c6220840118236a08207a776f95c3a539c383c487.svg?url&no-inline';
 import cardSizeOriginalMedium from './assets/mijia/library/57ec45ca26c694cf4561d57ddff094ac2c0139cae4dd633c8920fe0df703b4d7.svg?url&no-inline';
 import cardSizeOriginalSmall from './assets/mijia/library/c8b9c3036c208b72f538dc3e8f48b58e24153a6d6ac79e037ec89c2559501c3f.svg?url&no-inline';
@@ -252,6 +253,7 @@ import asset233 from './assets/mijia/library/99c507f523288ad3d154af64d68d4c7a089
 import asset234 from './assets/mijia/library/361f9511fa30d64ae95e43fe105c0dd1cf88bef72b57fba1a68afb6e2d83557f.png?url&no-inline';
 import asset235 from './assets/mijia/library/e6a160d91a1372b7e81bcdc2fb594c915e5a5b156f0f5ec27abf4b48440b253b.png?url&no-inline';
 export const officialIconAssets:Record<string,{url:string;member:string;sha256:string;size:number[];literal?:boolean;rotate?:number;captureDerived?:boolean;viewBox?:number[]}>= {
+"home:camera-group":{url:cameraGroupArtwork,member:"res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",sha256:"a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd",size:[168,168],literal:true},
 "card-size:large":{url:cardSizeOriginalLarge,member:"r/a0/a8w.xml",sha256:"f0039cdb0d53b4fbedc35d3c6220840118236a08207a776f95c3a539c383c487",size:[28,28],literal:false,captureDerived:false},
 "card-size:medium":{url:cardSizeOriginalMedium,member:"r/a0/a90.xml",sha256:"57ec45ca26c694cf4561d57ddff094ac2c0139cae4dd633c8920fe0df703b4d7",size:[28,28],literal:false,captureDerived:false},
 "card-size:small":{url:cardSizeOriginalSmall,member:"r/a0/a94.xml",sha256:"c8b9c3036c208b72f538dc3e8f48b58e24153a6d6ac79e037ec89c2559501c3f",size:[28,28],literal:false,captureDerived:false},

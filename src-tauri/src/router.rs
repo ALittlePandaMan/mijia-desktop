@@ -45,7 +45,13 @@ pub struct RouterReport {
     pub warnings: Vec<String>,
 }
 fn integer(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|v| *v <= 9_007_199_254_740_991)
+    v.as_u64().or_else(|| {
+        let raw = v.as_str()?;
+        if raw.is_empty() || raw.len() > 16 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        raw.parse().ok()
+    }).filter(|v| *v <= 9_007_199_254_740_991)
 }
 fn binary(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| match v.as_u64() {
@@ -143,7 +149,7 @@ mod tests {
     }
     #[test]
     fn reports_network_and_aggregate_rates_without_client_or_password_data() {
-        let report=decode(&device(),"fixture",init(),routers(),Ok(json!({"code":0,"wanTX":0,"wanRX":2510000,"devices":[{"mac":"AA:BB:CC:DD:EE:FF","password":"private"}]}))).unwrap();
+        let report=decode(&device(),"fixture",init(),routers(),Ok(json!({"code":0,"wanTX":"0","wanRX":2510000,"devices":[{"mac":"AA:BB:CC:DD:EE:FF","password":"private"}]}))).unwrap();
         assert_eq!(report.network, "ok");
         assert_eq!(report.upload_bps, Some(0));
         assert_eq!(report.download_bps, Some(2510000));

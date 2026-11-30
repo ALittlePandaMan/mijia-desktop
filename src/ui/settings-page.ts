@@ -2,7 +2,7 @@ import type {AppError,Device} from '../types';
 import type {DesktopPadding} from '../desktop-widgets';
 import type {LocalPreferences,PreferenceChange} from '../local-preferences';
 import {button,element} from './dom';
-import {icon} from '../icons';
+import {icon,officialIcon} from '../icons';
 import {deviceWait} from './device-loading';
 import {monitorEligible} from '../monitor';
 import {mediaStorageSettings} from './media-storage-settings';
@@ -64,7 +64,7 @@ export function restoreSettingsView(root:ParentNode,view:SettingsViewState):void
 interface SettingsProps{
  application?:{card:(category:'application'|'mcp'|'about',view:SettingsPanelState)=>HTMLElement};
  monitorCatalog?:MonitorCatalogController;
- monitorWindow?:{separate:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void};
+ monitorWindow?:{separate:boolean;splitLenses?:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void;changeSplitLenses?:(enabled:boolean)=>void};
  homeAvailable:boolean;changed:()=>void;
  homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;
  view:SettingsViewState;back:()=>void;retry:()=>void;change:(change:PreferenceChange)=>void;artwork:(device:Device)=>HTMLElement;
@@ -98,6 +98,13 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   const group=element('section','settings-section',label,card);group.setAttribute('aria-label',title);group.dataset.settingsFocusGroup=heading.dataset.focusKey;content.append(group);
  };
  const mediaControls=()=>settingsGroup('截图与录制',mediaStorageSettings());
+ const splitLensesRow=()=>{
+  const options=props.monitorWindow;
+  if(!options?.changeSplitLenses)return;
+  const toggle=settingsSwitch('双路分屏',!!options.splitLenses,options.changeSplitLenses);
+  toggle.dataset.focusKey='monitor-split-lenses';
+  return element('div','settings-row',settingsCopy('双路分屏'),toggle);
+ };
  if(props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
  if(category==='desktop'){
@@ -106,7 +113,16 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   section('desktop','桌面卡片',desktop);return page;
  }
  const preferences=props.preferences;
- if(!preferences){const content=element('div','settings-groups',element('div','settings-card',props.loading?deviceWait(undefined,'设置'):element('p','settings-empty','设置暂不可用')));if(category==='monitor')content.append(mediaControls());section(category,categories.find(item=>item.id===category)!.title,content);return page;}
+ if(!preferences){
+  const groups=element('div','settings-groups',element('div','settings-card',props.loading?deviceWait(undefined,'设置'):element('p','settings-empty','设置暂不可用')));
+  if(category==='monitor'){
+   const split=splitLensesRow();
+   if(split)groups.append(element('div','settings-card',split));
+   groups.append(mediaControls());
+  }
+  section(category,categories.find(item=>item.id===category)!.title,groups);
+  return page;
+ }
  page.setAttribute('aria-busy',String(props.pending));
  const lists=new Map<SettingsList,{header:HTMLButtonElement;panel:HTMLElement;populate:()=>HTMLElement;ready:boolean;count:number}>();
  const expand=(id?:SettingsList)=>{
@@ -146,6 +162,8 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   separate.dataset.focusKey='monitor-separate-window';separate.disabled=props.monitorWindow.opening;
   monitorCard.append(element('div','settings-row',settingsCopy('独立窗口'),separate));
  }
+ const split=splitLensesRow();
+ if(split)monitorCard.append(split);
  monitorContent.append(monitorCard,disclosure('monitor','参与监控的设备',cameraCount,`已选择 ${selected} / ${cameraCount} 台`,()=>{
   const list=element('div','settings-monitor-devices');
   const knownDevices=new Map(props.devices.map(device=>[device.did,device]));
@@ -166,8 +184,17 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  for(const[id,title,ids,operation,className]of[
   ['homeHidden','仅在全屋隐藏',preferences.homeHiddenDeviceIds??[],'setHomeHidden','home-hidden-devices'],
   ['hidden','已隐藏设备',preferences.hiddenDeviceIds,'setHidden','hidden-devices'],
- ]as const){hiddenCard.append(disclosure(id,title,ids.length,`${ids.length} 台`,()=>{
+ ]as const){const count=ids.length+Number(id==='homeHidden'&&!!preferences.homeMonitorHidden);
+  hiddenCard.append(disclosure(id,title,count,`${count} 项`,()=>{
   const list=element('div',`settings-hidden-devices ${className}`);
+  if(id==='homeHidden'&&preferences.homeMonitorHidden){
+    const label=preferences.cameraGroupAllHomes?'全屋监控':'摄像机';
+    const restore=button('取消隐藏','settings-action',()=>props.change({operation:'setHomeMonitorHidden',value:false}));
+    restore.setAttribute('aria-label','取消隐藏'+label);restore.dataset.focusKey='restore-home-monitor';
+    list.append(element('div','settings-row hidden-device-row',
+      element('span','device-artwork settings-device-artwork',officialIcon('home:camera-group')),
+      element('div','settings-device-name',element('strong','',label)),restore));
+  }
   for(const did of ids){const device=props.devices.find(d=>d.did===did),restore=button('取消隐藏','settings-action',()=>props.change({operation,did,hidden:false}));restore.setAttribute('aria-label',`${title}，取消隐藏${device?.name??'已移除的设备'}`);restore.dataset.focusKey=`restore-${operation}-${did}`;
    const titleNode=element('strong','',device?.name??'已移除的设备');titleNode.setAttribute('aria-description',titleNode.textContent??'');
    const name=element('div','settings-device-name',titleNode,element('small','',device?`${device.roomName||'未分配房间'} · ${device.online?'在线':preferences.hideOffline?'离线，自动隐藏中':'离线'}`:'此设备已不在当前家庭'));

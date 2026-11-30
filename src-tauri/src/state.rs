@@ -1068,7 +1068,6 @@ impl AppState {
         home_id: String,
         generation: u64,
         did: String,
-        allow_dryer: bool,
     ) -> Result<WasherReadContext> {
         let inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
@@ -1078,7 +1077,8 @@ impl AppState {
             .find(|d| d.did == did)
             .cloned()
             .ok_or_else(AppError::stale)?;
-        if !(crate::washer::supports_metadata(&device) || allow_dryer && crate::washer_command::live_program(&device))
+        if !(crate::washer::supports_metadata(&device)
+            || crate::washer_command::live_program(&device))
             || device.split_route.is_some()
             || device.unsupported_reason.is_some()
         {
@@ -1153,7 +1153,7 @@ impl AppState {
         did: String,
         draft: crate::washer_programs::ProgramDraft,
     ) -> Result<crate::washer_programs::ProgramPreview> {
-        let context = self.washer_read_context(home_id, generation, did, true).await?;
+        let context = self.washer_read_context(home_id, generation, did).await?;
         let input = self.washer_program_input(&context, &draft).await;
         let (panel, plan) = self.finish_washer_read(&context, input).await?;
         let commands = self.washer_program_write.lock().await;
@@ -1227,7 +1227,7 @@ impl AppState {
     ) -> Result<crate::washer_command::CommandResult> {
         use crate::washer_command::{self, CloudTransport, CommandPhase, CommandStatus};
         Self::washer_request_id(&request_id)?;
-        let context = self.washer_read_context(home_id, generation, did, true).await?;
+        let context = self.washer_read_context(home_id, generation, did).await?;
         let live_program=crate::washer_command::live_program(&context.device);
         let drum=crate::washer_zones::device_kind(&context.device).then(||draft.program.split('-').nth(1).and_then(|v|v.parse::<u32>().ok())).flatten();
         let mut commands = self.washer_program_write.lock().await;
@@ -1331,7 +1331,7 @@ impl AppState {
         use crate::washer_command::{self, CloudTransport};
         Self::washer_request_id(&request_id)?;
         let mut commands = self.washer_program_write.lock().await;
-        let context = self.washer_read_context(home_id, generation, did, true).await?;
+        let context = self.washer_read_context(home_id, generation, did).await?;
         let record = commands.get_mut(&request_id).ok_or_else(|| {
             AppError::new(
                 "commandNotFound",
@@ -1405,41 +1405,6 @@ impl AppState {
         self.accept_washer_command(&context, &result).await?;
         record.result = result.clone();
         Ok(result)
-    }
-    pub async fn washer_records(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        range: crate::washer_records::LogRange,
-        cursor: Option<String>,
-    ) -> Result<crate::washer_records::RecordReport> {
-        range.validate()?;
-        let context = self.washer_read_context(home_id, generation, did, false).await?;
-        let result =
-            crate::washer_records::load(&context.cloud, &context.device, range, cursor).await;
-        self.finish_washer_read(&context, result).await
-    }
-    pub async fn washer_record_detail(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        range: crate::washer_records::LogRange,
-        cursor: Option<String>,
-        record_id: String,
-    ) -> Result<crate::washer_records::RecordDetail> {
-        range.validate()?;
-        let context = self.washer_read_context(home_id, generation, did, false).await?;
-        let result = crate::washer_records::load_detail(
-            &context.cloud,
-            &context.device,
-            range,
-            cursor,
-            record_id,
-        )
-        .await;
-        self.finish_washer_read(&context, result).await
     }
     pub async fn washer_config(
         &self,
@@ -3242,10 +3207,19 @@ impl AppState {
                 .lock()
                 .await
                 .check_panel(home_id, generation, &panel)?;
-            let missing = spec::missing_read_params(&panel);
+            let mut missing = spec::missing_read_params(&panel);
+            let purifier = crate::purifier::is_water_purifier(&panel);
+            if purifier {
+                let fields = crate::purifier::display_fields(&panel);
+                missing.retain(|row| {
+                    let siid = row["siid"].as_u64().unwrap_or_default() as u32;
+                    let piid = row["piid"].as_u64().unwrap_or_default() as u32;
+                    fields.contains(&(siid, piid))
+                });
+            }
             if !missing.is_empty() {
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_secs(5), cloud.read_cached(missing)).await
+                let timeout = if purifier { Duration::from_millis(1500) } else { Duration::from_secs(5) };
+                if let Ok(result) = tokio::time::timeout(timeout, cloud.read_cached(missing)).await
                 {
                     match self.handle(cloud, result).await {
                         Ok(rows) => spec::apply_reported(&mut panel, &rows, epoch_secs()),
@@ -4234,7 +4208,7 @@ mod tests {
         assert!(Arc::ptr_eq(&root.cloud().await.unwrap(), &replacement));
     }
     #[test]
-    fn washer_records_reject_inflight_results_after_refresh_model_change_home_switch_and_logout() {
+    fn washer_reads_reject_inflight_results_after_refresh_model_change_home_switch_and_logout() {
         let (mut state, cloud, mut device) = light_modes_context();
         device.model = crate::washer::MODEL.into();
         state.devices = vec![device.clone()];

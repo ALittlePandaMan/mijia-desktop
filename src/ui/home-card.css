@@ -1,8 +1,10 @@
 /* Shared original home/desktop card geometry and controls. */
-.device-card { --card-background:var(--home-card,#f5f8fad9); --card-active-background:var(--surface-selected,#fff);
+:is(.device-card,.home-monitor-card) { --home-card-radius:20px; border-radius:var(--home-card-radius); background:var(--home-card,#f5f8fad9); color:var(--text-primary,#070a0c);
+  position:relative; min-width:0; min-height:0; container-type:size; padding:0; border:0; text-align:left; }
+.device-card { --card-active-background:var(--surface-selected,#fff);
   --card-shortcut-background:var(--card-control-off-bg); --card-shortcut-icon:rgb(137,137,137);
   --card-shortcut-active-background:#0dce95; --card-shortcut-active-icon:var(--on-color,#fff);
-  position:relative; width:100%; height:auto; aspect-ratio:5/4; max-height:224px; min-width:0; min-height:0; container-type:size; padding:0; border:0; border-radius:20px; background:var(--card-background); color:var(--text-primary,#070a0c); text-align:left; }
+  width:100%; height:auto; aspect-ratio:5/4; max-height:224px; }
 .device-card-content { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:space-between; min-width:0; min-height:0; padding:clamp(12px,min(6cqw,8cqh),22px); container-type:size; pointer-events:none; }
 /* The visible shortcut's projected state drives the card fill. */
 .device-card:not(.offline):where(.is-active:not(.has-template-header),.has-template-header:has(.card-template-header .device-shortcut.is-on)) { background:var(--card-active-background); }
@@ -31,8 +33,8 @@
 .device-status .status-dot { width: 5px; height: 5px; background:#9ba4aa; }
 .device-status.is-online .status-dot { background:#18b69b; }
 .device-card-label { min-width: 0; }
-.device-card h3 { color:inherit; font-size: 16px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.device-room { margin-top: 2px; color:var(--text-secondary,#8c959c); font-size: 12px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.device-card h3,.device-card-title,.home-monitor-card-title) { display:block; color:inherit; font-size: 16px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-room { margin-top: 2px; color:var(--text-secondary,#8c959c); font-size:var(--card-room,12px); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Use this card's own width AND height. A wide, shallow card must not inherit
    large type from the window width. Its outer aspect ratio supplies both axes. */
 .device-card h3 { font-size:clamp(13px,min(8.5cqw,14cqh),24px); }
@@ -41,7 +43,7 @@
 .device-card .device-artwork .icon { width:clamp(30px,min(24cqw,34cqh),64px); height:clamp(30px,min(24cqw,34cqh),64px); }
 .device-card .device-status { width:var(--card-status,32px); height:var(--card-status,32px); margin:0; }
 .device-card-top > .device-status,.card-template-header { position:absolute; inset-block-start:var(--card-shortcut-inset,12px); inset-inline-end:var(--card-shortcut-inset,12px); }
-.device-card .device-select-indicator { --selection-inset:calc(var(--card-shortcut-inset,12px) + (var(--card-status,32px) - var(--card-selection-size,22px)) / 2); inset-block-start:var(--selection-inset); inset-inline-end:var(--selection-inset); z-index:6; pointer-events:none; }
+:is(.device-card,.home-monitor-card) .device-select-indicator { --selection-inset:calc(var(--card-shortcut-inset,12px) + (var(--card-status,32px) - var(--card-selection-size,22px)) / 2); inset-block-start:var(--selection-inset); inset-inline-end:var(--selection-inset); z-index:6; pointer-events:none; }
 .device-card .device-status .status-dot { width:clamp(5px,min(2.5cqw,4cqh),7px); height:clamp(5px,min(2.5cqw,4cqh),7px); }
 /* The same nodes survive each size change. Text/art remain tied to one medium cell. */
 .device-card[data-card-size="small"] .device-card-content {--shortcut-column:calc(var(--card-status,32px) + max(0px,var(--card-shortcut-inset,12px) - var(--card-pad-x,10px)));display:grid;grid-template-columns:clamp(36px,21cqw,60px) minmax(0,1fr) var(--shortcut-column);grid-template-rows:minmax(0,1fr);align-items:center;gap:6px;padding:8px 10px;z-index:6;}
@@ -63,7 +65,7 @@
 .card-size-menu .card-size-menu-item .card-size-menu-symbol{display:block;flex-shrink:0;width:var(--card-menu-symbol-size,20px);height:var(--card-menu-symbol-size,20px);}
 .card-size-menu-item:disabled{opacity:.45;cursor:default;}
 .device-card.has-card-template .device-card-content{--template-padding:12px;--template-art-size:var(--card-art,52px);--template-padding-end:var(--template-padding);display:grid;grid-template-columns:var(--template-art-size) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);column-gap:12px;row-gap:8px;padding:var(--template-padding) var(--template-padding) var(--template-padding-end)!important;}
-.device-card.has-template-track .device-card-content{--template-padding-end:var(--card-shortcut-inset,12px)}
+.device-card:is(.has-template-track,.has-template-readings) .device-card-content{--template-padding-end:var(--card-shortcut-inset,12px)}
 .device-card.has-card-template:is(.has-template-header,:has(.device-card-top > .device-shortcut)) .device-card-content{grid-template-columns:var(--template-art-size) minmax(0,1fr) calc(var(--card-status,32px) + max(0px,var(--card-shortcut-inset,12px) - var(--template-padding)));}
 .has-card-template .device-card-top{display:contents}
 .has-card-template .device-card-top>.device-artwork{grid-column:1;grid-row:1;align-self:center}
@@ -76,6 +78,7 @@
 .device-context-menu .card-size-menu-item[hidden]{display:none}
 .card-control[data-control-kind="reading"]{display:grid;gap:3px;align-content:center;min-height:var(--large-card-track-height);min-width:0}
 .card-control[data-control-kind="reading"] .card-control-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.card-control[data-control-kind="reading"] .card-control-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card-control-toggle-label{font-size:12px;white-space:nowrap}
 .card-control{position:relative;min-width:0;flex:1;pointer-events:auto;color:inherit}
 .card-control button:not(.device-shortcut,.air-temperature-step){border:0;cursor:pointer;color:inherit;background:color-mix(in srgb,currentColor 7%,transparent);border-radius:12px;min-width:32px;min-height:44px;font:inherit;font-size:13px;padding:6px 10px;touch-action:manipulation;}
@@ -112,12 +115,12 @@
 .card-template-controls .air-temperature-controls:has(.air-temperature-slider:disabled) .air-temperature-step{background:var(--card-control-off-bg);color:var(--card-control-off-fg);opacity:1}
 .card-template-controls .brightness-track:has(.brightness-slider:disabled) .brightness-endpoint{color:var(--card-control-off-fg)}
 .card-template-compact .card-control[data-appearance=temperature]{--temperature-gap:6px}
-.device-card[data-card-size] h3{font-size:var(--card-title,16px)}
-.device-card[data-card-size] .device-room{font-size:var(--card-room,12px)}
-.device-card[data-card-size] .device-artwork,.device-card[data-card-size] .device-product-image{width:var(--card-art,52px);height:var(--card-art,52px)}
-.device-card[data-card-size] .device-artwork .icon{width:var(--card-symbol,36px);height:var(--card-symbol,36px)}
+:is(.device-card[data-card-size] h3,.device-card-title,.home-monitor-card-title){font-size:var(--card-title,16px)}
+:is(.device-card,.home-monitor-card)[data-card-size] .device-room{display:block;font-size:var(--card-room,12px)}
+:is(.device-card,.home-monitor-card)[data-card-size] :is(.device-artwork,.device-product-image){width:var(--card-art,52px);height:var(--card-art,52px)}
+:is(.device-card,.home-monitor-card)[data-card-size] .device-artwork .icon{width:var(--card-symbol,36px);height:var(--card-symbol,36px)}
 .device-card[data-card-size] .status-dot{width:var(--card-dot,5px);height:var(--card-dot,5px)}
-.device-card[data-card-size] .device-card-content{padding:var(--card-pad-y,12px) var(--card-pad-x,12px)}
+:is(.device-card,.home-monitor-card)[data-card-size] .device-card-content{padding:var(--card-pad-y,12px) var(--card-pad-x,12px)}
 
 .device-grid{position:relative}
 .device-grid>.device-drag-slot{border-color:transparent}

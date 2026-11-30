@@ -1,5 +1,5 @@
 import {applyCardMetrics} from './card-metrics';
-import type {Device,HomeCardEntry,HomeCardIntent,HomeCardPresentation,Json} from '../types';
+import type {Device,HomeCardEntry,HomeCardIntent,HomeCardPresentation,HomeCardStatus,Json} from '../types';
 import {updateCardControls} from './card-controls';
 import {cardActive} from '../home-cards';
 import {batteryOnlyCleaner} from '../cleaner-battery';
@@ -8,7 +8,7 @@ import {homeShortcut} from './home-shortcut';
 import {officialIcon} from '../icons';
 import {cardSize,type CardSize} from '../card-size';
 /** Desktop card markup, independent of arrangement, drag, account, and IPC. */
-export function deviceCardView(o:{size?:CardSize;device:Device;shortcut:HomeCardEntry|undefined;pending:boolean;artwork:HTMLElement;caption:string;selected:boolean;open:()=>void;activate:(intent:HomeCardIntent)=>void;presentation?:HomeCardPresentation;activateControl?:(id:string,value:Json)=>void}):HTMLElement {
+export function deviceCardView(o:{size?:CardSize;device:Device;shortcut:HomeCardEntry|undefined;pending:boolean;artwork:HTMLElement;caption:string;selected:boolean;open:()=>void;activate:(intent:HomeCardIntent)=>void;presentation?:HomeCardPresentation;status?:HomeCardStatus;activateControl?:(id:string,value:Json)=>void}):HTMLElement {
  const {device,shortcut}=o;
  const card=element('article',`device-card${!device.online?' offline':''}${cardActive(shortcut,device)?' is-active':''}`);
  card.dataset.deviceId=device.did;card.dataset.focusKey=`device-${device.did}`;card.tabIndex=-1;
@@ -19,5 +19,5 @@ export function deviceCardView(o:{size?:CardSize;device:Device;shortcut:HomeCard
  const entrance=button('','device-card-open',()=>{});entrance.setAttribute('aria-label',card.getAttribute('aria-label')!);
  card.append(entrance,element('div','device-card-content',element('div','device-card-top',o.artwork,homeShortcut(device,shortcut,o.pending,o.activate)),element('div','device-card-label',element('h3','',device.name),element('p','device-room',o.caption))));
  const selected=element('span','device-select-indicator',officialIcon('home:selected'));selected.setAttribute('aria-hidden','true');card.append(selected);
- updateCardControls(card,o.presentation,o.activateControl??(()=>{}));applyCardMetrics(card,240,192,cardSize(o.size));card.addEventListener('click',o.open);return card;
+ updateCardControls(card,o.presentation,o.activateControl??(()=>{}),true,o.status);applyCardMetrics(card,240,192,cardSize(o.size));card.addEventListener('click',o.open);return card;
 }

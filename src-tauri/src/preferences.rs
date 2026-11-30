@@ -43,6 +43,8 @@ pub struct PreferenceView {
     #[serde(default)]
     pub monitor_all_homes: bool,
     #[serde(default)]
+    pub camera_group_all_homes: bool,
+    #[serde(default)]
     pub card_sizes: BTreeMap<String, CardSize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub room_card_sizes: BTreeMap<String, BTreeMap<String, CardSize>>,
@@ -52,6 +54,10 @@ pub struct PreferenceView {
     pub camera_primary_lenses: BTreeMap<String, u8>,
     #[serde(default)]
     pub monitor: MonitorPreferences,
+    #[serde(default)]
+    pub home_monitor_hidden: bool,
+    #[serde(default)]
+    pub home_monitor_position: usize,
     pub hide_offline: bool,
     pub drag_locked: bool,
     #[serde(default)]
@@ -90,6 +96,8 @@ pub enum PreferenceChange {
         device_ids: Vec<String>,
         card_sizes: BTreeMap<String, CardSize>,
         scenes: Option<SceneShortcutLayout>,
+        #[serde(default)]
+        home_monitor_position: Option<usize>,
     },
     SetSceneShortcuts {
         room_id: String,
@@ -101,6 +109,8 @@ pub enum PreferenceChange {
         lens_id: u8,
     },
     SetMonitorAllHomes { value: bool },
+    SetCameraGroupAllHomes { value: bool },
+    SetHomeMonitorHidden { value: bool },
     SetMonitorEnabled {
         value: bool,
     },
@@ -132,6 +142,15 @@ pub enum PreferenceChange {
     ResetOrder,
 }
 
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CameraQualityPreference {
+    model: String,
+    quality: String,
+}
+
+pub(crate) type CameraQualities = BTreeMap<(String, String, String), String>;
+
 #[derive(Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HomePreferences {
@@ -144,8 +163,14 @@ struct HomePreferences {
     scene_shortcuts: BTreeMap<String, SceneShortcutLayout>,
     #[serde(default)]
     camera_primary_lenses: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    camera_qualities: BTreeMap<String, CameraQualityPreference>,
     #[serde(default)]
     monitor: MonitorPreferences,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    home_monitor_hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home_monitor_position: Option<usize>,
     hidden_device_ids: BTreeSet<String>,
     #[serde(default)]
     home_hidden_device_ids: BTreeSet<String>,
@@ -183,6 +208,8 @@ impl HomePreferences {
 struct Document {
     #[serde(default)]
     monitor_all_homes: bool,
+    #[serde(default)]
+    camera_group_all_homes: bool,
     // Read old settings without retaining the retired mode on the next save.
     #[serde(default, rename = "monitorLowPower", skip_serializing)]
     _legacy_monitor_low_power: bool,
@@ -229,6 +256,7 @@ impl PreferenceStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Document {
                     monitor_all_homes: false,
+                    camera_group_all_homes: false,
                     _legacy_monitor_low_power: false,
                     version: 1,
                     scope: scope.into(),
@@ -268,12 +296,17 @@ impl PreferenceStore {
                         .camera_primary_lenses
                         .iter()
                         .any(|(did, lens)| !valid_id(did) || *lens > 63)
+                    || home.camera_qualities.len() > MAX_IDS
+                    || home.camera_qualities.iter().any(|(did, saved)| {
+                        !valid_id(did) || !valid_id(&saved.model) || !valid_camera_quality(&saved.quality)
+                    })
                     || !valid_ids(&home.monitor.excluded_device_ids)
                     || home.hidden_device_ids.len() > MAX_IDS
                     || home.hidden_device_ids.iter().any(|id| !valid_id(id))
                     || home.home_hidden_device_ids.len() > MAX_IDS
                     || home.home_hidden_device_ids.iter().any(|id| !valid_id(id))
                     || home.room_orders.len() > 512
+                    || home.home_monitor_position.is_some_and(|position| position > MAX_IDS)
                     || home.router_common_devices.len() > MAX_IDS
                     || home
                         .router_common_devices
@@ -324,16 +357,55 @@ impl PreferenceStore {
     pub fn view(&self, scope: &str, home_id: &str) -> Result<PreferenceView> {
         Ok(Self::project(&self.load(scope)?, home_id))
     }
+    pub(crate) fn camera_qualities(&self, scope: &str) -> Result<CameraQualities> {
+        Ok(self.load(scope)?.homes.into_iter().flat_map(|(home, saved)| {
+            saved.camera_qualities.into_iter().map(move |(did, preference)| {
+                ((home.clone(), did, preference.model), preference.quality)
+            })
+        }).collect())
+    }
+    pub(crate) fn camera_quality(&self, scope: &str, home_id: &str, device: &Device) -> Result<Option<String>> {
+        let document = self.load(scope)?;
+        Ok(document.homes.get(home_id)
+            .and_then(|home| home.camera_qualities.get(&device.did))
+            .filter(|saved| saved.model == device.model)
+            .filter(|saved| crate::camera::media_control::quality_value_for(
+                &device.model, device.firmware_version.as_deref(), &saved.quality,
+            ).is_ok())
+            .map(|saved| saved.quality.clone()))
+    }
+    pub(crate) fn save_camera_quality(&self, scope: &str, home_id: &str, device: &Device, quality: String) -> Result<()> {
+        if !valid_id(home_id) || !valid_id(&device.did) || !valid_id(&device.model) || !valid_camera_quality(&quality) {
+            return Err(AppError::invalid("摄像机画质无效。"));
+        }
+        crate::camera::media_control::quality_value_for(&device.model, device.firmware_version.as_deref(), &quality)?;
+        let mut document = self.load(scope)?;
+        if document.homes.len() >= 256 && !document.homes.contains_key(home_id) {
+            return Err(storage_error());
+        }
+        let saved = &mut document.homes.entry(home_id.into()).or_default().camera_qualities;
+        if saved.get(&device.did).is_some_and(|old| old.model == device.model && old.quality == quality) {
+            return Ok(());
+        }
+        if saved.len() >= MAX_IDS && !saved.contains_key(&device.did) {
+            return Err(storage_error());
+        }
+        saved.insert(device.did.clone(), CameraQualityPreference { model: device.model.clone(), quality });
+        self.save(&document)
+    }
     fn project(document: &Document, home_id: &str) -> PreferenceView {
         let home = document.homes.get(home_id);
         PreferenceView {
             monitor_all_homes: document.monitor_all_homes,
+            camera_group_all_homes: document.camera_group_all_homes,
             card_sizes: home.map(|h| h.card_sizes.clone()).unwrap_or_default(),
             room_card_sizes: home.map(|h| h.room_card_sizes.clone()).unwrap_or_default(),
             scene_shortcuts: home.map(|h| h.scene_shortcuts.clone()).unwrap_or_default(),
             camera_primary_lenses: home
                 .map(|h| h.camera_primary_lenses.clone())
                 .unwrap_or_default(),
+            home_monitor_hidden: home.is_some_and(|h| h.home_monitor_hidden),
+            home_monitor_position: home.and_then(|h| h.home_monitor_position).unwrap_or_default(),
             monitor: home.map(|h| h.monitor.clone()).unwrap_or_default(),
             hide_offline: document.hide_offline,
             drag_locked: document.drag_locked,
@@ -377,6 +449,7 @@ impl PreferenceStore {
                 device_ids,
                 card_sizes,
                 scenes,
+                home_monitor_position,
             } => {
                 if document.drag_locked {
                     return Err(AppError::invalid("设备位置已锁定，请先在设置中解锁。"));
@@ -387,6 +460,7 @@ impl PreferenceStore {
                         || rooms.contains(&room_id)
                         || room_id == "@scenes" && device_ids.is_empty() && card_sizes.is_empty())
                     || !valid_ids(&device_ids)
+                    || home_monitor_position.is_some_and(|position| room_id != "*" || position > device_ids.len())
                     || card_sizes.len() > MAX_IDS
                     || device_ids.iter().any(|id| {
                         !devices.iter().any(|d| &d.did == id && in_card_room(d, &room_id, rooms))
@@ -411,6 +485,9 @@ impl PreferenceStore {
                     return Err(storage_error());
                 }
                 home.set_room_card_sizes(&room_id, card_sizes)?;
+                if let Some(position) = home_monitor_position {
+                    home.home_monitor_position = (position > 0).then_some(position);
+                }
                 home.room_orders.insert(room_id.clone(), device_ids);
                 if let Some(s) = scenes {
                     home.scene_shortcuts.insert(room_id, s);
@@ -466,7 +543,11 @@ impl PreferenceStore {
                 }
                 lenses.insert(did, lens_id);
             }
+            PreferenceChange::SetHomeMonitorHidden { value } => {
+                document.homes.entry(home_id.into()).or_default().home_monitor_hidden = value;
+            }
             PreferenceChange::SetMonitorAllHomes { value } => { document.monitor_all_homes = value; }
+            PreferenceChange::SetCameraGroupAllHomes { value } => { document.camera_group_all_homes = value; }
             PreferenceChange::SetMonitorEnabled { value } => {
                 let monitor = &mut document.homes.entry(home_id.into()).or_default().monitor;
                 if value
@@ -560,6 +641,7 @@ impl PreferenceStore {
             PreferenceChange::ResetOrder => {
                 if let Some(home) = document.homes.get_mut(home_id) {
                     home.room_orders.clear();
+                    home.home_monitor_position = None;
                 }
             }
         }
@@ -583,6 +665,9 @@ fn in_card_room(device: &Device, room_id: &str, rooms: &[String]) -> bool {
     }
 }
 
+fn valid_camera_quality(quality: &str) -> bool {
+    matches!(quality, "auto" | "sd" | "hd" | "uhd")
+}
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
@@ -614,6 +699,28 @@ fn storage_error() -> AppError {
 mod tests {
     use super::*;
     #[test]
+    fn camera_quality_round_trips_without_sharing_account_home_or_model() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("quality-viewer", "cn");
+        let other_scope = PreferenceStore::scope("other-viewer", "cn");
+        let mut camera = devices()[0].clone();
+        camera.model = "xiaomi.camera.069a03".into();
+        f.0.change(&scope, "home", PreferenceChange::SetHomeMonitorHidden { value: true }, &[], &[]).unwrap();
+        assert_eq!(f.0.camera_quality(&scope, "home", &camera).unwrap(), None);
+        f.0.save_camera_quality(&scope, "home", &camera, "uhd".into()).unwrap();
+        assert_eq!(f.0.camera_quality(&scope, "home", &camera).unwrap().as_deref(), Some("uhd"));
+        assert_eq!(f.0.camera_qualities(&scope).unwrap().into_values().collect::<Vec<_>>(), vec!["uhd"]);
+        assert_eq!(f.0.camera_quality(&other_scope, "home", &camera).unwrap(), None);
+        assert_eq!(f.0.camera_quality(&scope, "other-home", &camera).unwrap(), None);
+        assert!(f.0.view(&scope, "home").unwrap().home_monitor_hidden);
+        f.0.save_camera_quality(&scope, "home", &camera, "auto".into()).unwrap();
+        assert_eq!(f.0.camera_quality(&scope, "home", &camera).unwrap().as_deref(), Some("auto"));
+        camera.model = "xiaomi.camera.c302".into();
+        assert_eq!(f.0.camera_quality(&scope, "home", &camera).unwrap(), None);
+        assert!(f.0.save_camera_quality(&scope, "home", &camera, "uhd".into()).is_err());
+    }
+
+    #[test]
     fn retired_monitor_mode_does_not_block_existing_preferences() {
         let f = Fixture::new();
         let scope = PreferenceStore::scope("legacy-monitor", "cn");
@@ -631,6 +738,71 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert!(document.get("monitorLowPower").is_none());
     }
+    #[test]
+    fn camera_group_scope_persists_per_account_separately_from_monitor_and_visibility() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("camera-gallery", "cn");
+        assert!(!f.0.view(&scope, "a").unwrap().camera_group_all_homes);
+        f.0.change(&scope, "a", PreferenceChange::SetCameraGroupAllHomes { value: true }, &[], &[]).unwrap();
+        f.0.change(&scope, "a", PreferenceChange::SetHomeMonitorHidden { value: true }, &[], &[]).unwrap();
+        let other_home = f.0.view(&scope, "b").unwrap();
+        assert!(other_home.camera_group_all_homes);
+        assert!(!other_home.monitor_all_homes && !other_home.home_monitor_hidden);
+        assert!(!f.0.view(&PreferenceStore::scope("other", "cn"), "a").unwrap().camera_group_all_homes);
+    }
+    #[test]
+    fn monitor_shortcut_visibility_is_local_to_the_account_and_home() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("monitor-shortcut", "cn");
+        let other_scope = PreferenceStore::scope("other-account", "cn");
+        let mut camera = devices()[0].clone();
+        camera.model = "test.camera.a".into();
+        assert!(!f.0.view(&scope, "h").unwrap().home_monitor_hidden);
+        f.0.change(&scope, "h", PreferenceChange::SetMonitorExcluded {
+            did: camera.did.clone(), excluded: true,
+        }, &[camera], &[]).unwrap();
+        let hidden = f.0.change(&scope, "h", PreferenceChange::SetHomeMonitorHidden { value: true }, &[], &[]).unwrap();
+        assert!(hidden.home_monitor_hidden);
+        assert_eq!(hidden.monitor.excluded_device_ids, vec!["a"]);
+        assert!(f.0.view(&scope, "h").unwrap().home_monitor_hidden);
+        assert!(!f.0.view(&scope, "other").unwrap().home_monitor_hidden);
+        assert!(!f.0.view(&other_scope, "h").unwrap().home_monitor_hidden);
+        let restored = f.0.change(&scope, "h", PreferenceChange::SetHomeMonitorHidden { value: false }, &[], &[]).unwrap();
+        assert!(!restored.home_monitor_hidden);
+        assert_eq!(restored.monitor.excluded_device_ids, vec!["a"]);
+    }
+
+    #[test]
+    fn monitor_shortcut_position_is_saved_with_the_whole_home_order() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("monitor-position", "cn");
+        let inventory = devices();
+        let rooms = vec!["r".into()];
+        let layout = |room_id: &str, position| PreferenceChange::SetCardLayout {
+            room_id: room_id.into(),
+            device_ids: vec!["b".into(), "a".into()],
+            card_sizes: BTreeMap::new(),
+            scenes: None,
+            home_monitor_position: Some(position),
+        };
+
+        assert_eq!(f.0.view(&scope, "h").unwrap().home_monitor_position, 0);
+        assert!(f.0.change(&scope, "h", layout("r", 1), &inventory, &rooms).is_err());
+        assert!(f.0.change(&scope, "h", layout("*", 3), &inventory, &rooms).is_err());
+        let view = f.0.change(&scope, "h", layout("*", 1), &inventory, &rooms).unwrap();
+        assert_eq!(view.room_orders["*"], vec!["b", "a"]);
+        assert_eq!(view.home_monitor_position, 1);
+        f.0.change(&scope, "h", PreferenceChange::SetHomeMonitorHidden { value: true }, &inventory, &rooms).unwrap();
+        assert_eq!(f.0.view(&scope, "h").unwrap().home_monitor_position, 1);
+        assert_eq!(f.0.view(&scope, "other").unwrap().home_monitor_position, 0);
+        let other_account = PreferenceStore::scope("other-account", "cn");
+        assert_eq!(f.0.view(&other_account, "h").unwrap().home_monitor_position, 0);
+        let view = f.0.change(&scope, "h", PreferenceChange::ResetOrder, &inventory, &rooms).unwrap();
+        assert_eq!(view.home_monitor_position, 0);
+        assert!(view.home_monitor_hidden);
+        assert!(view.room_orders.is_empty());
+    }
+
     #[test]
     fn whole_home_scope_is_account_wide_without_changing_household_exclusions() {
         let f=Fixture::new();let scope=PreferenceStore::scope("monitor-account","cn");let mut camera=devices()[0].clone();camera.model="test.camera.a".into();
@@ -757,6 +929,7 @@ mod tests {
                 scene_ids: vec!["task".into()],
                 hidden_scene_ids: vec![],
             }),
+            home_monitor_position: None,
         };
         let view =
             f.0.change(&scope, "h", change.clone(), &devices(), &room)

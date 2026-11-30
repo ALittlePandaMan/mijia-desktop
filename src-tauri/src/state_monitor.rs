@@ -149,7 +149,7 @@ impl AppState {
         operation: crate::monitor::actions::Operation,
         destination: Option<std::path::PathBuf>,
     ) -> Result<crate::camera::media_control::Reply> {
-        let (_, device) = self
+        let (cloud, device) = self
             .monitor_device(&target)
             .await?;
         if matches!(
@@ -168,6 +168,10 @@ impl AppState {
             did: target.did.clone(),
             exports: self.camera_exports.clone(),
         });
+        let quality = match &operation {
+            crate::monitor::actions::Operation::Quality { quality } => Some(quality.clone()),
+            _ => None,
+        };
         let reply = stream
             .command(
                 &target.home_id,
@@ -180,6 +184,9 @@ impl AppState {
             .await?;
         self.monitor_device(&target).await?;
         self.monitors.route(&target)?;
+        if let Some(quality) = quality.filter(|_| reply.state == "confirmed") {
+            self.remember_camera_quality(&cloud, target.home_id, device, quality).await;
+        }
         Ok(reply)
     }
     pub async fn monitor_screenshot(
@@ -227,9 +234,10 @@ impl AppState {
             PreferenceStore::scope(&cloud.credentials.user_id, &cloud.credentials.region)
         };
         let selected_home = home_id.clone();
-        let excluded = tokio::task::spawn_blocking(move || {
-            Ok::<_, AppError>(PreferenceStore::new()?
-                .view(&scope, &selected_home)?.monitor.excluded_device_ids)
+        let (excluded, preferred) = tokio::task::spawn_blocking(move || {
+            let store = PreferenceStore::new()?;
+            let excluded = store.view(&scope, &selected_home)?.monitor.excluded_device_ids;
+            Ok::<_, AppError>((excluded, store.camera_qualities(&scope)?))
         })
         .await
         .map_err(|_| AppError::new("localPreferences", "本地设置无法读取，请重试。", true))??;
@@ -237,6 +245,8 @@ impl AppState {
             return Err(AppError::stale());
         }
         self.inner.lock().await.check(&home_id, generation)?;
+        #[cfg(feature = "desktop")]
+        for did in &dids { crate::camera_card_preview::release_camera(&home_id, did).await; }
         self.close_camera_sessions().await?;
         let inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
@@ -258,7 +268,7 @@ impl AppState {
                     .ok_or_else(AppError::stale)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.monitors.create(cloud, home, generation, devices)
+        self.monitors.create(cloud, home, generation, devices, &preferred)
     }
     pub async fn read_monitor(
         &self,

@@ -5,7 +5,7 @@ export function selectMcpHome(settings:ApplicationSettings['mcp'],scope:string,h
  if(!selected)settings.excludedHomes.push({scope,homeId});
 }
 export type StartupMonitorTarget=HomeTarget|{scope:string;allHomes:true};
-export interface DesktopOptions{autoCheckUpdates:boolean;monitorSeparateWindow:boolean}
+export interface DesktopOptions{autoCheckUpdates:boolean;monitorSeparateWindow:boolean;monitorSplitLenses?:boolean;silentAutostart?:boolean}
 export interface ApplicationSettings{
  version:1;startupMonitor:boolean;startupHome:StartupMonitorTarget|null;closeToTray:boolean;keepAwake:boolean;
  mcp:{enabled:boolean;localPort:number;excludedHomes:HomeTarget[]};

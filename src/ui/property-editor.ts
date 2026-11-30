@@ -1,4 +1,4 @@
-import {deviceChoiceLabel} from '../device-labels';
+import {deviceChoiceLabel,deviceModeLabel,modeProperty} from '../device-labels';
 import {initialInput} from '../logic';
 import type {Property} from '../types';
 import {element} from './dom';
@@ -9,7 +9,12 @@ type PropertyInput = HTMLInputElement|HTMLButtonElement;
 export function propertyEditorInput(property:Property,id:string,draft?:string,remember?:(value:string)=>void):PropertyInput {
  let input:PropertyInput;
  if(property.valueList||property.format==='bool'){
-  const choices=property.valueList?.map((choice,index)=>({value:String(index),label:deviceChoiceLabel(choice.description,`选项${index+1}`)}))??
+  const mode=modeProperty(property.name,property.description);
+  const choices=property.valueList?.flatMap((choice,index)=>{
+   const label=mode?deviceModeLabel(choice.localizedDescription,choice.description)
+    :deviceChoiceLabel(choice.localizedDescription??choice.description,`选项${index+1}`);
+   return label?[{value:String(index),label}]:[];
+  })??
    [{value:'false',label:'关闭'},{value:'true',label:'开启'}];
   input=dropdownSelect({label:property.description||property.name,className:'control-field',options:[{value:'',label:'请选择',disabled:true},...choices]});
  }else{

@@ -188,6 +188,24 @@ pub fn snapshot(panel: &DevicePanel) -> Option<Snapshot> {
         filters,
     })
 }
+pub(crate) fn is_water_purifier(panel: &DevicePanel) -> bool {
+    crate::capabilities::category(panel.spec_type.as_deref()).as_deref() == Some("water-purifier")
+        || matches!(panel.model.split('.').nth(1), Some("waterpuri" | "waterpurifier"))
+}
+
+pub(crate) fn display_fields(panel: &DevicePanel) -> HashSet<(u32, u32)> {
+    panel.services.iter().flat_map(|service| {
+        service.properties.iter().filter_map(move |property| {
+            let visible = matches!((service.name.as_str(), property.name.as_str()),
+                ("tds-sensor" | "water-purifier", "tds-out")
+                | ("water-purifier", "temperature")
+                | ("filter", "filter-life-level"));
+            (visible && property.siid == service.siid && property.unsupported_reason.is_none())
+                .then_some((property.siid, property.piid))
+        })
+    }).collect()
+}
+
 pub fn refresh(panel: &mut DevicePanel) {
     panel.purifier = snapshot(panel);
 }

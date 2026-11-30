@@ -117,24 +117,7 @@ function entry(label:string,kind:'history'|'pending',open:()=>void):HTMLButtonEl
 }
 
 function emptyState(label='暂无内容',artwork?:()=>HTMLElement):HTMLElement {
-  return element('div','scale-empty',
-    artwork?artwork():element('span','scale-empty-mark',icon('records')),element('p','scale-empty-label',label));
-}
-
-function comparison(record:ScaleMeasurement,previous?:ScaleMeasurement):HTMLElement {
-  const line=element('p','scale-weight-change');
-  const bmi=record.metrics.bmi;
-  if(bmi!=null&&record.adultBmi){
-    const band=bmi<18.5?'偏低':bmi<24?'标准':bmi<28?'偏高':'过高';
-    line.append(element('span','',band));
-  }
-  if(previous){
-    const days=scaleDay(record.timeMs)-scaleDay(previous.timeMs);
-    const reference=days>0?`相比${days}日前`:'相比上次';
-    const delta=Math.round((record.weight-previous.weight)*100)/100;
-    line.append(element('span','',reference+(delta===0?'持平':(delta>0?'上升':'下降')+reading.format(Math.abs(delta))+'kg')));
-  }
-  return line;
+  return element('div','scale-empty',artwork?.(),element('p','scale-empty-label',label));
 }
 
 function overviewContent(state:ScaleHistoryState,artwork:()=>HTMLElement,account?:ScaleAccount):HTMLElement {
@@ -148,8 +131,7 @@ function overviewContent(state:ScaleHistoryState,artwork:()=>HTMLElement,account
     hero.setAttribute('aria-live','polite');
     const project=(record:ScaleMeasurement)=>{
       state.choosePoint(record);
-      const previous=state.recent[state.recent.indexOf(record)+1];
-      hero.replaceChildren(weightDisplay(record.weight),measuredAt(record),comparison(record,previous));
+      hero.replaceChildren(weightDisplay(record.weight),measuredAt(record));
       projectSummary(summary,record,state);
     };
     project(current);
@@ -323,23 +305,12 @@ function historyContent(state:ScaleHistoryState):HTMLElement {
     content.append(other);
   }
   if(state.report?.nextBefore!=null){
-    const more=button('加载更早记录','button scale-report-open',()=>state.next());
+    const more=button('加载更早记录','button scale-report-open',()=>state.loadMore());
     more.dataset.focusKey='scale-next';
     more.disabled=state.loading;
     content.append(more);
   }
   return content;
-}
-
-function pagination(state:ScaleHistoryState):HTMLElement|undefined {
-  if(!state.page&&state.report?.nextBefore==null)return;
-  const previous=button('上一页','button button-small button-secondary',()=>state.previous());
-  const next=button('更早记录','button button-small button-secondary',()=>state.next());
-  previous.disabled=state.loading||state.page===0;
-  next.disabled=state.loading||state.report?.nextBefore==null;
-  previous.dataset.focusKey='scale-previous';
-  next.dataset.focusKey='scale-next';
-  return element('nav','scale-pagination',previous,element('span','','第 '+(state.page+1)+' 页'),next);
 }
 
 const monthKey=(time:number)=>dateKey(new Date(time)).slice(0,7);
@@ -375,8 +346,9 @@ function recordList(state:ScaleHistoryState,pending:boolean):HTMLElement {
   const today=scaleDay(Date.now());
   for(const row of rows){
     const daysAgo=today-scaleDay(row.timeMs);
-    const group=pending?(daysAgo===0?'今天':daysAgo===1?'昨天':'更多'):dateText(row.timeMs);
-    if(group!==lastGroup){content.append(element('h3','scale-record-group',group));lastGroup=group;}
+    const group=pending?(daysAgo===0?'今天':daysAgo===1?'昨天':undefined):dateText(row.timeMs);
+    if(group&&group!==lastGroup)content.append(element('h3','scale-record-group',group));
+    lastGroup=group;
     const value=element('strong','scale-record-weight','体重 '+weight.format(row.weight)+(pending?' kg':'kg'));
     const time=measuredAt(row);
     if(!pending)time.textContent=clockTime.format(row.timeMs);
@@ -392,20 +364,27 @@ function recordList(state:ScaleHistoryState,pending:boolean):HTMLElement {
       content.append(element('label','scale-record-row',copy,check));
     }else {
       const item=button('','scale-record-row',()=>state.showReport(row));
-      item.disabled=state.loading;
       item.dataset.focusKey='scale-record-'+row.key;
       item.append(copy,icon('chevron'));
       content.append(item);
     }
   }
-  if(state.loading&&!state.report)content.append(deviceWait(undefined,'称重记录'));
+  if(state.error){
+    const canRetryBatch=state.report?.nextBefore!=null&&state.error.kind!=='invalidInput';
+    const empty=emptyState(rows.length?'暂时无法加载更早的记录':'暂时无法读取称重记录');
+    const retry=button('重试','button button-secondary',()=>canRetryBatch?state.loadMore():state.refresh());
+    retry.dataset.focusKey='scale-refresh';
+    empty.append(retry);
+    content.append(empty);
+  }
+  else if(state.loading&&!state.report)content.append(deviceWait(undefined,'称重记录'));
+  else if(state.report?.nextBefore!=null){
+    content.append(element('div','scale-record-tail',state.loading?deviceWait(undefined,'更早的称重记录'):null));
+  }
   else if(!rows.length){
-    if(state.error)content.append(emptyState('暂时无法读取称重记录'));
-    else if(!pending)content.append(emptyState('暂无内容'));
+    if(!pending)content.append(emptyState());
     else if(state.report?.nextBefore===null)content.append(element('p','scale-list-end','没有更多数据了'));
   }
-  const pager=pagination(state);
-  if(pager)content.append(pager);
   return content;
 }
 
@@ -449,7 +428,7 @@ export function scalePage(device:Device,state:ScaleHistoryState,artwork:()=>HTML
     view==='pending'?'待认领数据':report&&availableMetrics(report,reportMetrics).length?'测量报告':'称重记录';
   const back=button('','page-icon-button',()=>{if(!state.back())close();},'back');
   back.setAttribute('aria-label','返回');
-  const refresh=state.supported&&state.error&&view!=='report'&&view!=='overview'?button('','page-icon-button',()=>state.refresh(),'refresh'):undefined;
+  const refresh=state.supported&&state.error&&view==='history'?button('','page-icon-button',()=>state.refresh(),'refresh'):undefined;
   if(refresh){
     refresh.setAttribute('aria-label','刷新称重记录');
     refresh.dataset.focusKey='scale-refresh';
@@ -463,6 +442,15 @@ export function scalePage(device:Device,state:ScaleHistoryState,artwork:()=>HTML
     view==='report'&&report?reportContent(report):recordList(state,view==='pending');
   const body=element('div','device-page-scroll scale-content',content);
   body.setAttribute('aria-busy',String(state.loading));
+  if((view==='records'||view==='pending')&&state.report?.nextBefore!=null&&!state.loading&&!state.error){
+    const loadAtEnd=()=>{
+      if(body.isConnected&&state.view===view&&body.clientHeight>0&&body.scrollHeight-body.clientHeight-body.scrollTop<=1)
+        state.loadMore();
+    };
+    body.addEventListener('scroll',loadAtEnd,{passive:true});
+    // An omitted batch can leave too few rows for the user to scroll.
+    requestAnimationFrame(()=>{if(body.scrollHeight<=body.clientHeight)loadAtEnd();});
+  }
   const page=element('section','device-page page-scale scale-view-'+view,header,body);
   page.setAttribute('aria-label',title);
   page.dataset.presentationTemplate='scale';
@@ -473,7 +461,6 @@ export function scalePage(device:Device,state:ScaleHistoryState,artwork:()=>HTML
     const claim=footerButton('认领',()=>claimPicker(claim,state,account),'primary');
     remove.disabled=!state.editable||state.loading||!state.selectedKeys.size;
     claim.disabled=remove.disabled||!state.claimMembers.length;
-    claim.classList.add('action-white-text');
     claim.setAttribute('aria-haspopup','dialog');
     page.append(actionFooter('scale-footer',remove,claim));
   }

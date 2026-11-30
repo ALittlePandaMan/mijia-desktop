@@ -19,13 +19,15 @@ pub struct Runtime {
     pub monitor: AtomicBool,
     pub(crate) detached_monitor: DetachedMonitor,
     hidden: AtomicBool,
+    silent_startup: bool,
     power: Mutex<Option<PowerRequest>>,
 }
 impl Runtime {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
         crate::desktop_idle::Idle::install(app);
         let settings = Arc::new(Store::new()?);
-        let mcp = Self::manage(app, settings);
+        let silent_startup = silent_startup(settings.desktop_options(), std::env::args_os().skip(1));
+        let mcp = Self::manage(app, settings, silent_startup);
         crate::resources::Resources::install(app);
         let _ = rustls::crypto::ring::default_provider().install_default();
         if app.autolaunch().is_enabled().unwrap_or(false) {
@@ -75,7 +77,7 @@ impl Runtime {
         });
         Ok(())
     }
-    pub(crate) fn manage(app: &tauri::AppHandle, settings: Arc<Store>) -> Arc<transport::Manager> {
+    pub(crate) fn manage(app: &tauri::AppHandle, settings: Arc<Store>, silent_startup: bool) -> Arc<transport::Manager> {
         let mcp = transport::Manager::new(app.clone(), settings.clone());
         app.manage(Self {
             settings,
@@ -83,7 +85,8 @@ impl Runtime {
             exiting: AtomicBool::new(false),
             monitor: AtomicBool::new(false),
             detached_monitor: DetachedMonitor::default(),
-            hidden: AtomicBool::new(false),
+            hidden: AtomicBool::new(silent_startup),
+            silent_startup,
             power: Mutex::new(None),
         });
         mcp
@@ -161,6 +164,7 @@ impl Runtime {
             let rt = app.state::<Self>();
             rt.mcp.stop().await;
             rt.detached_monitor.shutdown(&app).await;
+            crate::camera_gallery::reset();
             app.state::<AppState>().finish_camera_sessions().await;
             if install_update {
                 if let Err(_error) = app
@@ -218,6 +222,7 @@ impl Runtime {
                 app.state::<Arc<crate::resources::Resources>>().wake_hint();
             }
             tauri::WindowEvent::Destroyed => {
+                crate::camera_gallery::reset();
                 rt.monitor.store(false, Ordering::Release);
                 crate::desktop_idle::Idle::destroyed(app);
                 app.state::<Arc<crate::resources::Resources>>().forget("main");
@@ -229,6 +234,32 @@ impl Runtime {
     fn keep_background(&self, app: &tauri::AppHandle) -> bool {
         self.settings.get().close_to_tray || self.detached_monitor.label().is_some()
             || app.try_state::<Arc<crate::desktop_widgets::Widgets>>().is_some_and(|w| w.has_pins())
+    }
+}
+
+fn silent_startup(options: crate::app_settings::DesktopOptions, args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    options.silent_autostart && args.into_iter().any(|arg| arg == "--autostart")
+}
+
+#[tauri::command]
+pub fn desktop_silent_startup(window: tauri::WebviewWindow) -> bool {
+    window.label() == "main" && window.state::<Runtime>().silent_startup
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_startup_requires_both_the_login_launch_flag_and_preference() {
+        let enabled = crate::app_settings::DesktopOptions {
+            silent_autostart: true,
+            ..Default::default()
+        };
+        assert!(silent_startup(enabled, ["--autostart".into()]));
+        assert!(!silent_startup(enabled, ["--manual".into()]));
+        assert!(!silent_startup(Default::default(), ["--autostart".into()]));
+        assert!(!silent_startup(enabled, ["--autostart=1".into()]));
     }
 }
 
@@ -287,7 +318,13 @@ pub async fn application_settings(app: tauri::AppHandle) -> Result<Value> {
 }
 #[tauri::command]
 pub async fn change_desktop_option(app: tauri::AppHandle, option: DesktopOption, enabled: bool) -> Result<Value> {
-    app.state::<Runtime>().settings.change_desktop_option(option, enabled)?;
+    let runtime = app.state::<Runtime>();
+    runtime.settings.change_desktop_option(option, enabled)?;
+    if matches!(option, DesktopOption::MonitorSplitLenses) {
+        if let Some(label) = runtime.detached_monitor.label() {
+            let _ = app.emit_to(label.as_str(), "desktop-monitor-split-lenses", enabled);
+        }
+    }
     application_settings(app).await
 }
 #[tauri::command]

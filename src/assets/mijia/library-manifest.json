@@ -131,6 +131,11 @@
       "id": "e593ae8b6fd769597ea9d38961f3babb830581da3e5e6e195c6e4be5b8144e46",
       "source": "1013486-v167/plugin.zip",
       "bytes": 2702650
+    },
+    {
+      "id": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "source": "SmartHome-official-DB.apk",
+      "bytes": 285877346
     }
   ],
   "images": [
@@ -6944,6 +6949,23 @@
         0,
         160,
         160
+      ]
+    },
+    {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",
+      "file": "library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp",
+      "sha256": "a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd",
+      "bytes": 2362,
+      "size": [
+        168,
+        168
+      ],
+      "alphaBounds": [
+        25,
+        25,
+        143,
+        143
       ]
     }
   ],

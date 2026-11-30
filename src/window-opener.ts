@@ -25,8 +25,10 @@ function rail(service:Service,channel?:string){
   const position=percent(detailProperty(service,'current-position'+suffix));
   const online=channel?booleanValue(detailProperty(service,'online'+suffix))===true:true;
   return {siid:service.siid,channel,online,motor:motor&&validChoices(motor)?motor:undefined,
-    target:target?.access.includes('read')?target:undefined,position,status:detailProperty(service,'status')};
+    target:target?.access.includes('read')?target:undefined,position,status:detailProperty(service,'status'+suffix),
+    journey:detailProperty(service,'whole-journey-time'+suffix)};
 }
+export type WindowOpenerRail=ReturnType<typeof rail>;
 
 export function windowOpenerRails(panel:DevicePanel|undefined,serviceId?:number|null){
   if(!panel||capabilityCategory(panel.specType)!=='window-opener')return [];
@@ -66,4 +68,11 @@ export function openingPositionInput(
   if(value===undefined||value<min||value>max)return target;
   const index=(value-min)/step;
   return Math.abs(index-Math.round(index))<1e-7?position:target;
+}
+
+export function openingLimit(rail:WindowOpenerRail,meaning:CurtainCommand|undefined):number|undefined {
+  if(meaning!=='open'&&meaning!=='close')return;
+  const range=(rail.position??rail.target)?.valueRange;
+  const limit=meaning==='open'?100:0;
+  if(range?.[meaning==='open'?1:0]===limit)return limit;
 }

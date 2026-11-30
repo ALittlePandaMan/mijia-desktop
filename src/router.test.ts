@@ -1,5 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {routerModel,routerPageEligible,routerPublicSpeed,routerSpeed,RouterState} from './router';
+import {routerModel,routerPageEligible,routerPublicSpeed,routerSpeed,routerSpeedReading,RouterState} from './router';
 import type {Device,DeviceContext,DevicePanel,Property,RouterReport} from './types';
 const context:DeviceContext={homeId:'home',generation:1,did:'router-fixture'};
 const report:RouterReport={did:context.did,model:routerModel,fetchedAt:1,network:'ok',uploadBps:0,downloadBps:1918,wifi7:true,warnings:[]};
@@ -19,6 +19,10 @@ describe('verified router projection and read lifecycle',()=>{
    expect(routerPublicSpeed(panel([upload,download]),'up')).toBe(120000);
    expect(routerPublicSpeed(panel([upload,download]),'down')).toBe(0);
    expect(routerPublicSpeed(panel([{...upload,unit:undefined}]),'up')).toBeUndefined();
+   expect(routerSpeedReading(null,panel([{...upload,unit:undefined,value:2.5}]),'up')).toEqual({value:'2.5',unit:''});
+   expect(routerSpeedReading(null,panel([{...upload,unit:'none',value:0}]),'up')).toEqual({value:'0',unit:''});
+   expect(routerSpeedReading(null,panel([{...upload,unit:'kbps',value:8}]),'up')).toEqual({value:'1',unit:'KB/S'});
+   expect(routerSpeedReading(480,panel([upload]),'up')).toEqual({value:'480',unit:'B/S'});
    expect(routerPublicSpeed(panel([{...upload,code:-1}]),'up')).toBeUndefined();
    expect(routerPublicSpeed(panel([upload,{...upload,piid:4}]),'up')).toBeUndefined();
  });

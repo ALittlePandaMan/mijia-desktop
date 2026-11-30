@@ -6,6 +6,9 @@ import {cardSize,type CardSize} from './card-size';
 
 export interface LocalPreferences {
   monitorAllHomes?:boolean;
+  cameraGroupAllHomes?:boolean;
+  homeMonitorHidden?:boolean;
+  homeMonitorPosition?:number;
   cardSizes?:Record<string,CardSize>;
   roomCardSizes?:Record<string,Record<string,CardSize>>;
   hideOffline: boolean;
@@ -21,10 +24,11 @@ export interface LocalPreferences {
 }
 export type PreferenceChange =
   | {operation:'setCardSize';roomId:string;did:string;size:CardSize}
-  | {operation:'setCardLayout';roomId:string;deviceIds:string[];cardSizes:Record<string,CardSize>;scenes?:SceneShortcutLayout}
+  | {operation:'setCardLayout';roomId:string;deviceIds:string[];cardSizes:Record<string,CardSize>;scenes?:SceneShortcutLayout;homeMonitorPosition?:number}
   | {operation:'setSceneShortcuts';roomId:string;sceneIds:string[];hiddenSceneIds:string[]}
   | { operation:'setCameraPrimaryLens';did:string;lensId:number }
   | { operation: 'setHideOffline' | 'setDragLocked' | 'setSplitSwitches'; value: boolean }
+  | { operation: 'setHomeMonitorHidden' | 'setCameraGroupAllHomes'; value:boolean }
   | { operation: 'setMonitorEnabled' | 'setMonitorAllHomes'; value:boolean }
   | { operation: 'setMonitorExcluded'; did:string; excluded:boolean }
   | { operation: 'setHidden' | 'setHomeHidden'; did: string; hidden: boolean }
@@ -54,9 +58,16 @@ function projectRoomCardSizes(view: LocalPreferences, roomId: string, sizes: Rec
 export function projectPreferences(view: LocalPreferences, change: PreferenceChange): LocalPreferences {
   switch (change.operation) {
     case 'setCardSize': return projectRoomCardSizes(view,change.roomId,{[change.did]:change.size});
-    case 'setCardLayout': return {...projectRoomCardSizes(view,change.roomId,change.cardSizes),roomOrders:{...view.roomOrders,[change.roomId]:[...change.deviceIds]},...(change.scenes?{sceneShortcuts:{...view.sceneShortcuts,[change.roomId]:change.scenes}}:{})};
+    case 'setCardLayout': return {
+      ...projectRoomCardSizes(view,change.roomId,change.cardSizes),
+      roomOrders:{...view.roomOrders,[change.roomId]:[...change.deviceIds]},
+      ...(change.scenes?{sceneShortcuts:{...view.sceneShortcuts,[change.roomId]:change.scenes}}:{}),
+      ...(change.homeMonitorPosition===undefined?{}:{homeMonitorPosition:change.homeMonitorPosition}),
+    };
     case 'setSceneShortcuts': return {...view,sceneShortcuts:{...view.sceneShortcuts,[change.roomId]:{sceneIds:[...change.sceneIds],hiddenSceneIds:[...change.hiddenSceneIds]}}};
     case 'setCameraPrimaryLens': return {...view,cameraPrimaryLenses:{...view.cameraPrimaryLenses,[change.did]:change.lensId}};
+    case 'setHomeMonitorHidden': return {...view,homeMonitorHidden:change.value};
+    case 'setCameraGroupAllHomes': return {...view,cameraGroupAllHomes:change.value};
     case 'setMonitorAllHomes': return {...view,monitorAllHomes:change.value};
     case 'setMonitorEnabled': return {...view,monitor:{excludedDeviceIds:[],...view.monitor,enabled:change.value}};
     case 'setMonitorExcluded': {const current=view.monitor??{enabled:false,excludedDeviceIds:[]};return {...view,monitor:{...current,excludedDeviceIds:change.excluded?[...new Set([...current.excludedDeviceIds,change.did])]:current.excludedDeviceIds.filter(id=>id!==change.did)}};}
@@ -66,7 +77,7 @@ export function projectPreferences(view: LocalPreferences, change: PreferenceCha
     case 'setHidden': return { ...view, hiddenDeviceIds: change.hidden ? [...new Set([...view.hiddenDeviceIds, change.did])] : view.hiddenDeviceIds.filter(id => id !== change.did) };
     case 'setHomeHidden': return { ...view, homeHiddenDeviceIds: change.hidden ? [...new Set([...(view.homeHiddenDeviceIds ?? []), change.did])] : (view.homeHiddenDeviceIds ?? []).filter(id => id !== change.did) };
     case 'setOrder': return { ...view, roomOrders: { ...view.roomOrders, [change.roomId]: [...change.deviceIds] } };
-    case 'resetOrder': return { ...view, roomOrders: {} };
+    case 'resetOrder': return { ...view, roomOrders: {}, homeMonitorPosition:0 };
   }
 }
 

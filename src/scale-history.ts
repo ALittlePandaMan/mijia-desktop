@@ -27,7 +27,6 @@ export type ScaleMeasurement = {
   timeMs: number;
   weight: number;
   metrics: Partial<Record<keyof typeof scaleMetrics,number>>;
-  adultBmi?: boolean;
 };
 export type ScaleMember = {id: string; name: string; icon?: string};
 export type ScaleSource='memberCloud'|'deviceHistory'|'deviceReading'|'unavailable';
@@ -94,11 +93,10 @@ export function scaleMonthEnd(month:string,now=Date.now()):number|undefined {
   return Math.min(now,new Date(year,index,1).getTime()-1);
 }
 
-/** The only retained records are the current member's latest and visible pages. */
+/** Keep the latest readings and the pages loaded in the current view, scoped to one member. */
 export class ScaleHistoryState {
   private scope?: {context: DeviceContext; model: string};
   private serial = 0;
-  private cursors: (number|undefined)[] = [undefined];
   private recentReady=false;
   private overviewPoint?:string;
   private readonly historyPoints=new Map<ScaleMetric,string>();
@@ -112,7 +110,6 @@ export class ScaleHistoryState {
   latestWeight?:number;
   otherMetricsOpen=false;
   report?: ScaleHistory;
-  page = 0;
   loading = false;
   error?: AppError;
   mutationError?: AppError;
@@ -128,20 +125,20 @@ export class ScaleHistoryState {
 
   get supported():boolean { return !!this.scope&&this.source!=='unavailable'; }
   get historyAvailable():boolean { return this.source==='memberCloud'||this.source==='deviceHistory'; }
-  private get recordAction():ScaleRecordChange|undefined {
-    if(this.source==='memberCloud'&&this.memberId!==undefined&&this.view==='pending'&&this.report?.pendingEditable)return this.changePending;
+  get editable():boolean {
+    return this.view==='pending'&&this.source==='memberCloud'&&this.memberId!==undefined&&
+      this.report?.pendingEditable===true&&!!this.changePending;
   }
-  get editable():boolean { return !!this.recordAction; }
   get claimMembers():ScaleMember[] {
     const ids=this.report?.pendingClaimMemberIds;
     return this.view==='pending'&&this.editable&&ids?this.members.filter(member=>ids.includes(member.id)):[];
   }
   get activeMember():ScaleMember|undefined { return this.members.find(member=>member.id===this.memberId); }
 
-  open(context:DeviceContext,model:string):void {
+  open(context:DeviceContext,model:string):Promise<void> {
     this.close();
     this.scope={context,model};
-    void this.load(0);
+    return this.load();
   }
 
   close():void {
@@ -166,7 +163,7 @@ export class ScaleHistoryState {
     this.recordsMonth=undefined;
     this.resetOverview();
     this.resetPages();
-    void this.load(0);
+    void this.load();
   }
 
   refresh():void {
@@ -178,7 +175,7 @@ export class ScaleHistoryState {
     }
     // A refresh of the same member can show their last reading while the new page loads.
     this.resetPages();
-    void this.load(0);
+    void this.load();
   }
 
   show(view:'history'|'pending'):void {
@@ -201,7 +198,7 @@ export class ScaleHistoryState {
   }
 
   showReport(record:ScaleMeasurement):void {
-    if(this.loading||this.view!=='overview'&&this.view!=='records'&&this.view!=='history')return;
+    if(this.view!=='records'&&(this.loading||this.view!=='overview'&&this.view!=='history'))return;
     const rows=this.view==='overview'?this.recent:this.report?.records;
     if(!rows?.includes(record))return;
     this.reportBack=this.view;
@@ -222,7 +219,7 @@ export class ScaleHistoryState {
     else {
       this.view='overview';
       this.resetPages();
-      if(this.scope&&!this.recentReady){void this.load(0);return true;}
+      if(this.scope&&!this.recentReady){void this.load();return true;}
     }
     this.changed();
     return true;
@@ -249,7 +246,7 @@ export class ScaleHistoryState {
   }
 
   selectRecord(key:string,selected:boolean):void {
-    if(this.view!=='pending'||!this.editable||this.loading||!this.report?.records.some(record=>record.key===key))return;
+    if(!this.editable||this.loading||!this.report?.records.some(record=>record.key===key))return;
     if(selected)this.selectedKeys.add(key);
     else this.selectedKeys.delete(key);
     this.mutationError=undefined;
@@ -257,8 +254,8 @@ export class ScaleHistoryState {
   }
 
   async mutateSelection(kind:ScaleRecordUpdate['kind'],targetMemberId?:string):Promise<void> {
-    const scope=this.scope,memberId=this.memberId,change=this.recordAction;
-    if(this.loading||!scope||!change||!memberId||!this.selectedKeys.size)return;
+    const scope=this.scope,memberId=this.memberId,change=this.changePending;
+    if(!this.editable||this.loading||!scope||!change||!memberId||!this.selectedKeys.size)return;
     if(kind==='claim'&&!this.claimMembers.some(member=>member.id===targetMemberId))return;
     const records=this.report?.records.filter(row=>this.selectedKeys.has(row.key)).map(({key,timeMs})=>({key,timeMs}));
     if(!records?.length)return;
@@ -276,34 +273,27 @@ export class ScaleHistoryState {
       this.failed(failure);
     }
     if(serial!==this.serial)return;
-    if(kind!=='remove')this.resetOverview();
+    if(kind==='claim')this.resetOverview();
     this.resetPages();
     this.mutationError=failure;
-    await this.load(0);
+    await this.load();
   }
 
-  previous():void {
-    if(!this.loading&&this.page>0)void this.load(this.page-1);
-  }
-
-  next():void {
+  loadMore():void {
     const before=this.report?.nextBefore;
-    if(this.loading||before==null)return;
-    this.cursors[this.page+1]=before;
-    void this.load(this.page+1);
+    if(this.loading||before==null||this.view==='overview'||this.view==='report')return;
+    void this.load(before);
   }
 
   private loadFirstPage():void {
     this.resetPages();
-    if(this.scope&&(this.historyAvailable||!this.recentReady))void this.load(0);
+    if(this.scope&&(this.historyAvailable||!this.recentReady))void this.load();
     else this.changed();
   }
 
   private resetPages():void {
     ++this.serial;
     this.report=undefined;
-    this.cursors=[undefined];
-    this.page=0;
     this.historyPoints.clear();
     this.reportRecord=undefined;
     this.selectedKeys.clear();
@@ -319,24 +309,24 @@ export class ScaleHistoryState {
     this.overviewPoint=undefined;
   }
 
-  private async load(page:number):Promise<void> {
+  private async load(cursor?:number):Promise<void> {
     const scope=this.scope;
     if(!scope)return;
     const serial=++this.serial;
     const memberId=this.memberId,view=this.view;
     const ranged=view==='history';
-    let before=this.cursors[page]??(ranged?Math.min(this.range.end,Date.now()):
+    let before=cursor??(ranged?Math.min(this.range.end,Date.now()):
       view==='records'&&this.recordsMonth?scaleMonthEnd(this.recordsMonth):undefined);
-    let previous=ranged&&page>0?this.report:undefined;
+    let previous=cursor===undefined?undefined:this.report;
+    const appending=previous!==undefined;
     const current=()=>serial===this.serial&&this.scope===scope;
     this.loading=true;
     this.error=undefined;
     this.changed();
     try {
-      // A yearly range can contain hundreds of readings. Show the first page
-      // immediately, then continue serially within a bounded request budget.
+      // The chart reads a bounded range. Scrolling a record list reads one batch at a time.
       const days=scaleDay(this.range.end)-scaleDay(this.range.start)+1;
-      const pageBudget=Math.min(24,Math.max(3,Math.ceil(days/scalePageSize)+1));
+      const pageBudget=ranged?Math.min(24,Math.max(3,Math.ceil(days/scalePageSize)+1)):1;
       let report:ScaleHistory;
       const collected=new Map((previous?.records??[]).map(row=>[row.key,row]));
       let omitted=previous?.omitted??0;
@@ -358,7 +348,7 @@ export class ScaleHistoryState {
           report.nextBefore!==null&&(!Number.isSafeInteger(report.nextBefore)||before!==undefined&&report.nextBefore>=before)){
           throw {kind:'protocol',message:'暂未取得有效的测量记录。',retryable:true} satisfies AppError;
         }
-        if(!ranged)break;
+        if(!ranged&&!appending)break;
         for(const row of report.records)collected.set(row.key,row);
         omitted+=report.omitted;
         if(report.nextBefore===null||batch+1===pageBudget){
@@ -378,7 +368,6 @@ export class ScaleHistoryState {
       this.memberId=report.memberId??undefined;
       this.members=report.members;
       this.report=report;
-      this.page=page;
       this.source=report.source;
       this.compositionSupported ||= report.compositionSupported === true || report.records.some(row=>Object.keys(row.metrics).length>0);
       this.pendingSupported=report.pendingSupported;
@@ -389,12 +378,11 @@ export class ScaleHistoryState {
         this.latestWeight=deviceReading&&latest!==undefined&&Number.isFinite(latest)&&latest>0?latest:undefined;
         this.recentReady=true;
       }
-      this.selectedKeys.clear();
-      this.cursors.length=page+1;
+      if(!appending)this.selectedKeys.clear();
     } catch(error) {
       if(!current())return;
       if(view==='overview')this.resetOverview();
-      if(!ranged)this.report=undefined;
+      if(!ranged&&!appending)this.report=undefined;
       this.error=normalizeError(error);
       this.failed(this.error);
     } finally {

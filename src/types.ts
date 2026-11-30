@@ -60,7 +60,7 @@ export interface HomeSnapshot {
 
 export type HomeCardIntent = 'on'|'off'|'open'|'close'|'pause';
 export type CurtainOpening='single-left'|'single-right'|'double';
-export interface CardControl {fieldId?:string;id:string;kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position';curtainOpening?:CurtainOpening;label:string;value:Json|null;state?:string|null;enabled:boolean;readBlocked?:boolean;reason:string|null;options:{label:string;value:Json}[];range:{min:number;max:number;step:number;unit:string}|null;pending?:'sending'|'uncertain';message?:string;error?:string}
+export interface CardControl {fieldId?:string;id:string;kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position'|'sensor-reading';curtainOpening?:CurtainOpening;label:string;value:Json|null;state?:string|null;readingUnit?:string;hourlyReading?:{time:number;low:number;high:number};enabled:boolean;readBlocked?:boolean;reason:string|null;options:{label:string;value:Json}[];range:{min:number;max:number;step:number;unit:string}|null;pending?:'sending'|'uncertain';message?:string;error?:string}
 export interface HomeCardPresentation {did:string;templateId:string;revision:number;observedAt?:number;headerControl:string|null;rows:string[][];controls:CardControl[];projections?:{controlId:string;value:Json;effects?:{fieldId:string;value:Json}[];controls:{id:string;enabled:boolean;value:Json|null;label:string}[]}[]}
 export interface PresentationUpdate {did:string;revision:number;presentation:HomeCardPresentation|null}
 export interface CardConfirmation {templateId:string;revision:number;observedAt:number;control:CardControl;reading:Json}
@@ -171,6 +171,8 @@ export interface DeviceContext {
   homeId: string;
   generation: number;
   did: string;
+  /** Main-window camera gallery lease, bound to one authorized member. */
+  galleryId?: string;
 }
 
 export interface LightFavorite {

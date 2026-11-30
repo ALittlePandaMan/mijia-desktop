@@ -1,11 +1,19 @@
 import {describe,it,expect,vi} from 'vitest';
-import {MonitorCatalogController,selectedMonitorMembers,type MonitorCatalog} from './monitor-catalog';
+import {cameraGroupMembers,MonitorCatalogController,selectedMonitorMembers,type MonitorCatalog} from './monitor-catalog';
 import type {Device,Home} from './types';
 const home=(id:string):Home=>({id,name:id,ownerId:'owner',rooms:[],shared:false});
 const device=(did:string,readOnly=false)=>({did,name:'同名摄像头',model:'test.camera.a',online:true,roomName:'客厅',sharedReadOnly:readOnly})as Device;
 const fixture=():MonitorCatalog=>({scope:'account',generation:3,allHomes:true,incomplete:false,homes:[{home:home('a'),devices:[device('1',true),device('2')],excludedDeviceIds:['2']},{home:home('b'),devices:[device('1'),device('3')],excludedDeviceIds:[]}]});
 const deferred=<T>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return{promise,resolve};};
 describe('whole-household monitor selection',()=>{
+ it('shows every accessible camera once for manual use, preserving the source home and offline state',()=>{
+  const view=fixture();view.homes[0].devices[1].online=false;
+  const rows=cameraGroupMembers(view);
+  expect(rows.map(row=>[row.home.id,row.device.did])).toEqual([['a','1'],['a','2'],['b','3']]);
+  expect(rows[0].device.sharedReadOnly).toBe(true);expect(rows[1].device.online).toBe(false);
+  view.homes[0].error={message:'unavailable'};
+  expect(cameraGroupMembers(view).map(row=>row.home.id)).toEqual(['b','b']);
+ });
  it('keeps household exclusions, deduplicates DID and keeps the first selected source permissions',()=>{
   const view=fixture();const members=selectedMonitorMembers(view);expect(members.map(m=>[m.home.id,m.device.did])).toEqual([['a','1'],['b','3']]);expect(members[0].device.sharedReadOnly).toBe(true);
   view.homes[0].excludedDeviceIds.push('1');expect(selectedMonitorMembers(view)[0].home.id).toBe('b');
@@ -17,6 +25,12 @@ describe('whole-household monitor selection',()=>{
  });
  it('rejects a late old-account directory',async()=>{
   const pending=deferred<MonitorCatalog>();const state=new MonitorCatalogController(()=>{},{load:()=>pending.promise,change:vi.fn()});state.setAccount('account');const loading=state.load();state.setAccount('next');pending.resolve(fixture());await loading;expect(state.data).toBeUndefined();expect(state.loading).toBe(false);
+ });
+ it('does not publish a mismatched account or start another read on each render',async()=>{
+  const load=vi.fn(async()=>fixture());
+  const state=new MonitorCatalogController(()=>state.loadIfDue(),{load,change:vi.fn()});
+  state.setAccount('another');await state.load();state.loadIfDue();
+  expect(load).toHaveBeenCalledTimes(1);expect(state.data).toBeUndefined();expect(state.error).toBeTruthy();
  });
  it('projects exclusions immediately and ordered saves do not overwrite a newer choice',async()=>{
   const writes:ReturnType<typeof deferred<MonitorCatalog>>[]=[],change=vi.fn(()=>{const write=deferred<MonitorCatalog>();writes.push(write);return write.promise;});

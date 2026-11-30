@@ -1,4 +1,5 @@
 import {adjustableWaterTemperature,waterHeatingBindings,type WaterHeatingCategory} from '../water-heating';
+import {applianceModeLabel} from '../cooking';
 import {waterHeatingFrame} from './bathroom-page';
 import {numericValue} from '../panel-layout';
 import {missingReadingText} from '../logic';
@@ -10,24 +11,26 @@ const teaModes:Record<string,string>={'keep warm':'保温',boiled:'烧水','stro
 
 export function waterHeatingPage(p:{device:Device;panel?:DevicePanel;category:WaterHeatingCategory;
   artwork:()=>HTMLElement;back:()=>void;control:(node:ControlNode)=>HTMLElement}):HTMLElement {
-  const {power,target,warm,soaking,mode,current}=waterHeatingBindings(p.panel,p.category);
+  const {power,target,warm,mode}=waterHeatingBindings(p.panel,p.category);
+  const healthPot=p.category==='health-pot';
   const cards:HTMLElement[]=[];
   if(power)cards.push(p.control({name:'Power',props:{...power,label:'电源',openLabel:'开启',closeLabel:'关闭'}}));
-  if(current)cards.push(p.control({name:'Status',props:{property:current,label:'当前水温',unit:'℃'}}));
-  if(mode)cards.push(p.control({name:'Selector',props:{property:mode,label:'模式',showValue:true,
-    choiceLabel:description=>mode.valueList?.find(option=>option.description===description)?.localizedDescription??
-      (p.category==='teabar'?teaModes[description.trim().toLowerCase()]:undefined)??description}}));
+  if(mode)cards.push(p.control({name:'Selector',props:{property:mode,label:'模式',choiceLabel:(description,choice)=>
+    healthPot?applianceModeLabel(description,choice?.localizedDescription)
+      :choice?.localizedDescription??teaModes[description.trim().toLowerCase()]??description}}));
   const addTemperature=(property:Property|undefined,label:string)=>{
     if(!property)return;
     const value=p.device.online?numericValue(property):undefined;
     if(p.category==='water-dispenser'||!adjustableWaterTemperature(property)){
-      cards.push(p.control({name:'Status',props:{label,unit:'℃',displayValue:value===undefined?missingReadingText:String(value)}}));
-    }else if(property.valueList)cards.push(p.control({name:'Selector',props:{property,label,showValue:true,
+      if(!healthPot)cards.push(p.control({name:'Status',props:{label,unit:'℃',displayValue:value===undefined?missingReadingText:String(value)}}));
+    }else if(healthPot&&property.valueList){
+      if(property.valueList.length>1)cards.push(p.control({name:'Slider',props:{property,label,unit:'℃',discrete:true,
+        choiceLabel:description=>`${property.valueList!.find(v=>v.description===description)?.value??''}℃`}}));
+    }else if(property.valueList)cards.push(p.control({name:'Selector',props:{property,label,
       choiceLabel:description=>`${property.valueList!.find(v=>v.description===description)?.value??''}℃`}}));
     else cards.push(p.control({name:'Slider',props:{property,label,unit:'℃',style:'temperature'}}));
   };
   addTemperature(target,p.category==='teabar'?'沸点设置':'目标温度');
   addTemperature(warm,'保温温度');
-  addTemperature(soaking,'泡煮温度');
   return waterHeatingFrame(p,p.category,cards);
 }

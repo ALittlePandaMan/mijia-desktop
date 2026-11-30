@@ -7,6 +7,7 @@ import {purifierSetting,purifierSettingReason,purifierModes,type PurifierSetting
 import {element,button} from './dom';
 import {icon} from '../icons';
 import {modeCard} from './mode-card';
+import {isReadableValue} from '../panel-layout';
 import type {PurifierOptions} from '../purifier-options';
 interface Props{device:Device;panel:DevicePanel;view:PurifierView;cached:boolean;busy:boolean;back:()=>void;open:(page:'pipeline'|'water-mode'|'compatibility'|'guide')=>void;changed:()=>void;write:(property:Property,value:Json)=>void;refresh:()=>void;error?:string;options?:PurifierOptions;push?:(enabled:boolean)=>void}
 export function purifierSettingsPage(p:Props):HTMLElement{
@@ -33,7 +34,8 @@ export function purifierSettingsPage(p:Props):HTMLElement{
  }else if(p.view.page==='water-mode'){
   const hero=element('div','purifier-mode-intro');hero.innerHTML='<svg viewBox="0 0 360 360" aria-hidden="true"><g fill="#8adff3"><circle cx="216" cy="64" r="52"/><circle cx="98" cy="125" r="38"/><circle cx="164" cy="207" r="30"/><circle cx="262" cy="230" r="22"/><circle cx="120" cy="298" r="15"/></g></svg>';
   hero.append(element('p','','无陈水模式通过用直饮水浸泡、冲洗滤芯，可以延长滤芯寿命、降低初始出水TDS。'));body.append(hero);
-  const disabled=reason('water-mode'),value=prop('water-mode')?.value;
+  const disabled=reason('water-mode'),modeProperty=prop('water-mode');
+  const value=isReadableValue(modeProperty)?modeProperty.value:undefined;
   const choices=modeCard('无陈水模式',purifierModes.map(mode=>({
    label:mode.title,graphic:icon('droplet'),selected:mode.value===value,focusKey:`purifier-mode-${mode.value}`,
    press:disabled?undefined:()=>submit('water-mode',mode.value),

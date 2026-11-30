@@ -24,7 +24,7 @@ export function hasMediaFrame(video?:HTMLVideoElement):boolean{
 export function softwareSurface(video:HTMLVideoElement):SoftwareSurface|undefined{return surfaces.get(video);}
 export function mediaSource(video:HTMLVideoElement):CanvasImageSource{return surfaces.get(video)?.canvas??video;}
 export function mediaContext(video:HTMLVideoElement):DeviceContext|undefined{return contexts.get(video)?.();}
-export function setMediaContext(video:HTMLVideoElement,context:()=>DeviceContext|undefined):void{contexts.set(video,context);}
+export function setMediaContext(video:HTMLVideoElement,context:()=>DeviceContext&{previewLeaseId?:string}|undefined):void{contexts.set(video,context);}
 export function attachSurface(video:HTMLVideoElement,surface:SoftwareSurface):void{surfaces.get(video)?.dispose();surfaces.set(video,surface);}
 export function detachSurface(video:HTMLVideoElement,surface?:SoftwareSurface):void{const current=surfaces.get(video);if(current&&(!surface||surface===current)){surfaces.delete(video);current.dispose();}}
 let serial=0;

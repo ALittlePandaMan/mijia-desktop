@@ -33,6 +33,8 @@ async function useAppMenu(){
  Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback(){return ++callback;},invoke(name:string,args:{did?:string}){if(name==='home_card_large_available')return Promise.resolve(args.did==='a'||args.did==='f');return new Promise(()=>{});}}});
  const {App}=await import('../src/main');const owner=Object.create(App.prototype)as Record<string,any>;appOwner=owner;
  owner.transport=api;
+ owner.application={data:null};
+ owner.cameraCards=new Map();
  const initial:LocalPreferences={cardSizes:{},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
  savedPreferences=initial;
  const preferences=new PreferenceOperations(async change=>{preferenceWrites.push(change);const fail=failNextSave;failNextSave=false;await new Promise(resolve=>setTimeout(resolve,saveDelay));if(fail)throw{kind:'localPreferences',message:'模拟保存失败'};savedPreferences=projectPreferences(savedPreferences!,change);return savedPreferences;},change=>owner.preferenceChanged(change));preferences.reset(initial);

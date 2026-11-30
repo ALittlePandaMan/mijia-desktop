@@ -20,6 +20,7 @@ const {signal}=lifetime;
 const revisions=new ResourceRevisions();
 let opening=false, lastRead=0, minimized=false, nativeBackground:boolean|undefined, covered=false;
 let catalog:MonitorCatalog|undefined,selectedHome:string|null|undefined,allowAll=false;
+let splitSettingsRevision=0;
 const exit=()=>{if(isTauri())void getCurrentWindow().close().catch(()=>{});};
 const status=element('main','monitor-empty monitor-window-status');
 status.setAttribute('role','status');
@@ -44,12 +45,14 @@ async function load(force=false,homeId=selectedHome):Promise<void>{
  const switching=selectedHome!==undefined&&homeId!==selectedHome;
  if(opening||signal.aborted||switching&&!wall.canSwitchHome)return;
  opening=true;
+ const splitRevision=splitSettingsRevision;
  syncHomePicker();
  try{
-  const view=await readMonitorCatalog(force,homeId??undefined);
+  const view=await readMonitorCatalog(force,homeId);
   if(signal.aborted||switching&&!wall.canSwitchHome)return;
   if(catalog&&view.scope!==catalog.scope){exit();return;}
-  if(!catalog)allowAll=view.allHomes;
+  if(splitRevision===splitSettingsRevision)wall.setSplitLenses(view.splitLenses===true);
+  allowAll ||= view.allHomes;
   catalog=view;
   selectedHome=homeId===undefined?(view.allHomes?null:view.homes[0]?.home.id??null):homeId;
   lastRead=Date.now();
@@ -116,7 +119,11 @@ if(isTauri()){
   minimized=payload.minimized||!payload.visible;
   syncVisibility();
  },{target:label}));
+ subscribe(listen<string|null>('desktop-monitor-select-home',({payload})=>{void load(false,payload);},{target:label}));
  subscribe(listen<string>('desktop-monitor-focus-camera',({payload})=>wall.focusDevice(payload),{target:label}));
+ subscribe(listen<boolean>('desktop-monitor-split-lenses',({payload})=>{
+  ++splitSettingsRevision;wall.setSplitLenses(payload===true);
+ },{target:label}));
  void invoke<ResourceState>('desktop_resource_snapshot').then(acceptResources).catch(()=>{});
  showStatus('正在读取摄像头…');
  void load();

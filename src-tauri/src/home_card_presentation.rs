@@ -1,6 +1,7 @@
 //! Audited APK main-card templates. Only the bound, server-selected controls
 //! are exported; renderer requests never carry raw MIoT addresses.
 use super::*;
+use crate::history::{self, HourlyReading};
 use sha2::{Digest, Sha256};
 use std::sync::{OnceLock, atomic::Ordering};
 use std::time::Instant;
@@ -52,6 +53,10 @@ pub struct CardControl {
     pub label: String,
     pub value: Option<Value>,
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading_unit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hourly_reading: Option<HourlyReading>,
     pub enabled: bool,
     pub read_blocked: bool,
     pub reason: Option<String>,
@@ -121,6 +126,10 @@ pub(super) struct CachedPresentation {
     at: Instant,
     pub(super) physical: String,
     update: PresentationUpdate,
+}
+pub(super) struct CachedSensorHours {
+    expires: Instant,
+    readings: [Option<HourlyReading>; 2],
 }
 pub(super) struct RequestRecord {
     at: Instant,
@@ -329,6 +338,7 @@ fn compile_supplemental(device: &Device, panel: &DevicePanel, urn: &str, categor
     let template = digest(&("standard-large-v1", urn, crate::widget_layout::device_fingerprint(device), fields));
     let mut controls = Vec::new();
     let mut rows = Vec::new();
+    let sensor_addresses = history::sensor_addresses(device, panel);
     let mut make = |p: &Property, kind, title: &'static str, unit: &str, dependency: Option<(&Property, Value)>| {
         let id = digest(&(&template, p.siid, p.piid));
         let (dependencies, operations) = dependency.map_or_else(|| (vec![], vec![]), |(dep, value)| {
@@ -340,6 +350,7 @@ fn compile_supplemental(device: &Device, panel: &DevicePanel, urn: &str, categor
             appearance: match kind {
                 4 => Some("temperature"),
                 5 if curtain => Some("curtain-position"),
+                READING if sensor_addresses.is_some_and(|addresses| addresses.contains(&(p.siid, p.piid))) => Some("sensor-reading"),
                 _ => None,
             },
             curtain_opening: curtain.then(|| curtain_opening_property(panel, p.siid)).flatten().cloned(),
@@ -446,7 +457,7 @@ fn readable(p: &Property) -> bool {
     p.unsupported_reason.is_none() && p.access.iter().any(|a| a == "read")
 }
 
-fn display_unit(p: &Property) -> &str {
+fn display_unit(p: &Property) -> &'static str {
     match p.unit.as_deref() {
         Some("celsius") => "℃", Some("percentage" | "percent") => "%", Some("minutes") => " 分钟",
         Some("seconds") => " 秒", Some("ppm") => " ppm", Some("mg/m3") => " mg/m³",
@@ -709,11 +720,19 @@ fn label(text: &str) -> String {
     }
     .into()
 }
+fn valid_control_reading(c: &ControlPlan, value: &Value) -> bool {
+    let property = &c.gate.primary;
+    if c.appearance == Some("sensor-reading") {
+        return value.as_f64().is_some_and(|value| history::valid_sensor_number(property, value));
+    }
+    crate::spec::validate_value(property, value).is_ok()
+}
+
 fn describe_control(c: &ControlPlan, values: &Values) -> CardControl {
     let g = &c.gate;
     let actual = values
         .get(&key(&g.device, &g.primary))
-        .filter(|v| (g.card_type != READING || g.device.online) && crate::spec::validate_value(&g.primary, v).is_ok());
+        .filter(|v| (g.card_type != READING || g.device.online) && valid_control_reading(c, v));
     let action = if g.card_type == 2 {
         selected_action(c, values)
     } else {
@@ -829,6 +848,8 @@ fn describe_control(c: &ControlPlan, values: &Values) -> CardControl {
             let text = semantic_value(&g.primary, v);
             if g.card_type == READING { format!("{}{}", label(&text), display_unit(&g.primary)) } else { text }
         }),
+        reading_unit: (c.appearance == Some("sensor-reading")).then(|| display_unit(&g.primary)),
+        hourly_reading: None,
         value,
         enabled: g.card_type != READING && reason.is_none(),
         read_blocked: !g.device.online || (g.device.shared_read_only && g.card_type != READING),
@@ -950,6 +971,7 @@ fn effect_value(property: &Property, action: &str) -> Option<Value> {
 }
 impl HomeCardRepository {
     pub(crate) async fn has_large_layout(&self, specs: &SpecRepository, device: &Device) -> Result<bool> {
+        if crate::monitor::eligible(device) { return Ok(true); }
         if device.spec_type.as_deref().and_then(urn_name).is_some_and(|name|
             !supplemental_category(name) && !matches!(name, "light" | "air-conditioner" | "air-condition-outlet" | "air-purifier" | "vacuum"))
         { return Ok(false); }
@@ -981,6 +1003,7 @@ impl HomeCardRepository {
         cloud: Arc<Cloud>,
         specs: &SpecRepository,
         home: &str,
+        owner: Option<&str>,
         devices: &[Device],
     ) -> Result<Vec<PresentationUpdate>> {
         let _flight = self.presentation_flight.lock().await;
@@ -1021,17 +1044,20 @@ impl HomeCardRepository {
                     Err(error) if !matches!(error.kind.as_str(), "authExpired" | "staleContext") => continue,
                     Err(error) => return Err(error),
                 };
-                compile(&config, device, &panel)
+                compile(&config, device, &panel).map(|plan| {
+                    let needs_history = plan.controls.iter().any(|c| c.appearance == Some("sensor-reading"));
+                    (plan, needs_history.then_some(panel))
+                })
             };
             plans.push((device, cache_key, plan));
         }
         let gates: Vec<_> = plans
             .iter()
-            .filter_map(|(_, _, p)| p.as_ref())
+            .filter_map(|(_, _, p)| p.as_ref().map(|(plan, _)| plan))
             .flat_map(|p| p.controls.iter().map(|c| clone_gate(&c.gate)))
             .collect();
         let (mut seen, mut params) = plan_read_params(&gates);
-        for control in plans.iter().filter_map(|(_, _, plan)| plan.as_ref()).flat_map(|plan| &plan.controls) {
+        for control in plans.iter().filter_map(|(_, _, plan)| plan.as_ref()).flat_map(|(plan, _)| &plan.controls) {
             if let Some(property) = control.curtain_opening.as_ref().filter(|_| control.gate.device.online) {
                 let key = key(&control.gate.device, property);
                 if seen.insert(key.clone()) {
@@ -1049,32 +1075,85 @@ impl HomeCardRepository {
             matches!(row["code"].as_i64(), Some(-704042011 | -704010000)).then_some(())?;
             Some((id(&row["did"]), u32::try_from(row["siid"].as_u64()?).ok()?, u32::try_from(row["piid"].as_u64()?).ok()?))
         }).collect();
-        let mut cache = self.presentation_cache.lock().await;
-        cache.retain(|_, c| c.at.elapsed() < Duration::from_secs(30));
-        for (device, cache_key, plan) in plans {
+        let history_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut pending_cache = Vec::new();
+        for (device, cache_key, compiled) in plans {
             let values = by_device.get(device.control_did()).unwrap_or(&empty);
-            let complete = plan.as_ref().is_none_or(|p| !device.online || p.controls.iter().all(|c| {
+            let complete = compiled.as_ref().is_none_or(|(p, _)| !device.online || p.controls.iter().all(|c| {
                 let gate = &c.gate;
-                std::iter::once(&gate.primary).chain(gate.dependencies.iter().map(|d| &d.property))
-                    .all(|prop| values.get(&super::key(device, prop)).is_some_and(|v| crate::spec::validate_value(prop, v).is_ok()))
+                values.get(&key(device, &gate.primary)).is_some_and(|v| valid_control_reading(c, v))
+                    && gate.dependencies.iter().all(|d| values.get(&key(device, &d.property))
+                        .is_some_and(|v| crate::spec::validate_value(&d.property, v).is_ok()))
             }));
+            let mut presentation = compiled.as_ref().map(|(plan, _)|
+                observed_presentation(plan, values, &blocked, device, revision));
+            if let (Some(owner), Some((_, Some(panel))), Some(shown)) = (owner, compiled.as_ref(), presentation.as_mut()) {
+                if shown.controls.iter().any(|c| c.appearance == Some("sensor-reading") && c.state.is_none()) {
+                    let readings = self.read_sensor_hours(
+                        &cloud, owner, device, panel, &cache_key, history_deadline,
+                    ).await?;
+                    if let Some(addresses) = history::sensor_addresses(device, panel) {
+                        for ((siid, piid), hourly) in addresses.into_iter().zip(readings) {
+                            let field = format!("{siid}:{piid}");
+                            if let Some(control) = shown.controls.iter_mut().find(|c|
+                                c.field_id == field && c.appearance == Some("sensor-reading") && c.state.is_none())
+                            {
+                                control.hourly_reading = hourly;
+                            }
+                        }
+                    }
+                }
+            }
             let update = PresentationUpdate {
                 did: device.did.clone(), revision,
-                presentation: plan.map(|p| observed_presentation(&p, values, &blocked, device, revision)),
+                presentation,
             };
-            if complete && self.presentation_clock.load(Ordering::Acquire) == revision {
-                cache.insert(
+            if complete && !update.presentation.as_ref().is_some_and(|p| p.controls.iter()
+                .any(|c| c.appearance == Some("sensor-reading") && c.state.is_none()))
+            {
+                pending_cache.push((
                     cache_key,
                     CachedPresentation {
                         at: Instant::now(),
                         physical: device.control_did().into(),
                         update: update.clone(),
                     },
-                );
+                ));
             }
             result.push(update);
         }
+        let mut cache = self.presentation_cache.lock().await;
+        cache.retain(|_, c| c.at.elapsed() < Duration::from_secs(30));
+        if self.presentation_clock.load(Ordering::Acquire) == revision {
+            cache.extend(pending_cache);
+        }
         Ok(result)
+    }
+    async fn read_sensor_hours(
+        &self, cloud: &Cloud, owner: &str, device: &Device, panel: &DevicePanel,
+        cache_key: &str, deadline: tokio::time::Instant,
+    ) -> Result<[Option<HourlyReading>; 2]> {
+        let cache_key = format!("{cache_key}\n{owner}");
+        {
+            let mut cache = self.sensor_hours.lock().await;
+            cache.retain(|_, entry| entry.expires > Instant::now());
+            if let Some(entry) = cache.get(&cache_key) {
+                return Ok(entry.readings.clone());
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok([None, None]);
+        }
+        let (readings, ttl) = match Box::pin(history::card_hourly_readings(cloud, device, owner, panel, deadline)).await {
+            Ok(readings) => (readings, Duration::from_secs(300)),
+            Err(error) if error.kind == "authExpired" => return Err(error),
+            Err(_) => ([None, None], Duration::from_secs(30)),
+        };
+        self.sensor_hours.lock().await.insert(cache_key, CachedSensorHours {
+            expires: Instant::now() + ttl,
+            readings: readings.clone(),
+        });
+        Ok(readings)
     }
     pub async fn confirm_card_reading(
         &self, cloud: &Cloud, specs: &SpecRepository, device: &Device, change: &CardControlChange,

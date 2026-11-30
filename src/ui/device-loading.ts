@@ -1,4 +1,25 @@
-import {element} from './dom';
+import {button,element} from './dom';
+import {notice} from './notice';
+
+function detailStatusStage(name:string,back:()=>void,backLabel:string,content:HTMLElement,loading:boolean):HTMLElement {
+  const cancel=button('','page-icon-button',back,'back');
+  cancel.setAttribute('aria-label',backLabel);
+  cancel.dataset.focusKey='device-opening-back';
+  const page=element('section',loading?'device-page device-page-loading device-page-opening':'device-page',
+    element('header','device-page-header',cancel,element('div','device-page-title',element('h2','',name))),
+    element('div','device-page-scroll',content));
+  page.setAttribute('aria-label',name);
+  return element('div','device-stage',page);
+}
+
+export function deviceOpeningStage(name:string,back:()=>void,backLabel='返回家庭'):HTMLElement {
+  return detailStatusStage(name,back,backLabel,deviceLoading(undefined,name),true);
+}
+
+export function deviceReadErrorStage(name:string,message:string,back:()=>void,retry:()=>void):HTMLElement {
+  const content=element('div','device-reading-error',notice({tone:'error',title:message}),button('重试','button button-secondary',retry));
+  return detailStatusStage(name,back,'返回家庭',content,false);
+}
 
 export function deviceWait(_artwork?:()=>HTMLElement,name='设备',compact=true):HTMLElement{return deviceLoading(undefined,name,compact);}
 

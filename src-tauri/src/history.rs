@@ -121,6 +121,20 @@ pub fn supported(device: &Device, panel: &DevicePanel) -> bool {
     bindings(device, panel).is_some()
 }
 
+pub(crate) fn sensor_addresses(device: &Device, panel: &DevicePanel) -> Option<[(u32, u32); 2]> {
+    Some(bindings(device, panel)?.map(|binding| (binding.property.siid, binding.property.piid)))
+}
+
+pub(crate) fn valid_sensor_number(property: &Property, value: f64) -> bool {
+    value.is_finite()
+        && (property.name != "relative-humidity" || (0.0..=100.0).contains(&value))
+        && match property.value_range.as_deref() {
+            Some([min, max, _]) => (*min..=*max).contains(&value),
+            None => true,
+            _ => false,
+        }
+}
+
 async fn pages(
     cloud: &Cloud,
     device: &Device,
@@ -249,15 +263,7 @@ fn channel(
     } else {
         "humidity"
     };
-    let bounds = binding
-        .property
-        .value_range
-        .as_ref()
-        .filter(|range| range.len() == 3)
-        .map(|range| (range[0], range[1]));
-    let valid = |value: f64| {
-        value.is_finite() && bounds.is_none_or(|(min, max)| value >= min && value <= max)
-    };
+    let valid = |value| valid_sensor_number(binding.property, value);
     let mut points = Vec::new();
     let mut rejected = 0;
     if let Ok(pages) = common {
@@ -388,6 +394,42 @@ pub async fn load(
     owner: &str,
     panel: &DevicePanel,
 ) -> Result<SensorHistory> {
+    load_with_budget(cloud, device, owner, panel, (8, Instant::now() + Duration::from_secs(18))).await
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct HourlyReading {
+    pub time: u64,
+    pub low: f64,
+    pub high: f64,
+}
+
+fn latest_hourly(channel: &HistoryChannel, end: u64) -> Option<HourlyReading> {
+    let (time, point) = channel.points.iter()
+        .filter(|point| point.time <= end && point.bucket_time <= end)
+        .filter_map(|point| Some((hour_end(point.bucket_time, &Local)?.saturating_sub(3600), point)))
+        .max_by_key(|(hour, point)| (*hour, point.low == point.high, point.time))?;
+    Some(HourlyReading { time, low: point.low, high: point.high })
+}
+
+pub(crate) async fn card_hourly_readings(
+    cloud: &Cloud,
+    device: &Device,
+    owner: &str,
+    panel: &DevicePanel,
+    deadline: Instant,
+) -> Result<[Option<HourlyReading>; 2]> {
+    let history = load_with_budget(cloud, device, owner, panel, (1, deadline)).await?;
+    Ok(std::array::from_fn(|index| latest_hourly(&history.channels[index], history.end)))
+}
+
+async fn load_with_budget(
+    cloud: &Cloud,
+    device: &Device,
+    owner: &str,
+    panel: &DevicePanel,
+    budget: (usize, Instant),
+) -> Result<SensorHistory> {
     let [temperature_binding, humidity_binding] = bindings(device, panel).ok_or_else(|| {
         AppError::new(
             "unsupported",
@@ -397,7 +439,6 @@ pub async fn load(
     })?;
     let end = epoch_secs();
     let start = end.saturating_sub(30 * 3600);
-    let budget = (8, Instant::now() + Duration::from_secs(18));
     let (common, temp, humidity) = tokio::join!(
         pages(cloud, device, owner, "historykey", start, end, budget),
         pages(
@@ -463,6 +504,40 @@ pub async fn load(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn card_uses_the_latest_measured_hour_without_carrying_a_future_or_foreign_value() {
+        let (device, panel) = standard_fixture();
+        let hour = hour_end(1_750_000_000, &Local).unwrap();
+        let end = hour + 900;
+        let common = Ok(Pages {
+            rows: vec![test_row("historykey", hour - 3600, json!({
+                "temperaturelow": -2.0, "temperaturehigh": -1.5,
+            }))],
+            incomplete: false,
+        });
+        let mut foreign = test_row("2.1001", hour - 1, json!([14.0]));
+        foreign["uid"] = json!("other-owner");
+        let gateway = Ok(Pages {
+            rows: vec![
+                test_row("2.1001", hour - 60, json!([0.0])),
+                test_row("2.1001", hour + 50, json!([19.5])),
+                foreign,
+            ],
+            incomplete: false,
+        });
+        let input = ChannelInput { device: &device, owner: "b", start: hour - 7200, end };
+        let bindings = bindings(&device, &panel).unwrap();
+        let temperature = channel(&input, &bindings[0], true, &common, &gateway);
+        let latest = latest_hourly(&temperature, end).unwrap();
+        assert_eq!(latest.time, hour);
+        assert_eq!((latest.low, latest.high), (0.0, 0.0));
+        let latest = latest_hourly(&temperature, hour - 1).unwrap();
+        assert_eq!(latest.time, hour - 3600);
+        assert_eq!((latest.low, latest.high), (-2.0, -1.5));
+        assert!(latest_hourly(&channel(&input, &bindings[1], false, &common, &gateway), end).is_none());
+    }
+
     #[test]
     fn gateway_little_endian_zero_negative_and_boundary_are_not_fabricated() {
         assert_eq!(decode_hex(&json!(["1a01"]), true), Some(28.2));

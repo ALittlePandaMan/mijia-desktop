@@ -1,29 +1,49 @@
-import type {CardControl,HomeCardPresentation,Json} from '../types';
+import type {CardControl,HomeCardPresentation,HomeCardStatus,Json} from '../types';
 import {missingReadingText} from '../logic';
 import {button,element} from './dom';
 import {bindRangeInteraction,brightnessSurface,curtainSliderSurface,setRangeReadout,temperatureSurface} from './adjustment-surfaces';
 import {controlHeading} from './control-heading';
+import {captureCardHeader} from './card-size-motion';
 
 type Activate=(id:string,value:Json)=>void;
-interface ControlNode {root:HTMLElement;update:(control:CardControl,activate:Activate)=>void;cancel:()=>void}
-interface Mounted {header:HTMLElement;body:HTMLElement;key:string;nodes:Map<string,ControlNode>;presentation?:HomeCardPresentation;interactive:boolean;activate:Activate}
+interface CardReading {text:string;source?:string}
+interface ControlNode {root:HTMLElement;update:(control:CardControl,activate:Activate,reading?:CardReading)=>void;cancel:()=>void}
+interface Mounted {header:HTMLElement;body:HTMLElement;key:string;nodes:Map<string,ControlNode>;presentation?:HomeCardPresentation;interactive:boolean;activate:Activate;size?:string;awaitingLargeHeader?:boolean}
 interface CardControlBounds {width:number;height:number;trackHeight:number;bottomInset:number;headerHeight:number;compactHeaderHeight:number}
 const mounted=new WeakMap<HTMLElement,Mounted>(),sizes=new WeakMap<HTMLElement,CardControlBounds>();
 const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const numberText=(v:unknown,unit='')=>typeof v==='number'&&Number.isFinite(v)?`${Number(v.toFixed(3))}${unit}`:undefined;
 const hasTrack=(control:CardControl|undefined)=>control?.kind==='slider'||control?.appearance==='temperature';
 
-/** Geometry arrives from the existing grid/host sizing path, never a layout read. */
-export function fitCardControls(card:HTMLElement,bounds:CardControlBounds):void{
+function cardReading(control:CardControl,status?:HomeCardStatus|null):CardReading|undefined{
+ if(control.kind!=='reading')return;
+ const unit=control.readingUnit;
+ if(control.appearance!=='sensor-reading'||unit===undefined)return control.state?{text:control.state}:undefined;
+ const {value,hourlyReading}=control;
+ if(typeof value==='number'&&Number.isFinite(value))return {text:`${value.toFixed(1)}${unit}`};
+ if(hourlyReading){
+  const low=hourlyReading.low.toFixed(1),high=hourlyReading.high.toFixed(1);
+  return {text:low===high?`${high}${unit}`:`${low}–${high}${unit}`};
+ }
+ const field=status?.fields?.find(field=>field.id===control.fieldId&&field.visible&&!field.writable);
+ if(field?.text&&typeof field.value==='number'&&Number.isFinite(field.value)){
+  return {text:`${field.value.toFixed(1)}${unit}`,source:field.live||field.liveAt!=null?'上次读取':'云端记录'};
+ }
+}
+
+/** Fit against the grid or host bounds. Measure the visible header only when its layout changes during a resize. */
+export function fitCardControls(card:HTMLElement,bounds:CardControlBounds,animateSize=false):void{
  sizes.set(card,bounds);const state=mounted.get(card);if(!state)return;
  const p=state.presentation;
  const {width,height,trackHeight,bottomInset,headerHeight,compactHeaderHeight}=bounds;
- const bottomTrack=p?.rows.at(-1)?.some(id=>hasTrack(p.controls.find(control=>control.id===id)))??false;
+ const bottom=p?.rows.at(-1)?.map(id=>p.controls.find(control=>control.id===id))??[];
+ const bottomTrack=bottom.some(hasTrack);
+ const bottomReadings=bottom.length>0&&bottom.every(control=>control?.kind==='reading');
  const fits=(compact:boolean)=>{
   if(!p?.rows.length||p.rows.length>3)return false;
   const gap=compact?4:8,pad=compact?8:12,row=compact?32:44;
   const header=compact&&bottomTrack?compactHeaderHeight+2:headerHeight+gap;
-  let required=pad+(bottomTrack?bottomInset:pad)+header+(p.rows.length-1)*gap;
+  let required=pad+(bottomTrack||bottomReadings?bottomInset:pad)+header+(p.rows.length-1)*gap;
   for(const ids of p.rows){
    let w=Math.max(0,ids.length-1)*gap,h=row;
    for(const id of ids){
@@ -31,6 +51,7 @@ export function fitCardControls(card:HTMLElement,bounds:CardControlBounds):void{
     const temperature=c?.appearance==='temperature';
     w+=c?.kind==='choices'?Math.max(1,c.options.length)*44+Math.max(0,c.options.length-1)*4:temperature?Math.max(112,2*trackHeight+(compact?12:24)+32):c?.kind==='stepper'||c?.kind==='slider'?112:64;
     if(hasTrack(c))h=Math.max(h,trackHeight+(compact?16:20));
+    if(c?.kind==='reading')h=Math.max(h,trackHeight);
    }
    if(w>width-pad*2)return false;
    required+=h;
@@ -40,16 +61,25 @@ export function fitCardControls(card:HTMLElement,bounds:CardControlBounds):void{
  const normal=fits(false),compact=!normal;
  const shown=card.dataset.cardSize==='large'&&(normal||fits(true));
  const header=shown&&state.header.querySelector('.device-shortcut')!==null;
+ const size=card.dataset.cardSize,previous=state.size;
+ if(previous!==size)state.awaitingLargeHeader=animateSize&&previous==='medium'&&size==='large';
+ state.size=size;
+ // The template can arrive after the resize has started. Capture its old position just before swapping layouts.
+ const moveHeader=shown!==card.classList.contains('has-card-template')&&
+  (state.awaitingLargeHeader||animateSize&&previous==='large'&&size==='medium') ? captureCardHeader(card) : undefined;
+ if(shown)state.awaitingLargeHeader=false;
  card.classList.toggle('has-card-template',shown);card.classList.toggle('has-template-header',header);card.classList.toggle('card-template-compact',compact);
  card.classList.toggle('has-template-track',shown&&bottomTrack);
+ card.classList.toggle('has-template-readings',shown&&bottomReadings);
  state.header.hidden=!header;state.body.hidden=!shown;
+ moveHeader?.(state.body);
  state.header.inert=state.body.inert=!shown||!state.interactive;
  if(!shown||!state.interactive)for(const node of state.nodes.values())node.cancel();
 }
 function createControl(header=false):ControlNode{
  const root=element('div','card-control');root.dataset.cardControl='';let model:CardControl,activate:Activate;
  let structure='';
- let range:HTMLInputElement|undefined,valueNode:HTMLElement|undefined,gesture:ReturnType<typeof bindRangeInteraction>|undefined;
+ let range:HTMLInputElement|undefined,valueNode:HTMLElement|undefined,readingSource:HTMLElement|undefined,gesture:ReturnType<typeof bindRangeInteraction>|undefined;
  let setRangeCaption:((text?:string)=>void)|undefined;
  let steps:HTMLButtonElement[]=[];
  const cancel=()=>gesture?.cancel();
@@ -66,10 +96,10 @@ function createControl(header=false):ControlNode{
  const canActivate=()=>model.enabled&&(!(model.kind==='toggle'||model.kind==='choices')||model.value!==null);
  const send=(value:Json)=>{if(canActivate()&&root.isConnected)activate(model.id,value);};
  for(const name of ['pointerdown','pointerup','click','dblclick','contextmenu','keydown'] as const)root.addEventListener(name,e=>e.stopPropagation());
- const update=(next:CardControl,nextActivate:Activate)=>{
+ const update=(next:CardControl,nextActivate:Activate,reading?:CardReading)=>{
   model=next;activate=nextActivate;root.dataset.controlId=model.id;root.dataset.controlKind=model.kind;
   const key=JSON.stringify([model.kind,model.appearance,model.options]);
-  if(key!==structure){cancel();structure=key;root.replaceChildren();range=undefined;gesture=undefined;valueNode=undefined;setRangeCaption=undefined;steps=[];
+  if(key!==structure){cancel();structure=key;root.replaceChildren();range=undefined;gesture=undefined;valueNode=undefined;readingSource=undefined;setRangeCaption=undefined;steps=[];
    root.dataset.appearance=model.appearance??'';
    if(model.kind==='toggle'||model.kind==='action'){
     const classes=model.kind==='toggle'&&header?'device-status device-shortcut card-control-power':`card-control-button${model.kind==='toggle'?' card-control-power':''}`;
@@ -77,7 +107,9 @@ function createControl(header=false):ControlNode{
     if(model.kind==='action')b.append(element('span','card-control-action-label',model.label));
     if(model.kind==='toggle'&&!header)b.append(element('span','card-control-toggle-label',model.label));root.append(b);
    }else if(model.kind==='reading'){
-    valueNode=element('strong','card-control-value');root.append(element('span','card-control-label',model.label),valueNode);
+    const label=element('span','card-control-label',model.label);
+    if(model.appearance==='sensor-reading'){readingSource=element('span','card-control-reading-source');label.append(readingSource);}
+    valueNode=element('strong','card-control-value');root.append(label,valueNode);
    }else if(model.kind==='choices'){
     for(const option of model.options)root.append(button(option.label,'card-control-choice',()=>send(option.value)));
    }else if(model.kind==='stepper'&&model.appearance!=='temperature'){
@@ -110,8 +142,9 @@ function createControl(header=false):ControlNode{
   if(model.kind==='toggle'){const b=root.querySelector('button')!;b.classList.toggle('is-on',model.value===true);b.setAttribute('aria-label',`${model.value===true?'关闭':'打开'}${header?'设备':model.label}`);b.setAttribute('aria-pressed',model.value===null?'mixed':String(model.value===true));}
   if(model.kind==='action')root.querySelector('.card-control-action-label')!.textContent=model.label;
   if(model.kind==='reading'&&valueNode){
-   valueNode.textContent=model.state||missingReadingText;
+   valueNode.textContent=reading?.text??missingReadingText;
    valueNode.classList.toggle('reading-unavailable',valueNode.textContent===missingReadingText);
+   if(readingSource)readingSource.textContent=reading?.source?` · ${reading.source}`:'';
   }
   if(model.kind==='choices')for(const [i,b]of [...root.querySelectorAll<HTMLButtonElement>('button')].entries()){const selected=equal(model.value,model.options[i].value);b.classList.toggle('is-selected',selected);b.setAttribute('aria-pressed',String(selected));}
   if(model.kind==='stepper'&&!range){
@@ -138,7 +171,7 @@ function createControl(header=false):ControlNode{
  return {root,update,cancel};
 }
 /** Patch controls in place, including after a size round trip or live readback. */
-export function updateCardControls(card:HTMLElement,presentation:HomeCardPresentation|undefined,activate:Activate,interactive=true):void{
+export function updateCardControls(card:HTMLElement,presentation:HomeCardPresentation|undefined,activate:Activate,interactive=true,reported?:HomeCardStatus|null):void{
  if(card.dataset.batteryOnly==='true')presentation=undefined;
  let state=mounted.get(card);
  if(!state){const content=card.querySelector('.device-card-content');if(!content)return;
@@ -153,7 +186,8 @@ export function updateCardControls(card:HTMLElement,presentation:HomeCardPresent
    for(const row of presentation.rows){const line=element('div','card-control-row');for(const id of row){const node=state.nodes.get(id);if(node)line.append(node.root);}state.body.append(line);}
   }
  }
- for(const c of presentation?.controls??[])state.nodes.get(c.id)?.update({...c,enabled:c.enabled&&interactive},activate);
+ const status=reported?.did===presentation?.did?reported:undefined;
+ for(const c of presentation?.controls??[])state.nodes.get(c.id)?.update({...c,enabled:c.enabled&&interactive},activate,cardReading(c,status));
  const bounds=sizes.get(card);if(bounds)fitCardControls(card,bounds);
 }
 export function cancelCardControls(card:HTMLElement){for(const node of mounted.get(card)?.nodes.values()??[])node.cancel();}

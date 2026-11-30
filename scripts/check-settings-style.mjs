@@ -1,6 +1,6 @@
 // Isolated browser and mocked IPC only. Never use this runner on the signed-in app.
 import{pages,connect,until,delay}from'./perf/cdp.mjs';
-import{writeFile,mkdir}from'node:fs/promises';
+import{writeFile,mkdir,readFile}from'node:fs/promises';
 const client=await connect((await pages(9444))[0]),checks=[],errors=[];
 const output=process.argv[2]??'.tools/assistant-concise';await mkdir(output,{recursive:true});
 const check=async(name,expression)=>{const passed=!!await client.evaluate(expression);checks.push({name,passed});if(!passed)throw Error(name);};
@@ -16,6 +16,18 @@ try{
  await client.call('Page.addScriptToEvaluateOnNewDocument',{source:"window.settingsPageErrors=[];addEventListener('error',e=>settingsPageErrors.push(e.message));addEventListener('unhandledrejection',e=>settingsPageErrors.push(String(e.reason)));"});
  await client.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/settings-style-fixture.html'});
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");await viewport(1360,1080);
+ await client.evaluate("settingsFixture.select('application')");
+ await check('silent launch is only configurable while startup is enabled',
+  'document.querySelector("[data-focus-key=app-silent-autostart]").disabled');
+ await click('app-autostart');
+ await until(client,'!settingsFixture.controller.pending&&document.querySelector("[data-focus-key=app-silent-autostart]:enabled")');
+ await click('app-silent-autostart');
+ await until(client,'!settingsFixture.controller.pending&&settingsFixture.calls.some(c=>c.command==="change_desktop_option"&&c.args.option==="silentAutostart"&&c.args.enabled)');
+ await client.evaluate('settingsFixture.controller.load(true)');
+ await check('silent launch preference survives a settings reload',
+  'document.querySelector("[data-focus-key=app-silent-autostart]").getAttribute("aria-checked")==="true"');
+ await client.evaluate("settingsFixture.select('mcp')");
+ await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");
  await check('MCP has three groups and actual selected household count',"document.querySelectorAll('.settings-mcp-layout>.settings-group,.settings-mcp-layout>.settings-mcp-families').length===3&&document.querySelector('.settings-mcp-family-heading').textContent.includes('已选择 2 / 3')");
  await check('address and port share one row; actions are in the footer',"document.querySelector('.settings-mcp-fields').children.length===2&&document.querySelector('.settings-mcp-connection').lastElementChild.classList.contains('settings-mcp-connection-actions')");
  await check('household checkbox is last, and metadata remains real',"[...document.querySelectorAll('.settings-mcp-family')].every(n=>n.lastElementChild.matches('input[type=checkbox]')&&n.querySelector('small').textContent.includes('ID: mock-'))");
@@ -132,6 +144,46 @@ try{
  await client.evaluate("settingsFixture.displays.supported=true;settingsFixture.displays.displays=[];settingsFixture.render()");await until(client,"document.querySelector('.settings-empty')?.textContent.includes('未检测到')");await check('no displays retains its empty state',"document.querySelector('.settings-empty').textContent.includes('未检测到')");
  await client.evaluate("settingsFixture.select('about');const controller=settingsFixture.controller;controller.acceptUpdate({...controller.data.update,revision:2,latestVersion:'1.0.1',notes:'模拟更新内容'});");
  await check('about keeps update notes and omits the decoder license disclosure',"(()=>{const card=document.querySelector('.settings-about-card');const summaries=card.querySelectorAll('summary');return summaries.length===1&&summaries[0].textContent==='版本 1.0.1 更新内容'&&!card.textContent.includes('开源许可')&&!!card.querySelector('[data-focus-key=app-update-history]');})()");
+ const {minWidth,minHeight}=JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json',import.meta.url),'utf8')).app.windows[0];
+ const alignedRows=`(() => {
+  const rows=[...document.querySelectorAll('.settings-content .settings-row')];
+  return rows.length>=4&&rows.every(row=>{
+   const label=row.querySelector('.settings-row-label');
+   const action=row.querySelector(':scope > :is(.settings-toggle,.settings-action,.settings-select)');
+   const text=label.getBoundingClientRect(),control=action.getBoundingClientRect();
+   const range=document.createRange();range.selectNodeContents(label);
+   return Math.abs((text.top+text.bottom-control.top-control.bottom)/2)<1
+    &&text.right<=control.left&&range.getClientRects().length===1;
+  });
+ })()`;
+ for(const [width,height,scale,theme] of [[minWidth,minHeight,1,'light'],[465,720,1.5,'light'],[minWidth,720,2,'dark']]){
+  await client.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
+  await client.evaluate(`document.documentElement.dataset.theme='${theme}';document.fonts.ready`);
+  for(const category of ['application','display']){
+   await client.evaluate(`settingsFixture.select('${category}')`);
+   await check(`${category} labels and controls stay on the same centerline at ${width}px/${scale}x`,alignedRows);
+   await check(`${category} fits ${width}px/${scale}x`,overflow);
+   if(width===465)await image(`${category}-minimum-width`);
+  }
+  await client.evaluate("settingsFixture.select('about')");
+  await check(`the About header stays together at ${width}px/${scale}x`,`(() => {
+   const center=node=>{const {top,height}=node.getBoundingClientRect();return top+height/2;};
+   const brand=document.querySelector('.settings-about-brand'),logo=brand.querySelector('.settings-about-logo');
+   const identity=brand.querySelector('.settings-about-identity'),update=document.querySelector('[data-focus-key=app-update-check]');
+   const name=identity.querySelector('.settings-about-name');
+   const range=document.createRange();range.selectNodeContents(name);
+   return Math.abs(center(logo)-center(identity))<1&&Math.abs(center(brand)-center(update))<1
+    &&logo.getBoundingClientRect().right<identity.getBoundingClientRect().left&&range.getClientRects().length===1;
+  })()`);
+  await check(`the About links share a row and the auto-update label stays with its switch at ${width}px/${scale}x`,`(() => {
+   const links=[...document.querySelectorAll('.settings-about-link')].map(node=>node.getBoundingClientRect());
+   const label=document.querySelector('.settings-about-auto-check .settings-row-label').getBoundingClientRect();
+   const toggle=document.querySelector('[data-focus-key=app-update-auto]').getBoundingClientRect();
+   return links.length===3&&links.every(link=>Math.abs(link.top-links[0].top)<1)
+    &&Math.abs((label.top+label.bottom-toggle.top-toggle.bottom)/2)<1&&label.right<toggle.left&&${overflow};
+  })()`);
+  if(width===465)await image('about-minimum-width');
+ }
  await check('no browser exceptions or unhandled promises',"settingsPageErrors.length===0");
  console.log(JSON.stringify({passed:checks.filter(c=>c.passed).length,total:checks.length,output,mockOnly:true}));
 }catch(error){errors.push(String(error));throw error;}finally{await writeFile(`${output}/results.json`,JSON.stringify({checks,errors,mockOnly:true,realDeviceWrites:0,nativeWindowsAcceptance:false},null,2));client.close();}

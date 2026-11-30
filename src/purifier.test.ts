@@ -17,6 +17,20 @@ describe('净水器详情读数',()=>{
   expect(purifierReadings(device,makePanel({...tds,code:0,value:0})).tdsReading).toEqual({value:0,source:'live'});
   expect(purifierReadings(device,makePanel(tds)).tds?.code).toBe(-704042011);
  });
+ it('shows filter names and genuine zero, rejects invalid readings and preserves cloud provenance',()=>{
+  const cartridge={...tds,name:'filter-life-level',unit:'percentage',value:0,code:0};
+  const p=makePanel(cartridge,'filter');
+  p.services[0].description='Composite Filter Service';
+  p.services.push({...p.services[0],siid:5,description:'RO Filter Service',properties:[
+   {...cartridge,siid:5,value:null,code:-1,lastReported:{value:56,updatedAt:1700000000,retrievedAt:1700000005},recentObservation:{value:82,expiresAt:Date.now()+30000}},
+  ]});
+  expect(purifierReadings(device,p).filters).toEqual([
+   {siid:4,name:'复合滤芯',percent:0,source:'live'},{siid:5,name:'RO滤芯',percent:56,source:'reported'},
+  ]);
+  p.services[0].properties[0].value=101;
+  expect(purifierReadings(device,p).filters[0].percent).toBeUndefined();
+  expect(purifierReadings({...device,online:false},p).filters.every(f=>f.percent===undefined)).toBe(true);
+ });
  it('accepts the verified purifier service variant and rejects missing, ambiguous and foreign readings',()=>{
   expect(purifierReadings(device,makePanel(tds,'water-purifier')).tdsReading.value).toBe(19);
   const p=makePanel(tds);

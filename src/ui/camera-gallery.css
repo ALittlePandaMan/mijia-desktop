@@ -1,0 +1,21 @@
+.camera-gallery-shell { display:contents; }
+.camera-gallery-shell > .device-stage[hidden] { display:none; }
+.camera-gallery-groups, .camera-gallery-grid {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:var(--device-gap);
+}
+.camera-gallery-groups { padding-top:var(--device-edge); gap:var(--device-section-gap); }
+.camera-gallery-section h3 { margin:0 0 var(--device-gap); font-size:var(--device-label-size); font-weight:500; }
+.camera-gallery-slot { position:relative; min-width:0; aspect-ratio:16/9; --home-card-radius:20px; }
+.camera-gallery-slot > .camera-card-preview:not(:fullscreen) {
+  --camera-tool-size:clamp(34px,18cqh,44px);
+}
+.camera-gallery-slot > .camera-card-preview:not(:fullscreen) .camera-card-center {
+  --camera-disc-size:clamp(40px,22cqh,52px);
+}
+.camera-gallery-slot > .camera-card-preview:not(:fullscreen) .camera-card-entry {
+  min-height:clamp(28px,13cqh,44px);
+  font-size:clamp(var(--device-aux-size),5.5cqh,var(--device-label-size));
+}
+.camera-gallery-status { color:var(--text-secondary); font-size:var(--device-description-size); }

@@ -24,7 +24,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   if(import.meta.env.DEV){
     const guard=(window as Window&{__MIJIA_UI_TEST_GUARD?:{blocked:number}}).__MIJIA_UI_TEST_GUARD;
     const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','confirm_home_card','device_panel','device_preview','device_ui_resources','read_properties','confirm_property','sensor_history','light_modes','light_settings','confirm_light_settings','light_favorites','confirm_light_favorite','outlet_energy','home_preferences'];
-    reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_records','washer_record_detail','washer_program_preview','confirm_washer_program','purifier_options','dispenser_reminders');
+    reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','purifier_options','dispenser_reminders');
     reads.push('camera_auxiliary','camera_power','fryer','ir_remote','speaker_player','camera_care','camera_care_thumbnail','camera_care_video','vacuum','bath_heater','ceiling_fan','doorbell_cloud');
     reads.push('router_overview','scale_history');
     const localOnly=['change_home_preferences'];
@@ -76,13 +76,18 @@ export const api = {
   monitorMicrophone:(c:import('./monitor').MonitorContext,viewerId:string,did:string,revision:number,leaseId:string|null,packet:string)=>call<void>('monitor_detail_microphone',{target:{homeId:c.memberHomes?.[did]??c.homeId,generation:c.generation,viewerId,did,revision},leaseId,packet}),
   monitorDetailClose:(c:import('./monitor').MonitorContext,viewerId:string,did:string,revision:number,leaseId:string)=>call<void>('monitor_detail_close',{target:{homeId:c.memberHomes?.[did]??c.homeId,generation:c.generation,viewerId,did,revision},leaseId}),
   monitorWindow:(enabled:boolean)=>call<void>('monitor_window',{enabled}),
-  openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget)=>call<string|null>('open_detached_monitor',{target}),
+  openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget,explicitTarget=false)=>call<string|null>('open_detached_monitor',{target,explicitTarget}),
   detachedMonitorStatus:()=>call<string|null>('detached_monitor_status'),
   closeDetachedMonitor:(label:string)=>call<void>('close_detached_monitor',{label}),
   focusCameraView:(context:DeviceContext)=>call<boolean>('focus_camera_view',{...context}),
-  monitorCatalog:(force=false,homeId?:string)=>call<import('./monitor-catalog').MonitorCatalog>('monitor_catalog',{force,homeId}),
+  openGalleryCamera:(scope:string,context:DeviceContext)=>call<string>('camera_gallery_open',{scope,...context}),
+  closeGalleryCamera:(galleryId:string)=>call<void>('camera_gallery_close',{galleryId}),
+  galleryCameraLens:(context:DeviceContext,lensId?:number)=>call<number|null>('camera_gallery_lens',{...context,lensId}),
+  monitorCatalog:(force=false,homeId?:string|null)=>call<import('./monitor-catalog').MonitorCatalog>('monitor_catalog',{force,homeId,allHomes:homeId===null}),
   changeMonitorSelection:(scope:string,homeId:string,did:string,excluded:boolean)=>call<import('./monitor-catalog').MonitorCatalog>('change_monitor_selection',{scope,homeId,did,excluded}),
-  createMonitor:(c:import('./monitor').MonitorContext,dids:string[])=>c.allHomes?call<string>('create_monitor_all',{generation:c.generation,dids,homeId:c.displayHomeId}):call<string>('create_monitor',{homeId:c.homeId,generation:c.generation,dids}),
+  createMonitor:(c:import('./monitor').MonitorContext,dids:string[])=>c.allHomes
+    ?call<string>('create_monitor_all',{generation:c.generation,dids,homeId:c.displayHomeId,allHomes:c.displayHomeId===undefined})
+    :call<string>('create_monitor',{homeId:c.homeId,generation:c.generation,dids}),
   readMonitor:(c:import('./monitor').MonitorContext,viewerId:string)=>call<import('./monitor').MonitorRow[]>(c.allHomes?'read_monitor_all':'read_monitor',{homeId:c.homeId,generation:c.generation,viewerId}),
   retryMonitor:(c:import('./monitor').MonitorContext,viewerId:string,did:string)=>call<void>(c.allHomes?'retry_monitor_all':'retry_monitor',{homeId:c.homeId,generation:c.generation,viewerId,did}),
   stopMonitor:(c:import('./monitor').MonitorContext,viewerId:string)=>call<void>(c.allHomes?'stop_monitor_all':'stop_monitor',{homeId:c.homeId,generation:c.generation,viewerId}),
@@ -106,7 +111,7 @@ export const api = {
    let sequence=0;
    return {parts,
     read:(index,prefetch)=>call<ArrayBuffer>('camera_care_video_part',{...c,session,index,prefetch,sequence:++sequence}),
-    close:()=>{void call<void>('camera_care_video_close',{session}).catch(()=>{});},
+    close:()=>{void call<void>('camera_care_video_close',{session,galleryId:c.galleryId}).catch(()=>{});},
    };
   },
   speakerPlayer:(c:DeviceContext)=>call<import('./speaker').SpeakerPlayer>('speaker_player',{...c}),
@@ -137,8 +142,6 @@ export const api = {
   washerProgramPreview:(context:DeviceContext,draft:import('./washer-commands').WasherProgramInput)=>call<import('./washer-commands').WasherProgramPreview>('washer_program_preview',{...context,draft}),
   startWasherProgram:(context:DeviceContext,requestId:string,draft:import('./washer-commands').WasherProgramInput)=>call<import('./washer-commands').WasherCommandResult>('start_washer_program',{...context,requestId,draft}),
   confirmWasherProgram:(context:DeviceContext,requestId:string)=>call<import('./washer-commands').WasherCommandResult>('confirm_washer_program',{...context,requestId}),
-  washerRecords:(context:DeviceContext,range:import('./washer-records').WasherLogRange,cursor:string|null)=>call<import('./washer-records').WasherRecordReport>('washer_records',{...context,range,cursor}),
-  washerRecordDetail:(context:DeviceContext,range:import('./washer-records').WasherLogRange,cursor:string|null,recordId:string)=>call<import('./washer-records').WasherRecordDetail>('washer_record_detail',{...context,range,cursor,recordId}),
   washerConfig:(context:DeviceContext)=>call<import('./washer').WasherConfigReport>('washer_config',{...context}),
   session: () => call<SessionView>('session'),
   accountProfile:()=>call<AccountProfile>('account_profile'),

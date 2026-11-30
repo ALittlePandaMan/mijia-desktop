@@ -25,7 +25,7 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
  const mark=(selector:string,name:string)=>page.querySelectorAll<HTMLElement>(selector).forEach(n=>n.classList.add(name));
  mark(regions,'device-controls-region');mark(rows,'device-row-card');
  mark('.curtain-page-content,.page-dispenser-home .dispenser-content,.page-router-home .router-content','device-backdrop-offset');
- mark('.sterilization-action,.selfcheck-action,.router-tool-action,.washer-program-command,.purifier-picker footer button,.dispenser-dialog footer button,.router-confirm footer button','device-action');
+ mark('.sterilization-action,.selfcheck-action,.router-tool-action,.purifier-picker footer button,.dispenser-dialog footer button,.router-confirm footer button','device-action');
  mark(standaloneSettings,'device-setting-row');
  mark(listRows,'device-list-row');mark(rowCopies,'device-row-copy');
  mark('.airer-clock,.purifier-filter-icon,.washer-more-row > .washer-glyph','device-function-disc');

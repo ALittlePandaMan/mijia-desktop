@@ -12,6 +12,10 @@ mod bathroom;
 pub mod camera;
 #[cfg(feature = "desktop")]
 pub mod camera_decode;
+#[cfg(feature = "desktop")]
+mod camera_card_preview;
+#[cfg(feature = "desktop")]
+mod camera_gallery;
 pub mod capabilities;
 pub mod ceiling_fan;
 pub mod cloud;
@@ -81,7 +85,6 @@ mod dryer;
 pub mod washer;
 pub mod washer_command;
 pub mod washer_programs;
-pub mod washer_records;
 pub mod washer_runtime;
 mod washer_zones;
 pub mod widget_layout;
@@ -172,14 +175,14 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_care_video(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         date: String,
         event_id: String,
     ) -> Result<crate::camera::cloud_media::Video> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -188,11 +191,11 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_care_video_part(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String, generation: u64, did: String, session: String,
         index: usize, prefetch: bool, sequence: u32,
     ) -> Result<tauri::ipc::Response> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         let bytes = state.camera_care_video_part(
@@ -201,21 +204,21 @@ mod desktop {
         Ok(tauri::ipc::Response::new(bytes))
     }
     #[tauri::command]
-    async fn camera_care_video_close(window: tauri::WebviewWindow, session: String) -> Result<()> {
-        let state = media_state(window.app_handle(), window.label()).await?;
+    async fn camera_care_video_close(window: tauri::WebviewWindow, gallery_id: Option<String>, session: String) -> Result<()> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state.cloud_playbacks.close(window.label(), &session);
         Ok(())
     }
     #[tauri::command]
     async fn camera_cloud_save(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         date: String,
         event_id: String,
     ) -> Result<Option<crate::camera::saved_media::SavedMedia>> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -229,14 +232,14 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_care_thumbnail(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         date: String,
         event_id: String,
     ) -> Result<String> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -245,13 +248,13 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_care(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         date: String,
     ) -> Result<crate::camera::events::CareReport> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state.camera_care(home_id, generation, did, date).await
@@ -268,37 +271,39 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_features(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
     ) -> Result<crate::camera::media_control::Features> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped=state.monitor_camera_context(&home_id,generation,&did).await?;
-        let state: &AppState=scoped.as_ref().unwrap_or(state.inner());
+        let state: &AppState=scoped.as_ref().unwrap_or(&state);
         state.camera_features(home_id, generation, did).await
     }
     #[tauri::command]
     async fn camera_power(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
     ) -> Result<crate::camera::power::Snapshot> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state.camera_power(home_id, generation, did).await
     }
     #[tauri::command]
     async fn change_camera_power(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         awake: bool,
         expected_awake: bool,
     ) -> Result<crate::camera::power::Changed> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -311,19 +316,19 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_auxiliary(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
     ) -> Result<crate::camera::auxiliary::Snapshot> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state.camera_auxiliary(home_id, generation, did).await
     }
     #[tauri::command]
     async fn change_camera_auxiliary(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
@@ -331,7 +336,7 @@ mod desktop {
         active: bool,
         expected_active: bool,
     ) -> Result<crate::camera::auxiliary::Changed> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -358,13 +363,15 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_command(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         session_id: String,
         operation: crate::camera::media_control::Operation,
     ) -> Result<crate::camera::media_control::Reply> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let destination = if matches!(
             operation,
             crate::camera::media_control::Operation::Record { enabled: true, .. }
@@ -382,26 +389,30 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_microphone(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         session_id: String,
         packet: String,
     ) -> Result<()> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state
             .camera_microphone(home_id, generation, did, session_id, packet)
             .await
     }
     #[tauri::command]
     async fn camera_screenshot(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         session_id: String,
         png: String,
     ) -> Result<Option<crate::camera::saved_media::SavedMedia>> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state
             .validate_camera_media_session(&home_id, generation, &did, &session_id)
             .await?;
@@ -413,13 +424,13 @@ mod desktop {
     }
     #[tauri::command]
     async fn camera_media_folder(
-        window: tauri::WebviewWindow,
+        window: tauri::WebviewWindow, gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         export_id: String,
     ) -> Result<()> {
-        let media = media_state(window.app_handle(), window.label()).await?;
+        let media = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         let scoped = media.monitor_camera_context(&home_id, generation, &did).await?;
         let state = scoped.as_ref().unwrap_or(&media);
         state
@@ -428,12 +439,14 @@ mod desktop {
     }
     #[tauri::command]
     async fn start_camera(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         quality: Option<String>,
     ) -> Result<String> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state.start_camera(home_id, generation, did, quality).await
     }
 
@@ -490,14 +503,16 @@ mod desktop {
             .map_err(|_| crate::error::AppError::invalid("无法调整监控窗口比例。"))
     }
     #[tauri::command]
-    async fn monitor_catalog(window: tauri::WebviewWindow, force: bool, home_id: Option<String>) -> Result<crate::monitor_catalog::View> {
+    async fn monitor_catalog(window: tauri::WebviewWindow, force: bool, home_id: Option<String>, all_homes: Option<bool>) -> Result<crate::monitor_catalog::View> {
         let app = window.app_handle();
         let state = media_state(app, window.label()).await?;
         if DetachedMonitor::is_label(window.label()) {
-            let viewer = app.state::<crate::app_runtime::Runtime>().detached_monitor.viewer(window.label())?;
-            let home = home_id.as_deref().or(viewer.home_id.as_deref());
+            let runtime = app.state::<crate::app_runtime::Runtime>();
+            let viewer = runtime.detached_monitor.viewer(window.label())?;
+            let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
             let mut view = Box::pin(state.monitor_catalog_for(force, home)).await?;
             view.all_homes = home.is_none();
+            view.split_lenses = Some(runtime.settings.desktop_options().monitor_split_lenses);
             return Ok(view);
         }
         Box::pin(state.monitor_catalog_for(force, home_id.as_deref())).await
@@ -505,13 +520,13 @@ mod desktop {
     #[tauri::command]
     async fn change_monitor_selection(state:tauri::State<'_,AppState>,scope:String,home_id:String,did:String,excluded:bool)->Result<crate::monitor_catalog::View>{state.change_monitor_selection(scope,home_id,did,excluded).await}
     #[tauri::command]
-    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>) -> Result<String> {
+    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>, all_homes: Option<bool>) -> Result<String> {
         let app = window.app_handle();
         let state = media_state(app, window.label()).await?;
         let rt = app.state::<crate::app_runtime::Runtime>();
         if DetachedMonitor::is_label(window.label()) {
             let viewer = rt.detached_monitor.viewer(window.label())?;
-            let home = home_id.as_deref().or(viewer.home_id.as_deref());
+            let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
             return Box::pin(state.create_monitor_for(generation, dids, home)).await;
         }
         rt.detached_monitor.check_inline(&rt)?;
@@ -602,24 +617,28 @@ mod desktop {
     }
     #[tauri::command]
     async fn read_camera(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         session_id: String,
     ) -> Result<Vec<crate::camera::Event>> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state
             .read_camera(home_id, generation, did, session_id)
             .await
     }
     #[tauri::command]
     async fn stop_camera(
-        state: tauri::State<'_, AppState>,
+        window: tauri::WebviewWindow,
+        gallery_id: Option<String>,
         home_id: String,
         generation: u64,
         did: String,
         session_id: String,
     ) -> Result<()> {
+        let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state
             .stop_camera(home_id, generation, did, session_id)
             .await
@@ -850,33 +869,6 @@ mod desktop {
         did: String,
     ) -> Result<DevicePanel> {
         state.device_panel(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn washer_records(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        range: crate::washer_records::LogRange,
-        cursor: Option<String>,
-    ) -> Result<crate::washer_records::RecordReport> {
-        state
-            .washer_records(home_id, generation, did, range, cursor)
-            .await
-    }
-    #[tauri::command]
-    async fn washer_record_detail(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        range: crate::washer_records::LogRange,
-        cursor: Option<String>,
-        record_id: String,
-    ) -> Result<crate::washer_records::RecordDetail> {
-        state
-            .washer_record_detail(home_id, generation, did, range, cursor, record_id)
-            .await
     }
     #[tauri::command]
     async fn light_modes(
@@ -1432,6 +1424,11 @@ mod desktop {
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(crate::desktop_widgets::wallpaper_plugin())
+            .on_page_load(|webview, payload| {
+                if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    crate::camera_gallery::reset();
+                }
+            })
             .on_window_event(crate::app_runtime::Runtime::event)
             .manage(AppState::new().expect("初始化客户端失败"))
             .setup(move |app| {
@@ -1486,12 +1483,22 @@ mod desktop {
                 crate::desktop_widgets::desktop_widget_card_control,
                 crate::desktop_widgets::desktop_widget_switch_group,
                 crate::desktop_widgets::desktop_widget_open,
+                crate::camera_card_preview::camera_card_preview_open,
+                crate::camera_gallery::camera_gallery_open,
+                crate::camera_gallery::camera_gallery_close,
+                crate::camera_gallery::camera_gallery_lens,
+                crate::camera_card_preview::camera_card_preview_read,
+                crate::camera_card_preview::camera_card_preview_adopt,
+                crate::camera_card_preview::camera_card_preview_listen,
+                crate::camera_card_preview::camera_card_preview_quality,
+                crate::camera_card_preview::camera_card_preview_close,
                 crate::desktop_widgets::desktop_widget_gesture,
                 crate::desktop_widgets::desktop_widget_geometry,
                 crate::desktop_widgets::desktop_widget_large_available,
                 crate::desktop_widgets::desktop_widget_viewport,
                 crate::desktop_widgets::desktop_widget_menu,
                 crate::app_runtime::application_settings,
+                crate::app_runtime::desktop_silent_startup,
                 crate::app_runtime::change_desktop_option,
                 crate::desktop_idle::desktop_frontend_idle,
                 crate::resources::desktop_resource_snapshot,
@@ -1582,8 +1589,6 @@ mod desktop {
                 device_panel,
                 device_ui_resources,
                 washer_config,
-                washer_records,
-                washer_record_detail,
                 light_modes,
                 light_settings,
                 change_light_settings,

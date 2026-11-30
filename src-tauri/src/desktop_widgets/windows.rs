@@ -474,12 +474,36 @@ struct Target {
     base_width: f64,
     widget_id: String,
     owner: String,
-    host: isize,
     z: usize,
     radius: f64,
     input: isize,
     rect: RECT,
     regions: Vec<(String, PixelRect)>,
+}
+impl Target {
+    fn update_regions(
+        &mut self,
+        regions: Vec<(String, PixelRect)>,
+        presentation: Option<PixelRect>,
+    ) -> bool {
+        let rect = presentation.map_or(self.rect, physical_rect);
+        let hover_changed = self.rect != rect
+            || !self.regions
+                .iter()
+                .filter(|(kind, _)| kind == "shortcut")
+                .eq(regions.iter().filter(|(kind, _)| kind == "shortcut"));
+        self.rect = rect;
+        self.regions = regions;
+        hover_changed
+    }
+}
+fn physical_rect(r: PixelRect) -> RECT {
+    RECT {
+        left: r.x.round() as i32,
+        top: r.y.round() as i32,
+        right: (r.x + r.width).round() as i32,
+        bottom: (r.y + r.height).round() as i32,
+    }
 }
 struct NativeSequence {
     base_width: f64,
@@ -567,6 +591,7 @@ struct State {
     dismiss: tokio::sync::mpsc::UnboundedSender<()>,
     gestures: tokio::sync::mpsc::UnboundedSender<(String, String, PointerSession, String)>,
     activity: tokio::sync::mpsc::Sender<()>,
+    hover: tokio::sync::watch::Sender<Option<HoveredCard>>,
     started: Instant,
     last_callback_ms: std::sync::atomic::AtomicU64,
     rejected: [std::sync::atomic::AtomicU64; 7],
@@ -666,18 +691,16 @@ pub fn set_regions(
         .lock()
         .unwrap()
         .remember(key.clone(), regions.clone());
-    if let Some(t) = state.targets.lock().unwrap().get_mut(&key) {
-        t.regions = regions;
-        if let Some(r) = presentation {
-            t.rect = RECT {
-                left: r.x.round() as i32,
-                top: r.y.round() as i32,
-                right: (r.x + r.width).round() as i32,
-                bottom: (r.y + r.height).round() as i32,
-            };
-        }
+    let hover_changed = state.targets
+        .lock()
+        .unwrap()
+        .get_mut(&key)
+        .is_some_and(|target| target.update_regions(regions, presentation));
+    // Showing the camera controls changes their click regions within the same
+    // card. Those regions cannot move the native hover target.
+    if hover_changed {
+        wake(state);
     }
-    wake(state);
     Ok(())
 }
 unsafe fn covered_at(p: POINT) -> bool {
@@ -708,16 +731,10 @@ pub fn set_targets(window: &WebviewWindow, rows: Vec<(String, PixelRect, f64, f6
                         regions: regions.target(&format!("{prefix}{id}")),
                         widget_id: id,
                         owner: window.label().into(),
-                        host: hwnd.0 as isize,
                         input: input.0 as isize,
                         radius,
                         z,
-                        rect: RECT {
-                            left: r.x.round() as i32,
-                            top: r.y.round() as i32,
-                            right: (r.x + r.width).round() as i32,
-                            bottom: (r.y + r.height).round() as i32,
-                        },
+                        rect: physical_rect(r),
                     },
                 );
             }
@@ -743,6 +760,43 @@ fn target_hit(t: &Target, p: POINT) -> bool {
         (t.rect.bottom - t.rect.top) as f64,
         t.radius,
     )
+}
+fn region_hit(target: &Target, point: POINT, region: &PixelRect) -> bool {
+    let x = (point.x - target.rect.left) as f64 / (target.rect.right - target.rect.left) as f64;
+    let y = (point.y - target.rect.top) as f64 / (target.rect.bottom - target.rect.top) as f64;
+    x >= region.x && y >= region.y && x < region.x + region.width && y < region.y + region.height
+}
+
+enum DesktopHit {
+    Target(Target),
+    Miss(usize),
+    Pending(usize),
+}
+
+fn desktop_hit(state: &State, point: POINT) -> DesktopHit {
+    if unsafe { covered_at(point) } {
+        return DesktopHit::Miss(0);
+    }
+    let target = {
+        let Ok(targets) = state.targets.try_lock() else {
+            return DesktopHit::Pending(3);
+        };
+        // Mirrors never enter this table. The visible card with the greatest z wins.
+        targets.values().filter(|t| target_hit(t, point)).max_by_key(|t| t.z).cloned()
+    };
+    let Some(target) = target else { return DesktopHit::Miss(5); };
+    let Ok(icons) = state.icons.try_lock() else {
+        return DesktopHit::Pending(1);
+    };
+    if !icons.valid || icons.at.elapsed() > Duration::from_millis(1200)
+        || state.dirty.load(Ordering::Acquire)
+    {
+        return DesktopHit::Pending(1);
+    }
+    if icons.areas.iter().any(|r| contains(r, point)) {
+        return DesktopHit::Miss(2);
+    }
+    DesktopHit::Target(target)
 }
 fn wake(state: &State) {
     let id = state.thread.load(Ordering::Acquire);
@@ -803,12 +857,9 @@ pub fn hover_target() -> Option<(String, String)> {
     if s.stop.load(Ordering::Acquire) {
         return None;
     }
-    let mut p = POINT::default();
-    unsafe {
-        GetCursorPos(&mut p).ok()?;
-        if covered_at(p) {
-            return None;
-        }
+    let p = physical_cursor()?;
+    if unsafe { covered_at(p) } {
+        return None;
     }
     // A press admitted on the desktop owns its entire sequence. While moving,
     // its card intentionally leaves the ordinary hit table; retain native
@@ -900,6 +951,10 @@ unsafe extern "system" fn changed(
     _: u32,
 ) {
     if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        HOVER_MOVE.with(|sample| sample.set(None));
+        if let Some(state) = STATE.get() {
+            state.hover.send_if_modified(|card| card.take().is_some());
+        }
         cancel_sequence();
         CAPTURE.with(|c| {
             if let Some((target, _, sequence)) = c.borrow_mut().take() {
@@ -927,48 +982,106 @@ unsafe extern "system" fn changed(
         }
     }
 }
-thread_local! {static HOVER:std::cell::RefCell<Option<Target>>=const{std::cell::RefCell::new(None)};}
+thread_local! {
+    static HOVER_INPUT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static HOVER_MOVE: std::cell::Cell<Option<(POINT, Instant)>> = const { std::cell::Cell::new(None) };
+}
 thread_local! {static CAPTURE:std::cell::RefCell<Option<(Target,u32,Option<Arc<NativeSequence>>)>>=const{std::cell::RefCell::new(None)};}
-struct HoverUpdate(Option<Target>);
-impl Drop for HoverUpdate {
-    fn drop(&mut self) {
-        let changed = HOVER.with(|h| {
-            let mut old = h.borrow_mut();
-            let both_empty = old.is_none() && self.0.is_none();
-            let same = both_empty
-                || old
-                    .as_ref()
-                    .zip(self.0.as_ref())
-                    .is_some_and(|(a, b)| a.host == b.host && a.widget_id == b.widget_id);
-            if !same {
-                if let Some(t) = old.as_ref() {
-                    unsafe {
-                        let _ = post(
-                            t,
-                            WM_MOUSEMOVE,
-                            POINT {
-                                x: t.rect.left - 40,
-                                y: t.rect.top - 40,
-                            },
-                            0,
-                        );
-                        let _ = PostMessageW(
-                            Some(handle(t.input)),
-                            WM_MOUSELEAVE,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
+
+#[derive(Clone)]
+struct HoveredCard {
+    owner: String,
+    widget_id: String,
+    shortcut: bool,
+}
+
+impl HoveredCard {
+    fn contains_registered_point<'a>(
+        &self,
+        mut targets: impl Iterator<Item = &'a Target>,
+        point: POINT,
+    ) -> bool {
+        targets.any(|target| {
+            target.owner == self.owner
+                && target.widget_id == self.widget_id
+                && target_hit(target, point)
+        })
+    }
+}
+
+fn update_hover(state: &State, target: Option<&Target>, point: POINT) {
+    let input = target.map_or(0, |t| t.input);
+    HOVER_INPUT.with(|hover| {
+        let previous = hover.replace(input);
+        if previous != 0 && previous != input {
+            // A move between cards in the same WebView already changes the
+            // DOM target. A window-wide leave here would clear the new hover.
+            unsafe { let _ = PostMessageW(Some(handle(previous)), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)); }
+        }
+    });
+    let card = target.filter(|t| t.widget_id != "menu");
+    let shortcut = card.is_some_and(|t| t.regions.iter().any(|(kind, r)|
+        kind == "shortcut" && region_hit(t, point, r)));
+    if state.hover.send_if_modified(|previous| {
+        // A rejected input route (such as a protected desktop icon) does
+        // not change where the pointer is relative to its current card.
+        if target.is_none() {
+            if let Some(hovered) = previous.as_mut() {
+                let Ok(targets) = state.targets.try_lock() else { return false };
+                if hovered.contains_registered_point(targets.values(), point) {
+                    return std::mem::take(&mut hovered.shortcut);
                 }
             }
-            *old = self.0.take();
-            !same
-        });
-        if changed {
-            if let Some(s) = STATE.get() {
-                let _ = s.activity.try_send(());
-            }
         }
+        let unchanged = match (previous.as_ref(), card) {
+            (Some(old), Some(new)) => old.owner == new.owner
+                && old.widget_id == new.widget_id && old.shortcut == shortcut,
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged { return false; }
+        *previous = card.map(|t| HoveredCard {
+            owner: t.owner.clone(), widget_id: t.widget_id.clone(), shortcut,
+        });
+        true
+    }) {
+        let _ = state.activity.try_send(());
+    }
+}
+
+fn hover_point(
+    sample: Option<(POINT, Instant)>,
+    now: Instant,
+    read_cursor: impl FnOnce() -> Option<POINT>,
+) -> Option<POINT> {
+    // WH_MOUSE_LL reports the new position before Windows commits it. A
+    // queued geometry refresh may still see the previous position just after
+    // that callback returns. Prefer the input sample for this brief interval.
+    match sample {
+        Some((point, at)) if now.duration_since(at) < Duration::from_millis(32) => Some(point),
+        _ => read_cursor(),
+    }
+}
+
+fn physical_cursor() -> Option<POINT> {
+    let mut point = POINT::default();
+    unsafe { GetPhysicalCursorPos(&mut point) }.ok()?;
+    Some(point)
+}
+
+fn refresh_hover(state: &State) {
+    if CAPTURE.with(|c| c.borrow().is_some()) { return; }
+    let Some(point) = hover_point(
+        HOVER_MOVE.with(|sample| sample.get()),
+        Instant::now(),
+        physical_cursor,
+    ) else {
+        return;
+    };
+    match desktop_hit(state, point) {
+        DesktopHit::Target(target) => update_hover(state, Some(&target), point),
+        DesktopHit::Miss(_) => update_hover(state, None, point),
+        DesktopHit::Pending(_) => {}
     }
 }
 unsafe fn post(target: &Target, msg: u32, p: POINT, buttons: usize) -> bool {
@@ -996,6 +1109,9 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
     );
     let event = &*(data.0 as *const MSLLHOOKSTRUCT);
     let message = msg.0 as u32;
+    if message == WM_MOUSEMOVE {
+        HOVER_MOVE.with(|sample| sample.set(Some((event.pt, Instant::now()))));
+    }
     if matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN) && state.has_menu.load(Ordering::Acquire)
     {
         let on_desktop = matches!(
@@ -1015,11 +1131,6 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
         CAPTURE.with(|c| *c.borrow_mut() = None);
         return CallNextHookEx(None, code, msg, data);
     }
-    let mut hover = if message == WM_MOUSEMOVE && CAPTURE.with(|c| c.borrow().is_none()) {
-        Some(HoverUpdate(None))
-    } else {
-        None
-    };
     // Continue the sequence even outside the card, so drag release is not lost.
     let captured = CAPTURE.with(|c| c.borrow().clone());
     if let Some((target, button, captured_sequence)) = captured {
@@ -1096,6 +1207,7 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
                     }
                 }
                 CAPTURE.with(|c| *c.borrow_mut() = None);
+                wake(state);
             }
             if sent || owns_native || native_active {
                 // Never suppress physical movement. WH_MOUSE_LL runs before the
@@ -1116,53 +1228,26 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
     if !matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEMOVE) {
         return CallNextHookEx(None, code, msg, data);
     }
-    let hit = WindowFromPoint(event.pt);
-    let root = GetAncestor(hit, GA_ROOT);
-    if !matches!(class(root).as_str(), "Progman" | "WorkerW") {
-        reject(state, 0);
-        return CallNextHookEx(None, code, msg, data);
-    }
-    let Ok(icons) = state.icons.try_lock() else {
-        reject(state, 1);
-        return CallNextHookEx(None, code, msg, data);
+    let target = match desktop_hit(state, event.pt) {
+        DesktopHit::Target(target) => target,
+        DesktopHit::Miss(reason) => {
+            if message == WM_MOUSEMOVE { update_hover(state, None, event.pt); }
+            reject(state, reason);
+            return CallNextHookEx(None, code, msg, data);
+        }
+        DesktopHit::Pending(reason) => {
+            // Admission stays conservative during a refresh. The visual
+            // hover only changes after a resolved hit at the cursor point.
+            reject(state, reason);
+            return CallNextHookEx(None, code, msg, data);
+        }
     };
-    if !icons.valid
-        || icons.at.elapsed() > Duration::from_millis(1200)
-        || state.dirty.load(Ordering::Acquire)
     {
-        reject(state, 1);
-        return CallNextHookEx(None, code, msg, data);
-    }
-    if icons.areas.iter().any(|r| contains(r, event.pt)) {
-        reject(state, 2);
-        return CallNextHookEx(None, code, msg, data);
-    }
-    drop(icons);
-    let Ok(targets) = state.targets.try_lock() else {
-        reject(state, 3);
-        return CallNextHookEx(None, code, msg, data);
-    };
-    let target = targets
-        .values()
-        .filter(|t| target_hit(t, event.pt))
-        // One interactive host per display; mirrors are noninteractive. Its
-        // card z-order is already computed outside the hook.
-        .max_by_key(|t| t.z)
-        .cloned();
-    drop(targets);
-    if target.is_none() {
-        reject(state, 5);
-    }
-    if let Some(target) = target {
         let mut native_request = None;
         let mut captured_sequence = None;
         if message == WM_LBUTTONDOWN && target.widget_id != "menu" {
-            let x = (event.pt.x - target.rect.left) as f64
-                / (target.rect.right - target.rect.left) as f64;
-            let y = (event.pt.y - target.rect.top) as f64
-                / (target.rect.bottom - target.rect.top) as f64;
             let excluded = target.regions.iter().any(|(kind, r)| {
-                kind == "control" && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
+                kind != "body" && region_hit(&target, event.pt, r)
             });
             if !excluded && target.regions.is_empty() {
                 reject(state, 6);
@@ -1229,9 +1314,7 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
         if sent || native_owned {
             if message == WM_MOUSEMOVE {
                 let _ = state.activity.try_send(());
-                if let Some(h) = hover.as_mut() {
-                    h.0 = Some(target.clone());
-                }
+                update_hover(state, Some(&target), event.pt);
             }
             if message != WM_MOUSEMOVE {
                 CAPTURE.with(|c| *c.borrow_mut() = Some((target, message, captured_sequence)));
@@ -1266,6 +1349,23 @@ pub fn install(app: tauri::AppHandle) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
+    let (hover, mut hover_events) = tokio::sync::watch::channel::<Option<HoveredCard>>(None);
+    let hover_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut previous: Option<String> = None;
+        while hover_events.changed().await.is_ok() {
+            let next = hover_events.borrow_and_update().clone();
+            let owner = next.as_ref().map(|card| card.owner.as_str());
+            if let Some(old) = previous.as_deref().filter(|old| Some(*old) != owner) {
+                let _ = hover_app.emit_to(old, "desktop-widget-hover", serde_json::json!({"widgetId":null,"shortcut":false}));
+            }
+            if let Some(card) = &next {
+                let _ = hover_app.emit_to(card.owner.as_str(), "desktop-widget-hover",
+                    serde_json::json!({"widgetId":card.widget_id,"shortcut":card.shortcut}));
+            }
+            previous = next.map(|card| card.owner);
+        }
+    });
     let state = Arc::new(State {
         targets: Mutex::new(HashMap::new()),
         regions: Mutex::new(Default::default()),
@@ -1286,6 +1386,7 @@ pub fn install(app: tauri::AppHandle) {
         dismiss,
         gestures,
         activity,
+        hover,
         trace: Mutex::new(std::collections::VecDeque::with_capacity(64)),
         started: Instant::now(),
         last_callback_ms: std::sync::atomic::AtomicU64::new(0),
@@ -1384,6 +1485,7 @@ pub fn install(app: tauri::AppHandle) {
                 if let Some(h) = hook.take() {
                     let _ = UnhookWindowsHookEx(h);
                     state.hook_installed.store(false, Ordering::Release);
+                    HOVER_MOVE.with(|sample| sample.set(None));
                 }
             }
             let mut msg = MSG::default();
@@ -1403,6 +1505,10 @@ pub fn install(app: tauri::AppHandle) {
                 }
             });
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_APP + 17 {
+                    refresh_hover(&state);
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1428,6 +1534,73 @@ pub fn install(app: tauri::AppHandle) {
 mod display_tests {
     use super::*;
     use crate::{preferences::CardSize, widget_grid::Anchor, widget_layout::Layout};
+
+    fn camera_target(rect: PixelRect) -> Target {
+        Target {
+            base_width: 400.,
+            widget_id: "camera".into(),
+            owner: "test-host".into(),
+            z: 0,
+            radius: 30.,
+            input: 0,
+            rect: physical_rect(rect),
+            regions: vec![],
+        }
+    }
+
+    #[test]
+    fn hover_can_survive_a_rejected_input_route_until_the_pointer_leaves() {
+        let rect = PixelRect { x: -804., y: 42., width: 800., height: 320. };
+        let target = camera_target(rect);
+        let card = HoveredCard {
+            owner: target.owner.clone(),
+            widget_id: target.widget_id.clone(),
+            shortcut: false,
+        };
+        let center = POINT { x: -404, y: 202 };
+        assert!(card.contains_registered_point(std::iter::once(&target), center));
+        for outside in [POINT { x: -816, y: 202 }, POINT { x: -803, y: 43 }] {
+            assert!(!card.contains_registered_point(std::iter::once(&target), outside));
+        }
+        assert!(!card.contains_registered_point(std::iter::empty(), center));
+        let mirror = Target { owner: "other-host".into(), ..target.clone() };
+        assert!(!card.contains_registered_point(std::iter::once(&mirror), center));
+        let moved = camera_target(PixelRect { y: 340., ..rect });
+        assert!(!card.contains_registered_point(std::iter::once(&moved), center));
+    }
+
+    #[test]
+    fn queued_hover_refresh_uses_the_recent_mouse_packet() {
+        let entered = POINT { x: -240, y: 64 };
+        let outside = POINT { x: -280, y: 64 };
+        let at = Instant::now();
+        let next_frame = at + Duration::from_millis(16);
+        assert_eq!(hover_point(Some((entered, at)), next_frame, || Some(outside)), Some(entered));
+        assert_eq!(hover_point(Some((outside, at)), next_frame, || Some(entered)), Some(outside));
+        assert_eq!(
+            hover_point(Some((entered, at)), at + Duration::from_secs(1), || Some(outside)),
+            Some(outside),
+        );
+        assert_eq!(hover_point(None, at, || Some(entered)), Some(entered));
+    }
+
+    #[test]
+    fn camera_control_regions_do_not_refresh_the_card_hover() {
+        let card = PixelRect { x: -804., y: 42., width: 800., height: 320. };
+        let body = ("body".into(), PixelRect { x: 0., y: 0., width: 1., height: 1. });
+        let control = ("control".into(), PixelRect { x: 0.45, y: 0.7, width: 0.1, height: 0.25 });
+        let mut target = camera_target(card);
+        target.regions.push(body.clone());
+        assert!(!target.update_regions(vec![body.clone(), control.clone()], Some(card)));
+        assert!(target.regions.contains(&control));
+        assert!(!target.update_regions(vec![body.clone()], Some(card)));
+        assert!(!target.regions.contains(&control));
+        let shortcut = ("shortcut".into(), control.1);
+        assert!(target.update_regions(vec![body.clone(), shortcut], Some(card)));
+        assert!(target.update_regions(vec![body.clone()], Some(card)));
+        assert!(target.update_regions(vec![body], Some(PixelRect { x: card.x + 40., ..card })));
+    }
+
     fn screen(id: &str, x: i32, scale: f64) -> Display {
         Display {
             id: id.into(),

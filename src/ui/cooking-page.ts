@@ -1,4 +1,5 @@
 import {cookingPanel,fryerStyleCategory,type CookingCategory,type CookingCommand,type CookingPhase,type CookingView} from '../cooking';
+import {detailProperty,detailServices} from '../appliance-details';
 import type {Device,DevicePanel,Json,Property} from '../types';
 import {deviceUnit} from '../device-labels';
 import {booleanValue,controlReason,numericValue} from '../panel-layout';
@@ -6,8 +7,12 @@ import {validRange} from '../device-capabilities';
 import {icon,type IconName} from '../icons';
 import {button,element} from './dom';
 import {actionFooter,footerButton} from './action-footer';
+import type {ControlNode} from './controls';
 import {cookingBubbles,fryerDetailHero,fryerModeArtwork,fryerSettingRow,fryerStopDialog,fryerValuePicker,fryerWarmRow,type FryerSetting} from './fryer-page';
 import {deviceUnavailablePage} from './device-unavailable';
+import {modeCard} from './mode-card';
+import {presetModeIcon} from './mode-icons';
+import {powerCard,powerCardRow,roundPowerButton} from './power-button';
 import {reservationPicker} from './reservation-picker';
 
 export interface CookingEditor {picker?:FryerSetting;confirmStop?:boolean;reservation?:boolean}
@@ -18,9 +23,19 @@ const fryerArt:Record<string,number>={manual:0,afcustom:0,frenchfries:1,affrozen
   sweetpotato:3,afsweetpotato:3,eggtart:4,tart:4,steak:5,beefsteak:5,afbeefsteak:5,
   porkbelly:6,afporkbelly:6,shrimp:7,afshrimp:7,cake:8,pizza:9,driedfruit:10,defrost:11,reheat:12};
 const namedArt:Record<string,number>={'默认':0,'默认烹饪':0,'手动模式':0,'自定义烹饪':0,'薯条':1,'冷冻薯条':1,'鸡翅':2,'红薯':3,'蜜薯':3,'蛋挞':4,'牛排':5,'五花肉':6,'虾':7,'蛋糕':8,'披萨':9,'果干':10,'解冻':11,'复热':12};
+function cookingGlyph(name:string):IconName {
+  if(/手动|自定义|manual|custom/i.test(name))return 'edit';
+  if(/解冻|defrost/i.test(name))return 'snowflake';
+  if(/蔬果|果汁|果茶|corn|juice/i.test(name))return 'leaf';
+  if(/豆浆|米糊|汤|粥|milk|pulp|soup|congee|porridge/i.test(name))return 'droplet';
+  if(/清洁|除垢|消毒|除菌|clean|descale|steriliz/i.test(name))return 'refresh';
+  if(/炒菜|stir/i.test(name))return 'fan-low';
+  if(/烤|煎|火锅|温|微波|warm|heat|microwave|bake|roast|hotpot|fry/i.test(name))return 'sun';
+  if(/蒸|炖|搅拌|热风|steam|wind|blend/i.test(name))return 'wind';
+  return 'device';
+}
 function cookingIcon(meaning:string,index:number):HTMLElement {
-  const glyph:IconName=/warm|heat|保温/.test(meaning)?'sun':/soup|congee|porridge|粥|汤/.test(meaning)?'droplet':/steam|炖|蒸/.test(meaning)?'wind':'device';
-  const mark=element('span','cooking-mode-icon',icon(glyph));
+  const mark=element('span','cooking-mode-icon',icon(cookingGlyph(meaning)));
   mark.style.setProperty('--cooking-mode-color',colors[index%colors.length]);
   return mark;
 }
@@ -28,29 +43,132 @@ function cookingIcon(meaning:string,index:number):HTMLElement {
 const settingText=(property:Property,value:number)=>property.unit==='seconds'&&value>=60
   ?`${Math.floor(value/60)}分钟${value%60?`${value%60}秒`:''}`:`${value}${deviceUnit(property.unit)}`;
 
-export function cookingPage(p:{device:Device;panel?:DevicePanel;category:CookingCategory;
+interface CookingPageProps {device:Device;panel?:DevicePanel;category:CookingCategory;
   view:CookingView;select:(view:CookingView)=>void;execute:(command:CookingCommand)=>void;
   busy:boolean;actionBusy?:boolean;animationOwner:object;back:()=>void;editor:CookingEditor;changed:()=>void;
-  write:(property:Property,value:Json)=>void}):HTMLElement {
+  control:(node:ControlNode)=>HTMLElement;write:(property:Property,value:Json)=>void}
+
+function addStop(p:CookingPageProps,page:HTMLElement,footer:HTMLElement,stop:CookingCommand,label:string,reserved=false):void {
+  const end=footerButton(label,()=>{p.editor.confirmStop=true;p.changed();});
+  end.disabled=p.busy||!!p.actionBusy||!p.device.online||!!p.device.sharedReadOnly;
+  footer.append(end);
+  if(p.editor.confirmStop){
+    const close=()=>{p.editor.confirmStop=false;p.changed();};
+    page.append(fryerStopDialog(reserved,close,()=>{close();p.execute(stop);},end.disabled));
+  }
+}
+
+function programControls(p:CookingPageProps,state:NonNullable<ReturnType<typeof cookingPanel>>,
+  selected:typeof state.selected,page:HTMLElement,body:HTMLElement):void {
+  const locked=p.busy||!p.device.online||!!p.device.sharedReadOnly;
+  const induction=p.category==='induction-cooker';
+  const cards=element('div','device-card-stack');
+  const current=state.modeSetting?state.selected:selected??state.selected;
+  const power=state.power&&p.control({name:'Power',props:{...state.power,locked:p.busy,label:'电源',openLabel:'开启',closeLabel:'关闭'}});
+  const actionOnly=induction&&(!state.power||state.modeInput&&!state.modeSetting);
+  const cooking=actionOnly&&(state.hasStart||state.stop)?inductionSwitch(p,state,current,page,locked):undefined;
+  if(power&&cooking)cards.append(powerCardRow('induction-power',power,cooking));
+  else if(power||cooking)cards.append((power??cooking)!);
+  if(state.modes.some(mode=>mode.value!==null)){
+    const field=state.modeSetting;
+    const choose=(mode:NonNullable<typeof current>)=>{
+      if(field)p.write(field,mode.value);
+      else p.select({mode:mode.value});
+    };
+    const enabled=!locked&&(field?state.phase==='ready'&&!controlReason(field,p.device.online,p.busy)
+      :state.modeInput&&!state.active);
+    const card=modeCard('模式',state.modes.filter(mode=>mode.value!==null).map(mode=>({
+      label:mode.label,graphic:presetModeIcon(p.category,mode.meaning,mode.label)??icon(cookingGlyph(mode.meaning+' '+mode.label)),selected:current===mode,
+      ariaLabel:`模式：${mode.label}`,focusKey:`cook-program-${JSON.stringify(mode.value)}`,
+      press:enabled?()=>choose(mode):undefined,
+    })),current?.label);
+    card.dataset.modeGroup='cooking';
+    if(field){card.dataset.siid=String(field.siid);card.dataset.piid=String(field.piid);card.dataset.propertyName=field.name;}
+    cards.append(card);
+  }
+  if(induction){body.append(cards);return;}
+  if(state.status)cards.append(p.control({name:'Status',props:{property:state.status,label:'工作状态',
+    displayValue:state.phase?phaseLabels[state.phase]:undefined}}));
+  if(state.temperatureReading?.unit==='celsius')cards.append(p.control({name:'Status',props:{property:state.temperatureReading,label:'当前温度',unit:'℃'}}));
+  if(state.remainingReading&&(state.active||!cards.childElementCount))cards.append(p.control({name:'Status',props:{
+    property:state.remainingReading,label:'剩余时间',unit:deviceUnit(state.remainingReading.unit),
+  }}));
+  body.append(cards);
+  const footer=actionFooter('fryer-actions');
+  if(state.active){
+    if(state.stop)addStop(p,page,footer,state.stop,'停止');
+    const command=state.resume??state.pause;
+    if(command){
+      const toggle=footerButton(command.kind==='resume'?'继续':'暂停',()=>p.execute(command),'primary');
+      toggle.disabled=locked||!!p.actionBusy;footer.append(toggle);
+    }
+  }else if(state.hasStart){
+    const mode=current??state.modes.find(mode=>mode.value===null);
+    const command=mode&&state.start(mode.value);
+    const start=footerButton('开始',()=>{if(command)p.execute(command);},'primary');
+    start.disabled=locked||!!p.actionBusy||!command;
+    footer.append(start);
+  }
+  if(footer.childElementCount)body.append(footer);
+}
+
+function inductionSwitch(p:CookingPageProps,state:NonNullable<ReturnType<typeof cookingPanel>>,
+  current:typeof state.selected,page:HTMLElement,locked:boolean):HTMLElement {
+  const mode=current??state.modes.find(option=>option.value===null);
+  const command=state.active?state.stop:mode&&state.start(mode.value);
+  const label=state.active?'停止烹饪':'开启烹饪';
+  const disabled=locked||!!p.actionBusy||!command;
+  const control=roundPowerButton({label,graphic:icon('power'),on:state.active,
+    press:disabled?undefined:()=>{
+      if(command.kind==='stop'){p.editor.confirmStop=true;p.changed();}
+      else p.execute(command);
+    }});
+  control.dataset.focusKey='induction-cooking';
+  if(p.editor.confirmStop&&state.stop){
+    const stop=state.stop,close=()=>{p.editor.confirmStop=false;p.changed();};
+    page.append(fryerStopDialog(state.phase==='scheduled',close,()=>{close();p.execute(stop);},disabled));
+  }
+  return powerCard(label,control);
+}
+
+export function cookingPage(p:CookingPageProps):HTMLElement {
   const state=cookingPanel(p.panel);
-  if(!state?.modes.length)return deviceUnavailablePage(p.device,p.back);
   const standard=fryerStyleCategory(p.category);
-  const glyph=(mode:typeof state.modes[number],index:number,kind:'icon'|'image')=>{
-    const art=fryerArt[mode.meaning]??namedArt[mode.label];
-    return standard&&Number.isInteger(art)?fryerModeArtwork(art,kind):cookingIcon(mode.meaning+' '+mode.label,index);
-  };
-  const selected=p.view&&'mode' in p.view?state.modes.find(mode=>mode.value===(p.view&&'mode' in p.view?p.view.mode:undefined)):undefined;
-  const active=p.device.online&&state.active;
-  const task=p.view&&'task' in p.view;
-  const running=active&&(task||!!selected&&selected.value===state.selected?.value);
-  const detail=!!(task||selected);
-  const title=task?state.selected?.label??'当前任务':selected?.label??p.device.name;
+  const program=p.category==='induction-cooker'||p.category==='juicer';
+  const oven=p.category==='oven'||p.category==='microwave-oven';
+  const extraReadings=!state&&p.category==='juicer'?detailServices(p.panel).filter(service=>service.name===p.category)
+    .flatMap(service=>{const status=detailProperty(service,'status');return status?[status]:[];}):[];
+  const otherReadings=p.category!=='induction-cooker'&&(program||oven)&&
+    (state?.status||state?.target||state?.temperatureReading||state?.remainingReading);
+  if(!(state?.modes.length||state?.power||state?.stop&&p.category==='induction-cooker'||extraReadings.length||otherReadings))
+    return deviceUnavailablePage(p.device,p.back);
+  const draft=p.view&&'mode' in p.view?p.view:undefined;
+  const selected=draft?state?.modes.find(mode=>mode.value===draft.mode):undefined;
+  const task=!!p.view&&'task' in p.view;
+  const detail=!program&&!!(task||selected);
+  const title=detail?(task?state?.selected?.label??'当前任务':selected?.label??p.device.name):p.device.name;
   const back=button('','page-icon-button',()=>detail?p.select(undefined):p.back(),'back');
   back.setAttribute('aria-label',detail?'返回模式':'返回家庭');
-  const body=element('div',`device-page-scroll fryer-content ${detail?'fryer-detail':'fryer-home'}`);
+  const body=element('div',`device-page-scroll fryer-content ${detail?'fryer-detail':'fryer-home'}${program?' device-controls-region':''}`);
   const page=element('section','device-page page-fryer page-cooker',
     element('header','device-page-header',back,element('div','device-page-title',element('h2','',title))),body);
   page.dataset.presentationTemplate=p.category;
+  const stage=element('div','device-stage',page);
+  if(!state){
+    body.append(element('div','device-card-stack',...extraReadings.map((property,index)=>
+      p.control({name:'Status',props:{property,label:`炉区 ${index+1}`}}))));
+    return stage;
+  }
+  if(program){
+    programControls(p,state,selected,page,body);
+    return stage;
+  }
+  const glyph=(mode:typeof state.modes[number],index:number,kind:'icon'|'image')=>{
+    const art=Object.hasOwn(fryerArt,mode.meaning)?fryerArt[mode.meaning]:Object.hasOwn(namedArt,mode.label)?namedArt[mode.label]:undefined;
+    return standard&&art!==undefined?fryerModeArtwork(art,kind):cookingIcon(mode.meaning+' '+mode.label,index);
+  };
+  const active=p.device.online&&state.active;
+  const running=active&&(task||!!selected&&selected.value===state.selected?.value);
   const remaining=state.remaining==null?undefined:`剩余 ${Math.ceil(state.remaining)} 分钟`;
   if(!detail){
     if(active&&state.phase){
@@ -65,7 +183,20 @@ export function cookingPage(p:{device:Device;panel?:DevicePanel;category:Cooking
       const tile=button('','fryer-mode',()=>p.select({mode:mode.value}));
       tile.append(glyph(mode,index,'icon'),element('span','',mode.label));grid.append(tile);
     }
-    body.append(element('section','fryer-modes',element('p','fryer-section-title','设备上的模式'),grid));
+    if(grid.childElementCount)body.append(element('section','fryer-modes',element('p','fryer-section-title','设备上的模式'),grid));
+    if(oven&&(state.power||!grid.childElementCount)){
+      const cards=element('div','device-card-stack fryer-overview-controls');
+      if(state.power)cards.append(p.control({name:'Power',props:{...state.power,locked:p.busy,label:'电源',openLabel:'开启',closeLabel:'关闭'}}));
+      if(!grid.childElementCount){
+        if(state.status)cards.append(p.control({name:'Status',props:{property:state.status,label:'工作状态',displayValue:state.phase?phaseLabels[state.phase]:undefined}}));
+        if(state.temperatureReading?.unit==='celsius')cards.append(p.control({name:'Status',props:{property:state.temperatureReading,label:'当前温度',unit:'℃'}}));
+        if(state.target)cards.append(p.control({name:'Status',props:{property:state.target,label:'目标温度',unit:'℃'}}));
+        if(state.remainingReading&&!cards.childElementCount)cards.append(p.control({name:'Status',props:{
+          property:state.remainingReading,label:'剩余时间',unit:deviceUnit(state.remainingReading.unit),
+        }}));
+      }
+      if(cards.childElementCount)body.append(cards);
+    }
   }else{
     const time=state.duration&&numericValue(state.duration);
     const shownMode=selected??state.selected;
@@ -112,18 +243,12 @@ export function cookingPage(p:{device:Device;panel?:DevicePanel;category:Cooking
       if(!command)return;
       const kind=primary||command.kind==='pause'||command.kind==='resume'?'primary':'secondary';
       const action=footerButton(label,()=>p.execute(command),kind);
-      if(command.kind==='pause'||command.kind==='resume')action.classList.add('action-white-text');
       action.disabled=disabled||!!p.actionBusy;footer.append(action);
     };
     if(running){
       if(state.stop){
-        const stop=state.stop,reserved=state.phase==='scheduled';
-        const end=footerButton(reserved?'取消预约':standard?'终止':'结束烹饪',()=>{p.editor.confirmStop=true;p.changed();});
-        end.disabled=disabled||!!p.actionBusy;footer.append(end);
-        if(p.editor.confirmStop){
-          const close=()=>{p.editor.confirmStop=false;p.changed();};
-          page.append(fryerStopDialog(reserved,close,()=>{close();p.execute(stop);},end.disabled));
-        }
+        const reserved=state.phase==='scheduled';
+        addStop(p,page,footer,state.stop,reserved?'取消预约':standard?'终止':'结束烹饪',reserved);
       }
       add('暂停',state.pause,true);add('继续',state.resume,true);
     }
@@ -153,8 +278,12 @@ export function cookingPage(p:{device:Device;panel?:DevicePanel;category:Cooking
         select.disabled=disabled||!!p.actionBusy||state.phase!=='ready'||!!controlReason(field,p.device.online,p.busy);
         footer.append(select);
       }
+      else if(oven&&state.hasStart){
+        const unavailable=footerButton('开始',()=>{},'primary');
+        unavailable.disabled=true;footer.append(unavailable);
+      }
     }
     if(footer.childElementCount)body.append(footer);
   }
-  return element('div','device-stage',page);
+  return stage;
 }

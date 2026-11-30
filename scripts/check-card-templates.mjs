@@ -228,7 +228,8 @@ try{
  await c.evaluate('window.templateFixture.projectHost(1,492)');
  await until(c,'Math.abs(document.querySelector("[data-widget-id=b]").getBoundingClientRect().width-492)<1&&document.querySelector("[data-device-id=b]").classList.contains("has-card-template")');
  await until(c,'window.templateFixture.snapshot().regions.length===6');
- check('desktop registers power and slider as separate native control regions',(await state()).regions.find(r=>r.id==='a').regions.filter(r=>r.kind==='control').length===2);
+ check('desktop registers power and slider as separate native control regions',
+  (await state()).regions.find(r=>r.id==='a').regions.map(r=>r.kind).sort().join()==='body,control,shortcut');
  await click(`${control('b','temperature')} button:last-child`);await delay(60);
  check('desktop control uses its widget identity and opaque control identifier',(await state()).writes.at(-1)?.did==='b'&&(await state()).writes.at(-1)?.change.controlId==='temperature');
  check('desktop controls do not open details or trigger legacy power',(await state()).opens===0&&(await state()).legacyWrites===0);
@@ -331,6 +332,29 @@ try{
   await mouse('mousePressed',closed,trackY,1);await mouse('mouseMoved',open,trackY,1);await mouse('mouseReleased',open,trackY);
   await until(c,'window.templateFixture.snapshot().writes.length===1');
   check(`${surface} single curtain opens toward its stack and submits one range write`,(await state()).writes[0].change.value===100&&(await state()).opens===0);
+ }
+ for(const desktop of [false,true]){
+  const surface=desktop?'desktop':'app',sensor=card('a');
+  await c.call('Page.navigate',{url:`http://127.0.0.1:1421/scripts/card-template-fixture.html?sensor=1${desktop?'&desktop=1':''}`});
+  await until(c,`!!document.querySelector('${sensor}.has-template-readings')&&!!document.querySelector('${card('b')} .air-temperature-slider')`);
+  const readings=()=>c.evaluate(`[...document.querySelectorAll('${sensor} .card-control[data-control-kind=reading]')].map(
+    node=>[node.querySelector('.card-control-value').textContent,node.querySelector('.card-control-reading-source').textContent])`);
+  let [temperature,humidity]=await readings();
+  check(`${surface} thermometer displays one decimal and omits the hourly timestamp`,
+    temperature[0]==='23.7℃'&&temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1].includes('云端记录'));
+  const row=await box(`${sensor} .card-control-row`),track=await box(`${card('b')} .air-temperature-slider`);
+  const bottom=async selector=>{const bounds=await box(selector);return bounds.y+bounds.height;};
+  check(`${surface} thermometer readings have the same bottom inset as the large temperature track`,
+    near(await bottom(sensor)-row.y-row.height,await bottom(card('b'))-track.y-track.height));
+  await c.evaluate('templateFixture.sensorReading("live")');
+  await until(c,`document.querySelector('${sensor} [data-control-id=temperature] .card-control-value').textContent==='-1.5℃'`);
+  [temperature,humidity]=await readings();
+  check(`${surface} a live temperature replaces the historic reading while humidity keeps its own source`,
+    temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1].includes('云端记录'));
+  await c.evaluate('templateFixture.sensorReading("missing")');
+  await until(c,`document.querySelectorAll('${sensor} .card-control-value.reading-unavailable').length===2`);
+  check(`${surface} unavailable channels display dashes and never submit a device command`,
+    (await readings()).every(([value,source])=>value==='—'&&!source)&&(await state()).writes.length===0);
  }
  console.log(JSON.stringify(checks));
 }finally{await writeFile('.tools/card-templates-browser-results.json',JSON.stringify({checks,mockOnly:true,nativeMouseVerified:false,realDeviceCommandsSent:0},null,2));c.close();}

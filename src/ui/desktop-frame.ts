@@ -90,6 +90,8 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
   bar.append(drag,monitorActions,actions);document.body.prepend(bar);return bar;
 }
 
-export function setupDesktopFrame(title?:string):void {
-  if(isTauri()){mountDesktopFrame(getCurrentWindow(),title);void showThemedWindow().catch(error=>console.warn('Window show failed',error));}
+export function setupDesktopFrame(title?:string,silentStartup=Promise.resolve(false)):void {
+  if(!isTauri())return;
+  mountDesktopFrame(getCurrentWindow(),title);
+  void silentStartup.then(silent=>silent?undefined:showThemedWindow()).catch(error=>console.warn('Window show failed',error));
 }

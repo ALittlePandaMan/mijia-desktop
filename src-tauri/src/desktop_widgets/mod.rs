@@ -30,6 +30,15 @@ pub fn guard(
                     | "desktop_widget_switch_group"
                     | "desktop_widget_unpin"
                     | "desktop_widget_open"
+                    | "camera_card_preview_open"
+                    | "camera_card_preview_read"
+                    | "camera_card_preview_listen"
+                    | "camera_card_preview_close"
+                    | "camera_decode_open"
+                    | "camera_decode_feed"
+                    | "camera_decode_ack"
+                    | "camera_decode_viewport"
+                    | "camera_decode_close"
                     | "desktop_widget_gesture"
                     | "desktop_widget_geometry"
                     | "desktop_widget_large_available"
@@ -412,7 +421,7 @@ impl Widgets {
             .clone()
             .ok_or_else(AppError::auth)
     }
-    async fn check_scope(&self, scope: &str) -> Result<()> {
+    pub(crate) async fn check_scope(&self, scope: &str) -> Result<()> {
         if self.stopped.load(Ordering::Acquire)
             || self.app.state::<AppState>().account_scope().await?.as_str() != scope
         {
@@ -420,7 +429,7 @@ impl Widgets {
         }
         Ok(())
     }
-    fn pin_for_window(&self, window: &WebviewWindow, id: Option<&str>) -> Result<Pin> {
+    pub(crate) fn pin_for_window(&self, window: &WebviewWindow, id: Option<&str>) -> Result<Pin> {
         let scope = self.current_scope()?;
         let hosts = self.hosts.lock().unwrap();
         let host = hosts.get(window.label()).ok_or_else(AppError::stale)?;
@@ -522,7 +531,7 @@ impl Widgets {
             pins,
         }
     }
-    async fn context(&self, scope: &str, home: &str) -> Result<Arc<AppState>> {
+    pub(crate) async fn context(&self, scope: &str, home: &str) -> Result<Arc<AppState>> {
         self.check_scope(scope).await?;
         let key = format!("{scope}\n{home}");
         let _flight = self.context_flight.lock().await;
@@ -1268,14 +1277,22 @@ impl Widgets {
             samples.pop_front();
         }
     }
-    pub async fn open(&self, pin: &Pin) -> Result<()> {
+    pub async fn open(&self, pin: &Pin, fullscreen: bool) -> Result<()> {
+        if fullscreen {
+            let context = self.context(&pin.scope, &pin.home_id).await?;
+            if pin.geometry.size != crate::preferences::CardSize::Large
+                || !context.context_devices().await?.iter().any(|d| d.did == pin.did
+                    && crate::monitor::eligible(d) && crate::widget_layout::device_fingerprint(d) == pin.fingerprint) {
+                return Err(AppError::stale());
+            }
+        }
         self.check_scope(&pin.scope).await?;
         crate::app_runtime::Runtime::show_async(&self.app, "open").await?;
         self.app
             .emit_to(
                 "main",
                 "desktop-widget-open",
-                serde_json::json!({"homeId":pin.home_id,"did":pin.did}),
+                serde_json::json!({"homeId":pin.home_id,"did":pin.did,"fullscreen":fullscreen}),
             )
             .map_err(crate::app_settings::storage)
     }
@@ -1552,10 +1569,11 @@ pub async fn desktop_widget_open(
     window: WebviewWindow,
     app: tauri::AppHandle,
     widget_id: Option<String>,
+    fullscreen: Option<bool>,
 ) -> Result<()> {
     let w = app.state::<Arc<Widgets>>();
     let pin = w.pin_for_window(&window, widget_id.as_deref())?;
-    w.open(&pin).await
+    w.open(&pin, fullscreen.unwrap_or(false)).await
 }
 #[tauri::command]
 pub async fn desktop_widget_switch_group(window:WebviewWindow,app:tauri::AppHandle,widget_id:String,group_id:String,on:bool,request_id:String,confirm_only:Option<bool>)->Result<crate::home_cards::switch_group::GroupResult>{
@@ -1805,7 +1823,7 @@ pub async fn desktop_widget_regions(
     }
     let mut normalized = vec![];
     for r in regions {
-        if !["body", "control"].contains(&r.kind.as_str())
+        if !["body", "control", "shortcut"].contains(&r.kind.as_str())
             || ![r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite())
             || r.x < 0.
             || r.y < 0.

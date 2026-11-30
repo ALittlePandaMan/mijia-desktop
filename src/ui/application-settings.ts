@@ -99,14 +99,14 @@ export class ApplicationSettingsController{
   }
   if(actions.childElementCount)overview.append(actions);overview.hidden=!result.childElementCount&&!actions.childElementCount;card.append(overview);
   if(status.notes&&status.latestVersion&&status.latestVersion!==status.currentVersion){const notes=element('details','settings-update-notes');notes.open=this.aboutNotesOpen;notes.addEventListener('toggle',()=>{this.aboutNotesOpen=notes.open;});notes.append(element('summary','',`版本 ${status.latestVersion} 更新内容`),element('p','',status.notes.slice(0,16000)));card.append(notes);}
-  const footer=element('footer','settings-about-description');
-  for(const [label,page,glyph]of [['GitHub','github','link'],['问题反馈','issues','info']]as const){const action=button(label,'settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject(page));});action.prepend(icon(glyph));footer.append(action);}
-  const history=button('更新日志','settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppReleaseNotes());});history.prepend(icon('records'));history.dataset.focusKey='app-update-history';footer.append(history);
+  const links=element('div','settings-about-links');
+  for(const [label,page,glyph]of [['GitHub','github','link'],['问题反馈','issues','info']]as const){const action=button(label,'settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject(page));});action.prepend(icon(glyph));links.append(action);}
+  const history=button('更新日志','settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppReleaseNotes());});history.prepend(icon('records'));history.dataset.focusKey='app-update-history';links.append(history);
   const autoCheck=settingsSwitch('自动检查更新',this.data!.desktopOptions.autoCheckUpdates,value=>this.changeDesktopOption('autoCheckUpdates',value));
   autoCheck.dataset.focusKey='app-update-auto';
   autoCheck.disabled=!status.supported;
-  footer.append(element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck));
-  card.append(footer);
+  card.append(element('footer','settings-about-description',links,
+   element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck)));
   return card;
  }
  async load(force=false):Promise<void>{
@@ -153,8 +153,10 @@ export class ApplicationSettingsController{
   const settings=data.settings;
   if(category==='application'){
   const application=element('div','settings-groups'),startup=element('div','settings-card'),background=element('div','settings-card');
+  const silent=this.toggle('app-silent-autostart','静默启动',data.desktopOptions.silentAutostart===true,value=>this.changeDesktopOption('silentAutostart',value));
+  silent.querySelector<HTMLButtonElement>('button')!.disabled=!data.autostart;
   startup.append(this.toggle('app-autostart','开机自启',data.autostart,value=>this.save(d=>{d.autostart=value;},value),'登录 Windows 后自动启动米家 Desktop'),
-   this.toggle('app-start-monitor','启动后打开监控',settings.startupMonitor,value=>this.save(d=>{d.settings.startupMonitor=value;if(value&&!d.settings.startupHome&&d.scope){const home=homes.find(h=>h.id===currentHome)??homes[0];if(home)d.settings.startupHome={scope:d.scope,homeId:home.id};}}),'启动应用时，直接打开指定家庭的监控画面'));
+   silent,this.toggle('app-start-monitor','启动后打开监控',settings.startupMonitor,value=>this.save(d=>{d.settings.startupMonitor=value;if(value&&!d.settings.startupHome&&d.scope){const home=homes.find(h=>h.id===currentHome)??homes[0];if(home)d.settings.startupHome={scope:d.scope,homeId:home.id};}}),'启动应用时，直接打开指定家庭的监控画面'));
   const home=this.choice('app-start-home','启动监控的家庭',settings.startupHome?.scope===data.scope?(settings.startupHome&&'allHomes' in settings.startupHome?'@all':settings.startupHome?.homeId??''):'',
    [{value:'',label:'选择家庭'},{value:'@all',label:'全屋'},...homes.map(h=>({value:h.id,label:h.name}))],value=>this.save(d=>{d.settings.startupHome=value&&d.scope?(value==='@all'?{scope:d.scope,allHomes:true}:{scope:d.scope,homeId:value}):null;}),'仅在启动后打开监控时生效');
   home.querySelector<HTMLButtonElement>('.settings-select')!.disabled=!settings.startupMonitor;

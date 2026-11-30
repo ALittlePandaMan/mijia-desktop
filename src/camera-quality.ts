@@ -7,8 +7,13 @@ export interface CameraDecodedSize{width:number;height:number}
 export type CameraQualitySizes=Readonly<Record<string,CameraDecodedSize|undefined>>;
 function sameStream(a:Qualities[number],b:Qualities[number],sizes:CameraQualitySizes):boolean{
   if(a.wireValue!==undefined&&a.wireValue===b.wireValue)return true;
-  const left=pixels(sizes[a.id]);
-  return left!==undefined&&left===pixels(sizes[b.id]);
+  const left=pixels(sizes[a.id]),right=pixels(sizes[b.id]);
+  if(left&&right)return left===right;
+  const low=a.id==='sd'?a:b.id==='sd'?b:undefined;
+  if(!low||sizes[low.id])return false;
+  const height=Number(/^(360|480|540)p$/i.exec(low.label)?.[1]);
+  const reading=sizes[low===a?b.id:a.id];
+  return !!reading&&Math.min(reading.width,reading.height)===height&&Math.max(reading.width,reading.height)<=height*2;
 }
 function tiers(qualities:Qualities,sizes:CameraQualitySizes={}){
   // Prefer the actual low/high command when an extra native code aliases it.
@@ -32,8 +37,7 @@ export function cameraQualityButtonLabel(qualities:Qualities=[],id:string,sizes:
 }
 
 const profiles = new Set(['auto', 'sd', 'hd', 'uhd']);
-// Device IDs are cloud identities. Generation is deliberately excluded so a new
-// opening can restore the choice; home/model prevent cross-device reuse.
+// Read the detail player's legacy default until a scoped preference is saved.
 function key(context:DeviceContext, model:string):string {
   return 'mijia.camera-quality.v1:' + JSON.stringify([context.homeId, context.did, model]);
 }
@@ -42,9 +46,4 @@ export function rememberedCameraQuality(context:DeviceContext, model:string):str
     const value = localStorage.getItem(key(context, model));
     return value && profiles.has(value) ? value : 'auto';
   } catch { return 'auto'; }
-}
-export function rememberCameraQuality(context:DeviceContext, model:string, quality:string):boolean {
-  if (!profiles.has(quality)) return false;
-  try { localStorage.setItem(key(context, model), quality); return true; }
-  catch { return false; }
 }

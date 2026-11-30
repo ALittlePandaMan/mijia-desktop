@@ -1,6 +1,6 @@
 import {deviceSurfaces} from './device-surfaces';
 import type {RouterPageProps as Props} from './router-page-props';
-import {routerPublicSpeed,routerSpeed} from '../router';
+import {routerSpeedReading} from '../router';
 import {button,element} from './dom';
 import {officialIcon} from '../icons';
 import {deviceWait} from './device-loading';
@@ -24,9 +24,10 @@ export function routerPage(p:Props):HTMLElement {
    !p.device.online?'路由器已离线':normal?'网络连接正常':'路由器在线'));
  const speeds=element('div','router-speeds');
  for(const [kind,value] of [['up',report?.uploadBps],['down',report?.downloadBps]] as const){
-   const speed=routerSpeed(value??routerPublicSpeed(panel,kind)),digits=element('strong','router-speed-value');
+   const speed=routerSpeedReading(value,panel,kind),digits=element('strong','router-speed-value');
    const available=speed.value!=='--';
    if(!available){digits.textContent=missingReadingText;digits.classList.add('reading-unavailable');}
+   else if(!speed.unit){digits.textContent=speed.value;digits.dataset.rawRate='true';}
    else{
      const padded=speed.value.padStart(3,'0');
      [...padded].forEach((digit,index)=>digits.append(element('span',index<padded.length-speed.value.length?'placeholder':'',digit)));

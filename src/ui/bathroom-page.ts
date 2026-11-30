@@ -13,6 +13,7 @@ import type {ControlNode} from './controls';
 import {deviceSurfaces} from './device-surfaces';
 import {button,element} from './dom';
 import {modeCard} from './mode-card';
+import {modeChoiceIcon} from './mode-icons';
 import {powerCard,roundPowerButton} from './power-button';
 
 interface PageProps {
@@ -61,7 +62,7 @@ function adjustment(p:Pick<PageProps,'control'>,property:Property,label:string,
   const unit=deviceUnit(property.unit)||(omitChoiceNotes?'档':'');
   if(validChoices(property)){
     return p.control({name:'Selector',props:{
-      property,label,showValue:true,
+      property,label,
       choiceIcon:omitChoiceNotes&&property.name==='heat-level'?(description,selected)=>{
         const option=property.valueList!.find(choice=>choice.description===description);
         return option?heatGearIcon(option,selected):undefined;
@@ -123,7 +124,7 @@ export function toiletPage(p:PageProps&{setting?:string;select:(setting:string)=
     const card=modeCard(label,commands.map(({role,command,blocked,selected})=>({
       label:toiletLabels[role],graphic:icon(toiletIcons[role]),selected,focusKey:`toilet-${role}`,
       press:command&&!p.disabled&&!blocked&&!p.actionPending(command)?()=>p.execute(command):undefined,
-    })));
+    })),null);
     card.dataset.modeGroup=group;
     cards.append(card);
   }
@@ -135,7 +136,7 @@ export function toiletPage(p:PageProps&{setting?:string;select:(setting:string)=
       const glyph:IconName=setting.label.includes('位置')?'swing-horizontal':setting.label.includes('风')?'wind':setting.label.includes('水压')?'droplet':'climate';
       const id=key(setting.property);
       return {label:setting.label,graphic:icon(glyph),selected:setting===selected,focusKey:`toilet-setting-${id}`,press:()=>p.select(id)};
-    }));
+    }),null);
     card.dataset.modeGroup='settings';
     const property=selected.property;
     const slider=p.control({name:'Slider',props:{property,label:selected.label,theme:'fan',
@@ -172,7 +173,7 @@ export function standardBathHeaterPage(p:PageProps):HTMLElement{
     const gears=bath.gears.filter(([g,,property])=>g===group&&property);
     if(!choices.length&&!gears.length)continue;
     const card=modeCard(label,choices.map(item=>({
-      label:item.label,graphic:bathModeIcon(item.icon,item.selected),selected:item.selected,
+      label:item.label,graphic:item.icon?bathModeIcon(item.icon,item.selected):modeChoiceIcon('bath-heater',item.label,item.label),selected:item.selected,
       focusKey:`bath-${group}-${item.icon}-${item.label}`,press:enabled(item.command),
     })));
     card.dataset.modeGroup=group;

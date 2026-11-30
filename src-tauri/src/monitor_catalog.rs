@@ -25,9 +25,22 @@ pub struct View {
     pub scope: String,
     pub generation: u64,
     pub all_homes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_lenses: Option<bool>,
     pub homes: Vec<Household>,
     pub available_homes: Vec<HomeChoice>,
     pub incomplete: bool,
+}
+impl View {
+    pub(crate) fn camera_member(&self, scope: &str, generation: u64, home: &str, did: &str) -> Result<(&Home, &Device)> {
+        if self.scope != scope || self.generation != generation {
+            return Err(AppError::stale());
+        }
+        self.homes.iter().find(|row| row.home.id == home && row.error.is_none())
+            .and_then(|row| row.devices.iter().find(|d| d.did == did && crate::monitor::eligible(d))
+                .map(|device| (&row.home, device)))
+            .ok_or_else(AppError::stale)
+    }
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,6 +213,23 @@ mod tests {
     }
     fn device(did: &str) -> Device {
         serde_json::from_value(serde_json::json!({"did":did,"name":"same","model":"fixture.camera.a","online":true,"roomId":"r","roomName":"room"})).unwrap()
+    }
+    #[test]
+    fn camera_group_keeps_membership_and_permissions_independent_of_wall_selection() {
+        let mut shared = device("c");
+        shared.shared_read_only = true;
+        let view = View {
+            scope: "account".into(), generation: 7, all_homes: false, split_lenses: None, incomplete: true,
+            available_homes: vec![], homes: vec![
+                Household { home: home("one"), devices: vec![shared], excluded_device_ids: vec!["c".into()], error: None },
+                Household { home: home("two"), devices: vec![device("other")], excluded_device_ids: vec![], error: Some(AppError::stale()) },
+            ],
+        };
+        assert!(view.camera_member("account", 7, "one", "c").unwrap().1.shared_read_only);
+        assert!(view.camera_member("account", 7, "two", "c").is_err());
+        assert!(view.camera_member("account", 7, "two", "other").is_err());
+        assert!(view.camera_member("different", 7, "one", "c").is_err());
+        assert!(view.camera_member("account", 8, "one", "c").is_err());
     }
     #[test]
     fn a_monitor_page_keeps_requested_order_and_original_household_permissions() {

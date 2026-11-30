@@ -77,8 +77,60 @@ try{
  await reset();await c.evaluate('window.cardFixture.setLocked(true);window.cardFixture.setEdit(false)');s=await state();await press(s.cards[0]);await move(s.cards[1]);check('position lock rejects immediate drag',!await c.evaluate('!!document.querySelector(".device-drag-ghost")'));await release(s.cards[1]);
  await reset();s=await state();const f=s.cards[5];check('cards have no resize dots or resize inputs',await c.evaluate('!document.querySelector(".card-resize-handle,.widget-resize")'));
  await mouse('mousePressed',f.x+f.width-2,f.y+f.height/2,1);await mouse('mouseMoved',f.x+f.width+40,f.y+f.height/2,1);check('dragging a former resize edge only moves the card',(await state()).sizes.f==='medium'&&await c.evaluate('!!document.querySelector(".device-drag-ghost")'));await mouse('mouseReleased',f.x+f.width+40,f.y+f.height/2);await delay(220);await reset();s=await state();
- const samples=await c.evaluate(`new Promise(resolve=>{const frames=[],fixture=window.cardFixture;fixture.setSize('f','large',true);const at=performance.now();function tick(){const card=fixture.snapshot().cards.find(c=>c.id==='f');frames.push({ms:performance.now()-at,width:card.width,font:card.font,art:card.art});if(performance.now()-at<340)requestAnimationFrame(tick);else resolve(frames);}requestAnimationFrame(tick);})`);
+ const samples=await c.evaluate(`new Promise(resolve=>{
+  const frames=[],fixture=window.cardFixture,node=document.querySelector('[data-device-id=f]');
+  const image=node.querySelector('.device-product-image');
+  const shortcut=node.querySelector('.device-shortcut');
+  fixture.setSize('f','large',true);
+  const at=performance.now();
+  function tick(){
+   const card=fixture.snapshot().cards.find(c=>c.id==='f');
+   const button=shortcut.getBoundingClientRect();
+   const artwork=image.getBoundingClientRect();
+   frames.push({ms:performance.now()-at,width:card.width,font:card.font,art:card.art,paintedArt:artwork.width,inset:artwork.left-card.x,buttonRatio:button.width/button.height});
+   if(performance.now()-at<340)requestAnimationFrame(tick);else resolve(frames);
+  }
+  requestAnimationFrame(tick);
+ })`);
+ check('artwork stays at its final left inset and native width throughout expansion',samples.every(v=>close(v.inset,samples.at(-1).inset)&&Math.abs(v.paintedArt-v.art)<.6));
+ check('the power shortcut stays round throughout the width change',samples.every(v=>Math.abs(v.buttonRatio-1)<.01));
  check('medium to large retains identical title and artwork metrics throughout',samples.every(v=>close(v.font,f.font)&&close(v.art,f.art))&&samples.some(v=>v.width>f.width+1&&v.width<f.width*2+11));
+ const reversal=await c.evaluate(`(async()=>{
+  const fixture=window.cardFixture,card=document.querySelector('[data-device-id=f]');
+  const edges=()=>{const {left,right}=card.getBoundingClientRect();return [left,right];};
+  const large=edges();
+  fixture.setSize('f','medium',true);
+  const animation=card.getAnimations().find(a=>a.effect.getKeyframes().some(frame=>'width' in frame));
+  await animation.ready;
+  animation.pause();animation.currentTime=130;
+  const before=edges();
+  fixture.setSize('f','large',true);
+  const after=edges();
+  await Promise.all(card.getAnimations().map(a=>a.finished));
+  return {large,before,after,end:edges()};
+ })()`);
+ check('reversing a width change continues from both visible edges and settles exactly',reversal.before.every((edge,i)=>close(edge,reversal.after[i]))&&reversal.end.every((edge,i)=>close(edge,reversal.large[i])));
+ const header=await c.evaluate(`(async()=>{
+  const {updateCardControls}=await import('/src/ui/card-controls.ts');
+  const fixture=window.cardFixture,card=document.querySelector('[data-device-id=a]'),title=card.querySelector('.device-card-label');
+  const y=()=>title.getBoundingClientRect().top-card.getBoundingClientRect().top;
+  fixture.setSize('a','large',true);
+  await new Promise(r=>setTimeout(r,90));
+  const before=y();
+  const data={templateId:'reading',rows:[['value']],controls:[{id:'value',kind:'reading',label:'功率',state:'12 W',options:[]}]};
+  updateCardControls(card,data,()=>{});
+  const inserted=y(),move=title.getAnimations().find(a=>a.id==='card-header-move');
+  if(!move)throw Error('missing header transition');
+  move.pause();move.currentTime=150;
+  const mid=y();
+  updateCardControls(card,data,()=>{});
+  const stable=title.getAnimations().includes(move);
+  move.play();await move.finished;
+  const end=y();
+  fixture.setSize('a','medium',false);updateCardControls(card,undefined,()=>{});
+  return {before,inserted,mid,end,stable};
+ })()`);
+ check('a late large template moves its existing title without jumping or restarting on readback',close(header.before,header.inserted)&&header.inserted>header.mid&&header.mid>header.end&&header.stable);
  const small=await c.evaluate(`new Promise(resolve=>{const frames=[],fixture=window.cardFixture;fixture.setSize('f','small',true);const at=performance.now();function tick(){const card=fixture.snapshot().cards.find(c=>c.id==='f');frames.push({ms:performance.now()-at,font:card.font,art:card.art});if(performance.now()-at<340)requestAnimationFrame(tick);else resolve(frames);}requestAnimationFrame(tick);})`);
  const monotonic=key=>{const direction=Math.sign(small.at(-1)[key]-small[0][key]);return small.every((v,i)=>!i||direction*(v[key]-small[i-1][key])>=-.05);};check('small-size title and artwork transitions are monotonic',monotonic('font')&&monotonic('art'));
  await c.evaluate("window.cardFixture.setSize('f','medium',true)");await delay(70);const reversing=(await state()).cards[5];await c.evaluate("window.cardFixture.setSize('f','small',true)");const resumed=(await state()).cards[5];check('reverse resize starts from the currently displayed font and image',Math.abs(resumed.font-reversing.font)<1&&Math.abs(resumed.art-reversing.art)<2);

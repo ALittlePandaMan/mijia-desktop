@@ -43,6 +43,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const SESSION_READ_BATCH: usize = 12;
+const LIVE_FRAME_TIMEOUT: Duration = Duration::from_secs(25);
+const LIVE_LENS_RECOVERY_GRACE: Duration = Duration::from_secs(5);
 
 pub fn category_supported(device: &Device) -> bool {
     matches!(
@@ -351,7 +353,8 @@ struct LensStream {
     needs_keyframe: bool,
     revision_pending: bool,
     revision: u64,
-    unavailable: bool,
+    unavailable_since: Option<Instant>,
+    received_live_frame: bool,
     quality: Option<u8>,
     quality_keyframes: u8,
 }
@@ -364,7 +367,8 @@ impl LensStream {
             needs_keyframe: true,
             revision_pending: false,
             revision: 0,
-            unavailable: false,
+            unavailable_since: None,
+            received_live_frame: false,
             quality: None,
             quality_keyframes: 0,
         }
@@ -373,6 +377,25 @@ impl LensStream {
         let revision = self.revision.wrapping_add(1);
         *self = Self::new();
         self.revision = revision;
+    }
+    fn mark_unavailable(&mut self, now: Instant) -> bool {
+        if self.unavailable_since.is_some() {
+            return false;
+        }
+        self.unavailable_since = Some(now);
+        self.needs_keyframe = true;
+        self.revision_pending = true;
+        self.quality_keyframes = 0;
+        true
+    }
+    fn recovery_due(&self, now: Instant) -> bool {
+        self.received_live_frame && self.unavailable_since
+            .is_some_and(|start| now.duration_since(start) >= LIVE_LENS_RECOVERY_GRACE)
+    }
+    fn received_frame(&mut self, now: Instant, live_preview: bool) {
+        self.last_frame = now;
+        self.unavailable_since = None;
+        self.received_live_frame |= live_preview;
     }
 }
 /// A camera can have only one stream reader across the app's two windows.
@@ -556,6 +579,29 @@ impl Sessions {
     }
     pub fn stop_all(&self) {
         self.begin();
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn adopt(
+        &self,
+        source: &Self,
+        home: &str,
+        generation: u64,
+        did: &str,
+        id: &str,
+        cloud: &Arc<Cloud>,
+    ) -> Result<()> {
+        let mut target = self.0.lock().map_err(|_| AppError::stale())?;
+        let mut preview = source.0.lock().map_err(|_| AppError::stale())?;
+        if target.is_some() || !preview.as_ref().is_some_and(|session| {
+            session.id == id && session.home == home && session.generation == generation
+                && session.did == did && !session.stop.load(Ordering::Acquire)
+                && !session.done.load(Ordering::Acquire)
+                && session.origin.as_ref().is_some_and(|origin| Arc::ptr_eq(origin, cloud))
+        }) {
+            return Err(AppError::stale());
+        }
+        *target = preview.take();
+        Ok(())
     }
     pub fn stop_all_request(&self) -> Option<Arc<AtomicBool>> {
         let mut slot = self.0.lock().ok()?;
@@ -760,12 +806,14 @@ impl Sessions {
                             }
                         }
                         if !controls.playback_active() {
+                            let now = Instant::now();
                             let mut available = false;
                             for (lens_id, stream) in &mut streams {
-                                if stream.last_frame.elapsed() <= Duration::from_secs(25) {
+                                if now.duration_since(stream.last_frame) <= LIVE_FRAME_TIMEOUT {
                                     available = true;
-                                } else if dual && !stream.unavailable {
-                                    stream.unavailable = true;
+                                } else if dual && stream.mark_unavailable(now) {
+                                    // Await a clean keyframe on the affected lens without disturbing its sibling.
+                                    tx.discard_live_lens(*lens_id);
                                     let mut event = Event::state("lens-unavailable");
                                     event.lens_id = Some(*lens_id);
                                     event.media_generation = controls.stream_revision();
@@ -780,6 +828,12 @@ impl Sessions {
                                     "videoFrameTimeout",
                                     "已连接摄像机，但未收到可播放的视频帧。",
                                 ));
+                            }
+                            if dual && !background && controls.can_reconnect_live()
+                                && streams.values().any(|stream| stream.recovery_due(now))
+                            {
+                                // Normal teardown releases the scoped connection before the viewer retries.
+                                return Err(err("videoLensDisconnected", "此镜头连接中断。"));
                             }
                         }
                         let Some((channel, data)) = connection.next()? else {
@@ -830,8 +884,7 @@ impl Sessions {
                             stream.quality_keyframes = 0;
                         }
                         if suppress_preview {
-                            stream.last_frame = Instant::now();
-                            stream.unavailable = false;
+                            stream.received_frame(Instant::now(), false);
                             continue;
                         }
                         let keyframe = mp4::has_keyframe(codec, &payload);
@@ -857,8 +910,7 @@ impl Sessions {
                             &payload
                         };
                         let bytes = stream.mux.video(codec, timestamp, video, keyframe)?;
-                        stream.last_frame = Instant::now();
-                        stream.unavailable = false;
+                        stream.received_frame(Instant::now(), !controls.playback_active());
                         if let Some(startup) = config.startup.as_ref() {
                             startup.mark(|t, ms| {
                                 t.first_packet_ms.get_or_insert(ms);
@@ -1054,6 +1106,27 @@ impl Drop for Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_lens_gets_a_keyframe_grace_before_reopening_a_live_session() {
+        let mut lost = LensStream::new();
+        let mut healthy = LensStream::new();
+        let now = Instant::now();
+        assert!(lost.mark_unavailable(now));
+        assert!(!lost.recovery_due(now + LIVE_LENS_RECOVERY_GRACE));
+        lost.received_frame(now, true);
+        healthy.received_frame(now, true);
+        lost.needs_keyframe = false;
+        let dropped = now + LIVE_FRAME_TIMEOUT;
+        assert!(lost.mark_unavailable(dropped));
+        assert!(lost.needs_keyframe && lost.revision_pending);
+        assert!(!lost.mark_unavailable(dropped + Duration::from_secs(1)));
+        assert!(!lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE / 2));
+        assert!(lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
+        assert!(!healthy.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
+        lost.received_frame(dropped + Duration::from_secs(1), true);
+        assert!(!lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
+    }
 
     #[test]
     fn hidden_monitor_is_independent_of_renderer_reads_and_rearms_on_wake() {

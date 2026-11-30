@@ -248,25 +248,6 @@ impl Cloud {
         )
         .await
     }
-    pub(crate) async fn request_washer_log(&self, path: &str) -> Result<Value> {
-        if !path.contains('?')
-            || path.contains('#')
-            || !matches!(
-                path.split('?').next(),
-                Some(
-                    "/appliance/washer/log/statistics"
-                        | "/appliance/washer/log/list"
-                        | "/appliance/washer/log/id"
-                        | "/eco/common/scale/indexInfo"
-                        | "/eco/scale/getData"
-                )
-            )
-        {
-            return Err(AppError::invalid("不支持的洗衣记录接口。"));
-        }
-        self.request_optional_method(Method::POST, path, None, Some(crate::washer::MODEL))
-            .await
-    }
     pub(crate) async fn request_favorite(
         &self,
         device: &Device,
@@ -488,9 +469,6 @@ impl Cloud {
                         | "/v2/device/getsettingv2"
                         | "/device/setsetting"
                         | "/eco/major_appliance/washer/config/query"
-                        | "/appliance/washer/log/statistics"
-                        | "/appliance/washer/log/list"
-                        | "/appliance/washer/log/id"
                         | crate::scale::INDEX
                         | crate::scale::RECORDS
                         | crate::scale::REGIONAL_RECORDS
@@ -1144,7 +1122,7 @@ impl Cloud {
         self.observed.invalidate(home,did);
     }
     pub(crate) async fn read_observed_panel(&self,home:&str,panel:&DevicePanel)->Result<Vec<Value>>{
-        if panel.model==crate::dispenser::MODEL||panel.model==crate::fryer::MODEL||
+        if panel.model==crate::dispenser::MODEL||panel.model==crate::fryer::MODEL||crate::purifier::is_water_purifier(panel)||
             panel_read_batch_size(&panel.model)!=90||outlet_read_batches(panel).is_some(){
             return self.read_panel_properties(panel).await;
         }

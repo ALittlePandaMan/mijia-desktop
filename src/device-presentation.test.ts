@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {deviceChoiceLabel,devicePropertyLabel,deviceServiceLabel,deviceUnit} from './device-labels';
+import {deviceChoiceLabel,deviceModeLabel,devicePropertyLabel,deviceServiceLabel,deviceUnit} from './device-labels';
 import {dailyPanel} from './daily-scope';
 import {sensorReadingVisible} from './sensor-presentation';
 import {sensorStatusLabel} from './sensor-status';
@@ -33,11 +33,18 @@ describe('Chinese daily presentation, separate from source values and control ID
   expect(sensorStatusLabel('occupancy-sensor',p,false)).toBe('无人');
   expect(sensorStatusLabel('occupancy-sensor',p,true)).toBe('有人');
   expect(sensorStatusLabel('occupancy-sensor',{...p,valueList:[{value:false,description:'设备自定义'}]},false)).toBeUndefined();
-  expect(deviceChoiceLabel('No One')).toBe('无人');expect(deviceChoiceLabel('None')).toBe('未确定');
+  expect(deviceChoiceLabel('No One')).toBe('无人');expect(deviceChoiceLabel('None')).toBe('无');
   expect(deviceChoiceLabel('Unpublished Value','选项2')).toBe('选项2');
   expect(deviceChoiceLabel('-2')).toBe('-2');expect(deviceChoiceLabel('0°')).toBe('0°');
   expect(deviceChoiceLabel('Normal',undefined,'state')).toBe('正常');expect(deviceChoiceLabel('Normal')).toBe('标准');
   expect(devicePropertyLabel({...p,name:'mode'},'用户中文标题')).toBe('用户中文标题');
   expect(deviceUnit('seconds')).toBe('秒');expect(deviceUnit('celsius')).toBe('℃');
+ });
+ it('omits undocumented mode slots while preserving their published meanings',()=>{
+  expect(deviceModeLabel('无','None')).toBeUndefined();
+  expect(deviceModeLabel('无模式状态','None')).toBeUndefined();
+  expect(deviceModeLabel('未确定','Mode0')).toBeUndefined();
+  expect(deviceModeLabel('手动','Mode0')).toBe('手动');
+  expect(deviceModeLabel('手动','None')).toBe('手动');
  });
 });

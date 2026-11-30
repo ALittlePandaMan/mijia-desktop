@@ -1,0 +1,6 @@
+[data-camera-zoom-active]{cursor:grab;user-select:none}
+[data-camera-zoom-drag]{cursor:grabbing}
+[data-camera-zoomed]{overflow:hidden}
+[data-camera-zoomed]>:is(video,canvas[data-renderer]){
+ transform:translate(var(--camera-pan-x),var(--camera-pan-y)) scale(var(--camera-zoom));
+}

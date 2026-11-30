@@ -36,7 +36,7 @@ function systemVideoPlayer(video:HTMLVideoElement,attach:(feed:(buffer:ArrayBuff
 }
 
 /** A decoder switch never opens or replays a device session. */
-export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFailure)=>void,live=true,capacityChanged?:(waiting:boolean)=>void):NativeVideoPlayer{
+export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFailure)=>void,live=true,capacityChanged?:(waiting:boolean)=>void,preview=false):NativeVideoPlayer{
  let system:mpegts.Player|undefined,soft:import('./software-video').CompatVideo|undefined,push:((data:ArrayBuffer)=>void)|undefined;
  const cacheLimit=live?4*1024*1024:REPLAY_FORWARD_BYTES;
  let closed=false,switching=false,wantsPlayback=video.autoplay,cache:ArrayBuffer[]=[],bytes=0,timer:ReturnType<typeof setTimeout>|undefined,started=false;
@@ -73,7 +73,7 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
   try{
    const {CompatVideo}=await import('./software-video');if(closed)return;
    const next=await CompatVideo.open(video,{
-    format:'mpegts',preserveSource:live,replay:!live,signal:lifetime.signal,
+    format:'mpegts',preserveSource:live&&!preview,replay:!live,signal:lifetime.signal,
     error:()=>{if(!closed)error('decode');},capacity:setDecoderWaiting,
     yielded:live?()=>{
      if(closed)return;

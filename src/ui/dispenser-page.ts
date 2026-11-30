@@ -47,7 +47,7 @@ export function dispenserPage(p:Props):HTMLElement {
  };
  if(v.page==='settings'){
   body.append(element('h1','dispenser-settings-title','设置'),element('p','dispenser-section-title','功能设置'));
-  for(const field of ['childLock','screen','defaultMode']as const){const value=s?.[field],choices=field==='defaultMode'?[{value:0,title:'记忆上次'},...modes.map(m=>({value:m.id,title:m.name}))]:settingChoices[field].map((title,value)=>({title,value}));const label=choices.find(c=>c.value===value)?.title??(field==='defaultMode'&&value!=null?'未识别模式':'');body.append(row(settingLabels[field],label,()=>openPicker({kind:'setting',field,expected:value!,value:value!}),blocked||value==null));}
+  for(const field of ['childLock','screen','defaultMode']as const){const value=s?.[field],choices=field==='defaultMode'?[{value:0,title:'记忆上次'},...modes.map(m=>({value:m.id,title:m.name}))]:settingChoices[field].map((title,value)=>({title,value}));const label=choices.find(c=>c.value===value)?.title??'';body.append(row(settingLabels[field],label,()=>openPicker({kind:'setting',field,expected:value!,value:value!}),blocked||value==null));}
   body.append(row('管路高温杀菌','',()=>p.navigate({page:'sterilization'})));
  }else if(v.page==='mode'||v.page==='new'){
   if(!editing){body.append(element('p','native-unavailable','此模式已不存在，请重新读取。'));}

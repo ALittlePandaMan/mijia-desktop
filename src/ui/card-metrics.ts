@@ -15,9 +15,13 @@ const states=new WeakMap<HTMLElement,{key:string;animations:Animation[];removeMe
 export function applyCardMetrics(card:HTMLElement,width:number,height:number,size:CardSize,animate=false,actual?:{width:number;height:number}){
  const metrics=cardMetrics(width,height,size),key=JSON.stringify(metrics),prior=states.get(card);
  const bounds=actual??cardDimensions(width,height,size);
+ if(size==='large'){
+  const targetWidth=`${bounds.width}px`;
+  if(card.style.getPropertyValue('--large-card-width')!==targetWidth)card.style.setProperty('--large-card-width',targetWidth);
+ }
  const labelHeight=(metrics.title+metrics.room)*1.2+2;
  fitCardControls(card,{...bounds,trackHeight:metrics.status,bottomInset:metrics.shortcutInset,
-  headerHeight:Math.max(metrics.art,labelHeight),compactHeaderHeight:Math.max(Math.min(metrics.art,32),labelHeight)});
+  headerHeight:Math.max(metrics.art,labelHeight),compactHeaderHeight:Math.max(Math.min(metrics.art,32),labelHeight)},animate);
  if(prior?.key===key)return;
  const specs:[string,Record<string,string>][]=[['h3',{fontSize:`${metrics.title}px`}],['.device-room',{fontSize:`${metrics.room}px`}],['.device-artwork,.device-product-image',{width:`${metrics.art}px`,height:`${metrics.art}px`}],['.device-artwork .icon',{width:`${metrics.symbol}px`,height:`${metrics.symbol}px`}],['.device-status',{width:`${metrics.status}px`,height:`${metrics.status}px`}],['.status-dot',{width:`${metrics.dot}px`,height:`${metrics.dot}px`}],['.device-card-content',{paddingLeft:`${metrics.padX}px`,paddingRight:`${metrics.padX}px`,paddingTop:`${metrics.padY}px`,paddingBottom:`${metrics.padY}px`}]];
  const transitions=animate&&!!prior&&!matchMedia('(prefers-reduced-motion: reduce)').matches?specs.flatMap(([selector,to])=>[...card.querySelectorAll<HTMLElement>(selector)].map(node=>{const style=getComputedStyle(node);return {node,to,from:Object.fromEntries(Object.keys(to).map(p=>[p,style[p as keyof CSSStyleDeclaration]])) as Keyframe};})):[];

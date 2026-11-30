@@ -24,6 +24,8 @@
 
 .fryer-field>.icon,.fryer-task>.icon{transform:rotate(-90deg)}
 .page-cooker .fryer-mode-grid{min-height:0}
+.fryer-overview-controls { margin-inline:var(--device-gap); }
+.fryer-overview-controls:last-child { margin-bottom:var(--device-gap); }
 .cooking-mode-icon{display:grid;place-items:center;flex:none;width:58px;height:58px;border-radius:50%;background:var(--cooking-mode-color);color:#fff}
 .cooking-mode-icon .icon{width:30px;height:30px;stroke-width:1.8}
 .fryer-hero>.cooking-mode-icon{width:96px;height:96px;margin-bottom:36px}

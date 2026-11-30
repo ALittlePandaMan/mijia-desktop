@@ -102,6 +102,22 @@ fn standard_layout_identity_and_unavailable_reads() {
 }
 
 #[test]
+fn thermometer_cards_accept_verified_measurements_at_read_precision() {
+    let spec = serde_json::from_str(include_str!("fixtures/compatibility/temperature-humidity-sensor--xiaomi.sensor_ht.minigl.json")).unwrap();
+    let (device, panel) = sample("xiaomi.sensor_ht.minigl", &spec);
+    let plan = compile(&config(), &device, &panel).unwrap();
+    let values = Values::from([
+        ((device.did.clone(), 2, 1001), json!(23.95)),
+        ((device.did.clone(), 2, 1002), json!(0)),
+    ]);
+    let rendered = describe_plan(&plan, &values, &device.did, 1);
+    assert_eq!(rendered.controls.len(), 2);
+    assert_eq!(rendered.controls[0].state.as_deref(), Some("23.95℃"));
+    assert_eq!(rendered.controls[1].state.as_deref(), Some("0%"));
+    assert!(rendered.controls.iter().all(|c| c.appearance == Some("sensor-reading") && !c.enabled && c.hourly_reading.is_none()));
+}
+
+#[test]
 fn switch_card_checks_each_channel_mode_and_sensor_controls_cannot_write() {
     let mut spec: Value = serde_json::from_str(include_str!("fixtures/catalog/switch--roome.switch.v2.json")).unwrap();
     for service in spec["services"].as_array_mut().unwrap().iter_mut().filter(|s| s["iid"] == 2 || s["iid"] == 3) {

@@ -1,5 +1,6 @@
 import type {DeviceContext} from './types';
-import type {CameraDecodedSize,CameraQualitySizes} from './camera-quality';
+import {cameraQualityOptions,type CameraDecodedSize,type CameraQualitySizes} from './camera-quality';
+import type {CameraFeatures} from './camera-types';
 
 type LensSizes=Map<number,Record<string,CameraDecodedSize>>;
 type Sample={key:string;size:CameraDecodedSize;count:number};
@@ -13,6 +14,7 @@ export class CameraQualityReadings {
  private samples=new Map<number,Sample>();
  private quality='auto';
  private pending?:string;
+ private checkForFallback=false;
 
  bind(context:DeviceContext,model:string):void {
   const key=JSON.stringify([context.homeId,context.generation,context.did,model]);
@@ -24,9 +26,13 @@ export class CameraQualityReadings {
   this.saved=saved;
  }
  private clearFrames():void{this.samples.clear();}
- reset(quality:string):void{this.quality=quality;this.pending=undefined;this.clearFrames();}
- begin(quality:string):void{if(this.pending!==quality){this.pending=quality;this.clearFrames();}}
- confirm(quality:string):void{if(this.quality!==quality||this.pending)this.reset(quality);}
+ reset(quality:string):void{this.quality=quality;this.pending=undefined;this.checkForFallback=false;this.clearFrames();}
+ begin(quality:string):void{if(this.pending!==quality){this.pending=quality;this.checkForFallback=false;this.clearFrames();}}
+ confirm(quality:string):void{
+  if(this.quality===quality&&!this.pending)return;
+  const check=this.pending===quality&&(quality==='uhd'||quality==='hd');
+  this.reset(quality);this.checkForFallback=check;
+ }
  cancel():void{this.pending=undefined;this.clearFrames();}
  observe(lens:number,size:CameraDecodedSize,stream:string,quality?:string):boolean {
   if(this.pending||!quality||quality!==this.quality||!allowed.has(quality)||!Number.isInteger(size.width)||!Number.isInteger(size.height)||size.width<=0||size.height<=0||size.width>32768||size.height>32768)return false;
@@ -39,4 +45,11 @@ export class CameraQualityReadings {
   sizes[quality]=measured;this.saved.set(lens,sizes);return true;
  }
  sizes(lens:number):CameraQualitySizes{return {...this.saved.get(lens)};}
+ /** Once per acknowledged change, a stable low stream can justify a fresh live start. */
+ takeLowQualityRetry(lens:number,profiles:CameraFeatures['qualities']):boolean{
+  if(!this.checkForFallback||(this.samples.get(lens)?.count??0)<3)return false;
+  const low=cameraQualityOptions(profiles,this.sizes(lens)).find(option=>option.id==='sd');
+  if(!low?.aliases.includes(this.quality))return false;
+  this.checkForFallback=false;return true;
+ }
 }

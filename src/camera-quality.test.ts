@@ -1,27 +1,27 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {cameraQualityButtonLabel,cameraQualityOptions,rememberCameraQuality,rememberedCameraQuality} from './camera-quality';
+import {cameraQualityButtonLabel,cameraQualityOptions,rememberedCameraQuality} from './camera-quality';
 import {CameraQualityReadings} from './camera-quality-readings';
 import cameraProfiles from './camera-profiles.json';
 
 afterEach(()=>vi.unstubAllGlobals());
 describe('camera quality persistence boundaries',()=>{
   const camera={homeId:'home-a',did:'camera-a',generation:1};
-  function storage(){const values=new Map<string,string>();vi.stubGlobal('localStorage',{getItem:(k:string)=>values.get(k)??null,setItem:(k:string,v:string)=>values.set(k,v)});return values;}
+  function storage(value:string){
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='mijia.camera-quality.v1:["home-a","camera-a","model-a"]'?value:null});
+  }
   it('restores the selected profile across openings without sharing it with another identity',()=>{
-    storage();expect(rememberCameraQuality(camera,'model-a','uhd')).toBe(true);
+    storage('uhd');
     expect(rememberedCameraQuality({...camera,generation:9},'model-a')).toBe('uhd');
     for(const c of [{...camera,did:'camera-b'},{...camera,homeId:'home-b'}])expect(rememberedCameraQuality(c,'model-a')).toBe('auto');
     expect(rememberedCameraQuality(camera,'changed-model')).toBe('auto');
   });
   it('does not accept malformed or arbitrary stored profiles',()=>{
-    const values=storage();rememberCameraQuality(camera,'model-a','sd');
-    values.set([...values.keys()][0],'{bad-json');expect(rememberedCameraQuality(camera,'model-a')).toBe('auto');
-    expect(rememberCameraQuality(camera,'model-a','url:arbitrary')).toBe(false);
+    storage('{bad-json');expect(rememberedCameraQuality(camera,'model-a')).toBe('auto');
+    storage('url:arbitrary');expect(rememberedCameraQuality(camera,'model-a')).toBe('auto');
   });
   it('keeps playback usable if the browser denies local storage',()=>{
     vi.stubGlobal('localStorage',{getItem:()=>{throw Error('denied')},setItem:()=>{throw Error('full')}});
     expect(rememberedCameraQuality(camera,'model-a')).toBe('auto');
-    expect(rememberCameraQuality(camera,'model-a','hd')).toBe(false);
   });
 });
 
@@ -41,6 +41,32 @@ describe('effective camera quality tiers',()=>{
   const sizes={sd:low,hd:high,uhd:low};
   expect(options(sizes).map(q=>[q.id,q.label,q.aliases])).toEqual([['hd','高清',[]],['sd','流畅',['uhd']],['auto','自动',[]]]);
   expect(cameraQualityButtonLabel(presets,'uhd',sizes)).toBe('流畅');
+ });
+ it('recognizes the declared standard-definition height when Ultra first returns it',()=>{
+  const declared=presets.map(profile=>profile.id==='sd'?{...profile,label:'480P'}:profile);
+  expect(cameraQualityButtonLabel(declared,'uhd',{uhd:low})).toBe('流畅');
+  expect(cameraQualityButtonLabel(declared,'uhd',{uhd:high})).toBe('超清');
+  expect(cameraQualityButtonLabel(declared,'uhd',{sd:middle,uhd:low})).toBe('超清');
+ });
+ it('tries a fresh live start only once for a confirmed Ultra choice that delivers the measured low stream',()=>{
+  const readings=new CameraQualityReadings();
+  readings.reset('sd');
+  for(let i=0;i<3;i++)readings.observe(0,low,'low','sd');
+  readings.begin('uhd');
+  for(let i=0;i<3;i++)readings.observe(0,low,'old','uhd');
+  expect(readings.takeLowQualityRetry(0,presets)).toBe(false);
+  readings.confirm('uhd');
+  for(let i=0;i<3;i++)readings.observe(10,high,'fixed','uhd');
+  expect(readings.takeLowQualityRetry(10,presets)).toBe(false);
+  readings.observe(0,low,'main','uhd');
+  readings.observe(0,low,'main','uhd');
+  expect(readings.takeLowQualityRetry(0,presets)).toBe(false);
+  readings.observe(0,low,'main','uhd');
+  expect(readings.takeLowQualityRetry(0,presets)).toBe(true);
+  expect(readings.takeLowQualityRetry(0,presets)).toBe(false);
+  readings.reset('uhd');
+  for(let i=0;i<3;i++)readings.observe(0,low,'reopened','uhd');
+  expect(readings.takeLowQualityRetry(0,presets)).toBe(false);
  });
  it('keeps three genuine sizes and merges high aliases under the high manual option',()=>{
   expect(options({sd:low,hd:middle,uhd:high}).map(q=>q.label)).toEqual(['超清','高清','流畅','自动']);

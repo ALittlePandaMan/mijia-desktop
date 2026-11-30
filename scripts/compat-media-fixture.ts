@@ -9,6 +9,7 @@ import {captureCameraLens,captureCameraLayout} from '../src/camera-lens-player';
 import {ApplicationSettingsController} from '../src/ui/application-settings';
 import {clearToast} from '../src/ui/toast';
 import {Tile} from '../src/ui/monitor-tile';
+import {CameraFullscreenZoom} from '../src/ui/camera-fullscreen-zoom';
 const params=new URLSearchParams(location.search);
 if(params.has('render2d')){const get=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind:any,options:any){return kind==='webgl'||kind==='webgl2'?null:get.call(this,kind,options);} as typeof get;}
 const callbacks=new Map<number,(value:any)=>void>(),subscriptions=new Map<number,string>(),calls:{command:string;args:any}[]=[],leases=new Map<string,{acked:number;next:number}>();let callbackId=0,released=0,errors:string[]=[],mode='current',checks=0;
@@ -213,6 +214,8 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
   const grid=document.createElement('div'),neighbor=document.createElement('section'),open=document.createElement('button');
   viewport.classList.add('monitor-tile');neighbor.className='monitor-tile';neighbor.hidden=true;
   viewport.before(grid);grid.append(viewport,neighbor);
+  const zoom=new CameraFullscreenZoom(viewport,()=>document.fullscreenElement===viewport?video:undefined);
+  viewport.addEventListener('fullscreenchange',()=>zoom.sync());
   open.id='fixture-fullscreen';open.textContent='全屏';open.style.cssText='position:absolute;z-index:10;top:0;left:0';
   open.onclick=()=>{void viewport.requestFullscreen();};viewport.append(open);open.scrollIntoView();
  },

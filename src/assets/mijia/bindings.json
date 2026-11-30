@@ -3235,6 +3235,17 @@
         28
       ],
       "source": "Original Mi Home card-size menu Android vector; unchanged path, opacity and fill rule"
+    },
+    "home:camera-group": {
+      "file": "library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp",
+      "member": "res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "sha256": "a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd",
+      "size": [
+        168,
+        168
+      ],
+      "source": "original camera category artwork"
     }
   }
 }

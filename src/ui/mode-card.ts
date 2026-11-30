@@ -24,9 +24,15 @@ export function modeOptionButton(option: ModeOption): HTMLButtonElement {
   return choice;
 }
 
-export function modeCard(title: string, options: readonly ModeOption[], current?: string): HTMLElement {
+export function modeCard(title: string, options: readonly ModeOption[], current?: string | null): HTMLElement {
   const heading = controlHeading(title, { tag: 'h3', titleClass: 'air-choices-title' });
-  heading.setValue(current);
+  // Independent action groups pass null. A selection card gets its caption
+  // from the same option that supplies its highlight.
+  if (current === undefined) {
+    const selected = options.filter(option => option.selected);
+    if (selected.length === 1 && selected[0].label !== title) current = selected[0].label;
+  }
+  heading.setValue(current ?? undefined);
   const card = element('section', 'native-card air-choices-card', heading.root);
   if (!options.length) return card;
   const grid = element('div', 'air-choices');

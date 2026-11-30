@@ -115,13 +115,17 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  let members:string[]=[],raiseRecording=false,fakeFrames=false,stops=0;
  const opened:string[][]=[];
  const qualityWrites:{did:string;quality:string}[]=[];
+ const savedQualities=new Map<string,string>();
  const qualities=[{id:'hd',label:'高清',wireValue:3},{id:'sd',label:'流畅',wireValue:1}];
  const names=Array.from({length:21},(_,i)=>`camera-${i+1}`);
  const cameras=names.map((did,i)=>({...device(did),name:`测试摄像头 ${i+1}`}));
  const viewer=new MonitorWall(()=>{},()=>{},{
   create:async(_scope,dids)=>{members=dids;opened.push(dids);return `split-${opened.length}`;},
-  read:async()=>members.map((did,i)=>({did,revision:1,state:fakeFrames||raiseRecording&&i===0?'connecting':'offline',events:raiseRecording&&i===0?[{state:'recording'}]:[],qualities})),
-  command:async(_scope,_id,did,_revision,operation)=>{if(operation.kind==='quality')qualityWrites.push({did,quality:operation.quality});return {state:'ready'};},
+  read:async()=>members.map((did,i)=>({did,revision:1,state:fakeFrames||raiseRecording&&i===0?'connecting':'offline',events:raiseRecording&&i===0?[{state:'recording'}]:[],qualities,preferredQuality:savedQualities.get(did)})),
+  command:async(_scope,_id,did,_revision,operation)=>{
+   if(operation.kind==='quality'){qualityWrites.push({did,quality:operation.quality});savedQualities.set(did,operation.quality);}
+   return {state:'confirmed'};
+  },
   retry:async()=>{},stop:async()=>{stops++;},
  });
  const catalog=(count:number):MonitorCatalog=>({scope:account,generation:1,allHomes:true,incomplete:false,homes:[{home:home(homeId),devices:cameras.slice(0,count),excludedDeviceIds:[]}]});
@@ -187,7 +191,8 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  hd.click();await wait();
  next().click();await wait();await wait();frame();
  viewer.root.querySelector<HTMLButtonElement>('.monitor-page-button')!.click();await wait();await wait();frame();await wait();
- check('changing page restores the camera quality when that camera returns',JSON.stringify(qualityWrites)===JSON.stringify([{did:names[0],quality:'hd'},{did:names[0],quality:'hd'}]));
+ check('changing page opens with the saved quality without issuing another quality command',
+  tiles()[0].querySelector('.monitor-quality-button')?.textContent==='高清'&&JSON.stringify(qualityWrites)===JSON.stringify([{did:names[0],quality:'hd'}]));
  viewer.close();await wait();for(const key of keys)localStorage.removeItem(key);
 }
 async function run(){

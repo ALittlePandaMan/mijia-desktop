@@ -44,6 +44,7 @@ pub struct Row {
     pub error: Option<AppError>,
     pub timings: Option<Timings>,
     pub qualities: Vec<camera::media_control::Quality>,
+    pub preferred_quality: Option<&'static str>,
     pub features: camera::media_control::Features,
     pub diagnostics: Option<camera::queue::Diagnostics>,
 }
@@ -407,10 +408,11 @@ impl Registry {
         home: Home,
         generation: u64,
         devices: Vec<Device>,
+        preferred: &crate::preferences::CameraQualities,
     ) -> Result<String> {
-        self.create_members(cloud, devices.into_iter().map(|device|(home.clone(),device)).collect(), generation, false)
+        self.create_members(cloud, devices.into_iter().map(|device|(home.clone(),device)).collect(), generation, false, preferred)
     }
-    pub fn create_members(&self, cloud:Arc<Cloud>, members:Vec<(Home,Device)>, generation:u64, aggregate:bool)->Result<String> {
+    pub fn create_members(&self, cloud:Arc<Cloud>, members:Vec<(Home,Device)>, generation:u64, aggregate:bool, preferred:&crate::preferences::CameraQualities)->Result<String> {
         let home=members.first().map(|(home,_)|home.clone()).ok_or_else(||AppError::invalid("请至少选择一台摄像头。"))?;
         let devices=&members;
         if devices.len() > MAX_PAGE_CAMERAS || devices.iter().any(|(_,d)| !eligible(d)) {
@@ -423,6 +425,9 @@ impl Registry {
                 return Err(AppError::invalid("摄像头重复。"));
             }
             let lowest_quality = camera::media_control::quality_value_for(&device.model, device.firmware_version.as_deref(), "sd")?;
+            let preferred_quality = preferred.get(&(source.id.clone(), device.did.clone(), device.model.clone()))
+                .and_then(|quality| camera::media_control::quality_value_for(&device.model, device.firmware_version.as_deref(), quality).ok())
+                .unwrap_or(lowest_quality);
             entries.insert(
                 device.did.clone(),
                 Entry {
@@ -437,7 +442,7 @@ impl Registry {
                     timings: Arc::new(Mutex::new(Timings::default())),
                     task: None,
                     detail: None,
-                    preferred_quality: Arc::new(AtomicU8::new(lowest_quality)),
+                    preferred_quality: Arc::new(AtomicU8::new(preferred_quality)),
                     lowest_quality,
                 },
             );
@@ -602,6 +607,9 @@ impl Registry {
                         .as_ref()
                         .and_then(|id| e.stream.diagnostics(&e.home.id, generation, did, id)),
                     qualities: camera::media_control::device_features(&e.device).qualities,
+                    preferred_quality: camera::media_control::quality_id(
+                        &e.device.model, e.device.firmware_version.as_deref(), e.preferred_quality.load(Ordering::Acquire),
+                    ),
                     features: camera::media_control::device_features(&e.device),
                 });
             }

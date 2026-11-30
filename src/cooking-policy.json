@@ -11,6 +11,29 @@
     "scheduled": ["order", "reservation", "timer"],
     "paused": ["pause", "pausing", "turnpotpaused", "preheatpause", "keepwarmpausing", "keepwarmpaused"]
   },
+  "programAppliances": ["microwave-oven", "oven", "induction-cooker", "juicer"],
+  "appliancePhases": {
+    "ready": ["workfinish", "warmfinish", "cookingfinish", "cookdown", "sterilizationcompleted"],
+    "cooking": ["ruing", "work", "working", "cookingtiming", "preheating", "preheatfinish", "preheatcompleted", "temprising", "warmup", "cleaning", "disinfectingbyheat", "sterilization"],
+    "warming": ["warming"],
+    "scheduled": ["appoint", "appointed", "appointrunning", "booked", "cookappoint", "reserving", "reserve"],
+    "paused": ["cookingopendoor", "preheatpaused", "waitforflip", "dooropened", "openeddoor"]
+  },
+  "localResumeOnly": ["cookingopendoor", "waitforflip", "dooropened", "openeddoor"],
+  "applianceInterlocks": {
+    "recommended-standard/remote-controllable": [true],
+    "custom/auth-or-not": [true],
+    "custom/remote-auth-status": ["allow"],
+    "custom/lock-status": [false],
+    "customize/cuplid-state": [true],
+    "custom-oven/doorisopen": [true],
+    "custom/door-state": [false, "closed", "close", "已关闭", "关闭"],
+    "oven/door-state": ["closed", "close", "已关闭", "关闭", "关"],
+    "microwave-oven/door-state": ["closed", "close", "已关闭", "关闭"],
+    "juicer/tank-status": ["withlid", "closed", "close", "关闭", "已合盖"],
+    "juicer/lid-status": ["withlid", "closed", "close", "关闭", "已合盖"],
+    "induction-cooker/pan-status": ["withpan", "panpresent", "有锅"]
+  },
   "recipeReservationLimitMinutes": 1439,
   "recipeReservations": {
     "xiaomi.cooker.cmby3": "urn:miot-spec-v2:device:cooker:0000A00B:xiaomi-cmby3:1:0000D06B",

@@ -33,7 +33,7 @@ export function televisionPage(o:{device:Device;panel:DevicePanel;busy:boolean;c
  const extras=element('div','ir-extra-content');
  if(o.pressExtra){
   if(source)extras.append(renderControl({name:'Selector',props:{
-   label:'信号源',property:source,showValue:true,
+   label:'信号源',property:source,
    choiceLabel:(description,choice)=>televisionSourceLabel(description,choice?.localizedDescription)??(choice?`信号源 ${choice.value}`:undefined),
    choiceIcon:televisionSourceIcon,
   }},env));

@@ -97,6 +97,10 @@ impl AppSettings {
 pub struct DesktopOptions {
     pub auto_check_updates: bool,
     pub monitor_separate_window: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub monitor_split_lenses: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub silent_autostart: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -104,6 +108,8 @@ pub struct DesktopOptions {
 pub enum DesktopOption {
     AutoCheckUpdates,
     MonitorSeparateWindow,
+    MonitorSplitLenses,
+    SilentAutostart,
 }
 
 pub struct Store {
@@ -174,6 +180,8 @@ impl Store {
         match option {
             DesktopOption::AutoCheckUpdates => next.auto_check_updates = enabled,
             DesktopOption::MonitorSeparateWindow => next.monitor_separate_window = enabled,
+            DesktopOption::MonitorSplitLenses => next.monitor_split_lenses = enabled,
+            DesktopOption::SilentAutostart => next.silent_autostart = enabled,
         }
         if next != *guard {
             atomic_write(&self.path.with_file_name("desktop-options-v1.json"), &serde_json::to_vec_pretty(&next).map_err(storage)?)?;
@@ -344,7 +352,11 @@ mod tests {
         let store = Store::open(path.clone()).unwrap();
         assert!(store.desktop_options().auto_check_updates);
         assert!(!store.desktop_options().monitor_separate_window);
+        assert!(!store.desktop_options().monitor_split_lenses);
+        assert!(!store.desktop_options().silent_autostart);
+        store.change_desktop_option(DesktopOption::SilentAutostart, true).unwrap();
         store.change_desktop_option(DesktopOption::MonitorSeparateWindow, true).unwrap();
+        store.change_desktop_option(DesktopOption::MonitorSplitLenses, true).unwrap();
         assert!(serde_json::from_slice::<AppSettings>(&std::fs::read(&path).unwrap()).is_ok());
         assert!(!store.get().close_to_tray);
         // Simulate restarting after the sidecar was written, before cleanup.
@@ -353,6 +365,8 @@ mod tests {
         let reopened = Store::open(path).unwrap();
         assert!(!reopened.desktop_options().auto_check_updates);
         assert!(reopened.desktop_options().monitor_separate_window);
+        assert!(reopened.desktop_options().monitor_split_lenses);
+        assert!(reopened.desktop_options().silent_autostart);
     }
     #[test]
     fn retired_memories_are_archived_once_without_changing_other_preferences() {

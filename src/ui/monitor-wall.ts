@@ -7,12 +7,14 @@ import {monitorPresets,monitorPresetKey,monitorPresetLimit,readMonitorPreset,wri
 import type {Device,HomeSnapshot,MonitorHome} from '../types';
 import {element} from './dom';
 import {Tile} from './monitor-tile';
+import {deviceOpeningStage} from './device-loading';
 import {dismissOnBackdrop,dismissOutsideMenu} from './dialog-dismiss';
 import './monitor-wall.css';
 import {selectedMonitorMembers,type MonitorCatalog} from '../monitor-catalog';
 import {normalizeError} from '../logic';
 type WallScope=Pick<MonitorContext,'allHomes'|'memberHomes'|'homeNames'|'displayHomeId'>;
 type WallSelection={snapshot:HomeSnapshot;excluded:readonly string[];scope?:WallScope;account?:string};
+type MonitorDetailView={tile:Tile;revision:number;root:HTMLDialogElement};
 
 let windowTransition=Promise.resolve();
 export function settleMonitorWindow():Promise<void>{return windowTransition;}
@@ -22,17 +24,22 @@ function monitorWindow(enabled:boolean,error:(e:unknown)=>void){if(isTauri())win
 export class MonitorWall {
  readonly root=element('main','monitor-wall');private grid=monitorGridView();private empty=element('div','monitor-empty','当前家庭暂无可显示的摄像头');
  private tiles=new Map<string,Tile>();private connection:MonitorConnection;private key='';private context?:MonitorContext;private paused=false;private presentationHidden=false;private enabled=false;private observer:ResizeObserver;
- private detail?:{tile:Tile;revision:number;leaseId:string;root:HTMLDialogElement;closing?:boolean};private detailEpoch=0;private detailOpening=false;private detailClosing:Promise<void>=Promise.resolve();
+ private detail?:MonitorDetailView&{leaseId:string;closing?:boolean};
+ private detailOpening?:MonitorDetailView;
+ private detailEpoch=0;
+ private detailClosing:Promise<void>=Promise.resolve();
  private selection?:WallSelection;
- private groupKey='';private order:string[]=[];private qualities=new Map<string,string>();
+ private groupKey='';private order:string[]=[];
  private page=0;private pageCount=0;private pageSize=1;
  private presetKey?:string;private preferredPreset?:MonitorPreset;private maxPreset:MonitorPreset=1;private preset:MonitorPreset=1;
  private deferredRoster=false;
- private fullscreenTile?:{tile:Tile;events:AbortController};
+ private fullscreenTile?:{tile:Tile;view:HTMLElement;events:AbortController};
  private splitMenu?:{node:HTMLElement;returnTo:HTMLElement;x:number;y:number;cleanup:()=>void};
  private renewTimer?:ReturnType<typeof setTimeout>;
  private homePicker?:ReturnType<typeof monitorHomePicker>;
  private switchingHome=false;
+ private splitLenses=false;
+ private preferSplitLenses=false;
  private pager=monitorPager(delta=>this.showPage(this.page+delta));
  constructor(private exit:()=>void,private error:(error:unknown)=>void,transport:MonitorTransport={create:api.createMonitor,read:api.readMonitor,retry:api.retryMonitor,stop:api.stopMonitor,command:api.monitorCommand,screenshot:api.monitorScreenshot,detailOpen:api.monitorDetailOpen,detailCommand:api.monitorDetailCommand,microphone:api.monitorMicrophone,detailClose:api.monitorDetailClose},private surface:'inline'|'window'='inline'){
   this.connection=new MonitorConnection(transport,rows=>this.apply(rows),error=>this.connectionError(error),row=>{
@@ -55,7 +62,7 @@ export class MonitorWall {
  }
  get active():boolean{return this.enabled;}
  get canSwitchHome():boolean{return !this.paused&&!this.pageBusy();}
- get blocksSuspension():boolean{return this.detailOpening||!!this.detail?.closing||[...this.tiles.values()].some(tile=>tile.blocksSuspension);}
+ get blocksSuspension():boolean{return !!this.detailOpening||!!this.detail?.closing||[...this.tiles.values()].some(tile=>tile.blocksSuspension);}
  setHomeChoices(homes:readonly MonitorHome[],current:string|null,allowAll:boolean,
   select:(homeId:string|null)=>void,switching=false):void{
   const actions=document.querySelector('.desktop-monitor-actions');
@@ -79,7 +86,7 @@ export class MonitorWall {
   const homeId=scope?.allHomes?scope.displayHomeId??null:snapshot.homeId;
   const groupKey=JSON.stringify([account,homeId,snapshot.generation]),newGroup=groupKey!==this.groupKey;
   if(newGroup){
-   this.closeSplitMenu();this.groupKey=groupKey;this.order=[];this.qualities.clear();this.page=0;
+   this.closeSplitMenu();this.groupKey=groupKey;this.order=[];this.page=0;
    this.presetKey=monitorPresetKey(account,homeId);this.preferredPreset=readMonitorPreset(this.presetKey);
   }
   const seen=new Set(this.order);
@@ -101,7 +108,11 @@ export class MonitorWall {
   this.deferredRoster=false;
   if(maxPreset!==this.maxPreset||order.length===0)this.closeSplitMenu(true);
   this.order=order;this.maxPreset=maxPreset;this.preset=preset;this.pageSize=pageSize;this.pageCount=pageCount;this.page=page;
-  if(!this.enabled&&this.surface==='inline')monitorWindow(true,this.error);this.enabled=true;document.body.classList.add('monitor-mode');this.empty.hidden=devices.length>0;
+  if(!this.enabled){
+   this.splitLenses=this.preferSplitLenses;
+   if(this.surface==='inline')monitorWindow(true,this.error);
+  }
+  this.enabled=true;document.body.classList.add('monitor-mode');this.empty.hidden=devices.length>0;
   this.observer.observe(this.root);
   if(this.key!==key){
    this.leaveTileFullscreen();this.closeDetail(true);this.connection.close();for(const tile of this.tiles.values())tile.dispose();this.tiles.clear();this.grid.replaceChildren();this.key=key;this.context={homeId:snapshot.homeId,generation:snapshot.generation,...scope};
@@ -112,9 +123,9 @@ export class MonitorWall {
     this.connection.open(this.context,devices.map(d=>d.did));
    }
   }else for(const device of devices){const tile=this.tiles.get(device.did);if(tile)tile.device=device;}
-  this.updatePagination();this.updateSplitMenu();this.layout();
+  this.updateLensViews();this.updatePagination();this.updateSplitMenu();this.layout();
  }
- private pageBusy():boolean{return this.detailOpening||!!this.detail||[...this.tiles.values()].some(tile=>tile.protectedWork);}
+ private pageBusy():boolean{return !!this.detailOpening||!!this.detail||[...this.tiles.values()].some(tile=>tile.protectedWork);}
  private refreshSelection():void{
   const plan=this.selection;if(plan)this.update(plan.snapshot,plan.excluded,plan.scope,plan.account);
  }
@@ -189,32 +200,61 @@ export class MonitorWall {
   this.homePicker?.setBlocked(this.switchingHome||!this.canSwitchHome);
   this.pager.update(this.page,this.pageCount,this.paused||this.pageCount>=2&&!this.fullscreenTile&&this.pageBusy(),!!this.fullscreenTile);
  }
- private apply(rows:MonitorRow[]):void {if(!this.enabled)return;for(const row of rows){if(this.paused&&this.tiles.get(row.did)?.resourceIsPaused)continue;if(this.detail?.tile.device.did===row.did&&(row.revision!==this.detail.revision||['error','offline','closed'].includes(row.state)&&this.detail.tile.root.dataset.state!==row.state))this.closeDetail(true);this.tiles.get(row.did)?.update(row);}this.resumeRoster();this.updatePagination();this.updateSplitMenu();}
- private toggleFullscreenInWall(tile:Tile):boolean{
-  if(this.fullscreenTile?.tile===tile)return this.leaveTileFullscreen();
+ setSplitLenses(enabled:boolean):void{
+  if(this.preferSplitLenses===enabled)return;
+  this.preferSplitLenses=enabled;
+  if(this.enabled)this.updateLensViews();
+ }
+ private updateLensViews():void{
+  if(!this.paused&&!this.fullscreenTile&&!this.pageBusy()&&
+    (!document.fullscreenElement||document.fullscreenElement.contains(this.root)))this.splitLenses=this.preferSplitLenses;
+  let changed=false;
+  for(const tile of this.tiles.values()){
+   if(tile.setSplitLenses(this.splitLenses))changed=true;
+  }
+  if(changed){
+   const fullscreen=this.fullscreenTile;
+   if(fullscreen){
+    if(fullscreen.view.parentElement===this.grid)this.scopeTileFocus(fullscreen.view);
+    else this.leaveTileFullscreen();
+   }
+   this.layout();
+  }
+ }
+ private apply(rows:MonitorRow[]):void {
+  if(!this.enabled)return;
+  for(const row of rows){
+   const tile=this.tiles.get(row.did);
+   if(this.paused&&tile?.resourceIsPaused)continue;
+   const detail=this.detail??this.detailOpening;
+   if(detail&&detail.tile===tile&&(row.revision!==detail.revision||
+     ['error','offline','closed'].includes(row.state)&&detail.tile.root.dataset.state!==row.state))void this.closeDetail(true);
+   tile?.update(row);
+  }
+  this.resumeRoster();this.updateLensViews();this.updatePagination();this.updateSplitMenu();
+ }
+ private scopeTileFocus(active?:HTMLElement):void{
+  for(const view of this.grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile'))view.inert=active!==undefined&&view!==active;
+ }
+ private toggleFullscreenInWall(tile:Tile,view:HTMLElement):boolean{
+  if(this.fullscreenTile?.view===view)return this.leaveTileFullscreen();
   // Keep the existing outer fullscreen owner when inspecting a single tile.
   if(!nativeFullscreen()&&!document.fullscreenElement?.contains(this.root))return false;
   const events=new AbortController();
   const checkOuter=()=>{if(!nativeFullscreen()&&!document.fullscreenElement?.contains(this.root))this.leaveTileFullscreen();};
   window.addEventListener('desktop-fullscreen-state',checkOuter,{signal:events.signal});
   document.addEventListener('fullscreenchange',checkOuter,{signal:events.signal});
-  this.closeSplitMenu();this.fullscreenTile={tile,events};this.root.classList.add('monitor-single-fullscreen');
-  for(const other of this.tiles.values())other.root.inert=other!==tile;
-  tile.setWallFullscreen(true);this.updatePagination();return true;
+  this.closeSplitMenu();this.fullscreenTile={tile,view,events};this.root.classList.add('monitor-single-fullscreen');
+  this.scopeTileFocus(view);tile.setWallFullscreen(view,true);this.updatePagination();return true;
  }
  leaveTileFullscreen():boolean{
   const fullscreen=this.fullscreenTile;if(!fullscreen)return false;
   this.fullscreenTile=undefined;fullscreen.events.abort();this.root.classList.remove('monitor-single-fullscreen');
-  for(const other of this.tiles.values())other.root.inert=false;
-  fullscreen.tile.setWallFullscreen(false);this.updatePagination();return true;
+  this.scopeTileFocus();fullscreen.tile.setWallFullscreen(fullscreen.view,false);this.updatePagination();return true;
  }
  private addTile(device:Device):void {
-  const home=this.context?.memberHomes?.[device.did]??this.context?.homeId;
-  const qualityKey=JSON.stringify([home,device.did,device.model]);
   const tile:Tile=new Tile(device,()=>this.connection.retry(device.did),()=>this.connection.decoderFailed(device.did),{
-   initialQuality:this.qualities.get(qualityKey),
-   fullscreenInWall:()=>this.toggleFullscreenInWall(tile),
-   rememberQuality:quality=>{this.qualities.set(qualityKey,quality);},
+   fullscreenInWall:view=>this.toggleFullscreenInWall(tile,view),
    command:(revision,operation)=>this.connection.command(device.did,revision,operation),
    screenshot:(revision,png)=>this.connection.screenshot(device.did,revision,png),
    context:this.context?{homeId:this.context.memberHomes?.[device.did]??this.context.homeId,generation:this.context.generation,did:device.did}:undefined,
@@ -233,19 +273,54 @@ export class MonitorWall {
   if(this.layoutFrame!==undefined)return;
   this.layoutFrame=requestAnimationFrame(()=>{
    this.layoutFrame=undefined;if(!this.enabled)return;
-   sizeMonitorGrid(this.root,this.grid,this.preset,this.tiles.size);
+   sizeMonitorGrid(this.root,this.grid,this.preset);
    this.positionSplitMenu();
   });
  }
  private async openDetail(tile:Tile):Promise<void>{
-  if(!this.enabled||this.paused||this.fullscreenTile||document.fullscreenElement===tile.root||this.detail||this.detailOpening)return;this.closeSplitMenu();this.detailOpening=true;
+  if(!this.enabled||this.paused||this.fullscreenTile||document.fullscreenElement===tile.root||this.detail||this.detailOpening)return;
+  this.closeSplitMenu();
   const epoch=++this.detailEpoch,revision=tile.routeRevision;
-  try{await this.detailClosing;if(epoch!==this.detailEpoch||!this.enabled)return;const lease=await this.connection.detailOpen(tile.device.did,revision);if(epoch!==this.detailEpoch||!this.enabled||tile.routeRevision!==revision){void this.connection.detailClose(tile.device.did,revision,lease.leaseId).catch(()=>{});return;}
-   const root=document.createElement('dialog');root.className='monitor-detail';root.setAttribute('aria-label',tile.device.name+'设备详情');root.addEventListener('cancel',e=>{e.preventDefault();this.handleEscape();});dismissOnBackdrop(root,()=>{if(this.detail?.root===root&&!tile.page.dismissPopup())void this.closeDetail();});root.append(tile.takeView());this.detail={tile,revision,leaseId:lease.leaseId,root};this.root.append(root);root.showModal();tile.page.activatePower(true);root.querySelector<HTMLButtonElement>('.page-icon-button')?.focus();
-  }catch(error){if(epoch===this.detailEpoch)this.error(error);}finally{this.detailOpening=false;}
+  const current=()=>epoch===this.detailEpoch&&this.enabled&&tile.routeRevision===revision;
+  const root=element('dialog','monitor-detail');
+  const opening={tile,revision,root};
+  this.detailOpening=opening;
+  root.setAttribute('aria-label',tile.device.name+'设备详情');
+  root.addEventListener('cancel',e=>{e.preventDefault();this.handleEscape();});
+  dismissOnBackdrop(root,()=>{
+   if(this.detailOpening===opening||this.detail?.root===root&&!tile.page.dismissPopup())void this.closeDetail();
+  });
+  root.append(deviceOpeningStage(tile.device.name,()=>void this.closeDetail(),'返回监控'));
+  let leaseId:string|undefined;
+  try{
+   this.root.append(root);root.showModal();this.updatePagination();
+   await this.detailClosing;if(!current())return;
+   leaseId=(await this.connection.detailOpen(tile.device.did,revision)).leaseId;
+   if(!current())return;
+   await tile.page.prepareDetailControls();
+   if(!current())return;
+   root.replaceChildren(tile.takeView());
+   this.detail={...opening,leaseId};leaseId=undefined;
+   tile.page.activatePower(true);
+   root.querySelector<HTMLButtonElement>('.page-icon-button')?.focus();
+  }catch(error){if(current())this.error(error);}
+  finally{
+   if(leaseId)this.detailClosing=this.connection.detailClose(tile.device.did,revision,leaseId).catch(()=>{});
+   if(this.detailOpening===opening)this.detailOpening=undefined;
+   if(this.detail?.root!==root){root.close();root.remove();}
+   this.updatePagination();
+  }
  }
  private async closeDetail(force=false):Promise<void>{
-  ++this.detailEpoch;const d=this.detail;if(!d)return;
+  ++this.detailEpoch;const d=this.detail;
+  if(!d){
+   const opening=this.detailOpening;
+   if(opening?.root.open){
+    opening.tile.page.activatePower(false);opening.root.close();opening.root.remove();
+    if(!force)opening.tile.root.focus({preventScroll:true});
+   }
+   return;
+  }
   if(!force){if(d.closing)return;d.closing=true;try{await d.tile.page.leaveDetail();}catch(error){this.error(error);}if(this.detail!==d)return;}
   this.detail=undefined;d.root.close();d.tile.returnView();d.root.remove();d.tile.root.focus({preventScroll:true});this.detailClosing=this.connection.detailClose(d.tile.device.did,d.revision,d.leaseId).catch(()=>{});
  }
@@ -262,19 +337,21 @@ export class MonitorWall {
    for(const tile of this.tiles.values())tile.setResourcePaused(false,presentationHidden);
    this.connection.setPollingPaused(false);
    this.resumeRoster();
+   this.updateLensViews();
    this.layout();
   }
   this.updatePagination();
  }
  dismissPopup():boolean{return !!this.homePicker?.dismiss(true)||this.closeSplitMenu(true)||(this.detail?this.detail.tile.page.dismissPopup():[...this.tiles.values()].some(tile=>tile.dismissOverlay()));}
- handleEscape():void {if(this.dismissPopup()||this.leaveTileFullscreen())return;if(document.fullscreenElement){void document.exitFullscreen().catch(this.error);}else if(this.detail){void this.closeDetail();}else this.exit();}
+ handleEscape():void {if(this.dismissPopup()||this.leaveTileFullscreen())return;if(document.fullscreenElement){void document.exitFullscreen().catch(this.error);}else if(this.detail||this.detailOpening?.root.open){void this.closeDetail();}else this.exit();}
  close():void {
   this.closeSplitMenu();this.leaveTileFullscreen();this.deferredRoster=false;
   if(this.layoutFrame!==undefined)cancelAnimationFrame(this.layoutFrame);this.layoutFrame=undefined;
   if(this.enabled&&this.surface==='inline')monitorWindow(false,this.error);this.enabled=false;void this.closeDetail(true);this.connection.close();for(const tile of this.tiles.values())tile.dispose();this.tiles.clear();this.grid.replaceChildren();this.observer.disconnect();this.key='';this.context=undefined;
   clearTimeout(this.renewTimer);this.renewTimer=undefined;
   this.homePicker?.dismiss();this.homePicker?.root.remove();this.homePicker=undefined;this.switchingHome=false;
+  this.splitLenses=false;
   this.empty.textContent='当前家庭暂无可显示的摄像头';document.body.classList.remove('monitor-mode');
-  this.selection=undefined;this.groupKey='';this.order=[];this.qualities.clear();this.page=0;this.pageCount=0;this.pageSize=1;this.pager.root.hidden=true;
+  this.selection=undefined;this.groupKey='';this.order=[];this.page=0;this.pageCount=0;this.pageSize=1;this.pager.root.hidden=true;
  }
 }

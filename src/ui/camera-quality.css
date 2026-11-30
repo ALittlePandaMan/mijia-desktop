@@ -1,0 +1,21 @@
+.camera-quality-modal {
+ position:absolute;inset:0;z-index:20;background:#0006;display:flex;
+ align-items:center;justify-content:center;padding:20px;
+}
+.camera-quality-modal[hidden]{display:none}
+.camera-quality-modal.camera-quality-fullscreen{z-index:30;zoom:1;pointer-events:auto}
+.camera-quality-dialog {
+ width:min(100%,300px);max-height:90%;overflow:auto;border-radius:16px;
+ background:var(--surface-raised,white);color:var(--text-primary,#111);padding:12px 0;
+}
+.camera-quality-dialog h3{font-size:16px;line-height:22px;text-align:center;font-weight:400;margin:8px 14px 12px}
+.camera-quality-options{display:flex;flex-direction:column}
+.camera-quality-options button {
+ display:flex;align-items:center;justify-content:space-between;min-height:44px;
+ border:0;background:var(--surface-card,white);padding:10px 20px;font-size:14px;line-height:20px;text-align:left;
+}
+.camera-quality-options button>span{min-width:0;overflow-wrap:anywhere}
+.camera-quality-options button:disabled{opacity:.38;cursor:default}
+.camera-quality-options .icon{visibility:hidden;width:20px;height:20px}
+.camera-quality-options button[aria-checked=true]{background:var(--surface-disabled,#e9f8fa);color:#27b9c3}
+.camera-quality-options button[aria-checked=true] .icon{visibility:visible}

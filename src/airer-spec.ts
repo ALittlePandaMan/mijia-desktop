@@ -152,7 +152,3 @@ export function airerRailAllows(rail: AirerRail, intent: AirerIntent): boolean {
   if (intent==='pause') return true;
   return rail.fault==='normal'&&rail.phase!=='blocked';
 }
-
-export function previewAirerStatus(rail: AirerRail, phase: AirerPhase): Json | undefined {
-  return rail.status?.valueList?.find(choice=>airerPhase(choice)===phase)?.value;
-}

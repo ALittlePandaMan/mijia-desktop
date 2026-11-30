@@ -3,13 +3,14 @@ import {deviceSurfaces} from './device-surfaces';
 import type {Device,DevicePanel,Json,Property} from '../types';
 import {fridgeProperty,fridgeCurrent,fridgeChoices,fridgeRange,fridgeReason,type FridgeCommands,type FridgeField} from '../fridge';
 import {element,button} from './dom';
-import {icon,officialIcon} from '../icons';
+import {icon} from '../icons';
 import {standardFridge} from '../fridge-spec';
 import {controlReason,isReadableValue,numericValue} from '../panel-layout';
 import {deviceModeLabel} from '../device-labels';
 import {renderControl,type ControlEnvironment} from './controls';
 import {deviceUnavailablePage} from './device-unavailable';
 import {modeCard} from './mode-card';
+import {modeChoiceIcon} from './mode-icons';
 import {missingReadingText} from '../logic';
 
 export function fridgeHero(zones:readonly {label:string;value:number|undefined}[]):HTMLElement {
@@ -19,14 +20,11 @@ export function fridgeHero(zones:readonly {label:string;value:number|undefined}[
  return element('div','fridge-hero',metrics);
 }
 
-function fridgeChoiceCard(title:string,choices:readonly {value:Json;label:string;meaning:string}[],value:Json|undefined,blocked:boolean,scope:string,write:(value:Json)=>void):HTMLElement {
+export function fridgeChoiceCard(title:string,choices:readonly {value:Json;label:string;meaning:string}[],value:Json|undefined,blocked:boolean,scope:string,write:(value:Json)=>void):HTMLElement {
  return modeCard(title,choices.map(choice=>{
   const selected=choice.value===value;
-  const meaning=choice.meaning.toLowerCase().replace(/[\s_-]/g,'');
-  const glyph=/^(smart|auto|智能)$/.test(meaning)?'smart':/cool|速冷/.test(meaning)?'cool':
-    /freez|frozen|速冻|零度|zerodegree/.test(meaning)?'freeze':/premium|臻品/.test(meaning)?'premium':/maternal|infant|母婴/.test(meaning)?'maternal':undefined;
   return {label:choice.label,selected,focusKey:`fridge-${scope}-${choice.value}`,
-   graphic:glyph?officialIcon('fridge:'+glyph):icon(/手动|manual/.test(meaning)?'edit':'menu'),
+   graphic:modeChoiceIcon('fridge',choice.meaning,choice.label),
    press:blocked?undefined:()=>{if(!selected)write(choice.value);}};
  }));
 }

@@ -60,8 +60,16 @@ try{
    await client.evaluate('compatFixture.monitorLayout()');
    await client.call('Runtime.evaluate',{expression:"document.querySelector('#fixture-fullscreen').click()",userGesture:true,awaitPromise:true,returnByValue:true});
    await until(client,"document.fullscreenElement===compatFixture.viewport");
+   await client.evaluate('new Promise(requestAnimationFrame)');
+   await client.evaluate(`(() => {
+    const view=compatFixture.viewport,box=view.getBoundingClientRect();
+    view.dispatchEvent(new WheelEvent('wheel',{deltaY:-240,clientX:box.left+box.width*.4,clientY:box.top+box.height*.4,bubbles:true,cancelable:true}));
+   })()`);
+   await until(client,"compatFixture.viewport.hasAttribute('data-camera-zoomed')");
+   await check('software fullscreen zoom transforms the displayed canvas while preserving decoded dimensions',
+    "getComputedStyle(compatFixture.viewport.querySelector('canvas')).transform!=='none'&&compatFixture.viewport.querySelector('canvas').width===2560&&compatFixture.state.leases===1");
    await client.evaluate('document.exitFullscreen()');
-   await until(client,"document.fullscreenElement===null");
+   await until(client,"document.fullscreenElement===null&&!compatFixture.viewport.hasAttribute('data-camera-zoomed')");
    await check('monitor tile enters and exits fullscreen without downsizing or reopening the worker',"compatFixture.calls.filter(c=>c.command==='camera_decode_open').length===1&&!compatFixture.calls.some(c=>c.command==='camera_decode_viewport')&&compatFixture.viewport.querySelector('canvas').width===2560");
    await client.call('Emulation.clearDeviceMetricsOverride');
    await check('two software lenses keep their own source resolution despite different tile sizes','compatFixture.secondLens()');

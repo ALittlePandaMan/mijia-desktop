@@ -160,22 +160,27 @@ impl AppState {
             return Ok(vec![]);
         }
         let ids: HashSet<_> = ids.into_iter().collect();
-        let (cloud, devices) = {
+        let (cloud, owner, devices) = {
             let inner = self.inner.lock().await;
             inner.check(&home, generation)?;
             (inner.cloud.clone().ok_or_else(AppError::stale)?,
+             inner.homes.iter().find(|h| h.id == home).map(|h| h.owner_id.clone()),
              inner.devices.iter().filter(|d| ids.contains(&d.did)).cloned().collect::<Vec<_>>())
         };
         let result = Box::pin(self.home_cards.load_presentations(
             cloud.clone(),
             &self.specs,
             &home,
+            owner.as_deref(),
             &devices,
         ))
         .await;
         let inner = self.inner.lock().await;
         inner.check(&home, generation)?;
         if inner.cloud.as_ref().is_none_or(|current| !Arc::ptr_eq(&cloud, current)) { return Err(AppError::stale()); }
+        if inner.homes.iter().find(|h| h.id == home).map(|h| h.owner_id.as_str()) != owner.as_deref() {
+            return Err(AppError::stale());
+        }
         let result = result.map(|mut updates| {
             updates.retain(|update| devices.iter().find(|d| d.did == update.did).is_some_and(|old|
                 inner.devices.iter().any(|d| d.did == old.did && d.control_did() == old.control_did()

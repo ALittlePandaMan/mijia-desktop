@@ -53,10 +53,10 @@ export function standardCeilingFanPage(p:{device:Device;panel?:DevicePanel;back:
  if(on)switches.push(p.control({name:'Power',props:{...on,label:'吹风',wholeCard:true,
   glyph:'wind',openLabel:'开启吹风',closeLabel:'停止吹风'}}));
  if(switches.length)cards.append(powerCardRow('ceiling-power',...switches));
- if(mode){const card=p.control({name:'Selector',props:{property:mode,label:'模式',showValue:true,
+ if(mode){const card=p.control({name:'Selector',props:{property:mode,label:'模式',
   choiceLabel:description=>mode.valueList?.find(choice=>choice.description===description)?.localizedDescription??description,locked}});card.dataset.modeGroup='modes';cards.append(card);}
  if(speed?.valueList?.length){
-  const card=p.control({name:'Selector',props:{property:speed,label:'风速挡位',presentation:'options',showValue:true,locked,
+  const card=p.control({name:'Selector',props:{property:speed,label:'风速挡位',presentation:'options',locked,
    choiceLabel:(description,choice)=>windLevel(description)?.label??choice?.localizedDescription,
    choiceIcon:description=>windLevel(description)?.glyph??'wind'}});
   card.dataset.modeGroup='speed';

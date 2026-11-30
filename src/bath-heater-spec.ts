@@ -3,7 +3,7 @@ import {validChoices} from './device-capabilities';
 import type {DevicePanel,Property} from './types';
 
 type Group='ventilation'|'blowing'|'modes';
-export interface BathChoice {label:string;icon:string;group:Group;selected:boolean;command?:BathroomCommand}
+export interface BathChoice {label:string;icon?:string;group:Group;selected:boolean;command?:BathroomCommand}
 const vent=['ventilate','ventilation','lownoiseventilate','lownoiseventilation','cruiseventilation','sventilation','inventilation','vertilate2','ventilate2','highventilation','lowventilation'];
 const blowing=['fan','blow','heat','heat2','blowhigh','blowlow','warmweak','weakwarmth','weakwarm','warmstrong','strongwarmth','mildlywarm','weaklywarm','weakwarmair','weakheat','lowheat','windheatinglow','softwarmth','cozywarm','gentlewind','fanheater1'];
 const modeLabels:Record<string,string>={
@@ -24,6 +24,20 @@ const modeLabels:Record<string,string>={
 };
 const idleModes=['idle','off','close','none','modeless','关闭','待机','停止'];
 const displayOnlyModes=['na','reserved','working','other','invalid','unknown','预留','其他'];
+
+function bathPreset(group:Group,label:string,meaning=''):string|undefined {
+  const text=meaning+' '+label;
+  const gear=/high|strong|高档|强/.test(text)?'high':'low';
+  if(group==='ventilation')return 'ventilation_'+gear+'_gear';
+  if(group==='blowing'){
+    if(/自然风|natural/.test(text))return;
+    return (/暖|heat|warm/.test(text)?'warm_wind_':'cool_wind_')+gear+'_gear';
+  }
+  if(/极速加热|quickheat|fastwarm/.test(text))return 'fast_warm';
+  if(/快速除雾|quickdefog|fastdefog|speedydefog/.test(text))return 'fast_defog';
+  if(/恒温除雾|defog/.test(text))return 'defog';
+  if(/干燥|烘干|dry/.test(text))return 'drying';
+}
 
 export function standardBathHeater(panel:DevicePanel){
   const choices:BathChoice[]=[];
@@ -51,15 +65,13 @@ export function standardBathHeater(panel:DevicePanel){
       if(!label)continue;
       const selected=current===choice;
       if(selected){running=true;active.push(label);}
-      choices.push({label,group,icon:group==='ventilation'?'ventilation_low_gear':group==='blowing'?'cool_wind_low_gear':
-        keys.includes('quickheat')?'fast_warm':keys.includes('quickdefog')?'fast_defog':keys.includes('defog')?'defog':'drying',
+      choices.push({label,group,icon:bathPreset(group,label,keys.join(' ')),
         selected,command:current?{property:mode,value:choice.value}:undefined});
     }
   }
   for(const property of components){
     const group=property.name==='ventilation'?'ventilation':'blowing';
     const label=property.name==='ventilation'?'换气':property.name==='heating'?'暖风':'吹风';
-    const glyph=group==='ventilation'?'ventilation_low_gear':property.name==='heating'?'warm_wind_low_gear':'cool_wind_low_gear';
     const toggle=bathroomToggle(property);
     const ready=bathroomCurrentValid(property);
     hasState ||= ready;
@@ -67,7 +79,7 @@ export function standardBathHeater(panel:DevicePanel){
     if(toggle){
       const selected=ready&&property.value===toggle.on;
       if(selected){running=true;active.push(label);}
-      if(!choices.some(c=>c.label===label))choices.push({label,group,icon:glyph,selected,command:ready?{property,value:selected?toggle.off:toggle.on}:undefined});
+      if(!choices.some(c=>c.label===label))choices.push({label,group,icon:bathPreset(group,label),selected,command:ready?{property,value:selected?toggle.off:toggle.on}:undefined});
     }else for(const choice of property.valueList??[]){
       const [key]=bathroomChoiceKeys(choice);
       if(idleModes.includes(key))continue;
@@ -75,7 +87,7 @@ export function standardBathHeater(panel:DevicePanel){
       if(!gear)continue;
       const selected=ready&&property.value===choice.value;
       if(selected){running=true;active.push(label+gear);}
-      choices.push({label:label+gear,group,icon:glyph,selected,command:ready?{property,value:choice.value}:undefined});
+      choices.push({label:label+gear,group,icon:bathPreset(group,label+gear,key),selected,command:ready?{property,value:choice.value}:undefined});
     }
   }
   for(const [service,actions] of [['yl-bath',['ventilation-low','ventilation-high','blow-low','blow-high','blow-natural']],['yl-bath-heater',['ventilation-low','blow-low']]] as const){
@@ -86,7 +98,7 @@ export function standardBathHeater(panel:DevicePanel){
       const group=feature==='ventilation'?'ventilation':'blowing';
       const label=(group==='ventilation'?'换气':'吹风')+(gear==='high'?'高档':gear==='low'?'低档':'自然风');
       if(!choices.some(c=>c.label===label))choices.push({label,group,selected:false,
-        icon:group==='ventilation'?'ventilation_'+gear+'_gear':'cool_wind_'+(gear==='high'?'high':'low')+'_gear',command});
+        icon:bathPreset(group,label,gear),command});
     }
   }
   const status=propertiesFor(panel,['ptc-bath-heater.status'],p=>p.access.includes('read'))[0];

@@ -41,8 +41,8 @@ export function applianceDetailCategory(device:Device,panel?:DevicePanel):string
 
 const personalOtherModels=new Set(['doco.fcb.docov001','guoshi.other.sem01','kola.milk.v1']);
 const unavailableApplianceCategories=new Set([
-  'gateway','nas','intercom','microwave-oven','coffee-machine','induction-cooker','juicer',
-  'oven','health-pot','cooking-machine','fruit-vegetable-purifier','baby-bottle-warmer','garbage-disposal','ice-maker',
+  'gateway','nas','intercom','coffee-machine',
+  'cooking-machine','fruit-vegetable-purifier','baby-bottle-warmer','garbage-disposal','ice-maker',
   'toothbrush','mattress','motor-controller','bed','pillow','electronic-valve',
   'beauty-instrument','roller-shutter','shaver','hair-drier','oral-irrigator',
   ...Object.values(petAndPlantCategories),
@@ -77,7 +77,7 @@ export function simpleLivingDetail(category:string|undefined):category is 'mosqu
 }
 
 export function specializedKitchenDetail(category:string|undefined):boolean {
-  return ['kettle','water-dispenser','cooker','pressure-cooker','teabar','boiler','hood','integrated-stove',
+  return ['kettle','health-pot','water-dispenser','cooker','pressure-cooker','microwave-oven','oven','induction-cooker','juicer','teabar','boiler','hood','integrated-stove',
     'dishwasher','sterilizer','ceiling-fan','water-softener','air-fryer','multifunction-cooking-pot','electric-steamer'].includes(category??'');
 }
 

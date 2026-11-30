@@ -1,4 +1,4 @@
-import {deviceGridTracks,sizeDeviceGrid} from './device-grid';
+import {deviceGridCardId,deviceGridCardSelector,deviceGridTracks,homeMonitorCardId,sizeDeviceGrid} from './device-grid';
 import { moveDeviceIds } from '../local-preferences';
 import { cancelCardPress, cardPressBounds } from './card-press';
 import {CARD_HOLD_MS} from './card-hold';
@@ -35,9 +35,9 @@ export class DeviceDrag {
   private state?: DragState;
   private landing?: { state: DragState; animation?: Animation };
   private reflows = new Map<HTMLElement, Animation>();
-  constructor(private callbacks: DragCallbacks, private surface:{grid:string;card:string;id:'deviceId'|'sceneId'}={grid:'.device-grid',card:'.device-card',id:'deviceId'}) {}
+  constructor(private callbacks: DragCallbacks, private surface:{grid:string;card:string;id:'deviceId'|'sceneId'}={grid:'.device-grid',card:deviceGridCardSelector,id:'deviceId'}) {}
   private cards(grid:HTMLElement):HTMLElement[]{return visualCards(grid,this.surface.card);}
-  private id(card:HTMLElement):string{return card.dataset[this.surface.id]!;}
+  private id(card:HTMLElement):string{return this.surface.id==='deviceId'?deviceGridCardId(card):card.dataset.sceneId!;}
   get active(): boolean { return !!this.state?.started || !!this.landing; }
   get dragging(): boolean { return !!this.state?.started; }
   /** A released pointer must not block a new action while the card lands. */
@@ -73,7 +73,8 @@ export class DeviceDrag {
     if (ids && this.callbacks.begin(this.id(card))) this.order(grid, ids, true, true);
   }
   bind(card: HTMLElement, id: string, locked: boolean): void {
-    card.dataset[this.surface.id] = id; card.dataset.dragLocked = String(locked);
+    if(id!==homeMonitorCardId)card.dataset[this.surface.id] = id;
+    card.dataset.dragLocked = String(locked);
     card.addEventListener('dragstart', event => event.preventDefault());
     if (locked) return;
     card.addEventListener('pointerdown', event => {

@@ -1,14 +1,15 @@
 import policy from './cooking-policy.json';
-import {detailProperty,detailServices} from './appliance-details';
+import {detailProperty,detailPropertyAt,detailServices} from './appliance-details';
 import {capabilityCategory,validChoices,validRange} from './device-capabilities';
 import {deviceModeLabel} from './device-labels';
 import {isReadableValue,numericValue} from './panel-layout';
 import type {Action,DevicePanel,Json,Property,Service} from './types';
 import {coercePropertyInput} from './logic';
+import {powerSwitchBinding} from './water-heating';
 
-const fryerCategories=['air-fryer','multifunction-cooking-pot','electric-steamer'] as const;
+const fryerCategories=['air-fryer','multifunction-cooking-pot','electric-steamer','microwave-oven','oven'] as const;
 type FryerCategory=typeof fryerCategories[number];
-export type CookingCategory='cooker'|'pressure-cooker'|FryerCategory;
+export type CookingCategory='cooker'|'pressure-cooker'|'induction-cooker'|'juicer'|FryerCategory;
 export type CookingPhase='ready'|'cooking'|'warming'|'scheduled'|'paused';
 export interface CookingCommand{action:Action;inputs:Json[];kind:'start'|'stop'|'resume'|'pause'|'reserve';mode?:Json}
 export type CookingView={mode:Json}|{task:true}|undefined;
@@ -19,7 +20,11 @@ export function fryerStyleCategory(category:string|undefined):category is FryerC
 
 export function cookingCategory(type:string|null|undefined):CookingCategory|undefined {
   const category=capabilityCategory(type);
-  if(category==='cooker'||category==='pressure-cooker'||fryerStyleCategory(category))return category;
+  if(category==='cooker'||category==='pressure-cooker'||category==='induction-cooker'||category==='juicer'||fryerStyleCategory(category))return category;
+}
+
+export function standardCookingCategory(category:string|undefined):boolean {
+  return fryerStyleCategory(category)||policy.programAppliances.includes(category??'');
 }
 
 const key=(label:string)=>label.toLowerCase().trim().replace(/[\s_-]+/g,'');
@@ -28,10 +33,11 @@ function choice(property:Property|undefined){
   return isReadableValue(property)?property.valueList?.find(v=>v.value===property.value):undefined;
 }
 
-export function cookingPhase(option:Pick<NonNullable<Property['valueList']>[number],'description'|'localizedDescription'>|undefined,standard=false):CookingPhase|undefined {
+export function cookingPhase(option:Pick<NonNullable<Property['valueList']>[number],'description'|'localizedDescription'>|undefined,category?:string):CookingPhase|undefined {
   if(!option)return;
   const labels=[key(option.description),key(option.localizedDescription??'')];
-  return phases.find(phase=>labels.some(label=>policy[phase].includes(label)||standard&&(policy.standardFryer[phase] as readonly string[]).includes(label)));
+  const extra=policy.programAppliances.includes(category??'')?phases.find(phase=>labels.some(label=>(policy.appliancePhases[phase] as readonly string[]).includes(label))):undefined;
+  return extra??phases.find(phase=>labels.some(label=>policy[phase].includes(label)||standardCookingCategory(category)&&(policy.standardFryer[phase] as readonly string[]).includes(label)));
 }
 
 function serviceFor(panel:DevicePanel):Service|undefined {
@@ -48,13 +54,28 @@ function actionFor(service:Service,name:string):Action|undefined {
 }
 
 function readyToHeat(panel:DevicePanel,service:Service):boolean {
+  const guards:Record<string,readonly (boolean|string)[]>=policy.applianceInterlocks;
+  if(policy.programAppliances.includes(service.name)){
+    for(const section of panel.services){
+      for(const candidate of section.properties){
+        const keyName=`${section.name}/${candidate.name}`;
+        const allowed=guards[keyName];
+        if(!allowed)continue;
+        const field=detailProperty(section,candidate.name);
+        if(!isReadableValue(field)||field.code!==0||panel.services.filter(s=>s.siid===section.siid).length!==1)return false;
+        const entry=choice(field);
+        if(!(typeof field.value==='boolean'&&allowed.includes(field.value))&&![entry?.description,entry?.localizedDescription]
+          .some(text=>text!==undefined&&allowed.includes(key(text))))return false;
+      }
+    }
+  }
   const fault=detailProperty(service,'fault');
   if(service.properties.some(p=>p.name==='fault')&&(!isReadableValue(fault)||
     (fault.valueList?!['nofault','nofaults','无故障'].some(label=>[choice(fault)?.description,choice(fault)?.localizedDescription].some(text=>text!=null&&key(text)===label)):fault.value!==0)))return false;
   const locked=detailServices(panel).filter(s=>s.name==='physical-controls-locked')
     .flatMap(s=>s.properties.filter(p=>['current-physical-control-lock','physical-controls-locked'].includes(p.name)&&p.access.includes('read')));
   if(locked.some(p=>!isReadableValue(p)||p.value!==false))return false;
-  if(fryerStyleCategory(service.name)){
+  if(fryerStyleCategory(service.name)&&!policy.programAppliances.includes(service.name)){
     for(const name of ['door-state','lid-status','pan-status']){
       if(!service.properties.some(p=>p.name===name))continue;
       const state=choice(detailProperty(service,name));
@@ -78,9 +99,41 @@ const fryerLabels:Record<string,string>={...modeLabels,manual:'自定义',option
   hotpot:'火锅',barbecue:'烧烤',panfry:'煎炒',steamboil:'蒸煮',beefsteak:'牛排',porridge:'煮粥',noodles:'煮面',
   customizerecipe:'自定义食谱',reservation:'预约',afcustom:'自定义空炸',stmcustom:'自定义蒸煮'};
 
-function namedMode(option:NonNullable<Property['valueList']>[number],labels:Record<string,string>):CookingMode[]{
+const applianceModeLabels:Record<string,string>={
+  hotpot:'火锅',simmer:'汤粥',
+  stirnfry:'炒菜',deepnfry:'煎炸',steamboil:'蒸煮',boil:'煮沸',
+  fasthost:'快热',quickheat:'快热',recipe:'食谱',sterilization:'除菌',fastpulp:'快速豆浆',
+  soymilk:'豆浆',cornjuice:'玉米汁',ricepaste:'米糊',congee:'煮粥',thicksoup:'浓汤',juice:'果汁',freeoptional:'自选',
+  milkshake:'奶昔',clean:'清洁',microwave:'微波',puresteam:'纯蒸',nutritionalsteam:'营养蒸',quicksteam:'速蒸',
+  freshtendersteam:'鲜嫩蒸',hightemperaturesteam:'高温蒸',lowtemperaturesteam:'低温蒸',lowoxygensteam:'低氧蒸',
+  bake:'烘焙',roast:'烘烤',strongroast:'强烧烤',hotwindbake:'热风烘焙',hotwindroast:'热风烤',wetbake:'加湿烤',
+  grillupanddown:'上下管烧烤',uppertubebake:'上管烤',freshtenderroast:'鲜嫩烤',airfry:'空气炸',
+  ferment:'发酵',airdrying:'风干',cavitysterilize:'腔体除菌',descale:'除垢',dry:'干燥',default:'默认',
+  gaowenzheng:'高温蒸',fajiao:'发酵',jiedong:'解冻',nenkao:'嫩烤',gaowenxiaodu:'高温消毒',baowen:'保温',
+  yuanqizheng:'元气蒸',chunkao:'纯烤',yure:'预热',refengkao:'热风烤',qiangshaokao:'强烧烤',shaokao:'烧烤',
+  fengshankao:'风扇烤',chuankao:'串烤',zhengqikao:'蒸汽烤',zhengpeikao:'蒸焙烤',huankao:'环烤',
+  cuikao:'脆烤',chunzheng:'纯蒸',fengpeikao:'风焙烤',recai:'热菜',qingjie:'清洁',
+  boilwater:'烧水',boilingwater:'烧水',heatwater:'烧水',herbaltea:'花草茶',fruittea:'水果茶',scentedtea:'花茶',
+  blacktea:'红茶',redtea:'红茶',greentea:'绿茶',darktea:'黑茶',tea:'煮茶',warmmilk:'温奶',boiledmilk:'冲奶',
+  powderedmilk:'冲奶',stewsoup:'炖汤',cooksoup:'煲汤',tremella:'银耳',tremellasoup:'银耳汤',yogurt:'酸奶',
+  cubilose:'燕窝',cubilosee:'燕窝',birdsnest:'燕窝',hotspringegg:'温泉蛋',steamedegg:'蒸蛋',steamedeggs:'蒸蛋',
+  medicinaldishes:'药膳',ganodermalucidum:'灵芝',glossyganoderma:'灵芝',decoctingmedicine:'煎药',
+  disinfection:'消毒',disinfect:'消毒',sugarwater:'糖水',directdrinking:'直饮',boiling:'煮沸',firepower:'火力',power:'火力',
+  mediumhigh:'中高火',mediumsmall:'中低火',small:'低火',vitalitystewed:'元气炖',specroast:'特色烤',friedroast:'炸烤',
+  cheese:'芝士',wing:'鸡翅',seafood:'海鲜',cupcake:'纸杯蛋糕',butterbiscuit:'黄油饼干',
+  grilledfish:'烤鱼',grilledwing:'烤鸡翅',roastpotato:'烤土豆',specialty:'特色烹饪',
+};
+export function applianceModeLabel(description:string,localized?:string):string|undefined {
+  const name=key(description);
+  return deviceModeLabel(localized&&/[\u3400-\u9fff]/.test(localized)?localized:undefined,
+    Object.hasOwn(applianceModeLabels,name)?applianceModeLabels[name]:undefined,
+    Object.hasOwn(fryerLabels,name)?fryerLabels[name]:undefined,localized,description);
+}
+
+function namedMode(option:NonNullable<Property['valueList']>[number],labels:Record<string,string>,appliance=false):CookingMode[]{
   const meaning=key(option.description);
-  const label=deviceModeLabel(option.localizedDescription,labels[meaning],option.description);
+  const label=appliance?applianceModeLabel(option.description,option.localizedDescription)
+    :deviceModeLabel(option.localizedDescription,Object.hasOwn(labels,meaning)?labels[meaning]:undefined,option.description);
   return label&&label!=='无'&&!/^(none|null|unselected|off)$/.test(meaning)?[{value:option.value,meaning,label}]:[];
 }
 
@@ -89,6 +142,8 @@ interface CookingPanelView {
   modes:CookingMode[];phase?:CookingPhase;active:boolean;selected?:CookingMode;
   remaining?:number;total?:number;temperature?:number;
   modeSetting?:Property;target?:Property;duration?:Property;warm?:Property;
+  power?:ReturnType<typeof powerSwitchBinding>;status?:Property;temperatureReading?:Property;remainingReading?:Property;
+  modeInput?:boolean;hasStart?:boolean;
   start:(value:Json)=>CookingCommand|undefined;stop?:CookingCommand;resume?:CookingCommand;pause?:CookingCommand;
   programMinutes?:(value:Json)=>number|undefined;
   reservation?:CookingReservation;
@@ -189,33 +244,52 @@ function recipeReservation(panel:DevicePanel,service:Service,mode:CookingMode,re
 
 function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView {
   const get=(name:string)=>detailProperty(service,name);
-  const rawMode=get('mode')??get('cook-mode');
+  const appliance=policy.programAppliances.includes(service.name);
+  const start=actionFor(service,'start-cook');
+  const inputModes=appliance?service.properties.filter(p=>p.name==='cook-mode'&&start?.in.includes(p.piid)
+    &&detailPropertyAt(service,p.piid,p.name)===p&&validChoices(p)):[];
+  const auxiliaryOven=service.name==='oven'&&panel.model.startsWith('viomi.oven.')
+    ?detailServices(panel).find(s=>s.name==='custom-oven'&&s.siid===3):undefined;
+  const rawMode=get(appliance?'cook-mode':'mode')??get(appliance?'mode':'cook-mode')
+    ??(inputModes.length===1?inputModes[0]:undefined)
+    ??(auxiliaryOven&&detailProperty(auxiliaryOven,'mode'));
   const mode=rawMode&&validChoices(rawMode)?rawMode:undefined;
-  const modeSetting=setting(mode);
+  const modeSetting=mode?.access.includes('read')?setting(mode):undefined;
   const target=setting(get('target-temperature'));
-  const duration=setting(get('target-time'));
+  const duration=panel.model==='xiaomi.oven.ym03v'?undefined:setting(get('target-time'));
   const warm=get('auto-keep-warm');
   const temperature=target?.unit==='celsius'?target:undefined;
   const time=duration&&['minutes','seconds'].includes(duration.unit??'')?duration:undefined;
-  const start=actionFor(service,'start-cook');
-  const named=mode?.valueList?.flatMap(option=>namedMode(option,fryerLabels))??[];
-  const modes=named.length?named:temperature||time||start?[{value:null,label:mode?'当前程序':'自定义烹饪',meaning:'manual'}]:[];
+  const named=mode?.valueList?.flatMap(option=>namedMode(option,fryerLabels,appliance))??[];
+  const canStartWithCurrent=appliance&&!mode&&start?.in.length===0;
+  const modes=named.length?named:appliance
+    ?canStartWithCurrent?[{value:null,label:'设备当前设置',meaning:'manual'}]:[]
+    :temperature||time||start?[{value:null,label:mode?'当前程序':'自定义烹饪',meaning:'manual'}]:[];
   const reportedMode=choice(mode);
   const selected=mode?modes.find(item=>item.value===reportedMode?.value):undefined;
-  const phase=cookingPhase(choice(get('status')),true);
+  const status=get('status'),temperatureReading=get('temperature'),remainingReading=get('left-time');
+  const phase=cookingPhase(choice(status),service.name);
   const active=phase!==undefined&&phase!=='ready';
-  const canHeat=(phase==='ready'||phase==='paused')&&readyToHeat(panel,service);
+  const power=appliance?powerSwitchBinding(get('on')):undefined;
+  const canHeat=(phase==='ready'||phase==='paused')&&(!appliance||status?.code===0)&&readyToHeat(panel,service)
+    &&(!power||isReadableValue(power.property)&&power.property.value===(power.values?.[1]??true));
+  const statusOption=choice(status);
+  const resumeNeedsDevice=appliance&&!!statusOption&&[statusOption.description,statusOption.localizedDescription].some(label=>
+    label!=null&&policy.localResumeOnly.includes(key(label)));
   const action=(kind:CookingCommand['kind'],name:string,allowed:boolean)=>{
     const binding=allowed&&actionFor(service,name);
     return binding&&binding.in.length===0?{kind,action:binding,inputs:[]}:undefined;
   };
-  const args=[mode,temperature,time,setting(get('heat-level'))].filter((field):field is Property=>!!field);
+  const args=[mode,temperature,time,setting(get('heat-level'))].filter((field):field is Property=>!!field&&field.siid===service.siid);
+  const hasStart=!!start&&modes.length>0&&start.in.every(id=>args.some(field=>field.piid===id));
+  const takesMode=!!start&&mode?.siid===service.siid&&start.in.includes(mode.piid);
   return {modes,phase,active,selected,remaining:timeInMinutes(get('left-time')),total:timeInMinutes(duration),
+    power,status,temperatureReading,remainingReading,hasStart,modeInput:hasStart&&takesMode,
     temperature:get('temperature')?.unit==='celsius'?numericValue(get('temperature')):undefined,modeSetting,target:temperature,duration:time,
     warm:warm?.format==='bool'&&warm.access.includes('write')&&!warm.valueList&&!warm.valueRange?warm:undefined,
     start:value=>{
-      if(phase!=='ready'||!canHeat||!start||!modes.some(item=>item.value===value))return;
-      if(mode&&named.length&&!start.in.includes(mode.piid)&&selected?.value!==value)return;
+      if(phase!=='ready'||!canHeat||!hasStart||!modes.some(item=>item.value===value))return;
+      if(mode&&named.length&&!takesMode&&selected?.value!==value)return;
       const inputs:Json[]=[];
       for(const id of start.in){
         const field=args.find(property=>property.piid===id);
@@ -227,14 +301,14 @@ function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView 
       return {kind:'start',action:start,inputs,mode:value};
     },
     stop:action('stop','cancel-cooking',active),pause:action('pause','pause',phase==='cooking'),
-    resume:action('resume','resume-cook',phase==='paused'&&canHeat),
+    resume:action('resume','resume-cook',phase==='paused'&&canHeat&&!resumeNeedsDevice),
   };
 }
 
 export function cookingPanel(panel:DevicePanel|undefined):CookingPanelView|undefined {
   const service=panel&&serviceFor(panel);
   if(!service||!panel)return;
-  if(fryerStyleCategory(service.name))return standardFryerPanel(panel,service);
+  if(standardCookingCategory(service.name))return standardFryerPanel(panel,service);
   const start=actionFor(service,'start-cook');
   const candidates=service.properties.filter(p=>p.name==='cook-mode'&&p.siid===service.siid&&
     Number.isSafeInteger(p.piid)&&p.piid>0&&service.properties.filter(q=>q.piid===p.piid).length===1&&!p.unsupportedReason&&validChoices(p));

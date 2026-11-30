@@ -87,6 +87,8 @@ export function scaleWeightChart(records:readonly ScaleMeasurement[],metric:Scal
     const gridColor=style.getPropertyValue('--chart-grid').trim();
     const labelSize=parseFloat(style.fontSize);
     const u=overview?labelSize/10:1;
+    const markerSize=12*u,markerBorder=2;
+    const markerInset=Math.ceil((markerSize+markerBorder)/2)+1;
     const weightAxis=overview?overviewWeightAxis(rows.map(row=>row.weight)):undefined;
     const labelInset=weightAxis?Math.max(28*u,String(weightAxis.max).length*labelSize*.68+9*u):0;
     trackChart(chart);
@@ -94,8 +96,8 @@ export function scaleWeightChart(records:readonly ScaleMeasurement[],metric:Scal
     const guide=()=>[{xAxis:points[index][0]}];
     chart.setOption({
       animation:false,
-      grid:overview?{left:'1%',right:labelInset,top:8*u,bottom:19*u,outerBoundsMode:'none'}:
-        {left:5,right:7,top:12,bottom:3,containLabel:true,outerBoundsMode:'none'},
+      grid:overview?{left:markerInset,right:Math.max(markerInset,labelInset),top:Math.max(8*u,markerInset),bottom:19*u,outerBoundsMode:'none'}:
+        {left:markerInset,right:markerInset,top:12,bottom:3,containLabel:true,outerBoundsMode:'none'},
       xAxis:overview?{type:'category',data:rows.map(row=>row.key),boundaryGap:false,
         axisLine:{show:false},axisTick:{show:false},splitLine:{show:false},
         axisLabel:{fontSize:labelSize,margin:8*u,hideOverlap:true,showMinLabel:true,showMaxLabel:true,
@@ -119,8 +121,8 @@ export function scaleWeightChart(records:readonly ScaleMeasurement[],metric:Scal
           colorStops:[{offset:0,color:accent},{offset:1,color:'rgba(8,200,192,0)'}]}},
         markLine:{silent:true,z:1,symbol:'none',label:{show:false},
           lineStyle:{color:gridColor,width:u,type:'solid'},data:guide()},
-        markPoint:{silent:true,z:5,symbol:'circle',symbolSize:12*u,label:{show:false},
-          itemStyle:{color:accent,borderColor:surface,borderWidth:2},
+        markPoint:{silent:true,z:5,symbol:'circle',symbolSize:markerSize,label:{show:false},
+          itemStyle:{color:accent,borderColor:surface,borderWidth:markerBorder},
           data:marker()}}],
     });
     const choose=(next:number)=>{

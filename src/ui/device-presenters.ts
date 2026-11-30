@@ -23,7 +23,7 @@ import type {ControlNode,StatusProps} from './controls';
 import {powerCardRow} from './power-button';
 import {sensorDetailReadings} from '../sensor-presentation';
 import {deviceUnavailablePage} from './device-unavailable';
-import {swingControlCard} from './swing-control';
+import {fanSwingControl} from './swing-control';
 export interface DevicePresenterHost {
  panel?:DevicePanel;context?:DeviceContext;panelEpoch:number;controlBusy:boolean;panelIsCached:boolean;panelNotice?:Notice;
  snapshot?:HomeSnapshot;linkedPanels:ReadonlyMap<string,DevicePanel>;linkedErrors?:ReadonlyMap<string,string>;
@@ -153,7 +153,7 @@ export function renderAirPurifierPage(this:DevicePresenterHost,device:Device):HT
     unit:deviceUnit(fan.unit)||(favorite?'档':''),theme:'fan',discrete:!!fan.valueList,
     choiceLabel:description=>fan.valueList?.find(x=>x.description===description)?.localizedDescription??description,
     locked:locked||favorite&&!favoriteActive}},device));
-  if(mode)controls.append(this.control({name:'Selector',props:{property:mode,label:'模式',showValue:true,
+  if(mode)controls.append(this.control({name:'Selector',props:{property:mode,label:'模式',
     choiceLabel:description=>mode.valueList?.find(x=>x.description===description)?.localizedDescription??deviceChoiceLabel(description),locked}},device));
   for(const [binding,label,glyph] of [[uv,'紫外净化','sun'],[anion,'负离子','leaf'],[plasma,'等离子','shield']] as const){
     if(binding)controls.append(this.control({name:'Power',props:{...binding,label,glyph,locked}},device));
@@ -178,7 +178,7 @@ export function renderSimpleClimatePage(this: DevicePresenterHost,device: Device
       style:temperature&&!discrete?'temperature':undefined,disabledReason,
       choiceLabel:description=>`${target.valueList?.find(option=>option.description===description)?.value??description}${unit}`}},device));
   }
-  if(mode)stack.append(this.control({name:'Selector',props:{property:mode,label:'模式',showValue:true,
+  if(mode)stack.append(this.control({name:'Selector',props:{property:mode,label:'模式',
     choiceLabel:description=>mode.valueList?.find(option=>option.description===description)?.localizedDescription??climateChoiceLabel(description),disabledReason}},device));
   if(fan)stack.append(fan.valueList?.length?this.nativeClimateChoices(fan,'风速',device,disabled):
     this.nativeSlider(fan,'风速',deviceUnit(fan.unit),device,disabled,'fan'));
@@ -287,13 +287,13 @@ export function nativeClimateChoices(this: DevicePresenterHost, property: Proper
         return rank>=0&&options.filter(option=>order(option)===rank).length===1?rank:-1;
       };
       const rankFor=(description:string)=>options.find(option=>option.description===description);
-      return this.control({name:'Selector',props:{property,label:title,showValue:true,choiceOrder:unique,
+      return this.control({name:'Selector',props:{property,label:title,choiceOrder:unique,
         choiceLabel:description=>labels[order(rankFor(description)??{description,value:null})],
         choiceIcon:description=>icons[order(rankFor(description)??{description,value:null})],
         disabledReason:disabledByPower?'设备开启后可调节。':undefined}},device);
     }
     const glyphs: Record<string, IconName> = { cool: 'snowflake', heat: 'sun', fan: 'fan', dry: 'droplet', low:'fan-low',medium:'fan-medium',high:'fan-high' };
-    return this.control({ name: 'Selector', props: { property, label: title, showValue:true,
+    return this.control({ name: 'Selector', props: { property, label: title,
       choiceLabel:description=>property?.valueList?.find(option=>option.description===description)?.localizedDescription??climateChoiceLabel(description),
       choiceIcon: description => glyphs[description.toLowerCase().trim()], disabledReason: disabledByPower ? '设备开启后可调节。' : undefined } }, device);
   }
@@ -348,10 +348,18 @@ function renderSwitchKey(this: DevicePresenterHost, device: Device, name: string
     return row;
   }
 
+export function fanModeControl(property: Property, locked: boolean): Extract<ControlNode, {name:'Selector'}> {
+  return {name:'Selector', props:{
+    property, label:'模式', presentation:'options', locked,
+    choiceLabel:fanModeLabel,
+    choiceIcon:description=>/natural|自然/i.test(description)?'leaf':/sleep|睡眠/i.test(description)?'moon':/smart|智能|auto|自动/i.test(description)?'climate':'wind',
+  }};
+}
+
 export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const view = element('div', 'fan-page-content');
     if(!this.panel)return view;
-    const {on,mode,gear,continuous,horizontal,vertical,horizontalAngle,verticalAngle,humidity,temperature}=fanDetailBindings(device,this.panel);
+    const {on,mode,gear,continuous,horizontal,vertical,humidity,temperature}=fanDetailBindings(device,this.panel);
     const state=booleanValue(on),disabled=!!on&&state!==true;
     view.classList.toggle('device-is-off',disabled);
     const climate = element('div', 'fan-climate');
@@ -366,20 +374,11 @@ export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLEl
       climate.childElementCount?climate:null);
     if(hero.childElementCount)view.append(hero);
     if(on)view.append(this.control({name:'Power',props:{property:on,label:'电源',openLabel:'开启',closeLabel:'关闭'}},device));
-    if(mode)view.append(this.control({name:'Selector',props:{property:mode,label:'模式',choiceLabel:fanModeLabel,
-      choiceIcon:description=>/natural|自然/i.test(description)?'leaf':/sleep|睡眠/i.test(description)?'moon':/smart|智能|auto|自动/i.test(description)?'climate':'wind',
-      disabledReason:disabled?'风扇开启后可调节模式。':undefined}},device));
+    if(mode)view.append(this.control(fanModeControl(mode,disabled),device));
     if(gear)view.append(nativeFanSpeed.call(this,gear,device,disabled));
     else if(continuous)view.append(this.nativeSlider(continuous,'风速档位',deviceUnit(continuous.unit),device,disabled,'fan'));
-    for(const [property,angle,label,direction] of [[horizontal,horizontalAngle,'左右摆风','horizontal'],[vertical,verticalAngle,'上下摆风','vertical']] as const){
-      if(!property)continue;
-      if(angle)view.append(swingControlCard({power:property,angle,title:label,direction,locked:disabled},{
-        device,busy:this.controlBusy||this.panelIsCached,
-        write:(endpoint,value)=>{void this.setProperty(endpoint,value);},
-        error:error=>{this.panelNotice={tone:'error',title:normalizeError(error).message};this.render();},
-      },node=>this.control(node,device)));
-      else view.append(this.control({name:'Power',props:{property,label,glyph:direction==='horizontal'?'swing-horizontal':'swing-vertical',
-        disabledReason:disabled?'风扇开启后可调节摆风。':undefined}},device));
+    for(const [property,direction] of [[horizontal,'horizontal'],[vertical,'vertical']] as const){
+      if(property)view.append(this.control(fanSwingControl(property,direction,disabled),device));
     }
     return view;
   }

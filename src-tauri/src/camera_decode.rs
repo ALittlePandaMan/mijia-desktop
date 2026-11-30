@@ -1,5 +1,5 @@
 //! Isolated, stdin-only FFmpeg preview worker. Never owns a device connection.
-use crate::{error::{AppError,Result},state::AppState};
+use crate::{error::{AppError,Result}, camera_card_preview};
 use base64::{engine::general_purpose::STANDARD,Engine};
 use serde::{Deserialize,Serialize};
 use std::{collections::HashMap,io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Condvar,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering},mpsc::{sync_channel,SyncSender}},time::Duration};
@@ -7,7 +7,7 @@ use tauri::{Emitter,Manager};
 
 #[derive(Clone,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub struct Context{home_id:String,generation:u64,did:String}
+pub struct Context{home_id:String,generation:u64,did:String,preview_lease_id:Option<String>,gallery_id:Option<String>}
 #[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Frame{kind:u32,width:u32,height:u32,pts:f64,duration:f64,bytes:u32,rate:u32,source_width:u32,source_height:u32,dropped_frames:u64}
@@ -64,7 +64,15 @@ type Registry=Mutex<HashMap<String,Arc<Lease>>>;
 fn registry()->&'static Registry{static MAP:OnceLock<Registry>=OnceLock::new();MAP.get_or_init(Default::default)}
 fn error(kind:&str)->AppError{AppError::new(kind,"视频兼容播放器暂不可用，请重试。",true)}
 fn lease(window:&tauri::WebviewWindow,id:&str)->Result<Arc<Lease>>{registry().lock().unwrap().get(id).filter(|l|l.owner==window.label()&&!l.stop.load(Ordering::Acquire)).cloned().ok_or_else(AppError::stale)}
-async fn valid(state:&AppState,l:&Lease)->Result<()>{if l.stop.load(Ordering::Acquire)||state.validate_camera_decoder(&l.context.home_id,l.context.generation,&l.context.did).await?!=l.identity{return Err(AppError::stale());}Ok(())}
+async fn identity(app:&tauri::AppHandle,owner:&str,c:&Context)->Result<(usize,usize)>{
+ if let Some(id)=&c.preview_lease_id{
+  let target=camera_card_preview::Target{home_id:c.home_id.clone(),generation:c.generation,did:c.did.clone(),gallery_id:c.gallery_id.clone()};
+  return camera_card_preview::decoder_admission(app,owner,id,&target).await;
+ }
+ let state=crate::camera_gallery::camera_state(app,owner,c.gallery_id.as_deref()).await?;
+ Ok((state.validate_camera_decoder(&c.home_id,c.generation,&c.did).await?,0))
+}
+async fn valid(l:&Lease)->Result<()>{if l.stop.load(Ordering::Acquire)||identity(&l.app,&l.owner,&l.context).await?.0!=l.identity{return Err(AppError::stale());}Ok(())}
 fn remove(id:&str,l:&Arc<Lease>){
  // The Job Object releases the process slot only after the worker exits.
  if !l.close(){return;}
@@ -74,9 +82,18 @@ fn remove(id:&str,l:&Arc<Lease>){
  let _=l.app.emit("camera-decoder-available",());
 }
 
+pub(crate) fn close_for_preview(id:&str){
+ close_matching(|lease|lease.context.preview_lease_id.as_deref()==Some(id));
+}
+pub(crate) fn close_for_gallery(id:&str){
+ close_matching(|lease|lease.context.gallery_id.as_deref()==Some(id));
+}
 pub(crate) fn close_for_window(owner: &str) {
+ close_matching(|lease|lease.owner==owner);
+}
+fn close_matching(matching:impl Fn(&Lease)->bool){
  let leases: Vec<_> = registry().lock().unwrap().iter()
-  .filter(|(_, lease)| lease.owner == owner).map(|(id, lease)| (id.clone(), lease.clone())).collect();
+  .filter(|(_, lease)| matching(lease)).map(|(id, lease)| (id.clone(), lease.clone())).collect();
  if !leases.is_empty() {
   tauri::async_runtime::spawn_blocking(move || {
    for (id, lease) in leases { remove(&id, &lease); }
@@ -228,12 +245,12 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let low_power=low_power.unwrap_or(false);
  let replay=replay.unwrap_or(false);
  if uuid::Uuid::parse_str(&id).is_err()||!matches!(format.as_str(),"mpegts"|"mp4")||!offset.is_finite()||!(0.0..=600.0).contains(&offset)||size>48*1024*1024||transport&&size!=0||!transport&&(size==0||preserve_source||low_power||replay)||preserve_source&&(low_power||replay){return Err(AppError::invalid("视频解码参数无效。"));}
+ if context.preview_lease_id.is_some()&&(!transport||preserve_source||replay){return Err(AppError::stale());}
  let realtime=transport&&!replay;
  let viewport=Viewport::checked(width.unwrap_or(1280),height.unwrap_or(1080))?;
- let state=crate::detached_monitor::media_state(window.app_handle(),window.label()).await?;
- let identity=state.validate_camera_decoder(&context.home_id,context.generation,&context.did).await?;
+ let (validated,preview_limit)=identity(window.app_handle(),window.label(),&context).await?;
  check_shared_buffers(&window).await?;
- if state.validate_camera_decoder(&context.home_id,context.generation,&context.did).await?!=identity{return Err(AppError::stale());}
+ if identity(window.app_handle(),window.label(),&context).await?!=(validated,preview_limit){return Err(AppError::stale());}
  let directory=window.app_handle().path().resource_dir().map_err(|_|error("decodeMissing"))?.join("media-decoder");
  let executable=directory.join("mijia-media-decoder.exe");
  let worker_mode=if low_power{"mpegts-low-power"}else if preserve_source{"mpegts-source"}else if transport{"mpegts-dynamic"}else{"mp4"};
@@ -242,12 +259,16 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  // Reserve admission while spawning: no duplicate ID or unbounded helper burst.
  let mut map=registry().lock().unwrap();
  if map.contains_key(&id){return Err(AppError::stale());}
- if map.len()>=MAX_WORKERS{return Err(error("decodeCapacity"));}
+ // Size the decoder budget by the number of verified lenses in this preview session.
+ let preview_at_capacity=context.preview_lease_id.as_ref().is_some_and(|id|
+  map.values().filter(|l|l.context.preview_lease_id.as_ref()==Some(id)).count()>=preview_limit
+ );
+ if map.len()>=MAX_WORKERS||preview_at_capacity{return Err(error("decodeCapacity"));}
  let mut child=command.spawn().map_err(|_|error("decodeMissing"))?;
  if let Err(e)=contain(&child){let _=child.kill();let _=child.wait();return Err(e);}
  let mut input=child.stdin.take().unwrap();let mut output=child.stdout.take().unwrap();let(tx,rx)=sync_channel::<Vec<u8>>(8);
  let viewport=admit_viewport(&map,&id,viewport);
- let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false)});map.insert(id.clone(),l.clone());drop(map);
+ let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity:validated,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false)});map.insert(id.clone(),l.clone());drop(map);
  let writer=l.clone();std::thread::Builder::new().name("preview-input".into()).spawn(move||{
   let mut sent=None;
   let mut sent_pressure=0;
@@ -308,7 +329,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
    }
    frame.dropped_frames=dropped;
    if frame.kind==4{pixels.push(0);frame.bytes=1;}
-   if tauri::async_runtime::block_on(async{let state=app.state::<AppState>();valid(state.inner(),&reader).await}).is_err(){break;}
+   if tauri::async_runtime::block_on(valid(&reader)).is_err(){break;}
    if frame.kind==4&&realtime&&!reader.wait_for_ack(sequence,Some(Duration::from_secs(10))){break;}
    sequence+=1;reader.posted.store(sequence,Ordering::Release);let Some(view)=app.get_webview_window(&reader.owner)else{break;};
    pixels=match post_frame(&view,&task_id,sequence,&frame,pixels){Ok(buffer)=>buffer,Err(_)=>break};
@@ -324,7 +345,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  }).map_err(|_|{remove(&id,&l);error("decodeWorker")})?;
  let app=window.app_handle().clone();let lifetime=l.clone();let lifetime_id=id.clone();std::thread::Builder::new().name("preview-lifetime".into()).spawn(move||{
   let l=lifetime;let id=lifetime_id;
-  while !l.stop.load(Ordering::Acquire){std::thread::sleep(Duration::from_secs(2));if app.get_webview_window(&l.owner).is_none()||tauri::async_runtime::block_on(async{let state=crate::detached_monitor::media_state(&app,&l.owner).await?;valid(&state,&l).await}).is_err(){let _=app.emit_to(&l.owner,"camera-decoder-error",serde_json::json!({"id":id,"kind":"staleContext"}));remove(&id,&l);break;}}
+  while !l.stop.load(Ordering::Acquire){std::thread::sleep(Duration::from_secs(2));if app.get_webview_window(&l.owner).is_none()||tauri::async_runtime::block_on(valid(&l)).is_err(){let _=app.emit_to(&l.owner,"camera-decoder-error",serde_json::json!({"id":id,"kind":"staleContext"}));remove(&id,&l);break;}}
  }).map_err(|_|{remove(&id,&l);error("decodeWorker")})?;Ok(())
 }
 
@@ -334,7 +355,7 @@ fn admit_viewport(map:&HashMap<String,Arc<Lease>>,id:&str,viewport:Viewport)->Vi
 
 #[tauri::command]
 pub async fn camera_decode_viewport(window:tauri::WebviewWindow,id:String,width:u32,height:u32)->Result<()>{
- let l=lease(&window,&id)?;let state=crate::detached_monitor::media_state(window.app_handle(),window.label()).await?;valid(&state,&l).await?;
+ let l=lease(&window,&id)?;valid(&l).await?;
  let viewport=Viewport::checked(width,height)?;
  let map=registry().lock().unwrap();
  let viewport=admit_viewport(&map,&id,viewport);
@@ -365,7 +386,7 @@ fn post_frame(window:&tauri::WebviewWindow,id:&str,sequence:u64,frame:&Frame,pix
 fn post_frame(_window:&tauri::WebviewWindow,_id:&str,_sequence:u64,_frame:&Frame,_pixels:Vec<u8>)->Result<Vec<u8>>{Err(error("decodeUnsupported"))}
 #[tauri::command]
 pub async fn camera_decode_feed(window:tauri::WebviewWindow,id:String,data:String)->Result<()>{
- let l=lease(&window,&id)?;let state=crate::detached_monitor::media_state(window.app_handle(),window.label()).await?;valid(&state,&l).await?;
+ let l=lease(&window,&id)?;valid(&l).await?;
  if data.len()>350000{return Err(AppError::invalid("视频解码数据过大。"));}let bytes=STANDARD.decode(data).map_err(|_|AppError::invalid("视频解码数据无效。"))?;
  if l.remaining.load(Ordering::Acquire)!=u64::MAX&&l.remaining.fetch_update(Ordering::AcqRel,Ordering::Acquire,|remaining|remaining.checked_sub(bytes.len() as u64)).is_err(){remove(&id,&l);return Err(AppError::invalid("视频解码长度无效。"));}
  let sender=l.input.lock().unwrap().as_ref().cloned().ok_or_else(AppError::stale)?;

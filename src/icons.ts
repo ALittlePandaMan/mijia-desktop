@@ -42,6 +42,10 @@ export function icon(name:IconName,className=''):SVGSVGElement{
  const ceilingPath=(ceilingModePaths as Partial<Record<IconName,string>>)[name];
  const pathData=ceilingPath??(televisionInputPaths as Partial<Record<IconName,string>>)[name];
  if(!pathData)return officialIcon(name,className);
+ return lineIcon(name,pathData,ceilingPath?'ceiling-fan-mode':'television-input',className);
+}
+
+function lineIcon(name:string,pathData:string,source:string,className=''):SVGSVGElement{
  const ns='http://www.w3.org/2000/svg',node=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
  node.setAttribute('viewBox','0 0 24 24');
  node.setAttribute('aria-hidden','true');
@@ -52,10 +56,20 @@ export function icon(name:IconName,className=''):SVGSVGElement{
  node.setAttribute('stroke-linecap','round');
  node.setAttribute('stroke-linejoin','round');
  node.dataset.iconName=name;
- node.dataset.iconSource=ceilingPath?'ceiling-fan-mode':'television-input';
+ node.dataset.iconSource=source;
  path.setAttribute('d',pathData);
  node.append(path);
  return node;
+}
+
+export function numberedModeIcon(number:number,kind:'timer'|'memory'):SVGSVGElement{
+ const path=kind==='timer'?'M12 3.5a8.5 8.5 0 1 0 .01 0M10 1.5h4m5 4L21 4':'M6 3h12a2 2 0 0 1 2 2v14l-8-4-8 4V5a2 2 0 0 1 2-2Z';
+ const node=lineIcon(`${kind}-${number}`,path,'mode-number');
+ const label=document.createElementNS('http://www.w3.org/2000/svg','text');
+ label.setAttribute('x','12');label.setAttribute('y',kind==='timer'?'15':'13');
+ label.setAttribute('text-anchor','middle');label.setAttribute('font-size','8');
+ label.setAttribute('font-weight','600');label.setAttribute('stroke','none');label.setAttribute('fill','currentColor');
+ label.textContent=String(number);node.append(label);return node;
 }
 
 /** Extract the white symbol from a colored badge so the mode button owns both colors. */

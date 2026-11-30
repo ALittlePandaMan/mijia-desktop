@@ -61,5 +61,5 @@ button { transition:background-color var(--motion-fast) var(--ease-feedback),col
   .device-loading-compact { opacity:1; }
   .washer-program:active .washer-glyph,
   .air-choice:not(:disabled):active .air-choice-symbol,
-  body .device-card.device-drag-ghost { transform:none; }
+  body :is(.device-card,.home-monitor-card).device-drag-ghost { transform:none; }
 }

@@ -15,6 +15,10 @@ struct Policy {
     scheduled: Vec<String>,
     paused: Vec<String>,
     standard_fryer: HashMap<String, Vec<String>>,
+    program_appliances: Vec<String>,
+    appliance_phases: HashMap<String, Vec<String>>,
+    local_resume_only: Vec<String>,
+    appliance_interlocks: HashMap<String, Vec<Value>>,
     recipe_reservation_limit_minutes: u16,
     recipe_reservations: HashMap<String, String>,
     pressure_lids: HashMap<String, Lid>,
@@ -58,6 +62,43 @@ fn labels(property: &Property) -> impl Iterator<Item = String> + '_ {
         .filter(|entry| Some(&entry.value) == reading(property))
         .flat_map(|entry| [Some(entry.description.as_str()), entry.localized_description.as_deref()])
         .flatten().map(key)
+}
+
+pub(crate) fn program_appliance(category: &str) -> bool {
+    policy().program_appliances.iter().any(|name| name == category)
+}
+
+fn model_phase(status: &Property) -> Option<&'static str> {
+    let policy = policy();
+    let states: Vec<_> = labels(status).collect();
+    let phases = [
+        ("ready", &policy.ready),
+        ("cooking", &policy.cooking),
+        ("warming", &policy.warming),
+        ("scheduled", &policy.scheduled),
+        ("paused", &policy.paused),
+    ];
+    phases.iter().find(|(phase, _)| {
+        policy.appliance_phases.get(*phase).is_some_and(|aliases| states.iter().any(|state| aliases.contains(state)))
+    }).or_else(|| phases.iter().find(|(phase, aliases)| {
+        states.iter().any(|state| aliases.contains(state)
+            || policy.standard_fryer.get(*phase).is_some_and(|other| other.contains(state)))
+    })).map(|(phase, _)| *phase)
+}
+
+fn interlock_allows(policy: &[Value], value: &Value, descriptions: impl Iterator<Item = String>) -> bool {
+    (value.is_boolean() && policy.contains(value))
+        || descriptions.into_iter().any(|description| policy.iter().any(|entry| entry.as_str() == Some(&description)))
+}
+
+fn appliance_allows_heat(panel: &DevicePanel) -> bool {
+    panel.services.iter().all(|section| section.properties.iter().all(|candidate| {
+        let binding = format!("{}/{}", section.name, candidate.name);
+        let Some(allowed) = policy().appliance_interlocks.get(&binding) else { return true };
+        panel.services.iter().filter(|service| service.siid == section.siid).count() == 1
+            && property(section, &candidate.name).is_some_and(|guard| reading(guard)
+                .is_some_and(|value| interlock_allows(allowed, value, labels(guard))))
+    }))
 }
 
 fn pressure_closed(panel: &DevicePanel) -> bool {
@@ -135,10 +176,11 @@ fn validate_recipe_reservation(panel: &DevicePanel, service: &Service, action: &
 pub(crate) fn validate_command(panel: &DevicePanel, service: &Service, action: &Action, inputs: &[Value]) -> Result<()> {
     let category = crate::capabilities::category(panel.spec_type.as_deref());
     let Some(category) = category.as_deref() else { return Ok(()) };
+    let appliance = program_appliance(category);
     let standard = matches!(category, "air-fryer" | "multifunction-cooking-pot" | "electric-steamer");
     let reserve = category == "cooker" && action.name == "start-recipe-cook"
         && policy().recipe_reservations.get(&panel.model).is_some_and(|spec| Some(spec.as_str()) == panel.spec_type.as_deref());
-    if (!standard && !matches!(category, "cooker" | "pressure-cooker")) || service.name != category
+    if (!standard && !appliance && !matches!(category, "cooker" | "pressure-cooker")) || service.name != category
         || !(matches!(action.name.as_str(), "start-cook" | "cancel-cooking" | "resume-cook" | "pause") || reserve) {
         return Ok(());
     }
@@ -151,15 +193,28 @@ pub(crate) fn validate_command(panel: &DevicePanel, service: &Service, action: &
     let policy = policy();
     let phase = |phase: &str, list: &[String], state: &String| list.contains(state) || standard
         && policy.standard_fryer.get(phase).is_some_and(|aliases| aliases.contains(state));
-    let accepted = match action.name.as_str() {
+    let accepted = if appliance {
+        let phase = model_phase(status);
+        match action.name.as_str() {
+            "start-cook" => phase == Some("ready"),
+            "resume-cook" => phase == Some("paused") && !labels(status).any(|state| policy.local_resume_only.contains(&state)),
+            "pause" => phase == Some("cooking"),
+            _ => phase.is_some_and(|known| known != "ready"),
+        }
+    } else { match action.name.as_str() {
         "start-cook" | "start-recipe-cook" => labels(status).any(|state| phase("ready", &policy.ready, &state)),
         "resume-cook" => labels(status).any(|state| phase("paused", &policy.paused, &state)),
         "pause" => labels(status).any(|state| phase("cooking", &policy.cooking, &state)),
         _ => labels(status).any(|state| [("cooking", &policy.cooking), ("warming", &policy.warming),
             ("scheduled", &policy.scheduled), ("paused", &policy.paused)].iter().any(|(name, list)| phase(name, list, &state))),
-    };
+    }};
     if !accepted { return Err(denied()) }
     if matches!(action.name.as_str(), "cancel-cooking" | "pause") { return Ok(()) }
+    if appliance && !appliance_allows_heat(panel) { return Err(denied()) }
+    if appliance && service.properties.iter().any(|p| p.name == "on" && p.format == "bool" && p.access.iter().any(|a| a == "write"))
+        && property(service, "on").and_then(reading).and_then(Value::as_bool) != Some(true) {
+        return Err(denied());
+    }
     if service.properties.iter().any(|p| p.name == "fault") {
         let fault = property(service, "fault").ok_or_else(denied)?;
         let clear = if fault.value_list.is_some() {
@@ -197,9 +252,13 @@ mod tests {
 
     fn fixture(model: &str) -> DevicePanel {
         let spec: Value = serde_json::from_str(include_str!("../../src/fixtures/cooking-detail-specs.json")).unwrap();
+        fixture_from(model, &spec[model])
+    }
+
+    fn fixture_from(model: &str, spec: &Value) -> DevicePanel {
         let device = serde_json::from_value(json!({"did":"fixture","name":"fixture","model":model,
             "online":true,"roomId":"","roomName":""})).unwrap();
-        let mut panel = crate::spec::parse_panel(&device, &spec[model]).unwrap();
+        let mut panel = crate::spec::parse_panel(&device, spec).unwrap();
         let primary = crate::capabilities::category(panel.spec_type.as_deref()).unwrap();
         for service in &mut panel.services {
             for p in &mut service.properties {
@@ -215,9 +274,35 @@ mod tests {
         panel
     }
 
+    fn command_with(panel: &DevicePanel, name: &str, inputs: &[Value]) -> Result<()> {
+        let category = crate::capabilities::category(panel.spec_type.as_deref()).unwrap();
+        let service = panel.services.iter().find(|s| s.name == category).unwrap();
+        validate_command(panel, service, service.actions.iter().find(|a| a.name == name).unwrap(), inputs)
+    }
+
     fn command(panel: &DevicePanel, name: &str) -> Result<()> {
-        let service = panel.services.iter().find(|s| matches!(s.name.as_str(), "cooker" | "pressure-cooker")).unwrap();
-        validate_command(panel, service, service.actions.iter().find(|a| a.name == name).unwrap(), &[])
+        command_with(panel, name, &[])
+    }
+
+    #[test]
+    fn microwave_start_uses_live_state_and_child_lock() {
+        let spec = serde_json::from_str(include_str!("fixtures/catalog/microwave-oven--chunmi.microwave.n20l02.json")).unwrap();
+        let mut panel = fixture_from("chunmi.microwave.n20l02", &spec);
+        let start = |panel: &DevicePanel| command_with(panel, "start-cook", &[json!(1)]);
+        assert!(start(&panel).is_err()); // The lock has no live reading yet.
+        let lock = panel.services.iter_mut().find(|s| s.name == "custom").unwrap()
+            .properties.iter_mut().find(|p| p.name == "lock-status").unwrap();
+        lock.value = Some(json!(true)); lock.code = Some(0);
+        assert!(start(&panel).is_err());
+        let lock = panel.services.iter_mut().find(|s| s.name == "custom").unwrap()
+            .properties.iter_mut().find(|p| p.name == "lock-status").unwrap();
+        lock.value = Some(json!(false));
+        assert!(start(&panel).is_ok());
+        let status = panel.services.iter_mut().find(|s| s.name == "microwave-oven").unwrap()
+            .properties.iter_mut().find(|p| p.name == "status").unwrap();
+        status.value = Some(json!(3)); // Cooking with the door open.
+        assert!(start(&panel).is_err());
+        assert!(command(&panel, "cancel-cooking").is_ok());
     }
 
     #[test]

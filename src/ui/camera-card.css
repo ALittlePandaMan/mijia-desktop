@@ -1,0 +1,100 @@
+.camera-card-preview {
+ --camera-tool-size:clamp(36px,25cqh,84px);
+ --camera-card-header-height:calc(2 * var(--card-shortcut-inset,12px) + var(--card-status,32px));
+ position:absolute;inset:0;z-index:2;isolation:isolate;display:block;overflow:hidden;
+ color:#fff;background:#363a3d;container-type:size;
+ /* One rounded clip keeps separate backgrounds from blending into the video edge. */
+ clip-path:inset(0 round var(--home-card-radius,16px));
+}
+.device-card:has(>.camera-card-preview:not([hidden])) {background:transparent}
+.device-card:has(>.camera-card-preview:not([hidden]))>.device-card-content,
+.device-card:has(>.camera-card-preview:not([hidden]))>.device-card-open {visibility:hidden}
+.camera-card-preview[hidden],.camera-card-preview [hidden]{display:none!important}
+.camera-card-preview[data-preview-state="playing"]:not(:fullscreen) {background:transparent}
+.camera-card-preview:fullscreen {clip-path:none;background:#000}
+.camera-card-video,.camera-card-shade,.camera-card-video>.camera-secondary-viewport {
+ position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
+}
+.camera-card-video>.camera-secondary-viewport {aspect-ratio:auto!important}
+.camera-card-video>.camera-card-source {opacity:0}
+.camera-card-video :is(.camera-secondary-viewport,video,canvas,img) {background-color:transparent!important}
+.camera-card-video :is(video,canvas,img) {display:block;width:100%;height:100%;object-fit:cover!important}
+.camera-card-preview:fullscreen .camera-card-video :is(video,canvas) {object-fit:contain!important}
+.camera-card-shade {background:linear-gradient(180deg,#10171e86,transparent 44%,transparent 57%,#10171e91)}
+.camera-card-preview:is([data-preview-state="idle"],[data-preview-state="loading"],[data-preview-state="paused"]) .camera-card-shade {
+ background:radial-gradient(ellipse at 18% 62%,#96918b 0,transparent 56%),radial-gradient(ellipse at 60% 10%,#acb4c2 0,transparent 59%),linear-gradient(150deg,#515560,#737277);
+ filter:blur(15px);transform:scale(1.12);
+}
+.camera-card-preview[data-preview-state="paused"] .camera-card-poster {
+ filter:blur(clamp(12px,8cqh,32px));transform:scale(1.2);
+}
+/* Reveal the idle backdrop at its final size instead of repainting its blur at each intermediate width. */
+.device-card[data-card-size="large"]>.camera-card-preview:not(:fullscreen):is([data-preview-state="idle"],[data-preview-state="loading"]) .camera-card-shade {
+ width:var(--large-card-width,100%);
+}
+.camera-card-preview[data-preview-state="paused"] .camera-card-video:has(>.camera-card-poster)+.camera-card-shade {
+ background:rgb(41 38 48 / 35%);filter:none;transform:none;
+}
+.camera-card-header {
+ position:absolute;inset:0 clamp(9px,3.1cqw,20px) auto;
+ height:var(--camera-card-header-height);
+ display:flex;align-items:center;gap:clamp(6px,2cqw,15px);pointer-events:none;
+}
+.camera-card-header .camera-card-artwork {
+ width:clamp(24px,18cqh,54px);height:clamp(24px,18cqh,54px);
+ flex:none;display:grid;place-items:center;
+}
+.camera-card-artwork :is(img,svg) {width:100%;height:100%;object-fit:contain}
+.camera-card-names {flex:1;min-width:0;display:grid;color:#fff}
+.camera-card-names .device-room {color:#e2e7eb}
+.camera-card-button {
+ display:grid;place-items:center;flex:none;padding:0;border:0;color:#fff;
+ border-radius:50%;background:#ffffff3d;cursor:pointer;pointer-events:auto;
+}
+:is(.camera-card-center,.camera-card-tools)>.camera-card-button {
+ flex:none;width:var(--camera-disc-size);height:var(--camera-disc-size);
+}
+.camera-card-button .icon {width:42%;height:42%}
+.camera-card-button:hover {background:#ffffff5c}
+.camera-card-button:focus-visible {outline:2px solid #fff;outline-offset:2px}
+.camera-card-button:disabled {opacity:.55;cursor:default}
+.camera-card-header>:is(.camera-card-entry,.camera-card-quality) {
+ flex:none;display:flex;align-items:center;justify-content:center;gap:.12em;
+ min-height:clamp(32px,17.5cqh,60px);padding:0 .55em 0 .85em;border-radius:999px;
+ background:rgb(255 255 255 / 12%);color:#fff;font:inherit;font-size:clamp(14px,7.3cqh,24px);
+ font-weight:400;line-height:1.2;white-space:nowrap;
+}
+.camera-card-entry .icon {width:.85em;height:.85em}
+.camera-card-center {--camera-disc-size:clamp(44px,30cqh,102px);position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:7px;pointer-events:none}
+.camera-card-center:has(>.camera-card-status:not([hidden])) {
+ inset-block:var(--camera-card-header-height) clamp(6px,4cqh,12px);
+ padding-inline:clamp(9px,3.1cqw,20px);
+}
+.camera-card-status {min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:clamp(10px,5.65cqh,18px);text-align:center;line-height:1.2;color:#fff}
+@container (max-height:138px) {
+ .camera-card-center:has(>.camera-card-status:not([hidden])) {flex-direction:row}
+ .camera-card-center:has(>.camera-card-status:not([hidden]))>.camera-card-play {
+  width:clamp(24px,28cqh,40px);height:clamp(24px,28cqh,40px);
+ }
+ .camera-card-status {text-align:start}
+}
+.camera-card-spinner {
+ flex:none;box-sizing:border-box;width:calc(var(--camera-tool-size) * 2 / 3);aspect-ratio:1;
+ border:clamp(2px,.9cqh,3px) solid #fff5;border-top-color:#fff;
+ border-radius:50%;animation:camera-card-spin .8s linear infinite;
+}
+@keyframes camera-card-spin {to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.camera-card-spinner{animation-duration:2s}}
+.camera-card-tools {--camera-disc-size:var(--camera-tool-size);position:absolute;inset:auto clamp(9px,4.5cqw,32px) clamp(8px,8.5cqh,30px);display:flex;justify-content:space-between}
+/* Match the painted height of the pause bars, accounting for each asset's internal margins. */
+.camera-card-tools .icon {width:50%;height:50%}
+.camera-card-tools :is([data-icon-name="camera:sound"],[data-icon-name="camera:muted"]) {width:48%;height:48%}
+.camera-card-tools [data-icon-name="camera-outline-fullscreen"] {width:46%;height:46%}
+.camera-card-tools [data-icon-name="camera-outline-fullscreen"] path {stroke-width:2.2}
+@media(hover:hover) and (prefers-reduced-motion:no-preference) {
+ .camera-card-preview[data-preview-state="playing"] :is(.camera-card-header,.camera-card-tools,.camera-card-shade) {transition:opacity var(--motion-fast) ease-out}
+}
+@media(hover:hover) {
+ .camera-card-preview[data-preview-state="playing"]:not([data-hover]):not(:has(:focus-visible)) :is(.camera-card-header,.camera-card-tools,.camera-card-shade) {opacity:0;pointer-events:none}
+ .camera-card-preview[data-preview-state="playing"]:not([data-hover]):not(:has(:focus-visible)) .camera-card-button {pointer-events:none}
+}

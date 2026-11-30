@@ -30,7 +30,7 @@ describe('scale history scope',()=>{
     await tick();
     state.showRecords();
     await tick();
-    state.next();
+    state.loadMore();
     expect(read).toHaveBeenLastCalledWith(device,{before:cursor,memberId:undefined,start:undefined,pending:false});
   });
 
@@ -81,11 +81,14 @@ describe('scale history scope',()=>{
     expect(state.report).toBeUndefined();
   });
 
-  it('paginates all records independently of the chosen date range',async()=>{
+  it('appends one batch of all records at a time outside the chosen date range',async()=>{
     const cursor=1699900000000;
+    const first=sample('1',64.8,cursor);
+    const older={...sample('1',65.2).records[0],timeMs:cursor-1000};
     const read=vi.fn().mockResolvedValueOnce(sample('1',64.8))
       .mockResolvedValueOnce({...sample('1',65),records:[]})
-      .mockResolvedValueOnce(sample('1',64.8,cursor)).mockResolvedValueOnce(sample('1',65.2));
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({...sample('1',65.2),records:[older,first.records[0]]});
     const state=new ScaleHistoryState(read,()=>{},()=>{});
     state.open(device,scaleCloudModel);
     await tick();
@@ -93,12 +96,69 @@ describe('scale history scope',()=>{
     await tick();
     state.showRecords();
     await tick();
-    state.next();
+    expect(read).toHaveBeenCalledTimes(3);
+    state.loadMore();
+    state.loadMore();
+    expect(read).toHaveBeenCalledTimes(4);
     expect(read).toHaveBeenLastCalledWith(device,{memberId:'1',before:cursor,pending:false,start:undefined});
+    expect(state.report?.records).toEqual(first.records);
+    state.showReport(first.records[0]);
+    expect(state.view).toBe('report');
     await tick();
-    expect(state.page).toBe(1);
+    expect(state.back()).toBe(true);
     expect(state.recent[0].weight).toBe(64.8);
-    expect(state.report?.records[0].weight).toBe(65.2);
+    expect(state.report?.records).toEqual([...first.records,older]);
+    state.loadMore();
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps visible records after a failed batch and ignores an old batch after a month jump',async()=>{
+    const cursor=1699900000000;
+    const first=sample('1',64.8,cursor);
+    let resolveOlder!:(report:ScaleHistory)=>void;
+    const older=new Promise<ScaleHistory>(resolve=>{resolveOlder=resolve;});
+    const month=sample('1',70);
+    const read=vi.fn().mockResolvedValueOnce(sample('1',64.8))
+      .mockResolvedValueOnce(sample('1',64.8)).mockResolvedValueOnce(first)
+      .mockRejectedValueOnce({kind:'network',message:'读取失败',retryable:true})
+      .mockReturnValueOnce(older).mockResolvedValueOnce(month);
+    const state=new ScaleHistoryState(read,()=>{},()=>{});
+    await state.open(device,scaleCloudModel);
+    state.show('history');
+    await tick();
+    state.showRecords();
+    await tick();
+    state.loadMore();
+    await tick();
+    expect(state.error?.kind).toBe('network');
+    expect(state.report).toBe(first);
+    state.loadMore();
+    expect(read).toHaveBeenLastCalledWith(device,{memberId:'1',before:cursor,pending:false,start:undefined});
+    state.jumpToMonth('2024-02');
+    expect(read).toHaveBeenLastCalledWith(device,{memberId:'1',before:new Date(2024,2,1).getTime()-1,pending:false,start:undefined});
+    await tick();
+    resolveOlder(sample('1',66));
+    await tick();
+    expect(state.report).toBe(month);
+  });
+
+  it('preserves pending selections when older records are appended',async()=>{
+    const cursor=1699900000000;
+    const first={...sample('1',64.8,cursor),pendingEditable:true};
+    const next={...sample('1',65.2),pendingEditable:true,
+      records:[{...sample('1',65.2).records[0],timeMs:cursor-1000}]};
+    const read=vi.fn().mockResolvedValueOnce(sample('1',64.8))
+      .mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    const state=new ScaleHistoryState(read,()=>{},()=>{},async()=>{});
+    await state.open(device,scaleCloudModel);
+    state.show('pending');
+    await tick();
+    state.selectRecord(first.records[0].key,true);
+    state.loadMore();
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(device,{memberId:'1',before:cursor,pending:true,start:undefined});
+    expect(state.report?.records).toEqual([...first.records,...next.records]);
+    expect([...state.selectedKeys]).toEqual([first.records[0].key]);
   });
 
   it('keeps the chosen custom date range when returning from the full record list',async()=>{
@@ -142,7 +202,7 @@ describe('scale history scope',()=>{
     state.show('history');
     await vi.waitFor(()=>expect(state.loading).toBe(false));
     expect(state.report?.records.map(row=>row.weight)).toEqual([60,61,62]);
-    state.next();
+    state.loadMore();
     await vi.waitFor(()=>expect(state.loading).toBe(false));
     const rows=state.report!.records;
     expect(rows.map(row=>row.weight)).toEqual([60,61,62,63]);

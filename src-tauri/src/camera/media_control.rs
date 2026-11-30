@@ -12,7 +12,7 @@ pub struct Quality {
     pub label: &'static str,
     pub wire_value: u8,
 }
-fn quality_id(model: &str, firmware: Option<&str>, value: u8) -> Option<&'static str> {
+pub(crate) fn quality_id(model: &str, firmware: Option<&str>, value: u8) -> Option<&'static str> {
     if let Some(profile) = super::profiles::media_for(model, firmware) {
         return profile.qualities.iter().find(|q| q.value == value).map(|q| q.id.as_str());
     }
@@ -34,6 +34,8 @@ pub struct Lens {
 #[serde(rename_all = "camelCase")]
 pub struct Features {
     pub qualities: Vec<Quality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_quality: Option<String>,
     pub listen: bool,
     pub talk: bool,
     pub ptz: bool,
@@ -84,6 +86,7 @@ fn features_for(model: &str, firmware: Option<&str>) -> Features {
     let profile = super::profiles::media_for(model, firmware);
     let card_playback = super::profiles::sd(model).is_some();
     Features {
+        preferred_quality: None,
         qualities: profile
             .map(|p| {
                 p.qualities
@@ -326,6 +329,9 @@ impl Control {
     }
     pub fn monitor_protected(&self) -> bool {
         self.is_recording() || self.is_talking() || self.listen || self.playback_active
+    }
+    pub fn can_reconnect_live(&self) -> bool {
+        !self.is_recording() && !self.is_talking() && !self.playback_active && self.pending.is_none()
     }
     pub fn configure_quality(&mut self, initial: u8, preferred: Option<Arc<AtomicU8>>) {
         self.current_quality = Some(initial);

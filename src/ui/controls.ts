@@ -5,9 +5,10 @@ import type { CurtainOpening, Device, Json, Property } from '../types';
 import { element } from './dom';
 import { controlHeading } from './control-heading';
 import { modeCard } from './mode-card';
+import { modeChoiceIcon } from './mode-icons';
 import { powerCard, roundPowerButton } from './power-button';
-import {deviceChoiceLabel,deviceModeLabel,devicePropertyLabel} from '../device-labels';
-import {validChoices,validRange} from '../device-capabilities';
+import {deviceChoiceLabel,deviceModeLabel,devicePropertyLabel,modePlaceholder,modeProperty} from '../device-labels';
+import {capabilityCategory,validChoices,validRange} from '../device-capabilities';
 import {sensorStatusLabel} from '../sensor-status';
 import {bindRangeInteraction,brightnessSurface,curtainSliderSurface,setRangeReadout,temperatureSurface,type BrightnessTone} from './adjustment-surfaces';
 
@@ -47,12 +48,12 @@ interface SliderProps extends BoundControl {
 }
 interface SelectorProps extends BoundControl {
   presentation?: 'options';
-  showValue?: boolean;
   choiceLabel?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string | undefined;
   choiceVisible?: (description: string) => boolean;
   choiceOrder?: (choice: NonNullable<Property['valueList']>[number]) => number;
   choiceIcon?: (description: string, selected: boolean) => IconName | undefined;
   choiceSymbol?: (description: string) => string | undefined;
+  choiceGraphic?: (description: string) => Node | undefined;
 }
 export interface StatusProps {
   property?: Property;
@@ -107,12 +108,17 @@ function renderPower(props: PowerProps, env: ControlEnvironment): HTMLElement {
 
 function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement {
   const property = props.property;
-  const choices = property?.valueList ?? [];
   const discrete = props.discrete === true;
-  const index = isReadableValue(property) ? choices.findIndex(choice => JSON.stringify(choice.value) === JSON.stringify(property.value)) : -1;
+  const choices = (property?.valueList ?? []).map((choice,index)=>({choice,index}))
+    .filter(({choice})=>!discrete||!modePlaceholder(choice.description)||!!deviceModeLabel(choice.localizedDescription));
+  const index = isReadableValue(property) ? choices.findIndex(({choice}) => JSON.stringify(choice.value) === JSON.stringify(property.value)) : -1;
   const value = discrete ? index >= 0 ? index : undefined : numericValue(props.valueProperty ?? property);
-  const label = (description: string): string => deviceChoiceLabel(props.choiceLabel?.(description) ?? description,`档位${choices.findIndex(c=>c.description===description)+1}`);
-  const text = (input: number): string => discrete ? choices[input] ? label(choices[input].description) : '' : `${input}${['%', '℃', '°', '档'].includes(props.unit ?? '') ? '' : props.unit ? ' ' : ''}${props.unit ?? ''}`;
+  const text = (input: number): string => {
+    if (!discrete) return `${input}${['%', '℃', '°', '档'].includes(props.unit ?? '') ? '' : props.unit ? ' ' : ''}${props.unit ?? ''}`;
+    const item=choices[input]?.choice;
+    return item ? deviceChoiceLabel(props.choiceLabel?.(item.description) ?? item.localizedDescription ?? item.description,`档位${input+1}`) : '';
+  };
+  const inputValue=(input:string)=>discrete?String(choices[Number(input)]?.index??''):input;
   const temperature = props.style === 'temperature';
   const illumination = props.theme === 'illumination';
   const roundThumb = illumination || props.theme === 'temperature';
@@ -122,7 +128,7 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     ? choices.length >= 2 && validChoices(property) ? [0, choices.length - 1, 1] : undefined
     : validRange(property) ? property.valueRange : undefined);
   let validInput = false;
-  if (property && value !== undefined) { try { coercePropertyInput(property, String(value)); validInput = true; } catch { /* Keep the actual readback; never let a range input silently round it. */ } }
+  if (property && value !== undefined) { try { coercePropertyInput(property, inputValue(String(value))); validInput = true; } catch { /* Keep the actual readback; never let a range input silently round it. */ } }
   const usable = property && range && value !== undefined && value >= range[0] && value <= range[1] && validInput;
   const heading = controlHeading(props.label, {
     className: temperature ? 'air-temperature-heading' : 'native-slider-heading',
@@ -184,7 +190,7 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
         props.previewValue?.(undefined);
       },
       commit: () => {
-        try { env.write(property, coercePropertyInput(property, slider.value)); } catch (error) { env.error(error); }
+        try { env.write(property, coercePropertyInput(property, inputValue(slider.value))); } catch (error) { env.error(error); }
       },
       ended: env.interactionEnded,
     });
@@ -194,21 +200,6 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
   else if (props.theme === 'brightness') card.append(brightnessSurface(slider, props.brightnessTone, props.endpoints));
   else if (!temperature) card.append(track);
   return card;
-}
-
-function selectorIcon(description:string,caption:string):IconName{
-  const label=`${description} ${caption}`;
-  if(/定时|倒计时|预约|timer|timing|schedule|countdown/i.test(label))return 'clock';
-  if(/防冻|制冷|冷风|freeze|cool|frost/i.test(label))return 'snowflake';
-  if(/烘干|快干|快烘|柔烘|dry|baking/i.test(label))return 'wind';
-  if(/加热|恒温|取暖|暖风|采暖|heat|warm|maintain/i.test(label))return 'sun';
-  if(/节能|省电|eco|energy/i.test(label))return 'leaf';
-  if(/睡眠|静音|sleep|silent|quiet/i.test(label))return 'moon';
-  if(/除湿|加湿|湿润|humid/i.test(label))return 'droplet';
-  if(/送风|循环风|风速|fan|wind/i.test(label))return 'fan';
-  if(/关闭|停止|\boff\b|\bstop\b/i.test(label))return 'power';
-  if(/智能|自动|smart|auto/i.test(label))return 'refresh';
-  return 'menu';
 }
 
 function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElement {
@@ -225,16 +216,15 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
       }},env);
   }
   const current = isReadableValue(property) ? property.valueList?.find(choice => JSON.stringify(choice.value) === JSON.stringify(property.value)) : undefined;
-  const mode=/(?:^|-)mode$|^(?:program|washing-program)$/.test(property?.name??'')||/(模式|程序)$/.test(props.label);
+  const mode=modeProperty(property?.name??'',props.label);
   const label = (option:NonNullable<Property['valueList']>[number],index:number): string|undefined => {
     const translated=props.choiceLabel?.(option.description,option);
     if(mode)return deviceModeLabel(translated,option.localizedDescription,option.description);
     const fallback=`选项${index+1}`;
     return translated&&translated!=='未识别状态'?translated:deviceChoiceLabel(option.localizedDescription??option.description,fallback);
   };
-  const caption = props.showValue && current && (!props.choiceOrder || props.choiceOrder(current) >= 0)
-    ? label(current, property?.valueList?.indexOf(current) ?? 0) ?? '未识别模式'
-    : undefined;
+  const visible=(option:NonNullable<Property['valueList']>[number])=>
+    (!props.choiceOrder||props.choiceOrder(option)>=0)&&(props.choiceVisible?.(option.description)??true);
   const limitation = (env.device.sharedReadOnly ? '此共享设备只有查看权限。' : undefined)
     ?? controlReason(property, env.device.online, env.busy);
   const reason = limitation ?? props.disabledReason;
@@ -243,14 +233,15 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
     return bound(card, 'Selector', property);
   };
   if (!property?.valueList?.length) {
-    const card = wrap(modeCard(props.label, [], caption));
+    const card = wrap(modeCard(props.label, []));
     card.setAttribute('aria-description', reason ?? '设备描述未提供可用的选项。');
     return card;
   }
   const order=props.choiceOrder;
+  const category=mode?capabilityCategory(env.device.specType):undefined;
   const choices=property.valueList.flatMap((option,index)=>{
     const caption=label(option,index);
-    return caption&&(!order||order(option)>=0)&&(props.choiceVisible?.(option.description)??true)?[{option,caption}]:[];
+    return caption&&visible(option)?[{option,caption}]:[];
   });
   if(order)choices.sort((a,b)=>order(a.option)-order(b.option));
   return wrap(modeCard(props.label, choices.map(({option, caption}) => {
@@ -261,13 +252,13 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
       label: caption,
       ariaLabel: `${props.label}：${caption}`,
       focusKey: `choice-${property.siid}-${property.piid}-${JSON.stringify(option.value)}`,
-      graphic: glyph?.startsWith('bath:') ? bathModeIcon(glyph.split(':')[1], selected)
-        : glyph || !symbol ? icon(glyph ?? selectorIcon(option.description, caption)) : element('span', 'air-speed-symbol', symbol),
+      graphic: props.choiceGraphic?.(option.description) ?? (glyph?.startsWith('bath:') ? bathModeIcon(glyph.split(':')[1], selected)
+        : glyph ? icon(glyph) : symbol ? element('span', 'air-speed-symbol', symbol) : modeChoiceIcon(category, option.description, caption)),
       selected,
       press: !current || reason || props.locked ? undefined : () => env.write(property, option.value),
       decorate: current && reason ? choice => choice.setAttribute('aria-description', reason) : undefined,
     };
-  }), caption));
+  })));
 }
 
 // Category templates declare a tree of named controls. All brands share the
@@ -286,7 +277,10 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
       else if (typeof reading.value === 'string') value = reading.value.trim() || missingReadingText;
       if(property&&reading.source!=='missing'){
         const choice=property.valueList?.find(choice=>JSON.stringify(choice.value)===JSON.stringify(reading.value));
-        if(choice)value=deviceChoiceLabel(choice.description,`状态${property.valueList!.indexOf(choice)+1}`,['status','fault'].includes(property.name)?'state':undefined);
+        if(modeProperty(property.name,label)&&(property.valueList||typeof reading.value==='string'))
+          value=deviceModeLabel(choice?.localizedDescription,choice?.description,
+            !property.valueList&&typeof reading.value==='string'?reading.value:undefined)??missingReadingText;
+        else if(choice)value=deviceChoiceLabel(choice.localizedDescription??choice.description,`状态${property.valueList!.indexOf(choice)+1}`,['status','fault'].includes(property.name)?'state':undefined);
         else value=sensorStatusLabel(node.props.serviceName,property,reading.value)??(typeof reading.value==='string'&&['status','fault','mode','occupancy-status','contact-state','charging-state','playing-state'].includes(property.name)?deviceChoiceLabel(reading.value,undefined,['status','fault'].includes(property.name)?'state':undefined):value);
       }
       const displayed = node.props.displayValue ?? value;

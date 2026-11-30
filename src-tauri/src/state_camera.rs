@@ -429,11 +429,33 @@ impl AppState {
         generation: u64,
         did: String,
     ) -> Result<crate::camera::media_control::Features> {
-        let (_, device) = self.device(&home_id, generation, &did).await?;
+        let (cloud, device) = self.device(&home_id, generation, &did).await?;
         if !crate::camera::category_supported(&device) {
             return Err(AppError::invalid("此设备没有视频能力。"));
         }
-        Ok(crate::camera::media_control::device_features(&device))
+        let mut features = crate::camera::media_control::device_features(&device);
+        let scope = PreferenceStore::scope(&cloud.credentials.user_id, &cloud.credentials.region);
+        let selected_home = home_id.clone();
+        features.preferred_quality = tokio::task::spawn_blocking(move || {
+            PreferenceStore::new()?.camera_quality(&scope, &selected_home, &device)
+        }).await.ok().and_then(Result::ok).flatten();
+        let inner = self.inner.lock().await;
+        inner.check(&home_id, generation)?;
+        if !inner.cloud.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cloud)) {
+            return Err(AppError::stale());
+        }
+        Ok(features)
+    }
+    pub(super) async fn camera_quality_preferences(scope: String) -> crate::preferences::CameraQualities {
+        tokio::task::spawn_blocking(move || PreferenceStore::new()?.camera_qualities(&scope))
+            .await.ok().and_then(Result::ok).unwrap_or_default()
+    }
+    pub(super) async fn remember_camera_quality(&self, cloud: &Cloud, home_id: String, device: Device, quality: String) {
+        let _serial = self.local_preferences.lock().await;
+        let scope = PreferenceStore::scope(&cloud.credentials.user_id, &cloud.credentials.region);
+        let _ = tokio::task::spawn_blocking(move || {
+            PreferenceStore::new()?.save_camera_quality(&scope, &home_id, &device, quality)
+        }).await;
     }
     pub async fn camera_command(
         &self,
@@ -444,7 +466,7 @@ impl AppState {
         operation: crate::camera::media_control::Operation,
         destination: Option<std::path::PathBuf>,
     ) -> Result<crate::camera::media_control::Reply> {
-        let (_, device) = self.device(&home_id, generation, &did).await?;
+        let (cloud, device) = self.device(&home_id, generation, &did).await?;
         if device.shared_read_only
             && matches!(
                 operation,
@@ -461,6 +483,10 @@ impl AppState {
             did: did.clone(),
             exports: self.camera_exports.clone(),
         });
+        let quality = match &operation {
+            crate::camera::media_control::Operation::Quality { quality } => Some(quality.clone()),
+            _ => None,
+        };
         let reply = self
             .cameras
             .command(
@@ -473,6 +499,10 @@ impl AppState {
             )
             .await?;
         self.inner.lock().await.check(&home_id, generation)?;
+        if let Some(quality) = quality.filter(|_| reply.state == "confirmed") {
+            self.cameras.owns(&home_id, generation, &did, &session_id)?;
+            self.remember_camera_quality(&cloud, home_id, device, quality).await;
+        }
         Ok(reply)
     }
     pub async fn camera_microphone(
@@ -548,6 +578,53 @@ impl AppState {
         self.monitors.stop_all();
     }
     pub async fn start_camera(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+        quality: Option<String>,
+    ) -> Result<String> {
+        #[cfg(feature = "desktop")]
+        let _detail = {
+            self.device(&home_id, generation, &did).await?;
+            let reservation = crate::camera_card_preview::begin_detail(&did)?;
+            Box::pin(crate::camera_card_preview::release_camera(&home_id, &did)).await;
+            reservation
+        };
+        self.start_scoped_camera(home_id, generation, did, quality).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn adopt_camera_card(
+        &self,
+        preview: &Self,
+        target: &crate::camera_card_preview::Target,
+        session: &str,
+        alive: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        let _lifecycle = self.camera_lifecycle.lock().await;
+        let inner = self.inner.lock().await;
+        inner.check(&target.home_id, target.generation)?;
+        let cloud = inner.cloud.as_ref().ok_or_else(AppError::stale)?;
+        if !alive.load(std::sync::atomic::Ordering::Acquire)
+            || !inner.devices.iter().any(|device| device.did == target.did && crate::monitor::eligible(device) && device.online)
+        {
+            return Err(AppError::stale());
+        }
+        self.cameras.adopt(&preview.cameras, &target.home_id, target.generation, &target.did, session, cloud)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn camera_card_context(&self, owner: String, alive: Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+        let mut context = self.card_context().await?;
+        context.media_window = owner;
+        context.camera_lifecycle = Arc::new(tokio::sync::Mutex::new(()));
+        context.cloud_playbacks = Arc::new(Default::default());
+        context.inner.lock().await.monitor_alive = Some(alive);
+        Ok(context)
+    }
+
+    pub(crate) async fn start_scoped_camera(
         &self,
         home_id: String,
         generation: u64,

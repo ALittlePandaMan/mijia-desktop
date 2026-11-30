@@ -132,7 +132,7 @@ export function fryerPage(p:Props):HTMLElement {
   if(fryerCooking(r.status)||r.status===2){
    const resume=r.status===2;
    const action=footerButton(resume?'继续':'暂停',()=>void p.state.change({operation:resume?'resume':'pause'}),'primary');
-   action.classList.add('action-white-text');action.disabled=blocked;actions.append(action);
+   action.disabled=blocked;actions.append(action);
   }
  }else{
   if(m.reservation){const b=footerButton('预约',()=>{v.picker='reservation';p.changed();});b.disabled=blocked||!!r&&fryerActive(r.status)||!!fryerSettingsProblem(draft,r);actions.append(b);}

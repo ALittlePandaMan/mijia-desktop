@@ -2,7 +2,7 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 .desktop-widget-document body{display:block;user-select:none;}
 .widget-placement{position:absolute;left:0;top:0;contain:layout style;min-width:0;min-height:0}
 .widget-placement.widget-mirror{pointer-events:none}
-.desktop-widget-document .device-card{width:100%;height:100%;max-height:none;aspect-ratio:5/4;border-radius:20px;cursor:default;}
+.desktop-widget-document .device-card{width:100%;height:100%;max-height:none;aspect-ratio:5/4;cursor:default;}
 .desktop-widget-document .device-card-open{cursor:pointer;}
 .desktop-widget-document .device-select-indicator{display:none;}
 .desktop-widget-document .device-card h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -24,3 +24,13 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 .widget-compact .device-card[data-card-size="small"] .device-artwork,.widget-compact .device-card[data-card-size="small"] .device-product-image{max-height:30px;}
 
 .widget-surface{width:100%;height:100%;transform-origin:0 0}
+.widget-placement .camera-card-tools .icon{scale:.68}
+
+/* The desktop hook measures the whole button. Animate its glyph inside that
+   stationary hit area and use the native hover instead of synthetic CSS hover. */
+.desktop-widget-document .device-card .device-shortcut:is(:hover,:active){transform:none}
+@media(prefers-reduced-motion:no-preference){
+ .widget-placement .device-shortcut>.icon{transition:scale var(--motion-medium) var(--ease-feedback)}
+ .widget-placement[data-shortcut-hover] .device-shortcut:not(:disabled)>.icon{scale:.94}
+ .widget-placement .device-shortcut:active:not(:disabled)>.icon{scale:.84}
+}

@@ -81,7 +81,7 @@ export class CardControlSession {
   const controls=this.current.controls.map(c=>{
    if(c.kind==='reading'){
     const recent=this.recent.get(c.id),live=this.readAccess&&!c.readBlocked&&!this.passiveFailed&&c.value!==null;
-    const fallback=this.readAccess&&!c.readBlocked&&recent&&Date.now()-recent.at<30000?recent:undefined;
+    const fallback=c.appearance!=='sensor-reading'&&this.readAccess&&!c.readBlocked&&recent&&Date.now()-recent.at<30000?recent:undefined;
     return {...c,value:live?c.value:fallback?.value??null,state:live?c.state:fallback?.state??null,enabled:false};
    }
    const patch=this.confirmations.get(c.id),recent=this.recent.get(c.id),value=this.access&&!c.readBlocked?

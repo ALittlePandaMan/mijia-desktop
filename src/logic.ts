@@ -1,5 +1,5 @@
 import type { AppError, DeviceContext, Json, Property } from './types';
-import {deviceChoiceLabel,deviceUnit} from './device-labels';
+import {deviceChoiceLabel,deviceModeLabel,deviceUnit,modeProperty} from './device-labels';
 
 export const missingReadingText = '—';
 
@@ -80,6 +80,9 @@ export function displayValue(property: Property): string {
   if (property.code != null && property.code !== 0) return `读取失败（${property.code}）`;
   if (property.value == null) return property.access.includes('read') ? missingReadingText : '不可读取';
   const choice = property.valueList?.find(item => JSON.stringify(item.value) === JSON.stringify(property.value));
+  if(modeProperty(property.name,property.description)&&(property.valueList||typeof property.value==='string'))
+    return deviceModeLabel(choice?.localizedDescription,choice?.description,
+      !property.valueList&&typeof property.value==='string'?property.value:undefined)??missingReadingText;
   if (choice) return deviceChoiceLabel(choice.description,`选项${property.valueList!.indexOf(choice)+1}`);
   if (property.value === true) return '开启';
   if (property.value === false) return '关闭';
@@ -100,7 +103,7 @@ export function reportedValueText(property: Property): string | undefined {
 }
 
 export function sameContext(a: DeviceContext | undefined, b: DeviceContext | undefined): boolean {
-  return !!a && !!b && a.homeId === b.homeId && a.generation === b.generation && a.did === b.did;
+  return !!a && !!b && a.homeId === b.homeId && a.generation === b.generation && a.did === b.did && (a.galleryId??null)===(b.galleryId??null);
 }
 
 export function normalizeError(error: unknown): AppError {

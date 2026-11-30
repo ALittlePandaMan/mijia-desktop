@@ -3,6 +3,7 @@ import {capabilityCategory,validChoices} from './device-capabilities';
 import {booleanValue} from './panel-layout';
 import type {DevicePanel,Property,Service} from './types';
 import {adjustableWaterTemperature,powerSwitchBinding,waterTemperature} from './water-heating';
+import {deviceModeLabel} from './device-labels';
 
 export type LivingCategory='mosquito-dispeller'|'mirror'|'electric-blanket'|'sofa';
 
@@ -86,9 +87,18 @@ const massageSofaTypes=new Set([
   'urn:miot-spec-v2:device:sofa:0000A0A8:uehome-imi1:1',
 ]);
 
-export function selectableSofaMode(description:string):boolean {
-  const mode=description.trim();
-  return !!mode&&!/^(invalid|none|schemaless|null)$/i.test(mode);
+const sofaModeLabels:Record<string,string>={
+ tv:'电视模式',reading:'阅读模式',leisure:'休闲模式',daily:'日常模式',sitting:'坐姿',
+ lieflat:'躺平',lying:'躺姿',reset:'复位',idle:'待机',music:'音乐模式',game:'游戏模式',memory:'记忆模式',
+ customize:'自定义',physiotherapy:'理疗',relax:'放松',yoga:'瑜伽',stretch:'伸展',uniform:'匀速',slowwave:'慢波',ripple:'波动',net:'上网',
+};
+
+export function sofaModeLabel(description:string,localized?:string):string|undefined {
+ const key=description.toLowerCase().replace(/[\s_-]+/g,'');
+ const duration=/^(\d+)minutemassage$/.exec(key);
+ const memory=/^(?:m|memory|custom)(\d+)$/.exec(key);
+ const known=Object.hasOwn(sofaModeLabels,key)?sofaModeLabels[key]:undefined;
+ return deviceModeLabel(localized,duration?`按摩${duration[1]}分钟`:memory?`记忆 ${memory[1]}`:known,description);
 }
 
 export function sofaMode(panel:DevicePanel|undefined):{property:Property;label:string}|undefined {
@@ -99,7 +109,7 @@ export function sofaMode(panel:DevicePanel|undefined):{property:Property;label:s
   // Those descriptors publish the motor and massage program under the same property name.
   const property=massage?detailPropertyAt(service,7,'mode'):detailProperty(service,'mode');
   if(property?.access.includes('read')&&validChoices(property)&&
-    property.valueList!.some(choice=>selectableSofaMode(choice.description))){
+    property.valueList!.some(choice=>sofaModeLabel(choice.description,choice.localizedDescription))){
     return {property,label:massage?'按摩模式':'模式'};
   }
 }

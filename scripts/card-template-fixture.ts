@@ -7,7 +7,7 @@ import {PropertyOperations} from '../src/property-operations';
 import {projectCardStatus} from '../src/home-card-display';
 import {deviceSurfaces} from '../src/ui/device-surfaces';
 import {renderControl} from '../src/ui/controls';
-import type {CardControlChange,CardControlResult,CurtainOpening,HomeCardPresentation,HomeCardEntry,SwitchGroupResult,Json,Device,Property} from '../src/types';
+import type {CardControlChange,CardControlResult,CurtainOpening,HomeCardPresentation,HomeCardEntry,HomeCardStatus,SwitchGroupResult,Json,Device,Property} from '../src/types';
 import {CARD_GAP,cardDimensions,packCards,type CardSize} from '../src/card-size';
 const captionMode=new URLSearchParams(location.search).has('captions'),localFirst=new URLSearchParams(location.search).has('local')||captionMode;
 if(new URLSearchParams(location.search).has('missing-first')){
@@ -19,7 +19,23 @@ if(localFirst)devices.push({did:'g',name:'客厅开关',model:'mock.switch',spec
 const curtainPositionMode=new URLSearchParams(location.search).get('curtain-position');
 const curtainOpening:CurtainOpening=curtainPositionMode==='left'?'single-left':curtainPositionMode==='right'?'single-right':'double';
 if(curtainPositionMode)presentations.set('a',{did:'a',templateId:'curtain-position-only',revision:1,headerControl:null,rows:[['position']],controls:[{id:'position',kind:'slider',appearance:'curtain-position',curtainOpening,label:'目标位置',value:50,enabled:true,reason:null,options:[],range:{min:0,max:100,step:5,unit:'%'}}]});
-const shortcut=(id:string):HomeCardEntry|undefined=>id==='g'?groupCard:curtainPositionMode&&(id==='a'||id==='e')?{...baseShortcut(id)!,kind:'curtain',action:'close',highlight:false}:baseShortcut(id);
+const sensorMode=new URLSearchParams(location.search).has('sensor');
+type SensorFixtureState='fallback'|'live'|'missing';
+let sensorState:SensorFixtureState='fallback';
+function sensorPresentation(revision:number):HomeCardPresentation{
+ const value=sensorState==='live'?-1.500001:null;
+ const time=Math.floor(Date.now()/3600000)*3600;
+ return {did:'a',templateId:'thermometer',revision,headerControl:null,rows:[['temperature','humidity']],controls:[
+  {id:'temperature',fieldId:'2:1001',kind:'reading',appearance:'sensor-reading',label:'温度',readingUnit:'℃',value,state:value===null?null:`${value}℃`,
+   hourlyReading:sensorState==='fallback'?{time,low:23.700001,high:23.700001}:undefined,enabled:false,reason:null,options:[],range:null},
+  {id:'humidity',fieldId:'2:1002',kind:'reading',appearance:'sensor-reading',label:'湿度',readingUnit:'%',value:null,state:null,enabled:false,reason:null,options:[],range:null},
+ ]};
+}
+if(sensorMode){
+ Object.assign(devices[0],{name:'厨房温湿度计',model:'xiaomi.sensor_ht.minigl',specType:'urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:xiaomi-minigl:1'});
+ presentations.set('a',sensorPresentation(1));
+}
+const shortcut=(id:string):HomeCardEntry|undefined=>sensorMode&&id==='a'?undefined:id==='g'?groupCard:curtainPositionMode&&(id==='a'||id==='e')?{...baseShortcut(id)!,kind:'curtain',action:'close',highlight:false}:baseShortcut(id);
 if(captionMode){for(const p of presentations.values()){for(const c of p.controls)c.fieldId=c.id==='power'?'2:1':c.id==='sweep'?'2:1':c.id==='charge'?'3:1':c.id==='motor'?'2:1':'2:2';for(const effect of p.projections??[])effect.effects=[{fieldId:p.controls.find(c=>c.id===effect.controlId)!.fieldId!,value:effect.controlId==='sweep'?effect.value==='vacuum:start-sweep'?1:2:effect.value}];}}
 const desktop=new URLSearchParams(location.search).has('desktop'),mixed=new URLSearchParams(location.search).has('mixed'),root=document.querySelector<HTMLElement>('#app')!,grid=root.querySelector<HTMLElement>('.device-grid')!;
 const style=document.createElement('style');style.textContent=`body{margin:0;background:#80b8d1}.home-screen{padding:24px}.device-grid{display:grid;gap:12px;align-content:start}.device-card h3,.device-room{margin:0}.widget-placement{position:absolute}.device-drag-ghost{position:fixed!important;z-index:100;pointer-events:none}.device-drag-slot{border:2px solid white;border-radius:20px;box-sizing:border-box}`;document.head.append(style);
@@ -32,7 +48,12 @@ const detailWrites:{name:string;value:Json}[]=[],invocations:string[]=[];
 const passiveFailures=new Set<string>();
 let hostScale=1,temperatureWidth=492;
 const serial=<T>(id:string,work:()=>Promise<T>)=>{const task=(tails.get(id)??Promise.resolve()).catch(()=>{}).then(work);tails.set(id,task);return task;};
-const callbacks=new Map<number,Function>(),listeners=new Map<string,number>();let callbackId=0;const status=(did:string)=>captionMode?structuredClone(captionStatuses.get(did)??{did,text:'设备已连接'}):{did,text:'设备已连接'};
+const callbacks=new Map<number,Function>(),listeners=new Map<string,number>();let callbackId=0;
+const status=(did:string):HomeCardStatus=>{
+ if(sensorMode&&did==='a'&&sensorState!=='missing')return {did,text:'54%',revision,fields:[{id:'2:1002',value:54,text:'54%',writable:false,visible:true,live:false,
+  format:{kind:'number',label:'',options:[],unit:'%',precision:0,min:0,max:100,integral:true,percentage:false},gates:[]}]};
+ return captionMode?structuredClone(captionStatuses.get(did)??{did,text:'设备已连接'}):{did,text:'设备已连接',revision:sensorMode?revision:undefined};
+};
 const emit=(event:string,payload:unknown)=>callbacks.get(listeners.get(event)!)?.({event,payload,id:listeners.get(event)});
 const frame=()=>{
  const slots=mixed?packCards(devices.map(d=>d.did),sizes,4):undefined;
@@ -113,6 +134,17 @@ function updateStatus(did:string,controlId:string,value:Json){if(!captionMode)re
 const card=(id:string)=>root.querySelector<HTMLElement>(`[data-device-id="${id}"]`)!;
 Object.assign(window,{templateFixture:{
  snapshot:()=>({desktop,opens,legacyWrites,drags,writes,reads,stateReads,executed,groupWrites,regions:[...regions].map(([id,r])=>({id,...r})),cards:devices.map(d=>{const n=card(d.did),r=n?.getBoundingClientRect();return{id:d.did,size:n?.dataset.cardSize,template:n?.classList.contains('has-card-template'),width:r?.width,height:r?.height,controls:n?.querySelectorAll('.card-control').length};})}),
+ sensorReading(next:SensorFixtureState){
+  sensorState=next;
+  const presentation=sensorPresentation(++revision);
+  presentations.set('a',presentation);
+  if(desktop)emit('desktop-widget-host-state',frame());
+  else{
+   owner.homeCards.statuses=devices.map(d=>status(d.did));
+   owner.templateSession(devices[0]).accept(structuredClone(presentation));
+   owner.updateCardPresentationViews();
+  }
+ },
  externalSwitch(on:boolean){
   const fields=captionStatuses.get('g')?.fields;if(!fields)throw Error('caption fixture required');
   if(!desktop)previousState=structuredClone({homeId:'mock-home',generation:1,cards:[groupCard],statuses:[status('g')]});
