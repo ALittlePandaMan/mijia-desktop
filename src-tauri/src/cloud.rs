@@ -791,29 +791,6 @@ impl Cloud {
         )
         .await
     }
-    /// SDK10065 and vendor10973; scoped to lx32's published push setting.
-    pub async fn purifier_push_setting(&self, device: &Device) -> Result<Value> {
-        if device.model != crate::purifier::MODEL || device.split_route.is_some() {
-            return Err(AppError::invalid("此设备的冲洗提醒绑定未确认。"));
-        }
-        self.request_method(
-            Method::POST,
-            "/v2/device/getsettingv2",
-            serde_json::json!({"did":device.control_did(),"prefix_filter":"push_enable"}),
-            Some(&device.model),
-        )
-        .await
-    }
-    pub(crate) async fn change_purifier_push(
-        &self,
-        device: &Device,
-        enabled: bool,
-    ) -> Result<Value> {
-        if device.model != crate::purifier::MODEL || device.split_route.is_some() {
-            return Err(AppError::invalid("此设备的冲洗提醒绑定未确认。"));
-        }
-        self.request_method(Method::POST,"/device/setsetting",serde_json::json!({"did":device.control_did(),"settings":{"push_enable_27067":if enabled {"1"} else {"0"}}}),Some(&device.model)).await
-    }
     /// gxj10700, same SDK setting endpoints, two closed notification keys.
     pub async fn dispenser_push_setting(&self, device: &Device) -> Result<Value> {
         if device.model != crate::dispenser::MODEL || device.split_route.is_some() {

@@ -88,11 +88,7 @@ import { deviceGridCardId, deviceGridCardSelector, homeMonitorCardId, sizeDevice
 import {cardSizeMenu,cardMenuKeys,showLargeCardChoice} from './ui/card-size-menu';
 import type {CardSize} from './card-size';
 import { bindScrollStrip } from './ui/scroll-strip';
-import {PurifierCommands,newPurifierView,type PurifierView} from './purifier';
 import {purifierPage} from './ui/purifier-page';
-import {purifierSettingsPage} from './ui/purifier-settings-page';
-import {PurifierOptions} from './purifier-options';
-import {purifierGuidePage} from './ui/purifier-guide';
 import {AirerCommands,airerModel,airerProfile,airerStatus,airerNight,type AirerView} from './airer';
 import {airerPage,standardAirerPage} from './ui/airer-page';
 import {airerPageEligible} from './airer-spec';
@@ -124,7 +120,6 @@ import {DispenserSelfCheck} from './dispenser-selfcheck';
 import {dispenserSelfCheckPage} from './ui/dispenser-selfcheck-page';
 import {DispenserSterilization,sterilizationState} from './dispenser-sterilization';
 import {dispenserSterilizationPage} from './ui/dispenser-sterilization-page';
-import {isPurifierSetting,purifierSetting} from './purifier-settings';
 import { dateKey } from './history';
 import { coercePropertyInput, displayValue, isSessionError, missingReadingText, normalizeError, reportedValueText, sameContext, writeUnsupportedReason } from './logic';
 import { climateBindings, controlReason, findProperty, isReadableValue, numericValue, hasObservedDeviceLayout, miotCategory, panelLayout, propertyReading, splitChildren } from './panel-layout';
@@ -248,7 +243,6 @@ export class App {
         : this.transport.runAction(context,change.action.siid,change.action.aiid,[])),
     },()=>{if(vacuumPageEligible(this.currentDevice(),this.panel))this.render(true);},e=>this.handleSessionError(e));
     this.doorbell = new DoorbellState(this.transport.doorbellCloud,()=>{if(isCloudDoorbell(this.currentDevice()?.model??''))this.render(true)},e=>this.handleSessionError(e),this.transport.cameraCareThumbnail);
-    this.purifierOptions = new PurifierOptions({read:this.transport.purifierOptions,save:this.transport.changePurifierPush},()=>this.render(true),error=>{this.handleSessionError(error);});
     this.dispenserReminders = new DispenserReminders({read:this.transport.dispenserReminders,save:this.transport.changeDispenserReminder},()=>{if(this.currentDevice()?.model===dispenserModel)this.render(true);},error=>this.handleSessionError(error));
     this.dispenserSelfCheck = new DispenserSelfCheck({run:this.transport.dispenserSelfCheck,confirm:this.transport.confirmDispenserSelfCheck,history:this.transport.dispenserSelfCheckRecords},()=>{if(this.dispenserView.page==='selfcheck'&&this.dispenserSelfCheck.selected?.time===0)this.dispenserView={page:'selfcheck-report'};this.render(true);},(context,panel)=>{if(sameContext(context,this.context)){this.acceptPanel(panel,this.propertyOps.version);this.panelIsCached=false;this.panelHasCachedState=false;}},error=>this.handleSessionError(error));
     this.dispenserSterilization = new DispenserSterilization({run:this.transport.dispenserSterilization,read:this.transport.readProperties},()=>this.render(true),(context,panel)=>{if(sameContext(context,this.context)){this.acceptPanel(panel,this.propertyOps.version);this.panelIsCached=false;this.panelHasCachedState=false;}},error=>this.handleSessionError(error));
@@ -262,7 +256,6 @@ export class App {
     ()=>{if(airerPageEligible(this.currentDevice(),this.panel))this.render(true);},(context,panel)=>{
       if(sameContext(context,this.context)){this.acceptPanel(panel,airerReadVersions.get(panel)??this.propertyOps.version,false,Date.now());this.panelIsCached=false;}
     },error=>this.handleSessionError(error));
-    this.purifierCommands = new PurifierCommands({save:this.transport.savePurifierCups,read:this.transport.readProperties},()=>this.render(true),(context,panel)=>{if(sameContext(context,this.context)){this.acceptPanel(panel,this.propertyOps.version);this.panelIsCached=false;this.panelHasCachedState=false;}},error=>{this.handleSessionError(error);});
     this.irRemote = new IrRemoteState({read:this.transport.irRemote,send:this.transport.sendIrKey},()=>this.render(true),e=>this.handleSessionError(e));
     this.scaleHistory = new ScaleHistoryState(this.transport.scaleHistory,()=>this.render(true),e=>this.handleSessionError(e),
       this.transport.changeScalePending);
@@ -558,9 +551,6 @@ export class App {
   private panelLoading = false;
   private deviceDataPresented = false;
   private panelError: AppError | undefined;
-  private purifierView:PurifierView=newPurifierView();
-  private purifierOptions:PurifierOptions;
-  private purifierGuide:ReturnType<typeof purifierGuidePage>|undefined;
   private airerView:AirerView={page:'home'};
   private dispenserView:DispenserView={page:'home'};
   private dispenserReminderView:ReminderView={page:'settings'};
@@ -571,7 +561,6 @@ export class App {
   private fridgeCommands:FridgeCommands;
   private airerCommands:AirerCommands;
   private specAirerCommands:SpecAirerCommands;
-  private purifierCommands:PurifierCommands;
   private sensorHistory: SensorHistory | undefined;
   private historyLoading = false;
   private historyError: AppError | undefined;
@@ -755,7 +744,7 @@ export class App {
       if(this.scenePicker?.open)return;
       if(event.key==='Tab'&&(this.fryerView.picker||this.fryerView.confirmation))return;
       if(event.key==='Tab'&&(this.dispenserView.picker||this.dispenserView.discard||this.dispenserSterilization.confirming||this.dispenserSelfCheck.confirming||this.dispenserReminderView.picker||this.dispenserReminderView.confirmation))return;
-      if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.purifierView.picker||this.purifierView.confirm||this.purifierView.settingDialog||this.airerView.picker))return;
+      if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.airerView.picker))return;
       if(event.key==='Tab'&&this.context&&!this.accountOpen){
         const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.history-date-picker,.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
@@ -781,10 +770,6 @@ export class App {
         else if(this.kitchenCycleView)this.root.querySelector<HTMLButtonElement>('.device-page-header .page-icon-button')?.click();
         else if(this.airerView.picker){this.airerView.picker=undefined;this.render(true);}
         else if(this.airerView.page!=='home'){this.airerView={page:'home'};this.render(true);}
-        else if(this.purifierView.settingDialog){this.purifierView.settingDialog=undefined;this.render(true);}
-        else if(this.purifierView.picker){this.purifierView.picker=undefined;this.render(true);}
-        else if(this.purifierView.confirm){this.purifierView.confirm=undefined;this.render(true);}
-        else if(this.purifierView.page!=='home'){if(this.purifierView.draft){this.purifierView.confirm='leave';this.render(true);}else{this.purifierView={page:['pipeline','water-mode','compatibility','guide'].includes(this.purifierView.page)?'functions':'home',filter:0};this.render(true);}}
         else if(this.washerRuntimeConfirmation){this.washerRuntimeConfirmation=undefined;this.render(true);}
         else if(this.washerReservationOpen)this.closeWasherOrder();
         else if(this.washerDraft?.selector){this.washerDraft={...this.washerDraft,selector:undefined};this.render(true);}
@@ -922,7 +907,7 @@ export class App {
     const restoredScaleReturn=fromScaleReport?this.scaleReportReturn:undefined;
     if(!keepFocus||fromScaleReport)this.scaleReportReturn=undefined;
     const historyKey = this.scaleHistory.view!=='overview'?`scale/${this.scaleHistory.view}`:
-      this.currentDevice()?.model===dispenserModel?`dispenser/${this.dispenserView.page}/${this.dispenserView.modeId??""}/${this.dispenserView.page==='reminders'?this.dispenserReminderView.page:""}`:this.currentDevice()?.model===airerModel?`airer/${this.airerView.page}`:this.currentDevice()?.model==='xiaomi.waterpuri.lx32'?`purifier/${this.purifierView.page}/${this.purifierView.filter}/${this.purifierView.draft?.index??''}`:washerPageEligible(this.currentDevice(),this.panel)?`washer/${this.washerView}/${this.washerDraft?.program??''}`:'';
+      this.currentDevice()?.model===dispenserModel?`dispenser/${this.dispenserView.page}/${this.dispenserView.modeId??""}/${this.dispenserView.page==='reminders'?this.dispenserReminderView.page:""}`:this.currentDevice()?.model===airerModel?`airer/${this.airerView.page}`:washerPageEligible(this.currentDevice(),this.panel)?`washer/${this.washerView}/${this.washerDraft?.program??''}`:'';
     const scrollTop=restoredScaleReturn?.scrollTop??
       (keepFocus&&this.renderedHistoryKey===historyKey?previousScroll?.scrollTop??0:0);
     const homeScroll=this.renderedHomeId===this.selectedHomeId?this.root.querySelector('.home-screen')?.scrollTop??this.homeScrollTop:0;
@@ -1168,8 +1153,6 @@ export class App {
     if(this.fridgeCommands.pending)return true;
     if(this.airerView.page!=='home'||this.airerCommands.pending)return true;
     if(this.fryerView.draft||this.fryerView.picker||this.fryer.pending||this.cookingEditor.picker||this.cookingEditor.confirmStop||this.cookingEditor.reservation)return true;
-    if(this.purifierView.page!=='home'||this.purifierCommands.pending||this.purifierOptions.pending)return true;
-    if(this.purifierView.draft||this.purifierCommands.pending)return true;
     if(this.washerRuntimeCommands.pending||this.washerRuntimeConfirmation)return true;
     return !!this.arrangement || this.drag.active || this.settingsOpen || !!this.washerDraft || this.washerCommands.pending || this.preferences.pendingCount>0 || this.controlBusy || this.panelDrafts.size > 0 || !!this.root.querySelector('.device-page [data-interacting="true"]') || document.activeElement instanceof HTMLInputElement&&document.activeElement.type!=='range' || !ignoreButtonFocus&&document.activeElement instanceof HTMLButtonElement;
   }
@@ -1250,7 +1233,7 @@ export class App {
     if(!isTauri())return;
     if(this.workPaused)this.cameraPlayer?.backgroundPause();
     const background=this.monitorWall?.active?monitorBackground:this.backgroundPaused();
-    const idle=background&&![...(this.templateCards?.sessions.values()??[])].some(session=>session.pendingCount)&&!this.homeBusy&&!this.panelLoading&&!this.controlBusy&&!this.pendingDeviceSends&&!this.propertyOps.pendingCount&&!this.homeCardOps.pendingCount&&!this.preferences.pendingCount&&!this.scenes.pending&&!this.cameraPlayer?.blocksSuspension&&!this.cameraGallery?.blocksSuspension&&!this.monitorWall?.blocksSuspension&&!this.washerCommands.pending&&!this.washerRuntimeCommands.pending&&!this.fridgeCommands.pending&&!this.airerCommands.pending&&!this.dispenserCommands.pending&&!this.dispenserSelfCheck.pending&&!this.dispenserSterilization.pending&&!this.purifierCommands.pending&&!this.purifierOptions.pending&&!this.fryer.pending;
+    const idle=background&&![...(this.templateCards?.sessions.values()??[])].some(session=>session.pendingCount)&&!this.homeBusy&&!this.panelLoading&&!this.controlBusy&&!this.pendingDeviceSends&&!this.propertyOps.pendingCount&&!this.homeCardOps.pendingCount&&!this.preferences.pendingCount&&!this.scenes.pending&&!this.cameraPlayer?.blocksSuspension&&!this.cameraGallery?.blocksSuspension&&!this.monitorWall?.blocksSuspension&&!this.washerCommands.pending&&!this.washerRuntimeCommands.pending&&!this.fridgeCommands.pending&&!this.airerCommands.pending&&!this.dispenserCommands.pending&&!this.dispenserSelfCheck.pending&&!this.dispenserSterilization.pending&&!this.fryer.pending;
     if(background||this.idleReported!==idle){this.idleReported=idle;void invoke('desktop_frontend_idle',{idle}).catch(()=>{if(this.idleReported===idle)this.idleReported=undefined;});}
     clearTimeout(this.idleHeartbeat);this.idleHeartbeat=undefined;
     if(background)this.idleHeartbeat=setTimeout(()=>this.publishFrontendIdle(),idle?2500:1000);
@@ -1288,7 +1271,7 @@ export class App {
     const device=this.currentDevice();
     if(vacuumPageEligible(device,this.panel)||device?.model!==airerModel&&airerPageEligible(device,this.panel))return;
     if(device?.model!==fryerModel&&this.cooking.actual&&cookingCategory(this.panel.specType))return;
-    const purifierStatus=!!device&&applianceDetailCategory(device,this.panel)==='water-purifier'&&this.purifierView.page==='home';
+    const purifierStatus=!!device&&applianceDetailCategory(device,this.panel)==='water-purifier';
     const ordinary=purifierStatus||!!device&&!dedicatedPage(device.model)&&!washerPageEligible(device,this.panel)&&!cameraPageEligible(device);
     this.panelRefreshTimer = setTimeout(() => {
       if (this.settingsOpen||this.accountOpen||this.monitorWall?.active||this.editing(this.kitchenCycleView==='runtime')&&!this.observingSterilization()&&!this.observingSelfCheck() || this.washerRuntimeCommands.pending || this.washerRuntimeConfirmation || this.panelLoading || !this.currentDevice()?.online) this.schedulePanelRefresh();
@@ -2044,9 +2027,6 @@ export class App {
     
     
     
-    this.purifierGuide?.dispose();this.purifierGuide=undefined;
-    this.purifierOptions.close();
-    this.purifierView=newPurifierView();
     this.openingDevice=false;
     this.washerRuntimeCommands.close();
     this.washerCommands.reset();this.washerReservationOpen=false;
@@ -2078,7 +2058,7 @@ export class App {
     this.windowOpenerMotions.clear();
   }
 
-  private closePanel(): void { if(this.purifierView.draft&&!this.purifierCommands.pending){this.purifierView.confirm='leave';this.render(true);return;}const did=this.context?.did;this.clearPanel(); this.render();void this.loadHomeCards();queueMicrotask(()=>{const card=[...this.root.querySelectorAll<HTMLElement>('.device-card')].find(node=>node.dataset.deviceId===did);(card?.querySelector<HTMLButtonElement>('.camera-card-preview:not([hidden]) .camera-card-entry')??card?.querySelector<HTMLButtonElement>('.device-card-open'))?.focus({preventScroll:true});}); }
+  private closePanel(): void { const did=this.context?.did;this.clearPanel(); this.render();void this.loadHomeCards();queueMicrotask(()=>{const card=[...this.root.querySelectorAll<HTMLElement>('.device-card')].find(node=>node.dataset.deviceId===did);(card?.querySelector<HTMLButtonElement>('.camera-card-preview:not([hidden]) .camera-card-entry')??card?.querySelector<HTMLButtonElement>('.device-card-open'))?.focus({preventScroll:true});}); }
   private backFromWasherRuntime():void{
     this.washerView='home';this.washerRuntimeConfirmation=undefined;
     clearTimeout(this.washerRuntimeExitTimer);this.washerRuntimeExitTimer=undefined;this.render(true);
@@ -2354,7 +2334,6 @@ export class App {
     if(this.openingDevice)return deviceOpeningStage(washer?.name??'设备',()=>this.closePanel());
     const dedicated=washer?dedicatedPage(washer.model):undefined;
     if(this.doorbell.view!=='cloud'||!isCloudDoorbell(washer?.model??''))this.doorbellPlayer?.dispose();
-    if(this.purifierGuide&&(washer?.model!=='xiaomi.waterpuri.lx32'||this.purifierView.page!=='guide')){this.purifierGuide.dispose();this.purifierGuide=undefined;}
     const artwork=()=>washer?this.deviceArtwork(washer):element('span','device-artwork',icon('device'));
     const panel=washer?matchingPanel(washer,this.panel):undefined;
     if(washer&&this.panelError&&!panel&&!cameraPageEligible(washer)&&!isCloudDoorbell(washer.model)&&
@@ -2542,7 +2521,7 @@ export class App {
         page.dataset.presentationTemplate='card-switch';
         return this.withUiResourceMetadata(element('div','device-stage',page));
       }
-      if(appliance==='water-purifier'&&this.purifierView.page==='home')
+      if(appliance==='water-purifier')
         return this.withUiResourceMetadata(purifierPage({device:washer,panel,back,cached:this.panelIsCached||!!this.panelError}));
       if(appliance==='fridge'&&(!panel||!fridgeProfile(panel))){
         const context={...this.context},epoch=this.panelEpoch;
@@ -2657,21 +2636,6 @@ export class App {
         artwork:()=>this.deviceArtwork(washer,'',3,true),back:()=>this.closePanel(),write:(p,v)=>{if(current())void this.setProperty(p,v);},changed:()=>{if(current())this.render(true);}}));
     }
     if(washer?.model==='xiaomi.waterpuri.lx32'&&this.panel?.purifier&&!this.panel.unsupportedReason){
-      const context={...this.context!},epoch=this.panelEpoch,current=()=>epoch===this.panelEpoch&&sameContext(context,this.context);
-      if(this.purifierView.page==='guide'){this.purifierGuide??=purifierGuidePage(()=>{if(current()){this.purifierView={page:'functions',filter:0};this.render(true);}},artwork);return this.withUiResourceMetadata(this.purifierGuide.node);}
-      this.purifierCommands.bind(context,JSON.stringify([this.session?.region,this.session?.userId]));
-      this.purifierOptions.bind(context,JSON.stringify([this.session?.region,this.session?.userId]));
-      if(this.purifierView.page==='functions'&&!this.purifierOptions.loading&&!this.purifierOptions.error&&!this.purifierOptions.pending&&!this.purifierOptions.blocked&&(!this.purifierOptions.report||this.purifierOptions.report.filterFlushingSupported===true&&typeof purifierSetting(this.panel,'flushing')?.value==='boolean'&&this.purifierOptions.report.flushing!==purifierSetting(this.panel,'flushing')?.value))queueMicrotask(()=>{if(current())void this.purifierOptions.read(context);});
-      if(['functions','pipeline','water-mode'].includes(this.purifierView.page))return this.withUiResourceMetadata(purifierSettingsPage({device:washer,panel:this.panel,view:this.purifierView,cached:this.panelIsCached,busy:this.controlBusy||this.purifierOptions.pending,error:this.panelNotice?.title??this.panelError?.message,options:this.purifierOptions,push:enabled=>{if(current())void this.purifierOptions.save(context,enabled);},
-        back:()=>{if(current()){if(this.purifierView.page==='functions'){this.purifierView=newPurifierView();this.render(true);}else{this.purifierView={page:'functions',filter:0};this.render(true);}}},
-        open:page=>{if(current()){this.purifierView={page,filter:0};this.render(true);}},changed:()=>{if(current())this.render(true);},write:(p,value)=>{if(current())void this.setProperty(p,value);},refresh:()=>{if(current()){void this.readProperties(true);void this.purifierOptions.read(context);}}}));
-      if(this.purifierView.page==='compatibility'){
-        const panel={...this.panel,services:this.panel.services.filter(s=>s.name!=='no-disturb').map(s=>({...s,properties:s.properties.map(p=>p.siid===7&&p.piid===1||isPurifierSetting(p)?{...p,access:p.access.filter(a=>a!=='write')}:p)}))};
-        const document=compilePanelDocument({device:washer,panel,resources:this.uiResources,includeModelFallback:true});
-        const stage=element('div','device-stage'),page=element('section','device-page page-generic');
-        const back=button('','page-icon-button',()=>{if(current()){this.purifierView={page:'functions',filter:0};this.render(true);}},'back');back.setAttribute('aria-label','返回设备设置');
-        page.append(element('header','device-page-header',back,element('div','device-page-title',element('h2','','设备功能'))),element('div','device-page-scroll',this.renderGenericFunctions(washer,true,document)));stage.append(page);return this.withUiResourceMetadata(stage,document);
-      }
       return this.withUiResourceMetadata(purifierPage({device:washer,panel:this.panel,back:()=>this.closePanel(),cached:this.panelIsCached||!!this.panelError}));
     }
     if(washer&&this.panel&&this.context&&washerPageEligible(washer,this.panel)){

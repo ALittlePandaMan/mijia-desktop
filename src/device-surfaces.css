@@ -60,11 +60,10 @@
 .device-page.device-surfaces [hidden] { display:none!important; }
 .device-page.device-surfaces .router-menu { display:block; }
 .device-page.device-surfaces .router-menu-row > .icon,
-.device-page.device-surfaces .purifier-other-functions > .icon { flex:none; width:var(--device-arrow); height:var(--device-arrow); }
 .device-page.device-surfaces .device-action { min-height:var(--device-action-height); height:auto; font-size:var(--device-label-size); line-height:24px; }
 /* The scroll region owns the final inset; terminal actions must not add a
    second bottom margin after their visible content. */
-.device-page.device-surfaces :is(.purifier-pipeline-control,.purifier-settings-list,.router-wifi-save):last-child { margin-bottom:0; }
+.device-page.device-surfaces .router-wifi-save:last-child { margin-bottom:0; }
 /* These original plugin families keep their artwork and accent, while their
    content surfaces use the same desktop spacing and text hierarchy. */
 .device-page.device-surfaces :is(.bath-cards,.ceiling-cards) { padding:0 var(--device-edge) var(--device-edge); }

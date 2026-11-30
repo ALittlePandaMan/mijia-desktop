@@ -96,18 +96,6 @@ pub fn parse_cups(raw: &str) -> Result<Vec<Cup>> {
     }
     Ok(cups)
 }
-pub fn encode_cups(cups: &[Cup]) -> Result<String> {
-    if !valid_cups(cups) {
-        return Err(AppError::invalid(
-            "杯量、编号或数量不符合此型号的原版配置。",
-        ));
-    }
-    Ok(cups
-        .iter()
-        .map(|c| format!("[{},{}]", c.id, c.volume_ml))
-        .collect::<Vec<_>>()
-        .join(","))
-}
 pub fn snapshot(panel: &DevicePanel) -> Option<Snapshot> {
     if panel.model != MODEL || panel.unsupported_reason.is_some() {
         return None;
@@ -209,26 +197,6 @@ pub(crate) fn display_fields(panel: &DevicePanel) -> HashSet<(u32, u32)> {
 pub fn refresh(panel: &mut DevicePanel) {
     panel.purifier = snapshot(panel);
 }
-pub fn cup_change(panel: &DevicePanel, expected: &str, cups: &[Cup]) -> Result<Value> {
-    let state =
-        snapshot(panel).ok_or_else(|| AppError::invalid("此设备不是已核实的净水器型号。"))?;
-    if !state.can_edit_cups {
-        return Err(AppError::invalid(&state.edit_reason.unwrap_or_default()));
-    }
-    if state.cup_source.as_deref() != Some(expected) {
-        return Err(AppError::new(
-            "stateSuperseded",
-            "杯量已被其他操作修改，请重新读取后再编辑。",
-            true,
-        ));
-    }
-    let encoded = encode_cups(cups)?;
-    let p = property(panel, 7, "cup-setting").ok_or_else(AppError::protocol)?;
-    let value = Value::String(encoded);
-    spec::validate_value(p, &value)?;
-    Ok(value)
-}
-
 /// Vendor 10565 / 11741 / 11744. Preset selection is not dispensing.
 pub fn is_setting(siid: u32, piid: u32) -> bool {
     matches!((siid, piid), (2, 4 | 5 | 7) | (7, 2))
@@ -355,9 +323,10 @@ mod tests {
     }
     #[test]
     fn parses_only_the_verified_preset_grammar() {
+        let cups = parse_cups("[1,300],[4,1200],[6,999000]").unwrap();
         assert_eq!(
-            encode_cups(&parse_cups("[1,300],[4,1200],[6,999000]").unwrap()).unwrap(),
-            "[1,300],[4,1200],[6,999000]"
+            cups.iter().map(|cup| (cup.id, cup.volume_ml)).collect::<Vec<_>>(),
+            [(1, 300), (4, 1200), (6, 999000)]
         );
         for raw in [
             "",
@@ -407,16 +376,5 @@ mod tests {
         prop.code = Some(-1);
         assert!(snapshot(&p).unwrap().cups.is_empty());
         assert!(!snapshot(&p).unwrap().can_edit_cups);
-    }
-    #[test]
-    fn stale_draft_is_rejected_before_encoding() {
-        let p = panel();
-        let cups = parse_cups("[2,1200],[1,500]").unwrap();
-        assert!(cup_change(&p, "[1,500]", &cups).is_err());
-        let current = snapshot(&p).unwrap().cup_source.unwrap();
-        assert_eq!(
-            cup_change(&p, &current, &cups).unwrap(),
-            json!("[2,1200],[1,500]")
-        );
     }
 }

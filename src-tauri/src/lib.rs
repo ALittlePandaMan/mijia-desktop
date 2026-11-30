@@ -1103,48 +1103,6 @@ mod desktop {
             .await
     }
     #[tauri::command]
-    async fn purifier_options(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::purifier_options::Report> {
-        state.purifier_options(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn change_purifier_push(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::purifier_options::Change,
-    ) -> Result<crate::purifier_options::ChangeResult> {
-        state
-            .with_ui_control(&home_id.clone(), generation, &did.clone(), Box::pin(async {
-                state
-                    .change_purifier_push(home_id, generation, did, change)
-                    .await
-            }))
-            .await
-    }
-    #[tauri::command]
-    async fn save_purifier_cups(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        expected: String,
-        cups: Vec<crate::purifier::Cup>,
-    ) -> Result<ControlResult> {
-        state
-            .with_ui_control(&home_id.clone(), generation, &did.clone(), Box::pin(async {
-                state
-                    .save_purifier_cups(home_id, generation, did, expected, cups)
-                    .await
-            }))
-            .await
-    }
-    #[tauri::command]
     async fn read_properties(
         state: tauri::State<'_, AppState>,
         home_id: String,
@@ -1598,8 +1556,6 @@ mod desktop {
                 confirm_light_favorite,
                 device_preview,
                 read_properties,
-                save_purifier_cups,
-                purifier_options,
                 airer_lift,
                 change_fridge,
                 change_dispenser,
@@ -1610,7 +1566,6 @@ mod desktop {
                 dispenser_reminders,
                 change_dispenser_reminder,
                 save_airer_night,
-                change_purifier_push,
                 sensor_history,
                 scale_history,
                 change_scale_pending,

@@ -11,14 +11,22 @@ try{
 
 async function homeSelection(checks){
  const washerPanel=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-panel.json','utf8')),washerConfig=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-config.json','utf8'));
+ const purifierPanel=JSON.parse(await fs.readFile('src-tauri/src/fixtures/purifier-panel.json','utf8'));
+ purifierPanel.services.find(s=>s.siid===3).description='复合滤芯';
+ purifierPanel.services.find(s=>s.siid===5).description='RO滤芯';
  washerPanel.did='mock-washer';
  const mode=washerPanel.services.find(s=>s.name==='washer').properties.find(p=>p.name==='mode').valueList.find(v=>v.description.toLowerCase()==='smart').value;
  washerPanel.washerRuntime={state:'busy',active:true,mode,stage:'washing',remainingMinutes:23,reservationMinutes:null,weighing:false,hasDrying:false,cleaning:false,locked:false,
   steps:['称重','洗涤','漂洗','脱水'].map((label,id)=>({id,label,progress:id===0?'done':id===1?'current':'pending'})),controls:[]};
  await c.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
   const params=new URLSearchParams(location.search),userId=params.get('account')||'simulated-a',region='cn';
-  const washerPanel=${JSON.stringify(washerPanel)},washerConfig=${JSON.stringify(washerConfig)};
+  const washerPanel=${JSON.stringify(washerPanel)},washerConfig=${JSON.stringify(washerConfig)},purifierPanel=${JSON.stringify(purifierPanel)};
   const washer={did:washerPanel.did,model:washerPanel.model,specType:washerPanel.specType,name:'洗衣机',online:true,roomId:'',roomName:''};
+  const purifier={did:purifierPanel.did,model:purifierPanel.model,specType:purifierPanel.specType,name:'净水器',online:true,roomId:'',roomName:''};
+  const router={did:'mock-router',model:'xiaomi.router.rn02',name:'路由器',online:true,roomId:'',roomName:''};
+  const device=params.has('purifier')?purifier:params.has('router')?router:params.has('washer')?washer:undefined;
+  const panel= device===purifier?purifierPanel:device===router?{did:router.did,model:router.model,services:[]}:washerPanel;
+  window.setFixtureTds=value=>{purifierPanel.services.find(s=>s.siid===4).properties.find(p=>p.name==='tds-out').value=value;};
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[],shared:false}));
   window.selectedHomes=[];window.heldHome=null;window.finishHeldHome=null;
   window.holdDetailReads=new Set();window.releaseDetailReads=new Map();
@@ -38,15 +46,16 @@ async function homeSelection(checks){
     case 'list_homes':return homes;
     case 'account_profile':return {displayName:'Fixture'};
     case 'select_home':{
-     const value={homeId:args.homeId,generation:++sequence,devices:params.has('washer')?[washer]:[]};selectedHomes.push(value.homeId);
+     const value={homeId:args.homeId,generation:++sequence,devices:device?[device]:[]};selectedHomes.push(value.homeId);
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
     }
     case 'home_scenes':return {...args,scenes:[]};
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
-    case 'device_panel':case 'read_properties':return washerPanel;
-    case 'device_preview':return {panel:washerPanel,cachedAt:0,hasCachedState:true};
+    case 'device_panel':case 'read_properties':return structuredClone(panel);
+    case 'device_preview':return {panel:structuredClone(panel),cachedAt:0,hasCachedState:true};
+    case 'router_overview':return {did:router.did,model:router.model,network:'ok',uploadBps:480,downloadBps:1500000,warnings:[]};
     case 'home_cards':return {...args,cards:[],statuses:{}};
     case 'desktop_resource_snapshot':return {version:1,revision:1,visible:true,refreshMs:10000,monitorBackground:false};
     case 'plugin:window|is_minimized':case 'plugin:window|is_maximized':return false;
@@ -109,4 +118,22 @@ async function homeSelection(checks){
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   return !document.querySelector('.device-page')&&document.activeElement?.classList.contains('device-card-open');
  })()`);
+ await open('purifier','second');
+ await c.evaluate("document.querySelector('.device-card-open').click()");
+ await until(c,"document.querySelector('.purifier-tds')?.textContent.endsWith('21')&&!!document.querySelector('.purifier-filter-card')");
+ await record('purifier shows two passive filter names and percentages',`(() => {
+  const list=document.querySelector('.purifier-filter-card');
+  return [...list.querySelectorAll('li')].map(row=>row.textContent).join(',')==='1复合滤芯剩余91%,2RO滤芯剩余58%'
+   &&!list.querySelector('button,a,[tabindex]');
+ })()`);
+ await c.evaluate("document.activeElement.blur();setFixtureTds(32)");
+ await until(c,"document.querySelector('.purifier-tds')?.textContent.endsWith('32')");
+ checks.push({name:'open purifier uses a new water-quality reading from its periodic refresh',passed:true});
+
+ await open('router','second');
+ await c.evaluate("document.querySelector('.device-card-open').click()");
+ await until(c,"document.querySelectorAll('.router-speed').length===2");
+ await record('router displays independent upload and download quantities with units',`
+  [...document.querySelectorAll('.router-speed')].map(el=>el.getAttribute('aria-label')).join(',')==='上传速度 480B/S,下载速度 2MB/S'
+ `);
 }

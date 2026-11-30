@@ -24,7 +24,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   if(import.meta.env.DEV){
     const guard=(window as Window&{__MIJIA_UI_TEST_GUARD?:{blocked:number}}).__MIJIA_UI_TEST_GUARD;
     const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','confirm_home_card','device_panel','device_preview','device_ui_resources','read_properties','confirm_property','sensor_history','light_modes','light_settings','confirm_light_settings','light_favorites','confirm_light_favorite','outlet_energy','home_preferences'];
-    reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','purifier_options','dispenser_reminders');
+    reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','dispenser_reminders');
     reads.push('camera_auxiliary','camera_power','fryer','ir_remote','speaker_player','camera_care','camera_care_thumbnail','camera_care_video','vacuum','bath_heater','ceiling_fan','doorbell_cloud');
     reads.push('router_overview','scale_history');
     const localOnly=['change_home_preferences'];
@@ -130,15 +130,12 @@ export const api = {
   changeFridge:(context:DeviceContext,change:import('./fridge').FridgeChange)=>call<ControlResult>('change_fridge',{...context,change}),
   airerLift:(context:DeviceContext,change:import('./airer').AirerLiftChange)=>call<ControlResult>('airer_lift',{...context,change}),
   saveAirerNight:(context:DeviceContext,change:import('./airer').AirerNightChange)=>call<ControlResult>('save_airer_night',{...context,change}),
-  purifierOptions:(context:DeviceContext)=>call<import('./purifier-options').PurifierOptionsReport>('purifier_options',{...context}),
-  changePurifierPush:(context:DeviceContext,change:import('./purifier-options').PurifierPushChange)=>call<import('./purifier-options').PurifierPushResult>('change_purifier_push',{...context,change}),
   dispenserSelfCheck:(context:DeviceContext,change:import('./dispenser-selfcheck').CheckChange)=>call<ControlResult>('dispenser_selfcheck',{...context,change}),
   confirmDispenserSelfCheck:(context:DeviceContext,change:import('./dispenser-selfcheck').CheckChange)=>call<ControlResult>('confirm_dispenser_selfcheck',{...context,change}),
   dispenserSelfCheckRecords:(context:DeviceContext)=>call<import('./dispenser-selfcheck').CheckRecords>('dispenser_selfcheck_records',{...context}),
   dispenserSterilization:(context:DeviceContext,change:import('./dispenser-sterilization').SterilizationChange)=>call<ControlResult>('dispenser_sterilization',{...context,change}),
   dispenserReminders:(context:DeviceContext)=>call<import('./dispenser-reminders').ReminderReport>('dispenser_reminders',{...context}),
   changeDispenserReminder:(context:DeviceContext,change:import('./dispenser-reminders').ReminderChange)=>call<import('./dispenser-reminders').ReminderResult>('change_dispenser_reminder',{...context,change}),
-  savePurifierCups:(context:DeviceContext,expected:string,cups:import('./purifier').PurifierCup[])=>call<ControlResult>('save_purifier_cups',{...context,expected,cups}),
   washerProgramPreview:(context:DeviceContext,draft:import('./washer-commands').WasherProgramInput)=>call<import('./washer-commands').WasherProgramPreview>('washer_program_preview',{...context,draft}),
   startWasherProgram:(context:DeviceContext,requestId:string,draft:import('./washer-commands').WasherProgramInput)=>call<import('./washer-commands').WasherCommandResult>('start_washer_program',{...context,requestId,draft}),
   confirmWasherProgram:(context:DeviceContext,requestId:string)=>call<import('./washer-commands').WasherCommandResult>('confirm_washer_program',{...context,requestId}),
