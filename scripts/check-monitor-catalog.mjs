@@ -253,7 +253,10 @@ async function checkWindows(checks){
   await wheel(-300);
   await until(peer,'zoomFixture.picture.hasAttribute("data-camera-zoomed")');
  };
- const prepare=(peer,label)=>peer.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${monitorFixture.toString()})(${JSON.stringify(label)})`});
+ const prepare=async(peer,label)=>{
+  await peer.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  return peer.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${monitorFixture.toString()})(${JSON.stringify(label)})`});
+ };
  const openSettings=async()=>{
   await client.evaluate('document.querySelector(".home-account").click()');
   await until(client,'!!document.querySelector(".account-menu-item")');

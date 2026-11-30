@@ -5,6 +5,8 @@ const output=process.argv[2]??'.cache/perf/widget-browser.json';await fs.mkdir((
 const check=async(name,expression)=>{const passed=!!await c.evaluate(expression);report.checks.push({name,passed});if(!passed)throw Error(name);};
 const until=async exp=>{for(let n=0;n<100;n++){if(await c.evaluate(exp))return;await delay(50);}throw Error('Timed out '+exp);};
 try{
+ const motion=value=>c.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value}]});
+ await motion('no-preference');
  await c.call('Page.enable');await c.call('Runtime.enable');await c.call('Page.addScriptToEvaluateOnNewDocument',{source});await c.call('Emulation.setDeviceMetricsOverride',{width:490,height:192,deviceScaleFactor:1,mobile:false});await c.call('Page.navigate',{url:'http://127.0.0.1:1421/widget.html'});await until("document.querySelectorAll('.device-card').length===2");
  await check('two original cards share one lightweight page',"document.querySelectorAll('.device-card').length===2&&!document.querySelector('.home-screen,.desktop-titlebar')");
  await check('host and gaps are transparent',"[document.documentElement,document.body,document.querySelector('#app')].every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)')");
@@ -22,6 +24,10 @@ try{
  await until("getComputedStyle(document.querySelector('[data-widget-id=one] .device-shortcut>.icon')).scale==='0.94'");
  await check('the hover animation keeps the native shortcut hit rectangle fixed',
   "JSON.stringify(document.querySelector('[data-widget-id=one] .device-shortcut').getBoundingClientRect())===originalShortcutRect&&document.querySelector('[data-widget-id=one] .device-shortcut').matches(':hover')");
+ await motion('reduce');
+ await check('reduced motion preserves native hover without scaling the icon',
+  "document.querySelector('[data-widget-id=one]').hasAttribute('data-shortcut-hover')&&getComputedStyle(document.querySelector('[data-widget-id=one] .device-shortcut>.icon')).scale==='none'");
+ await motion('no-preference');
  await c.evaluate(`(() => {
   const button=document.querySelector('[data-widget-id=one] .device-shortcut');
   for(let i=0;i<10;i++) for(const type of ['pointerleave','pointerenter'])button.dispatchEvent(new PointerEvent(type));
