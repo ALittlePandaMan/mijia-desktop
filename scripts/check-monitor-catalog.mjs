@@ -270,27 +270,27 @@ async function checkWindows(checks){
  const titleOpacity=value=>`getComputedStyle(document.querySelector('.desktop-titlebar')).opacity==='${value}'`;
  const moveOverMonitorTitle=(peer,y)=>peer.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:100,y});
  const titleFade=async(peer,visible)=>{
+  const opacity=Number(visible);
+  await moveOverMonitorTitle(peer,visible?100:12);
+  await until(peer,titleOpacity(1-opacity));
   await peer.evaluate(`(() => {
    const bar=document.querySelector('.desktop-titlebar');
    window.titleFadeResult=new Promise(resolve=>{
     const listening=new AbortController();
     const timeout=setTimeout(()=>{listening.abort();resolve(null);},2000);
-    bar.addEventListener('transitionrun',event=>{
+    bar.addEventListener('transitionend',event=>{
      if(event.target!==bar||event.propertyName!=='opacity')return;
-     const animation=bar.getAnimations().find(effect=>effect.transitionProperty==='opacity');
-     if(!animation)return;
-     const {duration,delay}=animation.effect.getTiming();
-     const frames=animation.effect.getKeyframes().map(frame=>Number(frame.opacity));
+     const style=getComputedStyle(bar);
      listening.abort();clearTimeout(timeout);
-     resolve({duration,delay,frames});
+     resolve({duration:event.elapsedTime,delay:parseFloat(style.transitionDelay),opacity:Number(style.opacity)});
     },{signal:listening.signal});
    });
   })()`);
   await moveOverMonitorTitle(peer,visible?12:100);
   const result=await peer.evaluate('window.titleFadeResult');
-  const opacity=Number(visible);
   await until(peer,titleOpacity(opacity),10);
-  return !!result&&result.delay===0&&result.duration>0&&result.frames.join()===`${1-opacity},${opacity}`;
+  if(!result)console.error('No title bar opacity transition completed',{visible});
+  return !!result&&result.delay===0&&result.duration>0&&result.opacity===opacity;
  };
  await client.evaluate('localStorage.removeItem("mijia.last-home.v1:"+JSON.stringify(["cn","monitor-fixture-user"]))');
  await prepare(client,'main');
