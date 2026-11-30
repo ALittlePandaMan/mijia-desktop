@@ -78,6 +78,25 @@ for(const index of ['public/demo/index.html','out/demo/index.html']){
 }
 const base=process.env.NEXT_PUBLIC_SITE_BASE_PATH||'';
 const page=fs.readFileSync('out/index.html','utf8');
+const homepage = 'https://mijia.panda626.site/';
+const demoUrl = homepage + 'demo/';
+const demoPage = fs.readFileSync('out/demo/index.html', 'utf8');
+const sitemap = fs.readFileSync('out/sitemap.xml', 'utf8');
+assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]), [homepage, demoUrl]);
+assert.ok(fs.readFileSync('out/robots.txt', 'utf8').includes('Sitemap: ' + homepage + 'sitemap.xml'));
+for (const [html, url] of [[page, homepage], [demoPage, demoUrl]]) {
+  assert.ok(html.includes(`rel="canonical" href="${url}"`), 'Canonical URL for ' + url);
+  assert.ok(html.includes(`property="og:url" content="${url}"`), 'Share URL for ' + url);
+  assert.ok(html.includes(`property="og:image" content="${homepage}social-preview.png"`), 'Public preview image for ' + url);
+  assert.match(html, /name="description" content="[^"]+"/);
+}
+const preview = fs.readFileSync('out/social-preview.png');
+assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [1200, 630]);
+const graph = JSON.parse(page.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph'];
+const app = graph.find(node => node['@type'] === 'SoftwareApplication');
+assert.equal(app.installUrl, latestReleasePage);
+assert.equal(app.sameAs, repository);
+assert.ok(page.includes(`href="${base}/demo/"`), 'Standalone demo is linked in the initial HTML');
 const downloadSection = page.match(/<section[^>]*\bid="download"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
 assert.ok(downloadSection.includes(`href="${releasesPage}"`), 'Download section links to release history');
 assert.ok(downloadSection.includes(`href="${repository}"`), 'Download section keeps the source link');

@@ -1,6 +1,8 @@
-<h1 align="center">米家 Desktop</h1>
+<h1 align="center">米家桌面版 · Mijia Desktop for Windows</h1>
 
-<p align="center">在 Windows 上控制米家设备、固定桌面卡片、查看多路监控。</p>
+<p align="center">在 Windows 上按房间控制智能家居设备、固定桌面小组件，或同屏查看多路米家摄像头。</p>
+
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
 
 <p align="center">
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/ALittlePandaMan/mijia-desktop?style=for-the-badge&amp;label=release&amp;color=2563eb"></a>
@@ -18,14 +20,16 @@
 > [!NOTE]
 > 正式版支持 **Windows 10 / 11（x64）**，运行需要 Microsoft Edge WebView2 Runtime。
 
+米家 Desktop 是为 Xiaomi Home（Mi Home）用户开发的第三方开源米家客户端。用手机米家 App 扫码，就能在电脑上管理同一账号的家庭和设备，也可以通过内置的 MCP 服务连接 AI 助手。
+
 ![米家 Desktop 首页，上方切换家庭与房间，下方查看和控制设备卡片](docs/screenshots/home.webp)
 
 ## 核心功能
 
 - **设备管理**可按家庭和房间查看设备、读数和详情，也可直接通过卡片控制设备。卡片可以拖动排序；支持额外快捷项或读数的型号可设为大卡片。
-- **桌面卡片**可按显示器独立启用，分别设置栅格、留白和布局。[桌面卡片指南](docs/DESKTOP_WIDGETS.md)
-- **多路监控**可全屏查看当前家庭或多个家庭的摄像机。支持的型号还可回看、对讲、截图和录像。[视频播放与兼容性](docs/VIDEO_PLAYBACK.md)
-- **智能家居 MCP**可让兼容的 AI 助手控制设备、查询读数或启动场景。设备匹配和操作由米家云端处理。[MCP 接入说明](docs/MCP.md)
+- **米家桌面小组件**可以把常用设备卡片固定在 Windows 桌面。每台显示器都能独立设置栅格、留白和布局。[桌面卡片指南](docs/DESKTOP_WIDGETS.md)
+- **米家监控**可全屏查看当前家庭或多个家庭的摄像头。支持的型号还可回看、对讲、截图和录像。[视频播放与兼容性](docs/VIDEO_PLAYBACK.md)
+- **米家 MCP 集成**通过 Model Context Protocol 让兼容的 AI 助手控制设备、查询读数或启动场景。设备匹配和操作由米家云端处理。[MCP 接入说明](docs/MCP.md)
 
 ### 多路摄像机监控
 
@@ -35,7 +39,7 @@
 
 ## 下载与使用
 
-发布页提供 Windows x64 安装版与便携版。[最新 Release](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
+从 GitHub Releases 下载米家电脑版，可选择 Windows x64 安装版或便携版。[最新 Release](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
 - **安装版**（`.exe`）运行安装程序，缺少 WebView2 时会引导安装。
 - **便携版**（`.zip`）完整解压，再运行目录中的 `mijia-desktop.exe`。
@@ -48,7 +52,7 @@
 
 [![构建状态](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml)
 
-客户端基于 Tauri 2、Rust 和 TypeScript。安装 Git、Node.js、Rust 及 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)后，运行以下命令启动开发客户端。
+米家 Windows 客户端基于 Tauri 2、Rust 和 TypeScript。安装 Git、Node.js、Rust 及 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)后，运行以下命令启动开发客户端。
 
 ```bash
 git clone https://github.com/ALittlePandaMan/mijia-desktop.git
