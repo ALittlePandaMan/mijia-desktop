@@ -281,7 +281,9 @@ export class DeviceDrag {
     if (state.started || state.movedEarly) {
       event.preventDefault(); event.stopPropagation();
       const suppress = (click: MouseEvent): void => { click.preventDefault(); click.stopImmediatePropagation(); };
-      document.addEventListener('click', suppress, { capture: true, once: true }); setTimeout(() => document.removeEventListener('click', suppress, true), 0);
+      // Only the released card can receive the drag's trailing activation.
+      card.addEventListener('click', suppress, { capture: true, once: true });
+      setTimeout(() => card.removeEventListener('click', suppress, true), 0);
     }
     delete card.dataset.interacting;
     if (!state.started || !state.ghost) { this.settleLanding();document.body.classList.remove('device-drag-active'); this.callbacks.ended(); return; }

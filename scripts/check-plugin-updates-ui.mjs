@@ -264,6 +264,7 @@ try{
   await wait('!!'+done+'&&!document.querySelector(".device-drag-ghost")');
  };
  const clickArrangeButton=async selector=>{
+  await wait(`(()=>{const button=${selector};if(!button)return false;const rect=button.getBoundingClientRect();return button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));})()`);
   const position=await assess(`(()=>{const rect=${selector}.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};})()`);
   await client.call('Input.dispatchMouseEvent',{type:'mousePressed',...position,button:'left',buttons:1,clickCount:1});
   await client.call('Input.dispatchMouseEvent',{type:'mouseReleased',...position,button:'left',clickCount:1});
