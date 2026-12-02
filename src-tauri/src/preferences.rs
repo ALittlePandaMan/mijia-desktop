@@ -463,11 +463,13 @@ impl PreferenceStore {
                     || home_monitor_position.is_some_and(|position| room_id != "*" || position > device_ids.len())
                     || card_sizes.len() > MAX_IDS
                     || device_ids.iter().any(|id| {
-                        !devices.iter().any(|d| &d.did == id && in_card_room(d, &room_id, rooms))
+                        // Peripherals are local layout entries, never cloud device IDs.
+                        !(room_id != "@scenes" && is_peripheral_layout_id(id))
+                            && !devices.iter().any(|d| &d.did == id && in_card_room(d, &room_id, rooms))
                     })
                     || card_sizes
                         .keys()
-                        .any(|id| !valid_id(id) || !device_ids.contains(id))
+                        .any(|id| !valid_id(id) || is_peripheral_layout_id(id) || !device_ids.contains(id))
                     || scenes.as_ref().is_some_and(|s| {
                         !valid_ids(&s.scene_ids) || !valid_ids(&s.hidden_scene_ids)
                     })
@@ -671,6 +673,11 @@ fn valid_camera_quality(quality: &str) -> bool {
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
+fn is_peripheral_layout_id(id: &str) -> bool {
+    id.strip_prefix("@peripheral:").is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
 fn valid_common(macs: &[String]) -> bool {
     macs.len() <= 5
         && macs.iter().all(|mac| {
@@ -801,6 +808,27 @@ mod tests {
         assert_eq!(view.home_monitor_position, 0);
         assert!(view.home_monitor_hidden);
         assert!(view.room_orders.is_empty());
+    }
+
+    #[test]
+    fn room_order_stores_peripherals_without_authorizing_foreign_cloud_devices() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("mixed-layout", "cn");
+        let peripheral = format!("@peripheral:{}", "a".repeat(64));
+        let inventory = devices();
+        let rooms = vec!["r".into()];
+        let layout = |id: &str| PreferenceChange::SetCardLayout {
+            room_id: "r".into(),
+            device_ids: vec!["b".into(), id.into(), "a".into()],
+            card_sizes: BTreeMap::new(),
+            scenes: None,
+            home_monitor_position: None,
+        };
+        f.0.change(&scope, "h", layout(&peripheral), &inventory, &rooms).unwrap();
+        assert!(f.0.change(&scope, "h", layout("foreign"), &inventory, &rooms).is_err());
+        assert!(f.0.change(&scope, "h", layout("@peripheral:malformed"), &inventory, &rooms).is_err());
+        assert_eq!(f.0.view(&scope, "h").unwrap().room_orders["r"], vec!["b", &peripheral, "a"]);
+        assert!(f.0.view(&scope, "other").unwrap().room_orders.is_empty());
     }
 
     #[test]

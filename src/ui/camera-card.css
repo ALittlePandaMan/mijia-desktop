@@ -55,7 +55,8 @@
  flex:none;width:var(--camera-disc-size);height:var(--camera-disc-size);
 }
 .camera-card-button .icon {width:42%;height:42%}
-.camera-card-button:hover {background:#ffffff5c}
+:where(:root:not(.desktop-widget-document)) .camera-card-button:hover,
+.camera-card-button[data-widget-control-hover]:not(:disabled) {background:#ffffff5c}
 .camera-card-button:focus-visible {outline:2px solid #fff;outline-offset:2px}
 .camera-card-button:disabled {opacity:.55;cursor:default}
 .camera-card-header>:is(.camera-card-entry,.camera-card-quality) {

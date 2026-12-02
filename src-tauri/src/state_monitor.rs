@@ -217,7 +217,7 @@ impl AppState {
         generation: u64,
         dids: Vec<String>,
     ) -> Result<String> {
-        if !crate::monitor::valid_page(&dids) {
+        if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
         }
         let _serial = self.local_preferences.lock().await;

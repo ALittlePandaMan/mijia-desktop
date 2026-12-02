@@ -34,7 +34,12 @@ function update(control:HTMLButtonElement,device:Device,card:HomeCardEntry,_pend
 /** Keep a live button mounted so pointer/focus and the release spring survive
  * optimistic updates and cloud readback. The callback uses its latest intent. */
 export function updateHomeShortcut(current:Element,device:Device,card:HomeCardEntry|undefined,pending:boolean,activate:Activate):void {
-  if(!batteryOnlyCleaner(device)&&current instanceof HTMLButtonElement&&bindings.has(current)&&card?.visible&&current.dataset.shortcutKind===card.kind){
+  const batteryOnly=batteryOnlyCleaner(device);
+  if((batteryOnly||!card?.visible)&&current.classList.contains('no-shortcut')){
+    current.classList.toggle('is-online',!batteryOnly&&device.online);
+    if(batteryOnly)current.removeAttribute('aria-hidden');
+    else if(current.getAttribute('aria-hidden')!=='true')current.setAttribute('aria-hidden','true');
+  }else if(!batteryOnly&&current instanceof HTMLButtonElement&&bindings.has(current)&&card?.visible&&current.dataset.shortcutKind===card.kind){
     update(current,device,card,pending,activate);
   }else current.replaceWith(homeShortcut(device,card,pending,activate));
 }

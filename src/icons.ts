@@ -1,10 +1,12 @@
-export type IconName = 'speaker:play' | 'speaker:pause' | 'speaker:previous' | 'speaker:next' | 'swing-horizontal' | 'swing-vertical' | 'fan-low' | 'fan-medium' | 'fan-high' | 'music' | 'previous' | 'next' | 'microphone' | 'video' | 'volume' | 'volume-off' | 'fullscreen' | 'ptz' | 'play' | 'eye' | 'records' | 'edit' | 'menu' | 'home' | 'grid' | 'room' | 'refresh' | 'search' | 'chevron' | 'close' | 'logout' | 'link' | 'device' | 'light' | 'plug' | 'climate' | 'camera' | 'curtain' | 'info' | 'check' | 'arrow' | 'shield' | 'phone' | 'warning' | 'power' | 'back' | 'more' | 'clock' | 'wind' | 'leaf' | 'moon' | 'pause' | 'curtain-open' | 'curtain-close' | 'snowflake' | 'sun' | 'fan' | 'droplet' | 'plus' | 'minus' | 'light-all-on' | 'light-all-off' | 'trash' | 'select-all'
+export type IconName = 'speaker:play' | 'speaker:pause' | 'speaker:previous' | 'speaker:next' | 'swing-horizontal' | 'swing-vertical' | 'fan-low' | 'fan-medium' | 'fan-high' | 'music' | 'previous' | 'next' | 'microphone' | 'video' | 'volume' | 'volume-off' | 'fullscreen' | 'ptz' | 'play' | 'eye' | 'records' | 'edit' | 'menu' | 'home' | 'grid' | 'room' | 'refresh' | 'search' | 'chevron' | 'close' | 'logout' | 'link' | 'github' | 'settings' | 'device' | 'light' | 'plug' | 'climate' | 'camera' | 'curtain' | 'info' | 'check' | 'arrow' | 'shield' | 'phone' | 'warning' | 'power' | 'back' | 'more' | 'clock' | 'wind' | 'leaf' | 'moon' | 'pause' | 'curtain-open' | 'curtain-close' | 'snowflake' | 'sun' | 'fan' | 'droplet' | 'plus' | 'minus' | 'light-all-on' | 'light-all-off' | 'trash' | 'select-all'
   | `bath:${'warm_wind_low_gear' | 'warm_wind_high_gear' | 'bhf_switch'}:${'on' | 'off'}`
   | `ceiling:${'light' | 'fan'}:${'normal' | 'selected'}`
   | keyof typeof televisionInputPaths
   | keyof typeof ceilingModePaths;
 import {officialIconAssets} from './mijia-icon-assets';
 import roundedCheck from './assets/rounded-check.svg?url';
+import githubMark from './assets/brand/github-mark.svg?url&no-inline';
+import settingsGear from './assets/brand/settings-gear.svg?url&no-inline';
 type IconArtwork = Omit<(typeof officialIconAssets)[string], 'member' | 'size'> & {size?: number[]};
 let maskSerial=0;
 /** Display original static vendor imagery; never run vendor plugin JavaScript. */
@@ -38,7 +40,17 @@ const ceilingModePaths = {
   'ceiling-swing': 'M5 13V5h8m4 0 2.5 2.5L22 5M19.5 7.5A12 12 0 0 1 8 19m0-3-3 3 3 3',
 } as const;
 
+const octicons={
+ github:{url:githubMark,sha256:'0b28b57d6003bde6ff4e6bdc3cb13a62f111400fd69869dad6c10511272ab0c5'},
+ settings:{url:settingsGear,sha256:'f25378e59fd21d6f0bef66fc452828ef73aecc2794c17feb2cb999dc7095dcaa'},
+};
+
 export function icon(name:IconName,className=''):SVGSVGElement{
+ if(name==='github'||name==='settings'){
+  const mark=artworkIcon({...octicons[name],size:[16,16]},name,className);
+  mark.dataset.iconSource='github-octicons';
+  return mark;
+ }
  const ceilingPath=(ceilingModePaths as Partial<Record<IconName,string>>)[name];
  const pathData=ceilingPath??(televisionInputPaths as Partial<Record<IconName,string>>)[name];
  if(!pathData)return officialIcon(name,className);

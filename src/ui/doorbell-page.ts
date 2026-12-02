@@ -1,6 +1,6 @@
 import {dropdownSelect} from './dropdown';
 import {renderCameraWeek} from './camera-week';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import './doorbell-page.css';
 import {cameraDatePicker} from './camera-date-picker';
 import {cameraDate} from '../camera-time';
@@ -28,7 +28,7 @@ export function doorbellPage(p:{device:Device;state:DoorbellState;battery?:numbe
  if(s.date===today){const live=button('','doorbell-live-entry',p.live);live.append(officialIcon('doorbell:live'),element('div','',element('strong','','实时画面'),element('span','','查看当下门口的画面')));body.append(live);}
  const select=dropdownSelect({label:'筛选云端事件',options:filters.map(([value,label])=>({value,label})),value:s.filter,change:value=>s.select(value as DoorbellFilter)});const filter=element('div','doorbell-filter',select);body.append(filter);
  const list=element('div','doorbell-event-list');list.setAttribute('aria-live','polite');body.append(list);
- if(s.loading){list.append(deviceWait(undefined,'云端事件'));return stage;}
+ if(s.loading){list.append(deviceLoading('云端事件',true));return stage;}
  if(s.error){list.append(element('div','doorbell-empty',officialIcon('doorbell:empty'),element('p','',s.error.message),button('重试','doorbell-retry',()=>{void s.read()})));return stage;}
  const events=filteredDoorbellEvents(r,s.filter);
  if(!events.length)list.append(element('div','doorbell-empty',officialIcon('doorbell:empty'),element('p','',s.filter==='Default'?'这一天很安静，没有事件':'没有对应事件记录')));

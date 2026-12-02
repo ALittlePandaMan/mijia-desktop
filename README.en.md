@@ -46,6 +46,8 @@ Choose a Windows x64 package from the [latest GitHub release](https://github.com
 
 Scan the QR code with the Xiaomi Home mobile app, confirm sign-in and choose a home. Available controls depend on the device model, firmware and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
+Build a USB or 2.4 GHz peripheral plugin with the SDK, example adapter and Codex skill. [Plugin development (中文)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (中文)](docs/PLUGIN_PUBLISHING.md)
+
 ## Run from source
 
 [![Build status](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml)

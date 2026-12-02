@@ -1,0 +1,386 @@
+use super::{
+    device::{cancelled, offline, Device, Transport},
+    package::{Direction, Selector},
+    AppError, Result,
+};
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::{
+    Devices::DeviceAndDriverInstallation::{
+        CM_Register_Notification, CM_Unregister_Notification, CM_NOTIFY_ACTION,
+        CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
+        CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0_0,
+        CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CR_SUCCESS, HCMNOTIFICATION,
+    },
+    Devices::HumanInterfaceDevice::{
+        HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidD_GetProductString,
+        HidP_Feature, HidP_GetCaps, HidP_InitializeReportForID, HidP_Input, HidP_Output,
+        GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, PHIDP_PREPARSED_DATA,
+    },
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
+    Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    },
+    System::{
+        Threading::{CreateEventW, WaitForSingleObject},
+        IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED},
+    },
+};
+
+// hidclass.h: HID_OUT_CTL_CODE(100) and HID_IN_CTL_CODE(100).
+const GET_FEATURE: u32 = 0x000b0192;
+const SET_FEATURE: u32 = 0x000b0191;
+const HIDP_STATUS_SUCCESS: i32 = 0x00110000;
+const MAX_REPORT: usize = 1024;
+
+pub(super) struct DeviceChanges {
+    registration: usize,
+    context: usize,
+    pub revision: watch::Receiver<u32>,
+}
+
+impl DeviceChanges {
+    pub fn register() -> Option<Self> {
+        let (sender, revision) = watch::channel(0);
+        let context = Box::into_raw(Box::new(sender));
+        let mut filter = CM_NOTIFY_FILTER {
+            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            ..Default::default()
+        };
+        filter.u.DeviceInterface = CM_NOTIFY_FILTER_0_0 {
+            ClassGuid: GUID_DEVINTERFACE_HID,
+        };
+        let mut registration = null_mut();
+        let result = unsafe {
+            CM_Register_Notification(
+                &filter,
+                context.cast(),
+                Some(hid_changed),
+                &mut registration,
+            )
+        };
+        if result != CR_SUCCESS {
+            unsafe { drop(Box::from_raw(context)) };
+            return None;
+        }
+        Some(Self {
+            registration: registration as usize,
+            context: context as usize,
+            revision,
+        })
+    }
+}
+
+impl Drop for DeviceChanges {
+    fn drop(&mut self) {
+        // Unregister waits for pending callbacks. If it fails, keep the callback context alive.
+        if unsafe { CM_Unregister_Notification(self.registration as HCMNOTIFICATION) } == CR_SUCCESS
+        {
+            unsafe { drop(Box::from_raw(self.context as *mut watch::Sender<u32>)) };
+        }
+    }
+}
+
+unsafe extern "system" fn hid_changed(
+    _: HCMNOTIFICATION,
+    context: *const c_void,
+    action: CM_NOTIFY_ACTION,
+    _: *const CM_NOTIFY_EVENT_DATA,
+    _: u32,
+) -> u32 {
+    if matches!(
+        action,
+        CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL | CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL
+    ) {
+        let changes = unsafe { &*context.cast::<watch::Sender<u32>>() };
+        changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+    0
+}
+
+pub(super) fn enumerate() -> Result<Vec<Device>> {
+    let api = hidapi::HidApi::new().map_err(|_| offline())?;
+    Ok(api
+        .device_list()
+        .filter_map(|item| {
+            let selector = Selector {
+                vendor_id: item.vendor_id(),
+                product_id: item.product_id(),
+                usage_page: item.usage_page(),
+                usage: item.usage(),
+                product_name: item.product_string().map(str::to_owned),
+            };
+            if !(selector.usage_page >= 0xff00 && selector.usage != 0 || selector.glw_collection())
+            {
+                return None;
+            }
+            Some(Device {
+                path: item.path().to_str().ok()?.to_owned(),
+                selector,
+            })
+        })
+        .collect())
+}
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+struct Preparsed(PHIDP_PREPARSED_DATA);
+impl Drop for Preparsed {
+    fn drop(&mut self) {
+        unsafe {
+            HidD_FreePreparsedData(self.0);
+        }
+    }
+}
+
+pub(super) struct Native {
+    handle: Handle,
+    product_id: u16,
+    caps: HIDP_CAPS,
+    descriptor: Preparsed,
+}
+impl Native {
+    pub fn open(device: &Device, send_allowed: bool) -> Result<Self> {
+        let path: Vec<u16> = device.path.encode_utf16().chain([0]).collect();
+        let access = GENERIC_READ | if send_allowed { GENERIC_WRITE } else { 0 };
+        let raw = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(offline());
+        }
+        let handle = Handle(raw);
+        let mut attributes = HIDD_ATTRIBUTES {
+            Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { HidD_GetAttributes(raw, &mut attributes) } {
+            return Err(offline());
+        }
+        let mut info = 0;
+        if !unsafe { HidD_GetPreparsedData(raw, &mut info) } {
+            return Err(offline());
+        }
+        let descriptor = Preparsed(info);
+        let mut caps = HIDP_CAPS::default();
+        let status = unsafe { HidP_GetCaps(descriptor.0, &mut caps) };
+        if status != HIDP_STATUS_SUCCESS
+            || device.selector
+                != (Selector {
+                    vendor_id: attributes.VendorID,
+                    product_id: attributes.ProductID,
+                    usage_page: caps.UsagePage,
+                    usage: caps.Usage,
+                    product_name: device
+                        .selector
+                        .product_name
+                        .as_ref()
+                        .and_then(|_| product_name(raw)),
+                })
+            || device.selector.glw_collection()
+                && (caps.InputReportByteLength != 65 || caps.OutputReportByteLength != 65)
+        {
+            return Err(offline());
+        }
+        Ok(Self {
+            handle,
+            product_id: attributes.ProductID,
+            caps,
+            descriptor,
+        })
+    }
+}
+fn product_name(handle: HANDLE) -> Option<String> {
+    let mut buffer = [0u16; 127];
+    if !unsafe {
+        HidD_GetProductString(
+            handle,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+        )
+    } {
+        return None;
+    }
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..end]).ok()
+}
+
+impl Transport for Native {
+    fn hid_product_id(&self) -> Option<u16> {
+        Some(self.product_id)
+    }
+
+    fn exchange(
+        &mut self,
+        direction: Direction,
+        id: u8,
+        length: usize,
+        data: &[u8],
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        let (report_type, capacity) = match direction {
+            Direction::Input => (HidP_Input, self.caps.InputReportByteLength),
+            Direction::Output => (HidP_Output, self.caps.OutputReportByteLength),
+            _ => (HidP_Feature, self.caps.FeatureReportByteLength),
+        };
+        let capacity = usize::from(capacity);
+        if !(length..=MAX_REPORT).contains(&capacity) {
+            return Err(offline());
+        }
+        let mut buffer = vec![0; capacity];
+        let supported = unsafe {
+            HidP_InitializeReportForID(
+                report_type,
+                id,
+                self.descriptor.0,
+                buffer.as_mut_ptr(),
+                capacity as u32,
+            )
+        };
+        if supported != HIDP_STATUS_SUCCESS {
+            return Err(offline());
+        }
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            return Err(offline());
+        }
+        let event = Handle(event);
+        let mut transfer = OVERLAPPED {
+            hEvent: event.0,
+            ..Default::default()
+        };
+        buffer.fill(0);
+        buffer[0] = id;
+        if direction.sends() {
+            buffer[..length].copy_from_slice(data);
+        }
+        let mut count = 0;
+        let file = self.handle.0;
+        let received = unsafe {
+            match direction {
+                Direction::Input => ReadFile(
+                    file,
+                    buffer.as_mut_ptr(),
+                    capacity as u32,
+                    &mut count,
+                    &mut transfer,
+                ),
+                Direction::Output => WriteFile(
+                    file,
+                    buffer.as_ptr(),
+                    capacity as u32,
+                    &mut count,
+                    &mut transfer,
+                ),
+                Direction::GetFeature => DeviceIoControl(
+                    file,
+                    GET_FEATURE,
+                    buffer.as_ptr().cast(),
+                    capacity as u32,
+                    buffer.as_mut_ptr().cast(),
+                    capacity as u32,
+                    &mut count,
+                    &mut transfer,
+                ),
+                Direction::SetFeature => DeviceIoControl(
+                    file,
+                    SET_FEATURE,
+                    buffer.as_ptr().cast(),
+                    capacity as u32,
+                    null_mut(),
+                    0,
+                    &mut count,
+                    &mut transfer,
+                ),
+            }
+        };
+        if received == 0 {
+            if unsafe { GetLastError() } != ERROR_IO_PENDING {
+                return Err(offline());
+            }
+            let limit = match direction {
+                Direction::Input => Duration::from_millis(2200),
+                _ => Duration::from_millis(800),
+            };
+            let report_deadline = deadline.min(Instant::now() + limit);
+            loop {
+                let time = Instant::now();
+                let aborted = cancel.is_cancelled() || time >= report_deadline;
+                let status = if aborted {
+                    WAIT_TIMEOUT
+                } else {
+                    unsafe {
+                        WaitForSingleObject(
+                            event.0,
+                            report_deadline
+                                .duration_since(time)
+                                .as_millis()
+                                .clamp(1, 20) as u32,
+                        )
+                    }
+                };
+                if status == WAIT_OBJECT_0 {
+                    if unsafe { GetOverlappedResult(file, &transfer, &mut count, 0) } == 0 {
+                        return Err(offline());
+                    }
+                    break;
+                }
+                if aborted || status != WAIT_TIMEOUT {
+                    unsafe {
+                        CancelIoEx(file, &transfer);
+                        // The kernel still owns the buffer until cancellation completes.
+                        GetOverlappedResult(file, &transfer, &mut count, 1);
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(cancelled());
+                    }
+                    return Err(AppError::new("timeout", "外设报文超时。", true));
+                }
+            }
+        }
+        if direction.sends() {
+            if direction == Direction::Output && count as usize != capacity {
+                return Err(offline());
+            }
+            return Ok(Vec::new());
+        }
+        let available = count as usize + usize::from(direction == Direction::GetFeature && id == 0);
+        if available < length || buffer.first() != Some(&id) {
+            return Err(offline());
+        }
+        buffer.truncate(length);
+        Ok(buffer)
+    }
+}

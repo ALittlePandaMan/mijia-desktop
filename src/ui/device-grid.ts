@@ -8,7 +8,7 @@ export const deviceGridCardSelector=':is(.device-card,.home-monitor-card)';
 // This key is used only for grid layout, outside the device ID namespace.
 export const homeMonitorCardId='\0home-monitor';
 export function deviceGridCardId(card:HTMLElement):string{
- return card.classList.contains('home-monitor-card')?homeMonitorCardId:card.dataset.deviceId!;
+ return card.classList.contains('home-monitor-card')?homeMonitorCardId:card.dataset.layoutId??card.dataset.deviceId!;
 }
 export function deviceGridTracks(grid:HTMLElement,columns=deviceColumnCount(innerWidth)){
  const width=(grid.clientWidth-CARD_GAP*(columns-1))/columns;

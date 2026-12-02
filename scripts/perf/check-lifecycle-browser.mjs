@@ -11,55 +11,103 @@ try{
 
 async function homeSelection(checks){
  const washerPanel=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-panel.json','utf8')),washerConfig=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-config.json','utf8'));
- const purifierPanel=JSON.parse(await fs.readFile('src-tauri/src/fixtures/purifier-panel.json','utf8'));
- purifierPanel.services.find(s=>s.siid===3).description='复合滤芯';
- purifierPanel.services.find(s=>s.siid===5).description='RO滤芯';
  washerPanel.did='mock-washer';
  const mode=washerPanel.services.find(s=>s.name==='washer').properties.find(p=>p.name==='mode').valueList.find(v=>v.description.toLowerCase()==='smart').value;
  washerPanel.washerRuntime={state:'busy',active:true,mode,stage:'washing',remainingMinutes:23,reservationMinutes:null,weighing:false,hasDrying:false,cleaning:false,locked:false,
   steps:['称重','洗涤','漂洗','脱水'].map((label,id)=>({id,label,progress:id===0?'done':id===1?'current':'pending'})),controls:[]};
  await c.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
   const params=new URLSearchParams(location.search),userId=params.get('account')||'simulated-a',region='cn';
-  const washerPanel=${JSON.stringify(washerPanel)},washerConfig=${JSON.stringify(washerConfig)},purifierPanel=${JSON.stringify(purifierPanel)};
-  const washer={did:washerPanel.did,model:washerPanel.model,specType:washerPanel.specType,name:'洗衣机',online:true,roomId:'',roomName:''};
-  const purifier={did:purifierPanel.did,model:purifierPanel.model,specType:purifierPanel.specType,name:'净水器',online:true,roomId:'',roomName:''};
-  const router={did:'mock-router',model:'xiaomi.router.rn02',name:'路由器',online:true,roomId:'',roomName:''};
-  const device=params.has('purifier')?purifier:params.has('router')?router:params.has('washer')?washer:undefined;
-  const panel= device===purifier?purifierPanel:device===router?{did:router.did,model:router.model,services:[]}:washerPanel;
-  window.setFixtureTds=value=>{purifierPanel.services.find(s=>s.siid===4).properties.find(p=>p.name==='tds-out').value=value;};
-  const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[],shared:false}));
+  const washerPanel=${JSON.stringify(washerPanel)},washerConfig=${JSON.stringify(washerConfig)};
+  const washer={did:washerPanel.did,model:washerPanel.model,specType:washerPanel.specType,name:'洗衣机',online:true,roomId:'kitchen',roomName:'厨房'};
+  const sensor={did:'mock-sensor',model:'cleargrass.sensor_ht.dk1',specType:'urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:cleargrass-dk1:1',name:'温湿度计',online:true,roomId:'kitchen',roomName:'厨房'};
+  const sensorPanel=()=>({did:sensor.did,model:sensor.model,specType:sensor.specType,services:[{siid:2,name:'temperature-humidity-sensor',description:'温湿度',actions:[],properties:[
+   {siid:2,piid:1,name:'temperature',description:'温度',format:'float',access:['read','notify'],unit:'celsius',value:window.fixtureTemperature??21,code:0},
+   {siid:2,piid:2,name:'relative-humidity',description:'湿度',format:'float',access:['read','notify'],unit:'percentage',value:55,code:0},
+  ]}]});
+  const outlet={did:'mock-outlet',model:'chuangmi.plug.212a01',specType:'urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2',name:'插座',online:true,roomId:'kitchen',roomName:'厨房'};
+  const outletPanel=()=>({did:outlet.did,model:outlet.model,specType:outlet.specType,services:[
+   {siid:2,name:'switch',description:'开关',actions:[],properties:[{siid:2,piid:1,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}]},
+   {siid:3,name:'power-consumption',description:'电量',actions:[],properties:[
+    {siid:3,piid:1,name:'electric-power',description:'功率',format:'float',access:['read'],unit:'watt',value:window.fixtureWatts??15,code:0},
+    {siid:3,piid:2,name:'power-consumption',description:'用电量',format:'float',access:['read'],unit:'kilowatt-hour',value:7,code:0}
+   ]}
+  ]});
+  const device=params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   window.selectedHomes=[];window.heldHome=null;window.finishHeldHome=null;
   window.holdDetailReads=new Set();window.releaseDetailReads=new Map();
   window.startupErrors=[];window.mockCommands=[];
-  Object.defineProperty(document,'hidden',{get:()=>false});
+  const callbacks=new Map(),listeners=new Map();
+  let hidden=false,resourceRevision=1,inventory=[];
+  Object.defineProperty(document,'hidden',{get:()=>hidden});
+  const emit=(event,payload)=>{for(const listener of listeners.values())if(listener.event===event)listener.callback({payload});};
+  window.emitFixtureEvent=emit;
+  window.fixtureApplication={scope:userId,autostart:false,desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},
+   settings:{version:1,startupMonitor:false,startupHome:null,closeToTray:true,keepAwake:false,mcp:{enabled:false,localPort:8765,excludedHomes:[]}},
+   mcpStatus:{state:'stopped'},update:{state:'idle',revision:0,supported:false}};
+  window.setFixtureBackground=value=>{
+   hidden=value;
+   if(value)emit('desktop-action','background');
+   document.dispatchEvent(new Event('visibilitychange'));
+   emit('desktop-native-state',{fullscreen:false,visible:!value,minimized:false});
+   const state={version:1,revision:++resourceRevision,visible:!value,refreshMs:10000,monitorBackground:value};
+   emit('desktop-resource-state',state);
+   if(!value)emit('desktop-action','open');
+   emit('desktop-resource-state',state);
+  };
+  if(params.has('restore')){
+   let offset=0;
+   const now=Date.now,schedule=window.setTimeout.bind(window);
+   Date.now=()=>now()+offset;
+   window.advanceFixtureTime=ms=>{offset+=ms;};
+   window.setTimeout=(callback,delay,...args)=>{
+    const timer=schedule(callback,delay,...args);
+    if(delay===30000)window.pollFixtureInventory=()=>{clearTimeout(timer);callback(...args);};
+    return timer;
+   };
+  }
   addEventListener('error',event=>startupErrors.push(event.message));
   addEventListener('unhandledrejection',event=>startupErrors.push(String(event.reason?.message??event.reason)));
   window.isTauri=true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
   let sequence=0;
-  window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>++sequence,invoke:async(command,args={})=>{
+  window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback(callback){const id=++sequence;callbacks.set(id,callback);return id;},invoke:async(command,args={})=>{
    mockCommands.push(command);
    if(holdDetailReads.delete(command))await new Promise(resolve=>releaseDetailReads.set(command,resolve));
    switch(command){
-    case 'plugin:event|listen':case 'plugin:event|unlisten':return ++sequence;
+    case 'plugin:event|listen':{const id=++sequence;listeners.set(id,{event:args.event,callback:callbacks.get(args.handler)});return id;}
+    case 'plugin:event|unlisten':listeners.delete(args.eventId);return;
+    case 'desktop_bootstrap':return {reveal:true,startupMonitorTicket:null};
+    case 'application_settings':
+     if(params.has('slow-settings'))await new Promise(resolve=>{window.releaseApplicationSettings=resolve;});
+     return structuredClone(window.fixtureApplication);
     case 'session':return {loggedIn:true,userId,region};
-    case 'list_homes':return homes;
+    case 'list_homes':
+     if(params.has('slow-homes'))await new Promise(resolve=>{window.releaseHomes=resolve;});
+     return homes;
     case 'account_profile':return {displayName:'Fixture'};
     case 'select_home':{
      const value={homeId:args.homeId,generation:++sequence,devices:device?[device]:[]};selectedHomes.push(value.homeId);
+     inventory=value.devices;
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
     }
     case 'home_scenes':return {...args,scenes:[]};
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
-    case 'device_panel':case 'read_properties':return structuredClone(panel);
-    case 'device_preview':return {panel:structuredClone(panel),cachedAt:0,hasCachedState:true};
-    case 'router_overview':return {did:router.did,model:router.model,network:'ok',uploadBps:480,downloadBps:1500000,warnings:[]};
-    case 'home_cards':return {...args,cards:[],statuses:{}};
+    case 'device_panel':case 'read_properties':return detailPanel();
+    case 'device_preview':return {panel:detailPanel(),cachedAt:0,hasCachedState:true};
+    case 'sensor_history':return {did:sensor.did,model:sensor.model,fetchedAt:window.fixtureTemperature??21,start:0,end:0,warnings:[],channels:[{name:'temperature',unit:'℃',points:[],complete:false,error:window.fixtureTemperature?'恢复后的温度记录':'暂无读数'}]};
+    case 'outlet_energy':return {did:outlet.did,model:outlet.model,selection:args.selection,fetchedAt:1,start:0,end:0,points:[],complete:true,error:null,warnings:[],summary:{today:window.fixtureWatts?2:1,yesterday:0,month:7,switches:null,switchesMore:false,complete:true}};
+    case 'refresh_devices':
+     if(window.failFixtureInventory)throw {kind:'network',message:'offline test',retryable:true};
+     return {...args,devices:window.extraFixtureDevice?[...inventory,window.extraFixtureDevice]:inventory};
+    case 'home_cards':return {...args,cards:[],statuses:window.fixtureCaption?[{did:washer.did,text:window.fixtureCaption}]:[]};
     case 'desktop_resource_snapshot':return {version:1,revision:1,visible:true,refreshMs:10000,monitorBackground:false};
     case 'plugin:window|is_minimized':case 'plugin:window|is_maximized':return false;
     case 'plugin:window|show':case 'plugin:window|set_theme':case 'plugin:window|set_background_color':case 'desktop_frontend_idle':return;
+    case 'device_ui_resources':throw {kind:'unsupported',message:'Offline fixture',retryable:false};
     default:throw Error('Offline fixture denied '+command);
    }
   }};
@@ -72,7 +120,18 @@ async function homeSelection(checks){
  const choose=id=>c.evaluate(`(()=>{document.querySelector('.home-title').click();document.querySelector('[data-focus-key=home-choice-${id}]').click();})()`);
  const saved=id=>`localStorage.getItem('mijia.last-home.v1:'+JSON.stringify(['cn','simulated-a']))===${JSON.stringify(id)}`;
  await c.evaluate("for(const account of ['simulated-a','simulated-b'])localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn',account]))");
- await open('case=first','first');
+ await c.call('Page.navigate',{url:base+'/?slow-homes'});
+ await until(c,'typeof window.releaseHomes==="function"');
+ await c.evaluate("window.emitFixtureEvent('desktop-action','settings');true");
+ await until(c,'!!document.querySelector(".settings-page")');
+ await c.evaluate('window.releaseHomes();true');
+ await until(c,'window.selectedHomes?.[0]==="first"');
+ await until(c,'!!document.querySelector(".settings-page")');
+ checks.push({name:'the first home load preserves settings opened while inventory was pending',passed:true});
+ await open('case=first&slow-settings','first');
+ await until(c,'typeof window.releaseApplicationSettings==="function"');
+ await c.evaluate('window.releaseApplicationSettings();true');
+ checks.push({name:'ordinary startup shows the home before an independent settings read completes',passed:true});
  await choose('second');await until(c,saved('second'));
  await open('case=reopen','second');
  checks.push({name:'the production home switcher restores the confirmed last home on a new page',passed:true});
@@ -82,13 +141,65 @@ async function homeSelection(checks){
  checks.push({name:'a late home switch response does not persist or redraw the stale home',passed:!!preserved});if(!preserved)throw Error('stale home selection won');
  await open('account=simulated-b','first');await open('limited','first');await open('case=access-restored','second');
  checks.push({name:'another account or missing home falls back without replacing the original choice',passed:true});
- await open('washer','second');
+ await open('washer&restore','second');
  await until(c,"!!document.querySelector('.device-card-open')",40);
  const onlyLoader="!!document.querySelector('.device-page-opening .device-loading-dots')&&!document.querySelector('.washer-home-status,.native-card')";
  const record=async(name,expression)=>{
   const passed=!!await c.evaluate(expression);
   checks.push({name,passed});if(!passed)throw Error(name);
  };
+ await until(c,"document.querySelector('.home-screen')?.dataset.homeCardsReady==='true'&&typeof pollFixtureInventory==='function'");
+ await c.evaluate("holdDetailReads.add('refresh_devices');pollFixtureInventory()");
+ await until(c,"releaseDetailReads.has('refresh_devices')");
+ await c.evaluate(`window.restoreHome=document.querySelector('.home-screen');
+  window.restoreCard=restoreHome.querySelector('.device-card');
+  window.restoreShortcut=restoreCard.querySelector('.device-status');
+  window.restoreRoom=restoreHome.querySelector('[data-room-id=kitchen]');
+  window.restoreShortcuts=restoreHome.querySelector('.scene-shortcuts');
+  window.homeReadsBeforeRestore=mockCommands.filter(command=>command==='home_cards').length;
+  setFixtureBackground(true);
+  window.extraFixtureDevice={did:'mock-added',name:'新增设备',model:'fixture.device.extra',online:true,roomId:'',roomName:''};
+  releaseDetailReads.get('refresh_devices')();releaseDetailReads.delete('refresh_devices');`);
+ const settle='await new Promise(resolve=>setTimeout(resolve,150));';
+ await record('inventory that completes in the background leaves the hidden page mounted',`(async()=>{
+  ${settle}
+  return document.querySelector('.home-screen')===restoreHome&&!document.querySelector('[data-device-id=mock-added]');
+ })()`);
+ await c.evaluate('setFixtureBackground(false)');
+ await record('a quick restore applies the waiting inventory without replacing the home or rereading fresh status',`(async()=>{
+  ${settle}
+  return document.querySelector('.home-screen')===restoreHome&&restoreHome.querySelector('.device-card')===restoreCard
+   &&!!restoreHome.querySelector('[data-device-id=mock-added]')
+   &&restoreHome.querySelector('[data-room-id=kitchen]')===restoreRoom&&!!restoreHome.querySelector('[data-room-id="?"]')
+   &&restoreHome.querySelector('.scene-shortcuts')===restoreShortcuts
+   &&mockCommands.filter(command=>command==='home_cards').length===homeReadsBeforeRestore;
+ })()`);
+ await c.evaluate("setFixtureBackground(true);advanceFixtureTime(12000);holdDetailReads.add('home_cards');setFixtureBackground(false)");
+ await until(c,"releaseDetailReads.has('home_cards')",20);
+ await c.evaluate(`setFixtureBackground(true);setFixtureBackground(false);
+  window.fixtureCaption='恢复后的读数';
+  releaseDetailReads.get('home_cards')();releaseDetailReads.delete('home_cards');`);
+ await until(c,"restoreCard.querySelector('.device-room')?.textContent.includes('恢复后的读数')",20);
+ await record('one overdue status read survives a second restore and updates the mounted card',`(async()=>{
+  ${settle}
+  return restoreCard.isConnected&&mockCommands.filter(command=>command==='home_cards').length===homeReadsBeforeRestore+1;
+ })()`);
+ await c.evaluate(`window.inventoryBeforeResume=mockCommands.filter(command=>command==='refresh_devices').length;
+  setFixtureBackground(true);advanceFixtureTime(32000);
+  fixtureApplication.settings.keepAwake=true;emitFixtureEvent('application-settings-changed',null);
+  holdDetailReads.add('refresh_devices');setFixtureBackground(false);`);
+ await until(c,"releaseDetailReads.has('refresh_devices')",20);
+ await c.evaluate(`setFixtureBackground(true);setFixtureBackground(false);window.failFixtureInventory=true;
+  releaseDetailReads.get('refresh_devices')();releaseDetailReads.delete('refresh_devices');`);
+ await record('one overdue inventory read is shared across resumes and a failure keeps the current home visible',`(async()=>{
+  ${settle}
+  return document.querySelector('.home-screen')===restoreHome&&restoreCard.isConnected&&restoreRoom.isConnected
+   &&mockCommands.filter(command=>command==='refresh_devices').length===inventoryBeforeResume+1
+   &&!document.querySelector('.home-content .notice-error');
+ })()`);
+ const shortcutRetained=!!await c.evaluate('restoreShortcut.isConnected&&restoreCard.querySelector(".device-status")===restoreShortcut');
+ checks.push({name:'delayed inventory and status replies keep the existing home shortcut placeholder mounted',passed:shortcutRetained});
+ await c.evaluate('window.failFixtureInventory=false');
  await c.evaluate("holdDetailReads.add('device_panel');holdDetailReads.add('washer_config');document.querySelector('.device-card-open').click()");
  await until(c,"releaseDetailReads.size===2");
  await record('opening a device immediately shows the shared loader',onlyLoader);
@@ -101,6 +212,20 @@ async function homeSelection(checks){
  await until(c,"!!document.querySelector('.washer-home-status')&&!document.querySelector('.washer-runtime-page,.device-page-opening')",40);
  const summary=await c.evaluate("(()=>{const b=document.querySelector('.washer-home-status');return b.textContent.includes('主洗中')&&b.textContent.includes('智能洗')&&/预计.*完成/.test(b.textContent);})()");
  checks.push({name:'an active washer initially opens the overview with a real phase and finish estimate',passed:!!summary});if(!summary)throw Error('washer overview');
+ await c.evaluate(`window.restoreDevicePage=document.querySelector('.device-page');
+  window.panelReadsBeforeRestore=mockCommands.filter(command=>command==='read_properties').length;
+  setFixtureBackground(true);setFixtureBackground(false);`);
+ await record('an already fresh detail page stays mounted without a second read on restore',`(async()=>{
+  ${settle}
+  return document.querySelector('.device-page')===restoreDevicePage
+   &&mockCommands.filter(command=>command==='read_properties').length===panelReadsBeforeRestore;
+ })()`);
+ await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(12000);setFixtureBackground(false);`);
+ await until(c,"mockCommands.filter(command=>command==='read_properties').length===panelReadsBeforeRestore+1",20);
+ await record('an overdue detail read with the same values keeps the mounted detail',`(async()=>{
+  ${settle}
+  return document.querySelector('.device-page')===restoreDevicePage;
+ })()`);
  await c.evaluate("document.querySelector('.washer-home-status').click()");
  await until(c,"document.querySelector('.washer-runtime-hero h3')?.textContent==='工作中'");
  const runtime=await c.evaluate("document.querySelectorAll('.washer-runtime-art i').length===3&&document.querySelector('[aria-current=step]')?.textContent.includes('主洗')&&document.querySelectorAll('.washer-runtime-step').length===4");
@@ -118,22 +243,43 @@ async function homeSelection(checks){
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   return !document.querySelector('.device-page')&&document.activeElement?.classList.contains('device-card-open');
  })()`);
- await open('purifier','second');
- await c.evaluate("document.querySelector('.device-card-open').click()");
- await until(c,"document.querySelector('.purifier-tds')?.textContent.endsWith('21')&&!!document.querySelector('.purifier-filter-card')");
- await record('purifier shows two passive filter names and percentages',`(() => {
-  const list=document.querySelector('.purifier-filter-card');
-  return [...list.querySelectorAll('li')].map(row=>row.textContent).join(',')==='1复合滤芯剩余91%,2RO滤芯剩余58%'
-   &&!list.querySelector('button,a,[tabindex]');
+ await c.evaluate(`emitFixtureEvent('desktop-action','settings');document.querySelector('[data-focus-key=settings-nav-mcp]').click()`);
+ await until(c,"!!document.querySelector('[data-focus-key=mcp-local-port]')");
+ await c.evaluate(`window.settingsDraft=document.querySelector('[data-focus-key=mcp-local-port]');
+  settingsDraft.focus();settingsDraft.value='9555';settingsDraft.dispatchEvent(new InputEvent('input',{bubbles:true}));
+  setFixtureBackground(true);fixtureApplication.settings.keepAwake=false;emitFixtureEvent('application-settings-changed',null);
+  setFixtureBackground(false);`);
+ await record('a settings event during sleep preserves the focused unsubmitted draft on restore',`(async()=>{
+  ${settle}
+  return settingsDraft===document.querySelector('[data-focus-key=mcp-local-port]')&&settingsDraft.value==='9555'
+   &&document.activeElement===settingsDraft&&!mockCommands.includes('change_application_settings');
  })()`);
- await c.evaluate("document.activeElement.blur();setFixtureTds(32)");
- await until(c,"document.querySelector('.purifier-tds')?.textContent.endsWith('32')");
- checks.push({name:'open purifier uses a new water-quality reading from its periodic refresh',passed:true});
-
- await open('router','second');
+ await open('sensor&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
- await until(c,"document.querySelectorAll('.router-speed').length===2");
- await record('router displays independent upload and download quantities with units',`
-  [...document.querySelectorAll('.router-speed')].map(el=>el.getAttribute('aria-label')).join(',')==='上传速度 480B/S,下载速度 2MB/S'
- `);
+ await until(c,"document.querySelector('.sensor-history-card')?.dataset.fetchedAt==='21'&&!!document.querySelector('[data-reading=temperature]')");
+ await c.evaluate(`window.sensorStageChanges=0;
+  window.sensorDetail=document.querySelector('.page-temperature-humidity-sensor');
+  window.originalHistory=document.querySelector('.sensor-history-card');
+  const shell=document.querySelector('.app-shell');
+  new MutationObserver(records=>{for(const record of records)for(const node of record.addedNodes)if(node instanceof HTMLElement&&node.matches('.device-stage'))++sensorStageChanges;}).observe(shell,{childList:true});
+  document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(301000);
+  window.fixtureTemperature=25;holdDetailReads.add('sensor_history');setFixtureBackground(false);`);
+ await until(c,"releaseDetailReads.has('sensor_history')",20);
+ await record('current sensor readings update on the mounted page while history is pending',`sensorDetail.isConnected&&originalHistory.isConnected&&document.querySelector('[data-reading=temperature]').textContent.includes('25')`);
+ await c.evaluate("releaseDetailReads.get('sensor_history')();releaseDetailReads.delete('sensor_history')");
+ await until(c,"document.querySelector('.sensor-history-card')?.dataset.fetchedAt==='25'&&document.querySelector('[data-reading=temperature]')?.textContent.includes('25')");
+ await record('the delayed history refresh preserves the device page and the last current reading',`(async()=>{
+  ${settle}
+  return sensorDetail.isConnected&&sensorStageChanges===0&&document.querySelector('.device-card-stack > .sensor-history-card.device-control-unit')?.textContent.includes('恢复后的温度记录');
+ })()`);
+ await open('outlet&restore','second');
+ await c.evaluate("document.querySelector('.device-card-open').click()");
+ await until(c,"document.querySelector('.outlet-energy-card')?.textContent.includes('15.0')");
+ await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(301000);
+  window.fixtureWatts=20;holdDetailReads.add('outlet_energy');setFixtureBackground(false);`);
+ await until(c,"releaseDetailReads.has('outlet_energy')&&document.querySelector('.outlet-energy-card')?.textContent.includes('20.0')",20);
+ await c.evaluate(`window.outletDetail=document.querySelector('.device-stage');releaseDetailReads.get('outlet_energy')();releaseDetailReads.delete('outlet_energy');`);
+ await until(c,"document.querySelector('.outlet-energy-card .energy-metric strong')?.textContent==='2.0'",20);
+ await record('the delayed energy report only updates the outlet summary',`outletDetail.isConnected&&document.querySelector('.device-card-stack > .outlet-energy-card.device-control-unit')?.textContent.includes('20.0')`);
+ if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
 }

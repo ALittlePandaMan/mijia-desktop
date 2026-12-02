@@ -20,7 +20,42 @@ pub struct Runtime {
     pub(crate) detached_monitor: DetachedMonitor,
     hidden: AtomicBool,
     silent_startup: bool,
+    startup_monitor: Mutex<StartupMonitor>,
     power: Mutex<Option<PowerRequest>>,
+}
+
+#[derive(Default)]
+struct StartupMonitor {
+    first_document_seen: bool,
+    cancelled: bool,
+    pending: Option<String>,
+    admitted: Option<String>,
+}
+
+impl StartupMonitor {
+    fn bootstrap(&mut self, silent: bool) -> Value {
+        let first = !std::mem::replace(&mut self.first_document_seen, true);
+        if first && !silent && !self.cancelled {
+            self.pending = Some(uuid::Uuid::new_v4().to_string());
+        } else {
+            self.cancel();
+        }
+        json!({"reveal": first && !silent, "startupMonitorTicket": self.pending.as_deref()})
+    }
+
+    fn claim(&mut self, ticket: &str) -> bool {
+        if self.pending.as_deref() != Some(ticket) {
+            return false;
+        }
+        self.admitted = self.pending.take();
+        true
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        self.pending = None;
+        self.admitted = None;
+    }
 }
 impl Runtime {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
@@ -87,6 +122,7 @@ impl Runtime {
             detached_monitor: DetachedMonitor::default(),
             hidden: AtomicBool::new(silent_startup),
             silent_startup,
+            startup_monitor: Mutex::new(StartupMonitor::default()),
             power: Mutex::new(None),
         });
         mcp
@@ -94,12 +130,28 @@ impl Runtime {
     pub(crate) fn is_exiting(&self) -> bool {
         self.exiting.load(Ordering::Acquire)
     }
+    pub(crate) fn claim_startup_monitor(&self, ticket: &str) -> bool {
+        self.settings.get().startup_monitor && self.startup_monitor.lock().unwrap().claim(ticket)
+    }
+    pub(crate) fn startup_monitor_current(&self, ticket: &str) -> bool {
+        self.startup_monitor.lock().unwrap().admitted.as_deref() == Some(ticket)
+    }
+    pub(crate) fn cancel_startup_monitor(&self) {
+        self.startup_monitor.lock().unwrap().cancel();
+    }
+    pub(crate) fn main_document_loading(&self) {
+        let mut startup = self.startup_monitor.lock().unwrap();
+        if startup.first_document_seen {
+            startup.cancel();
+        }
+    }
     pub fn show(app: &tauri::AppHandle, action: &str) {
         // Activation may run inside a native single-instance/tray callback.
         // Defer it so WebView2 is never reentered from that window procedure.
         let app = app.clone();
         let action = action.to_owned();
         tauri::async_runtime::spawn(async move {
+            crate::tray_menu::dismiss(&app);
             let _ = Self::show_async(&app, &action).await;
         });
     }
@@ -111,6 +163,9 @@ impl Runtime {
                 let rt = app.state::<Self>();
                 if rt.is_exiting() {
                     return Err(crate::error::AppError::stale());
+                }
+                if matches!(action, "open" | "settings" | "monitor") {
+                    rt.cancel_startup_monitor();
                 }
                 if action == "monitor" {
                     if rt.detached_monitor.focus(app).is_some() { return Ok(()); }
@@ -189,8 +244,12 @@ impl Runtime {
         let Some(rt) = app.try_state::<Self>() else {
             return;
         };
+        if crate::tray_menu::event(window, event) {
+            return;
+        }
         if DetachedMonitor::is_label(window.label()) {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                rt.cancel_startup_monitor();
                 rt.detached_monitor.destroyed(app, window.label());
                 if rt.hidden.load(Ordering::Acquire) && !rt.keep_background(app) {
                     Self::quit(app);
@@ -204,6 +263,7 @@ impl Runtime {
         match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                rt.cancel_startup_monitor();
                 if rt.exiting.load(Ordering::Acquire) {
                     return;
                 }
@@ -222,6 +282,7 @@ impl Runtime {
                 app.state::<Arc<crate::resources::Resources>>().wake_hint();
             }
             tauri::WindowEvent::Destroyed => {
+                rt.cancel_startup_monitor();
                 crate::camera_gallery::reset();
                 rt.monitor.store(false, Ordering::Release);
                 crate::desktop_idle::Idle::destroyed(app);
@@ -242,13 +303,56 @@ fn silent_startup(options: crate::app_settings::DesktopOptions, args: impl IntoI
 }
 
 #[tauri::command]
-pub fn desktop_silent_startup(window: tauri::WebviewWindow) -> bool {
-    window.label() == "main" && window.state::<Runtime>().silent_startup
+pub fn desktop_bootstrap(window: tauri::WebviewWindow) -> Result<Value> {
+    let runtime = main_runtime(&window)?;
+    let start = runtime.startup_monitor.lock().unwrap().bootstrap(runtime.silent_startup);
+    Ok(start)
+}
+
+#[tauri::command]
+pub fn desktop_claim_startup_monitor(window: tauri::WebviewWindow, ticket: String) -> Result<bool> {
+    Ok(main_runtime(&window)?.claim_startup_monitor(&ticket))
+}
+
+#[tauri::command]
+pub fn desktop_cancel_startup_monitor(window: tauri::WebviewWindow) -> Result<()> {
+    main_runtime(&window)?.cancel_startup_monitor();
+    Ok(())
+}
+
+fn main_runtime(window: &tauri::WebviewWindow) -> Result<tauri::State<'_, Runtime>> {
+    if window.label() != "main" {
+        return Err(crate::error::AppError::stale());
+    }
+    Ok(window.state())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_monitor_is_admitted_once_and_reload_invalidates_old_work() {
+        let mut startup = StartupMonitor::default();
+        let boot = startup.bootstrap(false);
+        let ticket = boot["startupMonitorTicket"].as_str().unwrap();
+        assert_eq!(boot["reveal"], true);
+        assert!(startup.claim(ticket));
+        assert!(!startup.claim(ticket));
+        assert_eq!(startup.bootstrap(false), json!({"reveal":false,"startupMonitorTicket":null}));
+        assert!(startup.admitted.is_none());
+    }
+
+    #[test]
+    fn silent_start_and_explicit_cancellation_cannot_grant_a_ticket() {
+        let mut silent = StartupMonitor::default();
+        assert_eq!(silent.bootstrap(true), json!({"reveal":false,"startupMonitorTicket":null}));
+        let mut startup = StartupMonitor::default();
+        let boot = startup.bootstrap(false);
+        startup.cancel();
+        assert!(!startup.claim(boot["startupMonitorTicket"].as_str().unwrap()));
+        assert!(startup.bootstrap(false)["startupMonitorTicket"].is_null());
+    }
 
     #[test]
     fn silent_startup_requires_both_the_login_launch_flag_and_preference() {
@@ -279,30 +383,31 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &monitor, &settings, &exit])?;
-    let mut builder = TrayIconBuilder::with_id("mijia-main")
+    let builder = TrayIconBuilder::with_id("mijia-main")
         .tooltip("米家Desktop")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let action = event.id.as_ref();
-            if action == "exit" {
-                Runtime::quit(app);
-            } else {
-                Runtime::show(app, action);
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                Runtime::show(tray.app_handle(), "open");
-            }
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "exit" => Runtime::quit(app),
+            action @ ("open" | "monitor" | "settings") => Runtime::show(app, action),
+            _ => {}
         });
+    #[cfg(not(windows))]
+    let builder = builder.menu(&menu);
+    let mut builder = builder.on_tray_icon_event(move |tray, event| match event {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Runtime::show(tray.app_handle(), "open"),
+        #[cfg(windows)]
+        TrayIconEvent::Click {
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+            position,
+            ..
+        } => crate::tray_menu::show(tray.app_handle(), position, menu.clone()),
+        _ => {}
+    });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }

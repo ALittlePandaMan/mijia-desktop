@@ -7,7 +7,7 @@ import {
 } from '../scale-history';
 import type {AccountProfile,Device} from '../types';
 import {cameraDatePicker} from './camera-date-picker';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {bindDialogFocus} from './dialog-focus';
 import {dismissOnBackdrop} from './dialog-dismiss';
 import {button,element} from './dom';
@@ -143,7 +143,7 @@ function overviewContent(state:ScaleHistoryState,artwork:()=>HTMLElement,account
   }else if(state.latestWeight!==undefined){
     content.append(element('section','scale-hero',
       element('h3','scale-reading-label','设备读数'),weightDisplay(state.latestWeight)));
-  }else if(state.loading)content.append(deviceWait(undefined,'称重数据'));
+  }else if(state.loading)content.append(deviceLoading('称重数据',true));
   else{
     const message=state.error?'暂时无法读取称重数据':state.source==='unavailable'?'此型号暂无可读取的称重数据':
       state.source==='deviceReading'?'暂无体重读数':state.report?.omitted?'暂无可用的测量记录':'暂无测量记录';
@@ -282,7 +282,7 @@ function historyContent(state:ScaleHistoryState):HTMLElement {
 
   const content=element('div','scale-history-content',tabs,date);
   const rows=state.report?.records??[];
-  if(state.loading&&!state.report){content.append(deviceWait(undefined,'历史数据'));return content;}
+  if(state.loading&&!state.report){content.append(deviceLoading('历史数据',true));return content;}
   for(const metric of historyMetrics){
     const hasReadings=rows.some(row=>scaleValue(row,metric)!=null)||!state.error&&state.recent.some(row=>scaleValue(row,metric)!=null);
     if(metric==='weight'||hasReadings)content.append(historyMetric(state,metric,rows));
@@ -377,9 +377,9 @@ function recordList(state:ScaleHistoryState,pending:boolean):HTMLElement {
     empty.append(retry);
     content.append(empty);
   }
-  else if(state.loading&&!state.report)content.append(deviceWait(undefined,'称重记录'));
+  else if(state.loading&&!state.report)content.append(deviceLoading('称重记录',true));
   else if(state.report?.nextBefore!=null){
-    content.append(element('div','scale-record-tail',state.loading?deviceWait(undefined,'更早的称重记录'):null));
+    content.append(element('div','scale-record-tail',state.loading?deviceLoading('更早的称重记录',true):null));
   }
   else if(!rows.length){
     if(!pending)content.append(emptyState());

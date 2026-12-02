@@ -8,7 +8,7 @@ import type {ControlNode} from './controls';
 import {modeCard,type ModeOption} from './mode-card';
 import {powerCardRow,roundPowerButton} from './power-button';
 import {button,element} from './dom';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {deviceSurfaces} from './device-surfaces';
 import {deviceUnavailablePage} from './device-unavailable';
 
@@ -71,7 +71,7 @@ export function ceilingFanPage(p:{device:Device;state:Pick<CeilingFanState,'repo
  const s=p.state,r=s.report,{stage,page,body}=ceilingFrame(p);
  page.dataset.ceilingReady=String(!!r&&!s.error);page.dataset.ceilingPending=String(s.pending);page.setAttribute('aria-busy',String(s.loading||s.pending));
  if(!r){
-  body.append(s.error?element('p','ceiling-error',s.error.message):deviceWait(undefined,p.device.name,false));
+  body.append(s.error?element('p','ceiling-error',s.error.message):deviceLoading(p.device.name));
   return deviceSurfaces(stage);
  }
  page.dataset.fanOn=String(r.fanOn);page.dataset.lightOn=String(r.lightOn);page.dataset.swingAction=r.swingAction;

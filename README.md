@@ -46,7 +46,9 @@
 
 用手机上的米家 App 扫码确认登录，再选择家庭。设备功能取决于型号、固件和账号权限。[平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 
-[设备适配与控件](docs/DEVICE_COVERAGE.md)
+[设备适配](docs/DEVICE_COVERAGE.md)
+
+要开发 USB 或 2.4G 外设插件，可使用仓库自带的 SDK、示例和 Codex Skill。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
 
 ## 从源码运行
 

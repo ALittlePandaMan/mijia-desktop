@@ -1,0 +1,47 @@
+{
+  "pluginApi": 1,
+  "id": "demo.mock.hid",
+  "name": "模拟设备示例",
+  "version": "0.1.0",
+  "host": ">=0.1.1, <0.2.0",
+  "description": "用离线模拟传输演示读写和确认。",
+  "devices": [
+    {
+      "id": "demo",
+      "name": "示例灯",
+      "interfaces": [
+        {
+          "vendorId": 65535,
+          "productId": 65535,
+          "usagePage": 65280,
+          "usage": 1
+        }
+      ],
+      "reports": [
+        {
+          "direction": "getFeature",
+          "id": 1,
+          "length": 2,
+          "operations": [
+            "read"
+          ]
+        },
+        {
+          "direction": "setFeature",
+          "id": 1,
+          "length": 2,
+          "operations": [
+            "write"
+          ]
+        }
+      ],
+      "controls": [
+        {
+          "id": "led",
+          "label": "指示灯",
+          "kind": "switch"
+        }
+      ]
+    }
+  ]
+}

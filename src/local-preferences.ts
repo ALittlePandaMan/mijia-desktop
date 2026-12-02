@@ -114,6 +114,17 @@ export function moveDeviceIds(ids: readonly string[], from: string, target: stri
   const result = [...ids]; result.splice(start, 1); result.splice(end, 0, from); return result;
 }
 
+/** Existing room order wins. Peripherals without a saved position start the grid. */
+export function mergeRoomCardOrder(deviceIds:readonly string[], peripheralIds:readonly string[], savedOrder:readonly string[]):string[] {
+  if (!peripheralIds.length) return [...deviceIds];
+  const ranks = new Map<string,number>();
+  for (const id of savedOrder) if (!ranks.has(id)) ranks.set(id,ranks.size);
+  const newPeripherals = peripheralIds.filter(id=>!ranks.has(id));
+  const ranked = [...peripheralIds.filter(id=>ranks.has(id)),...deviceIds];
+  ranked.sort((a,b)=>(ranks.get(a)??Infinity)-(ranks.get(b)??Infinity));
+  return [...newPeripherals,...ranked];
+}
+
 /** Keep filtered cards in their existing slots when a visible draft is saved. */
 export function mergeVisibleOrder(all: readonly string[], visible: readonly string[], reordered: readonly string[]): string[] | undefined {
   const allowed = new Set(visible), full = new Set(all);

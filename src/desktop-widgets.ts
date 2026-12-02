@@ -2,7 +2,8 @@ import {invoke} from '@tauri-apps/api/core';
 import type {Device,HomeCardEntry,HomeCardStatus,HomeCardIntent,HomeCardResult,DeviceContext,AppError} from './types';
 export type DesktopGridPreset='6x4'|'8x6';
 export interface WidgetGeometry{size?:import('./card-size').CardSize;monitor:string;x:number;y:number;width:number;grid?:{preset:DesktopGridPreset;column:number;halfRow:number;step:number}}
-export interface WidgetView{id:string;homeId:string;revision:number;device:Device|null;card:HomeCardEntry|null;status:HomeCardStatus|null;presentation?:import('./types').HomeCardPresentation|null;presentationStale?:boolean;groupIntent?:import('./types').SwitchGroupResult|null;controlIntent?:import('./types').CardControlResult|null;pending:HomeCardIntent|null;origin?:string|null;error:AppError|null;geometry:WidgetGeometry}
+export interface PeripheralWidget{id:string;pluginId:string;modelId:string;name:string;connection:'reading'|'connected'|'disconnected';hasBattery:boolean;battery?:number|null}
+export interface WidgetView{id:string;homeId:string;revision:number;device:Device|null;peripheral?:PeripheralWidget;card:HomeCardEntry|null;status:HomeCardStatus|null;presentation?:import('./types').HomeCardPresentation|null;presentationStale?:boolean;groupIntent?:import('./types').SwitchGroupResult|null;controlIntent?:import('./types').CardControlResult|null;pending:HomeCardIntent|null;origin?:string|null;error:AppError|null;geometry:WidgetGeometry}
 export interface HostViewport{clip?:{x:number;y:number;width:number;height:number};monitor:string;width:number;height:number;scale:number}
 export interface WidgetGesture{sequence:number;kind:'move'}
 export interface HostCard{baseWidth?:number;preview?:boolean;gesture?:WidgetGesture|null;contentScale?:number;view:WidgetView;x:number;y:number;width:number;height:number;z:number;interactive:boolean}
@@ -12,6 +13,7 @@ export interface DesktopPadding{top:number;right:number;bottom:number;left:numbe
 export interface DesktopDisplayPatch{enabled?:boolean;padding?:DesktopPadding}
 export interface DesktopGridSettings{supported:boolean;displays:{id:string;name:string;primary?:boolean;width:number;height:number;scale:number;enabled:boolean;padding:DesktopPadding;preset:DesktopGridPreset;available:DesktopGridPreset[]}[]}
 export interface WidgetSupport{enabledDisplays?:number;supported:boolean;reason:string|null;pins:{id:string;homeId:string;did:string}[]}
+export interface WidgetInputRegion{kind:'body'|'shortcut'|'control';x:number;y:number;width:number;height:number;controlId?:number}
 /** Availability is visual only; the native save rechecks the current layout. */
 export function widgetSizeAvailable(geometry:WidgetGeometry,size:import('./card-size').CardSize,others:readonly WidgetGeometry[]):boolean{
  const at=geometry.grid;if(!at)return true;const cols=at.preset==='6x4'?6:8,rows=at.preset==='6x4'?8:12;
@@ -21,7 +23,7 @@ export function widgetSizeAvailable(geometry:WidgetGeometry,size:import('./card-
 }
 export const desktopWidgets={
  grids:(monitor?:string,preset?:DesktopGridPreset,patch?:DesktopDisplayPatch)=>invoke<DesktopGridSettings>('desktop_widget_grids',{monitor,preset,...patch}),
- regions:(widgetId:string,width:number,height:number,regions:{kind:string;x:number;y:number;width:number;height:number}[],presentation?:{x:number;y:number;width:number;height:number})=>invoke<void>('desktop_widget_regions',{widgetId,width,height,regions,presentation}),
+ regions:(widgetId:string,width:number,height:number,regions:WidgetInputRegion[],presentation?:{x:number;y:number;width:number;height:number})=>invoke<void>('desktop_widget_regions',{widgetId,width,height,regions,presentation}),
  support:()=>invoke<WidgetSupport>('desktop_widget_support'),
  pin:(c:DeviceContext)=>invoke<WidgetSupport>('desktop_widget_pin',{...c}),
  unpin:(id?:string)=>invoke<void>('desktop_widget_unpin',{id}),

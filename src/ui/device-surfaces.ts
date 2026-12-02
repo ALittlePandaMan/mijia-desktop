@@ -1,8 +1,19 @@
+import {button} from './dom';
+
+export function deviceInlineSwitch(label:string,checked:boolean|undefined,change:(checked:boolean)=>void,blocked=false):HTMLButtonElement {
+ const toggle=button('','device-toggle device-inline-switch',()=>change(checked!==true));
+ toggle.disabled=checked===undefined||blocked;
+ toggle.setAttribute('role','switch');
+ toggle.setAttribute('aria-label',label);
+ toggle.setAttribute('aria-checked',String(checked===true));
+ return toggle;
+}
+
 /** Presentation-only layout roles. Existing nodes and their listeners are moved,
  * never cloned; property bindings and command callbacks remain unchanged. */
-const rows='.airer-night-link,.router-menu-row';
-const settings='.airer-night-row,.dispenser-setting-row,.dispenser-mode-row,.reminder-row';
-const regions='.outlet-page-content,.switch-page-content,.light-page-content,.fan-page-content,.p69-fan-content,.air-conditioner-content,.curtain-page-content,.yeelight-page-content,.generic-functions,.sensor-page-content,.airer-content,.fridge-content,.washer-home-content,.dispenser-content,.reminder-content,.router-content';
+const rows='.airer-night-link,.purifier-other-functions,.router-menu-row';
+const settings='.purifier-settings-row,.airer-night-row,.dispenser-setting-row,.purifier-cup-row,.purifier-filter-row,.dispenser-mode-row,.reminder-row';
+const regions='.outlet-page-content,.switch-page-content,.light-page-content,.fan-page-content,.p69-fan-content,.air-conditioner-content,.curtain-page-content,.yeelight-page-content,.generic-functions,.sensor-page-content,.airer-content,.fridge-content,.washer-home-content,.purifier-home-content,.purifier-settings-content,.dispenser-content,.reminder-content,.router-content';
 const cards='.native-card,.sensor-history-card,.router-tools,.router-password-card,.router-menu-row,.router-client,.router-details,.reminder-row';
 const groups='.detail-power-row,.schema-panel,.daily-actions,.router-toolbar,.router-menu';
 const listRows='.switch-key-row,.outlet-channel,.washer-more-row';
@@ -25,12 +36,12 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
  const mark=(selector:string,name:string)=>page.querySelectorAll<HTMLElement>(selector).forEach(n=>n.classList.add(name));
  mark(regions,'device-controls-region');mark(rows,'device-row-card');
  mark('.curtain-page-content,.page-dispenser-home .dispenser-content,.page-router-home .router-content','device-backdrop-offset');
- mark('.sterilization-action,.selfcheck-action,.router-tool-action,.dispenser-dialog footer button,.router-confirm footer button','device-action');
+ mark('.sterilization-action,.selfcheck-action,.router-tool-action,.purifier-picker footer button,.dispenser-dialog footer button,.router-confirm footer button','device-action');
  mark(standaloneSettings,'device-setting-row');
  mark(listRows,'device-list-row');mark(rowCopies,'device-row-copy');
- mark('.airer-clock,.washer-more-row > .washer-glyph','device-function-disc');
+ mark('.airer-clock,.purifier-filter-icon,.washer-more-row > .washer-glyph','device-function-disc');
  mark('.air-choice','device-option');
- mark('.airer-toggle,.dispenser-switch,.settings-toggle,.reminder-switch,.washer-parameter-toggle','device-toggle');
+ mark('.airer-toggle,.purifier-settings-switch,.dispenser-switch,.settings-toggle,.reminder-switch,.washer-parameter-toggle','device-toggle');
  mark(groups,'device-control-unit');
  mark(cards,'device-control-unit');
  mark('.schema-panel > *','device-control-unit');
@@ -40,7 +51,7 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
   // surface keep that surface's inset. Dispenser's edge-to-edge list owns 20px.
   if(row.matches('.reminder-row'))row.classList.add('device-row-inset');
  });
- page.querySelectorAll<HTMLElement>('.dispenser-section-title').forEach(n=>{if(!n.closest('.native-card'))n.classList.add('device-section-title');});
+ page.querySelectorAll<HTMLElement>('.purifier-settings-section-label,.dispenser-section-title').forEach(n=>{if(!n.closest('.native-card'))n.classList.add('device-section-title');});
  // Direct rows inside one surface remain a list; the surface owns its spacing.
  const parents=new Set([...page.querySelectorAll<HTMLElement>('.device-control-unit')].map(n=>n.parentElement!));
  for(const parent of parents){

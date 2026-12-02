@@ -1,0 +1,11 @@
+[package]
+name = "mchose-hub"
+version = "0.4.4"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mijia-peripheral-sdk = { path = "../sdk" }

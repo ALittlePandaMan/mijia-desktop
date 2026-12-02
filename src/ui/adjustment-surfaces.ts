@@ -118,16 +118,18 @@ export function curtainSliderSurface(slider:HTMLInputElement,canEdit:()=>boolean
   return track;
 }
 
-export function temperatureSurface(slider:HTMLInputElement,output:HTMLElement|null,step:(direction:-1|1)=>void){
+export function temperatureSurface(slider:HTMLInputElement,output:HTMLElement|null,step:(direction:-1|1)=>void,
+  labels:readonly [string,string]=['降低目标温度','升高目标温度']){
   slider.classList.add('air-temperature-slider');
   output?.classList.add('air-temperature-current');
   const track=element('div','air-temperature-track',slider,output);
   const buttons=([-1,1] as const).map(direction=>{
     const control=button('','air-temperature-step',()=>{if(control.isConnected&&!control.disabled)step(direction);},direction<0?'minus':'plus');
-    control.setAttribute('aria-label',direction<0?'降低目标温度':'升高目标温度');
+    control.setAttribute('aria-label',labels[direction<0?0:1]);
     return control;
   });
-  return {root:element('div','air-temperature-controls',buttons[0],track,buttons[1]),buttons};
+  const setFill=(percent:number)=>track.style.setProperty('--fill',slider.disabled?'0%':`${percent}%`);
+  return {root:element('div','air-temperature-controls',buttons[0],track,buttons[1]),buttons,setFill};
 }
 
 export function brightnessSurface(slider:HTMLInputElement,tone:BrightnessTone='white',endpoints:readonly [IconName,IconName]=['light','sun']):HTMLElement{

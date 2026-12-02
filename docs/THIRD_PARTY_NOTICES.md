@@ -10,6 +10,12 @@
 
 应用品牌图标的蓝色展示变体位于 `src/assets/brand/`：将原米家标志的底色调整为 `#3A83F7`，母版内嵌原图并保留白色标志与透明边缘。生成脚本、原图及输出哈希单独记录，不覆盖 `src/assets/mijia/` 中的厂商原始文件。此颜色变体不改变原标志的商标及其他权利归属。
 
+MCHOSE HUB 插件标识使用 M HUB 1.0.0 自带的 `resources/icon.ico` 中原始 256 × 256 PNG 帧，保存于 `src/assets/peripherals/mchose/m-hub-icon.png`。迈从标识用于识别对应的外设插件。
+
+## Primer Octicons
+
+应用使用官方 Primer Octicons v19.15.0 的 [GitHub 标志](https://github.com/primer/octicons/blob/v19.15.0/icons/mark-github-16.svg)和[设置齿轮](https://github.com/primer/octicons/blob/v19.15.0/icons/gear-16.svg)。原始素材位于 `src/assets/brand/`，许可见 `licenses/github-octicons-LICENSE`。
+
 ## MiSans
 
 内置未经修改的 MiSans VF 4.009，来自小米官方字体下载包。适用许可和来源哈希见 `licenses/fonts/MiSans/`。项目 MIT 不覆盖字体，字体仅作为本应用的组成部分提供。

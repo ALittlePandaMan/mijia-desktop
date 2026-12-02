@@ -45,6 +45,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 export const api = {
+  pluginAction:<T>(session:string,action:Record<string,unknown>)=>call<T>("plugins_action",{session,action}),
   assistantStatus:(refresh=false)=>call<import('./assistant-authorization').AssistantStatus>('assistant_status',{refresh}),
   startAssistantAuthorization:()=>call<QrView>('start_assistant_authorization'),
   pollAssistantAuthorization:(attemptId:string)=>call<{status:string;authorization:import('./assistant-authorization').AssistantStatus}>('poll_assistant_authorization',{attemptId}),
@@ -75,8 +76,8 @@ export const api = {
   monitorDetailCommand:(c:import('./monitor').MonitorContext,viewerId:string,did:string,revision:number,leaseId:string,operation:import('./camera-types').CameraOperation)=>call<import('./camera-types').CameraReply>('monitor_detail_command',{target:{homeId:c.memberHomes?.[did]??c.homeId,generation:c.generation,viewerId,did,revision},leaseId,operation}),
   monitorMicrophone:(c:import('./monitor').MonitorContext,viewerId:string,did:string,revision:number,leaseId:string|null,packet:string)=>call<void>('monitor_detail_microphone',{target:{homeId:c.memberHomes?.[did]??c.homeId,generation:c.generation,viewerId,did,revision},leaseId,packet}),
   monitorDetailClose:(c:import('./monitor').MonitorContext,viewerId:string,did:string,revision:number,leaseId:string)=>call<void>('monitor_detail_close',{target:{homeId:c.memberHomes?.[did]??c.homeId,generation:c.generation,viewerId,did,revision},leaseId}),
-  monitorWindow:(enabled:boolean)=>call<void>('monitor_window',{enabled}),
-  openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget,explicitTarget=false)=>call<string|null>('open_detached_monitor',{target,explicitTarget}),
+  monitorWindow:(enabled:boolean,startupTicket?:string)=>call<void>('monitor_window',{enabled,startupTicket}),
+  openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget,explicitTarget=false,startupTicket?:string)=>call<string|null>('open_detached_monitor',{target,explicitTarget,startupTicket}),
   detachedMonitorStatus:()=>call<string|null>('detached_monitor_status'),
   closeDetachedMonitor:(label:string)=>call<void>('close_detached_monitor',{label}),
   focusCameraView:(context:DeviceContext)=>call<boolean>('focus_camera_view',{...context}),

@@ -19,4 +19,3 @@
 .desktop-framed .account-layout{min-height:calc(100dvh - var(--desktop-title-height));}
 .desktop-framed .modal-backdrop{top:var(--desktop-title-height);}
 .desktop-framed .home-arrange-toolbar{top:var(--desktop-title-height);}
-.monitor-mode.desktop-native-fullscreen .desktop-window-actions{display:none}

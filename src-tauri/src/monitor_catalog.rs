@@ -186,7 +186,7 @@ fn selected_members(homes: &[Household]) -> impl Iterator<Item = (&Home, &Device
         .filter(move |&(_, d)| seen.insert(d.did.as_str()))
 }
 
-pub(crate) fn selected_page(homes: &[Household], dids: &[String]) -> Result<Vec<(Home, Device)>> {
+pub(crate) fn selected_devices(homes: &[Household], dids: &[String]) -> Result<Vec<(Home, Device)>> {
     let requested: std::collections::HashSet<_> = dids.iter().map(String::as_str).collect();
     let mut members: std::collections::HashMap<_, _> = selected_members(homes)
         .filter(|(_, device)| requested.contains(device.did.as_str()))
@@ -232,7 +232,7 @@ mod tests {
         assert!(view.camera_member("account", 8, "one", "c").is_err());
     }
     #[test]
-    fn a_monitor_page_keeps_requested_order_and_original_household_permissions() {
+    fn monitor_selection_keeps_requested_order_and_original_household_permissions() {
         let mut shared = device("shared");
         shared.shared_read_only = true;
         let homes = vec![
@@ -241,7 +241,7 @@ mod tests {
                 excluded_device_ids: vec!["excluded".into()], error: None,
             },
             Household {
-                home: home("other-home"), devices: vec![device("shared"), device("other"), device("off-page")],
+                home: home("other-home"), devices: vec![device("shared"), device("other"), device("unselected")],
                 excluded_device_ids: vec![], error: None,
             },
             Household {
@@ -249,23 +249,29 @@ mod tests {
                 excluded_device_ids: vec![], error: Some(AppError::stale()),
             },
         ];
-        let members = selected_page(&homes, &["other".into(), "shared".into()]).unwrap();
+        let members = selected_devices(&homes, &["other".into(), "shared".into()]).unwrap();
         let routes: Vec<_> = members.iter().map(|(h, d)| (h.id.as_str(), d.did.as_str())).collect();
         assert_eq!(routes, vec![("other-home", "other"), ("shared-home", "shared")]);
         assert!(members[1].1.shared_read_only);
         for invalid in ["excluded", "unavailable", "unknown"] {
-            assert!(selected_page(&homes, &["other".into(), invalid.into()]).is_err());
+            assert!(selected_devices(&homes, &["other".into(), invalid.into()]).is_err());
         }
     }
 
     #[test]
-    fn page_size_and_duplicates_are_rejected_before_catalog_or_session_work() {
-        let mut ids = (0..16).map(|n| n.to_string()).collect::<Vec<_>>();
-        assert!(crate::monitor::valid_page(&ids));
-        ids.push("16".into());
-        assert!(!crate::monitor::valid_page(&ids));
-        assert!(!crate::monitor::valid_page(&[]));
-        assert!(!crate::monitor::valid_page(&["one".into(), "one".into()]));
+    fn monitoring_admits_the_full_verified_roster_beyond_one_display_page() {
+        let ids = (0..21).map(|n| n.to_string()).collect::<Vec<_>>();
+        let homes = [Household {
+            home: home("test"),
+            devices: ids.iter().map(|id| device(id)).collect(),
+            excluded_device_ids: vec![],
+            error: None,
+        }];
+        assert!(crate::monitor::valid_selection(&ids));
+        let devices = selected_devices(&homes, &ids).unwrap();
+        assert_eq!(devices.into_iter().map(|(_, d)| d.did).collect::<Vec<_>>(), ids);
+        assert!(!crate::monitor::valid_selection(&[]));
+        assert!(!crate::monitor::valid_selection(&["one".into(), "one".into()]));
     }
 
     #[tokio::test]

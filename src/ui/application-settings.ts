@@ -81,7 +81,7 @@ export class ApplicationSettingsController{
   const logo=element('img','settings-about-logo');logo.src=appIconUrl;logo.alt='';logo.draggable=false;
   const identity=element('div','settings-about-identity',element('h2','settings-about-name','米家Desktop'),element('p','settings-about-version',`版本 ${status.currentVersion}`));
   const check=button(status.state==='checking'?'检查中…':'检查更新','settings-action settings-about-button',()=>{void this.checkUpdate();});
-  check.prepend(icon('refresh'));check.dataset.focusKey='app-update-check';check.disabled=busy||!status.supported;
+  check.dataset.focusKey='app-update-check';check.disabled=busy||!status.supported;
   card.append(element('header','settings-about-header',element('div','settings-about-brand',logo,identity),check));
   const result=element('div','settings-update-result');result.dataset.state=this.updateError?'error':status.state;result.setAttribute('role','status');result.setAttribute('aria-live','polite');
   if(this.updateError||['downloading','ready','installing'].includes(status.state))result.append(element('span','settings-update-message',this.updateError||status.message));
@@ -91,16 +91,38 @@ export class ApplicationSettingsController{
    if(status.totalBytes){progress.max=status.totalBytes;progress.value=Math.min(status.downloadedBytes,status.totalBytes);}
    result.append(progress,element('small','settings-update-checked',`${(status.downloadedBytes/1048576).toFixed(1)} MB${status.totalBytes?` / ${(status.totalBytes/1048576).toFixed(1)} MB`:''}`));
   }
-  const overview=element('div','settings-about-update',result),actions=element('div','settings-about-actions');
-  if(status.canInstall){
-   const install=button(status.state==='error'?'重试更新':'更新中…','settings-action settings-about-button settings-update-primary',()=>{void this.updateAction(()=>api.startAppUpdate());});install.dataset.focusKey='app-update-install';install.disabled=busy;actions.append(install);
-  }else if(status.canDownload){
-   const download=button(status.state==='downloading'?'更新中…':'立即更新','settings-action settings-about-button settings-update-primary',()=>{void this.updateAction(()=>api.startAppUpdate());});download.dataset.focusKey='app-update-download';download.disabled=busy;actions.append(download);
+  const updateRow=element('div','settings-about-update-row');
+  let notes:HTMLParagraphElement|undefined;
+  if(status.notes&&status.latestVersion&&status.latestVersion!==status.currentVersion){
+   const content=element('p','settings-update-notes',status.notes.slice(0,16000));
+   content.id='settings-update-notes';
+   content.hidden=!this.aboutNotesOpen;
+   const disclosure=button(`版本 ${status.latestVersion} 更新内容`,'settings-update-disclosure',()=>{
+    this.aboutNotesOpen=!this.aboutNotesOpen;
+    content.hidden=!this.aboutNotesOpen;
+    disclosure.setAttribute('aria-expanded',String(this.aboutNotesOpen));
+   });
+   disclosure.prepend(icon('chevron','settings-disclosure-arrow'));
+   disclosure.dataset.focusKey='app-update-notes';
+   disclosure.setAttribute('aria-controls',content.id);
+   disclosure.setAttribute('aria-expanded',String(this.aboutNotesOpen));
+   updateRow.append(disclosure);
+   notes=content;
   }
-  if(actions.childElementCount)overview.append(actions);overview.hidden=!result.childElementCount&&!actions.childElementCount;card.append(overview);
-  if(status.notes&&status.latestVersion&&status.latestVersion!==status.currentVersion){const notes=element('details','settings-update-notes');notes.open=this.aboutNotesOpen;notes.addEventListener('toggle',()=>{this.aboutNotesOpen=notes.open;});notes.append(element('summary','',`版本 ${status.latestVersion} 更新内容`),element('p','',status.notes.slice(0,16000)));card.append(notes);}
+  if(status.canInstall||status.canDownload){
+   let label='立即更新';
+   if(status.canInstall||status.state==='downloading')label='更新中…';
+   if(status.canInstall&&status.state==='error')label='重试更新';
+   const action=button(label,'settings-action settings-about-button settings-update-primary',()=>{void this.updateAction(()=>api.startAppUpdate());});
+   action.dataset.focusKey=status.canInstall?'app-update-install':'app-update-download';
+   action.disabled=busy;
+   updateRow.append(action);
+  }
+  if(updateRow.childElementCount||!result.hidden){
+   card.append(element('div','settings-about-update',updateRow.childElementCount>0&&updateRow,!result.hidden&&result,notes));
+  }
   const links=element('div','settings-about-links');
-  for(const [label,page,glyph]of [['GitHub','github','link'],['问题反馈','issues','info']]as const){const action=button(label,'settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject(page));});action.prepend(icon(glyph));links.append(action);}
+  for(const [label,page,glyph]of [['GitHub','github','github'],['问题反馈','issues','info']]as const){const action=button(label,'settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject(page));});action.prepend(icon(glyph));links.append(action);}
   const history=button('更新日志','settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppReleaseNotes());});history.prepend(icon('records'));history.dataset.focusKey='app-update-history';links.append(history);
   const autoCheck=settingsSwitch('自动检查更新',this.data!.desktopOptions.autoCheckUpdates,value=>this.changeDesktopOption('autoCheckUpdates',value));
   autoCheck.dataset.focusKey='app-update-auto';
@@ -109,19 +131,28 @@ export class ApplicationSettingsController{
    element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck)));
   return card;
  }
- async load(force=false):Promise<void>{
-  if(!isTauri()||this.disposed)return;
+ private read?:{version:number;promise:Promise<void>};
+ load(force=false):Promise<void>{
+  if(!isTauri()||this.disposed)return Promise.resolve();
   const version=this.version;
+  if(!force&&this.read?.version===version)return this.read.promise;
+  const request={version,promise:Promise.resolve()};this.read=request;
+  request.promise=this.loadCurrent(request,force).finally(()=>{if(this.read===request)this.read=undefined;});
+  return request.promise;
+ }
+ private async loadCurrent(request:{version:number},force:boolean):Promise<void>{
+  const current=()=>this.read===request&&request.version===this.version&&!this.disposed;
+  const before=JSON.stringify([this.data,this.error]);
   try{
    const data=await api.applicationSettings();
-   if(version!==this.version)return;
+   if(!current())return;
    if(this.data&&this.data.update.revision>data.update.revision)data.update=this.data.update;
    if(data.scope!==this.data?.scope){this.assistant.setAccount(data.scope);++this.version;}
    else if(this.data&&this.pending&&!force){data.settings=this.data.settings;data.desktopOptions=this.data.desktopOptions;data.autostart=this.data.autostart;}
    this.data=data;this.error='';
    if(!this.pending||force)this.syncAutomaticCheck();
-  }catch{if(version===this.version)this.error='设置不可用';}
-  if(!this.disposed)this.changed();
+  }catch{if(!current())return;this.error='设置不可用';}
+  if(!this.disposed&&before!==JSON.stringify([this.data,this.error]))this.changed();
  }
  private save(change:(data:ApplicationSettingsView)=>void,autostart?:boolean):void{
   this.queueSave(change,next=>api.changeApplicationSettings(next.settings,autostart));

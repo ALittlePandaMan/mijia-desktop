@@ -18,3 +18,7 @@ export function button(label: string, className: string, onClick: () => void, ic
   if (!label && iconName) node.setAttribute('aria-label', ({ close: '关闭', refresh: '刷新', logout: '退出登录' } as Partial<Record<IconName, string>>)[iconName] ?? iconName);
   return node;
 }
+
+export function emptyState(title: string, message: string, iconName: IconName | null = 'device'): HTMLElement {
+  return element('div', 'empty-state', iconName ? element('div', 'empty-icon', icon(iconName)) : null, element('h3', '', title), element('p', '', message));
+}

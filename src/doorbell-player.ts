@@ -5,7 +5,7 @@ import {officialIcon} from './icons';
 import {normalizeError,sameContext} from './logic';
 import {DECODER_WAITING} from './playback-error';
 import {button,element} from './ui/dom';
-import {deviceWait} from './ui/device-loading';
+import {deviceLoading} from './ui/device-loading';
 import type {Device,DeviceContext} from './types';
 import type {DoorbellEvent} from './doorbell';
 import './camera-player.css';
@@ -16,7 +16,7 @@ export class DoorbellPlayer {
  readonly stage=element('div','device-stage');
  private page=element('section','device-page page-doorbell-player');private body=element('div','device-page-scroll doorbell-player-content');
  private title=element('h2');private caption=element('p','doorbell-player-caption');private viewport=element('div','doorbell-player-viewport');private video=element('video');
- private overlay=element('div','doorbell-player-overlay');private loading=deviceWait(undefined,'云端录像');private message=element('p');private retry=button('重试','doorbell-player-retry',()=>{if(this.context&&this.device&&this.event)void this.load(this.context,this.date,this.event);});
+ private overlay=element('div','doorbell-player-overlay');private loading=deviceLoading('云端录像',true);private message=element('p');private retry=button('重试','doorbell-player-retry',()=>{if(this.context&&this.device&&this.event)void this.load(this.context,this.date,this.event);});
  private list=element('div','doorbell-detail-list');private eventsKey='';private sequence=new CloudVideoSequence(this.video,message=>this.failure(message),waiting=>{this.message.textContent=waiting?DECODER_WAITING:'';this.loading.hidden=waiting;this.overlay.hidden=false;});private controls=new CloudVideoControls(this.video,this.viewport,message=>this.page.setAttribute('aria-description',message),async()=>{if(this.context&&this.event)return this.source.saveCloudVideo(this.context,this.date,this.event.id);},this.sequence,message=>this.failure(message));
  private context?:DeviceContext;private device?:Device;private event?:DoorbellEvent;private date='';private key='';private epoch=0;private pending=false;
  constructor(back:()=>void,private source:Pick<typeof api,'cameraCareVideo'|'saveCloudVideo'>){

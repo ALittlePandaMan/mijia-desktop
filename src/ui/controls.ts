@@ -147,17 +147,18 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
   if (reason && usable) slider.setAttribute('aria-description',reason);
   const [min, max, step] = range;
   slider.min = String(min); slider.max = String(max); slider.step = String(step);
-  if (temperature) {
-    const surface=temperatureSurface(slider,usable&&!slider.disabled?element('span','',text(value)):null,direction=>{
+  const stepper=temperature
+    ?temperatureSurface(slider,usable&&!slider.disabled?element('span','',text(value)):null,direction=>{
       try { env.write(property, climateStepValue(property, direction)); } catch (error) { env.error(error); }
-    });
+    }):undefined;
+  if (stepper) {
     for (const [index,direction] of ([-1,1] as const).entries()) {
-      const stepButton=surface.buttons[index];
+      const stepButton=stepper.buttons[index];
       let atLimit=false;
       if(usable&&!slider.disabled)try { climateStepValue(property, direction); } catch { atLimit=true; }
       stepButton.disabled=slider.disabled||atLimit;
     }
-    card.append(surface.root);
+    card.append(stepper.root);
   }
   const track = illumination ? element('div', 'illumination-track', slider) : slider;
   let gesture: ReturnType<typeof bindRangeInteraction> | undefined;
@@ -177,8 +178,8 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
       const progress=Math.max(0,Math.min(1,(displayed-min)/(max-min)));
       const percent=progress*100;
       if(illumination)track.style.setProperty('--illumination-progress',String(progress));
+      else if(stepper)stepper.setFill(percent);
       else slider.style.setProperty('--fill', `${percent}%`);
-      if(temperature)card.style.setProperty('--temperature-value-color',percent<25?'var(--text-secondary,#777)':'var(--on-color,#fff)');
       if(props.theme==='curtain'&&(fromInput||!card.style.getPropertyValue('--curtain-progress')))card.style.setProperty('--curtain-progress',`${percent}%`);
       if(fromInput)props.previewValue?.(value);
     };

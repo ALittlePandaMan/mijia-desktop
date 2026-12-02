@@ -196,7 +196,7 @@ impl AppState {
         self.create_monitor_for(generation, dids, None).await
     }
     pub(crate) async fn create_monitor_for(&self, generation: u64, dids: Vec<String>, home_id: Option<&str>) -> Result<String> {
-        if !crate::monitor::valid_page(&dids) {
+        if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
         }
         let _serial = self.local_preferences.lock().await;
@@ -204,7 +204,7 @@ impl AppState {
         if view.generation != generation {
             return Err(AppError::stale());
         }
-        let members = monitor_catalog::selected_page(&view.homes, &dids)?;
+        let members = monitor_catalog::selected_devices(&view.homes, &dids)?;
         #[cfg(feature = "desktop")]
         for home in &view.homes {
             for did in &dids { crate::camera_card_preview::release_camera(&home.home.id, did).await; }

@@ -38,8 +38,15 @@ impl DetachedMonitor {
         label.starts_with("monitor-")
     }
 
-    pub(crate) async fn enter_inline(&self, runtime: &Runtime) -> Result<()> {
+    pub(crate) async fn enter_inline(&self, runtime: &Runtime, startup_ticket: Option<&str>) -> Result<()> {
         let _opening = self.opening.lock().await;
+        if let Some(ticket) = startup_ticket {
+            if !runtime.startup_monitor_current(ticket) {
+                return Err(AppError::new("startupMonitorCancelled", "启动监控已取消。", false));
+            }
+        } else {
+            runtime.cancel_startup_monitor();
+        }
         self.check_inline(runtime)?;
         runtime.monitor.store(true, Ordering::Release);
         Ok(())
@@ -76,15 +83,24 @@ impl DetachedMonitor {
     // Called from asynchronous commands and deferred tray callbacks. On Windows
     // WebView2 creation must not block the native event loop that creates it.
     pub(crate) async fn open(&self, app: &AppHandle, target: StartupTarget) -> Result<Option<String>> {
-        self.open_request(app, target, false).await
+        self.open_request(app, target, false, None).await
     }
 
-    async fn open_request(&self, app: &AppHandle, target: StartupTarget, explicit_target: bool) -> Result<Option<String>> {
-        let _opening = self.opening.lock().await;
+    async fn open_request(&self, app: &AppHandle, target: StartupTarget, explicit_target: bool, startup_ticket: Option<&str>) -> Result<Option<String>> {
         let runtime = app.state::<Runtime>();
+        if startup_ticket.is_none() {
+            runtime.cancel_startup_monitor();
+        }
+        let _opening = self.opening.lock().await;
         if runtime.is_exiting() {
             return Err(AppError::stale());
         }
+        if let Some(ticket) = startup_ticket {
+            if !runtime.claim_startup_monitor(ticket) || self.label().is_some() {
+                return Ok(None);
+            }
+        }
+        let cancelled = || runtime.is_exiting() || startup_ticket.is_some_and(|ticket| !runtime.startup_monitor_current(ticket));
         let (scope, home_id) = match target {
             StartupTarget::Home(home) if !home.home_id.is_empty() && home.home_id.len() <= 256 => {
                 (home.scope, Some(home.home_id))
@@ -124,6 +140,9 @@ impl DetachedMonitor {
         let alive = Arc::new(AtomicBool::new(true));
         let (state, account_epoch) = Box::pin(app.state::<AppState>()
             .detached_monitor_context(&label, &scope, home_id.as_deref(), alive.clone())).await?;
+        if cancelled() {
+            return Err(AppError::stale());
+        }
         let viewer = Arc::new(Viewer {
             label: label.clone(),
             home_id,
@@ -134,17 +153,19 @@ impl DetachedMonitor {
         *self.active.lock().map_err(|_| AppError::stale())? = Some(viewer.clone());
         let result = async {
             viewer.state.sync_detached_monitor_login().await?;
-            if runtime.is_exiting() || !viewer.alive.load(Ordering::Acquire) {
+            if cancelled() || !viewer.alive.load(Ordering::Acquire) {
                 return Err(AppError::stale());
             }
-            let (width, height) = initial_size(app);
+            let (width, minimum_width) = initial_widths(app);
             let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("monitor.html".into()))
                 .title("米家监控")
-                .inner_size(width, height)
-                .min_inner_size(width.min(480.0), height.min(360.0))
+                .inner_size(width, crate::monitor_window::logical_height(width))
+                .min_inner_size(minimum_width, crate::monitor_window::logical_height(minimum_width))
                 .center()
                 .decorations(false)
                 .visible(false);
+            #[cfg(all(feature = "ui-inspect", debug_assertions))]
+            let builder = crate::inspection_webview(builder);
             let window = builder.build().map_err(|_| unavailable())?;
             if let Some(icon) = app.default_window_icon() {
                 let _ = window.set_icon(icon.clone());
@@ -154,7 +175,7 @@ impl DetachedMonitor {
                 let _ = window.destroy();
                 return Err(unavailable());
             }
-            if runtime.is_exiting() || !viewer.alive.load(Ordering::Acquire) {
+            if cancelled() || !viewer.alive.load(Ordering::Acquire) {
                 let _ = window.destroy();
                 return Err(AppError::stale());
             }
@@ -192,6 +213,9 @@ impl DetachedMonitor {
     }
 
     pub(crate) fn account_ended(&self, app: &AppHandle, epoch: u64) {
+        if let Some(runtime) = app.try_state::<Runtime>() {
+            runtime.cancel_startup_monitor();
+        }
         if let Some(view) = self.remove(app, |v| v.account_epoch == epoch) {
             if let Some(window) = app.get_webview_window(&view.label) {
                 let _ = window.destroy();
@@ -213,15 +237,16 @@ fn unavailable() -> AppError {
     AppError::new("windowUnavailable", "无法打开监控窗口，请重试。", true)
 }
 
-fn initial_size(app: &AppHandle) -> (f64, f64) {
+fn initial_widths(app: &AppHandle) -> (f64, f64) {
+    use crate::monitor_window::{maximum_logical_width, MIN_WIDTH};
     let monitor = app.primary_monitor().ok().flatten();
-    let width = monitor.as_ref().map_or(1120.0_f64, |monitor| {
+    monitor.as_ref().map_or((1120.0, MIN_WIDTH), |monitor| {
         let work = monitor.work_area().size;
         let scale = monitor.scale_factor();
-        (f64::from(work.width).min(f64::from(work.height) * 16.0 / 9.0) / scale - 24.0)
-            .clamp(1.0, 1120.0)
-    });
-    (width, (width * 9.0 / 16.0).max(1.0))
+        let maximum = maximum_logical_width(f64::from(work.width) / scale, f64::from(work.height) / scale);
+        let minimum = MIN_WIDTH.min(maximum);
+        ((maximum - 24.0).clamp(minimum, 1120.0), minimum)
+    })
 }
 
 fn focus_window(window: &WebviewWindow) -> tauri::Result<()> {
@@ -260,9 +285,9 @@ pub(crate) async fn media_state<'a>(app: &'a AppHandle, label: &str) -> Result<M
 }
 
 #[tauri::command]
-pub async fn open_detached_monitor(window: WebviewWindow, target: StartupTarget, explicit_target: Option<bool>) -> Result<Option<String>> {
+pub async fn open_detached_monitor(window: WebviewWindow, target: StartupTarget, explicit_target: Option<bool>, startup_ticket: Option<String>) -> Result<Option<String>> {
     let app = window.app_handle();
-    app.state::<Runtime>().detached_monitor.open_request(app, target, explicit_target.unwrap_or(false)).await
+    app.state::<Runtime>().detached_monitor.open_request(app, target, explicit_target.unwrap_or(false), startup_ticket.as_deref()).await
 }
 
 #[tauri::command]
@@ -273,6 +298,7 @@ pub fn detached_monitor_status(app: AppHandle) -> Option<String> {
 #[tauri::command]
 pub async fn close_detached_monitor(window: WebviewWindow, label: String) -> Result<()> {
     let app = window.app_handle();
+    app.state::<Runtime>().cancel_startup_monitor();
     if app.state::<Runtime>().detached_monitor.viewer(&label).is_ok() {
         if let Some(view) = app.get_webview_window(&label) {
             view.close().map_err(|_| unavailable())?;
@@ -385,8 +411,15 @@ mod tests {
         context.set_assets(Box::new(OfflineAssets));
         let outcome = Arc::new(Mutex::new(None));
         let report = outcome.clone();
+        let main_loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let page_loads = main_loads.clone();
         let desktop = tauri::Builder::default().any_thread()
             .on_window_event(Runtime::event)
+            .on_page_load(move |webview, payload| {
+                if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    page_loads.fetch_add(1, Ordering::Relaxed);
+                }
+            })
             .manage(AppState::with_session(Some(Arc::new(cloud)), None).unwrap())
             .setup(move |app| {
                 Runtime::manage(app.handle(), store, false);
@@ -396,7 +429,7 @@ mod tests {
                     .visible(false).build()?;
                 let app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let result = tokio::time::timeout(Duration::from_secs(20), async {
+                    let result = tokio::time::timeout(Duration::from_secs(65), async {
                         let runtime = app.state::<Runtime>();
                         let root = app.state::<AppState>();
                         let scope = root.account_scope().await?;
@@ -409,13 +442,16 @@ mod tests {
                         let original_position = main.outer_position().map_err(|_| unavailable())?;
                         assert!(host.open(&app, target.clone()).await?.is_none());
                         let all_homes = StartupTarget::All { scope, all_homes: true };
-                        let label = host.open_request(&app, all_homes, true).await?.ok_or_else(unavailable)?;
+                        let label = host.open_request(&app, all_homes, true, None).await?.ok_or_else(unavailable)?;
                         let window = app.get_webview_window(&label).ok_or_else(unavailable)?;
                         window.show().map_err(|_| unavailable())?;
+                        let title_height = crate::monitor_window::title_height_pixels(window.scale_factor().map_err(|_| unavailable())?);
+                        let initial = window.inner_size().map_err(|_| unavailable())?;
+                        assert!((initial.width as i32 * 9 - (initial.height as i32 - title_height) * 16).abs() <= 8);
                         {
                             use windows_sys::Win32::{
                                 Foundation::{HWND, RECT},
-                                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, SendMessageW, WMSZ_RIGHT, WM_SIZING},
+                                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, SendMessageW, WMSZ_BOTTOM, WMSZ_RIGHT, WM_SIZING},
                             };
                             let hwnd = window.hwnd().map_err(|_| unavailable())?.0 as HWND;
                             let (mut outer, mut client) = (RECT::default(), RECT::default());
@@ -425,10 +461,13 @@ mod tests {
                                 }
                                 let border_width = outer.right - outer.left - client.right;
                                 let border_height = outer.bottom - outer.top - client.bottom;
-                                outer.right += 80;
-                                SendMessageW(hwnd, WM_SIZING, WMSZ_RIGHT as usize, &mut outer as *mut RECT as isize) == 1
-                                    && ((outer.right - outer.left - border_width) * 9
-                                        - (outer.bottom - outer.top - border_height) * 16).abs() <= 8
+                                [WMSZ_RIGHT, WMSZ_BOTTOM].into_iter().all(|edge| {
+                                    let mut proposed = outer;
+                                    if edge == WMSZ_RIGHT { proposed.right += 80; } else { proposed.bottom += 80; }
+                                    SendMessageW(hwnd, WM_SIZING, edge as usize, &mut proposed as *mut RECT as isize) == 1
+                                        && ((proposed.right - proposed.left - border_width) * 9
+                                            - (proposed.bottom - proposed.top - border_height - title_height) * 16).abs() <= 8
+                                })
                             };
                             if !resized { return Err(AppError::invalid("The independent monitor did not keep the 16:9 ratio during resize.")); }
                         }
@@ -438,7 +477,7 @@ mod tests {
                         {
                             let original_scale = window.scale_factor().map_err(|_| unavailable())?;
                             let work = other.work_area();
-                            window.set_size(tauri::LogicalSize::new(640.0, 360.0)).map_err(|_| unavailable())?;
+                            window.set_size(tauri::LogicalSize::new(640.0, 360.0 + crate::monitor_window::TITLE_HEIGHT)).map_err(|_| unavailable())?;
                             window.set_position(tauri::PhysicalPosition::new(work.position.x + 16, work.position.y + 16))
                                 .map_err(|_| unavailable())?;
                             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -467,7 +506,22 @@ mod tests {
                         runtime.settings.save(options)?;
                         window.close().map_err(|_| unavailable())?;
                         tokio::time::sleep(Duration::from_millis(300)).await;
-                        Ok::<_, AppError>(independent && host.label().is_none() && app.get_webview_window("main").is_some())
+                        let idle = app.state::<crate::desktop_idle::Idle>();
+                        let loads_before_resume = main_loads.load(Ordering::Relaxed);
+                        if loads_before_resume == 0 {
+                            return Err(AppError::invalid("The offline main document did not load."));
+                        }
+                        while idle.status()["suspended"] != true {
+                            crate::desktop_idle::desktop_frontend_idle(main.clone(), app.clone(), true)?;
+                            crate::desktop_idle::Idle::observe(&app, false);
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        Runtime::show_async(&app, "open").await?;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        Ok::<_, AppError>(independent && host.label().is_none()
+                            && main.is_visible().map_err(|_| unavailable())?
+                            && idle.status()["suspended"] == false
+                            && main_loads.load(Ordering::Relaxed) == loads_before_resume)
                     }).await;
                     *report.lock().unwrap() = Some(result);
                     app.exit(0);

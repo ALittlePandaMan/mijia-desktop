@@ -4,7 +4,7 @@ import{writeFile}from'node:fs/promises';
 const c=await connect((await pages(9444))[0]),checks=[];
 const check=(name,passed)=>{checks.push({name,passed:!!passed});if(!passed)throw Error(name);};
 const click=async key=>{const r=await c.evaluate(`(()=>{const n=document.querySelector('[data-focus-key=${key}]');n.scrollIntoView({block:'center'});const r=n.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);for(const type of['mousePressed','mouseReleased'])await c.call('Input.dispatchMouseEvent',{type,x:r.x,y:r.y,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1});};
-const load=async()=>{await c.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/assistant-fixture.html'});await until(c,'!!window.assistantFixture&&document.querySelector(".settings-assistant")?.textContent.includes("需要验证")');};
+const load=async()=>{await c.evaluate("window.previousAssistantFixture=true");await c.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/assistant-fixture.html'});await until(c,'!window.previousAssistantFixture&&!!window.assistantFixture&&document.querySelector(".settings-assistant")?.textContent.includes("需要验证")');};
 try{
  await c.call('Emulation.setFocusEmulationEnabled',{enabled:true});await c.call('Emulation.setDeviceMetricsOverride',{width:1100,height:950,deviceScaleFactor:1,mobile:false});await load();
  check('assistant entry appears in actual MCP settings',await c.evaluate('document.querySelector("#settings-nav-mcp").getAttribute("aria-selected")==="true"&&document.querySelector(".settings-assistant-heading .settings-row-label").textContent==="智能家居助手连接"'));

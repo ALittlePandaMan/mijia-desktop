@@ -1,9 +1,9 @@
-import type {AppError,Device} from '../types';
+import type {AppError,Device,Room} from '../types';
 import type {DesktopPadding} from '../desktop-widgets';
 import type {LocalPreferences,PreferenceChange} from '../local-preferences';
 import {button,element} from './dom';
 import {icon,officialIcon} from '../icons';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {monitorEligible} from '../monitor';
 import {mediaStorageSettings} from './media-storage-settings';
 import {settingsNavigationIcon} from './settings-navigation-icons';
@@ -11,16 +11,19 @@ import {settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import {deviceArtwork} from './device-artwork';
 import {desktopGridSettings} from './settings-desktop-grid';
 import './settings-page.css';
+import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
+import type {PluginsController} from '../plugins';
 import {selectedMonitorMembers,type MonitorCatalogController} from '../monitor-catalog';
 
-type SettingsList='monitor'|'homeHidden'|'hidden';
+type SettingsList='monitor'|'homeHidden'|'hidden'|'hiddenRooms';
 const categories=[
  {id:'application',title:'应用与启动',home:false},
  {id:'display',title:'显示与排列',home:false},
  {id:'desktop',title:'桌面卡片',home:false},
  {id:'monitor',title:'监控设置',home:false},
  {id:'mcp',title:'MCP',home:false},
- {id:'hidden',title:'隐藏设备',home:true},
+ {id:'plugins',title:'插件',home:false},
+ {id:'hidden',title:'隐藏页面',home:true},
  {id:'about',title:'关于',home:false},
 ]as const;
 export type SettingsCategory=typeof categories[number]['id'];
@@ -62,11 +65,14 @@ export function restoreSettingsView(root:ParentNode,view:SettingsViewState):void
  if(scroll)panel.scrollTop=scroll.scrollTop;if(sidebar)view.sidebarScrollTop=sidebar.scrollTop;
 }
 interface SettingsProps{
+ plugins?:PluginsController;
+ pluginDeviceRooms?:PluginDeviceRooms;
  application?:{card:(category:'application'|'mcp'|'about',view:SettingsPanelState)=>HTMLElement};
  monitorCatalog?:MonitorCatalogController;
  monitorWindow?:{separate:boolean;splitLenses?:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void;changeSplitLenses?:(enabled:boolean)=>void};
  homeAvailable:boolean;changed:()=>void;
  homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;
+ hiddenRooms?:readonly Room[];restoreRoom?:(id:string)=>void;
  view:SettingsViewState;back:()=>void;retry:()=>void;change:(change:PreferenceChange)=>void;artwork:(device:Device)=>HTMLElement;
 }
 export function settingsPage(props:SettingsProps):HTMLElement{
@@ -77,6 +83,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  const navButtons:HTMLButtonElement[]=[];
  for(const item of categories){
   const selected=category===item.id,nav=button(item.title,'settings-nav-item',()=>{if(view.category===item.id)return;captureSettingsView(page.parentNode??page,view);view.category=item.id;view.focusKey=`settings-nav-${item.id}`;props.changed();});nav.prepend(settingsNavigationIcon(item.id));
+  nav.setAttribute('aria-label',item.title);
   nav.id=`settings-nav-${item.id}`;nav.dataset.focusKey=nav.id;nav.setAttribute('role','tab');nav.setAttribute('aria-selected',String(selected));if(selected)nav.setAttribute('aria-controls',`settings-panel-${item.id}`);nav.disabled=item.home&&!props.homeAvailable;nav.tabIndex=-1;navButtons.push(nav);tabs.append(nav);
  }
  const focusableNav=navButtons.filter(node=>!node.disabled),navFocus=focusableNav.find(node=>node.id===view.focusKey)??focusableNav.find(node=>node.id===`settings-nav-${category}`);if(navFocus)navFocus.tabIndex=0;
@@ -107,6 +114,12 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  };
  if(props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
+ if(category==='plugins'){
+  section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));
+  const title=content.querySelector<HTMLElement>('.settings-section-heading');
+  if(title&&props.plugins?.settingsPlugin)title.hidden=true;
+  return page;
+ }
  if(category==='desktop'){
   const desktop=desktopGridSettings(panelView.desktopPaddingDrafts??=new Map(),panelView);
   desktop.addEventListener('desktop-settings-ready',()=>{if(page.isConnected&&page.parentNode)restoreSettingsView(page.parentNode,view);},{once:true});
@@ -114,7 +127,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  }
  const preferences=props.preferences;
  if(!preferences){
-  const groups=element('div','settings-groups',element('div','settings-card',props.loading?deviceWait(undefined,'设置'):element('p','settings-empty','设置暂不可用')));
+  const groups=element('div','settings-groups',element('div','settings-card',props.loading?deviceLoading('设置',true):element('p','settings-empty','设置暂不可用')));
   if(category==='monitor'){
    const split=splitLensesRow();
    if(split)groups.append(element('div','settings-card',split));
@@ -202,7 +215,18 @@ export function settingsPage(props:SettingsProps):HTMLElement{
    list.append(element('div','settings-row hidden-device-row',artwork,name,restore));}
   return list;
  },id==='homeHidden'?'仅在全屋视图中隐藏，房间内仍可查看':'在全屋和房间内隐藏，可随时恢复'));}
- section('hidden','隐藏设备',hiddenCard);
+ const rooms=props.hiddenRooms??[];
+ if(props.restoreRoom)hiddenCard.append(disclosure('hiddenRooms','已隐藏房间',rooms.length,`${rooms.length} 项`,()=>{
+  const list=element('div','settings-hidden-devices');
+  for(const room of rooms){
+   const restore=button('取消隐藏','settings-action',()=>props.restoreRoom?.(room.id));
+   restore.setAttribute('aria-label','取消隐藏房间 '+room.name);restore.dataset.focusKey=`restore-room-${room.id}`;
+   list.append(element('div','settings-row hidden-device-row',
+    element('div','settings-device-name',element('strong','',room.name)),restore));
+  }
+  return list;
+ }));
+ section('hidden',categories.find(item=>item.id==='hidden')!.title,hiddenCard);
  }
  // A metadata load can temporarily make the all-home list empty. Preserve the
  // user's disclosure state so the grouped list reappears when loading finishes.

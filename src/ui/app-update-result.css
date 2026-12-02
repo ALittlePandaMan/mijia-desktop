@@ -3,7 +3,7 @@
 .app-update-result-heading{flex:none;padding:26px 28px 18px}
 .app-update-result-heading h2{margin:0;font-size:22px;line-height:30px;font-weight:600}
 .app-update-result-heading p{margin:6px 0 0;color:var(--text-secondary,#667085);font-size:14px;line-height:22px}
-.app-update-result-content{flex:1;min-height:0;overflow:auto;padding:4px 28px 20px;overscroll-behavior:contain;scrollbar-width:thin;overflow-wrap:anywhere}
+.app-update-result-content{flex:1;min-height:0;overflow:auto;padding:4px 28px 20px;overscroll-behavior:contain;overflow-wrap:anywhere}
 .app-update-result-content h3{margin:12px 0 16px;font-size:17px;line-height:24px;font-weight:600}
 .app-update-change{display:flex;align-items:baseline;gap:10px;margin:12px 0}
 .app-update-change-kind{flex:none;border-radius:6px;padding:1px 6px;background:var(--surface-subtle,#f0f2f5);color:var(--text-secondary,#667085);font-size:12px;line-height:18px}

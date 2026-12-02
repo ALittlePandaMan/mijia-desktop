@@ -1,0 +1,482 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mijia Desktop plugin v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "pluginApi",
+    "id",
+    "name",
+    "version",
+    "host",
+    "description",
+    "devices"
+  ],
+  "properties": {
+    "pluginApi": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 72
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "devices": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 192,
+      "items": {
+        "$ref": "#/$defs/device"
+      }
+    },
+    "probes": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/probe"
+      }
+    },
+    "reportProfiles": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 48,
+        "items": {
+          "$ref": "#/$defs/report"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{0,63}$"
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "byte": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "i32": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "selector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vendorId",
+        "productId",
+        "usagePage",
+        "usage"
+      ],
+      "properties": {
+        "vendorId": {
+          "$ref": "#/$defs/u16"
+        },
+        "productId": {
+          "$ref": "#/$defs/u16"
+        },
+        "usagePage": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "usage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "usagePage": {
+              "minimum": 65280
+            },
+            "usage": {
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "vendorId": {
+              "enum": [
+                14391,
+                16868,
+                6645
+              ]
+            },
+            "usagePage": {
+              "const": 1
+            },
+            "usage": {
+              "const": 0
+            }
+          }
+        }
+      ]
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max",
+        "step"
+      ],
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/i32"
+        },
+        "max": {
+          "$ref": "#/$defs/i32"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label"
+      ],
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/i32"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "id",
+        "length",
+        "operations"
+      ],
+      "properties": {
+        "direction": {
+          "enum": [
+            "getFeature",
+            "setFeature",
+            "input",
+            "output"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/byte"
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "operations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "read",
+              "write"
+            ]
+          }
+        },
+        "prefix": {
+          "type": "array",
+          "maxItems": 1023,
+          "items": {
+            "$ref": "#/$defs/byte"
+          }
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72
+        },
+        "kind": {
+          "enum": [
+            "switch",
+            "enum",
+            "range",
+            "reading"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "ranges": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/option"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "range"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ranges"
+            ],
+            "properties": {
+              "ranges": {
+                "minItems": 1
+              },
+              "options": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "ranges": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "enum"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "options"
+            ],
+            "properties": {
+              "options": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "options": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "interfaces",
+        "controls"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72
+        },
+        "interfaces": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/selector"
+          }
+        },
+        "reports": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "$ref": "#/$defs/report"
+          }
+        },
+        "controls": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/control"
+          }
+        },
+        "probe": {
+          "$ref": "#/$defs/id"
+        },
+        "reportProfile": {
+          "$ref": "#/$defs/id"
+        },
+        "deviceType": {
+          "enum": [
+            "mouse",
+            "keyboard"
+          ]
+        },
+        "connection": {
+          "enum": [
+            "usb",
+            "receiver"
+          ]
+        },
+        "bluetoothNames": {
+          "type": "array",
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "reports"
+          ]
+        },
+        {
+          "required": [
+            "reportProfile"
+          ]
+        }
+      ]
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reports"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "reports": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/report"
+              },
+              {
+                "properties": {
+                  "operations": {
+                    "const": [
+                      "read"
+                    ]
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "direction": {
+                      "enum": [
+                        "setFeature",
+                        "output"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "prefix"
+                  ],
+                  "properties": {
+                    "prefix": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

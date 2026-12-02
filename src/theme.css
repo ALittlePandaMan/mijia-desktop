@@ -1,4 +1,8 @@
 /* Shared UI primitives. Device-specific color, geometry and original assets stay local. */
+/* Keep scrollable areas usable without visible native scrollbars. */
+* { scrollbar-width:none; }
+::-webkit-scrollbar { display:none; }
+
 :root {
   --surface: #fff; --text: #171717; --secondary: #777; --border: #e8e8e8;
   --radius-small: 8px; --radius-card: 14px; --radius-dialog: 18px;
@@ -53,7 +57,7 @@ button { transition:background-color var(--motion-fast) var(--ease-feedback),col
 /* Transient entrance classes are applied only when the logical navigation key changes. */
 .motion-page-enter { animation:ui-page-enter var(--motion-page) var(--ease-enter) both; }
 .motion-popup-enter { animation:ui-popup-enter var(--motion-medium) var(--ease-enter) both; }
-@keyframes ui-page-enter { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
+@keyframes ui-page-enter { from { opacity:0; transform:translateY(var(--page-enter-offset,5px)); } to { opacity:1; transform:none; } }
 @keyframes ui-popup-enter { from { opacity:0; transform:translateY(4px) scale(.985); } to { opacity:1; transform:none; } }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after { animation:none !important; transition-duration:0ms !important; scroll-behavior:auto !important; }

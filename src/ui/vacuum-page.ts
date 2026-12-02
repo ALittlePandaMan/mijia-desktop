@@ -145,7 +145,7 @@ export function vacuumPage(o: {device: Device; state: NativeVacuumViewState | Sp
       feedback.setAttribute('role','status');
       if (!state.loading) feedback.append(button('重新读取','button button-secondary',o.retry ?? (() => void state.read())));
       body.append(feedback);
-    } else body.append(deviceLoading(undefined,device.name));
+    } else body.append(deviceLoading(device.name));
     return stage;
   }
   const frame = state.displayedMap;

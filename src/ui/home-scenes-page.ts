@@ -31,9 +31,6 @@ export function sceneShortcuts(state:HomeScenesState,roomId:string,options:Scene
  host.classList.toggle('scene-shortcuts-arranging',!!options.arranging);
  const scenes=visibleSceneShortcuts(state.scenes,roomId,options.layout);
  if(options.order){const ranks=new Map(options.order.map((id,i)=>[id,i]));scenes.sort((a,b)=>(ranks.get(a.id)??Infinity)-(ranks.get(b.id)??Infinity));}
- if(!scenes.length&&(roomId==='*'||roomId==='@scenes')&&!options.arranging){host.hidden=true;return host;}
- if(state.loading&&!state.scenes.length)host.append(element('span','scene-loading','正在获取任务…'));
- if(state.error){const retry=button('重新获取任务','scene-retry',()=>{void state.load(true);},'refresh');retry.setAttribute('aria-description',state.error.message);host.append(retry);}
  for(const scene of scenes){
   const status=state.taskStates.get(scene.id),control=element('article','scene-task'),entrance=button('','scene-task-open',()=>{});entrance.dataset.focusKey=`scene-task-${scene.id}`;control.dataset.sceneId=scene.id;entrance.setAttribute('aria-label',scene.name);entrance.disabled=false;entrance.setAttribute('aria-busy',String(!options.arranging&&!!status?.pending));control.addEventListener('click',()=>{if(!entrance.disabled)options.activate?options.activate(scene):void state.run(scene);});
   const art=element('span','scene-task-icon');art.append(icon('play'));

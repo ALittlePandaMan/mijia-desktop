@@ -642,6 +642,17 @@ mod tests {
             c_user_id: "isolated-test-user".into(),
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_store_survives_reopening() {
+        let id = uuid::Uuid::new_v4();
+        let sample = credentials();
+        CredentialStore::for_verification(id).unwrap().save(&sample).unwrap();
+        let reopened = CredentialStore::for_verification(id).unwrap();
+        let saved = reopened.load();
+        reopened.delete().unwrap();
+        assert!(saved.unwrap().is_some_and(|stored| stored.device_id == sample.device_id));
+    }
     #[test]
     fn invalid_persisted_credentials_cannot_inject_cloud_cookies() {
         assert!(credentials().validate().is_ok());

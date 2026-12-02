@@ -1,5 +1,10 @@
 export const monitorPresets=[1,4,6,8,9,13,16] as const;
 export type MonitorPreset=typeof monitorPresets[number];
+export const monitorAspectRatio=16/9;
+
+export function isMonitorWidescreen(width:number,height:number):boolean {
+ return height>0&&Math.abs(width/height/monitorAspectRatio-1)<=.01;
+}
 
 export function monitorPresetLimit(count:number):MonitorPreset {
  return monitorPresets.find(preset=>preset>=count)??16;

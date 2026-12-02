@@ -1,7 +1,7 @@
 import {button,element} from './ui/dom';
 import {renderCameraWeek} from './ui/camera-week';
 import {cameraDatePicker,dismissCameraDatePicker} from './ui/camera-date-picker';
-import {deviceWait} from './ui/device-loading';
+import {deviceLoading} from './ui/device-loading';
 import {officialIcon} from './icons';
 import type {CameraClip} from './camera-types';
 import {cameraDate,cameraDayStart,cameraHour} from './camera-time';
@@ -45,7 +45,7 @@ export class CameraBrowser{
  closeAlbum():boolean{if(!this.album)return false;this.showAlbum(false);return true;}
  private showAlbum(open:boolean):void{this.album=open;this.root.dataset.album=String(open);this.list.hidden=this.albumToolbar.hidden=this.albumStamp.hidden=!open;this.dayPicker.hidden=this.timeline.hidden=this.all.hidden=open;if(open){this.week.hidden=true;this.render();}else dismissCameraDatePicker(this.root.closest('.device-page')??this.root);this.all.setAttribute('aria-expanded',String(open));this.dayTitle.setAttribute('aria-expanded',String(!this.week.hidden));this.changed(open);}
  private toggleWeek():void{this.week.hidden=!this.week.hidden;this.dayTitle.setAttribute('aria-expanded',String(!this.week.hidden));}
- loading():void{this.showAlbum(false);this.week.hidden=true;this.clips=[];this.sourceClips=[];this.channelTabs.hidden=true;this.channelTabs.replaceChildren();this.channel=0;this.selected=undefined;this.thumbnails.clear();this.date.value=cameraDate(Date.now()/1000);this.notice.replaceChildren(deviceWait(undefined,'存储卡录像'));this.list.replaceChildren();this.paint();}
+ loading():void{this.showAlbum(false);this.week.hidden=true;this.clips=[];this.sourceClips=[];this.channelTabs.hidden=true;this.channelTabs.replaceChildren();this.channel=0;this.selected=undefined;this.thumbnails.clear();this.date.value=cameraDate(Date.now()/1000);this.notice.replaceChildren(deviceLoading('存储卡录像',true));this.list.replaceChildren();this.paint();}
  failure():void{this.notice.textContent='存储卡录像读取失败，请重试。';}
  update(clips:CameraClip[]):void{this.sourceClips=[...clips].sort((a,b)=>a.start-b.start);if(!clips.some(c=>c.channel===this.channel))this.channel=clips[0]?.channel??0;this.selectChannel(this.channel,false);}
  private selectChannel(channel:number,play:boolean):void{this.channel=channel;this.clips=this.sourceClips.filter(c=>c.channel===channel);const channels=[...new Set(this.sourceClips.map(c=>c.channel))].sort((a,b)=>a-b);this.channelTabs.hidden=channels.length<2;this.channelTabs.replaceChildren(...channels.map((c,i)=>{const b=button(`镜头${i+1}`,'',()=>this.selectChannel(c,true));b.setAttribute('aria-pressed',String(c===channel));return b;}));this.render();if(play&&!this.album){const clip=this.dayClips().at(-1);if(clip)this.play(clip);else this.empty();}}

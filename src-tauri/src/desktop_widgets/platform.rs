@@ -76,7 +76,7 @@ mod fallback {
     pub fn set_regions(
         _: &str,
         _: &str,
-        _: Vec<(String, PixelRect)>,
+        _: crate::desktop_widgets::input_regions::Regions,
         _: Option<PixelRect>,
     ) -> Result<()> {
         Err(unavailable())

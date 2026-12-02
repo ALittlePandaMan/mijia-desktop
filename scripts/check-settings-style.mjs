@@ -131,19 +131,79 @@ try{
  }
  await viewport(900,350);await client.evaluate("document.querySelector('[data-focus-key=desktop-reset-one]').focus({preventScroll:true});document.querySelector('.settings-scroll').scrollTop=120;document.querySelector('.settings-sidebar').scrollTop=36;window.savedSettingsScroll={content:document.querySelector('.settings-scroll').scrollTop,sidebar:document.querySelector('.settings-sidebar').scrollTop};settingsFixture.render()");await ready();
  await check('asynchronous redraw preserves content and sidebar scroll positions',"savedSettingsScroll.content>0&&savedSettingsScroll.sidebar>0&&document.querySelector('.settings-scroll').scrollTop===savedSettingsScroll.content&&document.querySelector('.settings-sidebar').scrollTop===savedSettingsScroll.sidebar");
+ await check('both overflowing settings panes hide their native scrollbars',`['.settings-scroll','.settings-sidebar'].every(selector=>{
+  const pane=document.querySelector(selector);
+  return pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).scrollbarWidth==='none'
+    &&getComputedStyle(pane,'::-webkit-scrollbar').display==='none';
+ })`);
+ await client.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:640,y:160,deltaX:0,deltaY:160});
+ await until(client,"document.querySelector('.settings-scroll').scrollTop>savedSettingsScroll.content");
+ await check('the settings content still scrolls by mouse wheel',"document.querySelector('.settings-scroll').scrollTop>savedSettingsScroll.content");
  for(const category of ['desktop','mcp'])for(const theme of ['light','dark'])for(const width of [1360,900,720,520,400]){
   await client.evaluate(`document.documentElement.dataset.theme='${theme}';settingsFixture.select('${category}')`);if(category==='desktop')await ready();else await until(client,"!!document.querySelector('.settings-mcp-layout')");await viewport(width);
   await check(`${category} ${theme} ${width}px has no horizontal content overflow`,overflow);
-  await check(`${category} ${theme} ${width}px keeps existing sidebar width`, `Math.round(document.querySelector('.settings-sidebar').getBoundingClientRect().width)===${width<=720?152:width<=900?176:220}`);
+  await check(`${category} ${theme} ${width}px uses the responsive sidebar width`, `Math.round(document.querySelector('.settings-sidebar').getBoundingClientRect().width)===${width<720?56:width<=900?176:220}`);
   if(width===1360&&theme==='dark')await image(`${category}-dark`);
   if(width===520&&theme==='light')await image(`${category}-narrow`);
   if(category==='desktop')await check(`${theme} ${width}px dimensions remain inside the preview gutter`,"(()=>{const d=document.querySelector('.settings-desktop-diagram').getBoundingClientRect();return [...document.querySelectorAll('.settings-desktop-measure:not([hidden]) .settings-desktop-measure-label')].every(n=>{const r=n.getBoundingClientRect();return r.left>=d.left-1&&r.right<=d.right+1&&r.top>=d.top-1&&r.bottom<=d.bottom+1;});})()");
  }
+ await click('settings-nav-application');
+ await viewport(720,420);
+ await check('the settings sidebar shows its labels at exactly 720px',`[...document.querySelectorAll('.settings-sidebar button > span')].every(label=>getComputedStyle(label).display!=='none')`);
+ await viewport(719,420);
+ await check('just below 720px the sidebar has centered icons and accessible names',`(()=>{
+  const sidebar=document.querySelector('.settings-sidebar');
+  const controls=[...sidebar.querySelectorAll('button')];
+  return sidebar.getBoundingClientRect().width===56&&controls.length>1&&controls.every(control=>{
+   const button=control.getBoundingClientRect(),icon=control.querySelector('.icon').getBoundingClientRect();
+   return control.getAttribute('aria-label')&&getComputedStyle(control.querySelector('span')).display==='none'
+    &&icon.width>0&&Math.abs((button.left+button.right-icon.left-icon.right)/2)<1;
+  });
+ })()`);
+ await check('resizing retains the selected settings tab and its focus',"document.activeElement.id==='settings-nav-application'&&document.activeElement.getAttribute('aria-selected')==='true'");
+ await client.call('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+ await client.call('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+ await check('the compact sidebar supports keyboard navigation',"document.activeElement.id==='settings-nav-display'&&document.activeElement.tabIndex===0");
+ await client.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+ await client.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+ await check('keyboard activation selects the compact tab and its panel',"document.querySelector('#settings-nav-display').getAttribute('aria-selected')==='true'&&document.querySelector('#settings-panel-display').getAttribute('aria-labelledby')==='settings-nav-display'");
  await check('all automated actions use mocked commands without device writes',"settingsFixture.calls.every(c=>!['set_property','home_card_control','desktop_widget_control','run_action','miot_ask_assistant'].includes(c.command))");
  await client.evaluate("settingsFixture.displays.supported=false;settingsFixture.select('desktop')");await until(client,"document.querySelector('.settings-empty')?.textContent.includes('暂不支持')");await check('unsupported desktop retains its empty state',"document.querySelector('.settings-empty').textContent.includes('暂不支持')");
  await client.evaluate("settingsFixture.displays.supported=true;settingsFixture.displays.displays=[];settingsFixture.render()");await until(client,"document.querySelector('.settings-empty')?.textContent.includes('未检测到')");await check('no displays retains its empty state',"document.querySelector('.settings-empty').textContent.includes('未检测到')");
- await client.evaluate("settingsFixture.select('about');const controller=settingsFixture.controller;controller.acceptUpdate({...controller.data.update,revision:2,latestVersion:'1.0.1',notes:'模拟更新内容'});");
- await check('about keeps update notes and omits the decoder license disclosure',"(()=>{const card=document.querySelector('.settings-about-card');const summaries=card.querySelectorAll('summary');return summaries.length===1&&summaries[0].textContent==='版本 1.0.1 更新内容'&&!card.textContent.includes('开源许可')&&!!card.querySelector('[data-focus-key=app-update-history]');})()");
+ await client.evaluate("settingsFixture.select('about');const controller=settingsFixture.controller;controller.acceptUpdate({...controller.data.update,revision:2,state:'available',latestVersion:'1.0.1',notes:'模拟更新内容',supported:true,canDownload:true});");
+ await check('about uses the official GitHub mark and a text-only update check',`(()=>{
+  const check=document.querySelector('[data-focus-key=app-update-check]');
+  const mark=document.querySelector('.settings-about-links [data-icon-source=github-octicons]');
+  return check?.textContent==='检查更新'&&!check.querySelector('.icon')
+    &&mark?.closest('button')?.textContent==='GitHub'
+    &&mark.querySelector('image')?.getAttribute('href').includes('github-mark');
+ })()`);
+ await check('about keeps a collapsed update disclosure and the release history link',`(()=>{
+  const card=document.querySelector('.settings-about-card');
+  const disclosure=card.querySelector('[data-focus-key=app-update-notes]');
+  const notes=document.getElementById(disclosure.getAttribute('aria-controls'));
+  return disclosure.textContent==='版本 1.0.1 更新内容'&&disclosure.getAttribute('aria-expanded')==='false'&&notes.hidden
+    &&!card.textContent.includes('开源许可')&&!!card.querySelector('[data-focus-key=app-update-history]');
+ })()`);
+ const updateRowAligned=`(()=>{
+  const row=document.querySelector('.settings-about-update-row');
+  const title=row.querySelector('[data-focus-key=app-update-notes]').getBoundingClientRect();
+  const action=row.querySelector('.settings-update-primary').getBoundingClientRect();
+  return title.right<=action.left&&Math.abs((title.top+title.bottom-action.top-action.bottom)/2)<1
+    &&Math.abs(row.getBoundingClientRect().right-action.right)<1&&${overflow};
+ })()`;
+ await viewport(1360);
+ await check('available update is right-aligned beside its title',updateRowAligned);
+ await click('app-update-notes');await client.evaluate('settingsFixture.render()');
+ await check('opening and redrawing the release notes keeps them open without starting an update',`(()=>{
+  const disclosure=document.querySelector('[data-focus-key=app-update-notes]');
+  const notes=document.getElementById(disclosure.getAttribute('aria-controls'));
+  return disclosure.getAttribute('aria-expanded')==='true'&&!notes.hidden&&notes.textContent==='模拟更新内容'
+    &&notes.getBoundingClientRect().top>=disclosure.getBoundingClientRect().bottom
+    &&!settingsFixture.calls.some(call=>call.command==='start_app_update');
+ })()`);
+ await check('opening the release notes keeps the update action on the title row',updateRowAligned);
+ await click('app-update-notes');
  const {minWidth,minHeight}=JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json',import.meta.url),'utf8')).app.windows[0];
  const alignedRows=`(() => {
   const rows=[...document.querySelectorAll('.settings-content .settings-row')];
@@ -166,6 +226,7 @@ try{
    if(width===465)await image(`${category}-minimum-width`);
   }
   await client.evaluate("settingsFixture.select('about')");
+  await check(`the update action remains beside its title at ${width}px/${scale}x`,updateRowAligned);
   await check(`the About header stays together at ${width}px/${scale}x`,`(() => {
    const center=node=>{const {top,height}=node.getBoundingClientRect();return top+height/2;};
    const brand=document.querySelector('.settings-about-brand'),logo=brand.querySelector('.settings-about-logo');
@@ -184,6 +245,23 @@ try{
   })()`);
   if(width===465)await image('about-minimum-width');
  }
+ await click('app-update-download');
+ await until(client,"document.querySelector('.settings-update-progress')?.value===1048576");
+ await check('the explicit update keeps progress below its disabled action',`(()=>{
+  const action=document.querySelector('[data-focus-key=app-update-download]');
+  const progress=document.querySelector('.settings-update-progress');
+  return action.disabled&&action.textContent==='更新中…'&&progress.max===2097152
+    &&progress.getBoundingClientRect().top>=action.getBoundingClientRect().bottom
+    &&settingsFixture.calls.filter(call=>call.command==='start_app_update').length===1;
+ })()`);
+ await check('downloading preserves the update row alignment',updateRowAligned);
+ await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:4,state:'available',notes:null});");
+ await check('an update with no notes still offers the right-aligned action',`(()=>{
+  const row=document.querySelector('.settings-about-update-row');
+  const action=row.querySelector('[data-focus-key=app-update-download]');
+  return row.childElementCount===1&&action.textContent==='立即更新'&&!action.disabled
+    &&Math.abs(row.getBoundingClientRect().right-action.getBoundingClientRect().right)<1;
+ })()`);
  await check('no browser exceptions or unhandled promises',"settingsPageErrors.length===0");
  console.log(JSON.stringify({passed:checks.filter(c=>c.passed).length,total:checks.length,output,mockOnly:true}));
 }catch(error){errors.push(String(error));throw error;}finally{await writeFile(`${output}/results.json`,JSON.stringify({checks,errors,mockOnly:true,realDeviceWrites:0,nativeWindowsAcceptance:false},null,2));client.close();}

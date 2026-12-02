@@ -5,6 +5,7 @@ import {qrImage} from './qr-image';
 export interface LoginPageProps {
   qrState:string;qr?:QrView;error?:AppError;
   startQr:()=>void;cancelQr:()=>void;
+  openDevices?:()=>void;
 }
 function qrIcon():SVGSVGElement {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 32 32');svg.setAttribute('aria-hidden','true');
@@ -30,5 +31,9 @@ export function loginPage(p:LoginPageProps):HTMLElement {
   if(p.qrState==='ready'||p.qrState==='loading')qr.append(button('取消登录','account-cancel',p.cancelQr));
   card.append(qr);
   if(p.error){const error=element('p','account-error',p.error.message);error.setAttribute('role','alert');card.append(error)}
+  if(p.openDevices){
+    const devices=element('nav','peripheral-login-rooms',button('设备','button button-secondary',p.openDevices));
+    devices.setAttribute('aria-label','设备');card.append(devices);
+  }
   content.append(card);root.append(art,content);return root;
 }

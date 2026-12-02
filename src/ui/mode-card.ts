@@ -3,7 +3,7 @@ import { controlHeading } from './control-heading';
 
 export interface ModeOption {
   label: string;
-  graphic: Node;
+  graphic?: Node;
   press?: () => void;
   selected?: boolean;
   ariaLabel?: string;
@@ -19,7 +19,8 @@ export function modeOptionButton(option: ModeOption): HTMLButtonElement {
   choice.setAttribute('aria-label', option.ariaLabel ?? option.label);
   if (option.selected !== undefined) choice.setAttribute('aria-pressed', String(option.selected));
   if (option.focusKey) choice.dataset.focusKey = option.focusKey;
-  choice.append(element('span', 'air-choice-symbol', option.graphic), element('span', 'air-choice-label', option.label));
+  if (option.graphic) choice.append(element('span', 'air-choice-symbol', option.graphic));
+  choice.append(element('span', 'air-choice-label', option.label));
   option.decorate?.(choice);
   return choice;
 }

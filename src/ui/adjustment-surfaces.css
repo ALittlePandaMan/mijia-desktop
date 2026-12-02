@@ -2,7 +2,16 @@
 .air-temperature-step { display:grid; place-items:center; flex-shrink:0; padding:0; height:var(--temperature-height,var(--device-track-height,44px)); width:var(--temperature-height,var(--device-track-height,44px)); border:0; border-radius:50%; background:var(--adjustment-track); color:var(--text-secondary,#888); }
 .air-temperature-step > .icon { width:66%; height:66%; stroke-width:2.3; }
 .air-temperature-track { position:relative; flex:1; min-width:0; height:var(--temperature-height,var(--device-track-height,44px)); }
-.air-temperature-current { position:absolute; left:16px; top:50%; transform:translateY(-50%); font-size:11px; line-height:16px; color:var(--temperature-value-color,var(--on-color,#fff)); pointer-events:none; }
+.air-temperature-current {
+ --temperature-value-color:var(--text-secondary,#777);
+ position:absolute; inset-inline:0; top:50%; transform:translateY(-50%); padding-inline-start:16px;
+ font-size:11px; line-height:16px; white-space:nowrap; pointer-events:none;
+ color:transparent; background:linear-gradient(to right,var(--on-color,#fff) 0 var(--fill,0%),var(--temperature-value-color) var(--fill,0%) 100%);
+ background-clip:text;
+}
+@media(forced-colors:active){
+ .air-temperature-current { color:CanvasText; background:none; }
+}
 .air-temperature-slider { --slider-fill-color:var(--adjustment-accent); appearance:none; display:block; min-width:0; width:100%; height:100%; margin:0; padding:0; border:0; border-radius:50px; background:linear-gradient(to right,var(--slider-fill-color) 0 var(--fill,0%),var(--adjustment-track) var(--fill,0%) 100%); cursor:pointer; }
 .air-temperature-step:disabled { opacity:.5; }
 .air-temperature-slider:disabled { background:var(--adjustment-disabled-track,var(--adjustment-track)); opacity:1; cursor:default; }

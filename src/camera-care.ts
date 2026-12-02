@@ -3,7 +3,7 @@ import {officialIcon,icon} from './icons';
 import {cameraDatePicker} from './ui/camera-date-picker';
 import {renderCameraWeek} from './ui/camera-week';
 import {button,element} from './ui/dom';
-import {deviceWait} from './ui/device-loading';
+import {deviceLoading} from './ui/device-loading';
 import type {DeviceContext} from './types';
 import {dismissOutsideMenu} from './ui/dialog-dismiss';
 import {dropdownMenu} from './ui/dropdown';
@@ -23,7 +23,7 @@ export class CameraCare {
  constructor(private read:(date:string)=>void,private play:(event:CareEvent)=>void,private thumbnail:(context:DeviceContext,date:string,eventId:string)=>Promise<string>){this.root.append(this.toolbar,this.week,this.list);}
  clear():void{this.dismissFilter(false);++this.epoch;this.context=undefined;this.events=[];this.queue=[];this.images.clear();this.requested.clear();this.observer?.disconnect();this.active='';this.playing=false;this.filter='全部事件';this.list.replaceChildren();}
  dismissFilter(focus=true):boolean{const close=this.closeFilter;close?.(focus);return !!close;}
- loading(context:DeviceContext,date:string):void {this.clear();this.context={...context};this.date=date;this.renderToolbar();this.list.replaceChildren(deviceWait(undefined,'事件记录'));}
+ loading(context:DeviceContext,date:string):void {this.clear();this.context={...context};this.date=date;this.renderToolbar();this.list.replaceChildren(deviceLoading('事件记录',true));}
  failure(message:string):void{this.list.replaceChildren(element('p','camera-browser-notice',message),button('重试','camera-care-retry',()=>this.read(this.date)));}
  update(report:CareReport):void{this.events=report.events;this.renderToolbar();this.renderList();if(report.reason)this.list.append(element('p','camera-browser-notice',report.reason));}
  select(id:string,playing:boolean):void {if(this.active===id&&this.playing===playing)return;this.active=id;this.playing=playing;this.renderSelection();}

@@ -71,7 +71,9 @@ function viewportSize(video:HTMLVideoElement,format:Options['format'],starting=f
  const width=video.clientWidth,height=video.clientHeight;
  if((!width||!height)&&!starting)return;
  const tile=video.closest('.monitor-tile'),grid=tile?.parentElement,fullscreen=document.fullscreenElement;
- const focused=format==='mpegts'&&(!tile||!grid||grid.querySelectorAll(':scope > .monitor-tile').length<=1||!!fullscreen&&tile.contains(fullscreen)&&fullscreen.contains(video));
+ const focused=format==='mpegts'&&(!tile||!grid||!tile.hasAttribute('data-off-page')&&(
+  grid.querySelectorAll(':scope > .monitor-tile:not([data-off-page])').length<=1||
+  !!fullscreen&&tile.contains(fullscreen)&&fullscreen.contains(video)));
  return previewViewport(width||1280,height||720,devicePixelRatio||1,focused);
 }
 

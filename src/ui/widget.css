@@ -24,13 +24,17 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 .widget-compact .device-card[data-card-size="small"] .device-artwork,.widget-compact .device-card[data-card-size="small"] .device-product-image{max-height:30px;}
 
 .widget-surface{width:100%;height:100%;transform-origin:0 0}
-.widget-placement .camera-card-tools .icon{scale:.68}
+.widget-placement .camera-card-tools{
+ --camera-tool-button-scale:.8;
+ --camera-disc-size:calc(var(--camera-tool-size) * var(--camera-tool-button-scale));
+}
+.widget-placement .camera-card-tools .icon{scale:calc(.68 / var(--camera-tool-button-scale))}
 
 /* The desktop hook measures the whole button. Animate its glyph inside that
    stationary hit area and use the native hover instead of synthetic CSS hover. */
 .desktop-widget-document .device-card .device-shortcut:is(:hover,:active){transform:none}
 @media(prefers-reduced-motion:no-preference){
  .widget-placement .device-shortcut>.icon{transition:scale var(--motion-medium) var(--ease-feedback)}
- .widget-placement[data-shortcut-hover] .device-shortcut:not(:disabled)>.icon{scale:.94}
+ .widget-placement .device-shortcut[data-widget-control-hover]:not(:disabled)>.icon{scale:.94}
  .widget-placement .device-shortcut:active:not(:disabled)>.icon{scale:.84}
 }

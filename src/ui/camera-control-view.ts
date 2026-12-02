@@ -4,7 +4,7 @@ import {button,element} from './dom';
 import {icon,officialIcon,type IconName} from '../icons';
 import {cameraQualityOptions,type CameraQualitySizes} from '../camera-quality';
 import type {CameraFeatures} from '../camera-types';
-import {monitorGridLayout,monitorPresets,type MonitorPreset} from '../monitor-layout';
+import {isMonitorWidescreen,monitorAspectRatio,monitorGridLayout,monitorPresets,type MonitorPreset} from '../monitor-layout';
 import type {MonitorHome} from '../types';
 import {dropdownMenu,type DropdownOption} from './dropdown';
 import {dismissOutsideMenu} from './dialog-dismiss';
@@ -71,12 +71,33 @@ function restoreCameraQualityFocus(menu:HTMLElement,options:ReturnType<typeof ca
 }
 export function monitorGridView():HTMLDivElement {return element('div','monitor-grid');}
 
+export function monitorToolsActivity(tile:HTMLElement){
+ const lifetime=new AbortController(),signal=lifetime.signal;
+ const idleMs=3000;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const hide=()=>{clearTimeout(timer);timer=undefined;tile.removeAttribute('data-tools-active');};
+ const show=(event:PointerEvent)=>{
+  if(event.pointerType==='touch')return;
+  clearTimeout(timer);
+  tile.toggleAttribute('data-tools-active',true);
+  timer=setTimeout(hide,idleMs);
+ };
+ tile.addEventListener('pointerenter',show,{signal});
+ tile.addEventListener('pointermove',show,{signal,passive:true});
+ tile.addEventListener('pointerdown',show,{signal});
+ tile.addEventListener('pointerleave',hide,{signal});
+ signal.addEventListener('abort',hide,{once:true});
+ return {hide,dispose:()=>lifetime.abort()};
+}
+
 export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset):void {
- const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile')];
+ const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile:not([data-off-page])')];
  const {columns,rows,cells}=monitorGridLayout(preset,tiles.map(tile=>tile.classList.contains('monitor-secondary-tile')));
  const bounds=wall.getBoundingClientRect(),horizontalGap=columns-1,verticalGap=rows-1;
- const tileWidth=Math.max(0,Math.min((bounds.width-horizontalGap)/columns,(bounds.height-verticalGap)/rows*16/9));
- const tileHeight=tileWidth*9/16;
+ // A nearly 16:9 window can use the entire single cell, including frame rounding.
+ const fillsWall=columns===1&&rows===1&&isMonitorWidescreen(bounds.width,bounds.height);
+ const tileWidth=fillsWall?bounds.width:Math.max(0,Math.min((bounds.width-horizontalGap)/columns,(bounds.height-verticalGap)/rows*monitorAspectRatio));
+ const tileHeight=fillsWall?bounds.height:tileWidth/monitorAspectRatio;
  grid.style.width=`${tileWidth*columns+horizontalGap}px`;
  grid.style.height=`${tileHeight*rows+verticalGap}px`;
  grid.style.gridTemplateColumns=`repeat(${columns},${tileWidth}px)`;

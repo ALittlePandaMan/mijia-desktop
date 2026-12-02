@@ -4,6 +4,7 @@ import type {Room} from '../types';
 import {button,element} from './dom';
 import {icon,officialIcon} from '../icons';
 import {dismissOnBackdrop} from './dialog-dismiss';
+import {deviceLoading} from './device-loading';
 const updates=new WeakMap<HTMLDialogElement,(scenes:readonly HomeScene[],rooms:readonly Room[],loading:boolean)=>void>();
 export function updateSceneShortcutPicker(dialog:HTMLDialogElement,scenes:readonly HomeScene[],rooms:readonly Room[],loading=false):void{
  updates.get(dialog)?.(scenes,rooms,loading);
@@ -27,7 +28,10 @@ export function sceneShortcutPicker(scenes:readonly HomeScene[],rooms:readonly R
    }
    list.append(section);
   }
-  if(!scenes.length)list.append(element('p','scene-picker-empty',loading?'正在获取自动化…':'暂无可添加的自动化'));
+  if(!scenes.length){
+   if(loading){const indicator=deviceLoading('自动化',true);indicator.classList.add('scene-picker-loading');list.append(indicator);}
+   else list.append(element('p','scene-picker-empty','暂无可添加的自动化'));
+  }
   list.scrollTop=scroll;count();
  };
  updates.set(dialog,render);render(scenes,rooms,loading);

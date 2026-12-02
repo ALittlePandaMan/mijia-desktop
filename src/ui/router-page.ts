@@ -3,7 +3,7 @@ import type {RouterPageProps as Props} from './router-page-props';
 import {routerSpeedReading} from '../router';
 import {button,element} from './dom';
 import {officialIcon} from '../icons';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {missingReadingText} from '../logic';
 function networkIllustration():SVGSVGElement {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 400 400');svg.setAttribute('aria-hidden','true');
@@ -16,7 +16,7 @@ export function routerPage(p:Props):HTMLElement {
  stage.append(page);page.dataset.presentationTemplate='router';page.dataset.routerView='home';page.dataset.routerLoading=String(s.loading);page.setAttribute('aria-busy',String(s.loading));
  const back=button('','page-icon-button',p.back,'back');back.setAttribute('aria-label','返回家庭');
  page.append(element('header','device-page-header',back,element('div','device-page-title',element('h2','',p.device.name))),body);
- if(p.device.online&&!r&&s.loading&&!p.panel){body.append(deviceWait(p.artwork,p.device.name,false));return deviceSurfaces(stage);}
+ if(p.device.online&&!r&&s.loading&&!p.panel){body.append(deviceLoading(p.device.name));return deviceSurfaces(stage);}
  const report=p.device.online&&!s.error&&r?.did===p.device.did&&r.model===p.device.model?r:undefined;
  const panel=p.device.online&&p.panel?.did===p.device.did&&p.panel.model===p.device.model?p.panel:undefined;
  const normal=report?.network==='ok';

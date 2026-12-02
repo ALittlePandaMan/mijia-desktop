@@ -60,6 +60,7 @@ use crate::{
     error::{AppError, Result},
     home_cards::{HomeCardEntry, HomeCardResult, HomeCardStatus},
     models::Device,
+    plugins::{PeripheralCard, PeripheralConnection, PluginHost, PERIPHERAL_CARD_PREFIX},
     state::AppState,
     widget_layout::{Geometry, Pin, Store},
 };
@@ -83,6 +84,8 @@ pub struct View {
     pub home_id: String,
     pub revision: u64,
     pub device: Option<Device>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) peripheral: Option<PeripheralCard>,
     pub card: Option<HomeCardEntry>,
     pub status: Option<HomeCardStatus>,
     pub presentation: Option<crate::home_cards::presentation::HomeCardPresentation>,
@@ -202,6 +205,9 @@ impl Widgets {
     }
     pub(crate) fn resource_changed(&self, label: &str, visible: bool) {
         if visible {
+            if !self.has_desktop_work() {
+                return;
+            }
             let homes: Vec<_> = self
                 .hosts
                 .lock()
@@ -339,6 +345,9 @@ impl Widgets {
                 if w.stopped.load(Ordering::Acquire) {
                     break;
                 }
+                if !w.has_desktop_work() {
+                    continue;
+                }
                 let pending = w.views.lock().unwrap().values().any(|v| {
                     v.home_id == home
                         && v.device.as_ref().is_some_and(|d| d.did == did)
@@ -358,13 +367,18 @@ impl Widgets {
         }
         let weak = Arc::downgrade(&widgets);
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(2));
+            let period = Duration::from_secs(2);
+            let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let Some(w) = weak.upgrade() else { break };
+                if w.stopped.load(Ordering::Acquire) {
+                    break;
+                }
                 let deadline = w.next_empty_host_deadline();
+                let has_work = w.has_desktop_work();
                 tokio::select! {
-                    _ = interval.tick() => {},
+                    _ = interval.tick(), if has_work => {},
                     _ = w.refresh_wake.notified() => {},
                     _ = w.host_expiry_changed.notified() => continue,
                     _ = async {
@@ -381,6 +395,7 @@ impl Widgets {
                 w.refresh_due().await;
             }
         });
+        widgets.wake();
         let restore = Arc::downgrade(&widgets);
         app.listen("wallpaper://reattached", move |_| {
             if let Some(w) = restore.upgrade() {
@@ -390,19 +405,18 @@ impl Widgets {
         Ok(())
     }
     fn active_pins(&self, scope: &str) -> Vec<Pin> {
-        let screens = platform::displays();
-        let store = self.store.lock().unwrap();
-        store
-            .layout
-            .pins
-            .values()
-            .filter(|p| {
-                p.scope == scope
-                    && store.layout.display(&p.geometry.monitor).enabled
-                    && screens.iter().any(|s| s.id == p.geometry.monitor)
-            })
-            .cloned()
-            .collect()
+        let mut pins: Vec<_> = {
+            let store = self.store.lock().unwrap();
+            store.layout.pins.values()
+                .filter(|p| p.scope == scope && store.layout.display(&p.geometry.monitor).enabled)
+                .cloned()
+                .collect()
+        };
+        if !pins.is_empty() {
+            let screens = platform::displays();
+            pins.retain(|pin| screens.iter().any(|screen| screen.id == pin.geometry.monitor));
+        }
+        pins
     }
     pub fn has_pins(&self) -> bool {
         self.scope
@@ -410,6 +424,16 @@ impl Widgets {
             .unwrap()
             .as_ref()
             .is_some_and(|s| !self.active_pins(s).is_empty())
+    }
+    fn has_desktop_work(&self) -> bool {
+        // Include saved pins on disconnected displays and other account scopes.
+        // Reconciliation must still be able to discover monitors and restore those pins.
+        let saved = !self.store.lock().unwrap().layout.pins.is_empty();
+        saved || !self.hosts.lock().unwrap().is_empty()
+    }
+
+    pub(crate) fn wake(&self) {
+        self.refresh_wake.notify_one();
     }
     fn next(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::AcqRel) + 1
@@ -643,8 +667,8 @@ impl Widgets {
             if let Err(error) = self.ensure_grid() {
                 let _ = self.app.emit_to("main", "desktop-widget-error", error);
             }
+            pins = self.active_pins(&scope);
         }
-        pins = self.active_pins(&scope);
         let ids: std::collections::HashSet<_> = pins.iter().map(|p| p.id.clone()).collect();
         self.views.lock().unwrap().retain(|id, _| ids.contains(id));
         let mut created = false;
@@ -682,7 +706,22 @@ impl Widgets {
         }
         Ok(())
     }
+    fn peripheral_pin(&self, pin: &Pin) -> Option<PeripheralCard> {
+        if !pin.did.starts_with(PERIPHERAL_CARD_PREFIX) {
+            return None;
+        }
+        let (plugin_id, model_id) = pin.fingerprint.strip_prefix("peripheral:")?.split_once(':')?;
+        let detected = self.app.try_state::<PluginHost>()
+            .and_then(|host| host.peripheral_card(&pin.did))
+            .filter(|card| card.plugin_id == plugin_id && card.model_id == model_id);
+        Some(detected.unwrap_or_else(|| PeripheralCard {
+            id: pin.did.clone(), plugin_id: plugin_id.into(), model_id: model_id.into(),
+            name: pin.name.clone(), connection: PeripheralConnection::Disconnected, has_battery: false, battery: None,
+        }))
+    }
+
     async fn create(&self, pin: &Pin) -> Result<()> {
+        let peripheral = self.peripheral_pin(pin);
         self.views
             .lock()
             .unwrap()
@@ -692,6 +731,7 @@ impl Widgets {
                 home_id: pin.home_id.clone(),
                 revision: self.next(),
                 device: None,
+                peripheral,
                 card: None,
                 status: None,
                 presentation: None,
@@ -724,12 +764,18 @@ impl Widgets {
             return Err(AppError::stale());
         }
         let scope = root.account_scope().await?;
-        let device = root
-            .context_devices()
-            .await?
-            .into_iter()
-            .find(|d| d.did == did)
-            .ok_or_else(AppError::stale)?;
+        let (name, fingerprint) = if did.starts_with(PERIPHERAL_CARD_PREFIX) {
+            let card = self.app.state::<PluginHost>().peripheral_card(&did).ok_or_else(AppError::stale)?;
+            (card.name, format!("peripheral:{}:{}", card.plugin_id, card.model_id))
+        } else {
+            let device = root.context_devices().await?.into_iter()
+                .find(|d| d.did == did).ok_or_else(AppError::stale)?;
+            let fingerprint = crate::widget_layout::device_fingerprint(&device);
+            (device.name, fingerprint)
+        };
+        if root.context_identity().await? != (home.clone(), generation) || root.account_scope().await? != scope {
+            return Err(AppError::stale());
+        }
         *self.scope.lock().unwrap() = Some(scope.clone());
         let exists = self
             .store
@@ -747,8 +793,8 @@ impl Widgets {
             scope: scope.clone(),
             home_id: home.clone(),
             did,
-            fingerprint: crate::widget_layout::device_fingerprint(&device),
-            name: device.name.clone(),
+            fingerprint,
+            name,
             geometry: Geometry::default(),
         };
         self.ensure_grid()?;
@@ -825,6 +871,7 @@ impl Widgets {
             return Err(error);
         }
         self.schedule_refresh(&scope, &home);
+        self.wake();
         let _ = self.app.emit_to("main", "desktop-widgets-changed", ());
         Ok(self.support().await)
     }
@@ -915,6 +962,44 @@ impl Widgets {
             key: retry_key.clone(),
             flights: &self.refresh_flights,
         };
+        let resources=self.app.state::<Arc<crate::resources::Resources>>();
+        let (peripherals, pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
+            .filter(|pin| pin.home_id == home && resources.card_visible(&pin.id))
+            .partition(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX));
+        if !peripherals.is_empty() && self.check_scope(scope).await.is_ok() {
+            let host = self.app.state::<PluginHost>();
+            let mut pending = peripherals.into_iter().peekable();
+            let read = |pin: Option<Pin>| async {
+                let pin = pin?;
+                let card = Box::pin(host.read_peripheral_card(&pin.did)).await;
+                Some((pin, card))
+            };
+            while pending.peek().is_some() {
+                let (a, b, c, d) = tokio::join!(read(pending.next()), read(pending.next()), read(pending.next()), read(pending.next()));
+                if self.check_scope(scope).await.is_err() {
+                    return;
+                }
+                for (pin, reading) in [a, b, c, d].into_iter().flatten() {
+                    if !resources.card_visible(&pin.id) || !self.store.lock().unwrap().layout.pins.contains_key(&pin.id) {
+                        continue;
+                    }
+                    let view = self.views.lock().unwrap().get(&pin.id).cloned();
+                    if let Some(mut view) = view {
+                        view.peripheral = reading.filter(|card| {
+                            pin.fingerprint.strip_prefix("peripheral:").and_then(|tag| tag.split_once(':'))
+                                == Some((card.plugin_id.as_str(), card.model_id.as_str()))
+                        }).or_else(|| self.peripheral_pin(&pin));
+                        view.revision = self.next();
+                        self.notify(view);
+                    }
+                }
+            }
+        }
+        if pins.is_empty() {
+            self.refresh_deadlines.lock().unwrap().entry(retry_key).or_default()
+                .success(self.started.elapsed().as_millis() as u64);
+            return;
+        }
         if self
             .failures
             .lock()
@@ -922,15 +1007,6 @@ impl Widgets {
             .get(&retry_key)
             .is_some_and(|(next, _)| *next > Instant::now())
         {
-            return;
-        }
-        let resources=self.app.state::<Arc<crate::resources::Resources>>();
-        let pins: Vec<_> = self
-            .active_pins(scope)
-            .into_iter()
-            .filter(|p| p.home_id == home && resources.card_visible(&p.id))
-            .collect();
-        if pins.is_empty() {
             return;
         }
         let revision = self.revision.load(Ordering::Acquire);
@@ -1001,6 +1077,7 @@ impl Widgets {
                 home_id: home.into(),
                 revision: 0,
                 device: None,
+                peripheral: None,
                 card: None,
                 status: None,
                 presentation: None,
@@ -1080,6 +1157,9 @@ impl Widgets {
         origin: String,
         pin_binding: Option<Pin>,
     ) -> Result<HomeCardResult> {
+        if did.starts_with(PERIPHERAL_CARD_PREFIX) {
+            return Err(AppError::stale());
+        }
         let scope = self.app.state::<AppState>().account_scope().await?;
         let context = self.context(&scope, home).await?;
         let (_, generation) = context.context_identity().await?;
@@ -1278,6 +1358,10 @@ impl Widgets {
         }
     }
     pub async fn open(&self, pin: &Pin, fullscreen: bool) -> Result<()> {
+        let peripheral = self.peripheral_pin(pin).map(|card| card.plugin_id);
+        if fullscreen && peripheral.is_some() {
+            return Err(AppError::stale());
+        }
         if fullscreen {
             let context = self.context(&pin.scope, &pin.home_id).await?;
             if pin.geometry.size != crate::preferences::CardSize::Large
@@ -1292,12 +1376,13 @@ impl Widgets {
             .emit_to(
                 "main",
                 "desktop-widget-open",
-                serde_json::json!({"homeId":pin.home_id,"did":pin.did,"fullscreen":fullscreen}),
+                serde_json::json!({"homeId":pin.home_id,"did":pin.did,"fullscreen":fullscreen,"pluginId":peripheral}),
             )
             .map_err(crate::app_settings::storage)
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.wake();
         platform::stop();
         let labels: Vec<_> = self.hosts.lock().unwrap().keys().cloned().collect();
         for label in labels {
@@ -1370,6 +1455,9 @@ pub async fn desktop_widget_viewport(
 impl Widgets {
     async fn large_available(&self, pin: &Pin) -> Result<bool> {
         self.check_scope(&pin.scope).await?;
+        if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) {
+            return Ok(false);
+        }
         let context = self.context(&pin.scope, &pin.home_id).await?;
         let (_, generation) = context.context_identity().await?;
         if !context.context_devices().await?.iter().any(|d|
@@ -1578,6 +1666,7 @@ pub async fn desktop_widget_open(
 #[tauri::command]
 pub async fn desktop_widget_switch_group(window:WebviewWindow,app:tauri::AppHandle,widget_id:String,group_id:String,on:bool,request_id:String,confirm_only:Option<bool>)->Result<crate::home_cards::switch_group::GroupResult>{
     let w=app.state::<Arc<Widgets>>();let pin=w.pin_for_window(&window,Some(&widget_id))?;w.check_scope(&pin.scope).await?;
+    if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) { return Err(AppError::stale()); }
     let context=w.context(&pin.scope,&pin.home_id).await?;let (_,generation)=context.context_identity().await?;
     if !context.context_devices().await?.iter().any(|d|d.did==pin.did&&crate::widget_layout::device_fingerprint(d)==pin.fingerprint){return Err(AppError::stale());}
     let result = context.control_switch_group(pin.home_id.clone(), generation, pin.did.clone(), group_id, on, request_id, confirm_only.unwrap_or(false)).await?;
@@ -1586,6 +1675,7 @@ pub async fn desktop_widget_switch_group(window:WebviewWindow,app:tauri::AppHand
 #[tauri::command]
 pub async fn desktop_widget_card_control(window:WebviewWindow,app:tauri::AppHandle,widget_id:String,change:crate::home_cards::presentation::CardControlChange)->Result<crate::home_cards::presentation::CardControlResult>{
     let w=app.state::<Arc<Widgets>>();let pin=w.pin_for_window(&window,Some(&widget_id))?;
+    if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) { return Err(AppError::stale()); }
     if pin.geometry.size!=crate::preferences::CardSize::Large {return Err(AppError::stale());}
     if !change.confirm_only&&w.views.lock().unwrap().get(&pin.id).is_none_or(|v|v.error.is_some()) {return Err(AppError::stale());}
     w.check_scope(&pin.scope).await?;
@@ -1796,6 +1886,8 @@ pub async fn desktop_widget_gesture(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InputRegion {
     kind: String,
+    #[serde(default)]
+    control_id: Option<u32>,
     x: f64,
     y: f64,
     width: f64,
@@ -1822,8 +1914,10 @@ pub async fn desktop_widget_regions(
         return Err(AppError::invalid("卡片输入区域无效。"));
     }
     let mut normalized = vec![];
+    let mut control_ids = std::collections::HashSet::new();
     for r in regions {
         if !["body", "control", "shortcut"].contains(&r.kind.as_str())
+            || r.control_id.is_some_and(|id| id == 0 || r.kind == "body" || !control_ids.insert(id))
             || ![r.x, r.y, r.width, r.height].iter().all(|v| v.is_finite())
             || r.x < 0.
             || r.y < 0.
@@ -1834,15 +1928,16 @@ pub async fn desktop_widget_regions(
         {
             return Err(AppError::invalid("卡片输入区域无效。"));
         }
-        normalized.push((
-            r.kind,
-            crate::widget_layout::PixelRect {
+        normalized.push(input_regions::Region {
+            kind: r.kind,
+            rect: crate::widget_layout::PixelRect {
                 x: r.x / width,
                 y: r.y / height,
                 width: r.width / width,
                 height: r.height / height,
             },
-        ));
+            control_id: r.control_id,
+        });
     }
     let physical = if let Some(r) = presentation {
         let hosts = w.hosts.lock().unwrap();

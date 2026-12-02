@@ -1,6 +1,7 @@
 //! WorkerW attachment is provided by the plugin. Exclusive mouse routing stays
 //! here: the plugin's raw-input forwarding cannot protect Explorer's icon cells.
 use super::*;
+use crate::desktop_widgets::input_regions::Regions;
 use crate::widget_layout::PixelRect;
 use sha2::{Digest, Sha256};
 use std::{
@@ -478,23 +479,29 @@ struct Target {
     radius: f64,
     input: isize,
     rect: RECT,
-    regions: Vec<(String, PixelRect)>,
+    regions: Regions,
 }
 impl Target {
     fn update_regions(
         &mut self,
-        regions: Vec<(String, PixelRect)>,
+        regions: Regions,
         presentation: Option<PixelRect>,
     ) -> bool {
         let rect = presentation.map_or(self.rect, physical_rect);
         let hover_changed = self.rect != rect
             || !self.regions
                 .iter()
-                .filter(|(kind, _)| kind == "shortcut")
-                .eq(regions.iter().filter(|(kind, _)| kind == "shortcut"));
+                .filter(|region| region.control_id.is_some())
+                .eq(regions.iter().filter(|region| region.control_id.is_some()));
         self.rect = rect;
         self.regions = regions;
         hover_changed
+    }
+
+    fn hovered_control(&self, point: POINT) -> Option<u32> {
+        self.regions.iter().rev().find_map(|region| {
+            region.control_id.filter(|_| region_hit(self, point, &region.rect))
+        })
     }
 }
 fn physical_rect(r: PixelRect) -> RECT {
@@ -681,7 +688,7 @@ fn desktop_list() -> Option<HWND> {
 pub fn set_regions(
     owner: &str,
     id: &str,
-    regions: Vec<(String, PixelRect)>,
+    regions: Regions,
     presentation: Option<PixelRect>,
 ) -> Result<()> {
     let state = STATE.get().ok_or_else(AppError::stale)?;
@@ -696,8 +703,7 @@ pub fn set_regions(
         .unwrap()
         .get_mut(&key)
         .is_some_and(|target| target.update_regions(regions, presentation));
-    // Showing the camera controls changes their click regions within the same
-    // card. Those regions cannot move the native hover target.
+    // Controls can appear under a stationary pointer as the card opens its tools.
     if hover_changed {
         wake(state);
     }
@@ -992,20 +998,27 @@ thread_local! {static CAPTURE:std::cell::RefCell<Option<(Target,u32,Option<Arc<N
 struct HoveredCard {
     owner: String,
     widget_id: String,
-    shortcut: bool,
+    control_id: Option<u32>,
 }
 
 impl HoveredCard {
-    fn contains_registered_point<'a>(
+    fn registered_target<'a>(
         &self,
         mut targets: impl Iterator<Item = &'a Target>,
         point: POINT,
-    ) -> bool {
-        targets.any(|target| {
+    ) -> Option<&'a Target> {
+        targets.find(|target| {
             target.owner == self.owner
                 && target.widget_id == self.widget_id
                 && target_hit(target, point)
         })
+    }
+
+    fn retain_control(&mut self, point: POINT, target: &Target) -> bool {
+        if target.hovered_control(point) == self.control_id {
+            return false;
+        }
+        self.control_id.take().is_some()
     }
 }
 
@@ -1020,28 +1033,27 @@ fn update_hover(state: &State, target: Option<&Target>, point: POINT) {
         }
     });
     let card = target.filter(|t| t.widget_id != "menu");
-    let shortcut = card.is_some_and(|t| t.regions.iter().any(|(kind, r)|
-        kind == "shortcut" && region_hit(t, point, r)));
+    let control_id = card.and_then(|target| target.hovered_control(point));
     if state.hover.send_if_modified(|previous| {
         // A rejected input route (such as a protected desktop icon) does
         // not change where the pointer is relative to its current card.
         if target.is_none() {
             if let Some(hovered) = previous.as_mut() {
                 let Ok(targets) = state.targets.try_lock() else { return false };
-                if hovered.contains_registered_point(targets.values(), point) {
-                    return std::mem::take(&mut hovered.shortcut);
+                if let Some(target) = hovered.registered_target(targets.values(), point) {
+                    return hovered.retain_control(point, target);
                 }
             }
         }
         let unchanged = match (previous.as_ref(), card) {
             (Some(old), Some(new)) => old.owner == new.owner
-                && old.widget_id == new.widget_id && old.shortcut == shortcut,
+                && old.widget_id == new.widget_id && old.control_id == control_id,
             (None, None) => true,
             _ => false,
         };
         if unchanged { return false; }
         *previous = card.map(|t| HoveredCard {
-            owner: t.owner.clone(), widget_id: t.widget_id.clone(), shortcut,
+            owner: t.owner.clone(), widget_id: t.widget_id.clone(), control_id,
         });
         true
     }) {
@@ -1246,8 +1258,8 @@ unsafe extern "system" fn mouse(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
         let mut native_request = None;
         let mut captured_sequence = None;
         if message == WM_LBUTTONDOWN && target.widget_id != "menu" {
-            let excluded = target.regions.iter().any(|(kind, r)| {
-                kind != "body" && region_hit(&target, event.pt, r)
+            let excluded = target.regions.iter().any(|region| {
+                region.kind != "body" && region_hit(&target, event.pt, &region.rect)
             });
             if !excluded && target.regions.is_empty() {
                 reject(state, 6);
@@ -1357,11 +1369,11 @@ pub fn install(app: tauri::AppHandle) {
             let next = hover_events.borrow_and_update().clone();
             let owner = next.as_ref().map(|card| card.owner.as_str());
             if let Some(old) = previous.as_deref().filter(|old| Some(*old) != owner) {
-                let _ = hover_app.emit_to(old, "desktop-widget-hover", serde_json::json!({"widgetId":null,"shortcut":false}));
+                let _ = hover_app.emit_to(old, "desktop-widget-hover", serde_json::json!({"widgetId":null,"controlId":null}));
             }
             if let Some(card) = &next {
                 let _ = hover_app.emit_to(card.owner.as_str(), "desktop-widget-hover",
-                    serde_json::json!({"widgetId":card.widget_id,"shortcut":card.shortcut}));
+                    serde_json::json!({"widgetId":card.widget_id,"controlId":card.control_id}));
             }
             previous = next.map(|card| card.owner);
         }
@@ -1555,18 +1567,18 @@ mod display_tests {
         let card = HoveredCard {
             owner: target.owner.clone(),
             widget_id: target.widget_id.clone(),
-            shortcut: false,
+            control_id: None,
         };
         let center = POINT { x: -404, y: 202 };
-        assert!(card.contains_registered_point(std::iter::once(&target), center));
+        assert!(card.registered_target(std::iter::once(&target), center).is_some());
         for outside in [POINT { x: -816, y: 202 }, POINT { x: -803, y: 43 }] {
-            assert!(!card.contains_registered_point(std::iter::once(&target), outside));
+            assert!(card.registered_target(std::iter::once(&target), outside).is_none());
         }
-        assert!(!card.contains_registered_point(std::iter::empty(), center));
+        assert!(card.registered_target(std::iter::empty(), center).is_none());
         let mirror = Target { owner: "other-host".into(), ..target.clone() };
-        assert!(!card.contains_registered_point(std::iter::once(&mirror), center));
+        assert!(card.registered_target(std::iter::once(&mirror), center).is_none());
         let moved = camera_target(PixelRect { y: 340., ..rect });
-        assert!(!card.contains_registered_point(std::iter::once(&moved), center));
+        assert!(card.registered_target(std::iter::once(&moved), center).is_none());
     }
 
     #[test]
@@ -1585,20 +1597,65 @@ mod display_tests {
     }
 
     #[test]
-    fn camera_control_regions_do_not_refresh_the_card_hover() {
+    fn visible_button_changes_refresh_hover_without_rechecking_unrelated_regions() {
+        use crate::desktop_widgets::input_regions::Region;
         let card = PixelRect { x: -804., y: 42., width: 800., height: 320. };
-        let body = ("body".into(), PixelRect { x: 0., y: 0., width: 1., height: 1. });
-        let control = ("control".into(), PixelRect { x: 0.45, y: 0.7, width: 0.1, height: 0.25 });
+        let body = Region {
+            kind: "body".into(),
+            rect: PixelRect { x: 0., y: 0., width: 1., height: 1. },
+            control_id: None,
+        };
+        let control = Region {
+            kind: "control".into(),
+            rect: PixelRect { x: 0.45, y: 0.7, width: 0.1, height: 0.25 },
+            control_id: None,
+        };
         let mut target = camera_target(card);
         target.regions.push(body.clone());
         assert!(!target.update_regions(vec![body.clone(), control.clone()], Some(card)));
         assert!(target.regions.contains(&control));
         assert!(!target.update_regions(vec![body.clone()], Some(card)));
         assert!(!target.regions.contains(&control));
-        let shortcut = ("shortcut".into(), control.1);
-        assert!(target.update_regions(vec![body.clone(), shortcut], Some(card)));
+        let button = Region { control_id: Some(3), ..control };
+        assert!(target.update_regions(vec![body.clone(), button.clone()], Some(card)));
+        assert!(!target.update_regions(vec![body.clone(), button], Some(card)));
         assert!(target.update_regions(vec![body.clone()], Some(card)));
         assert!(target.update_regions(vec![body], Some(PixelRect { x: card.x + 40., ..card })));
+    }
+
+    #[test]
+    fn stationary_button_hover_survives_a_rejected_route_but_cannot_switch_buttons() {
+        use crate::desktop_widgets::input_regions::Region;
+        let mut target = camera_target(PixelRect { x: -804., y: 42., width: 800., height: 320. });
+        target.regions = vec![
+            Region {
+                kind: "control".into(),
+                rect: PixelRect { x: 0.05, y: 0.65, width: 0.15, height: 0.25 },
+                control_id: Some(2),
+            },
+            Region {
+                kind: "control".into(),
+                rect: PixelRect { x: 0.45, y: 0.65, width: 0.15, height: 0.25 },
+                control_id: Some(3),
+            },
+        ];
+        let first = POINT { x: -704, y: 282 };
+        let second = POINT { x: -404, y: 282 };
+        assert_eq!(target.hovered_control(first), Some(2));
+        assert_eq!(target.hovered_control(second), Some(3));
+        assert_eq!(target.hovered_control(POINT { x: -404, y: 200 }), None);
+        let mut hover = HoveredCard {
+            owner: target.owner.clone(),
+            widget_id: target.widget_id.clone(),
+            control_id: Some(2),
+        };
+        for _ in 0..10 {
+            assert!(!hover.retain_control(first, &target));
+            assert_eq!(hover.control_id, Some(2));
+        }
+        assert!(hover.retain_control(second, &target));
+        assert_eq!(hover.control_id, None);
+        assert!(!hover.retain_control(second, &target));
     }
 
     fn screen(id: &str, x: i32, scale: f64) -> Display {

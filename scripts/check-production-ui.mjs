@@ -22,6 +22,7 @@ try {
       home_preferences: { cardSizes: {}, roomOrders: {}, hiddenDeviceIds: [], homeHiddenDeviceIds: [], monitor: { enabled: false, excludedDeviceIds: [] } },
       home_scenes: { ...snapshot, scenes: [] }, home_cards: { ...snapshot, cards: [], statuses: [] },
       home_card_presentations: { ...snapshot, presentations: [] },
+      desktop_bootstrap: { reveal: true, startupMonitorTicket: null },
       desktop_resource_snapshot: { version: 1, revision: 1, visible: true },
       desktop_widget_support: { supported: false, enabledDisplays: 0, pins: [] },
       application_settings: { scope: loggedIn ? 'fixture-account' : null, autostart: false, mcpStatus: { state: 'stopped' },
@@ -40,6 +41,10 @@ try {
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+        if (command === 'plugins_action') {
+          if (args.action.type === 'inventory' || args.action.type === 'open') return { installed: [], broken: [] };
+          if (args.action.type === 'catalog' || args.action.type === 'checkUpdates') return [];
+        }
         return Object.hasOwn(mocks, command) ? structuredClone(mocks[command]) : null;
       },
     };
@@ -47,8 +52,9 @@ try {
   const developerUi = `!!document.querySelector('.developer-mode,.account-developer-mode,[data-focus-key="developer-mode-entry"]') || /开发者模式|设备组件库/.test(document.querySelector('#app').innerText)`;
   for (const loggedIn of [false, true]) {
     const query = loggedIn ? '?signed-in' : '';
+    await browser.evaluate('window.previousReleaseFixture=true');
     await browser.call('Page.navigate', { url: `http://127.0.0.1:1421/${query}` });
-    await until(browser, `typeof window.openReleaseSettings==='function'&&!!document.querySelector('${loggedIn ? '.home-screen' : '.login-screen .login-action'}')`);
+    await until(browser, `!window.previousReleaseFixture&&typeof window.openReleaseSettings==='function'&&!!document.querySelector('${loggedIn ? '.home-screen' : '.login-screen .login-action'}')`);
     check(loggedIn ? 'Signed-in home has no development UI' : 'QR login has no development UI', !await browser.evaluate(developerUi));
     await browser.evaluate('openReleaseSettings()');
     await until(browser, '!!document.querySelector("[data-focus-key=app-autostart]")');

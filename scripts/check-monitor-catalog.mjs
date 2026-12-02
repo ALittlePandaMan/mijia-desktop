@@ -15,10 +15,16 @@ function cameraPackets(bytes,lensId){
  return packets;
 }
 const tagged=(packets,liveQuality,streamRevision=0)=>packets.map(packet=>({...packet,liveQuality,streamRevision}));
+const fixturePath=process.env.MIJIA_OFFLINE_CAMERA_TS;
+const packets=fixturePath?cameraPackets(await fs.readFile(fixturePath),0):[];
+const secondaryPath=process.env.MIJIA_OFFLINE_CAMERA_SECONDARY_TS;
+const secondaryPackets=secondaryPath?cameraPackets(await fs.readFile(secondaryPath),10):packets.map(packet=>({...packet,lensId:10}));
 
 function monitorFixture(label) {
  const main=label==='main',widget=label.startsWith('widget-'),scope='monitor-fixture-account';
  const search=new URLSearchParams(location.search);
+ const bootKey='fixture-monitor-boot:'+ (search.get('process')??'default');
+ let startupTicket=null;
  const homes=['a','b','empty'].map(id=>({id,name:'测试家庭 '+id,rooms:[],ownerId:'mock',shared:false}));
  const device=homeId=>({did:'camera-'+homeId,name:'测试摄像机 '+homeId,online:true,model:widget||homeId==='b'?'chuangmi.camera.068ac1':'xiaomi.camera.069a03',roomId:'',roomName:''});
  const airer={did:'airer-a',name:'晾衣机',online:true,model:'fixture.airer.test',roomId:'',roomName:''};
@@ -106,11 +112,25 @@ function monitorFixture(label) {
    }
    if(main){
     switch(command){
-     case 'desktop_silent_startup':return search.has('silent');
+     case 'desktop_bootstrap':{
+      const silent=search.has('silent');
+      const first=!search.has('startup')||sessionStorage.getItem(bootKey)!=='used';
+      if(search.has('startup'))sessionStorage.setItem(bootKey,'used');
+      startupTicket=first&&!silent&&search.has('startup')?'fixture-startup-ticket':null;
+      return {reveal:first&&!silent,startupMonitorTicket:startupTicket};
+     }
+     case 'desktop_cancel_startup_monitor':startupTicket=null;return;
+     case 'desktop_claim_startup_monitor':{
+      const allowed=!!startupTicket&&startupTicket===args.ticket;
+      startupTicket=null;return allowed;
+     }
      case 'session':return {loggedIn:fixture.loggedIn,region:'cn',userId:fixture.loggedIn?'monitor-fixture-user':null};
      case 'application_settings':return structuredClone({scope,autostart:false,mcpStatus:{state:'stopped'},update:status,settings,desktopOptions:desk});
      case 'change_desktop_option':desk[args.option]=args.enabled;return this.invoke('application_settings');
      case 'open_detached_monitor':
+      if(args.startupTicket&&search.has('deferred'))await new Promise(resolve=>{fixture.releaseStartup=resolve;});
+      if(args.startupTicket&&args.startupTicket!==startupTicket)return null;
+      startupTicket=null;
       if(!desk.monitorSeparateWindow&&!args.explicitTarget)return null;
       if(args.explicitTarget&&(args.target.scope!==scope||!args.target.allHomes&&args.target.homeId!==home))throw Error('Wrong monitor shortcut scope');
       if(fixture.monitorWindowFailure)throw {kind:'windowUnavailable',message:'无法打开监控窗口，请重试。',retryable:true};
@@ -199,7 +219,7 @@ function monitorFixture(label) {
   }
  };
  if(main&&(search.has('startup')||search.has('silent'))){
-  desk.monitorSeparateWindow=true;
+  desk.monitorSeparateWindow=!search.has('inline');
   settings.startupMonitor=true;
   settings.startupHome={scope,homeId:'a'};
  }
@@ -214,6 +234,29 @@ async function checkWindows(checks){
  const fullscreen=async(peer,expression)=>{
   await peer.call('Runtime.evaluate',{expression,userGesture:true,awaitPromise:true});
  };
+ const detailViewports=[
+  {viewport:[1280,720,1.5],size:[432,576],radius:'24px'},
+  {viewport:[1120,630,1],size:[378,504],radius:'24px'},
+  {viewport:[1080,648,1.5],size:[388.8,518.4],radius:'24px'},
+  {viewport:[720,980,1.5],size:[588,784],radius:'24px'},
+  {viewport:[719,720,1.5],size:[432,576],radius:'24px'},
+  {viewport:[600,980,1.5],size:[552,736],radius:'24px'},
+  {viewport:[599,720,1.5],size:[599,680],radius:'0px'},
+ ];
+ const setViewport=(peer,width,height,deviceScaleFactor=1.5)=>peer.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor,mobile:false});
+ const detailLayout=(peer,selector)=>peer.evaluate(`(async()=>{
+  const page=document.querySelector(${JSON.stringify(selector)});
+  await Promise.allSettled(page.getAnimations().map(animation=>animation.finished));
+  const {left,top,right,bottom,width,height}=page.getBoundingClientRect();
+  const frame=(page.closest('.monitor-wall')??page.parentElement).getBoundingClientRect();
+  const {borderRadius,boxShadow}=getComputedStyle(page);
+  return {width,height,borderRadius,boxShadow,withinViewport:left>=0&&top>=0&&right<=innerWidth&&bottom<=innerHeight,
+   centered:Math.abs(left+right-frame.left-frame.right)<.1&&Math.abs(top+bottom-frame.top-frame.bottom)<.1,
+   headerHeight:page.querySelector('.device-page-header').getBoundingClientRect().height,
+   backdrop:getComputedStyle(page.parentElement).backgroundColor};
+ })()`);
+ const sameLayout=(actual,expected)=>Object.entries(expected).every(([key,value])=>
+  typeof value==='number'?Math.abs(actual[key]-value)<.1:actual[key]===value);
  const verifyZoom=async(peer,selector,label)=>{
   const point=await peer.evaluate(`(() => {
    const host=document.querySelector(${JSON.stringify(selector)}),video=host.querySelector('video');
@@ -253,10 +296,7 @@ async function checkWindows(checks){
   await wheel(-300);
   await until(peer,'zoomFixture.picture.hasAttribute("data-camera-zoomed")');
  };
- const prepare=async(peer,label)=>{
-  await peer.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
-  return peer.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${monitorFixture.toString()})(${JSON.stringify(label)})`});
- };
+ const prepare=(peer,label)=>peer.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${monitorFixture.toString()})(${JSON.stringify(label)})`});
  const openSettings=async()=>{
   await client.evaluate('document.querySelector(".home-account").click()');
   await until(client,'!!document.querySelector(".account-menu-item")');
@@ -270,32 +310,24 @@ async function checkWindows(checks){
   await peer.evaluate('document.querySelector(".monitor-home-trigger").click()');
   await peer.evaluate(`document.querySelector('.monitor-home-menu button[value="${id}"]').click()`);
  };
- const titleOpacity=value=>`getComputedStyle(document.querySelector('.desktop-titlebar')).opacity==='${value}'`;
  const moveOverMonitorTitle=(peer,y)=>peer.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:100,y});
- const titleFade=async(peer,visible)=>{
-  const opacity=Number(visible);
-  await moveOverMonitorTitle(peer,visible?100:12);
-  await until(peer,titleOpacity(1-opacity));
-  await peer.evaluate(`(() => {
-   const bar=document.querySelector('.desktop-titlebar');
-   window.titleFadeResult=new Promise(resolve=>{
-    const listening=new AbortController();
-    const timeout=setTimeout(()=>{listening.abort();resolve(null);},2000);
-    bar.addEventListener('transitionend',event=>{
-     if(event.target!==bar||event.propertyName!=='opacity')return;
-     const style=getComputedStyle(bar);
-     listening.abort();clearTimeout(timeout);
-     resolve({duration:event.elapsedTime,delay:parseFloat(style.transitionDelay),opacity:Number(style.opacity)});
-    },{signal:listening.signal});
-   });
-  })()`);
-  await moveOverMonitorTitle(peer,visible?12:100);
-  const result=await peer.evaluate('window.titleFadeResult');
-  await until(peer,titleOpacity(opacity),10);
-  if(!result)console.error('No title bar opacity transition completed',{visible});
-  return !!result&&result.delay===0&&result.duration>0&&result.opacity===opacity;
- };
- await client.evaluate('localStorage.removeItem("mijia.last-home.v1:"+JSON.stringify(["cn","monitor-fixture-user"]))');
+ const windowedMonitorTitle=`(() => {
+  const bar=document.querySelector('.desktop-titlebar'),wall=document.querySelector('.monitor-wall');
+  const {height,bottom}=bar.getBoundingClientRect();
+  const bounds=wall.getBoundingClientRect();
+  return height>0&&getComputedStyle(bar).opacity==='1'&&bounds.top>=bottom
+   &&Math.abs(bounds.width*9-bounds.height*16)<1
+   &&Math.abs(bounds.left+bounds.right-innerWidth)<.1&&Math.abs(bounds.top+bounds.bottom-bottom-innerHeight)<.1;
+ })()`;
+ const fullscreenMonitorTitle=`(() => {
+  const bar=document.querySelector('.desktop-titlebar'),wall=document.querySelector('.monitor-wall');
+  const {top,bottom}=wall.getBoundingClientRect();
+  return getComputedStyle(bar).display==='none'&&top===0&&bottom===innerHeight;
+ })()`;
+ const enterMonitorFullscreen=peer=>peer.evaluate('[...document.querySelectorAll(".desktop-monitor-action")].find(button=>button.textContent==="全屏").click()');
+ const escapeMonitor=peer=>peer.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ await client.evaluate(`localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn','monitor-fixture-user']));
+  for(const id of ['first','new','deferred','inline'])sessionStorage.removeItem('fixture-monitor-boot:'+id);`);
  await prepare(client,'main');
  await client.call('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
  await client.call('Page.navigate',{url:address});
@@ -461,10 +493,6 @@ async function checkWindows(checks){
  await until(client,'monitorFixture.calls.some(c=>c.command==="camera_card_preview_read")');
  await check('preview requests only the active camera and shows its loading spinner',client,
   'monitorFixture.calls.find(c=>c.command==="camera_card_preview_open").args.target.did==="camera-a"&&!!document.querySelector(".camera-card-preview[data-preview-state=loading] .camera-card-spinner:not([hidden])")&&!document.querySelector(".camera-card-status:not([hidden]),.camera-card-cancel")');
- const fixturePath=process.env.MIJIA_OFFLINE_CAMERA_TS;
- const packets=fixturePath?cameraPackets(await fs.readFile(fixturePath),0):[];
- const secondaryPath=process.env.MIJIA_OFFLINE_CAMERA_SECONDARY_TS;
- const secondaryPackets=secondaryPath?cameraPackets(await fs.readFile(secondaryPath),10):packets.map(packet=>({...packet,lensId:10}));
  if(fixturePath){
   const spinnerSize=await client.evaluate(`(() => {
    const style=getComputedStyle(document.querySelector('.camera-card-spinner'));
@@ -552,6 +580,16 @@ async function checkWindows(checks){
  await until(client,'!document.querySelector(".camera-card-preview").inert');
  await check('foreground resource updates retain the camera and its grid card',client,
   'document.querySelector(".camera-card-preview")===beforeWakeCard&&beforeWakeCard.closest(".device-card")===beforeWakeShell');
+ await client.evaluate('document.querySelector(".camera-card-entry").click()');
+ await until(client,'!!document.querySelector(".app-shell > .device-stage > .page-camera")');
+ const ordinaryLayouts=[];
+ for(const {viewport} of detailViewports){
+  await setViewport(client,...viewport);
+  ordinaryLayouts.push(await detailLayout(client,'.app-shell > .device-stage > .page-camera'));
+ }
+ await setViewport(client,1280,800,1);
+ await client.evaluate('document.querySelector(".page-camera .page-icon-button").click()');
+ await until(client,'!document.querySelector(".page-camera")');
  await openSettings();
  await check('the independent window preference starts off',client,'document.querySelector("[data-focus-key=monitor-separate-window]").getAttribute("aria-checked")==="false"');
  await check('monitor settings starts with a separate dual-lens switch off',client,
@@ -567,8 +605,8 @@ async function checkWindows(checks){
  const child=await connect((await pages(9444)).find(page=>page.id===targetId));
  try{
   await child.call('Page.enable');
-  const viewport=(width,height)=>child.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1.5,mobile:false});
-  await viewport(1120,650);
+  const viewport=(...dimensions)=>setViewport(child,...dimensions);
+  await viewport(1120,670);
   await prepare(child,'monitor-fixture');
   await child.call('Page.navigate',{url:address+'/monitor.html'});
   await until(child,'document.querySelector(".monitor-tile")?.dataset.did==="camera-a"&&monitorFixture.calls.some(c=>c.command==="read_monitor_all")');
@@ -576,20 +614,58 @@ async function checkWindows(checks){
    'document.querySelector(".desktop-title-drag").textContent==="米家监控"&&monitorFixture.calls.some(c=>c.command==="create_monitor_all"&&c.args.dids.join()==="camera-a")&&!monitorFixture.calls.some(c=>["monitor_window","session","list_homes","select_home","application_settings"].includes(c.command))');
   await child.call('Page.bringToFront');
   await moveOverMonitorTitle(child,100);
-  await until(child,titleOpacity(0),10);
-  await check('detached wall uses the full viewport with the title bar hidden',child,
-   'document.querySelector(".monitor-wall").getBoundingClientRect().top===0&&getComputedStyle(document.querySelector(".desktop-titlebar")).opacity==="0"');
+  await check('the detached wall fills a 16:9 area below the visible title bar',child,
+   `${windowedMonitorTitle}&&document.querySelector('.monitor-wall').getBoundingClientRect().width===innerWidth`);
+  await viewport(1707,931);
+  await check('a maximized-shaped monitor fills the available height and paints both side margins black',child,`(() => {
+   const backdrop=document.body,backdropBounds=backdrop.getBoundingClientRect();
+   const {left,top,right,bottom}=document.querySelector('.monitor-wall').getBoundingClientRect();
+   const titleBottom=document.querySelector('.desktop-titlebar').getBoundingClientRect().bottom;
+   return ${windowedMonitorTitle}&&left>0&&right<innerWidth&&top===titleBottom&&bottom===innerHeight
+    &&backdropBounds.left===0&&backdropBounds.top===0&&backdropBounds.right>=innerWidth&&backdropBounds.bottom>=innerHeight
+    &&getComputedStyle(backdrop).backgroundColor==='rgb(0, 0, 0)';
+  })()`);
+  await viewport(1120,670);
+  await until(child,'document.querySelector(".monitor-tile").getBoundingClientRect().width===innerWidth');
+  const toolbarVisible=`(() => {
+   const tools=getComputedStyle(document.querySelector('.monitor-tile-tools'));
+   return tools.visibility==='visible'&&tools.opacity==='1'&&tools.pointerEvents==='auto';
+  })()`;
+  const nameOpacity=`getComputedStyle(document.querySelector('.monitor-tile .monitor-name')).opacity`;
+  const tilePointer=await child.evaluate(`(() => {
+   const tile=document.querySelector('.monitor-tile').getBoundingClientRect();
+   return {x:tile.left+tile.width/2,y:tile.top+tile.height/2};
+  })()`);
+  const moveOnTile=x=>child.call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y:tilePointer.y});
+  await moveOnTile(tilePointer.x);
+  await until(child,`${toolbarVisible}&&${nameOpacity}==='1'`,10);
+  await until(child,`getComputedStyle(document.querySelector('.monitor-tile-tools')).visibility==='hidden'`,25);
+  await check('the camera toolbar and device name hide while the pointer still rests inside the picture',child,
+   `document.querySelector('.monitor-tile').matches(':hover')&&!${toolbarVisible}&&${nameOpacity}==='0'`);
+  await moveOnTile(tilePointer.x+5);
+  await until(child,toolbarVisible,10);
+  await check('moving inside the same picture restores its camera toolbar and device name',child,
+   `${toolbarVisible}&&${nameOpacity}==='1'`);
+  await moveOverMonitorTitle(child,12);
+  await child.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await child.evaluate(`document.querySelector('.monitor-tile').focus()`);
+  await until(child,toolbarVisible,10);
+  await check('keyboard focus keeps the camera toolbar available',child,
+   `document.querySelector('.monitor-tile').matches(':focus-visible')&&${toolbarVisible}`);
+  await child.evaluate('document.activeElement?.blur()');
   const toolbarHeight=height=>'Math.abs(document.querySelector(".monitor-tile-tools").getBoundingClientRect().height-'+height+')<0.5';
   await check('the detached camera toolbar is 40 CSS pixels high at 150% display scale',child,toolbarHeight(40));
   await viewport(1120,260);
   await until(child,'document.querySelector(".monitor-tile").getBoundingClientRect().width<=480&&'+toolbarHeight(36));
+  await check('a wider window keeps the monitoring area centered at 16:9',child,windowedMonitorTitle);
   await check('narrow camera tiles use a 36-pixel toolbar even in a wide window',child,toolbarHeight(36));
   await viewport(720,500);
   await until(child,'innerWidth===720&&document.querySelector(".monitor-tile").getBoundingClientRect().width>480&&'+toolbarHeight(36));
   await check('the toolbar stays slim in a narrow window',child,toolbarHeight(36));
   await viewport(1120,650);
-  await check('entering the detached title bar starts an immediate fade in',child,String(await titleFade(child,true)));
-  await check('leaving the detached title bar starts an immediate fade out',child,String(await titleFade(child,false)));
+  await moveOverMonitorTitle(child,12);
+  await moveOverMonitorTitle(child,100);
+  await check('the detached title bar stays visible after the pointer leaves',child,windowedMonitorTitle);
   await check('the household selector remains in the detached title bar',child,
    'document.querySelector(".desktop-monitor-actions").lastElementChild.matches(".monitor-home-picker")');
   await check('the monitor title bar leaves the split preference in settings and gives the household menu space',child,`(() => {
@@ -667,8 +743,10 @@ async function checkWindows(checks){
    const boxes=[...document.querySelectorAll('.monitor-tile')].map(tile=>tile.getBoundingClientRect());
    return boxes.length===2&&boxes[0].left>=0&&boxes[0].top===boxes[1].top&&boxes[0].right<boxes[1].left&&boxes[1].right<=innerWidth;
   })()`);
-  await child.evaluate('[...document.querySelectorAll(".desktop-monitor-action")].find(button=>button.textContent==="全屏").click()');
+  await enterMonitorFullscreen(child);
   await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
+  await moveOverMonitorTitle(child,12);
+  await check('detached fullscreen hides the entire title bar and fills the window',child,fullscreenMonitorTitle);
   await child.evaluate('document.querySelector(".monitor-secondary-tile button[aria-label=画面全屏]").click()');
   await check('secondary lens can fill the fullscreen wall independently',child,`(() => {
    const secondary=document.querySelector('.monitor-secondary-tile[data-wall-fullscreen]'),box=secondary?.getBoundingClientRect();
@@ -680,8 +758,10 @@ async function checkWindows(checks){
   await child.evaluate('document.querySelector(".monitor-secondary-tile button[aria-label=退出画面全屏]").click()');
   if(packets.length)await check('leaving the fullscreen monitoring lens clears only its zoom',child,
    '!zoomFixture.picture.hasAttribute("data-camera-zoomed")&&zoomFixture.video.readyState>=2');
-  await child.evaluate('[...document.querySelectorAll(".desktop-monitor-action")].find(button=>button.textContent==="退出全屏").click()');
+  await escapeMonitor(child);
   await until(child,'!document.body.classList.contains("desktop-native-fullscreen")');
+  await moveOverMonitorTitle(child,100);
+  await check('Escape restores the detached title bar without hovering',child,windowedMonitorTitle);
   await until(child,'document.querySelector(".monitor-wall").dataset.columns==="1"&&!document.querySelector(".monitor-secondary-tile")');
   await check('merging the two pictures returns the same player and the previous inset selection',child,`(() => {
    const deck=document.querySelector('.camera-lens-deck');
@@ -689,16 +769,58 @@ async function checkWindows(checks){
     &&deck.dataset.dual==='true'&&deck.dataset.primaryLens==='10'&&!deck.querySelector('.camera-lens-swap').hidden
     &&monitorFixture.calls.filter(c=>c.command==='create_monitor_all').length===1&&!monitorFixture.calls.some(c=>c.command==='stop_monitor_all');
   })()`);
+  await viewport(...detailViewports[0].viewport);
   await child.evaluate(`monitorFixture.holdAuxiliary=true;
    document.querySelector('.monitor-tile').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+   window.detailEntered=document.querySelector('.monitor-detail .device-page-opening')?.classList.contains('motion-page-enter');
   `);
   await until(child,'typeof monitorFixture.releaseAuxiliary==="function"');
   await check('monitor detail waits for camera controls while preserving the existing stream',child,
    '!!document.querySelector(".monitor-detail[open] .device-page-opening .device-loading-dots")&&!document.querySelector(".monitor-detail .page-camera")&&monitorFixture.calls.filter(c=>c.command==="create_monitor_all").length===1');
+  await check('monitor detail opens with the shared device page animation',child,
+   'detailEntered===!matchMedia("(prefers-reduced-motion: reduce)").matches');
+  const loadingLayout=await detailLayout(child,'.monitor-detail .device-page-opening');
   await child.evaluate('monitorFixture.releaseAuxiliary();delete monitorFixture.releaseAuxiliary');
   await until(child,'!!document.querySelector(".monitor-detail[open] .page-camera")');
-  await child.evaluate('document.querySelector(".monitor-detail .page-icon-button").click()');
+  const monitorLayouts=[];
+  for(const view of detailViewports){
+   await viewport(...view.viewport);
+   monitorLayouts.push(await detailLayout(child,'.monitor-detail .page-camera'));
+  }
+  const matching=monitorLayouts.every((layout,index)=>{
+   const {size:[width,height],radius}=detailViewports[index];
+   return sameLayout(ordinaryLayouts[index],{width,height,borderRadius:radius,withinViewport:true})
+    &&sameLayout(layout,ordinaryLayouts[index]);
+  })&&sameLayout(loadingLayout,ordinaryLayouts[0]);
+  if(!matching)console.error('Ordinary, monitor and loading layouts:',JSON.stringify({ordinaryLayouts,monitorLayouts,loadingLayout}));
+  await check('both detail views use 80 percent height and a 3:4 ratio, and fill windows below 600 pixels',child,String(matching));
+  await check('both detail views center below the title bar, including while the monitor detail is loading',child,
+   String(loadingLayout.centered&&[...ordinaryLayouts,...monitorLayouts].every(layout=>layout.centered)));
+  await viewport(720,1280);
+  const tallLayout=await detailLayout(child,'.monitor-detail .page-camera');
+  await check('a tall monitor window constrains the detail to the available width at the same 3:4 ratio',child,
+   String(sameLayout(tallLayout,{withinViewport:true,centered:true,width:672,height:896})));
+  await viewport(720,405);
+  const compactLayout=await detailLayout(child,'.monitor-detail .page-camera');
+  await check('a short monitor window keeps the detail card within reach and scrolls its content',child,
+   `${sameLayout(compactLayout,{withinViewport:true,centered:true,width:243,height:324})}&&(() => {
+    const scroll=document.querySelector('.monitor-detail .device-page-scroll');
+    return scroll.clientHeight>0&&scroll.scrollHeight>scroll.clientHeight&&getComputedStyle(scroll).overflowY==='auto';
+   })()`);
+  await viewport(...detailViewports[0].viewport);
+  await child.evaluate('monitorFixture.emit("desktop-native-state",{fullscreen:true,minimized:false,visible:true})');
+  await until(child,fullscreenMonitorTitle);
+  const fullscreenLayout=await detailLayout(child,'.monitor-detail .page-camera');
+  await check('the detail card centers in the full image area when the title bar is hidden',child,
+   String(sameLayout(fullscreenLayout,{withinViewport:true,centered:true,width:432,height:576})));
+  await child.evaluate('monitorFixture.emit("desktop-native-state",{fullscreen:false,minimized:false,visible:true})');
+  await until(child,windowedMonitorTitle);
+  for(const type of ['mousePressed','mouseReleased']){
+   await child.call('Input.dispatchMouseEvent',{type,x:8,y:200,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1});
+  }
   await until(child,'!document.querySelector(".monitor-detail[open]")');
+  await check('the shared backdrop dismisses to the original monitoring player',child,
+   'document.activeElement?.matches(".monitor-tile")&&document.querySelector(".monitor-tile .camera-secondary-viewport video")===monitorFixture.splitVideos.secondary');
   if(packets.length){
    await child.evaluate('document.querySelector(".monitor-quality-button").click();document.querySelector(".monitor-quality-menu [data-quality=hd]").click()');
    await until(child,'document.querySelector(".monitor-quality-button").textContent==="高清"&&!document.querySelector(".monitor-quality-button").disabled');
@@ -715,10 +837,8 @@ async function checkWindows(checks){
   }
   await viewport(1120,650);
   await child.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-  await moveOverMonitorTitle(child,12);
-  await check('reduced motion shows the title bar without a transition',child,titleOpacity(1));
   await moveOverMonitorTitle(child,100);
-  await check('reduced motion hides the title bar without a transition',child,titleOpacity(0));
+  await check('reduced motion keeps the detached title bar visible in a window',child,windowedMonitorTitle);
   await child.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   await client.evaluate('document.querySelector("[data-focus-key=settings-back]").click()');
   await until(client,'!!document.querySelector(".home-title")');
@@ -790,10 +910,47 @@ async function checkWindows(checks){
   await client.call('Target.closeTarget',{targetId});
   await client.call('Page.bringToFront');
  }
- await client.call('Page.navigate',{url:address+'/?startup'});
+ await client.call('Page.navigate',{url:address+'/?startup&process=first'});
  await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 b")&&monitorFixture.calls.some(c=>c.command==="open_detached_monitor")');
  await check('configured startup monitors its saved home while restoring the main home independently',client,
-  'monitorFixture.calls.find(c=>c.command==="open_detached_monitor").args.target.homeId==="a"&&monitorFixture.calls.filter(c=>c.command==="select_home").every(c=>c.args.homeId==="b")');
+  'monitorFixture.calls.find(c=>c.command==="open_detached_monitor").args.target.homeId==="a"&&!!monitorFixture.calls.find(c=>c.command==="open_detached_monitor").args.startupTicket&&monitorFixture.calls.filter(c=>c.command==="select_home").every(c=>c.args.homeId==="b")');
+ await client.evaluate(`(() => {
+  const f=monitorFixture;window.beforeMonitorExit=document.querySelector('.home-screen');
+  f.emit('desktop-action','background');
+  f.emit('desktop-resource-state',{version:1,revision:2,visible:false,monitorBackground:true});
+  f.label=null;f.emit('desktop-monitor-window-changed',null);
+  f.emit('desktop-action','open');
+  f.emit('desktop-resource-state',{version:1,revision:3,visible:true,monitorBackground:false});
+ })()`);
+ await check('returning to the main window after exiting monitoring retains the home and does not reopen monitoring',client,`(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,150));
+  return document.querySelector('.home-screen')===beforeMonitorExit&&monitorFixture.label===null
+   &&monitorFixture.calls.filter(c=>c.command==='open_detached_monitor').length===1;
+ })()`);
+ await client.call('Page.reload');
+ await until(client,'!window.beforeMonitorExit&&document.querySelector(".home-title")?.textContent.includes("测试家庭 b")&&document.querySelector(".home-screen")?.dataset.localPreferencesReady==="true"&&!!document.querySelector(".device-card")');
+ await check('a replacement main document does not receive another startup monitor opening',client,
+  '!monitorFixture.calls.some(c=>["open_detached_monitor","monitor_window","plugin:window|show"].includes(c.command))&&monitorFixture.label===null');
+ await client.evaluate('monitorFixture.emit("desktop-action","monitor")');
+ await until(client,'monitorFixture.label==="monitor-fixture"');
+ await check('explicit monitoring can reopen after the startup ticket was consumed',client,
+  'monitorFixture.calls.filter(c=>c.command==="open_detached_monitor").length===1&&!monitorFixture.calls.find(c=>c.command==="open_detached_monitor").args.startupTicket');
+ await client.call('Page.navigate',{url:address+'/?startup&process=new'});
+ await until(client,'monitorFixture.label==="monitor-fixture"&&!!document.querySelector(".device-card")');
+ await check('a new app process honors the startup preference once',client,
+  'monitorFixture.calls.filter(c=>c.command==="open_detached_monitor").length===1');
+ await client.call('Page.navigate',{url:address+'/?startup&process=deferred&deferred'});
+ await until(client,'typeof monitorFixture.releaseStartup==="function"&&!!document.querySelector(".device-card")');
+ await client.evaluate('document.querySelector(".home-account").click();monitorFixture.releaseStartup()');
+ await check('user navigation cancels a delayed automatic monitor opening',client,`(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,150));
+  return monitorFixture.label===null&&!!document.querySelector('.account-menu')
+   &&monitorFixture.calls.some(c=>c.command==='desktop_cancel_startup_monitor');
+ })()`);
+ await client.call('Page.navigate',{url:address+'/?startup&process=inline&inline'});
+ await until(client,'!!document.querySelector(".monitor-wall .monitor-tile")');
+ await check('inline startup claims its ticket before showing monitoring',client,
+  'monitorFixture.calls.findIndex(c=>c.command==="desktop_claim_startup_monitor")<monitorFixture.calls.findIndex(c=>c.command==="create_monitor")&&monitorFixture.calls.find(c=>c.command==="desktop_claim_startup_monitor")?.args.ticket==="fixture-startup-ticket"');
  await client.call('Page.navigate',{url:address+'/?silent'});
  await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 b")&&monitorFixture.calls.some(c=>c.command==="home_preferences")');
  await check('silent startup suppresses both main window reveal and configured automatic monitoring',client,
@@ -815,9 +972,13 @@ async function checkWindows(checks){
   'document.querySelector(".monitor-tile")?.dataset.did==="camera-a"&&monitorFixture.calls.filter(c=>c.command==="select_home").every(c=>c.args.homeId==="b")');
  await client.evaluate('document.activeElement?.blur()');
  await moveOverMonitorTitle(client,100);
- await until(client,titleOpacity(0),10);
- const inlineEnter=await titleFade(client,true),inlineLeave=await titleFade(client,false);
- await check('the inline monitor uses the same immediate fade in and fade out',client,String(inlineEnter&&inlineLeave));
+ await check('the inline monitor reserves space for its visible title bar',client,windowedMonitorTitle);
+ await enterMonitorFullscreen(client);
+ await until(client,'document.body.classList.contains("desktop-native-fullscreen")');
+ await check('inline fullscreen hides the entire title bar and fills the window',client,fullscreenMonitorTitle);
+ await escapeMonitor(client);
+ await until(client,'!document.body.classList.contains("desktop-native-fullscreen")');
+ await check('Escape restores the inline monitor title bar',client,windowedMonitorTitle);
  await until(client,'document.querySelector(".monitor-wall").dataset.columns==="2"&&!!document.querySelector(".monitor-secondary-tile video")');
  await check('the inline wall applies the saved split to one camera connection',client,`(() => {
   const tiles=[...document.querySelectorAll('.monitor-tile[data-lens-id]')];
@@ -849,13 +1010,13 @@ async function checkWindows(checks){
   })()`;
   await check('the desktop camera preview uses the card radius to clip all four corners',widget,clippedCorners);
   await widget.evaluate(`(() => {
-   monitorFixture.emit('desktop-widget-hover',{widgetId:'camera-pin',shortcut:false});
+   monitorFixture.emit('desktop-widget-hover',{widgetId:'camera-pin',controlId:null});
    const preview=document.querySelector('.camera-card-preview');
    for(let i=0;i<10;i++)preview.dispatchEvent(new PointerEvent('pointerleave'));
   })()`);
   await check('desktop camera tools follow the native card hover rather than synthetic pointer exits',widget,
    'document.querySelector(".camera-card-preview").hasAttribute("data-hover")');
-  await widget.evaluate('monitorFixture.emit("desktop-widget-hover",{widgetId:null,shortcut:false})');
+  await widget.evaluate('monitorFixture.emit("desktop-widget-hover",{widgetId:null,controlId:null})');
   await check('the desktop camera hover clears after the native leave',widget,
    '!document.querySelector(".camera-card-preview").hasAttribute("data-hover")');
   await widget.evaluate('document.querySelector(".camera-card-play").click()');
@@ -882,12 +1043,12 @@ async function checkWindows(checks){
      &&getComputedStyle(document.querySelector('.camera-card-source')).opacity==='0';
    })()`);
    await check('the desktop camera overlay uses the same immediate fades',widget,
-    cameraOverlayFades("monitorFixture.emit('desktop-widget-hover',{widgetId:hovered?'camera-pin':null,shortcut:false})"));
+    cameraOverlayFades("monitorFixture.emit('desktop-widget-hover',{widgetId:hovered?'camera-pin':null,controlId:null})"));
    await check('the desktop overlay stays visible with a stationary pointer across native frames',widget,`(async()=>{
     const frame=await window.__TAURI_INTERNALS__.invoke('desktop_widget_snapshot');
     const camera=document.querySelector('.camera-card-preview');
     const tools=camera.querySelector('.camera-card-tools');
-    monitorFixture.emit('desktop-widget-hover',{widgetId:'camera-pin',shortcut:false});
+    monitorFixture.emit('desktop-widget-hover',{widgetId:'camera-pin',controlId:null});
     await Promise.all(tools.getAnimations().map(animation=>animation.finished));
     for(let revision=2;revision<=6;revision++){
      monitorFixture.emit('desktop-widget-host-state',{...frame,revision});
@@ -897,6 +1058,41 @@ async function checkWindows(checks){
          ||camera.dataset.previewState!=='playing'||getComputedStyle(tools).opacity!=='1')return false;
     }
     return getComputedStyle(tools.querySelector('button')).pointerEvents==='auto';
+   })()`);
+   await check('desktop camera tool circles shrink while their glyphs keep the same size',widget,`(()=>{
+    const tools=document.querySelector('.camera-card-tools');
+    const measure=()=>[...tools.querySelectorAll(':scope > button')].map(button=>{
+     const box=button.getBoundingClientRect(),glyph=button.querySelector('.icon').getBoundingClientRect();
+     return {width:box.width,height:box.height,glyph:Math.max(glyph.width,glyph.height)};
+    });
+    const compact=measure();
+    tools.style.setProperty('--camera-tool-button-scale','1');
+    const original=measure();
+    tools.style.removeProperty('--camera-tool-button-scale');
+    return compact.length===3&&compact.every((box,index)=>box.width>0&&Math.abs(box.width-box.height)<.1
+     &&Math.abs(box.width-original[index].width*.8)<.1&&Math.abs(box.glyph-original[index].glyph)<.1);
+   })()`);
+   await until(widget,`[...document.querySelectorAll('.camera-card-tools button')].every(button=>button.disabled||button.dataset.widgetControlId)`);
+   await check('each playing desktop camera button keeps its own native hover across WebView exits',widget,`(async()=>{
+    const tools=document.querySelector('.camera-card-tools');
+    const buttons=[...tools.querySelectorAll('button:enabled')];
+    if(buttons.length<2||new Set(buttons.map(button=>button.dataset.widgetControlId)).size!==buttons.length)return false;
+    const [first,second]=buttons;
+    const initial=getComputedStyle(first).backgroundColor;
+    const hover=button=>monitorFixture.emit('desktop-widget-hover',{widgetId:'camera-pin',controlId:button?Number(button.dataset.widgetControlId):null});
+    hover(first);
+    await Promise.all(first.getAnimations().map(animation=>animation.finished));
+    if(getComputedStyle(first).backgroundColor===initial)return false;
+    for(let frame=0;frame<4;frame++){
+     first.dispatchEvent(new PointerEvent('pointerleave'));
+     first.dispatchEvent(new MouseEvent('mouseleave'));
+     await new Promise(resolve=>setTimeout(resolve,70));
+     if(!first.hasAttribute('data-widget-control-hover')||getComputedStyle(first).backgroundColor===initial)return false;
+    }
+    hover(second);
+    if(first.hasAttribute('data-widget-control-hover')||!second.hasAttribute('data-widget-control-hover'))return false;
+    hover(null);
+    return !tools.querySelector('[data-widget-control-hover]')&&tools.closest('.camera-card-preview').hasAttribute('data-hover');
    })()`);
    await widget.evaluate(`(() => {
     monitorFixture.previewClosing=new Promise(resolve=>{monitorFixture.finishPreviewClose=resolve;});
@@ -1234,7 +1430,7 @@ try{
  await client.call('Emulation.setFocusEmulationEnabled',{enabled:true});
  await client.call('Page.navigate',{url:address+'/scripts/monitor-catalog-fixture.html'});
  await until(client,'typeof runMonitorChecks==="function"',600);
- const report=await client.evaluate('runMonitorChecks()');
+ const report=await client.evaluate(`runMonitorChecks(${JSON.stringify(secondaryPackets.map(packet=>({...packet,lensId:0})))})`);
  if(report.complete)try{await checkWindows(report.checks);}catch(error){report.complete=false;report.error=String(error);}
  await fs.mkdir(path.dirname(path.resolve(out)),{recursive:true});
  await fs.writeFile(out,JSON.stringify(report,null,2));

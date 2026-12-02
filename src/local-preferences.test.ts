@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cardSizeForRoom, localDevices, mergeVisibleOrder, moveDeviceIds, PreferenceOperations, projectPreferences, type LocalPreferences, type PreferenceChange } from './local-preferences';
+import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, moveDeviceIds, PreferenceOperations, projectPreferences, type LocalPreferences, type PreferenceChange } from './local-preferences';
 import type { Device, HomeCardEntry } from './types';
 
 const empty = (): LocalPreferences => ({hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}});
@@ -10,6 +10,12 @@ const tick = async (): Promise<void> => { for(let i=0;i<10;i++)await Promise.res
 const deferred = () => { let resolve!:(value:LocalPreferences)=>void,reject!:(reason:unknown)=>void;return {promise:new Promise<LocalPreferences>((yes,no)=>{resolve=yes;reject=no;}),resolve,reject}; };
 
 describe('本地显示与排序偏好',()=>{
+  it('只把没有保存位置的外设排在最前，并保留断开设备的混排位置',()=>{
+    const saved=['camera','keyboard','lamp','mouse'];
+    expect(mergeRoomCardOrder(['camera','lamp'],['mouse','keyboard'],[])).toEqual(['mouse','keyboard','camera','lamp']);
+    expect(mergeRoomCardOrder(['camera','lamp','new-lamp'],['mouse','new-keyboard'],saved)).toEqual(['new-keyboard','camera','lamp','mouse','new-lamp']);
+    expect(mergeRoomCardOrder(['camera','lamp'],['mouse','keyboard'],saved)).toEqual(saved);
+  });
   it('单独保存卡片尺寸不改锁定、房间顺序或自动化配置，恢复中卡时移除默认值',()=>{
     const original={...empty(),dragLocked:true,roomOrders:{r:['b','a']},sceneShortcuts:{r:{sceneIds:['task'],hiddenSceneIds:[]}}};
     const large=projectPreferences(original,{operation:'setCardSize',roomId:'r',did:'a',size:'large'});

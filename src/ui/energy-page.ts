@@ -8,7 +8,7 @@ import { button,element } from './dom';
 import {officialIcon} from '../icons';
 import { calendarPicker,type CalendarPickerState } from './history-detail';
 import { energyChart } from './history-chart';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 
 export interface EnergyView {
   selection:EnergySelection;data?:EnergyReport;loading:boolean;error?:AppError;panel?:DevicePanel;artwork?:()=>HTMLElement;
@@ -25,7 +25,7 @@ export function powerReading(panel:DevicePanel|undefined):{value:number|null;sou
   return {value:prop?.unit==='watt'&&typeof reading.value==='number'&&Number.isFinite(reading.value)&&reading.value>=0?reading.value/outletPowerDivisor(panel?.model??''):null,source:reading.source==='reported'&&prop?`功率为云端记录 · ${reportedTime(prop)}`:reading.source==='live'?'功率为本次直接读取':undefined};
 }
 export function energyEntrance(report:EnergyReport|undefined,panel:DevicePanel|undefined,hasHistory:boolean,loading:boolean,readingsOnly=false):HTMLElement {
-  const power=powerReading(panel),card=element('section','native-card outlet-energy-card reading-summary-card');
+  const power=powerReading(panel),card=element('section','native-card outlet-energy-card reading-summary-card device-control-unit');
   card.setAttribute('aria-label','用电信息');
   const consumption=meterProperty(panel,'power-consumption');
   const powerProperty=meterProperty(panel,'electric-power'),powerMetric=boundMetric(metric(power.value,'当前功率(W)'),powerProperty);
@@ -68,7 +68,7 @@ export function renderEnergyPage(props:EnergyView):HTMLElement{
   else {const date=button(dateText,'history-detail-date energy-date',()=>{const date=parseDateKey(props.selection.date);props.showPicker({month:new Date(date.getFullYear(),date.getMonth(),1),panel:props.selection.period==='month'?'month':'day'});});date.append(officialIcon('calendar:dropdown','history-date-arrow'));date.setAttribute('aria-label',props.selection.period==='week'?'选择统计结束日期':'选择统计月份');body.append(date);}
   const content=element('div','energy-chart-content');content.dataset.energyState=props.loading?'loading':props.error||props.data?.error?'error':'loaded';content.dataset.period=props.selection.period;content.dataset.date=props.selection.date;
   const error=props.error??props.data?.error;
-  if(props.loading&&!props.data)content.append(deviceWait(props.artwork,'电量统计'));
+  if(props.loading&&!props.data)content.append(deviceLoading('电量统计',true));
   else if(error||!props.data?.points.length){content.append(element('h3','','电量'),element('div','energy-placeholder',error?.message??(props.data?.complete===false?'统计记录未完整读取，请重试。':'暂无云端统计记录')));if(error?.retryable||!error&&props.data?.complete===false)content.append(button('重试','history-detail-retry',()=>props.select({...props.selection})));}
   else content.append(energyChart(props.data));body.append(content);
   page.setAttribute('aria-description',`${power.source}；用电统计来自小米云，缺测保留空白。`);page.setAttribute('aria-description',(page.getAttribute('aria-description')??''));

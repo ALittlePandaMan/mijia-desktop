@@ -1,6 +1,6 @@
 import {hasMediaFrame,mediaView} from '../media-surface';
 import {dismissOutsideMenu} from './dialog-dismiss';
-import {monitorTool,paintMonitorRecord,renderMonitorQuality} from './camera-control-view';
+import {monitorTool,monitorToolsActivity,paintMonitorRecord,renderMonitorQuality} from './camera-control-view';
 import {CameraPlayer,type CameraFrameNotice} from '../camera-page';
 import {captureCameraLens} from '../camera-lens-player';
 import {api} from '../api';
@@ -9,6 +9,7 @@ import {deviceSurfaces} from './device-surfaces';
 import type {DeviceContext} from '../types';
 import type {CameraEvent,CameraOperation} from '../camera-types';
 import type {MonitorRow,MonitorOperation} from '../monitor';
+import {isMonitorWidescreen} from '../monitor-layout';
 import type {CameraFeatures,CameraReply,SavedCameraMedia} from '../camera-types';
 import {normalizeError} from '../logic';
 import {DECODER_WAITING} from '../playback-error';
@@ -33,10 +34,11 @@ interface MonitorTileActions {
 export class Tile {
  private readonly openedAt=performance.now();
  readonly root=element('section','monitor-tile');readonly page:CameraPlayer;private viewKey='';private events:CameraEvent[]=[];private features?:CameraFeatures;private poster?:HTMLImageElement;
+ private toolsActivity=monitorToolsActivity(this.root);
  private zoom=new CameraFullscreenZoom(this.root,()=>this.isFullscreen&&this.root.contains(this.page.primaryVideo)?this.page.primaryVideo:undefined);
  private label=element('span','monitor-name');private state=element('div','monitor-state');private spinner=element('i','monitor-spinner');private text=element('span');private retry:HTMLButtonElement;
  private footer=element('div','monitor-tile-footer');
- private secondView?:{root:HTMLElement;label:HTMLElement;shot:HTMLButtonElement;record:HTMLButtonElement;fullscreen:HTMLButtonElement;zoom:CameraFullscreenZoom};
+ private secondView?:{root:HTMLElement;label:HTMLElement;shot:HTMLButtonElement;record:HTMLButtonElement;fullscreen:HTMLButtonElement;zoom:CameraFullscreenZoom;toolsActivity:ReturnType<typeof monitorToolsActivity>};
  private revision=-1;private failed=false;private disposed=false;
  private tools=element('div','monitor-tile-tools camera-toolbar-motion');private qualityMenu=element('div','monitor-quality-menu');private recordingMark=element('span','monitor-recording-mark','正在录制');
  private closeQualityListeners?:()=>void;
@@ -44,11 +46,31 @@ export class Tile {
  private pendingQuality?:string;private qualityWriting=false;private quality='sd';private qualities:CameraFeatures['qualities']=[];private recording=false;private busy=false;private actionEpoch=0;
  get blocksSuspension():boolean{return this.resourcePaused?this.protectedWork:this.recording||this.busy||this.qualityWriting||this.page.blocksSuspension;}
  private resourcePaused=false;
+ private presentationHidden=false;
  private playingElsewhere=false;
  get resourceIsPaused():boolean{return this.resourcePaused;}
  get protectedWork():boolean{return this.recording||this.busy||this.qualityWriting||this.page.controls.mode!=='live'||this.page.protectedWork;}
+ setPageVisible(visible:boolean):void {
+  const offPage=!visible;
+  if(this.root.hasAttribute('data-off-page')===offPage)return;
+  this.markOffPage(this.root,offPage);
+  if(this.secondView)this.markOffPage(this.secondView.root,offPage);
+  this.page.setMonitorHidden(this.presentationHidden||offPage);
+  if(offPage)this.hideQuality();
+  else if(!this.resourcePaused&&!this.failed){
+   // A hidden native video can already have data before its next paint callback.
+   if(hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
+   this.updateSecondaryFrame();
+  }
+ }
+ private markOffPage(view:HTMLElement,offPage:boolean):void{
+  view.toggleAttribute('data-off-page',offPage);view.inert=offPage;
+  if(offPage)(view===this.root?this.toolsActivity:this.secondView?.toolsActivity)?.hide();
+ }
  setResourcePaused(paused:boolean,presentationHidden=false):boolean{
-  this.page.setMonitorHidden(paused||presentationHidden);
+  this.presentationHidden=paused||presentationHidden;
+  if(this.presentationHidden){this.toolsActivity.hide();this.secondView?.toolsActivity.hide();}
+  this.page.setMonitorHidden(this.presentationHidden||this.root.hasAttribute('data-off-page'));
   if(paused&&this.protectedWork)return false;
   if(this.resourcePaused===paused)return this.resourcePaused;
   this.resourcePaused=paused;
@@ -166,14 +188,16 @@ export class Tile {
    root.addEventListener('keydown',event=>{
     if(event.key==='Enter'&&event.target===root&&!this.viewIsFullscreen(root)){event.preventDefault();this.actions.open();}
    });
-   root.append(element('div','monitor-tile-footer',label,tools));this.root.after(root);
+   root.append(element('div','monitor-tile-footer',label,tools));
+   this.markOffPage(root,this.root.hasAttribute('data-off-page'));this.root.after(root);
    const zoom=new CameraFullscreenZoom(root,()=>this.viewIsFullscreen(root)?this.page.monitorSecondaryVideo:undefined);
-   this.secondView={root,label,shot,record,fullscreen,zoom};
+   this.secondView={root,label,shot,record,fullscreen,zoom,toolsActivity:monitorToolsActivity(root)};
    this.root.dataset.lensId='0';
    this.page.setMonitorLensHost(root);
   }else{
    if(!this.secondView)return false;
    const root=this.secondView.root;
+   this.secondView.toolsActivity.dispose();
    this.secondView.zoom.close();
    const restoreFocus=!this.disposed&&root.contains(document.activeElement);
    if(document.fullscreenElement===root)void document.exitFullscreen().catch(()=>{});
@@ -182,10 +206,12 @@ export class Tile {
    this.secondView=undefined;delete this.root.dataset.lensId;
    if(restoreFocus)this.root.focus({preventScroll:true});
   }
-  if(this.root.dataset.playing==='true'&&!hasMediaFrame(this.page.primaryVideo)){
+  if(hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
+  else if(this.root.dataset.playing==='true'){
    delete this.root.dataset.playing;
    this.status('connecting');
   }
+  this.updateSecondaryFrame();
   this.updateLabels();this.updateButtons();this.fullscreenChanged();
   return true;
  }
@@ -319,13 +345,23 @@ export class Tile {
  }
  private onFrame({lensId,count}:CameraFrameNotice):void{
   if(this.disposed||this.failed||this.resourcePaused)return;
-  if(this.secondView&&lensId!==this.page.primaryLensId){this.updateSecondaryActions();return;}
+  if(this.secondView&&lensId!==this.page.primaryLensId){this.updateSecondaryFrame();return;}
+  if(lensId===this.page.primaryLensId)this.root.dataset.decodedFrames=String(count);
+  this.paintPrimaryFrame();
+ }
+ private updateSecondaryFrame():void{
+  if(!this.secondView)return;
+  const video=this.page.monitorSecondaryVideo,view=video&&mediaView(video);
+  this.secondView.root.toggleAttribute('data-monitor-widescreen',!!view&&isMonitorWidescreen(view.videoWidth,view.videoHeight));
+  this.updateSecondaryActions();
+ }
+ private paintPrimaryFrame():void{
   const data=this.root.dataset,ready=data.playing==='true';
   data.firstFrameMs??=(performance.now()-this.openedAt).toFixed(1);
   const view=mediaView(this.page.primaryVideo),width=String(view.videoWidth),height=String(view.videoHeight);
   const changed=data.videoWidth!==width||data.videoHeight!==height;
   if(changed){data.videoWidth=width;data.videoHeight=height;}
-  if(lensId===this.page.primaryLensId)data.decodedFrames=String(count);
+  this.root.toggleAttribute('data-monitor-widescreen',isMonitorWidescreen(view.videoWidth,view.videoHeight));
   if(!ready){data.playing='true';this.state.hidden=true;this.page.setMonitorDeviceUnavailable(false);}
   if(!ready||changed)this.updateButtons();
  }
@@ -349,7 +385,7 @@ export class Tile {
   if(unavailable){++this.actionEpoch;this.busy=false;this.qualityWriting=false;this.pendingQuality=undefined;this.recording=false;this.hideQuality();}this.updateButtons();
  }
  private fail():void {if(this.disposed||this.failed)return;this.failed=true;this.disposePlayer();this.status('error');this.root.dataset.decoderFailed='true';this.decoderFailed();}
- private disposePlayer():void{this.viewKey='';this.events=[];this.page.stop();delete this.root.dataset.playing;}
+ private disposePlayer():void{this.viewKey='';this.events=[];this.page.stop();delete this.root.dataset.playing;this.root.removeAttribute('data-monitor-widescreen');}
 
- dispose():void{this.disposed=true;++this.actionEpoch;this.hideQuality();clearCameraMediaToast(this.root);document.removeEventListener('fullscreenchange',this.fullscreenChanged);if(document.fullscreenElement===this.root)void document.exitFullscreen().catch(()=>{});this.setSplitLenses(false);this.zoom.close();this.disposePlayer();this.page.dispose();this.poster?.remove();this.root.remove();}
+ dispose():void{this.disposed=true;++this.actionEpoch;this.toolsActivity.dispose();this.hideQuality();clearCameraMediaToast(this.root);document.removeEventListener('fullscreenchange',this.fullscreenChanged);if(document.fullscreenElement===this.root)void document.exitFullscreen().catch(()=>{});this.setSplitLenses(false);this.zoom.close();this.disposePlayer();this.page.dispose();this.poster?.remove();this.root.remove();}
 }

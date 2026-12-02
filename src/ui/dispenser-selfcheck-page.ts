@@ -2,7 +2,7 @@ import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import type {Device,DevicePanel} from '../types';
 import {checkNext,checkPhase,checkState,checkSupported,checkTitles,type CheckOperation,type DispenserSelfCheck} from '../dispenser-selfcheck';
-import {button,element} from './dom';import {icon} from '../icons';import {deviceWait} from './device-loading';import {sterilizationState} from '../dispenser-sterilization';
+import {button,element} from './dom';import {icon} from '../icons';import {deviceLoading} from './device-loading';import {sterilizationState} from '../dispenser-sterilization';
 interface Props{device:Device;panel:DevicePanel;commands:DispenserSelfCheck;view:'selfcheck'|'selfcheck-history'|'selfcheck-report';cached:boolean;busy:boolean;artwork:()=>HTMLElement;back:()=>void;changed:()=>void;history:()=>void;report:()=>void;run:(operation:CheckOperation,expected:number[])=>void}
 const labels=['未检测','正常','异常','超时','检测中'];
 export function dispenserSelfCheckPage(p:Props):HTMLElement{
@@ -12,7 +12,7 @@ export function dispenserSelfCheckPage(p:Props):HTMLElement{
  if(p.view==='selfcheck'&&(phase==='idle'||phase==='report')){const history=button('','page-icon-button',p.history,'records');history.setAttribute('aria-label','检测记录');header.append(history);}page.append(header);
  const body=element('div','device-page-scroll dispenser-selfcheck-body');page.append(body);
  if(p.view==='selfcheck-history'){
-  if(c.recordsLoading&&!c.records)body.append(deviceWait(p.artwork,'检测记录',false));
+  if(c.recordsLoading&&!c.records)body.append(deviceLoading('检测记录'));
   else if(c.recordsError)body.append(element('p','native-unavailable',c.recordsError.message));
   else if(!c.records?.records.length)body.append(element('p','selfcheck-empty',c.records?.rejected?'记录格式无法确认，未显示。':'暂无数据'));
   else{for(const r of c.records.records){const b=button('','selfcheck-record',()=>{c.selected=r;p.report();});const date=new Date(r.time*1000);b.append(element('span','',Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'时间未知'),element('strong','',r.statuses.every(v=>v===1||v===2)?'检测完成':'检测失败'),icon('chevron'));body.append(b);}}

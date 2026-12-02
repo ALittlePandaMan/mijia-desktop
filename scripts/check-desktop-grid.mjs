@@ -152,6 +152,31 @@ try{
  await check('monitor clipping removes overlap from host transparent borders',"document.querySelector('#app').style.clipPath==='inset(4px)'");
  await client.evaluate("fixture.viewportCalls=fixture.calls.filter(c=>c.name==='desktop_widget_viewport').length;fixture.emit('desktop-widget-host-state',fixture.frame())");await delay(110);
  await check('reset frames confirm the viewport even when a host label is reused',"fixture.calls.filter(c=>c.name==='desktop_widget_viewport').length>fixture.viewportCalls");
+ await client.evaluate(`(()=>{
+  const card=structuredClone(fixture.cards[0]);
+  Object.assign(card,{gesture:null,interactive:true,preview:false,contentScale:1});
+  Object.assign(card.view,{id:'peripheral',device:null,card:null,status:null,peripheral:{
+   id:'@peripheral:'+'a'.repeat(64),pluginId:'mchose.hub',modelId:'g87-24g',name:'G87',connection:'connected',hasBattery:true,battery:81,
+  }});
+  fixture.peripheral=card;
+  fixture.emit('desktop-resource-state',{version:1,revision:60,visible:true,visibleCards:['peripheral'],refreshMs:30000});
+  fixture.emit('desktop-widget-host-state',{...fixture.frame(),cards:[card]});
+ })()`);
+ await until(client,"!!document.querySelector('[data-widget-id=peripheral] .peripheral-product-image')");
+ await check('pinned peripherals use shared cards and have no cloud shortcut',"document.querySelector('.peripheral-card h3').textContent==='G87'&&!document.querySelector('.peripheral-card .device-shortcut')");
+ await check('pinned peripherals show the wider product image and confirmed battery',`(()=>{
+  const card=document.querySelector('.peripheral-card'),art=card.querySelector('.peripheral-artwork'),image=art.firstElementChild;
+  return art.clientWidth>art.clientHeight*1.6&&image.clientWidth===art.clientWidth&&card.querySelector('.device-room').textContent==='已连接 | 81%';
+ })()`);
+ const updatePeripheral=state=>client.evaluate(`Object.assign(fixture.peripheral.view.peripheral,${JSON.stringify(state)});fixture.peripheral.view.revision++;fixture.emit('desktop-widget-host-state',{...fixture.frame(),cards:[fixture.peripheral]})`);
+ await client.evaluate("fixture.savedPeripheralImage=document.querySelector('.peripheral-product-image')");
+ await updatePeripheral({battery:0});
+ await until(client,"document.querySelector('.peripheral-card .device-room').textContent==='已连接 | 0%'");
+ await updatePeripheral({connection:'disconnected'});
+ await until(client,"!!document.querySelector('.peripheral-card.offline')");
+ await check('offline peripherals hide the previous battery and preserve the mounted device image',"fixture.savedPeripheralImage===document.querySelector('.peripheral-product-image')&&document.querySelector('.peripheral-card .device-room').textContent==='设备未连接'");
+ await client.evaluate("document.querySelector('.peripheral-card .device-card-open').click()");
+ await until(client,"fixture.calls.some(c=>c.name==='desktop_widget_open'&&c.args.widgetId==='peripheral')");
  await client.evaluate("document.querySelector('#app').style.clipPath='none'");
  await client.evaluate("(async()=>{const {desktopGridSettings}=await import('/src/ui/settings-desktop-grid.ts');document.querySelector('#app').replaceChildren(desktopGridSettings());})()");await until(client,"document.querySelectorAll('.settings-desktop-display').length===2");
  await check('screen selection and visual grid presets replace native selectors',"document.querySelectorAll('.settings-desktop-display').length===2&&document.querySelectorAll('.settings-desktop-preset').length===2&&!document.querySelector('select')");

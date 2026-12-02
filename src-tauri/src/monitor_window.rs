@@ -1,8 +1,31 @@
 //! The constraint exists only while the monitor wall owns the window.
+// Match --desktop-title-height in desktop-frame.css.
+pub(crate) const TITLE_HEIGHT: f64 = 40.;
+pub(crate) const MIN_WIDTH: f64 = 1080.;
+
+pub(crate) fn logical_height(width: f64) -> f64 {
+    TITLE_HEIGHT + (width * 9. / 16.).max(1.)
+}
+
+pub(crate) fn maximum_logical_width(work_width: f64, work_height: f64) -> f64 {
+    work_width.min((work_height - TITLE_HEIGHT) * 16. / 9.).max(1.)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn title_height_pixels(scale: f64) -> i32 {
+    (TITLE_HEIGHT * scale).round() as i32
+}
+
+#[cfg(any(windows, test))]
+fn client_height(width: i32, title_height: i32) -> i32 {
+    title_height + (f64::from(width) * 9. / 16.).round().max(1.) as i32
+}
+
 #[cfg(any(windows, test))]
 fn track_width(work_width: i32, work_height: i32, scale: f64) -> (i32, i32) {
-    let maximum = work_width.min((f64::from(work_height) * 16. / 9.).floor() as i32).max(1);
-    let minimum = ((720. * scale).ceil() as i32).clamp(1, maximum);
+    let content_height = work_height - title_height_pixels(scale);
+    let maximum = work_width.min((f64::from(content_height) * 16. / 9.).floor() as i32).max(1);
+    let minimum = ((MIN_WIDTH * scale).ceil() as i32).clamp(1, maximum);
     (minimum, maximum)
 }
 
@@ -22,7 +45,7 @@ mod platform {
         placement: Cell<WINDOWPLACEMENT>,
         previous: Cell<WNDPROC>,
     }
-    fn fitted_height(width: i32) -> i32 { (f64::from(width) * 9. / 16.).round().max(1.) as i32 }
+    unsafe fn scale(hwnd: HWND) -> f64 { f64::from(GetDpiForWindow(hwnd).max(96)) / 96. }
 
     unsafe fn monitor(rect: &RECT) -> Option<MONITORINFO> {
         let handle = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
@@ -39,8 +62,7 @@ mod platform {
 
     unsafe fn limits(hwnd: HWND, rect: &RECT, border: (i32, i32)) -> Option<(i32, i32)> {
         let work = monitor(rect)?.rcWork;
-        let scale = f64::from(GetDpiForWindow(hwnd).max(96)) / 96.;
-        Some(super::track_width(work.right - work.left - border.0, work.bottom - work.top - border.1, scale))
+        Some(super::track_width(work.right - work.left - border.0, work.bottom - work.top - border.1, scale(hwnd)))
     }
 
     unsafe fn fit_window(hwnd: HWND, entering: bool) {
@@ -52,13 +74,19 @@ mod platform {
         if (rect.left, rect.top, rect.right, rect.bottom) == (screen.left, screen.top, screen.right, screen.bottom) { return; }
         let work = info.rcWork;
         let (border_w, border_h) = border(hwnd, &rect);
-        let (min, max) = super::track_width(work.right - work.left - border_w, work.bottom - work.top - border_h,
-            f64::from(GetDpiForWindow(hwnd).max(96)) / 96.);
+        let scale = scale(hwnd);
+        let title_height = super::title_height_pixels(scale);
+        let (min, max) = super::track_width(work.right - work.left - border_w, work.bottom - work.top - border_h, scale);
         let current_width = rect.right - rect.left - border_w;
         let current_height = rect.bottom - rect.top - border_h;
-        if !entering && current_width <= max && current_height <= fitted_height(max) { return; }
-        let width = current_width.min((f64::from(current_height) * 16. / 9.).round() as i32).clamp(min, max);
-        let (width, height) = (width + border_w, fitted_height(width) + border_h);
+        let width = if entering {
+            current_width.min((f64::from(current_height - title_height) * 16. / 9.).round() as i32)
+        } else {
+            current_width
+        }.clamp(min, max);
+        let height = super::client_height(width, title_height);
+        if !entering && width == current_width && height == current_height { return; }
+        let (width, height) = (width + border_w, height + border_h);
         SetWindowPos(hwnd, std::ptr::null_mut(),
             rect.left.clamp(work.left, (work.right - width).max(work.left)),
             rect.top.clamp(work.top, (work.bottom - height).max(work.top)),
@@ -93,8 +121,9 @@ mod platform {
                 let (border_w, border_h) = border(hwnd, &rect);
                 if let Some((min, max)) = limits(hwnd, &rect, (border_w, border_h)) {
                     let track = &mut *(l as *mut MINMAXINFO);
-                    track.ptMinTrackSize = POINT { x: min + border_w, y: fitted_height(min) + border_h };
-                    track.ptMaxTrackSize = POINT { x: max + border_w, y: fitted_height(max) + border_h };
+                    let title_height = super::title_height_pixels(scale(hwnd));
+                    track.ptMinTrackSize = POINT { x: min + border_w, y: super::client_height(min, title_height) + border_h };
+                    track.ptMaxTrackSize = POINT { x: max + border_w, y: super::client_height(max, title_height) + border_h };
                 }
             }
             return result;
@@ -108,12 +137,13 @@ mod platform {
                 return CallWindowProcW(previous, hwnd, msg, w, l);
             };
             let vertical = w as u32 == WMSZ_TOP || w as u32 == WMSZ_BOTTOM;
+            let title_height = super::title_height_pixels(scale(hwnd));
             let width = if vertical {
-                (f64::from(r.bottom - r.top - border_h) * 16. / 9.).round() as i32
+                (f64::from(r.bottom - r.top - border_h - title_height) * 16. / 9.).round() as i32
             } else {
                 r.right - r.left - border_w
             }.clamp(min, max);
-            let height = fitted_height(width);
+            let height = super::client_height(width, title_height);
             if matches!(w as u32, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
                 r.left = r.right - width - border_w;
             } else {
@@ -191,6 +221,7 @@ mod platform {
 mod platform {
     use std::sync::Mutex;
     use tauri::{PhysicalPosition, PhysicalSize};
+    use super::{logical_height, maximum_logical_width, MIN_WIDTH, TITLE_HEIGHT};
     struct Saved {
         position: Option<PhysicalPosition<i32>>,
         size: PhysicalSize<u32>,
@@ -210,19 +241,25 @@ mod platform {
                 maximized: window.is_maximized().map_err(|e| e.to_string())?,
                 fullscreen: window.is_fullscreen().map_err(|e| e.to_string())?,
             };
+            let minimum_width = window.current_monitor().ok().flatten().map_or(MIN_WIDTH, |monitor| {
+                let work = monitor.work_area().size;
+                let scale = monitor.scale_factor();
+                MIN_WIDTH.min(maximum_logical_width(f64::from(work.width) / scale, f64::from(work.height) / scale))
+            });
             window
-                .set_min_size(Some(tauri::LogicalSize::new(720., 405.)))
+                .set_min_size(Some(tauri::LogicalSize::new(minimum_width, logical_height(minimum_width))))
                 .map_err(|e| e.to_string())?;
             if !state.maximized && !state.fullscreen {
                 let scale = window.scale_factor().map_err(|e| e.to_string())?;
+                let title_height = (TITLE_HEIGHT * scale).round();
                 let width = (state.size.width as f64)
-                    .min(state.size.height as f64 * 16. / 9.)
-                    .max(720. * scale)
+                    .min((state.size.height as f64 - title_height) * 16. / 9.)
+                    .max(minimum_width * scale)
                     .round() as u32;
                 window
                     .set_size(PhysicalSize::new(
                         width,
-                        (width as f64 * 9. / 16.).round() as u32,
+                        ((width as f64 * 9. / 16.).round() + title_height) as u32,
                     ))
                     .map_err(|e| e.to_string())?;
             }
@@ -265,8 +302,10 @@ pub async fn set(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), Str
 mod tests {
     #[test]
     fn monitor_track_fits_compact_high_dpi_work_area() {
-        assert_eq!(super::track_width(1366, 688, 2.), (1223, 1223));
-        assert_eq!(super::track_width(1920, 1040, 1.5), (1080, 1848));
-        assert_eq!(super::track_width(1440, 900, 1.25), (900, 1440));
+        assert_eq!(super::track_width(1366, 688, 2.), (1080, 1080));
+        assert_eq!(super::track_width(1920, 1040, 1.5), (1620, 1742));
+        assert_eq!(super::track_width(1440, 900, 1.25), (1350, 1440));
+        assert_eq!(super::track_width(1920, 1040, 1.), (1080, 1777));
+        assert_eq!(super::client_height(1680, super::title_height_pixels(1.5)), 1005);
     }
 }

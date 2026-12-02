@@ -8,8 +8,9 @@ import {listenResourceState} from './resource-events';
 import {HostFrames} from './host-frames';
 import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame} from './desktop-widgets';
+import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
 import {deviceCardView} from './ui/device-card-view';
+import {peripheralCard,updatePeripheralCard} from './ui/peripheral-card';
 import {CameraCard} from './ui/camera-card';
 import {liveCameraDriver} from './camera-card-source';
 import {monitorEligible} from './monitor';
@@ -36,8 +37,8 @@ const root=document.querySelector<HTMLElement>('#app')!,hostLabel=getCurrentWind
 const cards=new Map<string,LiveCard>();let disposed=false,revision=-1,frame=0,queue=new HostFrames(),menu:HTMLElement|undefined;
 const hintsLayer=element('div','widget-grid-hints');hintsLayer.setAttribute('aria-hidden','true');root.append(hintsLayer);
 let previewColorKey='';let hintKey='';const hintNodes=new Map<string,HTMLElement>();
-type WidgetHover={widgetId:string|null;shortcut:boolean};
-let hover:WidgetHover={widgetId:null,shortcut:false};
+type WidgetHover={widgetId:string|null;controlId:number|null};
+let hover:WidgetHover={widgetId:null,controlId:null},nextControlId=0;
 const resourceRevisions=new ResourceRevisions();let resource:ResourceState={version:1,revision:0,visible:true,refreshMs:30000};
 let viewportTimer:ReturnType<typeof setTimeout>|undefined,viewportBusy=false,viewportKey='';
 let viewportDirty=false;
@@ -85,6 +86,7 @@ class LiveCard {
  invalidateRegions(){++this.regionEpoch;this.regionKey='';this.regionAttempts=0;clearTimeout(this.regionRetry);this.regionRetry=undefined;this.scheduleRegions();}
  readonly root=element('div','widget-placement');private card?:HTMLElement;private view?:WidgetView;private interactive=false;
  private camera?:CameraCard;
+ private hoveredControl?:HTMLButtonElement;
  private shown=true;private regionFrame=0;private regionKey='';private regionRetry:ReturnType<typeof setTimeout>|undefined;private regionAttempts=0;
  private dead=false;private regionBusy=false;private regionDirty=false;private regionEpoch=0;private z?:number;private contentScale?:number;
  private baseWidth=240;private width=0;private height=0;private size?:string;private resizeAnimation?:Animation;private resizeFrozen=false;
@@ -160,13 +162,16 @@ class LiveCard {
   if(this.regionFrame||this.regionBusy)return;
   this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
    const box=this.card.getBoundingClientRect();if(!box.width||!box.height)return;
-   const regions:{kind:string;x:number;y:number;width:number;height:number}[]=[{kind:'body',x:0,y:0,width:box.width,height:box.height}];
+   const regions:WidgetInputRegion[]=[{kind:'body',x:0,y:0,width:box.width,height:box.height}];
    for(const node of this.card.querySelectorAll<HTMLElement>('.device-shortcut,.card-control:not(:has(.device-shortcut))')){
     const style=getComputedStyle(node);
     if(node.closest('[hidden]')||style.visibility==='hidden'||style.pointerEvents==='none')continue;
     const r=node.getBoundingClientRect(),x=Math.max(0,r.x-box.x),y=Math.max(0,r.y-box.y);
-    if(r.width&&r.height)regions.push({kind:node.matches('.device-shortcut')?'shortcut':'control',x,y,
-     width:Math.max(0,Math.min(r.width,box.width-x)),height:Math.max(0,Math.min(r.height,box.height-y))});
+    const width=Math.min(r.width,box.width-x),height=Math.min(r.height,box.height-y);
+    if(width<=0||height<=0)continue;
+    const controlId=node instanceof HTMLButtonElement&&!node.disabled
+     ?Number(node.dataset.widgetControlId??=String(++nextControlId)):undefined;
+    regions.push({kind:node.matches('.device-shortcut')?'shortcut':'control',x,y,width,height,controlId});
    }
    const presentation=this.root.getBoundingClientRect();const key=JSON.stringify([regions,presentation.x,presentation.y,presentation.width,presentation.height]);if(key===this.regionKey)return;
    const epoch=this.regionEpoch;
@@ -181,8 +186,14 @@ class LiveCard {
  }
  syncHover():void{
   const hovered=this.shown&&this.interactive&&!this.gesturing&&hover.widgetId===this.id;
-  this.root.toggleAttribute('data-shortcut-hover',hovered&&hover.shortcut);
   this.camera?.setHovered(hovered);
+  const controlId=hovered&&hover.controlId;
+  const next=typeof controlId==='number'&&Number.isInteger(controlId)
+   ?this.card?.querySelector<HTMLButtonElement>(`button[data-widget-control-id="${controlId}"]:enabled`)??undefined:undefined;
+  if(this.hoveredControl===next)return;
+  this.hoveredControl?.removeAttribute('data-widget-control-hover');
+  next?.setAttribute('data-widget-control-hover','');
+  this.hoveredControl=next;
  }
  private activate=(intent:HomeCardIntent)=>{closeMenu();const view=this.view,raw=view?.card;if(this.interactive&&view?.device&&!view.error&&raw?.enabled){if(raw.group){this.switchGroup.write(intent==='on');return;}this.operations.write(view.device.did,intent,cardReportedIntent(raw));}};
  private caption(view:WidgetView):string{const device=view.device!;const intents:DisplayIntent[]=[...this.switchGroup.displayIntents,...this.templateControls.confirmedCaption(view.status?.revision),...this.templateControls.displayIntents];const op=this.operations.get(device.did),binding=view.card?.binding;if(op?.pending&&binding&&['on','off'].includes(String(op.target)))intents.push({fieldId:`${binding.siid}:${binding.piid}`,value:op.target==='on',order:op.displayOrder??0});return cardCaption(device,device.roomName,view.status?[view.status]:[],projectCardStatus(view.status??undefined,intents));}
@@ -204,6 +215,23 @@ class LiveCard {
  }
  private render():void{
   if(!this.shown)return;
+  const peripheral=this.view?.peripheral;
+  if(peripheral&&this.view){
+   const size=cardSize(this.view.geometry.size);
+   if(!this.card||this.card.dataset.deviceId!==peripheral.id){
+    this.drag.dispose();this.press.clear();
+    this.card=peripheralCard({...peripheral,size,open:()=>{
+     if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.open(this.id).catch(report);
+    }});
+    this.press.bind(this.card,peripheral.id);this.drag.bind(this.card,report);
+    if(this.kind)this.drag.native('started',this.kind);
+    this.surface.replaceChildren(this.card);this.root.replaceChildren(this.surface);
+   }else{
+    updatePeripheralCard(this.card,peripheral.name,peripheral);
+   }
+   this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
+   return;
+  }
   const view=this.view;if(!view?.device){this.syncCamera();if(!this.card)this.root.replaceChildren(element('div','widget-unavailable',view?.error?.message??'正在加载设备'));else{this.card.classList.add('offline');const control=this.card.querySelector<HTMLButtonElement>('.device-shortcut');if(control)control.disabled=true;updateCardControls(this.card,undefined,()=>{},false);const caption=this.card.querySelector('.device-room');if(caption)caption.textContent='设备暂不可用';}return;}
   const device=view.device,raw=view.card??undefined,op=this.operations.display(device.did,raw?cardReportedIntent(raw):undefined);
   this.templateControls.setActive(this.shown&&this.interactive&&!view.error&&cardSize(view.geometry.size)==='large'&&!this.gesturing);

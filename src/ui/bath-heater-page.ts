@@ -3,7 +3,7 @@ import {bathGear,bathSelected,type BathHeaterState,type BathHeaterChange} from '
 import type {Device} from '../types';
 import {bathModeIcon,officialIcon} from '../icons';
 import {button,element} from './dom';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {deviceSurfaces} from './device-surfaces';
 import {modeCard,type ModeOption} from './mode-card';
 import {powerCard,roundPowerButton} from './power-button';
@@ -17,7 +17,7 @@ export function bathFrame(device:Device,goBack:()=>void){
 export function bathHeaterPage(p:{device:Device;state:BathHeaterState;back:()=>void}):HTMLElement{
  const s=p.state,r=s.report,{stage,page,body}=bathFrame(p.device,p.back);
  page.dataset.bathReady=String(!!r&&!s.error);page.dataset.bathPending=String(s.pending);page.setAttribute('aria-busy',String(s.loading||s.pending));
- if(!r){body.append(deviceWait(()=>element('span'),p.device.name,false));if(s.error)body.append(element('p','bath-error',s.error.message));return deviceSurfaces(stage);}
+ if(!r){body.append(deviceLoading(p.device.name));if(s.error)body.append(element('p','bath-error',s.error.message));return deviceSurfaces(stage);}
  const cold=r.mode.split('|').every(m=>['venting','coolwind'].includes(m));page.classList.toggle('bath-cold',cold);
  const labels:Record<string,string>={venting:'换气',coolwind:'吹风',warmwind:'暖风',fastwarm:'极速加热',fastdefog:'快速除雾',defog:'恒温除雾',drying:'智能干燥'};
  const running=r.mode!=='bh_off',hero=element('div','bath-hero');

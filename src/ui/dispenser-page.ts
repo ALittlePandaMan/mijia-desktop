@@ -6,7 +6,7 @@ import {missingReadingText} from '../logic';
 import {waterHeatingBindings} from '../water-heating';
 import type {Device,DevicePanel} from '../types';
 import {DispenserCommands,settingChoices,volumeChoices,volumeText,modeNameError,type DispenserMode,type DispenserView,type DispenserChange,type DispenserPicker} from '../dispenser';
-import {element,button} from './dom';import {icon,officialIcon} from '../icons';import {deviceWait} from './device-loading';import {purifierWheel} from './purifier-wheel';
+import {element,button} from './dom';import {icon,officialIcon} from '../icons';import {deviceLoading} from './device-loading';import {purifierWheel} from './purifier-wheel';
 interface Props {device:Device;panel:DevicePanel;view:DispenserView;commands:DispenserCommands;cached:boolean;busy:boolean;artwork:()=>HTMLElement;back:()=>void;navigate:(v:DispenserView)=>void;changed:()=>void;change:(c:DispenserChange)=>Promise<boolean>;refresh:()=>void;compatibility:()=>void;error?:string}
 const clone=(m:DispenserMode[])=>structuredClone(m);
 const settingLabels={childLock:'童锁',screen:'自动熄屏',defaultMode:'默认出水模式'}as const;
@@ -77,7 +77,7 @@ export function dispenserPage(p:Props):HTMLElement {
  if(p.cached||!p.device.online||p.device.sharedReadOnly)describeOperation(page,p.cached?'正在读取当前设置…':!p.device.online?'设备离线，暂不能修改设置。':'此共享设备只有查看权限。');
  describeOperation(page,p.commands.message||p.error);
  
- if(p.commands.opening.showing)page.append(element('div','dispenser-pending',deviceWait(p.artwork,p.device.name,false)));
+ if(p.commands.opening.showing)page.append(element('div','dispenser-pending',deviceLoading(p.device.name)));
  if(v.discard){const exit=()=>p.navigate(v.page==='cups'?{page:'mode',modeId:v.modeId}:{page:'home'});page.append(dialog('更改尚未保存，仍要退出？',[],[button('取消','',()=>{v.discard=false;p.changed();}),button('确定','',exit)],()=>{v.discard=false;p.changed();}));}
  if(v.picker){const picker=v.picker,closePicker=()=>{v.picker=undefined;p.changed();},content:HTMLElement[]=[],label=picker.kind==='setting'?settingLabels[picker.field]:picker.kind==='name'?'模式名称':picker.kind==='temperature'?'温度设置':'出水杯量';
   const ok=button('确定','',()=>{if(blocked)return;v.picker=undefined;if(picker.kind==='setting')void p.change({operation:'setting',field:picker.field,expected:picker.expected,value:picker.value});else if(picker.kind==='name')patchMode({name:picker.value});else if(picker.kind==='temperature')patchMode({temperature:picker.value});else if(editing){const volumes=[...editing.volumes];if(picker.add)volumes.push(picker.value);else volumes[picker.index??0]=picker.value;patchMode({volumes});}p.changed();});ok.disabled=blocked;

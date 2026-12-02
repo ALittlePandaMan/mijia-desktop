@@ -3,7 +3,7 @@ import type {Device} from '../types';
 import {televisionLabels,type TelevisionRole} from '../television';
 import {icon,officialIcon} from '../icons';
 import {button,element} from './dom';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {deviceSurfaces} from './device-surfaces';
 import {notice} from './notice';
 
@@ -37,7 +37,7 @@ export function remoteControlPage(p:RemotePageProps):HTMLElement{
   const page=element('section','device-page page-ir-remote',header,body);
   page.dataset.presentationTemplate=p.template;
   page.dataset.visualAdapter='media-remote';
-  if(p.loading)body.append(deviceWait(undefined,p.device.name,false));
+  if(p.loading)body.append(deviceLoading(p.device.name));
   else if(p.error){
     const failure=notice({tone:'error',title:p.error});
     if(p.retry)failure.append(button('重试','button button-small button-secondary',p.retry));

@@ -24,7 +24,7 @@ interface DragCallbacks {
   preview: (ids: string[]) => void;
   ended: () => void;
   arranging?: () => boolean;
-  order?: () => readonly string[];
+  order?: (grid: HTMLElement) => readonly string[];
   requireHold?: boolean;
   heldTouch?: (id: string, x: number, y: number) => void;
 }
@@ -39,6 +39,7 @@ export class DeviceDrag {
   private cards(grid:HTMLElement):HTMLElement[]{return visualCards(grid,this.surface.card);}
   private id(card:HTMLElement):string{return this.surface.id==='deviceId'?deviceGridCardId(card):card.dataset.sceneId!;}
   get active(): boolean { return !!this.state?.started || !!this.landing; }
+  get tracking(): boolean { return !!this.state || !!this.landing; }
   get dragging(): boolean { return !!this.state?.started; }
   /** A released pointer must not block a new action while the card lands. */
   settleLanding(): boolean {
@@ -67,13 +68,13 @@ export class DeviceDrag {
   }
   moveByKeyboard(card: HTMLElement, target: string): void {
     const grid = card.closest<HTMLElement>(this.surface.grid); if (!grid || this.active) return;
-    const original=this.callbacks.order?.()??this.cards(grid).map(c=>this.id(c));
+    const original=this.callbacks.order?.(grid)??this.cards(grid).map(c=>this.id(c));
     const side=original.indexOf(target)<original.indexOf(this.id(card))?'before':'after';
     const ids=this.surface.id==='deviceId'?insertCardIds(original,this.id(card),target,side):moveDeviceIds(original,this.id(card),target);
     if (ids && this.callbacks.begin(this.id(card))) this.order(grid, ids, true, true);
   }
   bind(card: HTMLElement, id: string, locked: boolean): void {
-    if(id!==homeMonitorCardId)card.dataset[this.surface.id] = id;
+    if(id!==homeMonitorCardId&&!card.dataset.layoutId)card.dataset[this.surface.id] = id;
     card.dataset.dragLocked = String(locked);
     card.addEventListener('dragstart', event => event.preventDefault());
     if (locked) return;
@@ -122,7 +123,7 @@ export class DeviceDrag {
       if(!state.card.hasPointerCapture(state.pointer)&&state.card.isConnected)try{state.card.setPointerCapture(state.pointer);}catch{/* The release event can also settle a short drag. */}
     }
     if(!this.callbacks.begin(state.id,true))return;
-    state.original=[...(this.callbacks.order?.()??state.original)];
+    state.original=[...(this.callbacks.order?.(state.grid)??state.original)];
     clearTimeout(state.timer);
     state.started = true; state.card.dataset.interacting = 'true';
     state.scrollTop = state.viewport?.scrollTop ?? 0;

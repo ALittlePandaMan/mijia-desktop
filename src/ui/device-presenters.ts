@@ -11,7 +11,7 @@ import {deviceChoiceLabel,deviceServiceLabel,deviceUnit} from '../device-labels'
 import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,type SimpleClimateCategory} from '../environment-controls';
 import {historyExtremes,sensorHistorySlots} from '../history';
 import {historyChart,sensorHistoryEntry} from './history-chart';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {productHeader} from './product-header';
 import {switchPolicy} from '../switch-mode';
 import {renderLightColor} from './light-color';
@@ -209,6 +209,13 @@ export function renderStatusReadingsPage(this:DevicePresenterHost, device:Device
 
 export function renderTemperatureHumidityPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const view = element('div', 'sensor-page-content');
+    const readings=renderTemperatureHumidityReadings.call(this,device);
+    if(readings)view.append(readings);
+    if(panelLayout(device,this.panel)==='temperature-humidity-sensor')view.append(renderTemperatureHumidityHistory.call(this));
+    return view;
+}
+
+export function renderTemperatureHumidityReadings(this: DevicePresenterHost, device: Device): HTMLElement|undefined {
     const metrics=element('div','sensor-hero-metrics');
     const supplemental=element('div','sensor-hero-readings');
     for(const {metric,label,unit,...props} of sensorDetailReadings('temperature-humidity-sensor',this.panel)){
@@ -220,9 +227,11 @@ export function renderTemperatureHumidityPage(this: DevicePresenterHost, device:
       (primary?metrics:supplemental).append(reading);
     }
     if(metrics.childElementCount||supplemental.childElementCount)
-      view.append(element('div','sensor-hero',metrics,supplemental.childElementCount?supplemental:null));
-    if(panelLayout(device,this.panel)!=='temperature-humidity-sensor')return view;
-    const card = element('section', 'sensor-history-card');
+      return element('div','sensor-hero',metrics,supplemental.childElementCount?supplemental:null);
+}
+
+export function renderTemperatureHumidityHistory(this: DevicePresenterHost): HTMLElement {
+    const card = element('section', 'sensor-history-card device-control-unit');
     card.dataset.historyState = this.historyLoading ? 'loading' : this.historyError ? 'error' : 'loaded';
     if (this.sensorHistory) card.dataset.fetchedAt = String(this.sensorHistory.fetchedAt);
     const displayedHistory = sensorHistorySlots(this.sensorHistory);
@@ -230,13 +239,12 @@ export function renderTemperatureHumidityPage(this: DevicePresenterHost, device:
       const channel = this.sensorHistory?.channels.find(channel => channel.name === name);
       const slots = displayedHistory[name];
       const message = this.historyError?.message ?? channel?.error ?? (!historyExtremes(slots) ? '暂无云端记录' : undefined);
-      const content=this.historyLoading&&!this.sensorHistory?deviceWait(()=>this.deviceArtwork(device),'历史数据'):message ? element('div', 'sensor-history-placeholder', message) : historyChart(slots, unit, precision);
+      const content=this.historyLoading&&!this.sensorHistory?deviceLoading('历史数据',true):message ? element('div', 'sensor-history-placeholder', message) : historyChart(slots, unit, precision);
       card.append(sensorHistoryEntry(title,content));
     }
     card.setAttribute('aria-description','显示最近24小时的云端记录；暂不含蓝牙设备内历史。');
-    view.append(card);
-    return view;
-  }
+    return card;
+}
 
 export function outletChannelList(host: Pick<DevicePresenterHost,'panel'|'deviceArtwork'|'control'>, device: Device): HTMLElement {
     const channels = switchServices(host.panel);
@@ -261,7 +269,11 @@ export function renderOutletPage(this: DevicePresenterHost, device: Device): HTM
     }
     if(energySupported(device,this.panel)){
       view.append(energyEntrance(this.energyData,this.panel,true,this.energyLoading));
-      if(this.energyError)view.append(notice({tone:'warning',title:this.energyError.message}));
+      if(this.energyError){
+        const warning=notice({tone:'warning',title:this.energyError.message});
+        warning.classList.add('outlet-energy-warning');
+        view.append(warning);
+      }
       return view;
     }
     const power = findProperty(this.panel, ['power-consumption'], ['electric-power']);

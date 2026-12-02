@@ -1,4 +1,5 @@
 import cameraGroupArtwork from './assets/mijia/library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp?url&no-inline';
+import deviceRefreshArtwork from './assets/mijia/library/299d6a20300f3d2e557e20c3e203a554ff02bd5c7c88f9e069fd6e5e6ef4c073.png?url&no-inline';
 import cardSizeOriginalLarge from './assets/mijia/library/f0039cdb0d53b4fbedc35d3c6220840118236a08207a776f95c3a539c383c487.svg?url&no-inline';
 import cardSizeOriginalMedium from './assets/mijia/library/57ec45ca26c694cf4561d57ddff094ac2c0139cae4dd633c8920fe0df703b4d7.svg?url&no-inline';
 import cardSizeOriginalSmall from './assets/mijia/library/c8b9c3036c208b72f538dc3e8f48b58e24153a6d6ac79e037ec89c2559501c3f.svg?url&no-inline';
@@ -275,6 +276,7 @@ export const officialIconAssets:Record<string,{url:string;member:string;sha256:s
 "menu":{url:asset3,member:"assets/fonts/misymbol_vf.ttf#list_view",sha256:"733ecf1b1507c651c7b0523e600ef534b4d02529dc2d1a27c2f62ad1bc8617e4",size:[1330,1330],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
 "grid":{url:asset4,member:"assets/fonts/misymbol_vf.ttf#grid_view",sha256:"c37d1a785956a2d92d9b50235e6bc035dcfe8e5be8af4e4c3d2a2c2692916883",size:[1330,1330],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
 "refresh":{url:asset5,member:"assets/fonts/misymbol_vf.ttf#refresh",sha256:"b46515b2a28a55a7f1443f7739a979d8f8a50b9629fa9815fb95b3c23990bb43",size:[1330,1330],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
+"device:refresh":{url:deviceRefreshArtwork,member:"assets/plugin_rn_sdk/drawable-mdpi/miotsdk_resources_images_refresh.png",sha256:"299d6a20300f3d2e557e20c3e203a554ff02bd5c7c88f9e069fd6e5e6ef4c073",size:[51,51],literal:false},
 "search":{url:asset6,member:"assets/fonts/misymbol_vf.ttf#search",sha256:"47aac5352c0626580a506c3759290e254cb8250d7e2efd9133b2d4018052f81a",size:[1330,1330],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
 "chevron":{url:asset7,member:"assets/fonts/misymbol_vf.ttf#chevron_forward",sha256:"48b1ca5c6b1c3e688551db893f853859b7a5dbad87545df5cf70fc329e37fe45",size:[1330,1330],literal:false,captureDerived:false,rotate:90,viewBox:undefined},
 "close":{url:asset8,member:"assets/fonts/misymbol_vf.ttf#close",sha256:"c18842ee5970f1b9d7772ec646d0ac8115a4d2c0ae0e41c0471b26a681764774",size:[1330,1330],literal:false,captureDerived:false,rotate:0,viewBox:undefined},

@@ -8,7 +8,7 @@ import {deviceSurfaces} from './device-surfaces';
 import {deviceChannelPicker} from './device-channel-picker';
 import type {Device,DevicePanel,Property,Json} from '../types';
 import {airerNumber,airerProperty,airerStatus,airerNightReason,airerLiftReason,type AirerCommands,type AirerIntent,type AirerView} from '../airer';
-import {element,button} from './dom';import {icon} from '../icons';import {renderControl} from './controls';import {deviceWait} from './device-loading';import {purifierWheel} from './purifier-wheel';
+import {element,button} from './dom';import {icon} from '../icons';import {renderControl} from './controls';import {deviceLoading} from './device-loading';import {purifierWheel} from './purifier-wheel';
 type Commands=Pick<AirerCommands,'display'|'blocked'|'activeIntent'|'message'|'uncertain'|'adopt'|'motion'|'verifyMotion'>&{opening:Pick<AirerCommands['opening'],'showing'>};
 function airerPositionLabel(current:number|undefined,target:number|undefined):string|undefined {
  if(target!==undefined&&target!==current)return `目标位置${target}%`;
@@ -86,7 +86,7 @@ export function airerPage(p:Props):HTMLElement{
    const source=airerProperty(p.panel,4,6,'brightness','uint8'),local=source?{...source,value:draft.brightness,code:0}:undefined,card=renderControl({name:'Slider',props:{property:local,label:'亮度',unit:'%',theme:'brightness'}},{device:p.device,busy:blocked,write:(_p,v)=>{if(typeof v==='number'){draft.brightness=v;p.changed();}},error:()=>{}});card.classList.add('airer-night-brightness');body.append(card);
   }body.append(element('p','airer-night-help','“定时夜灯”开启后，在该时间段内，开灯自动进入夜灯模式'));if(why)body.append(element('p','purifier-error',why));
  }
- if(p.commands.opening.showing)page.append(element('div','airer-pending',deviceWait(p.artwork,p.device.name,false)));
+ if(p.commands.opening.showing)page.append(element('div','airer-pending',deviceLoading(p.device.name)));
  if(p.view.picker&&p.view.draft){const picker=p.view.picker,draft=p.view.draft.target,overlay=element('div','purifier-modal-backdrop'),dialog=element('section','purifier-confirm airer-time-picker');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',picker.kind==='start'?'开始时间':'结束时间');dialog.append(element('h3','',picker.kind==='start'?'开始时间':'结束时间'));const minutes=()=>picker.kind==='end'&&picker.hour===8?[0]:Array.from({length:60},(_,i)=>i),minute=purifierWheel('分',minutes(),picker.minute,v=>{picker.minute=v;},v=>String(v).padStart(2,'0')),hours=picker.kind==='start'?[17,18,19,20,21,22,23]:[17,18,19,20,21,22,23,0,1,2,3,4,5,6,7,8],hour=purifierWheel('时',hours,picker.hour,v=>{picker.hour=v;if(v===8)picker.minute=0;minute.setValues(minutes(),picker.minute);},v=>String(v).padStart(2,'0'));dialog.append(element('div','purifier-dnd-wheels',element('div','purifier-wheel-column',hour.node,element('span','purifier-wheel-unit','时')),element('div','purifier-wheel-column',minute.node,element('span','purifier-wheel-unit','分'))));const close=()=>{p.view.picker=undefined;p.changed();};dialog.append(element('footer','',button('取消','',close),button('确定','',()=>{if(picker.kind==='start'){draft.startHour=picker.hour;draft.startMinute=picker.minute;}else{draft.endHour=picker.hour;draft.endMinute=picker.minute;}close();})));dismissOnBackdrop(overlay,close);overlay.append(dialog);page.append(overlay);bindDialogFocus(dialog,close);}
  
  return deviceSurfaces(stage);

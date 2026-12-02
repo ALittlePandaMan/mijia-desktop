@@ -21,7 +21,7 @@ const prefs:LocalPreferences={hideOffline:false,dragLocked:false,splitSwitches:f
 let failSave=false;const view=createSettingsViewState('monitor');
 const catalog=new MonitorCatalogController(render,{load:async()=>{calls.push({command:'catalog'});await wait();return structuredClone(saved);},change:async(_scope,home,did,excluded)=>{calls.push({command:'selection',args:{home,did,excluded}});await wait();if(failSave){failSave=false;throw Error('disk');}const h=saved.homes.find(h=>h.home.id===home)!;h.excludedDeviceIds=excluded?[...new Set([...h.excludedDeviceIds,did])]:h.excludedDeviceIds.filter(d=>d!==did);return structuredClone(saved);}});catalog.setAccount('mock-account');
 const app=new ApplicationSettingsController(render);app.data={settings:{version:1,startupMonitor:true,startupHome:{scope:'mock-account',homeId:'a'},closeToTray:true,keepAwake:false,mcp:{enabled:false,localPort:8765,excludedHomes:[]}},desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},scope:'mock-account',autostart:false,mcpStatus:{state:'stopped'},update:{revision:1,state:'idle',currentVersion:'mock',latestVersion:null,notes:null,checkedAt:null,downloadedBytes:0,totalBytes:null,message:'',packageKind:'portable',supported:false,canInstall:false,canDownload:false}};
-(window as any).__TAURI_INTERNALS__={invoke:async(command:string,args:any)=>{calls.push({command,args});if(command==='change_application_settings'){app.data!.settings=structuredClone(args.value);return structuredClone(app.data);}if(command==='change_desktop_option'){app.data!.desktopOptions.monitorSeparateWindow=args.enabled;return structuredClone(app.data);}if(command==='monitor_window')return;throw Error('Denied offline IPC: '+command);}};
+(window as any).__TAURI_INTERNALS__={invoke:async(command:string,args:any)=>{calls.push({command,args});if(command==='change_application_settings'){app.data!.settings=structuredClone(args.value);return structuredClone(app.data);}if(command==='change_desktop_option'){app.data!.desktopOptions.monitorSeparateWindow=args.enabled;return structuredClone(app.data);}if(command==='monitor_window')return;if(command==='camera_power')return {awake:true,supported:false,writable:false};if(command==='camera_auxiliary')return {alarm:{supported:false},light:{supported:false}};throw Error('Denied offline IPC: '+command);}};
 function change(value:PreferenceChange){if(value.operation==='setMonitorAllHomes'){prefs.monitorAllHomes=value.value;render();if(value.value)void catalog.load();}if(value.operation==='setMonitorExcluded'){catalog.select('a',value.did,value.excluded);}if(value.operation==='setMonitorEnabled'){prefs.monitor!.enabled=value.value;render();}}
 function render(){root.replaceChildren(settingsPage({view,homeAvailable:true,homeName:'家庭 a',devices:saved.homes[0].devices.map(d=>({...d,productIcon:existingArtwork})),preferences:prefs,monitorCatalog:catalog,monitorWindow:{separate:app.data!.desktopOptions.monitorSeparateWindow,opening:false,saving:app.saving,change:enabled=>app.changeDesktopOption('monitorSeparateWindow',enabled)},loading:false,pending:false,changed:render,change,back(){},retry(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>app.card(category,panel,saved.homes.map(h=>h.home),'a')}}));}
 const click=(key:string)=>{root.querySelector<HTMLButtonElement>(`[data-focus-key="${key}"]`)!.click();};
@@ -121,7 +121,7 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  const cameras=names.map((did,i)=>({...device(did),name:`测试摄像头 ${i+1}`}));
  const viewer=new MonitorWall(()=>{},()=>{},{
   create:async(_scope,dids)=>{members=dids;opened.push(dids);return `split-${opened.length}`;},
-  read:async()=>members.map((did,i)=>({did,revision:1,state:fakeFrames||raiseRecording&&i===0?'connecting':'offline',events:raiseRecording&&i===0?[{state:'recording'}]:[],qualities,preferredQuality:savedQualities.get(did)})),
+  read:async()=>members.map(did=>({did,revision:1,state:fakeFrames||raiseRecording&&did===names[4]?'connecting':'offline',events:raiseRecording&&did===names[4]?[{state:'recording'}]:[],qualities,preferredQuality:savedQualities.get(did)})),
   command:async(_scope,_id,did,_revision,operation)=>{
    if(operation.kind==='quality'){qualityWrites.push({did,quality:operation.quality});savedQualities.set(did,operation.quality);}
    return {state:'confirmed'};
@@ -130,7 +130,7 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  });
  const catalog=(count:number):MonitorCatalog=>({scope:account,generation:1,allHomes:true,incomplete:false,homes:[{home:home(homeId),devices:cameras.slice(0,count),excludedDeviceIds:[]}]});
  const show=(count:number,scope=account,generation=1)=>viewer.update({homeId,generation,devices:cameras.slice(0,count+1)},[names[count]],undefined,scope);
- const tiles=()=>[...viewer.root.querySelectorAll<HTMLElement>('.monitor-tile')];
+ const tiles=()=>[...viewer.root.querySelectorAll<HTMLElement>('.monitor-tile:not([data-off-page])')];
  const tileNames=()=>tiles().map(t=>t.getAttribute('aria-label')?.split('，')[0]);
  const blanks=()=>viewer.root.querySelectorAll('.monitor-blank').length;
  const menu=()=>viewer.root.querySelector<HTMLElement>('.monitor-split-menu');
@@ -152,17 +152,17 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  viewer.root.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true,button:0}));
  check('an outside press dismisses the split menu',!menu());
  fifth.focus();key(fifth,'F10',true);key(document.activeElement!,'ArrowUp');key(document.activeElement!,'Enter');await wait();await wait();
- check('keyboard selects the 4 preset and keeps the first camera on its new page',!menu()&&members.join()===names.slice(0,4).join()&&page()==='1 / 2'&&viewer.root.dataset.columns==='2');
+ check('keyboard selects the 4 preset without reconnecting any camera',!menu()&&members.join()===names.slice(0,5).join()&&page()==='1 / 2'&&viewer.root.dataset.columns==='2'&&fifth.isConnected&&fifth.inert);
  next().click();await wait();await wait();
- check('only the last camera is connected on page two, with three vacant cells',members.join()===names[4]&&opened.length===3&&stops===2&&page()==='2 / 2'&&blanks()===3&&tiles()[0].querySelector('video')!==video);
+ check('page two reveals the original fifth camera with three vacant cells',opened.length===1&&stops===0&&page()==='2 / 2'&&blanks()===3&&tiles()[0]===fifth&&fifth.querySelector('video')===video&&!fifth.inert);
  right(tiles()[0]);value(1).click();await wait();await wait();
- check('changing capacity around the same page anchor keeps the viewer',page()==='5 / 5'&&opened.length===3&&stops===2);
+ check('changing capacity around the same page anchor keeps the viewer',page()==='5 / 5'&&opened.length===1&&stops===0);
  raiseRecording=true;await new Promise(resolve=>setTimeout(resolve,160));right(tiles()[0]);
- check('recording blocks only split selections that change the connected cameras',value(6).disabled&&!value(4).disabled&&!value(1).disabled);
+ check('recording blocks split selections that change the visible cameras',value(6).disabled&&!value(4).disabled&&!value(1).disabled);
  key(document.activeElement!,'Escape');check('Escape dismisses the menu and restores tile focus',!menu()&&tiles()[0]===document.activeElement);
  raiseRecording=false;await new Promise(resolve=>setTimeout(resolve,160));
  viewer.close();await wait();show(5,account,2);await wait();await wait();
- check('reopening restores the saved preset and starts on the first page',page()==='1 / 5'&&members[0]===names[0]&&viewer.root.dataset.columns==='1');
+ check('reopening restores the saved preset and connects the whole roster on page one',page()==='1 / 5'&&members.join()===names.slice(0,5).join()&&viewer.root.dataset.columns==='1');
  show(5,'other-split-account',2);await wait();await wait();right();check('switching accounts does not inherit the first account split',checked()==='6');
  viewer.updateAll(catalog(6));await wait();await wait();right(tiles()[0]);
  check('aggregate scope starts independently with six equal tiles and exactly three blanks',checked()==='6'&&blanks()===3&&tiles().length===6);
@@ -178,8 +178,10 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  right();value(1).click();await wait();await wait();
  check('grid-only resize reuses the same tile and exact video element',!!tailVideo&&tiles()[0]===tail&&tiles()[0].querySelector('video')===tailVideo&&opened.length===tailConnection);
  viewer.close();await wait();localStorage.removeItem(keys[1]);viewer.updateAll(catalog(21));await wait();await wait();
- right();check('21 cameras offer the complete preset list capped at 16',checked()==='16'&&options().map(o=>o.value).join()==='1,4,6,8,9,13,16'&&members.length===16);
- viewer.dismissPopup();next().click();await wait();await wait();check('overflow pagination connects only the five remaining cameras in order',page()==='2 / 2'&&members.join()===names.slice(16).join()&&blanks()===11);
+ const beforePage=opened.length;
+ right();check('21 connected cameras offer the complete preset list capped at 16 visible tiles',checked()==='16'&&options().map(o=>o.value).join()==='1,4,6,8,9,13,16'&&members.join()===names.join()&&tiles().length===16);
+ viewer.dismissPopup();viewer.focusDevice(names[20]);await wait();await wait();
+ check('focusing an overflow camera reveals the five remaining cameras without reopening the roster',page()==='2 / 2'&&opened.length===beforePage&&tiles().map(tile=>tile.dataset.did).join()===names.slice(16).join()&&blanks()===11&&document.activeElement===tiles()[4]);
  adoptFullscreen(true);right(tiles()[0]);check('native monitor fullscreen still supports the split menu',!!menu());viewer.dismissPopup();adoptFullscreen(false);
  viewer.close();await wait();viewer.updateAll(catalog(13));await wait();await wait();
  check('13 cameras default to a 4-by-4 grid with three vacant cells',viewer.root.dataset.columns==='4'&&blanks()===3&&members.length===13);
@@ -191,11 +193,89 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  hd.click();await wait();
  next().click();await wait();await wait();frame();
  viewer.root.querySelector<HTMLButtonElement>('.monitor-page-button')!.click();await wait();await wait();frame();await wait();
- check('changing page opens with the saved quality without issuing another quality command',
+ check('changing page retains the current quality without another quality command',
   tiles()[0].querySelector('.monitor-quality-button')?.textContent==='高清'&&JSON.stringify(qualityWrites)===JSON.stringify([{did:names[0],quality:'hd'}]));
  viewer.close();await wait();for(const key of keys)localStorage.removeItem(key);
 }
-async function run(){
+async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wall').MonitorWall,packets:CameraEvent[]){
+ const account='warm-monitor-fixture',homeId='warm-home',key=monitorPresetKey(account,homeId)!;
+ const cameras=Array.from({length:6},(_,i)=>({...device('warm-'+i),online:true}));
+ const sources=new Map(cameras.map(({did})=>[did,[...packets]]));
+ let members:string[]=[],opens=0,stops=0,retries=0;
+ const viewer=new MonitorWall(()=>{},()=>{},{
+  create:async(_scope,dids)=>{members=dids;opens++;return 'warm-monitor';},
+  read:async()=>members.map(did=>({did,revision:1,state:'live',events:sources.get(did)!.splice(0,8)})),
+  retry:async()=>{retries++;},stop:async()=>{stops++;},
+  detailOpen:async()=>({leaseId:'warm-detail',features:{qualities:[],listen:false,talk:false,ptz:false,playback:false}}),
+  detailClose:async()=>{},
+ });
+ const tiles=()=>[...viewer.root.querySelectorAll<HTMLElement>('.monitor-tile')];
+ const visible=()=>tiles().filter(tile=>!tile.inert);
+ const next=()=>viewer.root.querySelectorAll<HTMLButtonElement>('.monitor-page-button')[1];
+ const choose=(preset:number)=>{
+  viewer.root.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:10,clientY:10}));
+  viewer.root.querySelector<HTMLButtonElement>(`.monitor-split-menu button[value="${preset}"]`)!.click();
+ };
+ try{
+  localStorage.setItem(key,'1');
+  viewer.root.style.width='1122px';viewer.root.style.height='630px';
+  root.replaceChildren(viewer.root);
+  viewer.update({homeId,generation:1,devices:cameras},[],undefined,account);
+  const videos=tiles().map(tile=>tile.querySelector('video')!);
+  const buffered=()=>videos.every(video=>video.readyState>=2&&video.currentTime>.1);
+  for(let attempt=0;attempt<250&&!buffered();attempt++)await wait();
+  const positions=videos.map(video=>video.currentTime);
+  const advancing=()=>videos.every((video,i)=>video.currentTime>positions[i]+.03);
+  for(let attempt=0;attempt<30&&!advancing();attempt++)await wait();
+  check('all six offline videos decode and advance while only one is visible',
+   buffered()&&advancing()&&visible().length===1&&members.join()===cameras.map(d=>d.did).join()&&tiles().slice(1).every(tile=>tile.inert&&getComputedStyle(tile).visibility==='hidden'));
+  const original=videos.map(video=>video.currentSrc);
+  const current=()=>opens===1&&stops===0&&retries===0&&tiles().every((tile,i)=>tile.querySelector('video')===videos[i]&&videos[i].currentSrc===original[i]);
+  const video=videos[0],grid=viewer.root.querySelector('.monitor-grid')!.getBoundingClientRect();
+  check('near-widescreen playback fills the single tile and the window without stretching',
+   getComputedStyle(video).objectFit==='cover'&&grid.width===1122&&grid.height===630&&video.videoWidth>0&&video.videoHeight>0);
+  let instant=true;
+  for(let i=1;i<cameras.length;i++){
+   next().click();
+   instant=instant&&visible()[0]===tiles()[i]&&visible()[0].querySelector<HTMLElement>('.monitor-state')!.hidden&&buffered();
+  }
+  check('flipping each single-camera page instantly reveals the running player',instant&&current());
+  choose(6);await wait();
+  const expanded=visible().length===6;
+  choose(1);await wait();
+  check('switching between one and six cameras keeps all media sources running',expanded&&visible().length===1&&buffered()&&current());
+  choose(4);
+  for(let attempt=0;attempt<50&&viewer.root.dataset.columns!=='2';attempt++)await wait();
+  const first=visible()[0],bounds=first.getBoundingClientRect();
+  const sameBounds=(element:HTMLElement)=>{
+   const {x,y,width,height}=element.getBoundingClientRect();
+   return x===bounds.x&&y===bounds.y&&width===bounds.width&&height===bounds.height;
+  };
+  const verticalEdge=video.videoWidth/video.videoHeight<=bounds.width/bounds.height;
+  const visibleEdge=(source:CanvasImageSource,width:number,height:number)=>{
+   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+   const context=canvas.getContext('2d')!;context.drawImage(source,0,0,width,height);
+   const pixels=context.getImageData(0,0,verticalEdge?1:width,verticalEdge?height:1).data;
+   let lit=0;
+   for(let i=0;i<pixels.length;i+=4)if(Math.max(pixels[i],pixels[i+1],pixels[i+2])>32)lit++;
+   return lit/(pixels.length/4);
+  };
+  const liveEdge=visibleEdge(video,video.videoWidth,video.videoHeight);
+  first.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+  for(let attempt=0;attempt<100&&!first.querySelector('.monitor-last-frame');attempt++)await wait();
+  const poster=first.querySelector<HTMLImageElement>('.monitor-last-frame');
+  await poster?.decode();
+  check('opening the first camera keeps its background tile bounds',poster&&sameBounds(first)&&sameBounds(poster));
+  check('the background frame preserves the same edge coverage as live video',
+   liveEdge>.2&&poster&&visibleEdge(poster,poster.naturalWidth,poster.naturalHeight)>liveEdge*.8);
+  viewer.root.querySelector<HTMLButtonElement>('.monitor-detail .page-icon-button')!.click();
+  for(let attempt=0;attempt<100&&poster?.isConnected;attempt++)await wait();
+  check('closing the detail restores the same player to the same tile bounds',!poster?.isConnected&&sameBounds(first)&&current());
+ }finally{
+  viewer.close();localStorage.removeItem(key);
+ }
+}
+async function run(packets:CameraEvent[]){
  render();check('scope defaults to current household',root.querySelector('[data-focus-key=monitor-all-homes]')?.getAttribute('aria-pressed')==='false');
  check('old household exclusions remain selected',root.querySelectorAll('.settings-monitor-device input:checked').length===1);
  check('monitor settings omit the retired low-power mode',!root.textContent?.includes('低配监控')&&!!root.querySelector('[data-focus-key=monitor-mode]'));
@@ -224,10 +304,11 @@ async function run(){
  root.replaceChildren(viewer.root);viewer.updateAll(catalog.data!);await wait();await wait();
  check('one wall uses one aggregate group',calls.filter(c=>c.command==='create').length===1&&viewer.root.querySelectorAll('.monitor-tile').length===1);
  check('home and room labels survive poll updates',viewer.root.querySelector('.monitor-name')?.textContent?.includes('家庭 a · 客厅'));
- check('monitor title buttons appear only while the windowed wall is active',getComputedStyle(actions).display==='flex');
+ const area=root.getBoundingClientRect();
+ check('the windowed wall fits a 16:9 area below its visible title bar',getComputedStyle(titlebar).display==='flex'&&
+  getComputedStyle(actions).display==='flex'&&area.top>=titlebar.getBoundingClientRect().bottom&&Math.abs(area.width*9-area.height*16)<1);
  adoptFullscreen(true);
- check('monitor fullscreen keeps the action bar over the wall and hides window buttons',getComputedStyle(actions).display==='flex'&&
-  getComputedStyle(titlebar.querySelector('.desktop-window-actions')!).display==='none'&&root.getBoundingClientRect().top===0);
+ check('monitor fullscreen hides the entire title bar and uses the whole window',getComputedStyle(titlebar).display==='none'&&root.getBoundingClientRect().top===0);
  adoptFullscreen(false);
  check('leaving fullscreen restores the windowed monitor controls',getComputedStyle(titlebar).display==='flex'&&titlebar.querySelectorAll('.desktop-monitor-action')[1]?.textContent==='全屏');
  const videos=[...viewer.root.querySelectorAll('video')];for(let i=0;i<10;i++){document.body.classList.toggle('desktop-native-fullscreen');window.dispatchEvent(new Event('resize'));viewer.updateAll(catalog.data!);}
@@ -248,7 +329,8 @@ async function run(){
  localStorage.setItem(presetKey,'4');
  root.replaceChildren(current.root);current.updateAll(many);await wait();await wait();
  const pageButton=(direction:number)=>current.root.querySelectorAll<HTMLButtonElement>('.monitor-page-button')[direction];
- check('opening a preset does not connect cameras on other pages',pageOpens.length===1&&pageOpens[0].join(',')==='one,three,four,five'&&current.root.querySelectorAll('.monitor-tile').length===4);
+ const lastPageTile=current.root.querySelector<HTMLElement>('.monitor-tile[data-did=six]')!;
+ check('opening a preset connects cameras on every page without showing them',pageOpens.length===1&&pageOpens[0].join(',')==='one,three,four,five,six'&&current.root.querySelectorAll('.monitor-tile:not([data-off-page])').length===4&&lastPageTile.inert);
  adoptFullscreen(true);
  const single=current.root.querySelector<HTMLElement>('.monitor-tile')!,singleVideo=single.querySelector('video')!;
  const fullscreenButton=single.querySelector<HTMLButtonElement>('[aria-label="画面全屏"]')!;
@@ -259,18 +341,20 @@ async function run(){
  check('leaving one camera with the button returns to the same fullscreen wall',nativeFullscreen()&&!single.hasAttribute('data-wall-fullscreen')&&single.querySelector('video')===singleVideo&&pageOpens.length===1);
  fullscreenButton.click();current.handleEscape();
  check('first Escape leaves single camera fullscreen without leaving wall fullscreen',nativeFullscreen()&&!single.hasAttribute('data-wall-fullscreen')&&
-  getComputedStyle(titlebar.querySelector('.desktop-window-actions')!).display==='none'&&pageOpens.length===1);
+  getComputedStyle(titlebar).display==='none'&&pageOpens.length===1);
  fullscreenButton.click();adoptFullscreen(false);
  check('an external fullscreen exit clears the single-camera view and restores the grid',!single.hasAttribute('data-wall-fullscreen')&&pageButton(1).closest('nav')?.hidden===false);
  recording=true;await new Promise(resolve=>setTimeout(resolve,180));pageButton(1).click();
  check('page changes keep active recording sessions',pageButton(1).disabled&&pageOpens.length===1);
  recording=false;await new Promise(resolve=>setTimeout(resolve,180));pageButton(1).click();await wait();await wait();
- check('the last page connects only the remaining camera and stops the old group',stopCount===1&&pageOpens[1].join(',')==='six'&&pageButton(1).disabled&&selectedMonitorMembers(many).length===5);
- current.close();await wait();localStorage.removeItem(presetKey);await checkPresets(MonitorWall);await checkAudio(MonitorWall);render();
+ check('the last page reveals the already-connected camera without stopping the group',stopCount===0&&pageOpens.length===1&&lastPageTile.isConnected&&!lastPageTile.inert&&pageButton(1).disabled&&selectedMonitorMembers(many).length===5);
+ current.close();await wait();localStorage.removeItem(presetKey);await checkPresets(MonitorWall);
+ if(packets.length)await checkWarmPlayback(MonitorWall,packets);
+ await checkAudio(MonitorWall);render();
  for(const h of catalog.data!.homes)h.excludedDeviceIds=h.devices.map(d=>d.did);render();check('all unselected disables monitor',root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled);
  view.category='application';render();click('app-start-home');const all=[...document.querySelectorAll<HTMLElement>('[role=option]')].find(n=>n.textContent==='全屋');check('startup includes all-household option',!!all);all!.click();await wait();await wait();check('startup target is explicit, without a virtual household ID',JSON.stringify(app.data!.settings.startupHome)===JSON.stringify({scope:'mock-account',allHomes:true}));
  document.documentElement.dataset.theme='dark';view.category='monitor';render();check('dark theme keeps flat all-home settings',root.querySelectorAll('.settings-monitor-device').length===4&&!root.querySelector('.settings-monitor-home-title'));
  catalog.setAccount('other-account');render();check('account change removes old metadata',!catalog.data&&root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled);
  return{complete:true,mockOnly:true,physicalDeviceWrites:0,checks};
 }
-(window as any).runMonitorChecks=async()=>{try{return await run();}catch(error){return{complete:false,mockOnly:true,physicalDeviceWrites:0,checks,error:String(error)};}};
+(window as any).runMonitorChecks=async(packets:CameraEvent[]=[])=>{try{return await run(packets);}catch(error){return{complete:false,mockOnly:true,physicalDeviceWrites:0,checks,error:String(error)};}};

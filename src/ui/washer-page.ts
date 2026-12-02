@@ -5,7 +5,7 @@ import { button, element } from './dom';
 import { icon,officialIcon } from '../icons';
 import { isDryerPanel, washerFields, washerFieldText, washerMinutes, type WasherConfigReport, type WasherDraft, type WasherProgram } from '../washer';
 import type {WasherCommands} from '../washer-commands';
-import {deviceWait} from './device-loading';
+import {deviceLoading} from './device-loading';
 import {dismissOnBackdrop} from './dialog-dismiss';
 import {washerHomeStatus,washerProgramsLocked,washerRuntimeFinish,washerRuntimeMode,type WasherRuntimeSnapshot} from '../washer-runtime';
 import {reservationPicker} from './reservation-picker';
@@ -121,7 +121,7 @@ export function washerPage(props:Props):HTMLElement {
    controls.append(washerStatusCard(washerHomeStatus(runtime),description,runtime.state,props.openRuntime));
   }
   if(programTiles.length)controls.append(washerProgramGrid(programTiles,props.more,locked));
-  else if(props.loading&&!runtime&&!props.powerControl)content.append(deviceWait(props.artwork,props.device.name));
+  else if(props.loading&&!runtime&&!props.powerControl)content.append(deviceLoading(props.device.name,true));
   if(controls!==content)content.append(controls);
   scroll.append(content);
  }else if(props.view==='more'){

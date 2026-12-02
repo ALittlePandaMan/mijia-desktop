@@ -1,7 +1,14 @@
 //! Normalized hit regions outlive transient native target tables and page sleep.
 use crate::widget_layout::PixelRect;
 use std::collections::HashMap;
-pub type Regions = Vec<(String, PixelRect)>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub kind: String,
+    pub rect: PixelRect,
+    pub control_id: Option<u32>,
+}
+
+pub type Regions = Vec<Region>;
 #[derive(Default)]
 pub struct InputRegions {
     rows: HashMap<String, Regions>,
@@ -32,15 +39,16 @@ impl InputRegions {
 mod tests {
     use super::*;
     fn rows() -> Regions {
-        vec![(
-            "control".into(),
-            PixelRect {
+        vec![Region {
+            kind: "control".into(),
+            rect: PixelRect {
                 x: 0.8,
                 y: 0.8,
                 width: 0.22,
                 height: 0.22,
             },
-        )]
+            control_id: Some(1),
+        }]
     }
     #[test]
     fn registration_before_target_and_repeated_target_rebuilds() {

@@ -4,9 +4,10 @@ import {officialIcon} from '../icons';
 import {modeOptionButton} from './mode-card';
 import type {PositionMotion} from '../position-motion';
 import type {Property} from '../types';
-import {button,element} from './dom';
+import {element} from './dom';
 import {renderControl,type ControlEnvironment} from './controls';
 import {controlHeading} from './control-heading';
+import {deviceInlineSwitch} from './device-surfaces';
 
 export function airerHero(o:{position?:number;motion:PositionMotion;finished?:()=>void;caption?:(value:number)=>void}):HTMLElement {
   const hero=element('div','airer-hero');
@@ -81,13 +82,8 @@ export function airerLightCard(power:Property|undefined,brightness:Property|unde
   card.classList.add('airer-light');
   if(power){
     const enabled=!env.busy&&on!==undefined&&env.device.online&&!env.device.sharedReadOnly&&power.access.includes('write');
-    const toggle=button('', 'device-toggle airer-light-switch', () => {
-      if(!toggle.disabled)env.write(power,power.format==='bool'?!on:Number(!on));
-    });
-    toggle.disabled=!enabled;
-    toggle.setAttribute('role','switch');
-    toggle.setAttribute('aria-label','照明开关');
-    toggle.setAttribute('aria-checked',String(on===true));
+    const toggle=deviceInlineSwitch('照明开关',on,checked=>env.write(power,power.format==='bool'?checked:Number(checked)),!enabled);
+    toggle.classList.add('airer-light-switch');
     toggle.dataset.focusKey='airer-light';
     card.querySelector('.native-slider-heading')?.append(toggle);
   }

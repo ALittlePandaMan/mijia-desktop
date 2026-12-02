@@ -3,6 +3,8 @@ pub mod account_sso;
 pub mod airer;
 #[cfg(feature = "desktop")]
 mod app_runtime;
+#[cfg(feature = "desktop")]
+mod tray_menu;
 pub mod app_settings;
 #[cfg(feature = "desktop")]
 pub mod app_update;
@@ -68,6 +70,8 @@ pub mod monitor_catalog;
 mod monitor_window;
 pub mod order;
 mod platform_paths;
+#[cfg(feature = "desktop")]
+mod plugins;
 pub mod preferences;
 pub mod purifier;
 pub mod purifier_options;
@@ -89,6 +93,15 @@ pub mod washer_runtime;
 mod washer_zones;
 pub mod widget_layout;
 pub mod widget_grid;
+
+#[cfg(all(feature = "ui-inspect", debug_assertions))]
+fn inspection_webview<M: tauri::Manager<tauri::Wry>>(
+    builder: tauri::WebviewWindowBuilder<'_, tauri::Wry, M>,
+) -> tauri::WebviewWindowBuilder<'_, tauri::Wry, M> {
+    builder.data_directory(
+        std::env::temp_dir().join(format!("mijia-desktop-ui-inspect-{}", std::process::id())),
+    ).additional_browser_args("--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1")
+}
 
 #[cfg(feature = "desktop")]
 mod desktop {
@@ -488,11 +501,12 @@ mod desktop {
         media_state(window.app_handle(), window.label()).await?.monitor_detail_close(target, lease_id).await
     }
     #[tauri::command]
-    async fn monitor_window(window: tauri::WebviewWindow, enabled: bool) -> Result<()> {
+    async fn monitor_window(window: tauri::WebviewWindow, enabled: bool, startup_ticket: Option<String>) -> Result<()> {
         let runtime = window.state::<crate::app_runtime::Runtime>();
         if enabled {
-            runtime.detached_monitor.enter_inline(&runtime).await?;
+            runtime.detached_monitor.enter_inline(&runtime,startup_ticket.as_deref()).await?;
         } else {
+            runtime.cancel_startup_monitor();
             runtime.monitor.store(false, std::sync::atomic::Ordering::Release);
         }
         window
@@ -763,9 +777,12 @@ mod desktop {
     #[tauri::command]
     async fn select_home(
         state: tauri::State<'_, AppState>,
+        app: tauri::AppHandle,
         home_id: String,
     ) -> Result<HomeSnapshot> {
-        state.select_home(home_id).await
+        let snapshot = state.select_home(home_id).await?;
+        app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>().wake();
+        Ok(snapshot)
     }
     #[tauri::command]
     async fn refresh_devices(
@@ -1384,7 +1401,13 @@ mod desktop {
             .plugin(crate::desktop_widgets::wallpaper_plugin())
             .on_page_load(|webview, payload| {
                 if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    if let Some(runtime) = webview.try_state::<crate::app_runtime::Runtime>() {
+                        runtime.main_document_loading();
+                    }
                     crate::camera_gallery::reset();
+                    if let Some(plugins) = webview.try_state::<crate::plugins::PluginHost>() {
+                        plugins.reset();
+                    }
                 }
             })
             .on_window_event(crate::app_runtime::Runtime::event)
@@ -1397,6 +1420,8 @@ mod desktop {
                     .map_err(|e| std::io::Error::other(e.message))?;
                 crate::app_update::Updates::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
+                crate::plugins::PluginHost::install(app.handle())
+                    .map_err(|e| std::io::Error::other(e.message))?;
                 tauri::async_runtime::spawn_blocking(|| {
                     if let Err(error) = crate::media_storage::initialize() {
                         eprintln!("{}", error.message);
@@ -1406,15 +1431,7 @@ mod desktop {
                 {
                     // Builder paths are absolute; an independent folder avoids
                     // WebView2 options conflicting with an already running app.
-                    tauri::WebviewWindowBuilder::from_config(app, &inspect_window)?
-                        .data_directory(
-                            std::env::temp_dir()
-                                .join(format!("mijia-desktop-ui-inspect-{}", std::process::id())),
-                        )
-                        .additional_browser_args(
-                            "--remote-debugging-port=9223 --remote-debugging-address=127.0.0.1",
-                        )
-                        .build()?;
+                    crate::inspection_webview(tauri::WebviewWindowBuilder::from_config(app, &inspect_window)?).build()?;
                 }
                 if let (Some(window), Some(icon)) =
                     (app.get_webview_window("main"), app.default_window_icon())
@@ -1423,7 +1440,9 @@ mod desktop {
                 }
                 Ok(())
             })
-            .invoke_handler(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
+            .invoke_handler(crate::tray_menu::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
+                crate::tray_menu::tray_menu_action,
+                crate::plugins::plugins_action,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,
                 crate::camera_decode::camera_decode_feed,
@@ -1456,7 +1475,9 @@ mod desktop {
                 crate::desktop_widgets::desktop_widget_viewport,
                 crate::desktop_widgets::desktop_widget_menu,
                 crate::app_runtime::application_settings,
-                crate::app_runtime::desktop_silent_startup,
+                crate::app_runtime::desktop_bootstrap,
+                crate::app_runtime::desktop_claim_startup_monitor,
+                crate::app_runtime::desktop_cancel_startup_monitor,
                 crate::app_runtime::change_desktop_option,
                 crate::desktop_idle::desktop_frontend_idle,
                 crate::resources::desktop_resource_snapshot,
@@ -1581,7 +1602,7 @@ mod desktop {
                 set_property,
                 confirm_property,
                 run_action
-            ])))
+            ]))))
             .run(context)
             .expect("运行客户端失败");
     }

@@ -19,11 +19,8 @@ use std::{
 use std::{net::Ipv4Addr, time::Instant};
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore};
 
-const MAX_PAGE_CAMERAS: usize = 16;
-
-pub(crate) fn valid_page(dids: &[String]) -> bool {
+pub(crate) fn valid_selection(dids: &[String]) -> bool {
     !dids.is_empty()
-        && dids.len() <= MAX_PAGE_CAMERAS
         && dids.iter().collect::<std::collections::HashSet<_>>().len() == dids.len()
 }
 
@@ -414,8 +411,7 @@ impl Registry {
     }
     pub fn create_members(&self, cloud:Arc<Cloud>, members:Vec<(Home,Device)>, generation:u64, aggregate:bool, preferred:&crate::preferences::CameraQualities)->Result<String> {
         let home=members.first().map(|(home,_)|home.clone()).ok_or_else(||AppError::invalid("请至少选择一台摄像头。"))?;
-        let devices=&members;
-        if devices.len() > MAX_PAGE_CAMERAS || devices.iter().any(|(_,d)| !eligible(d)) {
+        if members.iter().any(|(_,d)| !eligible(d)) {
             return Err(AppError::invalid("请至少选择一台普通摄像头。"));
         }
         let mut entries = BTreeMap::new();

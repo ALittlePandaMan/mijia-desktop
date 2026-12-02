@@ -1,0 +1,43 @@
+.tray-menu-document,
+.tray-menu-document body {background:transparent!important}
+.tray-menu-document body {
+ box-sizing:border-box;
+ width:100vw;
+ height:100vh;
+ margin:0;
+ padding:6px 7px 10px;
+ overflow:hidden;
+ font-family:MiSans,"Segoe UI","Microsoft YaHei UI",sans-serif;
+ user-select:none;
+}
+.tray-menu-document .tray-menu {
+ height:100%;
+ padding:6px;
+ gap:0;
+ border:1px solid var(--border-subtle,#e0e5eb);
+ background:var(--surface-raised,#fff);
+ box-shadow:0 3px 8px #182c4129;
+ overflow:auto;
+}
+:root[data-theme=dark] .tray-menu {box-shadow:0 3px 8px #0008}
+.tray-menu .dropdown-item {
+ justify-content:flex-start;
+ gap:10px;
+ min-height:36px;
+ padding:7px 10px;
+}
+.tray-menu .dropdown-item:focus-visible {outline:none}
+.tray-menu .dropdown-item .icon {
+ width:16px;
+ height:16px;
+ flex:none;
+ color:var(--text-secondary,#516070);
+}
+@media (forced-colors:active) {
+ .tray-menu .dropdown-item:focus-visible {
+  forced-color-adjust:none;
+  background:Highlight;
+  color:HighlightText;
+ }
+ .tray-menu .dropdown-item:focus-visible .icon {color:inherit}
+}

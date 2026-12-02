@@ -412,16 +412,6 @@
       "evidence": "Workspace root license from the libappindicator 0.9.0 crate. Both published crates .cargo_vcs_info.json identify the identical commit; libappindicator-sys has path_in_vcs=sys and matching Apache-2.0 OR MIT declaration."
     },
     {
-      "ecosystem": "npm",
-      "name": "qrcode-generator",
-      "version": "2.0.4",
-      "path": "licenses/npm/qrcode-generator-2.0.4/upstream/LICENSE",
-      "sha256": "3a850fa5f08101db6f40676c2786e10bd2cd5fff7b12ffdf1e0c434d4e49d90c",
-      "url": "https://raw.githubusercontent.com/kazuhikoarase/qrcode-generator/83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8/LICENSE",
-      "commit": "83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8",
-      "evidence": "npm registry gitHead for the exact published package"
-    },
-    {
       "ecosystem": "cargo",
       "name": "tauri-plugin",
       "version": "2.7.2",
@@ -490,6 +480,116 @@
       "url": "https://raw.githubusercontent.com/meslzy/tauri-plugin-wallpaper/27802478e9b2a7c59901d6411ecfdb74aa240a7f/readme.md",
       "commit": "27802478e9b2a7c59901d6411ecfdb74aa240a7f",
       "evidence": "MIT declaration in the exact published crate README; the crate does not ship a separate license text."
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-APACHE",
+      "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-APACHE",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-MIT",
+      "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-MIT",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_collections",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-APACHE",
+      "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-APACHE",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_collections",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-MIT",
+      "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-MIT",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_core",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-APACHE",
+      "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-APACHE",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_core",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-MIT",
+      "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-MIT",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_ir",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-APACHE",
+      "sha256": "f031c1608e4a19e8cbcc3394cdba838067e79189610227459e8ffcd669e6f52d",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-APACHE",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmi_ir",
+      "version": "0.46.0",
+      "path": "licenses/cargo/wasmi-0.46.0/upstream/LICENSE-MIT",
+      "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657",
+      "url": "https://raw.githubusercontent.com/wasmi-labs/wasmi/50ac76771d631f642e8c4c61bf44c99546024461/LICENSE-MIT",
+      "commit": "50ac76771d631f642e8c4c61bf44c99546024461",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmparser",
+      "version": "0.228.0",
+      "path": "licenses/cargo/wasmparser-0.228.0/upstream/LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-APACHE",
+      "commit": "e66235859a6ec0502bf6f9dcc358953eda4cafcc",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmparser",
+      "version": "0.228.0",
+      "path": "licenses/cargo/wasmparser-0.228.0/upstream/LICENSE-Apache-2.0_WITH_LLVM-exception",
+      "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+      "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-Apache-2.0_WITH_LLVM-exception",
+      "commit": "e66235859a6ec0502bf6f9dcc358953eda4cafcc",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "wasmparser",
+      "version": "0.228.0",
+      "path": "licenses/cargo/wasmparser-0.228.0/upstream/LICENSE-MIT",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-MIT",
+      "commit": "e66235859a6ec0502bf6f9dcc358953eda4cafcc",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
     }
   ]
 }

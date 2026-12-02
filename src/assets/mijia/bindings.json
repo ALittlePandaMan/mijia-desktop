@@ -68,6 +68,14 @@
       ],
       "source": "original MiSymbol refresh"
     },
+    "device:refresh": {
+      "file": "library/299d6a20300f3d2e557e20c3e203a554ff02bd5c7c88f9e069fd6e5e6ef4c073.png",
+      "member": "assets/plugin_rn_sdk/drawable-mdpi/miotsdk_resources_images_refresh.png",
+      "package": "4d8fec9d2ceca6cb26e1db2eaea4fedc7264c6c7c9b64185e08dc0546fccd966",
+      "sha256": "299d6a20300f3d2e557e20c3e203a554ff02bd5c7c88f9e069fd6e5e6ef4c073",
+      "size": [51, 51],
+      "source": "original Mi Home device plugin refresh bitmap"
+    },
     "search": {
       "file": "library/47aac5352c0626580a506c3759290e254cb8250d7e2efd9133b2d4018052f81a.svg",
       "member": "assets/fonts/misymbol_vf.ttf#search",
