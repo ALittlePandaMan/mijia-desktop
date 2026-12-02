@@ -3,6 +3,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the selected version tag after the signed package checks pass
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -10,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   decoder:
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && !github.event.forced && !github.event.deleted)
+    if: (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && inputs.publish))) || (github.event_name == 'push' && !github.event.forced && !github.event.deleted)
     uses: ./.github/workflows/build-decoder.yml
   package:
     needs: decoder
@@ -90,7 +95,7 @@ jobs:
           retention-days: 14
   publish:
     name: Verify and prepare Windows release
-    if: github.event_name == 'push' && !github.event.forced && !github.event.deleted
+    if: (github.event_name == 'push' && !github.event.forced && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.publish)
     needs: package
     runs-on: ubuntu-22.04
     timeout-minutes: 15
