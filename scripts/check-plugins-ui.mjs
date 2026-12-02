@@ -589,8 +589,7 @@ try{
  assert.equal(await assess('document.activeElement.dataset.roomId'),'@devices');
  await assess('window.beforeTabReload=true');
  await client.call('Page.reload');
- await wait('!window.beforeTabReload&&!!'+on('room-tab-@devices'));
- assert.deepEqual(await assess(tabOrder),sortedTabs);
+ await wait(`!window.beforeTabReload&&${tabOrder}.join()===${JSON.stringify(sortedTabs.join())}`);
  await assess(on('room-tab-@devices')+'.focus()');
  await tabKey('ArrowLeft',1);
  const keyboardTabs=['@scenes','*','@devices','r1','r2'];

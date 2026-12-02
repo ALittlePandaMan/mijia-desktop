@@ -240,6 +240,7 @@ try{
  await wait(atRoom('r1')+'&&'+peripheralsFirst());
  const mixedCards='[...document.querySelectorAll(".home-content > .device-grid > .device-card")].map(card=>card.dataset.deviceId).join(",")';
  const done='document.querySelector(".home-arrange-toolbar button[aria-label=完成排列]")';
+ const cancel='document.querySelector(".home-arrange-toolbar button[aria-label=取消排列]")';
  const lightCard='document.querySelector("[data-device-id=mock-light]")';
  const keyboardCard=on('peripheral-card-mock-keyboard');
  const rememberMouse=()=>assess(`(() => {
@@ -260,15 +261,23 @@ try{
   await wait('!!document.querySelector(".device-drag-ghost")');
   await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',...destination,button:'left',buttons:1});
   await client.call('Input.dispatchMouseEvent',{type:'mouseReleased',...destination,button:'left',clickCount:1});
-  await wait('!!'+done);
+  await wait('!!'+done+'&&!document.querySelector(".device-drag-ghost")');
+ };
+ const clickArrangeButton=async selector=>{
+  const position=await assess(`(()=>{const rect=${selector}.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};})()`);
+  await client.call('Input.dispatchMouseEvent',{type:'mousePressed',...position,button:'left',buttons:1,clickCount:1});
+  await client.call('Input.dispatchMouseEvent',{type:'mouseReleased',...position,button:'left',clickCount:1});
+  await wait('!'+done);
  };
  await dragCard(keyboardCard,lightCard);
  await wait(mixedCards+'==="mock-mouse,mock-light,mock-keyboard"');
  await dragCard(lightCard,mouseCard,.1);
  await wait(mixedCards+'==="mock-light,mock-mouse,mock-keyboard"');
  assert.equal(await assess('document.querySelector(".arrange-selection-count").textContent'),'已选择2');
- await assess(done+'.click()');
- await wait('JSON.parse(sessionStorage.getItem("mijia.fixture.home-preferences.mock-one")??"null")?.roomOrders.r1?.[0]==="mock-light"');
+ const expectedSavedOrder=await assess('[...document.querySelectorAll(".home-content > .device-grid > .device-card")].map(({dataset})=>dataset.layoutId??dataset.deviceId).join()');
+ await clickArrangeButton(done);
+ const savedMixedOrder='JSON.parse(sessionStorage.getItem("mijia.fixture.home-preferences.mock-one")??"null")?.roomOrders.r1?.join()';
+ await wait(savedMixedOrder+'==='+JSON.stringify(expectedSavedOrder));
  await assess('window.beforePeripheralReload=true');
  await client.call('Page.reload');
  await wait('!window.beforePeripheralReload&&!!'+on('room-tab-r1'));
@@ -276,8 +285,9 @@ try{
  await wait(mixedCards+'==="mock-light,mock-mouse,mock-keyboard"');
  await dragCard(mouseCard,lightCard,.1);
  await wait(mixedCards+'==="mock-mouse,mock-light,mock-keyboard"');
- await assess('document.querySelector(".home-arrange-toolbar button[aria-label=取消排列]").click()');
+ await clickArrangeButton(cancel);
  await wait(mixedCards+'==="mock-light,mock-mouse,mock-keyboard"');
+ assert.equal(await assess(savedMixedOrder),expectedSavedOrder);
  await rememberMouse();
  await assess('window.originalLight=document.querySelector("[data-device-id=mock-light]");settingsFixture.unplugKeyboard()');
  await wait(mixedCards+'==="mock-light,mock-mouse"');
@@ -301,7 +311,7 @@ try{
  await click('room-tab-@devices');
  await wait(cards+'.length===2');
  await dragCard(mouseCard,keyboardCard);
- await assess(done+'.click()');
+ await clickArrangeButton(done);
  await wait(cards+'[0]==="mock-keyboard"');
  await rememberMouse();
  await assess('settingsFixture.unplugKeyboard()');

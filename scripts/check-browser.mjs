@@ -37,7 +37,17 @@ for(let n=0;n<100;n++){try{if((await pages(9444)).length&&(await fetch('http://1
 for(const [script,resultPath,...args]of entries){
  await fs.mkdir(path.dirname(resultPath),{recursive:true});
  const targets=await pages(9444);const c=await connect(targets[0]);
- try{if(!results.length)console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await c.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));const fresh=await c.call('Target.createTarget',{url:'about:blank'});await c.call('Target.activateTarget',{targetId:fresh.targetId});for(const target of targets)await c.call('Target.closeTarget',{targetId:target.id});}finally{c.close();}
+ try{
+   if(!results.length)console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await c.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));
+   const fresh=await c.call('Target.createTarget',{url:'about:blank'});
+   const newPage=(await pages(9444)).find(target=>target.id===fresh.targetId);
+   if(!newPage)throw Error('New browser fixture target is missing');
+   const active=await connect(newPage);
+   try{
+     await active.call('Target.activateTarget',{targetId:fresh.targetId});
+     for(const target of targets)await active.call('Target.closeTarget',{targetId:target.id});
+   }finally{active.close();}
+ }finally{c.close();}
  const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
  const name=script.split('/').at(-1).replace('.mjs','');await fs.writeFile(path.join(out,`${name}.log`),run.output);
  const pluginCheck=name==='check-plugins-ui'||name==='check-plugin-updates-ui';
