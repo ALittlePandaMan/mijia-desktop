@@ -5,9 +5,9 @@
       "id": "mchose.hub",
       "name": "MCHOSE HUB",
       "repo": "ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB",
-      "tag": "v0.1.2",
-      "version": "0.1.2",
-      "digest": "ee1eaa0e9381509a673c3f7ac087a4fd32c09b4761ce7402ab62b86b4cd6bf17",
+      "tag": "v0.1.0",
+      "version": "0.1.0",
+      "digest": "6ab4c8c1a495fdb995533afae42c85a1ffe788ecc5485e8f13a16f71ac265b4b",
       "description": "通过 USB 有线或 2.4G 接收器调节兼容的迈从鼠标和键盘。",
       "category": "外设"
     }
