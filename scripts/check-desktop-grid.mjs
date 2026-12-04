@@ -10,7 +10,7 @@ fixture.cards=['a','b'].map((id,i)=>({view:{id,homeId:'fixture',revision:1,devic
 fixture.frame=(hints=[])=>({revision:++fixture.rev,reset:true,viewport:{monitor:'one',width:1000,height:700,scale:1},cards:fixture.cards,removed:[],hints});
 fixture.emit=(name,payload)=>{for(const e of events.values())if(e.name===name)e.fn({payload});};
 window.fixture=fixture;
-window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'widget-host-fixture'}},transformCallback(fn){const id=serial++;cb.set(id,fn);return id;},unregisterCallback(id){cb.delete(id);},async invoke(name,args={}){fixture.calls.push({name,args});if(name==='plugin:event|listen'){const id=serial++;events.set(id,{name:args.event,fn:cb.get(args.handler)});return id;}if(name==='plugin:event|unlisten')return;if(name==='desktop_widget_snapshot')return fixture.frame();if(name==='desktop_widget_large_available')return args.widgetId==='a';if(name==='desktop_resource_snapshot')return{version:1,revision:1,visible:true,refreshMs:30000};if(name==='desktop_widget_regions'||name==='desktop_widget_viewport'||name==='desktop_widget_menu'||name==='desktop_widget_open')return;if(name==='desktop_widget_grids'){
+window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'widget-host-fixture'}},transformCallback(fn){const id=serial++;cb.set(id,fn);return id;},unregisterCallback(id){cb.delete(id);},async invoke(name,args={}){fixture.calls.push({name,args});if(name==='plugin:event|listen'){const id=serial++;events.set(id,{name:args.event,fn:cb.get(args.handler)});return id;}if(name==='plugin:event|unlisten')return;if(name==='desktop_widget_snapshot')return fixture.frame();if(name==='plugin_image'){if(args.asset?.id!=='mchose.hub'||args.asset.digest!=='b'.repeat(64)||args.asset.path!=='assets/g87.webp')throw Error('Unexpected plugin image binding');return '/plugins/mchose-hub/assets/g87.webp';}if(name==='desktop_widget_large_available')return args.widgetId==='a';if(name==='desktop_resource_snapshot')return{version:1,revision:1,visible:true,refreshMs:30000};if(name==='desktop_widget_regions'||name==='desktop_widget_viewport'||name==='desktop_widget_menu'||name==='desktop_widget_open')return;if(name==='desktop_widget_grids'){
  if(fixture.failGrids){fixture.failGrids=false;throw {message:'留白过大，已保留原设置'};}
  fixture.screens??=[{id:'one',name:'显示器 1 · 主屏幕',width:1920,height:1080,scale:1.25,preset:'6x4',available:['6x4','8x6'],enabled:false,padding:{top:0,right:0,bottom:0,left:0}},{id:'two',name:'显示器 2',width:2560,height:1440,scale:1.5,preset:'8x6',available:['6x4','8x6'],enabled:false,padding:{top:0,right:0,bottom:0,left:0}}];
  const screen=fixture.screens.find(s=>s.id===args.monitor);if(screen)for(const key of ['preset','enabled','padding'])if(args[key]!==undefined)screen[key]=args[key];
@@ -157,12 +157,13 @@ try{
   Object.assign(card,{gesture:null,interactive:true,preview:false,contentScale:1});
   Object.assign(card.view,{id:'peripheral',device:null,card:null,status:null,peripheral:{
    id:'@peripheral:'+'a'.repeat(64),pluginId:'mchose.hub',modelId:'g87-24g',name:'G87',connection:'connected',hasBattery:true,battery:81,
+   artwork:{id:'mchose.hub',digest:'b'.repeat(64),path:'assets/g87.webp'},
   }});
   fixture.peripheral=card;
   fixture.emit('desktop-resource-state',{version:1,revision:60,visible:true,visibleCards:['peripheral'],refreshMs:30000});
   fixture.emit('desktop-widget-host-state',{...fixture.frame(),cards:[card]});
  })()`);
- await until(client,"!!document.querySelector('[data-widget-id=peripheral] .peripheral-product-image')");
+ await until(client,"document.querySelector('[data-widget-id=peripheral] .peripheral-product-image')?.naturalWidth>0");
  await check('pinned peripherals use shared cards and have no cloud shortcut',"document.querySelector('.peripheral-card h3').textContent==='G87'&&!document.querySelector('.peripheral-card .device-shortcut')");
  await check('pinned peripherals show the wider product image and confirmed battery',`(()=>{
   const card=document.querySelector('.peripheral-card'),art=card.querySelector('.peripheral-artwork'),image=art.firstElementChild;
