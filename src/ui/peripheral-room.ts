@@ -75,7 +75,7 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
   const session=controller.sessions.get(endpoint.id),name=model.name;
   const rich=!!model.view;
   const state=connection(session,model);
-  const status:PeripheralCardStatus={
+  const status:PeripheralCardStatus={artwork:model.artwork,
    connection:state.online?'connected':state.offline?'disconnected':'reading',
    hasBattery:model.controls.some(control=>control.id===(model.view?.battery??'battery')),battery:session?.display(model.view?.battery??'battery'),
    caption:rich?undefined:caption(model,session)};
@@ -85,7 +85,7 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
    updatePeripheralCard(previous,name,status);
    return [previous];
   }
-  const card=peripheralCard({...status,artwork:model.artwork,id:endpoint.id,pluginId:plugin.manifest.id,modelId:model.id,name,
+  const card=peripheralCard({...status,id:endpoint.id,pluginId:plugin.manifest.id,modelId:model.id,name,
    focusKey:'peripheral-card-'+endpoint.id,open:()=>open(endpoint)});
   peripheralCardModels.set(card,model);
   configure(card,endpoint);

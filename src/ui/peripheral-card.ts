@@ -6,9 +6,13 @@ import {missingReadingText} from '../logic';
 import {pluginImage,type AssetRef} from '../plugin-extensions';
 import './peripheral-card.css';
 
-export function peripheralArtwork(ref?:AssetRef):HTMLElement {
+function artworkKey(ref?:AssetRef|null):string {
+ return ref ? JSON.stringify([ref.id,ref.digest,ref.path]) : '';
+}
+export function peripheralArtwork(ref?:AssetRef|null):HTMLElement {
  const art=element('span','device-artwork peripheral-artwork');
  art.setAttribute('aria-hidden','true');
+ art.dataset.artworkKey=artworkKey(ref);
  art.append(icon('device'));
  if(!ref)return art;
  const image=element('img','device-product-image peripheral-product-image');
@@ -22,6 +26,7 @@ export function peripheralArtwork(ref?:AssetRef):HTMLElement {
 }
 
 export interface PeripheralCardStatus {
+ artwork?:AssetRef|null;
  connection:'reading'|'connected'|'disconnected';
  hasBattery?:boolean;
  battery?:unknown;
@@ -35,7 +40,9 @@ export function batteryPercentage(reading:unknown):string|undefined {
 const connectionLabels={reading:'正在读取',connected:'已连接',disconnected:'设备未连接'} as const;
 
 export function updatePeripheralCard(card:HTMLElement,name:string,status:PeripheralCardStatus):void {
- const {connection,hasBattery,battery,caption}=status;
+ const {connection,hasBattery,battery,caption,artwork}=status;
+ const art=card.querySelector<HTMLElement>('.peripheral-artwork');
+ if(art&&art.dataset.artworkKey!==artworkKey(artwork))art.replaceWith(peripheralArtwork(artwork));
  const reading=connection==='connected'&&hasBattery?(batteryPercentage(battery)??missingReadingText):undefined;
  const text=caption??[connectionLabels[connection],reading].filter(Boolean).join(' | ');
  const title=card.querySelector('h3'),subtitle=card.querySelector('.device-room');
@@ -47,7 +54,7 @@ export function updatePeripheralCard(card:HTMLElement,name:string,status:Periphe
 }
 
 export function peripheralCard(o:PeripheralCardStatus&{
- id:string;pluginId:string;modelId:string;name:string;artwork?:AssetRef;
+ id:string;pluginId:string;modelId:string;name:string;
  open:()=>void;size?:CardSize;focusKey?:string;
 }):HTMLElement{
  const shortcut=element('span','device-status no-shortcut');shortcut.setAttribute('aria-hidden','true');

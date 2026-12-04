@@ -2,7 +2,7 @@ import {invoke} from '@tauri-apps/api/core';
 import type {Device,HomeCardEntry,HomeCardStatus,HomeCardIntent,HomeCardResult,DeviceContext,AppError} from './types';
 export type DesktopGridPreset='6x4'|'8x6';
 export interface WidgetGeometry{size?:import('./card-size').CardSize;monitor:string;x:number;y:number;width:number;grid?:{preset:DesktopGridPreset;column:number;halfRow:number;step:number}}
-export interface PeripheralWidget{id:string;pluginId:string;modelId:string;name:string;connection:'reading'|'connected'|'disconnected';hasBattery:boolean;battery?:number|null}
+export interface PeripheralWidget{artwork?:import('./plugin-extensions').AssetRef|null;id:string;pluginId:string;modelId:string;name:string;connection:'reading'|'connected'|'disconnected';hasBattery:boolean;battery?:number|null}
 export interface WidgetView{id:string;homeId:string;revision:number;device:Device|null;peripheral?:PeripheralWidget;card:HomeCardEntry|null;status:HomeCardStatus|null;presentation?:import('./types').HomeCardPresentation|null;presentationStale?:boolean;groupIntent?:import('./types').SwitchGroupResult|null;controlIntent?:import('./types').CardControlResult|null;pending:HomeCardIntent|null;origin?:string|null;error:AppError|null;geometry:WidgetGeometry}
 export interface HostViewport{clip?:{x:number;y:number;width:number;height:number};monitor:string;width:number;height:number;scale:number}
 export interface WidgetGesture{sequence:number;kind:'move'}

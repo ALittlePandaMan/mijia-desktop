@@ -1,4 +1,4 @@
-import {api} from './api';
+import {readPluginImage} from './plugin-image-reader';
 import type {InstalledPlugin} from './plugins';
 import type {Json} from './types';
 
@@ -29,7 +29,7 @@ export function pluginImage(ref:AssetRef):Promise<string>{
  const cached=imageCache.get(key);
  if(cached)return cached;
  if(imageCache.size>=32)imageCache.delete(imageCache.keys().next().value!);
- const request=api.pluginAction<string>(crypto.randomUUID(),{type:'asset',...ref});
+ const request=readPluginImage(ref);
  imageCache.set(key,request);
  void request.catch(()=>{if(imageCache.get(key)===request)imageCache.delete(key);});
  return request;

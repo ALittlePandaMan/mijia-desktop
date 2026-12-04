@@ -409,7 +409,7 @@ impl PluginHost {
         let connection_control=link.or_else(||battery_control.clone()).or_else(||model.controls.first().map(|c|c.id.clone()));
         Some(PeripheralCardTarget {
             card: PeripheralCard {
-                artwork:store.manifest(&endpoint.plugin_id)?.extensions.as_ref().and_then(|e|e.views.get(&model.id)).and_then(|v|v.image.as_ref()).map(|path|AssetRef{id:endpoint.plugin_id.clone(),digest:endpoint.digest.clone(),path:path.clone()}),
+                artwork:view.and_then(|v|v.image.as_ref()).map(|path|AssetRef{id:endpoint.plugin_id.clone(),digest:endpoint.digest.clone(),path:path.clone()}),
                 id: id.to_owned(), plugin_id: endpoint.plugin_id.clone(), model_id: endpoint.model_id.clone(),
                 name: model.name.clone(), connection: PeripheralConnection::Reading, has_battery, battery: None,
             },
