@@ -16,7 +16,11 @@ struct Target {
 impl Target {
     fn new(id: String, version: &str, origin: Origin, catalog: &[github::Entry]) -> Option<Self> {
         let (repo, follows_catalog) = match &origin {
-            Origin::GitHub { source } => (source.repo.clone(), source.follows_catalog()),
+            Origin::GitHub { source } => (
+                source.repo.clone(),
+                source.follows_catalog() || catalog.iter().any(|entry|
+                    entry.id == id && entry.repo.eq_ignore_ascii_case(&source.repo)),
+            ),
             Origin::File { .. } => (
                 catalog.iter().find(|entry| entry.id == id)?.repo.clone(),
                 true,
@@ -145,11 +149,11 @@ impl PluginHost {
                 .collect::<Vec<_>>()
         };
         let client = self.client()?;
-        let catalog = if installed.iter().any(|(_, _, origin)| needs_catalog(origin)) {
+        let catalog = if !installed.is_empty() {
             match github::catalog(client).await {
                 Ok(entries) => entries,
-                Err(error) if id.is_some() => return Err(error),
-                Err(_) => Vec::new(),
+                Err(error) if id.is_some() && installed.iter().any(|(_, _, origin)| needs_catalog(origin)) => return Err(error),
+                Err(_) => github::bundled_catalog(),
             }
         } else {
             Vec::new()
@@ -232,11 +236,16 @@ impl PluginHost {
             (manifest.version.clone(), slot.current.clone())
         };
         let client = self.client()?;
-        let catalog = if needs_catalog(&origin) {
-            github::catalog(client).await?
-        } else {
-            Vec::new()
+        let catalog = match github::catalog(client).await {
+            Ok(entries) => entries,
+            Err(error) if needs_catalog(&origin) => return Err(error),
+            Err(_) => github::bundled_catalog(),
         };
+        {
+            let mut inner = self.state()?;
+            let (page, _) = scoped(&mut inner, session)?;
+            page.catalog.clone_from(&catalog);
+        }
         let target = Target::new(id.to_owned(), &version, origin, &catalog)
             .ok_or_else(|| invalid("此插件没有 GitHub 更新来源。"))?;
         let pinned = target.entry(&catalog).cloned();
@@ -329,4 +338,25 @@ async fn check_target(
 
 fn version_changed() -> AppError {
     invalid("可用版本已变化，请重新检查。")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_installs_follow_the_matching_catalog_only() {
+        let catalog = github::bundled_catalog();
+        let entry = &catalog[0];
+        let source = Origin::GitHub { source: github::Source {
+            repo: entry.repo.clone(), tag: entry.tag.clone(), digest: entry.digest.clone(),
+            asset_id: 1, curated: false, catalog_history: false,
+        }};
+        let direct = Target::new(entry.id.clone(), &entry.version, source.clone(), &[]).unwrap();
+        assert!(!direct.follows_catalog);
+        let listed = Target::new(entry.id.clone(), &entry.version, source.clone(), &catalog).unwrap();
+        assert!(listed.follows_catalog);
+        let other = Target::new("other.id".into(), &entry.version, source, &catalog).unwrap();
+        assert!(!other.follows_catalog);
+    }
 }

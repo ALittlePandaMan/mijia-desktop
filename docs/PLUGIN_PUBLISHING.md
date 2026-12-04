@@ -77,4 +77,4 @@ PR 说明可直接使用下面的结构，实际填写已验证的内容。
 | 通过公开 GitHub 链接安装 | 在原仓库发布更高的稳定版本，保证仓库的最新稳定 Release 包含合规 ZIP。 |
 | 通过本地 ZIP 安装 | 可手动提供新版 ZIP。若已安装的 ID 已获收录，且 ZIP 摘要匹配该版本在目录或原仓库 `v版本号` Release 中的资产，也可跟随目录更新。 |
 
-客户端检测到新版本后，用户可在 **已安装** 里点击 **更新** 选择安装版本。创建新 Release 和发布商店目录是各自独立的步骤。 [独立插件目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
+客户端检测到新版本后，用户可在 **已安装** 里点击 **更新** 选择安装版本。创建新 Release 和发布商店目录是各自独立的步骤。已有兼容旧客户端的版本时，可保留该版本为 GitHub Latest，把 API v2 的稳定版本作为指定标签发布并更新独立目录。 [独立插件目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)

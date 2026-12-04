@@ -1035,7 +1035,7 @@ fn upgrade_public_v1_to_independent_v2_and_restore_previous_version() {
     let upgraded=Package::parse(&next).unwrap();
     let models=upgraded.manifest.devices.len();
     let reviewed=github::bundled_catalog().into_iter().find(|e|e.id==id).unwrap();
-    assert!(reviewed.reviewed_hid_digests.contains(&github::sha256(&next)));
+    assert!(reviewed.reviewed_hid_digests.contains(&github::sha256(&original)));
     store.install(upgraded,local(&next),&next).unwrap();
     let mut store=Store::open(root.path().into()).unwrap();
     assert!(!store.slot(&id).unwrap().enabled);

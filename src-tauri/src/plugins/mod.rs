@@ -996,9 +996,19 @@ pub(crate) async fn plugins_action(
         Action::PreviewLink { link } => {
             let ticket = host.reserve_preview(session)?;
             let (repo, tag) = github::parse_link(&link)?;
+            let pinned = {
+                let mut inner = host.state()?;
+                let (page, _) = scoped(&mut inner, session)?;
+                let mut matches = page.catalog.iter().filter(|entry|
+                    entry.repo.eq_ignore_ascii_case(&repo)
+                    && tag.as_ref().is_none_or(|tag| tag == &entry.tag));
+                matches.next().filter(|_| matches.next().is_none()).cloned()
+            };
+            let resolved_tag = tag.as_deref().or_else(|| pinned.as_ref().map(|entry| entry.tag.as_str()));
             let (source, bytes) =
-                github::resolve(host.client()?, &repo, tag.as_deref(), None).await?;
-            host.preview(session, ticket, bytes, Origin::GitHub { source }, PreviewPolicy::Direct)
+                github::resolve(host.client()?, &repo, resolved_tag, pinned.as_ref()).await?;
+            let policy = pinned.map_or(PreviewPolicy::Direct, PreviewPolicy::Catalog);
+            host.preview(session, ticket, bytes, Origin::GitHub { source }, policy)
                 .await
         }
         Action::CheckUpdates { id } => reply(host.check_updates(id.as_deref()).await?),

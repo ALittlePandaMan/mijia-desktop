@@ -4,7 +4,7 @@ import {PluginsController} from '../src/plugins';
 import toolManifest from '../plugins/example-tool/manifest.json';
 import demoManifest from '../plugins/example/manifest.json';
 import mchoseManifest from '../plugins/mchose-hub/manifest.json';
-import pluginRegistry from '../plugins/registry-v1.json';
+import pluginRegistry from '../plugins/compat/registry-v1.json';
 import {mchoseSample} from '../src/fixtures/mchose-detail';
 import type {Device,DevicePanel,Json} from '../src/types';
 import {ApplicationSettingsController} from '../src/ui/application-settings';

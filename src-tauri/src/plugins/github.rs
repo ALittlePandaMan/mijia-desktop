@@ -225,7 +225,7 @@ async fn bytes(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 pub(super) fn bundled_catalog() -> Vec<Entry> {
-    parse_catalog(include_bytes!("../../../plugins/registry-v1.json"))
+    parse_catalog(include_bytes!("../../../plugins/compat/registry-v1.json"))
         .expect("bundled plugin registry")
 }
 pub(super) async fn catalog(client: &Client) -> Result<Vec<Entry>> {

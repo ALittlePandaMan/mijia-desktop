@@ -4,7 +4,7 @@
   "name": "离线问候",
   "description": "按本地设置生成问候语。",
   "version": "0.1.0",
-  "host": ">=0.1.3, <0.2.0",
+  "host": ">=0.1.4, <0.2.0",
   "extensions": {
     "settings": [
       {
