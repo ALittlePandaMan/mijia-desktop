@@ -93,7 +93,7 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
  });
 }
 
-function deviceControl(control:PluginControl, session?:DetailSession):HTMLElement {
+function deviceControl(control:PluginControl, session?:DetailSession, blocked=false):HTMLElement {
  const projected=session?.display(control.id);
  const key='peripheral-control-'+control.id;
  if(control.kind==='enum'){
@@ -102,7 +102,7 @@ function deviceControl(control:PluginControl, session?:DetailSession):HTMLElemen
   const card=modeCard(control.label,choices.map(({label,value})=>({
    label,
    selected:projected===value,focusKey:key+'-'+value,
-   press:projected===undefined?undefined:()=>session?.write(control,value),
+   press:blocked||projected===undefined?undefined:()=>session?.write(control,value),
   })),format(control,projected));
   card.classList.add('peripheral-options');
   return card;
@@ -113,7 +113,7 @@ function deviceControl(control:PluginControl, session?:DetailSession):HTMLElemen
  if(control.kind==='reading')return card;
  if(control.kind==='switch'){
   const toggle=deviceInlineSwitch(control.label,typeof projected==='boolean'?projected:undefined,
-   value=>session?.write(control,value),session?.display('connection')==='离线');
+   value=>session?.write(control,value),blocked||session?.display('connection')==='离线');
   toggle.dataset.focusKey=key;
   card.append(toggle);
   return card;
@@ -122,7 +122,7 @@ function deviceControl(control:PluginControl, session?:DetailSession):HTMLElemen
  input.type='number';input.className='peripheral-number';input.dataset.focusKey=key;
  input.setAttribute('aria-label',control.label);
  input.placeholder=missingReadingText;
- input.disabled=projected===undefined;
+ input.disabled=blocked||projected===undefined;
  const ranges=control.ranges??[];
  const valid=(value:number)=>ranges.some(range=>value>=range.min&&value<=range.max&&(value-range.min)%range.step===0);
  if(ranges.length){input.min=String(ranges[0].min);input.max=String(ranges.at(-1)!.max);}
@@ -155,9 +155,9 @@ function deviceControl(control:PluginControl, session?:DetailSession):HTMLElemen
  return card;
 }
 
-function pollingRateCard(control:PluginControl,session?:DetailSession):HTMLElement {
+function pollingRateCard(control:PluginControl,session?:DetailSession,blocked=false):HTMLElement {
  const current=session?.display(control.id);
- const canWrite=typeof current==='number'&&session?.display('connection')!=='离线';
+ const canWrite=!blocked&&typeof current==='number'&&session?.display('connection')!=='离线';
  const reading=session?.observed.get(control.id);
  const options=reading?(control.options??[]).filter(option=>!reading.options||reading.options.includes(option.value)):[];
  return modeCard(control.label,options.map(({label,value})=>{
@@ -173,13 +173,7 @@ function pollingRateCard(control:PluginControl,session?:DetailSession):HTMLEleme
  }),format(control,current));
 }
 
-function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:()=>void,stage?:number,blocked=false,quickStep?:number,label=control.label):HTMLElement {
- const heading=controlHeading(label,{tag:'h3',className:'air-temperature-heading'});
- const card=element('section','native-card air-temperature-card peripheral-dpi',heading.root);
- const ranges=control.ranges??[];
- if(!ranges.length)return card;
-
- // Map one slider slot to each legal DPI setting, including across a gap or a new step size.
+function rangeSlots(ranges:NonNullable<PluginControl['ranges']>){
  let count=0;
  const segments=ranges.map(range=>{
   const start=count;
@@ -205,6 +199,17 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
   return index;
  };
 
+ return {last,valueAt,nearest};
+}
+
+function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:()=>void,stage?:number,blocked=false,quickStep?:number,label=control.label,focusId=control.id):HTMLElement {
+ const heading=controlHeading(label,{tag:'h3',className:'air-temperature-heading'});
+ const card=element('section','native-card air-temperature-card peripheral-dpi',heading.root);
+ const ranges=control.ranges??[];
+ if(!ranges.length)return card;
+
+ // A slider slot represents one supported setting, including across gaps or step changes.
+ const {last,valueAt,nearest}=rangeSlots(ranges);
  const current=session?.display(control.id);
  const initial=typeof current==='number'?nearest(current):0;
  const available=typeof current==='number'&&valueAt(initial)===current;
@@ -212,7 +217,7 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
  slider.type='range';slider.min='0';slider.max=String(last);slider.step='1';slider.value=String(initial);
  slider.disabled=blocked||!available||last===0||session?.display('connection')==='离线';
  slider.setAttribute('aria-label',label);
- slider.dataset.focusKey='peripheral-control-'+(stage===undefined?control.id:'dpi');
+ slider.dataset.focusKey='peripheral-control-'+focusId;
  const output=available?element('span'):null;
  const commit=()=>session?.write(control,valueAt(slider.valueAsNumber));
  const move=(direction:1|-1)=>{
@@ -222,15 +227,15 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
   slider.value=String(direction===1?Math.max(index+1,next):Math.min(index-1,next));
   paint();commit();
  };
- const surface=temperatureSurface(slider,output,move,quickStep===undefined
-  ?['降低 DPI','提高 DPI']:['降低 '+quickStep+' DPI','提高 '+quickStep+' DPI']);
+ const adjustment=quickStep===undefined?label:[quickStep,control.unit??label].join(' ');
+ const surface=temperatureSurface(slider,output,move,['降低 '+adjustment,'提高 '+adjustment]);
  surface.buttons[0].dataset.focusKey=slider.dataset.focusKey+'-minus';
  surface.buttons[1].dataset.focusKey=slider.dataset.focusKey+'-plus';
 
  function paint(){
   const index=slider.valueAsNumber;
   const fraction=last?index/last:0;
-  const text=available?valueAt(index).toLocaleString('zh-CN')+' '+(control.unit??'DPI'):undefined;
+  const text=available?valueAt(index).toLocaleString('zh-CN')+(control.unit?' '+control.unit:''):undefined;
   heading.setValue(stage===undefined?text??missingReadingText:'第 '+stage+' 挡');
   if(output)output.textContent=text??'';
   setRangeReadout(slider,text);
@@ -263,22 +268,26 @@ function rangeCard(control:PluginControl,session:DetailSession|undefined,ended: 
 }={}):HTMLElement {
  const title=controlHeading(control.label,{tag:'h3',className:'native-slider-heading'});
  const card=element('section','native-card native-slider-card device-slider-card peripheral-range',title.root);
- const values=control.kind==='enum'?control.options?.map(option=>option.value):undefined;
- const range=control.ranges?.[0];
+ const reported=session?.observed.get(control.id)?.options;
+ const values=control.kind==='enum'?control.options?.map(option=>option.value).filter(n=>
+  (!reported||reported.includes(n))&&(style.minimum===undefined||n>=style.minimum)):undefined;
+ const ranges=(control.ranges??[]).map(r=>({...r,min:r.min+Math.max(0,Math.ceil(((style.minimum??r.min)-r.min)/r.step))*r.step})).filter(r=>r.min<=r.max);
+ const range=ranges[0];
+ const slots=ranges.length>1?rangeSlots(ranges):undefined;
  if(!values?.length&&!range){title.setValue(missingReadingText);return card;}
- const min=values?0:range!.min+Math.max(0,Math.ceil(((style.minimum??range!.min)-range!.min)/range!.step))*range!.step;
- const max=values?values.length-1:range!.max;
+ const min=values||slots?0:range!.min;
+ const max=values?values.length-1:slots?.last??range!.max;
  const current=session?.display(control.id);
- const index=typeof current==='number'?(values?values.indexOf(current):current):undefined;
- const available=index!==undefined&&index>=min&&index<=max;
+ const index=typeof current==='number'?(values?values.indexOf(current):slots?slots.nearest(current):current):undefined;
+ const available=index!==undefined&&index>=min&&index<=max&&(!slots||slots.valueAt(index)===current);
  const slider=element('input',style.brightness?'':'native-slider');
  if(!style.brightness&&(values||style.discrete))slider.classList.add('native-discrete-slider');
- slider.type='range';slider.min=String(min);slider.max=String(max);slider.step=String(values?1:range!.step);
+ slider.type='range';slider.min=String(min);slider.max=String(max);slider.step=String(values||slots?1:range!.step);
  slider.value=String(available?index:min);
  slider.dataset.focusKey='peripheral-control-'+control.id;
  slider.setAttribute('aria-label',control.label);
  slider.disabled=(!available&&!style.editableWithoutReading)||!!style.blocked||min===max;
- const valueAt=()=>values?.[slider.valueAsNumber]??slider.valueAsNumber;
+ const valueAt=()=>values?.[slider.valueAsNumber]??slots?.valueAt(slider.valueAsNumber)??slider.valueAsNumber;
  const formatValue=(value:number)=>style.format?.(value)??format(control,value);
  function paint(fromInput=false){
   const visible=available||fromInput?valueAt():current;
@@ -323,13 +332,13 @@ function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,b
  }),format(control,current));
 }
 
-function dpiStagesCard(control:PluginControl,bindings:StageBindings,countControl?:PluginControl,session?:DetailSession):HTMLElement{
+function dpiStagesCard(control:PluginControl,bindings:StageBindings,unit:string|undefined,blocked:boolean,countControl?:PluginControl,session?:DetailSession):HTMLElement{
  const count=countControl&&session?.display(countControl.id);
  const liveCount=countControl&&session?.observed.get(countControl.id)?.value;
  const changingCount=session?.dpiStageListUpdating??(typeof count==='number'&&count!==liveCount);
  const selected=session?.display(control.id);
  const active=typeof selected==='number'&&typeof count==='number'?Math.min(selected,count):selected;
- const online=session?.display('connection')!=='离线';
+ const online=!blocked&&session?.display('connection')!=='离线';
  const reportedChoices=session?.observed.get(control.id)?.options;
  const choices=typeof count==='number'
   ?(control.options??[]).filter(option=>option.value<=count).map(option=>option.value)
@@ -337,7 +346,7 @@ function dpiStagesCard(control:PluginControl,bindings:StageBindings,countControl
  const stageOptions=choices.map(stage=>{
   const value=changingCount&&stage===count&&typeof liveCount==='number'&&count>liveCount
    ?session?.display(bindings.slots[Number(selected)-1]):session?.display(bindings.slots[stage-1]);
-  const label=typeof value==='number'?value.toLocaleString('zh-CN')+' DPI':missingReadingText;
+  const label=typeof value==='number'?value.toLocaleString('zh-CN')+(unit?' '+unit:''):missingReadingText;
   return {label,graphic:element('span','peripheral-stage-number',String(stage)),selected:stage===active,
    focusKey:'peripheral-control-'+control.id+'-'+stage,ariaLabel:'第 '+stage+' 挡，'+label,
    press:typeof selected==='number'&&!changingCount&&online&&reportedChoices?.includes(stage)?()=>session?.write(control,stage):undefined};
@@ -375,16 +384,16 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
   for(const control of items)used.add(control.id);
   const stages=view?.stages;
   const active=stages && session?.display(stages.active);
-  const index=typeof active==='number'?active:undefined;
+  const index=c.id===stages?.value && typeof active==='number'?active:undefined;
   switch(item.kind){
    case 'hidden':return;
-   case 'control':return deviceControl(c,session);
+   case 'control':return deviceControl(c,session,blocked(c.id));
    case 'choices':return choiceCard(c,item,session,blocked(c.id));
-   case 'rate':return pollingRateCard(c,session);
-   case 'stages':return stages?dpiStagesCard(c,stages,stages.count?controls.get(stages.count):undefined,session):deviceControl(c,session);
+   case 'rate':return pollingRateCard(c,session,blocked(c.id));
+   case 'stages':return stages?dpiStagesCard(c,stages,controls.get(stages.value)?.unit,blocked(c.id),stages.count?controls.get(stages.count):undefined,session):deviceControl(c,session);
    case 'stepper':{
     const slot=index && stages?controls.get(stages.slots[index-1]):undefined;
-    return dpiCard(slot?.kind==='range'?slot:c,session,ended,index,!!session?.dpiStageListUpdating||blocked(c.id),item.quickStep??undefined,c.label);
+    return dpiCard(slot?.kind==='range'?slot:c,session,ended,index,(index!==undefined&&!!session?.dpiStageListUpdating)||blocked(c.id),item.quickStep??undefined,c.label,c.id);
    }
    case 'switches':return element('section','native-card peripheral-switch-card',...items.map(toggle));
    default:{
@@ -411,7 +420,7 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
   const cards=section.items.map(render).filter(card=>card!==undefined);
   if(cards.length){if(section.title)stack.append(element('h3','device-section-title',section.title));stack.append(...cards);}
  }
- for(const c of model.controls)if(!used.has(c.id))stack.append(deviceControl(c,session));
+ for(const c of model.controls)if(!used.has(c.id))stack.append(deviceControl(c,session,blocked(c.id)));
 }
 
 export function declaredPeripheralDetail(

@@ -728,5 +728,34 @@ try{
  assert.equal(await assess('!!'+on('example.greeting-room')),false);
  assert.equal(await assess(pluginCalls('scan')+'.length'),0);
  checks+=4;
+ // An unrelated adapter uses its own control IDs, units, gapped ranges and live enum subset.
+ const thirdParty=await assess(`(async()=>{
+  const {declaredPeripheralDetail}=await import('/src/ui/peripheral-room.ts');
+  const {peripheralCard,updatePeripheralCard}=await import('/src/ui/peripheral-card.ts');
+  const controls=[
+   {id:'target',label:'目标温度',kind:'range',unit:'℃',ranges:[{min:12,max:16,step:2},{min:20,max:24,step:2}]},
+   {id:'fan',label:'风速',kind:'enum',options:[{value:1,label:'低'},{value:2,label:'中'},{value:3,label:'高'}]},
+   {id:'enabled',label:'开启',kind:'switch'}
+  ];
+  const view={summary:['target'],rules:{target:{source:'enabled',allowed:[true]}},
+   sections:[{items:[{kind:'stepper',controls:['target']},{kind:'discrete',controls:['fan']}]}]};
+  const observed=new Map([['enabled',{value:true}],['target',{value:16}],['fan',{value:3,options:[1,3]}]]);
+  const writes=[];
+  const session={observed,display:id=>observed.get(id)?.value,initialReadComplete:true,write:(c,v)=>writes.push([c.id,v])};
+  const model={id:'independent',name:'测试温控器',controls,view};
+  const page=declaredPeripheralDetail(model,session,()=>{});
+  const find=(p,key)=>p.querySelector('[data-focus-key="'+key+'"]');
+  const stepper=find(page,'peripheral-control-target'),fan=find(page,'peripheral-control-fan');
+  find(page,'peripheral-control-target-plus').click();
+  observed.set('enabled',{value:false});
+  const disabled=find(declaredPeripheralDetail(model,session,()=>{}),'peripheral-control-target').disabled;
+  const status={connection:'connected',name:'测试设备',pluginId:'test',modelId:'device',id:'pin'};
+  const card=peripheralCard({...status,open:()=>{}});
+  updatePeripheralCard(card,status.name,{...status,artwork:{id:'test',digest:'0'.repeat(64),path:'assets/g87.webp'}});
+  return [stepper.getAttribute('aria-label'),stepper.getAttribute('aria-valuetext'),fan.max,writes,disabled,
+   card.querySelector('.peripheral-artwork').dataset.artworkKey.includes('g87.webp')];
+ })()`);
+ assert.deepEqual(thirdParty,['目标温度','20 ℃','1',[['target',20]],true,true]);
+ checks+=6;
  console.log(JSON.stringify({checks,transport:'mock plugin and room IPC'}));
 }finally{client.close();}
