@@ -30,6 +30,7 @@
 - **米家桌面小组件**可以把常用设备卡片固定在 Windows 桌面。每台显示器都能独立设置栅格、留白和布局。[桌面卡片指南](docs/DESKTOP_WIDGETS.md)
 - **米家监控**可全屏查看当前家庭或多个家庭的摄像头。支持的型号还可回看、对讲、截图和录像。[视频播放与兼容性](docs/VIDEO_PLAYBACK.md)
 - **米家 MCP 集成**通过 Model Context Protocol 让兼容的 AI 助手控制设备、查询读数或启动场景。设备匹配和操作由米家云端处理。[MCP 接入说明](docs/MCP.md)
+- **插件商店**可搜索、安装和管理独立插件。
 
 ### 多路摄像机监控
 
@@ -48,7 +49,13 @@
 
 [设备适配](docs/DEVICE_COVERAGE.md)
 
-开发插件可以从离线工具或 USB、2.4G 外设示例开始。清单声明配置、操作、权限和设备视图，客户端负责渲染与权限校验。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
+## 插件
+
+在 **设置 → 插件 → 商店** 搜索插件名称并安装。也可粘贴 GitHub 仓库或 Release 链接，点击 **查看插件**，或通过 **本地上传** 选择发行附件里的 `mijia-plugin.zip`。安装后到 **已安装** 启用插件，点击齿轮可配置插件或管理版本。
+
+例如，搜索 **MCHOSE HUB** 可以安装迈从鼠标与键盘插件，支持兼容型号的 USB 有线和 2.4G 接收器连接。米家 Desktop v0.1.4 支持插件 API v2，也可继续使用 API v1 插件。MCHOSE HUB v0.1.1 使用 API v2，旧客户端通过商店仍可安装 v0.1.0。 [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [插件商店收录目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
+
+开发者可用 SDK 和示例编写插件，通过清单声明权限、配置、操作和设备卡片。打包后即可独立安装。发布 GitHub Release 并提交目录收录后，用户便可在商店按名称搜索。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
 
 ## 从源码运行
 

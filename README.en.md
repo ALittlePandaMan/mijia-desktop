@@ -30,6 +30,7 @@ Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi
 - **Desktop widgets.** Pin device cards to the Windows desktop and configure the grid, spacing and layout separately for each monitor. [Desktop widgets guide](docs/DESKTOP_WIDGETS.md)
 - **Multi-camera monitoring.** View cameras from one or more homes together in full screen. Supported models also offer playback, two-way audio, snapshots and recording. [Video playback and compatibility](docs/VIDEO_PLAYBACK.md)
 - **MCP integration.** Ask a compatible AI assistant to control devices, read sensors or run scenes. Xiaomi Home's cloud service matches devices and processes commands. [MCP setup](docs/MCP.md)
+- **Plugin store.** Find, install and manage independent plugins.
 
 ### Multi-camera view
 
@@ -46,7 +47,13 @@ Choose a Windows x64 package from the [latest GitHub release](https://github.com
 
 Scan the QR code with the Xiaomi Home mobile app, confirm sign-in and choose a home. Available controls depend on the device model, firmware and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
-Build a USB or 2.4 GHz peripheral plugin with the SDK, example adapter and Codex skill. [Plugin development (中文)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (中文)](docs/PLUGIN_PUBLISHING.md)
+## Plugins
+
+Open **Settings → Plugins → Store** and search for a plugin by name. You can also paste a GitHub repository or release link into the search box, or use **Local upload** to select the `mijia-plugin.zip` release asset. After installation, enable the plugin under **Installed**. Use the gear button to access settings and manage versions.
+
+For example, search for **MCHOSE HUB** to manage compatible MCHOSE mice and keyboards over wired USB or a 2.4 GHz receiver. Mijia Desktop v0.1.4 supports both plugin API v2 and existing API v1 plugins. MCHOSE HUB v0.1.1 uses API v2. The store still offers v0.1.0 to older clients. [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [Plugin registry](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
+
+Use the SDK and examples to build a plugin and declare its permissions, settings, actions and device cards. The packaged plugin can be installed independently. Publish a GitHub release and submit it to the registry to make it searchable in the store. [Plugin development (中文)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (中文)](docs/PLUGIN_PUBLISHING.md)
 
 ## Run from source
 
