@@ -559,7 +559,7 @@ try{
  await wait(lightFocused);
  checks+=3;
  await client.call('Page.navigate',{url:fixture+'&preinstalled&secondPlugin'});
- await wait('!!'+on('room-tab-@devices'));
+ await wait('location.search.includes("secondPlugin") && !!'+on('room-tab-@devices')+' && !!'+on('room-tab-r1')+' && !!'+on('room-tab-r2'));
  const defaultTabs=['@scenes','@devices','*','r1','r2'],sortedTabs=['@scenes','*','r1','@devices','r2'];
  assert.deepEqual(await assess(tabOrder),defaultTabs);
  await click('room-tab-@devices');
