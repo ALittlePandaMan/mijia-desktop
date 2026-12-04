@@ -746,7 +746,9 @@ try{
   const page=declaredPeripheralDetail(model,session,()=>{});
   const find=(p,key)=>p.querySelector('[data-focus-key="'+key+'"]');
   const stepper=find(page,'peripheral-control-target'),fan=find(page,'peripheral-control-fan');
+  document.body.append(page);
   find(page,'peripheral-control-target-plus').click();
+  page.remove();
   observed.set('enabled',{value:false});
   const disabled=find(declaredPeripheralDetail(model,session,()=>{}),'peripheral-control-target').disabled;
   const status={connection:'connected',name:'测试设备',pluginId:'test',modelId:'device',id:'pin'};
