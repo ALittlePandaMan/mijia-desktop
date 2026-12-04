@@ -25,6 +25,7 @@ pub fn guard(
             && !matches!(
                 invoke.message.command(),
                 "desktop_widget_snapshot"
+                    | "plugin_image"
                     | "desktop_widget_control"
                     | "desktop_widget_card_control"
                     | "desktop_widget_switch_group"
@@ -155,6 +156,16 @@ pub struct Widgets {
     started: Instant,
 }
 impl Widgets {
+    pub(crate) async fn check_plugin_image(&self, window:&WebviewWindow, asset:&crate::plugins::AssetRef) -> Result<()> {
+        let id={
+            let hosts=self.hosts.lock().unwrap();
+            hosts.get(window.label()).and_then(|host|host.cards.iter().find(|p|
+                p.view.peripheral.as_ref().and_then(|c|c.artwork.as_ref())==Some(asset)
+            )).map(|p|p.view.id.clone()).ok_or_else(AppError::stale)?
+        };
+        let pin=self.pin_for_window(window,Some(&id))?;
+        self.check_scope(&pin.scope).await
+    }
     pub(crate) fn owns_host(&self, label: &str) -> bool {
         self.hosts.lock().unwrap().contains_key(label)
     }

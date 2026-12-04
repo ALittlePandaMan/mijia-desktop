@@ -1,6 +1,6 @@
-import {api} from './api';
+import {invoke} from '@tauri-apps/api/core';
 import type {AssetRef} from './plugin-extensions';
 
 export function readPluginImage(ref:AssetRef):Promise<string>{
- return api.pluginAction<string>(crypto.randomUUID(),{type:'asset',...ref});
+ return invoke<string>('plugin_image',{asset:ref});
 }

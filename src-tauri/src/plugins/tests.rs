@@ -1019,3 +1019,33 @@ fn disabling_a_plugin_and_replacing_the_page_cancel_only_the_owned_operations() 
     assert!(second.is_cancelled());
     assert!(!page.cancel.is_cancelled());
 }
+
+#[test]
+#[ignore = "requires the public legacy ZIP and the separately built declarative release"]
+fn upgrade_public_v1_to_independent_v2_and_restore_previous_version() {
+    let read=|key|std::fs::read(std::env::var_os(key).unwrap()).unwrap();
+    let original=read("MIJIA_TEST_MCHOSE_RELEASE");
+    let next=read("MIJIA_MCHOSE_TEST_ZIP");
+    let package=Package::parse(&original).unwrap();
+    let id=package.manifest.id.clone();
+    let root=tempfile::tempdir().unwrap();
+    let mut store=Store::open(root.path().into()).unwrap();
+    store.install(package,local(&original),&original).unwrap();
+    store.enable(&id,true).unwrap();
+    let upgraded=Package::parse(&next).unwrap();
+    let models=upgraded.manifest.devices.len();
+    let reviewed=github::bundled_catalog().into_iter().find(|e|e.id==id).unwrap();
+    assert!(reviewed.reviewed_hid_digests.contains(&github::sha256(&next)));
+    store.install(upgraded,local(&next),&next).unwrap();
+    let mut store=Store::open(root.path().into()).unwrap();
+    assert!(!store.slot(&id).unwrap().enabled);
+    let manifest=store.manifest(&id).unwrap();
+    assert_eq!(manifest.plugin_api,2);
+    assert_eq!(manifest.extensions.as_ref().unwrap().views.len(),models);
+    store.rollback(&id).unwrap();
+    assert_eq!(store.manifest(&id).unwrap().plugin_api,1);
+    assert!(store.manifest(&id).unwrap().extensions.is_some());
+    assert!(!store.slot(&id).unwrap().enabled);
+    store.uninstall(&id).unwrap();
+    assert!(store.slot(&id).is_none());
+}

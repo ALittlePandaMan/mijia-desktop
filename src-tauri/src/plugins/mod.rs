@@ -108,7 +108,8 @@ pub(crate) struct PeripheralCard {
     pub battery: Option<f64>,
 }
 
-#[derive(Clone,Serialize)]
+#[derive(Clone,Debug,Deserialize,Serialize,Eq,PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AssetRef { id:String, digest:String, path:String }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -887,7 +888,6 @@ pub(crate) enum Action {
     },
     Configure { id:String, digest:String, key:String, value:Value },
     Invoke { id:String, digest:String, name:String, target:Option<actions::HomeTarget> },
-    Asset { id:String, digest:String, path:String },
     PreviewFile,
     AcknowledgeRisk {
         preview_id: Uuid,
@@ -920,14 +920,36 @@ pub(crate) enum Action {
     },
 }
 #[tauri::command]
+pub(crate) async fn plugin_image(window:WebviewWindow, state:State<'_,PluginHost>, asset:AssetRef) -> Result<String> {
+    if window.label() != "main" {
+        window.state::<Arc<crate::desktop_widgets::Widgets>>().check_plugin_image(&window,&asset).await?;
+    }
+    let AssetRef {id,digest,path}=asset;
+    {
+        let inner=state.loaded()?;
+        let store=inner.store.as_ref().ok_or_else(storage_error)?;
+        store.slot(&id).filter(|s|s.current.digest()==digest).ok_or_else(cancelled)?;
+        if !store.manifest(&id).and_then(|m|m.extensions.as_ref()).is_some_and(|e|e.assets().contains(path.as_str())) {
+            return Err(cancelled());
+        }
+    }
+    let _permit=state.workers.acquire().await.map_err(|_|cancelled())?;
+    let root=state.root.clone();
+    blocking(move||{
+        let bytes=store::read_limited(&root.join(format!("{digest}.zip")),MAX_ZIP)?;
+        if github::sha256(&bytes)!=digest{return Err(storage_error());}
+        assets::data_url(&bytes,&digest,&path)
+    }).await
+}
+
+#[tauri::command]
 pub(crate) async fn plugins_action(
     window: WebviewWindow,
     state: State<'_, PluginHost>,
     session: Uuid,
     action: Action,
 ) -> Result<Value> {
-    if window.label() != "main" && !(matches!(&action,Action::Asset{..}) &&
-        window.state::<Arc<crate::desktop_widgets::Widgets>>().owns_host(window.label())) {
+    if window.label() != "main" {
         return Err(cancelled());
     }
     let host = state.inner();
@@ -1041,21 +1063,6 @@ pub(crate) async fn plugins_action(
             let digest = github::sha256(&bytes);
             host.preview(session, ticket, bytes, Origin::File { digest }, PreviewPolicy::Direct)
                 .await
-        }
-        Action::Asset{id,digest,path} => {
-            let root=host.root.clone();
-            {
-                let inner=host.loaded()?;
-                let store=inner.store.as_ref().ok_or_else(storage_error)?;
-                store.slot(&id).filter(|s|s.current.digest()==digest).ok_or_else(cancelled)?;
-                if !store.manifest(&id).and_then(|m|m.extensions.as_ref()).is_some_and(|e|e.assets().contains(path.as_str())){return Err(cancelled());}
-            }
-            let _permit=host.workers.acquire().await.map_err(|_|cancelled())?;
-            blocking(move||{
-                let bytes=store::read_limited(&root.join(format!("{digest}.zip")),MAX_ZIP)?;
-                if github::sha256(&bytes)!=digest{return Err(storage_error());}
-                reply(assets::data_url(&bytes,&digest,&path)?)
-            }).await
         }
         Action::Invoke{id,digest,name,target}=>host.invoke(session,id,digest,name,target,window.app_handle()).await,
         Action::Scan => host.scan(session).await,

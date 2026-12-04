@@ -1444,6 +1444,7 @@ mod desktop {
             .invoke_handler(crate::tray_menu::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
                 crate::tray_menu::tray_menu_action,
                 crate::plugins::plugins_action,
+                crate::plugins::plugin_image,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,
                 crate::camera_decode::camera_decode_feed,

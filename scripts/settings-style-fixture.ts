@@ -96,6 +96,10 @@ const invoke=async(command:string,args:any={})=>{
   case'desktop_widget_pin':widgetPins.push({id:'peripheral-pin',homeId:args.homeId,did:args.did});return {supported:true,enabledDisplays:1,pins:widgetPins};
   case'desktop_widget_unpin':{const index=widgetPins.findIndex(pin=>pin.id===args.id);if(index>=0)widgetPins.splice(index,1);return null;}
   case'app_update_result':case'desktop_frontend_idle':case'detached_monitor_status':return null;
+  case'plugin_image':{
+   const assets=import.meta.glob<string>('../plugins/mchose-hub/assets/*',{eager:true,query:'?url',import:'default'});
+   return assets['../plugins/mchose-hub/'+args.asset.path];
+  }
   case'plugins_action':{
    const action=args.action;
    const releaseDigest=()=>installedRelease.version.padStart(64,'0');
@@ -110,10 +114,6 @@ const invoke=async(command:string,args:any={})=>{
     case'list':case'inventory':return list();
     case'open':activePluginPage=args.session;return list();
     case'close':if(activePluginPage===args.session){pluginReaders.clear();activePluginPage='';watchReply?.(null);watchReply=undefined;}return null;
-    case'asset':{
-      const assets=import.meta.glob<string>('../plugins/mchose-hub/assets/*',{eager:true,query:'?url',import:'default'});
-      return assets['../plugins/mchose-hub/'+action.path];
-    }
     case'catalog':return params.has('emptyDirectory')?[]:params.has('realCatalog')?pluginRegistry.plugins:[{id:manifest.id,name:manifest.name,version:manifest.version,repo:pluginOrigin.source.repo,
      tag:pluginOrigin.source.tag,description:manifest.description,category:'键鼠',iconPng:pluginRegistry.plugins[0].iconPng}];
     case'openProject':return null;
