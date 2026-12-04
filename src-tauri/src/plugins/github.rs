@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const INDEX: &str =
-    "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop/main/plugins/registry-v1.json";
+    "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugin-registry/main/registry-v1.json";
 const ASSET: &str = "mijia-plugin.zip";
 const MAX_INDEX: usize = 256 * 1024;
 
@@ -39,6 +39,10 @@ impl Source {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub icon_png:Option<String>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub reviewed_hid_digests:Vec<String>,
     pub id: String,
     pub name: String,
     pub repo: String,
@@ -52,7 +56,14 @@ pub struct Entry {
 }
 impl Entry {
     fn valid(&self) -> bool {
-        identifier(&self.id)
+        self.reviewed_hid_digests.len()<=32 && self.reviewed_hid_digests.iter().all(|v|digest_valid(v))
+            && self.icon_png.as_ref().is_none_or(|s|{
+                use base64::Engine;
+                s.len()<=22000 && base64::engine::general_purpose::STANDARD.decode(s).is_ok_and(|data|
+                    image::ImageReader::with_format(std::io::Cursor::new(data),image::ImageFormat::Png)
+                    .into_dimensions().is_ok_and(|(w,h)|(1..=256).contains(&w)&&(1..=256).contains(&h)))
+            })
+            && identifier(&self.id)
             && !self.name.trim().is_empty()
             && self.name.chars().count() <= 72
             && !self.name.chars().any(char::is_control)
@@ -519,7 +530,7 @@ mod tests {
             version: "1.0.0".into(),
             digest,
             description: None,
-            category: None,
+            category: None,icon_png:None,reviewed_hid_digests:vec![],
         };
         let (source, data) = resolve_with("demo/adapter", Some(&entry.tag), Some(&entry), fetch)
             .await

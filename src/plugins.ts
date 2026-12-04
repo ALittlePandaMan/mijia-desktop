@@ -1,7 +1,7 @@
 import {api} from './api';
-import {pluginEndpointModel,usesModernLighting} from './peripheral-model';
+import {pluginDigest,type AssetRef,type DeviceView,type Extensions,type HomeTarget} from './plugin-extensions';
+import {pluginEndpointModel} from './peripheral-model';
 import {PropertyOperations,type PropertyReply} from './property-operations';
-import {isLightingValue,keyboardLightingAvailable,lightingValues} from './mchose-lighting';
 import type {Json} from './types';
 import {showToast} from './ui/toast';
 
@@ -14,19 +14,28 @@ export interface PluginControl {
  ranges?:{min:number;max:number;step:number}[];options?:{label:string;value:number}[];
 }
 export interface PluginModel {
+ view?:DeviceView; artwork?:AssetRef;
  id:string;name:string;interfaces:{vendorId:number;productId:number;usagePage:number;usage:number;productName?:string}[];
  reports:PluginReport[];controls:PluginControl[];probe?:string;
  deviceType?:'mouse'|'keyboard';connection?:'usb'|'receiver';bluetoothNames?:string[];
 }
 interface Manifest {
+ extensions?:Extensions;
  id:string;name:string;version:string;description:string;host:string;devices:PluginModel[];
  probes?:{id:string;reports:PluginReport[]}[];
 }
 type Origin={kind:'gitHub';source:{repo:string;tag:string;digest:string;curated:boolean}}|{kind:'file';digest:string};
-export interface InstalledPlugin {manifest:Manifest;origin:Origin;enabled:boolean;rollback:boolean}
+export interface InstalledPlugin {manifest:Manifest;origin:Origin;enabled:boolean;rollback:boolean;settings?:Record<string,Json>}
+function bindViews(list:InstalledList):InstalledList {
+ for(const plugin of list.installed)for(const model of plugin.manifest.devices){
+  const view=plugin.manifest.extensions?.views?.[model.id];
+  if(view){view.rules=Object.assign(Object.create(null),view.rules);model.view=view;if(view.image)model.artwork={id:plugin.manifest.id,digest:pluginDigest(plugin),path:view.image};}
+ }
+ return list;
+}
 interface InstalledList {installed:InstalledPlugin[];broken:{id:string}[]}
 export interface PluginPreview {id:string;manifest:Manifest;origin:Origin;confirmation?:string|null}
-export interface PluginDirectoryEntry {id:string;name:string;repo:string;tag:string;version:string;digest:string;description?:string;category?:string}
+export interface PluginDirectoryEntry {iconPng?:string;id:string;name:string;repo:string;tag:string;version:string;digest:string;description?:string;category?:string}
 export interface PluginReleaseVersion {tag:string;version:string}
 interface PluginUpdate {id:string;installedDigest:string;latest:PluginReleaseVersion}
 interface VersionSelection {
@@ -43,10 +52,6 @@ interface Observation {value:Json;options:number[]|null;scope?:string}
 interface PluginSubmission {scope:string}
 const rejection=():PropertyReply=>({outcome:'rejected',message:''});
 const detailRetryDelays=[0,500,1000] as const;
-const isDpiStage=(id:string)=>id==='dpi-stage'||id.startsWith('dpi-stage-');
-const supportsDpiStages=(model:PluginModel)=>model.controls.some(control=>control.id==='dpi-stage-remove');
-const supportsMchoseLighting=(model:PluginModel)=>model.id==='g87-24g'||model.deviceType==='keyboard'||model.probe==='legacy-keyboard-receiver';
-
 type Action={type:string;[key:string]:unknown};
 type PluginTransport=<T>(action:Action)=>Promise<T>;
 
@@ -54,7 +59,7 @@ export class PeripheralControls {
  readonly observed=new Map<string,Observation>();
  private readonly revisions=new Map<string,number>();
  private observationEpoch=0;
- private readonly lightingReadings=new Map<number,Map<string,Observation>>();
+ private readonly scopedReadings=new Map<string,Map<string,Observation>>();
  private readonly submitted=new Map<string,{revision:number;scope?:string}>();
  private readonly submissionWaiters=new Set<()=>void>();
  private dpiRemoval?:{stage:number;remaining:number};
@@ -74,42 +79,58 @@ export class PeripheralControls {
  private readonly operations:PropertyOperations;
 
  constructor(readonly model:PluginModel,private readonly id:string,private readonly call:PluginTransport,private readonly changed:()=>void,summaryOnly=false){
-  this.summaryControls=model.controls.map(control=>control.id).filter(id=>!summaryOnly||['connection','dpi','polling-rate','polling-rate-reading','battery'].includes(id));
-  this.hasSettings=model.controls.some(control=>control.id!=='connection'&&control.id!=='battery');
+  this.summaryControls=model.controls.map(control=>control.id).filter(id=>!summaryOnly||(model.view?.summary??['connection','dpi','polling-rate','polling-rate-reading','battery']).includes(id));
+  this.hasSettings=model.controls.some(control=>control.id!==this.link&&control.id!==(model.view?.battery??'battery'));
   this.operations=new PropertyOperations((key,value)=>this.submit(key,value),(key,target)=>this.confirm(key,target),()=>{
    this.notifySubmission();changed();
   });
  }
+ private get stages(){return this.model.view?.stages;}
+ private get link(){return this.model.view?.connection??'connection';}
+ private get live(){return this.model.view?.online??'在线';}
+ get offline(){const value=this.observed.get(this.link)?.value;return value!=null && value!==this.live;}
+ private stageKey(id:string){const s=this.stages;return !!s&&(id===s.active||id===s.count||id===s.remove||s.slots.includes(id));}
+ private dependencies(source:string){
+  return Object.entries(this.model.view?.rules??{}).filter(([,r])=>r.source===source).map(([key])=>key);
+ }
+ private allowed(id:string,value:Json|undefined){return this.model.view?.rules[id]?.allowed.some(v=>v===value)??true;}
+ private scopedKey(id:string,confirmed=false){
+  const rule=this.model.view?.rules[id];if(!rule?.scoped)return;
+  const value=confirmed?this.observed.get(rule.source)?.value:this.display(rule.source);
+  return value===undefined?undefined:JSON.stringify([rule.source,value]);
+ }
  get needsConnectionCheck(){
-  return this.initialReadComplete&&!this.loading&&!this.detailTask&&(!this.observed.size||this.display('connection')==='离线'
-   ||this.model.id==='g87-24g'&&!this.observed.has('polling-rate'));
+  const key=this.model.view?.readiness;
+  return this.initialReadComplete&&!this.loading&&!this.detailTask&&(!this.observed.size||this.offline||!!key&&!this.observed.has(key));
  }
  display(id:string):Json|undefined{
   const cell=this.operations.get(id);
-  if(supportsMchoseLighting(this.model)&&isLightingValue(id)){
-   const mode=this.display('lighting-mode');
-   if(typeof mode!=='number'||!keyboardLightingAvailable(id,mode,usesModernLighting(this.model)))return undefined;
-   return cell?.pending?cell.target:this.lightingReadings.get(mode)?.get(id)?.value;
+  const rule=this.model.view?.rules[id];
+  if(rule?.scoped){
+   if(!this.allowed(id,this.display(rule.source)))return;
+   return cell?.pending?cell.target:this.scopedReadings.get(this.scopedKey(id)!)?.get(id)?.value;
   }
   const removal=this.dpiStageListUpdating?this.dpiRemoval:undefined;
-  if(removal){
-   if(id==='dpi-stage')return Math.min(removal.stage,removal.remaining);
-   const stage=Number(id.match(/^dpi-stage-([1-6])$/)?.[1]);
-   if(stage>=removal.stage&&stage<=removal.remaining)return this.observed.get('dpi-stage-'+(stage+1))?.value;
+  const stages=this.stages;
+  if(removal && stages){
+   if(id===stages.active)return Math.min(removal.stage,removal.remaining);
+   const stage=stages.slots.indexOf(id)+1;
+   if(stage>=removal.stage&&stage<=removal.remaining)return this.observed.get(stages.slots[stage])?.value;
   }
   return cell?.pending?cell.target:this.observed.get(id)?.value;
  }
- get dpiStageListUpdating(){return !!this.operations.get('dpi-stage-count')?.pending;}
+ get dpiStageListUpdating(){return !!this.stages?.count && !!this.operations.get(this.stages.count)?.pending;}
  get canChangeDpiStageList(){
-  return !this.operations.entries().some(([id,cell])=>cell.pending&&(id==='dpi'||isDpiStage(id)));
+  return !this.operations.entries().some(([id,cell])=>cell.pending&&(id===this.stages?.value||this.stageKey(id)));
  }
  removeDpiStage(){
-  const stage=this.display('dpi-stage'),count=this.display('dpi-stage-count');
-  if(this.disposed||!this.canChangeDpiStageList||this.display('connection')==='离线'||
-    !this.model.controls.some(control=>control.id==='dpi-stage-remove')||
+  const binding=this.stages;if(!binding?.count||!binding.remove)return;
+  const stage=this.display(binding.active),count=this.display(binding.count);
+  if(this.disposed||!this.canChangeDpiStageList||this.offline||
+
     typeof stage!=='number'||typeof count!=='number'||count<=1||stage<1||stage>count)return;
   this.dpiRemoval={stage,remaining:count-1};
-  this.operations.write('dpi-stage-count',count-1,count);
+  this.operations.write(binding.count,count-1,count);
  }
  loadDetail(opening=false):Promise<void>{
   if(this.disposed)return Promise.resolve();
@@ -123,15 +144,15 @@ export class PeripheralControls {
  }
  private async readDetail(revision:number){
   const delays=this.detailState==='loading'?detailRetryDelays:[0];
-  const link=this.model.controls.some(control=>control.id==='connection');
+  const link=this.model.controls.some(control=>control.id===this.link);
   const current=()=>!this.disposed&&this.detailRevision===revision;
   for(const delay of delays){
    if(delay)await this.waitForDetailRetry(delay);
    if(!current())return;
    await this.load('all',this.detailState==='ready');
    if(!current()||this.detailState==='ready')return;
-   const readable=(!link||this.display('connection')==='在线')&&(!this.hasSettings||this.model.controls.some(control=>
-    control.id!=='connection'&&control.id!=='battery'&&this.observed.has(control.id)));
+   const readable=(!link||this.display(this.link)===this.live)&&(!this.hasSettings||this.model.controls.some(control=>
+    control.id!==this.link&&control.id!==(this.model.view?.battery??'battery')&&this.observed.has(control.id)));
    if(readable){this.detailState='ready';this.changed();return;}
   }
   if(this.detailState!=='unavailable'){this.detailState='unavailable';this.changed();}
@@ -153,8 +174,12 @@ export class PeripheralControls {
  }
  load(scope:'summary'|'all'='all',quiet=false):Promise<void>{
   if(this.disposed)return Promise.resolve();
-  for(const id of scope==='summary'?this.summaryControls:this.model.controls.map(control=>control.id)){
-   if(id==='dpi-stage-remove')continue;
+  const keys=scope==='summary'?this.summaryControls:this.model.controls.map(control=>control.id);
+  const ordered=new Set<string>();
+  const add=(key:string)=>{if(ordered.has(key))return;const rule=this.model.view?.rules[key];if(rule)add(rule.source);ordered.add(key);};
+  for(const key of keys)add(key);
+  for(const id of ordered){
+   if(id===this.stages?.remove)continue;
    if(!quiet)this.quietReads.delete(id);
    else if(!this.queuedReads.has(id))this.quietReads.add(id);
    this.queuedReads.add(id);
@@ -170,24 +195,24 @@ export class PeripheralControls {
     const id=this.queuedReads.values().next().value!;
     this.queuedReads.delete(id);
     const quiet=this.quietReads.delete(id);
-    if(this.dpiStageListUpdating&&isDpiStage(id))continue;
+    if(this.dpiStageListUpdating&&this.stageKey(id))continue;
     try{
      const result=await this.read(id,quiet?()=>{quietChanged=true;}:undefined);
-     if(id==='connection'&&result?.value==='离线')this.clearDisconnectedReadings();
+     if(id===this.link&&result&&result.value!==this.live)this.clearDisconnectedReadings();
     }
     catch(error){
-     if(!this.disposed&&(!quiet||id==='connection'&&(error as {kind?:string})?.kind!=='staleContext')){
-      if(id==='connection'){
+     if(!this.disposed&&(!quiet||id===this.link&&(error as {kind?:string})?.kind!=='staleContext')){
+      if(id===this.link){
        const hadConnection=this.observed.delete(id);
        this.clearDisconnectedReadings();
        if(hadConnection)this.readingsChanged();
       }else if(!this.operations.get(id)?.pending&&this.observed.delete(id)){
-       const mode=this.observed.get('lighting-mode')?.value;
-       if(typeof mode==='number')this.lightingReadings.get(mode)?.delete(id);
+       const key=this.scopedKey(id,true);
+       if(key)this.scopedReadings.get(key)?.delete(id);
        this.readingsChanged();
       }
      }
-     if(id==='connection'&&quiet){this.queuedReads.clear();this.quietReads.clear();}
+     if(id===this.link&&quiet){this.queuedReads.clear();this.quietReads.clear();}
     }
     if(!this.initialReadComplete&&!this.disposed&&!this.summaryControls.some(key=>this.queuedReads.has(key))){
      this.initialReadComplete=true;this.readingsChanged();
@@ -204,9 +229,9 @@ export class PeripheralControls {
   ++this.observationEpoch;
   this.queuedReads.clear();
   this.quietReads.clear();
-  const changed=[...this.observed.keys()].some(key=>key!=='connection')||!!this.operations.pendingCount;
-  for(const key of this.observed.keys())if(key!=='connection')this.observed.delete(key);
-  this.lightingReadings.clear();
+  const changed=[...this.observed.keys()].some(key=>key!==this.link)||!!this.operations.pendingCount;
+  for(const key of this.observed.keys())if(key!==this.link)this.observed.delete(key);
+  this.scopedReadings.clear();
   this.submitted.clear();
   this.dpiRemoval=undefined;
   this.operations.reset();
@@ -219,25 +244,23 @@ export class PeripheralControls {
  }
  write(control:PluginControl,value:Json){
   const id=control.id,current=this.display(id);
-  const lighting=supportsMchoseLighting(this.model)&&isLightingValue(id);
-  const mode=this.display('lighting-mode');
-  const observed=lighting&&typeof mode==='number'?this.lightingReadings.get(mode)?.get(id):this.observed.get(id);
-  if(this.disposed||this.display('connection')==='离线'||control.kind==='reading'||current===value||
+  const rule=this.model.view?.rules[id],scope=this.scopedKey(id);
+  const observed=scope?this.scopedReadings.get(scope)?.get(id):this.observed.get(id);
+  if(this.disposed||this.offline||control.kind==='reading'||current===value||
+   rule&&!this.allowed(id,this.display(rule.source))||
    control.kind==='enum'&&observed?.options&&(typeof value!=='number'||!observed.options.includes(value))||
-   (lighting?!keyboardLightingAvailable(id,mode,usesModernLighting(this.model)):!observed||current===undefined))return;
-  if(id==='dpi-stage-count'){
+   (!rule?.scoped && (!observed||current===undefined)))return;
+  if(id===this.stages?.count){
    if(!this.canChangeDpiStageList)return;
    this.dpiRemoval=undefined;
-  }else if(this.dpiStageListUpdating&&(id==='dpi'||isDpiStage(id)))return;
-  const dependencies=supportsDpiStages(this.model)
-   ?control.id==='sensor-sleep-time'?['sensor-sleep-enabled']:control.id.startsWith('dpi-light-')&&control.id!=='dpi-light-mode'?['dpi-light-mode']:[]
-   :lighting?['lighting-mode']:control.id==='win-lock'&&this.model.controls.some(item=>item.id==='os-mode')?['os-mode']:[];
+  }else if(this.dpiStageListUpdating&&(id===this.stages?.value||this.stageKey(id)))return;
+  const dependencies=rule?[rule.source]:[];
   const pending=dependencies.flatMap(key=>{
    const revision=this.operations.get(key);
    return revision?.pending?[{key,revision:revision.revision}]:[];
   });
-  if(supportsMchoseLighting(this.model)&&control.id==='lighting-mode'){
-   for(const key of lightingValues){
+  {
+   for(const key of this.dependencies(id)){
     const previous=this.operations.get(key);
     if(previous?.pending)this.operations.reject(key,previous.revision);
    }
@@ -246,7 +269,7 @@ export class PeripheralControls {
  }
  numericDraft(id:string){return this.drafts.get(id);}
  setNumericDraft(id:string,value:string|undefined){if(value===undefined)this.drafts.delete(id);else this.drafts.set(id,value);}
- dispose(){this.disposed=true;this.cancelDetailLoad();this.operations.reset();this.notifySubmission();this.observed.clear();this.revisions.clear();this.drafts.clear();this.queuedReads.clear();this.quietReads.clear();this.lightingReadings.clear();this.submitted.clear();}
+ dispose(){this.disposed=true;this.cancelDetailLoad();this.operations.reset();this.notifySubmission();this.observed.clear();this.revisions.clear();this.drafts.clear();this.queuedReads.clear();this.quietReads.clear();this.scopedReadings.clear();this.submitted.clear();}
  private notifySubmission(){for(const notify of this.submissionWaiters)notify();}
  private submissionReady(id:string,revision:number):boolean|undefined{
   const current=this.operations.get(id);
@@ -281,10 +304,10 @@ export class PeripheralControls {
   if(ready===false||ready===undefined&&!await this.waitForSubmission(id,revision))return rejection();
   const run=this.serial.then(async()=>{
    if(!this.submissionReady(id,revision))return rejection();
-   const removal=id==='dpi-stage-count'?this.dpiRemoval:undefined;
+   const removal=id===this.stages?.count?this.dpiRemoval:undefined;
    try{
     const receipt=await this.call<PluginSubmission|null>({type:'write',deviceId:this.id,
-     controlId:removal?'dpi-stage-remove':id,value:removal?removal.stage:value});
+     controlId:removal?this.stages!.remove:id,value:removal?removal.stage:value});
     this.submitted.set(id,{revision,scope:receipt?.scope});
    }catch{this.operations.reject(id,revision);return rejection();}
    this.notifySubmission();
@@ -297,20 +320,20 @@ export class PeripheralControls {
   const epoch=this.observationEpoch;
   const version=(this.revisions.get(id)??0)+1;
   const started=this.operations.get(id)?.revision;
-  const stageRevision=isDpiStage(id)?this.operations.get('dpi-stage-count')?.revision:undefined;
-  const lighting=supportsMchoseLighting(this.model)&&isLightingValue(id);
-  const effect=lighting?this.observed.get('lighting-mode')?.value:undefined;
-  if(lighting&&(effect!==this.display('lighting-mode')||!keyboardLightingAvailable(id,effect,usesModernLighting(this.model))))return;
+  const stageRevision=this.stageKey(id)?this.operations.get(this.stages?.count??'')?.revision:undefined;
+  const rule=this.model.view?.rules[id];
+  const effect=this.scopedKey(id,true);
+  if(rule?.scoped && (!effect||effect!==this.scopedKey(id)||!this.allowed(id,this.display(rule.source))))return;
   this.revisions.set(id,version);
   const reading=await this.call<Observation>({type:'read',deviceId:this.id,controlId:id});
   if(this.disposed||epoch!==this.observationEpoch||version!==this.revisions.get(id)||started!==this.operations.get(id)?.revision||
-   isDpiStage(id)&&(this.dpiStageListUpdating||stageRevision!==this.operations.get('dpi-stage-count')?.revision)||
-   lighting&&(effect!==this.observed.get('lighting-mode')?.value||effect!==this.display('lighting-mode')))return;
+   this.stageKey(id)&&(this.dpiStageListUpdating||stageRevision!==this.operations.get(this.stages?.count??'')?.revision)||
+   rule?.scoped&&(effect!==this.scopedKey(id,true)||effect!==this.scopedKey(id)))return;
   if(scope!==undefined&&reading.scope!==scope)throw {kind:'staleContext'};
   let previous=this.observed.get(id);
-  if(lighting&&typeof effect==='number'){
-   let readings=this.lightingReadings.get(effect);
-   if(!readings){readings=new Map();this.lightingReadings.set(effect,readings);}
+  if(effect){
+   let readings=this.scopedReadings.get(effect);
+   if(!readings){readings=new Map();this.scopedReadings.set(effect,readings);}
    previous=readings.get(id);readings.set(id,reading);
   }
   this.observed.set(id,reading);
@@ -318,33 +341,34 @@ export class PeripheralControls {
   return reading;
  }
  private async confirmDpiStages(target:Json,scope?:string):Promise<PropertyReply>{
-  const revision=this.operations.get('dpi-stage-count')?.revision;
+  const revision=this.operations.get(this.stages?.count??'')?.revision;
   const read=async(controlId:string)=>{
    const reading=await this.call<Observation>({type:'read',deviceId:this.id,controlId});
    if(scope!==undefined&&reading.scope!==scope)throw {kind:'staleContext'};
    return reading;
   };
-  const count=await read('dpi-stage-count');
-  if(count.value!==target||typeof count.value!=='number')return {outcome:'pending',actual:count.value,message:''};
-  const keys=['dpi-stage',...Array.from({length:count.value},(_,i)=>'dpi-stage-'+(i+1))];
+  const binding=this.stages!;
+  const count=await read(binding.count!);
+  if(count.value!==target||typeof count.value!=='number'||!Number.isInteger(count.value)||count.value<1||count.value>binding.slots.length)return {outcome:'pending',actual:count.value,message:''};
+  const keys=[binding.active,...binding.slots.slice(0,count.value)];
   const readings=await Promise.all(keys.map(read));
-  const current=this.operations.get('dpi-stage-count');
+  const current=this.operations.get(binding.count!);
   if(this.disposed||!current?.pending||current.revision!==revision)return {outcome:'pending',message:''};
-  this.observed.set('dpi-stage-count',count);
+  this.observed.set(binding.count!,count);
   for(const [i,key] of keys.entries())this.observed.set(key,readings[i]);
-  for(let stage=count.value+1;stage<=6;stage++)this.observed.delete('dpi-stage-'+stage);
+  for(const key of binding.slots.slice(count.value))this.observed.delete(key);
   this.dpiRemoval=undefined;
   return {outcome:'confirmed',actual:count.value,message:''};
  }
  private async confirm(id:string,target:Json):Promise<PropertyReply>{
   const submission=this.submitted.get(id);
   const scope=submission?.revision===this.operations.get(id)?.revision?submission?.scope:undefined;
-  if(supportsDpiStages(this.model)&&id==='dpi-stage-count')return this.confirmDpiStages(target,scope);
+  if(this.stages?.count===id)return this.confirmDpiStages(target,scope);
   const reading=await this.read(id,undefined,scope);
   if(!reading)return {outcome:'pending',message:''};
   const actual=reading.value;
   if(actual===target){
-   const dependent=id==='os-mode'?['win-lock']:id==='lighting-mode'&&supportsMchoseLighting(this.model)?lightingValues:[];
+   const dependent=this.dependencies(id);
    for(const key of dependent){
     if(!this.model.controls.some(control=>control.id===key)||this.operations.get(key)?.pending)continue;
     void this.read(key).catch(()=>{});
@@ -423,7 +447,7 @@ export class PluginsController {
   const revision=++this.inventoryRevision;
   try{
    const list=await action(crypto.randomUUID())<InstalledList>({type:'inventory'});
-   if(revision===this.inventoryRevision){this.installed=list;this.changed();}
+   if(revision===this.inventoryRevision){this.installed=bindViews(list);this.changed();}
   }catch{/* Plugin settings can retry and show a local storage error. */}
   if(!this.checkedStartup){
    this.checkedStartup=true;
@@ -529,7 +553,7 @@ export class PluginsController {
  setView(kind?:'settings'|'room'|'workspace'){
   if(this.surface?.kind===kind)return;
   if(this.surface?.kind==='settings'){
-   ++this.settingsEpoch;
+   ++this.settingsEpoch;this.actionResults.clear();
    this.tab='installed';this.installDialog=undefined;this.confirmation=undefined;this.updateDialog=undefined;
    this.error='';this.discoveryError='';this.directoryRequested=false;this.directoryLoading=false;
    this.directory=[];this.search={installed:'',discover:''};
@@ -580,7 +604,26 @@ export class PluginsController {
   catch(error){if(this.current(token))this.error=message(error);}
   if(this.current(token))this.changed();
  }
- private acceptInstalled(list:InstalledList){++this.inventoryRevision;this.installed=list;}
+ private acceptInstalled(list:InstalledList){++this.inventoryRevision;this.installed=bindViews(list);}
+ async configure(plugin:InstalledPlugin,key:string,value:Json){
+  await this.manage(async send=>{
+   await send({type:'configure',id:plugin.manifest.id,digest:pluginDigest(plugin),key,value});
+   this.acceptInstalled(await send<InstalledList>({type:'list'}));
+  });
+ }
+ actionResults=new Map<string,Json>();
+ async invoke(plugin:InstalledPlugin,name:string,target?:HomeTarget){
+  const epoch=this.settingsEpoch;
+  await this.manage(async send=>{
+   let result:Json;
+   try{result=await send<Json>({type:'invoke',id:plugin.manifest.id,digest:pluginDigest(plugin),name,target});}
+   catch(error){
+    if(plugin.manifest.extensions?.actions?.some(action=>action.id===name&&action.kind==='homeWrite'))return;
+    throw error;
+   }
+   if(this.settingsEpoch===epoch && this.settingsPluginId===plugin.manifest.id)this.actionResults.set(name,result);
+  });
+ }
  choose(tab:typeof this.tab){
   if(this.tab===tab||this.busy)return;
   this.tab=tab;this.error='';this.installDialog=undefined;this.confirmation=undefined;this.updateDialog=undefined;
@@ -594,7 +637,7 @@ export class PluginsController {
  showPluginSettings(id?:string){
   if(this.busy||id===this.settingsPluginId)return;
   this.settingsFocusKey=id?'plugins-detail-back':this.settingsPluginId+'-settings';
-  this.settingsPluginId=id;
+  this.actionResults.clear();this.settingsPluginId=id;
   this.error='';this.installDialog=undefined;this.confirmation=undefined;this.updateDialog=undefined;
   this.changed();
  }
@@ -730,7 +773,7 @@ export class PluginsController {
   }
  }
  private syncDiscovery(){
-  if(this.paused||!this.ready||!this.token||!this.enabledPlugins.length)return;
+  if(this.paused||!this.ready||!this.token||!this.enabledPlugins.some(p=>p.manifest.devices.length))return;
   if(this.watchAvailable&&!this.watching)void this.watchDevices(this.token);
   else void this.scan();
  }
@@ -738,7 +781,7 @@ export class PluginsController {
   let after:number|undefined;
   this.watching=true;
   try{
-   while(!this.paused&&this.current(token)&&this.enabledPlugins.length){
+   while(!this.paused&&this.current(token)&&this.enabledPlugins.some(p=>p.manifest.devices.length)){
     const revision=await action(token)<number|null>({type:'watchDevices',after});
     if(this.paused||!this.current(token))return;
     if(revision===null){this.watchAvailable=false;void this.scan();return;}
@@ -759,7 +802,7 @@ export class PluginsController {
  private scheduleLinkCheck(){
   const room=this.surface,token=this.token;
   if(this.paused||this.linkTimer||!token||room?.kind!=='room')return;
-  const unanswered=this.endpoints.filter(endpoint=>endpoint.pluginId==='mchose.hub'&&this.sessions.get(endpoint.id)?.needsConnectionCheck);
+  const unanswered=this.endpoints.filter(endpoint=>this.sessions.get(endpoint.id)?.needsConnectionCheck);
   if(!unanswered.length)return;
   this.linkTimer=setTimeout(()=>{
    this.linkTimer=undefined;
@@ -771,7 +814,7 @@ export class PluginsController {
   },8000);
  }
  async scan(){
-  if(this.paused||!this.ready||!this.token||!this.enabledPlugins.length)return;
+  if(this.paused||!this.ready||!this.token||!this.enabledPlugins.some(p=>p.manifest.devices.length))return;
   if(this.scanBusy){this.scanAgain=true;return;}
   clearTimeout(this.scanTimer);
   const token=this.token,inventory=this.inventoryRevision;
@@ -802,7 +845,7 @@ export class PluginsController {
       this.changed();
       this.scheduleLinkCheck();
      }
-    },device.pluginId==='mchose.hub');
+    },!!model.view);
     this.sessions.set(device.id,controls);changed=true;
     void (device.id===this.detailId?controls.loadDetail():controls.load('summary')).then(()=>this.scheduleLinkCheck());
    }

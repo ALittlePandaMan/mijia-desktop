@@ -3,36 +3,21 @@ import {element} from './dom';
 import {deviceCardFrame} from './device-card-view';
 import type {CardSize} from '../card-size';
 import {missingReadingText} from '../logic';
-import a5ProMaxImage from '../assets/peripherals/a5-pro-max.webp';
-import g87Image from '../assets/peripherals/g87.webp';
+import {pluginImage,type AssetRef} from '../plugin-extensions';
 import './peripheral-card.css';
 
-const mchoseProductImages=new Map([
- ['a5-24g',a5ProMaxImage],
- ['a5-pro-24g',a5ProMaxImage],
- ['a5-pro-max-24g',a5ProMaxImage],
- ['g87-24g',g87Image],
-]);
-for(const [path,source] of Object.entries(import.meta.glob<string>('../assets/peripherals/mchose/*.webp',{
- eager:true,query:'?url',import:'default',
-}))){
- const id=path.split('/').at(-1)?.replace(/\.webp$/,'');
- if(id)mchoseProductImages.set(id,source);
-}
-export function peripheralArtwork(pluginId:string, modelId:string):HTMLElement {
- const wiredAlias=modelId.endsWith('-usb')?modelId.replace(/-usb$/,'-24g'):'';
- const source=pluginId==='mchose.hub'?mchoseProductImages.get(modelId)??mchoseProductImages.get(wiredAlias):undefined;
+export function peripheralArtwork(ref?:AssetRef):HTMLElement {
  const art=element('span','device-artwork peripheral-artwork');
  art.setAttribute('aria-hidden','true');
- if(!source){art.append(icon('device'));return art;}
+ art.append(icon('device'));
+ if(!ref)return art;
  const image=element('img','device-product-image peripheral-product-image');
  image.alt='';image.decoding='async';
  image.addEventListener('error',()=>{
   art.classList.remove('has-product');
   art.replaceChildren(icon('device'));
  },{once:true});
- art.classList.add('has-product');
- art.append(image);image.src=source;
+ void pluginImage(ref).then(source=>{art.classList.add('has-product');art.replaceChildren(image);image.src=source;}).catch(()=>{});
  return art;
 }
 
@@ -62,11 +47,11 @@ export function updatePeripheralCard(card:HTMLElement,name:string,status:Periphe
 }
 
 export function peripheralCard(o:PeripheralCardStatus&{
- id:string;pluginId:string;modelId:string;name:string;
+ id:string;pluginId:string;modelId:string;name:string;artwork?:AssetRef;
  open:()=>void;size?:CardSize;focusKey?:string;
 }):HTMLElement{
  const shortcut=element('span','device-status no-shortcut');shortcut.setAttribute('aria-hidden','true');
- const card=deviceCardFrame({id:o.id,name:o.name,caption:'',artwork:peripheralArtwork(o.pluginId,o.modelId),
+ const card=deviceCardFrame({id:o.id,name:o.name,caption:'',artwork:peripheralArtwork(o.artwork),
   entranceLabel:o.name+'，查看设备',entranceFocusKey:o.focusKey,open:o.open,size:o.size,shortcut});
  card.classList.add('peripheral-card');
  updatePeripheralCard(card,o.name,o);

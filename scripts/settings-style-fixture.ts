@@ -1,6 +1,7 @@
 // Offline UI fixture: every IPC is mocked; device and assistant execution are denied.
 import '../src/style.css';import '../src/theme.css';import '../src/ui/app-font.css';
 import {PluginsController} from '../src/plugins';
+import toolManifest from '../plugins/example-tool/manifest.json';
 import demoManifest from '../plugins/example/manifest.json';
 import mchoseManifest from '../plugins/mchose-hub/manifest.json';
 import pluginRegistry from '../plugins/registry-v1.json';
@@ -13,7 +14,7 @@ import {projectPreferences,type LocalPreferences} from '../src/local-preferences
 const params=new URLSearchParams(location.search),root=document.querySelector<HTMLElement>('#app')!;
 const pluginApp=params.has('pluginApp');
 const reportProfiles:Record<string,unknown>=mchoseManifest.reportProfiles;
-const manifest=pluginApp?{
+const manifest=params.has('toolPlugin')?{...toolManifest,devices:[]}:pluginApp?{
  ...mchoseManifest,devices:mchoseManifest.devices.map(model=>({
   ...model,reports:'reports' in model?model.reports:reportProfiles[model.reportProfile],
  })),
@@ -35,6 +36,7 @@ const displays:DesktopGridSettings={supported:true,displays:[{id:'one',name:'显
 const status=()=>({state:auth,expiresAt:auth==='authorized'?1893456000:null,authorizationGeneration:1,regionSupported:auth!=='assistantRegionUnsupported',scopeGuarantee:'householdDelegationUnverified',simpleAvailable:auth==='authorized',complexAvailable:auth==='authorized',unavailableReason:'',clientIdentity:'mock',skillVersion:'mock-v1',ssoAvailable:!['authorizationRequired','disabled'].includes(auth),reverifyRequired:auth==='authorizationRequired',autoReconnect:auth!=='disabled'});
 const qr='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><text x="20" y="100">MOCK QR ONLY</text></svg>');
 const pluginOrigin={kind:'gitHub',source:{repo:'example/demo',tag:'v0.1.0',digest:'0'.repeat(64),curated:true}};
+const toolSettings:Record<string,unknown>={name:'访客',punctuation:'！'};
 let pluginInstalled=params.has('preinstalled'),pluginEnabled=pluginInstalled&&!params.has('disabled'),pluginValue=false;
 const releaseFixture=params.has('pluginUpdates');
 const latestRelease={tag:'v0.2.0',version:'0.2.0'};
@@ -100,14 +102,20 @@ const invoke=async(command:string,args:any={})=>{
    const origin=()=>!releaseFixture?pluginOrigin:releaseFromZip?{kind:'file',digest:releaseDigest()}:
     {...pluginOrigin,source:{...pluginOrigin.source,tag:installedRelease.tag,digest:releaseDigest()}};
    const list=()=>({installed:[...(pluginInstalled?[{manifest:releaseFixture?{...manifest,version:installedRelease.version}:manifest,
-    origin:origin(),enabled:pluginEnabled,rollback:false}]:[]),
+    origin:origin(),settings:toolSettings,enabled:pluginEnabled,rollback:false}]:[]),
     ...(secondPlugin?[{manifest:demoManifest,origin:pluginOrigin,enabled:true,rollback:false}]:[])],broken:[]});
    switch(action.type){
-    case'inventory':return list();
+    case'configure':toolSettings[action.key]=action.value;return null;
+    case'invoke':if(!pluginEnabled)throw Error('Disabled');return '你好，'+toolSettings.name+toolSettings.punctuation;
+    case'list':case'inventory':return list();
     case'open':activePluginPage=args.session;return list();
     case'close':if(activePluginPage===args.session){pluginReaders.clear();activePluginPage='';watchReply?.(null);watchReply=undefined;}return null;
+    case'asset':{
+      const assets=import.meta.glob<string>('../plugins/mchose-hub/assets/*',{eager:true,query:'?url',import:'default'});
+      return assets['../plugins/mchose-hub/'+action.path];
+    }
     case'catalog':return params.has('emptyDirectory')?[]:params.has('realCatalog')?pluginRegistry.plugins:[{id:manifest.id,name:manifest.name,version:manifest.version,repo:pluginOrigin.source.repo,
-     tag:pluginOrigin.source.tag,description:manifest.description,category:'键鼠'}];
+     tag:pluginOrigin.source.tag,description:manifest.description,category:'键鼠',iconPng:pluginRegistry.plugins[0].iconPng}];
     case'openProject':return null;
     case'checkUpdates':return releaseFixture&&pluginInstalled&&installedRelease.tag!==latestRelease.tag?
      [{id:manifest.id,installedDigest:releaseDigest(),latest:latestRelease}]:[];

@@ -1,6 +1,6 @@
 import { missingReadingText } from '../logic';
-import {pluginEndpointModel,usesModernLighting} from '../peripheral-model';
-import {keyboardLightingAvailable} from '../mchose-lighting';
+import {pluginEndpointModel} from '../peripheral-model';
+import type {ViewItem,StageBindings} from '../plugin-extensions';
 import type {InstalledPlugin, PeripheralControls, PluginControl, PluginEndpoint, PluginModel, PluginsController} from '../plugins';
 import type {Json} from '../types';
 import {icon,type IconName} from '../icons';
@@ -13,7 +13,7 @@ import {deviceInlineSwitch,deviceSurfaces} from './device-surfaces';
 import {batteryPercentage,peripheralArtwork,peripheralCard,updatePeripheralCard,type PeripheralCardStatus} from './peripheral-card';
 import './peripheral-room.css';
 
-const isMchoseKeyboard=(model:PluginModel)=>model.deviceType==='keyboard'||model.controls.some(control=>control.id==='os-mode');
+const isKeyboard=(model:PluginModel)=>model.deviceType==='keyboard';
 
 export function peripheralModel(plugin: InstalledPlugin, endpoint: PluginEndpoint): PluginModel | undefined {
  return endpoint.pluginId===plugin.manifest.id ? pluginEndpointModel(plugin.manifest.devices,endpoint) : undefined;
@@ -27,20 +27,22 @@ function format(control: PluginControl, value: Json|undefined): string {
 }
 
 function caption(model:PluginModel, session?:PeripheralControls){
- const state=connection(session);
+ const state=connection(session,model);
  if(!session||!state.online)return state.label;
  const values=model.controls.filter(control=>control.kind!=='reading').flatMap(control=>{
   const value=session.display(control.id);
   return value===undefined||value===null?[]:[format(control,value)];
  });
- return values.join(' · ')||(session.display('connection')==='在线'?'在线':missingReadingText);
+ return values.join(' · ')||((!session.offline && session.observed.size)?'在线':missingReadingText);
 }
 
 type DetailSession=Pick<PeripheralControls,'display'|'observed'|'write'|'load'|'initialReadComplete'|'numericDraft'|'setNumericDraft'>
  & Partial<Pick<PeripheralControls,'dpiStageListUpdating'|'canChangeDpiStageList'|'removeDpiStage'>>;
 const keyboardSleepTimes=new WeakMap<DetailSession,number>();
 
-function connection(session?:DetailSession){
+function connection(session?:DetailSession,model?:PluginModel){
+ const binding=model?.view?.connection;
+ if(binding && session?.observed.has(binding) && session.display(binding)!==model?.view?.online)return {label:'设备未连接',online:false,offline:true};
  if(session?.display('connection')==='离线')return {label:'设备未连接',online:false,offline:true};
  if(session?.observed.size)return {label:'已连接',online:true,offline:false};
  const offline=!!session?.initialReadComplete;
@@ -71,19 +73,19 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
   const model=peripheralModel(plugin,endpoint);
   if(!model)return [];
   const session=controller.sessions.get(endpoint.id),name=model.name;
-  const mchose=plugin.manifest.id==='mchose.hub';
-  const state=connection(session);
+  const rich=!!model.view;
+  const state=connection(session,model);
   const status:PeripheralCardStatus={
    connection:state.online?'connected':state.offline?'disconnected':'reading',
-   hasBattery:model.controls.some(control=>control.id==='battery'),battery:session?.display('battery'),
-   caption:mchose?undefined:caption(model,session)};
+   hasBattery:model.controls.some(control=>control.id===(model.view?.battery??'battery')),battery:session?.display(model.view?.battery??'battery'),
+   caption:rich?undefined:caption(model,session)};
   const previous=existing?.get(endpoint.cardId??endpoint.id);
   // The binding includes the live endpoint, so a replacement transport cannot inherit its old click handler.
   if(previous?.dataset.deviceId===endpoint.id&&peripheralCardModels.get(previous)===model){
    updatePeripheralCard(previous,name,status);
    return [previous];
   }
-  const card=peripheralCard({...status,id:endpoint.id,pluginId:plugin.manifest.id,modelId:model.id,name,
+  const card=peripheralCard({...status,artwork:model.artwork,id:endpoint.id,pluginId:plugin.manifest.id,modelId:model.id,name,
    focusKey:'peripheral-card-'+endpoint.id,open:()=>open(endpoint)});
   peripheralCardModels.set(card,model);
   configure(card,endpoint);
@@ -171,8 +173,8 @@ function pollingRateCard(control:PluginControl,session?:DetailSession):HTMLEleme
  }),format(control,current));
 }
 
-function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:()=>void,stage?:number,blocked=false,quickStep?:number):HTMLElement {
- const heading=controlHeading('DPI',{tag:'h3',className:'air-temperature-heading'});
+function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:()=>void,stage?:number,blocked=false,quickStep?:number,label=control.label):HTMLElement {
+ const heading=controlHeading(label,{tag:'h3',className:'air-temperature-heading'});
  const card=element('section','native-card air-temperature-card peripheral-dpi',heading.root);
  const ranges=control.ranges??[];
  if(!ranges.length)return card;
@@ -209,8 +211,8 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
  const slider=element('input');
  slider.type='range';slider.min='0';slider.max=String(last);slider.step='1';slider.value=String(initial);
  slider.disabled=blocked||!available||last===0||session?.display('connection')==='离线';
- slider.setAttribute('aria-label','DPI');
- slider.dataset.focusKey='peripheral-control-dpi';
+ slider.setAttribute('aria-label',label);
+ slider.dataset.focusKey='peripheral-control-'+(stage===undefined?control.id:'dpi');
  const output=available?element('span'):null;
  const commit=()=>session?.write(control,valueAt(slider.valueAsNumber));
  const move=(direction:1|-1)=>{
@@ -250,19 +252,13 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
  return card;
 }
 
-const rateId='polling-rate';
-const effects:Record<number,IconName>={
- 0:'power',1:'sun',2:'wind',3:'swing-horizontal',4:'light',5:'droplet',6:'fan',7:'refresh',8:'snowflake',
- 10:'grid',11:'swing-vertical',12:'room',13:'volume',14:'volume',15:'fan',16:'droplet',17:'sun',
-};
-
 function settingRow(label:string,key:string,value:boolean|undefined,change:(value:boolean)=>void,blocked=false){
  const toggle=deviceInlineSwitch(label,value,change,blocked);
  toggle.dataset.focusKey='peripheral-control-'+key;
  return element('div','device-setting-row peripheral-setting-row',element('span','',label),toggle);
 }
 
-function mchoseRangeCard(control:PluginControl,session:DetailSession|undefined,ended: (()=>void)|undefined,style:{
+function rangeCard(control:PluginControl,session:DetailSession|undefined,ended: (()=>void)|undefined,style:{
  brightness?:boolean;discrete?:boolean;blocked?:boolean;editableWithoutReading?:boolean;minimum?:number;format?:(value:number)=>string;
 }={}):HTMLElement {
  const title=controlHeading(control.label,{tag:'h3',className:'native-slider-heading'});
@@ -314,21 +310,20 @@ function systemMark(mac:boolean) {
  return svg;
 }
 
-function mchoseChoices(control:PluginControl,session?:DetailSession,blocked=false,modern=false):HTMLElement{
+const optionIcons=new Set<IconName>(['power','sun','wind','swing-horizontal','light','droplet','fan','refresh','snowflake','grid','swing-vertical','room','volume','leaf','arrow','device']);
+function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,blocked=false):HTMLElement{
  const current=session?.display(control.id);
  const reported=session?.observed.get(control.id)?.options;
- const choices=(control.options??[]).filter(({value})=>(control.id!=='lighting-mode'||modern||value!==19&&value!==21)&&(!reported||reported.includes(value)));
+ const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(!reported||reported.includes(value)));
  return modeCard(control.label,choices.map(({label,value})=>{
-  const graphic=control.id==='os-mode'?systemMark(value===2)
-   :icon(control.id==='lighting-mode'?effects[value]??'light'
-    :control.id==='dpi-light-mode'?(['power','sun','wind'] as const)[value]??'light'
-    :control.id==='sensor-mode'?value===0?'leaf':'power':control.id==='lod'?'arrow':'device');
+  const name=item.icons?.[String(value)]??item.icons?.['*'];
+  const graphic=name==='windows'||name==='macos'?systemMark(name==='macos'):icon(optionIcons.has(name as IconName)?name as IconName:'device');
   return {label,graphic,selected:value===current,focusKey:'peripheral-control-'+control.id+'-'+value,
    press:typeof current==='number'&&!blocked?()=>session?.write(control,value):undefined};
  }),format(control,current));
 }
 
-function dpiStagesCard(control:PluginControl,countControl?:PluginControl,session?:DetailSession,canRemove=false):HTMLElement{
+function dpiStagesCard(control:PluginControl,bindings:StageBindings,countControl?:PluginControl,session?:DetailSession):HTMLElement{
  const count=countControl&&session?.display(countControl.id);
  const liveCount=countControl&&session?.observed.get(countControl.id)?.value;
  const changingCount=session?.dpiStageListUpdating??(typeof count==='number'&&count!==liveCount);
@@ -341,7 +336,7 @@ function dpiStagesCard(control:PluginControl,countControl?:PluginControl,session
   :reportedChoices??[];
  const stageOptions=choices.map(stage=>{
   const value=changingCount&&stage===count&&typeof liveCount==='number'&&count>liveCount
-   ?session?.display('dpi-stage-'+selected):session?.display('dpi-stage-'+stage);
+   ?session?.display(bindings.slots[Number(selected)-1]):session?.display(bindings.slots[stage-1]);
   const label=typeof value==='number'?value.toLocaleString('zh-CN')+' DPI':missingReadingText;
   return {label,graphic:element('span','peripheral-stage-number',String(stage)),selected:stage===active,
    focusKey:'peripheral-control-'+control.id+'-'+stage,ariaLabel:'第 '+stage+' 挡，'+label,
@@ -352,144 +347,120 @@ function dpiStagesCard(control:PluginControl,countControl?:PluginControl,session
   stageOptions.push(
    {label:'添加当前挡位',graphic:element('span','peripheral-stage-number',icon('plus')),selected:false,
     focusKey:'peripheral-dpi-add',ariaLabel:'添加当前挡位',
-    press:canChange&&count<6?()=>session?.write(countControl,count+1):undefined},
+    press:canChange&&count<bindings.slots.length?()=>session?.write(countControl,count+1):undefined},
    {label:'删除当前挡位',graphic:element('span','peripheral-stage-number',icon('minus')),selected:false,
     focusKey:'peripheral-dpi-delete',ariaLabel:'删除当前挡位',
-    press:canChange&&count>1&&canRemove&&session?.removeDpiStage?()=>session.removeDpiStage?.():undefined},
+    press:canChange&&count>1&&bindings.remove&&session?.removeDpiStage?()=>session.removeDpiStage?.():undefined},
   );
  }
  return modeCard(control.label,stageOptions,format(control,active));
 }
 
-function mchoseControls(model:PluginModel,stack:HTMLElement,session?:DetailSession,ended?:()=>void){
- const controls=new Map(model.controls.map(control=>[control.id,control]));
- const used=new Set(['connection','battery']);
- const online=session?.display('connection')!=='离线';
- const take=(id:string,render:(control:PluginControl)=>HTMLElement)=>{
-  const control=controls.get(id);
-  if(!control||used.has(id))return undefined;
-  used.add(id);
-  return render(control);
+function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSession,ended?:()=>void){
+ const view=model.view;
+ const controls=new Map(model.controls.map(c=>[c.id,c]));
+ const used=new Set([view?.connection,view?.battery]);
+ const offline=view?.connection && session?.display(view.connection)!==view.online;
+ const blocked=(key:string)=>{
+  const rule=view?.rules[key];
+  return !!offline || !!rule&&!rule.allowed.some(v=>v===session?.display(rule.source));
  };
- const add=(...cards:(HTMLElement|undefined)[])=>stack.append(...cards.filter(card=>card!==undefined));
- const section=(title:string,...cards:(HTMLElement|undefined)[])=>{
-  if(cards.some(Boolean))add(element('h3','device-section-title',title),...cards);
+ const toggle=(c:PluginControl)=>{
+  const reading=session?.display(c.id),disabled=blocked(c.id);
+  return settingRow(c.label,c.id,typeof reading==='boolean'?reading:undefined,value=>session?.write(c,value),disabled);
  };
- const range=(id:string,style:Parameters<typeof mchoseRangeCard>[3]={})=>
-  take(id,control=>mchoseRangeCard(control,session,ended,{...style,blocked:!online||style.blocked}));
- const options=(id:string,blocked=false)=>take(id,control=>mchoseChoices(control,session,!online||blocked,usesModernLighting(model)));
- const rate=()=>take(rateId,control=>pollingRateCard(control,session))
-  ??take('polling-rate-reading',control=>deviceControl(control,session));
- function toggle(id:string,blocked=false,forced?:boolean){
-  const control=controls.get(id);
-  if(!control||control.kind!=='switch'||used.has(id))return undefined;
-  const reading=session?.display(id);
-  used.add(id);
-  return settingRow(control.label,id,forced??(typeof reading==='boolean'?reading:undefined),
-   value=>session?.write(control,value),blocked||!online);
- }
- const switchCard=(...rows:(HTMLElement|undefined)[])=>{
-  const available=rows.filter(row=>row!==undefined);
-  return available.length?element('section','native-card peripheral-switch-card',...available):undefined;
- };
- if(isMchoseKeyboard(model)){
-  used.add('lighting-multicolor');
-  const light=session?.display('lighting-mode');
-  const available=(id:string)=>keyboardLightingAvailable(id,light,usesModernLighting(model));
-  add(range('backlight-brightness',{brightness:true,blocked:!available('backlight-brightness'),editableWithoutReading:true,
-   format:value=>(model.id==='g75-pro-24g'?Math.round(value/9*100):value)+'%'}),
-  range('lighting-speed',{discrete:true,blocked:!available('lighting-speed'),editableWithoutReading:true,format:value=>value+' 挡'}),
-  options('lighting-mode'),rate());
-  const sleep=controls.get('sleep-time');
-  if(sleep){
-   const value=session?.display(sleep.id);
-   const positiveStep=sleep.ranges?.[0];
-   const minimum=positiveStep&&(positiveStep.min||positiveStep.step);
-   if(session&&typeof value==='number'&&value>0)keyboardSleepTimes.set(session,value);
-   const timeout=range(sleep.id,{minimum:1,blocked:value===0,format:time=>time===0?'永不休眠':time/2+' 分钟'});
-   if(timeout){
-    timeout.classList.add('peripheral-sleep-card');
-    timeout.append(settingRow('永不休眠','sleep-never',typeof value==='number'?value===0:undefined,
-     checked=>session?.write(sleep,checked?0:keyboardSleepTimes.get(session)??minimum??2),!online));
-    add(timeout);
+ function render(item:ViewItem):HTMLElement|undefined{
+  const items=item.controls.map(id=>controls.get(id)).filter(c=>c!==undefined);
+  const [c,second]=items;if(!c)return;
+  for(const control of items)used.add(control.id);
+  const stages=view?.stages;
+  const active=stages && session?.display(stages.active);
+  const index=typeof active==='number'?active:undefined;
+  switch(item.kind){
+   case 'hidden':return;
+   case 'control':return deviceControl(c,session);
+   case 'choices':return choiceCard(c,item,session,blocked(c.id));
+   case 'rate':return pollingRateCard(c,session);
+   case 'stages':return stages?dpiStagesCard(c,stages,stages.count?controls.get(stages.count):undefined,session):deviceControl(c,session);
+   case 'stepper':{
+    const slot=index && stages?controls.get(stages.slots[index-1]):undefined;
+    return dpiCard(slot?.kind==='range'?slot:c,session,ended,index,!!session?.dpiStageListUpdating||blocked(c.id),item.quickStep??undefined,c.label);
+   }
+   case 'switches':return element('section','native-card peripheral-switch-card',...items.map(toggle));
+   default:{
+    const time=session?.display(c.id);
+    const formatted=(n:number)=>item.offLabel&&n===0?item.offLabel:
+     item.suffix!=null||item.scale!=null?String(Number((n*(item.scale??1)).toFixed(item.scale && item.scale>1?0:2)))+(item.suffix??''):format(c,n);
+    const card=rangeCard(c,session,ended,{brightness:item.kind==='brightness',discrete:item.kind==='discrete',minimum:item.minimum??undefined,
+     blocked:blocked(c.id)||!!item.offLabel&&time===0,editableWithoutReading:!!view?.rules[c.id]?.scoped,format:formatted});
+    if(item.kind==='sleep'){
+     card.classList.add('peripheral-sleep-card');
+     if(second)card.append(toggle(second));
+     else if(item.offLabel){
+      const range=c.ranges?.[0];
+      if(session && typeof time==='number' && time>0)keyboardSleepTimes.set(session,time);
+      card.append(settingRow(item.offLabel,c.id+'-off',typeof time==='number'?time===0:undefined,
+       checked=>session?.write(c,checked?0:keyboardSleepTimes.get(session)??(range?.min||range?.step||1)),!!offline));
+     }
+    }
+    return card;
    }
   }
-  const mac=session?.display('os-mode')===2;
-  section('键盘设置',options('os-mode'),switchCard(toggle('win-lock',mac,mac?false:undefined)));
-  section('高级',switchCard(toggle('top-speed')));
- }else{
-  const stage=session?.display('dpi-stage');
-  const count=session?.display('dpi-stage-count');
-  const active=typeof count==='number'&&typeof stage==='number'?Math.min(count,stage):stage;
-  const changingCount=session?.dpiStageListUpdating??(count!==session?.observed.get('dpi-stage-count')?.value);
-  const selected=typeof active==='number'?controls.get('dpi-stage-'+active):undefined;
-  const selectedRange=selected?.kind==='range'?selected:undefined;
-  const quickDpiStep=model.probe==='a5-receiver'?100:undefined;
-  for(const id of controls.keys())if(id.startsWith('dpi-stage-'))used.add(id);
-  add(take('dpi',control=>dpiCard(selectedRange??control,session,ended,typeof active==='number'?active:undefined,changingCount,quickDpiStep)),
-   take('dpi-stage',control=>dpiStagesCard(control,controls.get('dpi-stage-count'),session,controls.has('dpi-stage-remove'))),rate(),range('debounce'));
-  const polling=session?.display(rateId);
-  section('传感器',options('lod'),options('sensor-mode',typeof polling==='number'&&polling>1000),
-   switchCard(toggle('motion-sync'),toggle('angle-snapping'),toggle('ripple-control')));
-  const sleep=range('sensor-sleep-time',{blocked:session?.display('sensor-sleep-enabled')===false});
-  const enabled=toggle('sensor-sleep-enabled');
-  if(sleep&&enabled){sleep.classList.add('peripheral-sleep-card');sleep.append(enabled);}
-  section('电源与连接',sleep??switchCard(enabled),switchCard(toggle('long-range')));
-  const lamp=session?.display('dpi-light-mode');
-  section('DPI 指示灯',options('dpi-light-mode'),
-   range('dpi-light-brightness',{brightness:true,blocked:lamp!==1,format:value=>value*10+'%'}),
-   range('dpi-light-speed',{discrete:true,blocked:lamp!==2,format:value=>value+' 挡'}));
  }
- for(const control of controls.values())if(!used.has(control.id))add(deviceControl(control,session));
+ for(const section of view?.sections??[]){
+  const cards=section.items.map(render).filter(card=>card!==undefined);
+  if(cards.length){if(section.title)stack.append(element('h3','device-section-title',section.title));stack.append(...cards);}
+ }
+ for(const c of model.controls)if(!used.has(c.id))stack.append(deviceControl(c,session));
 }
 
-export function mchoseDetail(
+export function declaredPeripheralDetail(
  model:PluginModel, session:DetailSession|undefined, back:()=>void, interactionEnded?:()=>void,
 ):HTMLElement {
  const header=deviceDetailHeader(model.name,back,'返回设备','peripheral-back');
  header.classList.add('peripheral-detail-header');
- const state=connection(session);
+ const state=connection(session,model);
  const status=element('span','peripheral-link-status',state.label);
  status.dataset.online=String(state.online);
- const summary=element('div','peripheral-summary',status,peripheralBattery(session?.display('battery')));
- const hero=element('div','peripheral-product-hero',peripheralArtwork('mchose.hub',model.id),summary);
+ const summary=element('div','peripheral-summary',status,model.view?.battery?peripheralBattery(session?.display(model.view.battery)):null);
+ const hero=element('div','peripheral-product-hero',peripheralArtwork(model.artwork),summary);
  const stack=element('div','device-card-stack peripheral-controls');
- mchoseControls(model,stack,session,interactionEnded);
+ declaredControls(model,stack,session,interactionEnded);
  const body=element('div','device-page-scroll',hero,element('div','device-controls-region',stack));
- const page=element('section','device-page peripheral-page mchose-detail-layout mchose-detail',header,body);
+ const page=element('section','device-page peripheral-page declared-peripheral-detail-layout declared-peripheral-detail',header,body);
  page.dataset.model=model.id;
- if(isMchoseKeyboard(model))page.dataset.peripheralType='keyboard';
+ if(isKeyboard(model))page.dataset.peripheralType='keyboard';
  page.setAttribute('aria-label',model.name);
  return deviceSurfaces(page);
 }
 
-export function peripheralStage(plugin:InstalledPlugin, endpoint:PluginEndpoint, model:PluginModel,
+export function peripheralStage(_plugin:InstalledPlugin, endpoint:PluginEndpoint, model:PluginModel,
  controller:PluginsController, close:()=>void, interactionEnded?:()=>void):HTMLElement {
  const session=controller.sessions.get(endpoint.id);
- const mchose=plugin.manifest.id==='mchose.hub';
+ const rich=!!model.view;
  let stage:HTMLElement;
  if(session?.detailState==='ready'){
-  const page=mchose?mchoseDetail(model,session,close,interactionEnded):genericPeripheralDetail(plugin,model,session,close);
+  const page=rich?declaredPeripheralDetail(model,session,close,interactionEnded):genericPeripheralDetail(model,session,close);
   stage=element('div','device-stage',page);
  }else{
   stage=session?.detailState==='unavailable'
-   ?deviceUnavailableStage(model.name,session.display('connection')==='在线'?'暂时无法读取设备设置。':'设备未连接',close,'返回设备','peripheral-back')
+   ?deviceUnavailableStage(model.name,(!session.offline && session.observed.size)?'暂时无法读取设备设置。':'设备未连接',close,'返回设备','peripheral-back')
    :deviceOpeningStage(model.name,close,'返回设备','peripheral-back');
-  if(mchose)stage.firstElementChild?.classList.add('mchose-detail-layout');
+  if(rich)stage.firstElementChild?.classList.add('declared-peripheral-detail-layout');
  }
  stage.classList.add('peripheral-stage');
  stage.dataset.peripheralEndpoint=endpoint.id;
  return stage;
 }
 
-function genericPeripheralDetail(plugin:InstalledPlugin,model:PluginModel,session:DetailSession,close:()=>void):HTMLElement {
+function genericPeripheralDetail(model:PluginModel,session:DetailSession,close:()=>void):HTMLElement {
  const header=deviceDetailHeader(model.name,close,'返回设备','peripheral-back');
  const body=element('div','device-page-scroll device-controls-region');
  const stack=element('div','device-card-stack peripheral-controls');
- const state=connection(session);
+ const state=connection(session,model);
  const read=button('重新读取','button button-secondary',()=>void session.load());
  read.dataset.focusKey='peripheral-read';read.disabled=!session.initialReadComplete;
- const hero=element('section','native-card peripheral-hero',peripheralArtwork(plugin.manifest.id,model.id),
+ const hero=element('section','native-card peripheral-hero',peripheralArtwork(model.artwork),
   element('span','peripheral-connection',state.label),read);
  stack.append(hero);
  stack.append(...model.controls.map(control=>deviceControl(control,session)));

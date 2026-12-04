@@ -951,3 +951,71 @@ fn packaged_qhw_round_trips_polling_rate_on_usb_and_radio() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn unknown_v2_plugin_roundtrips_settings_and_rejects_undeclared_access() {
+    let wasm=guest(&[r#""hello""#],"");
+    let manifest=include_str!("../../../plugins/example-tool/manifest.json");
+    let bytes=archive(manifest,&wasm,"adapter.wasm");
+    let package=Package::parse(&bytes).unwrap();
+    let id=package.manifest.id.clone();
+    let digest=github::sha256(&bytes);
+    let root=tempfile::tempdir().unwrap();
+    let mut store=Store::open(root.path().into()).unwrap();
+    store.install(package,local(&bytes),&bytes).unwrap();
+    assert!(!store.slot(&id).unwrap().enabled);
+    let action=store.manifest(&id).unwrap().extensions.as_ref().unwrap().actions[0].id.clone();
+    assert!(store.admitted_action(&id,&digest,&action).is_err());
+    store.enable(&id,true).unwrap();
+    assert!(store.admitted_action(&id,&digest,&action).is_ok());
+    assert!(store.admitted_action(&id,"stale",&action).is_err());
+    assert!(store.admitted_action(&id,&digest,"other").is_err());
+    assert!(store.configure(&id,&digest,"name",Value::from("测试")).is_ok());
+    assert!(store.configure(&id,&digest,"punctuation",Value::from("unknown")).is_err());
+    assert!(store.configure(&id,&digest,"undeclared",Value::Null).is_err());
+    let mut reopened=Store::open(root.path().into()).unwrap();
+    assert_eq!(reopened.settings(&id)["name"],"测试");
+    assert!(reopened.configure(&id,"stale","name",Value::from("覆盖")).is_err());
+    let mut data:Value=serde_json::from_str(manifest).unwrap();
+    data["extensions"]["actions"][0]["kind"]="homeRead".into();
+    assert!(Package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
+    data["extensions"]["actions"][0]["kind"]="local".into();
+    data["extensions"]["settings"][0]["unexpected"]=true.into();
+    assert!(Package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
+    reopened.uninstall(&id).unwrap();
+    let cleared=Store::open(root.path().into()).unwrap();
+    assert!(cleared.slot(&id).is_none());
+    assert!(!root.path().join(format!("{digest}.zip")).exists());
+}
+
+#[test]
+#[ignore="set MIJIA_TEST_PLUGIN_ZIP to a separately built local plugin"]
+fn independent_tool_zip_runs_without_host_registration(){
+ let bytes=std::fs::read(std::env::var_os("MIJIA_TEST_PLUGIN_ZIP").unwrap()).unwrap();
+ let package=Package::parse(&bytes).unwrap();
+ let id=package.manifest.id.clone();
+ let root=tempfile::tempdir().unwrap();
+ let mut store=Store::open(root.path().into()).unwrap();
+ store.install(package,local(&bytes),&bytes).unwrap();
+ store.enable(&id,true).unwrap();
+ let action=&store.manifest(&id).unwrap().extensions.as_ref().unwrap().actions[0].id;
+ let origin=&store.slot(&id).unwrap().current;
+ let module=Package::adapter_at(root.path(),origin).unwrap();
+ let output:Value=Guest::new(&module).unwrap().invoke(&serde_json::json!({"action":action,"settings":store.settings(&id)})).unwrap();
+ assert_eq!(output,"你好，访客！");
+}
+
+#[test]
+fn disabling_a_plugin_and_replacing_the_page_cancel_only_the_owned_operations() {
+    let mut page=Page::new(Uuid::new_v4());
+    let first=page.cancel.child_token();
+    let second=page.cancel.child_token();
+    page.probe_scopes.insert("fixture.first".into(),first.clone());
+    page.probe_scopes.insert("fixture.second".into(),second.clone());
+    page.forget_plugin("fixture.first");
+    assert!(first.is_cancelled());
+    assert!(!second.is_cancelled());
+    page.replace_session(Uuid::new_v4());
+    assert!(second.is_cancelled());
+    assert!(!page.cancel.is_cancelled());
+}

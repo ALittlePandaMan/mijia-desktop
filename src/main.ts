@@ -929,7 +929,7 @@ export class App {
   }
 
   private syncPluginView(){
-    const enabled=this.plugins.enabledPlugins;
+    const enabled=this.plugins.enabledPlugins.filter(plugin=>plugin.manifest.devices.length);
     if(this.deviceRoomOpen&&!this.peripheralPluginsInRoom(deviceTabId).size){this.deviceRoomOpen=false;this.pluginDeviceId=undefined;}
     const inRoom=this.peripheralPluginsInRoom();
     if(this.settingsOpen&&this.settingsView.category==='plugins')this.plugins.setView('settings');
@@ -957,7 +957,7 @@ export class App {
   }
 
   private peripheralPluginsInRoom(roomId=this.deviceRoomOpen?deviceTabId:this.roomId):Set<string>{
-    return new Set(this.plugins.enabledPlugins.map(plugin=>plugin.manifest.id).filter(id=>this.peripheralRoomFor(id)===roomId));
+    return new Set(this.plugins.enabledPlugins.filter(plugin=>plugin.manifest.devices.length).map(plugin=>plugin.manifest.id).filter(id=>this.peripheralRoomFor(id)===roomId));
   }
 
   private pluginDeviceRoomSettings(){
@@ -967,6 +967,18 @@ export class App {
     return {
       choices,
       homeName:home?.name,
+      targets:{
+        devices:(this.snapshot?.devices??[]).map(device=>({id:device.did,name:device.name})),
+        controls:async(did:string)=>{
+          const snapshot=this.snapshot;
+          if(!snapshot||snapshot.homeId!==home?.id||!snapshot.devices.some(d=>d.did===did))return [];
+          const [update]=await this.transport.homeCardPresentations(snapshot.homeId,snapshot.generation,[did]);
+          const p=update?.presentation;
+          if(this.snapshot?.generation!==snapshot.generation||this.snapshot?.homeId!==snapshot.homeId||!p||p.did!==did)return [];
+          return p.controls.filter(c=>!!c.fieldId&&!c.readBlocked).map(c=>({label:c.label,writable:c.enabled,target:{
+            homeId:snapshot.homeId,generation:snapshot.generation,did,templateId:p.templateId,controlId:c.id,fieldId:c.fieldId!}}));
+        },
+      },
       selected:(id:string)=>this.peripheralRoomFor(id),
       move:(id:string,room:string)=>{
         if(!scope||scope!==roomTabOrderKey(this.session,this.selectedHomeId)||
@@ -1243,7 +1255,7 @@ export class App {
   private renderLogin(): HTMLElement {
     return loginPage({qrState:this.loginState,qr:this.qr,error:this.loginError,
       startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();},
-      openDevices:this.plugins.enabledPlugins.length?()=>this.openDevices():undefined});
+      openDevices:this.plugins.enabledPlugins.some(plugin=>plugin.manifest.devices.length)?()=>this.openDevices():undefined});
   }
 
   private async startLogin(): Promise<void> {

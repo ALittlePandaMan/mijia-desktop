@@ -1,4 +1,7 @@
 mod bluetooth;
+mod extensions;
+mod actions;
+mod assets;
 mod device;
 mod github;
 mod package;
@@ -94,6 +97,8 @@ pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeripheralCard {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub artwork:Option<AssetRef>,
     pub id: String,
     pub plugin_id: String,
     pub model_id: String,
@@ -102,6 +107,9 @@ pub(crate) struct PeripheralCard {
     pub has_battery: bool,
     pub battery: Option<f64>,
 }
+
+#[derive(Clone,Serialize)]
+pub(crate) struct AssetRef { id:String, digest:String, path:String }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +124,7 @@ struct PeripheralCardTarget {
     session: Uuid,
     endpoint: Uuid,
     connection_control: Option<String>,
+    expected:Option<Value>, battery_control:Option<String>,
 }
 
 fn peripheral_card_id(plugin: &str, model: &str, device: &ConnectedDevice) -> String {
@@ -172,6 +181,7 @@ struct ProbeJob {
 
 struct Page {
     token: Uuid,
+    last_pin_scan:Option<Instant>,
     cancel: CancellationToken,
     endpoints: HashMap<Uuid, Endpoint>,
     candidate: Option<Candidate>,
@@ -187,6 +197,7 @@ impl Page {
     fn new(token: Uuid) -> Self {
         Self {
             token,
+            last_pin_scan:None,
             cancel: CancellationToken::new(),
             endpoints: HashMap::new(),
             candidate: None,
@@ -198,6 +209,17 @@ impl Page {
             device_locks: HashMap::new(),
             probe_scopes: HashMap::new(),
         }
+    }
+    fn replace_session(&mut self, token:Uuid){
+        let mut next=Self::new(token);
+        next.device_locks=std::mem::take(&mut self.device_locks);
+        next.endpoints=std::mem::take(&mut self.endpoints);
+        for endpoint in next.endpoints.values_mut(){
+            endpoint.cancel.cancel();
+            endpoint.cancel=next.cancel.child_token();
+        }
+        next.last_pin_scan=self.last_pin_scan;
+        *self=next;
     }
     fn device_lock(&mut self, path: &str) -> Arc<DeviceLock> {
         if let Some(lock) = self.device_locks.get(path).and_then(Weak::upgrade) {
@@ -379,35 +401,42 @@ impl PluginHost {
         }
         let model = store.manifest(&endpoint.plugin_id)?.devices.iter().find(|model| model.id == endpoint.model_id)?;
         let has_control = |id| model.controls.iter().any(|control| control.id == id);
-        let has_battery = has_control("battery");
-        let connection_control = if has_control("connection") {
-            Some("connection".into())
-        } else if has_battery {
-            Some("battery".into())
-        } else {
-            model.controls.first().map(|control| control.id.clone())
-        };
+        let view=store.manifest(&endpoint.plugin_id)?.extensions.as_ref().and_then(|e|e.views.get(&model.id));
+        let battery_control=view.and_then(|v|v.battery.clone()).or_else(||has_control("battery").then(||"battery".into()));
+        let has_battery=battery_control.is_some();
+        let link=view.and_then(|v|v.connection.clone()).or_else(||has_control("connection").then(||"connection".into()));
+        let expected=link.as_ref().map(|_|view.and_then(|v|v.online.clone()).unwrap_or_else(||"在线".into()));
+        let connection_control=link.or_else(||battery_control.clone()).or_else(||model.controls.first().map(|c|c.id.clone()));
         Some(PeripheralCardTarget {
             card: PeripheralCard {
+                artwork:store.manifest(&endpoint.plugin_id)?.extensions.as_ref().and_then(|e|e.views.get(&model.id)).and_then(|v|v.image.as_ref()).map(|path|AssetRef{id:endpoint.plugin_id.clone(),digest:endpoint.digest.clone(),path:path.clone()}),
                 id: id.to_owned(), plugin_id: endpoint.plugin_id.clone(), model_id: endpoint.model_id.clone(),
                 name: model.name.clone(), connection: PeripheralConnection::Reading, has_battery, battery: None,
             },
-            session: page.token, endpoint: endpoint.id, connection_control,
+            session: page.token, endpoint: endpoint.id, connection_control, expected, battery_control,
         })
     }
 
     pub(crate) async fn read_peripheral_card(&self, id: &str) -> Option<PeripheralCard> {
-        let PeripheralCardTarget {mut card, session, endpoint, connection_control} = self.peripheral_card_target(id)?;
+        if self.peripheral_card_target(id).is_none(){
+            let token={
+                let mut inner=self.loaded().ok()?;
+                let page=inner.page.get_or_insert_with(||Page::new(Uuid::new_v4()));
+                if page.last_pin_scan.is_some_and(|at|at.elapsed()<Duration::from_secs(10)){return None;}
+                page.last_pin_scan=Some(Instant::now());page.token
+            };
+            Box::pin(self.scan(token)).await.ok()?;
+        }
+        let PeripheralCardTarget {mut card, session, endpoint, connection_control, expected, battery_control} = self.peripheral_card_target(id)?;
         let read = |control: String| async move {
             Box::pin(self.control(session, endpoint, control, None, Operation::Read))
                 .await.ok().flatten().and_then(device::ControlResult::into_observed).map(|reading| reading.value)
         };
         if let Some(control) = connection_control {
-            let battery_only = control == "battery";
-            let has_connection = control == "connection";
+            let battery_only = battery_control.as_ref()==Some(&control);
             let observation = read(control).await;
             let connected = observation.as_ref().is_some_and(|value| {
-                if has_connection { value.as_str() == Some("在线") } else { !value.is_null() }
+                expected.as_ref().map_or(!value.is_null(),|online|value==online)
             });
             card.connection = if connected {
                 PeripheralConnection::Connected
@@ -415,7 +444,7 @@ impl PluginHost {
                 PeripheralConnection::Disconnected
             };
             if card.connection == PeripheralConnection::Connected && card.has_battery {
-                let battery = if battery_only { observation } else { read("battery".into()).await };
+                let battery = if battery_only { observation } else { read(battery_control?).await };
                 card.battery = battery.and_then(|value| value.as_f64()).filter(|value| (0.0..=100.0).contains(value));
             }
         }
@@ -468,9 +497,8 @@ impl PluginHost {
     }
     fn open(&self, session: Uuid) -> Result<Value> {
         let mut inner = self.loaded()?;
-        if inner.page.as_ref().is_none_or(|page| page.token != session) {
-            inner.page = Some(Page::new(session));
-        }
+        let page=inner.page.get_or_insert_with(||Page::new(session));
+        if page.token!=session{page.replace_session(session);}
         reply(inner.store.as_ref().unwrap().list())
     }
     fn reserve_preview(&self, session: Uuid) -> Result<u64> {
@@ -517,6 +545,13 @@ impl PluginHost {
         }
         let mode = update.as_ref().map_or(InstallMode::Default, updates::VersionPlan::mode);
         store.validate_install(&package.manifest, &origin, mode)?;
+        // Use the independently reviewed digest list, including for local ZIPs and history.
+        // A history selection rewrites entry.digest, so membership in that entry alone cannot authorize HID.
+        if package.manifest.devices.iter().any(|m|m.interfaces.iter().any(|s|s.usage_page<0xff00)) &&
+            !page.catalog.iter().chain(github::bundled_catalog().iter()).any(|entry|entry.id==package.manifest.id &&
+                entry.reviewed_hid_digests.iter().any(|pin|pin==origin.digest())) {
+            return Err(invalid("该版本的受限 HID 集合尚未通过目录审核。"));
+        }
         let confirmation = if update.is_some() {
             None
         } else {
@@ -567,7 +602,7 @@ impl PluginHost {
         let (ticket, bluetooth_enabled, cancel) = {
             let mut inner = self.state()?;
             let (page, store) = scoped(&mut inner, session)?;
-            if store.enabled().next().is_none() {
+            if !store.enabled().any(|(m,_)|!m.devices.is_empty()) {
                 return reply(Vec::<EndpointView>::new());
             }
             page.scan_ticket += 1;
@@ -632,7 +667,7 @@ impl PluginHost {
 
     async fn probe(&self, job: ProbeJob) -> Result<String> {
         let ProbeJob {
-            plugin_id,
+            plugin_id: _,
             source,
             device,
             rule,
@@ -646,10 +681,10 @@ impl PluginHost {
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
-            let package = Store::load_at(&root, &plugin_id, &source)?;
+            let adapter = Package::adapter_at(&root, &source)?;
             let send = rule.reports.iter().any(|report| report.direction.sends());
             let mut native = Native::open(&device, send)?;
-            device::identify(&mut native, &package.adapter, &rule, &cancel)
+            device::identify(&mut native, &adapter, &rule, &cancel)
         })
         .await
     }
@@ -685,11 +720,10 @@ impl PluginHost {
                 endpoint.device.clone(),
                 endpoint.send,
                 endpoint.cancel.clone(),
-                endpoint.plugin_id.clone(),
             );
             (target, endpoint.lock.clone(), model, source)
         };
-        let (device, send, cancel, plugin_id) = endpoint;
+        let (device, send, cancel) = endpoint;
         let device = match device {
             ConnectedDevice::Hid(device) => device,
             ConnectedDevice::Bluetooth(device) => {
@@ -736,14 +770,14 @@ impl PluginHost {
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
-            let package = Store::load_at(&root, &plugin_id, &source)?;
+            let adapter = Package::adapter_at(&root, &source)?;
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
             let mut native = Native::open(&device, send)?;
             device::run(
                 &mut native,
-                &package.adapter,
+                &adapter,
                 &model,
                 &control,
                 operation,
@@ -851,6 +885,9 @@ pub(crate) enum Action {
         tag: String,
         history: bool,
     },
+    Configure { id:String, digest:String, key:String, value:Value },
+    Invoke { id:String, digest:String, name:String, target:Option<actions::HomeTarget> },
+    Asset { id:String, digest:String, path:String },
     PreviewFile,
     AcknowledgeRisk {
         preview_id: Uuid,
@@ -889,7 +926,8 @@ pub(crate) async fn plugins_action(
     session: Uuid,
     action: Action,
 ) -> Result<Value> {
-    if window.label() != "main" {
+    if window.label() != "main" && !(matches!(&action,Action::Asset{..}) &&
+        window.state::<Arc<crate::desktop_widgets::Widgets>>().owns_host(window.label())) {
         return Err(cancelled());
     }
     let host = state.inner();
@@ -901,12 +939,8 @@ pub(crate) async fn plugins_action(
         }
         Action::Close => {
             let mut inner = host.state()?;
-            if inner
-                .page
-                .as_ref()
-                .is_some_and(|page| page.token == session)
-            {
-                inner.page = None;
+            if let Some(page)=inner.page.as_mut().filter(|p|p.token==session){
+                page.replace_session(Uuid::new_v4());
             }
             Ok(Value::Null)
         }
@@ -1008,6 +1042,22 @@ pub(crate) async fn plugins_action(
             host.preview(session, ticket, bytes, Origin::File { digest }, PreviewPolicy::Direct)
                 .await
         }
+        Action::Asset{id,digest,path} => {
+            let root=host.root.clone();
+            {
+                let inner=host.loaded()?;
+                let store=inner.store.as_ref().ok_or_else(storage_error)?;
+                store.slot(&id).filter(|s|s.current.digest()==digest).ok_or_else(cancelled)?;
+                if !store.manifest(&id).and_then(|m|m.extensions.as_ref()).is_some_and(|e|e.assets().contains(path.as_str())){return Err(cancelled());}
+            }
+            let _permit=host.workers.acquire().await.map_err(|_|cancelled())?;
+            blocking(move||{
+                let bytes=store::read_limited(&root.join(format!("{digest}.zip")),MAX_ZIP)?;
+                if github::sha256(&bytes)!=digest{return Err(storage_error());}
+                reply(assets::data_url(&bytes,&digest,&path)?)
+            }).await
+        }
+        Action::Invoke{id,digest,name,target}=>host.invoke(session,id,digest,name,target,window.app_handle()).await,
         Action::Scan => host.scan(session).await,
         Action::WatchDevices { after } => host.watch_devices(session, after).await,
         Action::Read {
@@ -1031,6 +1081,10 @@ pub(crate) async fn plugins_action(
             let (page, store) = scoped(&mut inner, session)?;
             match other {
                 Action::List => reply(store.list()),
+                Action::Configure {id,digest,key,value} => {
+                    store.configure(&id,&digest,&key,value)?;
+                    Ok(Value::Null)
+                }
                 Action::AcknowledgeRisk { preview_id } => {
                     pending_candidate(page, preview_id)?.risk_acknowledged = true;
                     Ok(Value::Null)

@@ -1,5 +1,5 @@
 import {icon} from '../icons';
-import mHubIcon from '../assets/peripherals/mchose/m-hub-icon.png?url&no-inline';
+import {assetRef,pluginImage,type HomeTarget,type PluginAction,type Setting} from '../plugin-extensions';
 import type {InstalledPlugin,PluginDirectoryEntry,PluginsController} from '../plugins';
 import type {Room} from '../types';
 import {button,element} from './dom';
@@ -32,15 +32,15 @@ function row(label:string,detail:string,...controls:HTMLElement[]){
   controls.length?element('div','plugin-actions',...controls):null);
 }
 
-function pluginBadge(id:string){
- if(id==='mchose.hub'){
-  const logo=element('img','settings-panel-symbol plugin-brand-icon');
-  logo.src=mHubIcon;
-  logo.alt='';
-  logo.draggable=false;
-  return logo;
- }
- return element('span','settings-panel-symbol settings-panel-symbol-accent',settingsNavigationIcon('plugins'));
+function pluginBadge(plugin?:InstalledPlugin,iconPng?:string){
+ if(iconPng){const image=element('img','settings-panel-symbol plugin-brand-icon');image.alt='';image.draggable=false;image.src='data:image/png;base64,'+iconPng;return image;}
+ const symbol=element('span','settings-panel-symbol settings-panel-symbol-accent',settingsNavigationIcon('plugins'));
+ const ref=plugin && assetRef(plugin,plugin.manifest.extensions?.icon);
+ if(ref)void pluginImage(ref).then(src=>{
+  const logo=element('img','settings-panel-symbol plugin-brand-icon');logo.alt='';logo.draggable=false;
+  logo.src=src;symbol.replaceWith(logo);
+ }).catch(()=>{});
+ return symbol;
 }
 
 function pluginTitle(name:string,version:string,detail=false){
@@ -87,16 +87,67 @@ function installedRow(controller:PluginsController,plugin:InstalledPlugin){
   iconAction('卸载 '+name,id+'-uninstall',icon('trash'),()=>confirmUninstall(controller,id,name,id+'-uninstall'),controller.busy)),
   pluginSwitch(controller,plugin));
  return element('div','settings-row plugin-list-row plugin-installed-row',
-  pluginBadge(id),element('div','plugin-row-copy',
+  pluginBadge(plugin),element('div','plugin-row-copy',
    pluginTitle(name,update?version+' → v'+update.version:version),meta),controls);
 }
 
 export interface PluginDeviceRooms {
+ targets?:{devices:{id:string;name:string}[];controls:(did:string)=>Promise<{label:string;target:HomeTarget;writable:boolean}[]>};
  choices:readonly Room[];
  homeName?:string;
  selected:(pluginId:string)=>string;
  move:(pluginId:string,roomId:string)=>void;
  open:(pluginId:string)=>void;
+}
+
+function configurationRow(controller:PluginsController,plugin:InstalledPlugin,field:Setting){
+ const value=plugin.settings?.[field.id]??('default' in field?field.default:'');
+ const save=(next:string|number|boolean)=>void controller.configure(plugin,field.id,next);
+ let input:HTMLButtonElement|HTMLInputElement;
+ if(field.kind==='toggle')input=settingsSwitch(field.label,value===true,save);
+ else if(field.kind==='choice')input=dropdownSelect({label:field.label,className:'settings-select',
+  options:field.options.map(v=>({label:v,value:v})),value:String(value),change:save});
+ else {
+  input=element('input','settings-select');
+  input.type=field.kind==='secret'?'password':field.kind==='number'?'number':'text';
+  input.setAttribute('aria-label',field.label);
+  input.value=field.kind==='secret'?'':String(value);
+  if(field.kind==='number'){input.min=String(field.min);input.max=String(field.max);input.step=String(field.step);}
+  else {input.maxLength=field.kind==='secret'?1024:512;input.autocomplete='off';}
+  const editor=input;
+  input.addEventListener('change',()=>{if(editor.reportValidity())save(field.kind==='number'?editor.valueAsNumber:editor.value);});
+ }
+ input.disabled=controller.busy;input.dataset.focusKey=plugin.manifest.id+'-setting-'+field.id;
+ return row(field.label,field.kind==='secret'&&value===true?'已设置':'',input);
+}
+function operationRow(controller:PluginsController,plugin:InstalledPlugin,action:PluginAction,rooms?:PluginDeviceRooms){
+ const home=action.kind==='homeRead'||action.kind==='homeWrite';
+ const choices=rooms?.targets;
+ let target:HomeTarget|undefined;
+ const run=command(action.kind==='homeWrite'?'执行设备操作':'运行',plugin.manifest.id+'-run-'+action.id,
+  ()=>{if(!home||target)void controller.invoke(plugin,action.id,target);},controller.busy||!plugin.enabled||home);
+ const controls:HTMLElement[]=[];
+ if(home && choices){
+  const picker=element('span');
+  let generation=0;
+  const device=dropdownSelect({label:'家庭设备',className:'settings-select',value:'',options:[{label:'选择设备',value:''},...choices.devices.map(d=>({value:d.id,label:d.name}))],
+   change:async id=>{
+    const current=++generation;
+    run.disabled=true;target=undefined;picker.replaceChildren();
+    if(!id)return;
+    try{
+     const bindings=(await choices.controls(id)).filter(b=>action.kind==='homeRead'||b.writable);
+     if(current!==generation||!picker.isConnected)return;
+     picker.append(dropdownSelect({label:'设备控件',className:'settings-select',value:'',
+      options:[{label:'选择控件',value:''},...bindings.map((b,i)=>({value:String(i),label:b.label}))],
+      change:key=>{target=key===''?undefined:bindings[Number(key)]?.target;run.disabled=!plugin.enabled||!target;}}));
+    }catch{if(current===generation)picker.textContent='无法读取设备控件';}
+   }});
+  device.disabled=controller.busy||!plugin.enabled;controls.push(device,picker);
+ }
+ const result=controller.actionResults.get(action.id);
+ const detail=action.kind==='http'?action.method+' '+action.url:action.kind==='homeWrite'?'目标值 '+String(action.value):'';
+ return row(action.label,detail,...controls,run,...(result!=null?[element('output','plugin-detail',String(result))]:[]));
 }
 
 function pluginDetail(controller:PluginsController,plugin:InstalledPlugin,deviceRooms?:PluginDeviceRooms){
@@ -105,12 +156,12 @@ function pluginDetail(controller:PluginsController,plugin:InstalledPlugin,device
  back.classList.add('plugin-detail-back');
  back.prepend(icon('back'));
  const header=element('div','settings-row plugin-list-row plugin-detail-header',
-  pluginBadge(id),element('div','plugin-row-copy',pluginTitle(name,version,true)),
+  pluginBadge(plugin),element('div','plugin-row-copy',pluginTitle(name,version,true)),
   element('div','plugin-row-actions',pluginStatus(enabled),pluginSwitch(controller,plugin)));
  const summary=element('div','settings-card',header,description?
   element('p','settings-row-description plugin-detail-summary',description):null);
  const content:HTMLElement[]=[back,summary];
- if(deviceRooms){
+ if(deviceRooms && manifest.devices.length){
   const roomSelect=dropdownSelect({label:'设备显示房间',className:'settings-select plugin-room-select',
    options:deviceRooms.choices.map(room=>({value:room.id,label:room.name})),value:deviceRooms.selected(id),
    change:room=>deviceRooms.move(id,room)});
@@ -121,6 +172,10 @@ function pluginDetail(controller:PluginsController,plugin:InstalledPlugin,device
    row('设备','查看连接状态和可调节的设备功能',
     command('查看设备',id+'-room',()=>deviceRooms.open(id),!enabled||controller.busy,true)))));
  }
+ const fields=manifest.extensions?.settings??[];
+ if(fields.length)content.push(settingsGroup('插件配置',element('div','settings-card',...fields.map(field=>configurationRow(controller,plugin,field)))));
+ const actions=manifest.extensions?.actions??[];
+ if(actions.length)content.push(settingsGroup('插件操作',element('div','settings-card',...actions.map(action=>operationRow(controller,plugin,action,deviceRooms)))));
  const management:HTMLElement[]=[];
  const update=controller.availableUpdate(plugin);
  if(origin.kind==='gitHub'||update){
@@ -153,7 +208,7 @@ function catalogRow(controller:PluginsController,entry:PluginDirectoryEntry,inst
  install.classList.add('plugin-catalog-pill');
  if(install instanceof HTMLButtonElement)install.setAttribute('aria-label','安装 '+name);
  return element('div','settings-row plugin-list-row plugin-catalog-row',
-  pluginBadge(id),
+  pluginBadge(installed,entry.iconPng),
   element('div','plugin-row-copy',pluginTitle(name,version),
    description?element('div','settings-row-description plugin-catalog-description',description):null,meta),
   element('div','plugin-row-actions',
@@ -165,7 +220,7 @@ function installedList(controller:PluginsController){
  const rows=installed.map(plugin=>installedRow(controller,plugin));
  for(const {id} of broken){
   rows.push(element('div','settings-row plugin-list-row plugin-installed-row',
-   pluginBadge(id),element('div','plugin-row-copy',pluginTitle(id,''),
+   pluginBadge(),element('div','plugin-row-copy',pluginTitle(id,''),
     element('span','settings-row-description','插件包暂不可用')),
    element('div','plugin-row-actions',
     iconAction('卸载 '+id,id+'-remove',icon('trash'),()=>confirmUninstall(controller,id,id,id+'-remove'),controller.busy))));
@@ -327,7 +382,7 @@ function updateDialog(controller:PluginsController,state:NonNullable<PluginsCont
 
 function installDialog(controller:PluginsController,state:NonNullable<PluginsController['installDialog']>){
  const {entry,preview,step,history,loading,selected,error}=state,{busy}=controller;
- const {id,name,version}=preview?.manifest??entry!;
+ const {name,version}=preview?.manifest??entry!;
  const origin=preview?.origin,repo=origin?.kind==='gitHub'?origin.source.repo:entry?.repo;
  const source=repo??'本地 ZIP';
  const body=element('div','plugin-dialog-body');
@@ -355,12 +410,14 @@ function installDialog(controller:PluginsController,state:NonNullable<PluginsCon
    ()=>void controller.install(),busy||(history&&(loading||!selected)),true);
  }else{
   const required=preview?.confirmation??'';
-  body.append(element('div','plugin-install-source',pluginBadge(id),element('strong','',name),
+  body.append(element('div','plugin-install-source',pluginBadge(),element('strong','',name),
    element('span','plugin-dialog-secondary',source)));
   if(step==='risk'){
    const warning=element('p','plugin-install-warning',icon('warning'),
     element('strong','','此插件来自第三方发布者'));
-   const details=['启用后，插件可以读取已声明的外设状态，并按声明的权限发送设备指令。','请在信任发布者及安装包来源时继续。'];
+   const requested=preview?.manifest.extensions?.permissions??[];
+   const names:Record<string,string>={hid:'USB 设备读写',bluetoothStatus:'蓝牙状态',https:'HTTPS 请求',homeRead:'读取所选家庭设备',homeWrite:'控制所选家庭设备'};
+   const details=[requested.length?'请求权限：'+requested.map(p=>names[p]??p).join('、'):'请核对插件声明的操作及访问范围。','请在信任发布者及安装包来源时继续。'];
    body.append(warning,element('ul','plugin-install-risks',...details.map(text=>element('li','',text))));
    confirm=command('我已阅读并理解风险','plugins-acknowledge-risk',
     ()=>void controller.acknowledgeInstallRisk(),busy,true);

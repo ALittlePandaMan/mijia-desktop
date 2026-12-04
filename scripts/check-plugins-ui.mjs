@@ -106,7 +106,7 @@ const centeredDetailHeader=`(() => {
   && Math.abs(center(title)-center(header))<1;
 })()`;
 const sectionSpacing=titles=>`(() => {
- const headings=[...document.querySelectorAll('.mchose-detail .device-section-title')];
+ const headings=[...document.querySelectorAll('.declared-peripheral-detail .device-section-title')];
  const titles=${JSON.stringify(titles)};
  return headings.length===titles.length&&headings.every((heading,index)=>{
   const rect=heading.getBoundingClientRect();
@@ -155,7 +155,7 @@ const checkSleepRow=async(key,checked,sliderKey,fill,controlId,changedValue,orig
  checks+=4;
 };
 const scrollsPastHero=`(() => {
- const page=document.querySelector('.mchose-detail');
+ const page=document.querySelector('.declared-peripheral-detail');
  const header=page.querySelector('.peripheral-detail-header');
  const body=page.querySelector('.device-page-scroll');
  const hero=body.querySelector('.peripheral-product-hero');
@@ -167,7 +167,7 @@ const scrollsPastHero=`(() => {
  body.scrollTop=0;
  return scrolled && Math.abs(hero.getBoundingClientRect().top-initialHeroTop)<1;
 })()`;
-const fixture='http://127.0.0.1:1421/scripts/settings-style-fixture.html?pluginApp';
+const fixture=(process.env.MIJIA_FIXTURE_ORIGIN??'http://127.0.0.1:1421')+'/scripts/settings-style-fixture.html?pluginApp';
 let checks=0;
 
 try{
@@ -369,12 +369,12 @@ try{
  assert.match(await assess(batteryFill),/\) 76%/);
  assert.equal(await assess('!!'+on('peripheral-control-dpi')),false);
  await checkDetailLayout(1120,'keyboard detail opens wide');
- await assess(`window.liveKeyboardDetail=document.querySelector('.mchose-detail');
+ await assess(`window.liveKeyboardDetail=document.querySelector('.declared-peripheral-detail');
   window.liveKeyboardControl=${on('peripheral-control-polling-rate-1000')};liveKeyboardControl.focus({preventScroll:true});`);
  for(const viewport of [detailViewports[1],detailViewports[2],detailViewports[1]]){
   await resize(viewport);
   await checkDetailLayout(viewport[0],'open keyboard detail after resize');
-  assert(await assess(`liveKeyboardDetail===document.querySelector('.mchose-detail')
+  assert(await assess(`liveKeyboardDetail===document.querySelector('.declared-peripheral-detail')
    &&liveKeyboardControl===document.activeElement&&liveKeyboardControl.getAttribute('aria-pressed')==='true'`));
   checks++;
  }
@@ -393,7 +393,7 @@ try{
  }
  await selected('peripheral-control-lighting-mode-2');
  assert.equal(await assess('!!'+on('peripheral-control-lighting-multicolor')),false);
- await checkSleepRow('peripheral-control-sleep-never',false,'peripheral-control-sleep-time','#ffbc39','sleep-time',0,2);
+ await checkSleepRow('peripheral-control-sleep-time-off',false,'peripheral-control-sleep-time','#ffbc39','sleep-time',0,2);
  await wait(on('peripheral-control-lighting-speed')+'?.getAttribute("aria-valuetext")==="2 挡"');
  assert(await assess('document.querySelectorAll(".peripheral-page .air-choice .air-choice-symbol").length===20'));
  assert.equal(await assess('!!'+on('peripheral-control-lighting-mode-21')),false);
@@ -409,8 +409,8 @@ try{
  await wait(on('peripheral-control-lighting-speed')+'?.getAttribute("aria-valuetext")==="4 挡"');
  await wait('settingsFixture.mockValues["lighting-speed"]===4');
  assert.deepEqual(await assess(pluginCalls('write')+'.slice(-2).map(c=>c.args.action.controlId)'),['lighting-mode','lighting-speed']);
- await click('peripheral-control-sleep-never');
- await wait(on('peripheral-control-sleep-never')+'?.getAttribute("aria-checked")==="true"');
+ await click('peripheral-control-sleep-time-off');
+ await wait(on('peripheral-control-sleep-time-off')+'?.getAttribute("aria-checked")==="true"');
  await click('peripheral-control-os-mode-2');
  await selected('peripheral-control-os-mode-2');
  assert.equal(await assess(on('peripheral-control-win-lock')+'.disabled'),true);
@@ -434,7 +434,7 @@ try{
  await click('room-tab-@devices');
  await click('peripheral-card-mock-keyboard-replugged');
  await selected('peripheral-control-polling-rate-500');
- await assess(`globalThis.peripheralBeforeResume=document.querySelector('.mchose-detail');settingsFixture.windowVisible(false)`);
+ await assess(`globalThis.peripheralBeforeResume=document.querySelector('.declared-peripheral-detail');settingsFixture.windowVisible(false)`);
  const closedWhileHidden=await assess(pluginCalls('close')+'.length');
  const beforeResume=await assess(pluginCalls('scan')+'.length');
  const readsBeforeResume=await assess(pluginCalls('read')+'.length');
@@ -442,7 +442,7 @@ try{
  await wait(pluginCalls('scan')+'.length>'+beforeResume);
  await wait(pluginCalls('read')+'.slice('+readsBeforeResume+').some(c=>c.args.action.controlId==="polling-rate"&&c.args.action.deviceId==="mock-keyboard-replugged")');
  assert.equal(await assess(pluginCalls('close')+'.length'),closedWhileHidden);
- assert(await assess('document.querySelector(".mchose-detail")===globalThis.peripheralBeforeResume'));
+ assert(await assess('document.querySelector(".declared-peripheral-detail")===globalThis.peripheralBeforeResume'));
  checks+=5;
  await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled'});
  await wait('document.querySelector(".peripheral-login-rooms button")?.textContent==="设备"');
@@ -504,7 +504,7 @@ try{
  await assess('document.querySelector(".peripheral-login-rooms button").click()');
  await wait(cardName('mock-mouse','M7')+'&&'+cardName('mock-keyboard','G87 V2'));
  await click('peripheral-card-mock-keyboard');
- await wait('document.querySelector(".mchose-detail")?.dataset.model==="g87-v2-24g"');
+ await wait('document.querySelector(".declared-peripheral-detail")?.dataset.model==="g87-v2-24g"');
  await selected('peripheral-control-lighting-mode-2');
  assert.equal(await assess(on('peripheral-control-lighting-speed')+'?.getAttribute("max")'),'5');
  assert.equal(await assess('!!'+on('peripheral-control-polling-rate-500')),false);
@@ -519,7 +519,7 @@ try{
  await assess('document.querySelector(".peripheral-login-rooms button").click()');
  await wait(cardBattery('mock-keyboard','76%'));
  await click('peripheral-card-mock-keyboard');
- await wait('document.querySelector(".mchose-detail")?.dataset.model==="g87-24g"');
+ await wait('document.querySelector(".declared-peripheral-detail")?.dataset.model==="g87-24g"');
  await wait(batteryLabel('76%'));
  assert.equal(await assess('!!'+on('peripheral-control-polling-rate-500')),false);
  assert.equal(await assess('!!'+on('peripheral-control-lighting-mode-2')),false);
@@ -715,5 +715,18 @@ try{
   })()`),'Store empty state is centered at width '+viewport[0]);
   checks++;
  }
+ await client.call('Page.navigate',{url:fixture+'&toolPlugin&preinstalled'});
+ await wait('document.querySelector(".room-tabs")?.textContent.includes("客厅")');
+ await assess('settingsFixture.openNativeSettings()');
+ await click('settings-nav-plugins');
+ await click('example.greeting-settings');
+ await wait('!!'+on('example.greeting-setting-name'));
+ await assess(`(()=>{const input=${on('example.greeting-setting-name')};input.value='测试';input.dispatchEvent(new Event('change'));})()`);
+ await wait(on('example.greeting-setting-name')+'?.value==="测试" && !'+on('example.greeting-run-greet')+'?.disabled');
+ await click('example.greeting-run-greet');
+ await wait('document.querySelector(".plugin-row output")?.textContent==="你好，测试！"');
+ assert.equal(await assess('!!'+on('example.greeting-room')),false);
+ assert.equal(await assess(pluginCalls('scan')+'.length'),0);
+ checks+=4;
  console.log(JSON.stringify({checks,transport:'mock plugin and room IPC'}));
 }finally{client.close();}

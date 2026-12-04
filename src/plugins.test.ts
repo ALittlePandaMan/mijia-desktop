@@ -134,7 +134,7 @@ describe('peripheral display and ordered submission',()=>{
   standard.dispose();high.dispose();
  });
  it('does not publish a DPI list when its slots come from a different active profile',async()=>{
-  const mouse:PluginModel={...model,controls:[
+  const mouse:PluginModel={...model,view:{summary:[],sections:[],rules:{},stages:{value:'dpi',active:'dpi-stage',count:'dpi-stage-count',remove:'dpi-stage-remove',slots:['dpi-stage-1','dpi-stage-2']}},controls:[
    {id:'dpi-stage-count',label:'DPI 挡位数量',kind:'range',ranges:[{min:1,max:6,step:1}]},
    {id:'dpi-stage',label:'DPI 挡位',kind:'enum'},
    {id:'dpi-stage-1',label:'第 1 挡 DPI',kind:'range'},
@@ -181,7 +181,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('reads only summary properties until detail opens and refreshes per-effect values after confirmation',async()=>{
-  const keyboard:PluginModel={id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
+  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
    {id:'polling-rate',label:'回报率',kind:'enum'},
    {id:'lighting-mode',label:'灯效',kind:'enum'},
    {id:'backlight-brightness',label:'亮度',kind:'range'},
@@ -226,7 +226,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('rolls back a dependent lighting adjustment without sending it when the mode is refused',async()=>{
-  const keyboard:PluginModel={...model,id:'g87-24g',controls:[
+  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},...model,id:'g87-24g',controls:[
    {id:'lighting-mode',label:'灯效',kind:'enum'},
    {id:'lighting-speed',label:'速度',kind:'range'},
   ]};
@@ -249,7 +249,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('stops detail queries when the receiver does not answer and reloads once it becomes reachable',async()=>{
-  const keyboard:PluginModel={id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
+  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
    {id:'connection',label:'连接状态',kind:'reading'},
    {id:'polling-rate',label:'回报率',kind:'enum'},
    {id:'lighting-mode',label:'灯效',kind:'enum'},

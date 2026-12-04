@@ -1,12 +1,21 @@
 # 米家 Desktop 插件开发
 
-米家 Desktop v1 插件通过 Windows 厂商 HID 接口读取和控制外设。开发者提供清单与 WebAssembly 适配器，宿主根据清单生成设备卡片和控件。写完后可以用 ZIP 或 GitHub 链接分发，也可以提交到商店收录。
+API v2 提供插件配置、用户触发的操作、设备卡片和资源加载。v1 外设包继续使用既有的 Windows HID 接口。开发者提供清单与 WebAssembly 适配器，宿主根据清单生成设备卡片和控件。写完后可以用 ZIP 或 GitHub 链接分发，也可以提交到商店收录。
 
-- **开始开发**｜使用仓库里的最小适配器、Rust SDK 和清单 Schema。 [示例](../plugins/example) · [SDK](../plugins/sdk) · [清单 Schema](../plugins/manifest-v1.schema.json)
+- **开始开发**｜使用仓库里的最小适配器、Rust SDK 和清单 Schema。 [配置和操作示例](../plugins/example-tool) · [外设示例](../plugins/example) · [SDK](../plugins/sdk) · [v2 清单 Schema](../plugins/manifest-v2.schema.json)
 - **使用 Codex**｜在任务中指定仓库内的 `SKILL.md`，或将整个 `mijia-desktop-plugin-development` 技能文件夹复制到你的 Codex 技能目录。保留 `references/`，开发时使用与目标宿主对应的 SDK、Schema 和打包脚本。 [插件开发 Skill](skills/mijia-desktop-plugin-development/SKILL.md)
 - **准备发布**｜查看安装包要求、GitHub Release、商店收录及版本更新。 [发布与商店收录](PLUGIN_PUBLISHING.md)
 
-## 1. 在独立仓库开始
+## API v2 快速接入
+
+1. 将 `plugins/example-tool`、`plugins/sdk` 和 `plugins/package.py` 复制到独立仓库，保留示例与 SDK 的相对路径。填写自己的稳定 ID、名称和版本。设备适配器可从 `plugins/example` 起步。
+2. 在清单中填写配置、操作和设备视图。在 Rust 适配器实现本地操作或设备协议，使用离线数据测试。每次调用使用独立 WASM 实例。 [v2 清单](../plugins/manifest-v2.schema.json) · [字段与权限](skills/mijia-desktop-plugin-development/references/extensions-v2.md)
+3. 在独立仓库生成并保留 Cargo.lock，安装 Rust 的 wasm32-unknown-unknown 目标。运行 `python package.py example-tool`，在客户端「设置 → 插件 → 商店 → 本地上传」中选择生成的 ZIP，启用后打开齿轮设置。示例可以修改称呼并生成问候。
+4. 将同一 ZIP 作为稳定 GitHub Release 的 `mijia-plugin.zip` 资产发布。向独立目录提交收录条目，审核合并后可在商店按名称或描述搜索。 [发布与收录](PLUGIN_PUBLISHING.md)
+
+## v1 外设适配器开发
+
+### 1. 在独立仓库开始
 
 在自己的插件仓库中保留适配器源码、`manifest.json`、`Cargo.lock`、使用说明与许可证。以最小示例为起点，将下面的文件复制到插件仓库。保持 SDK 与适配器目录的相对位置，示例的 Cargo 配置已经引用 `../sdk`。
 
@@ -19,7 +28,7 @@
 
 为插件选一个稳定的 `id`，例如 `example.peripheral`。将示例的模拟型号、选择器与控件替换为已验证的设备信息。示例使用的 `demo.mock.hid` 和模拟 HID 选择器仅用于验证构建流程。已有插件升级时保持插件、型号与控件 ID 稳定，避免中断已有安装和配置。
 
-## 2. 描述每个型号的能力
+### 2. 描述每个型号的能力
 
 | 清单内容 | 填写依据 |
 | --- | --- |
@@ -33,7 +42,7 @@
 
 清单 Schema 校验字段和形状，宿主还会校验设备匹配、报文授权、范围与 WASM 边界。 [v1 接口与运行限制](skills/mijia-desktop-plugin-development/references/abi-v1.md)
 
-## 3. 离线测试并生成 ZIP
+### 3. 离线测试并生成 ZIP
 
 使用 Rust、`wasm32-unknown-unknown` 目标和 Python 3.11 或更高版本。在独立仓库根目录执行下列命令。若已有 `adapter/Cargo.lock`，保留现有锁文件。若 Cargo 使用工作区，则在工作区根目录维护锁文件。
 

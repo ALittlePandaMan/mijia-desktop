@@ -1,5 +1,5 @@
 [workspace]
-members = ["sdk", "mchose-hub", "example"]
+members = ["sdk", "mchose-hub", "example", "example-tool"]
 resolver = "2"
 
 [profile.release]

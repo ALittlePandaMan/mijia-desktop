@@ -759,6 +759,7 @@ mod desktop {
     async fn revoke_assistant_authorization(state:tauri::State<'_,AppState>)->Result<()>{state.revoke_assistant_authorization().await}
     #[tauri::command]
     async fn logout(state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<()> {
+        if let Some(plugins)=app.try_state::<crate::plugins::PluginHost>(){plugins.reset();}
         let result = state.logout().await;
         if let Some(widgets) = app.try_state::<std::sync::Arc<crate::desktop_widgets::Widgets>>() {
             let _ = widgets.reconcile().await;

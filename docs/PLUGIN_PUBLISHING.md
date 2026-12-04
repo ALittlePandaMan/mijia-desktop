@@ -6,11 +6,11 @@
 | 发布给用户安装 | 在自己的公开 GitHub 仓库发布 Release，上传 ZIP | 在商店搜索框粘贴仓库或指定 Release 链接，点 **查看插件** |
 | 让用户按名称搜索 | 提交商店目录 PR，维护者审核并合并到 `main` | 重新进入 **设置 → 插件 → 商店**，按名称、简介里的型号、仓库名或分类搜索 |
 
-插件源码和 Release 留在插件作者的仓库。收录只需向米家 Desktop 仓库提交一条目录记录。发布到 GitHub 后可以通过链接安装，按名称搜索需要先完成收录。
+插件源码和 Release 留在插件作者的仓库。收录只需向独立插件目录仓库提交一条目录记录。发布到 GitHub 后可以通过链接安装，按名称搜索需要先完成收录。
 
 ## 1. 发布公开 GitHub Release
 
-1. 运行离线测试，打包并在客户端用 **本地上传** 验证。ZIP 根目录应只有 `manifest.json` 和 `adapter.wasm`。ZIP 上限为 5 MiB，解压后两份文件各自上限为 1 MiB。 [开发与打包](PLUGIN_DEVELOPMENT.md)
+1. 运行离线测试，打包并在客户端用 **本地上传** 验证。ZIP 根目录包含 `manifest.json` 和 `adapter.wasm`。v2 可附带清单声明的 `assets/` 图片。ZIP 上限为 5 MiB，单个成员上限为 1 MiB，图片解压后合计上限为 8 MiB。 [开发与打包](PLUGIN_DEVELOPMENT.md)
 2. 在插件仓库创建稳定版 Release，例如清单版本 `0.1.0` 对应标签 `v0.1.0`。标签指向生成该 ZIP 的提交。在 Release 附件上传 `mijia-plugin.zip`，描述新增能力、验证过的型号和连接方式。发布后用公开链接检查下载；GitHub 自动生成的 **Source code (zip)** 是源码归档。 [GitHub Release 操作说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 3. 在商店搜索框粘贴 `https://github.com/OWNER/REPO` 或 `https://github.com/OWNER/REPO/releases/tag/v0.1.0`，点击 **查看插件**。前者读取仓库的最新 Release，后者用于验证指定标签。首次安装未获官方身份识别的插件会出现风险确认。GitHub 来源按界面提示输入仓库名，本地来源输入插件 ID。
 4. 如需收录，从已发布 Release 下载 ZIP，核对它的 SHA-256 与打包输出和 GitHub Release API 返回的 `digest` 一致。目录填写 SHA-256 的 64 位小写十六进制值，去除 API 值中的 `sha256:` 前缀。
@@ -27,7 +27,7 @@ gh api repos/OWNER/REPO/releases/tags/v0.1.0 --jq '.assets[] | select(.name == "
 
 ## 2. 提交商店收录 PR
 
-在米家 Desktop 的 fork 中修改 `plugins/registry-v1.json`，将插件添加到 `plugins` 数组，再向主仓库的 `main` 提交 PR。更新已收录插件时，编辑同一个 `id` 的条目。保留其他插件条目。 [当前收录目录](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/plugins/registry-v1.json) · [从 GitHub 编辑并创建 PR](https://github.com/ALittlePandaMan/mijia-desktop/edit/main/plugins/registry-v1.json)
+在插件目录仓库的 fork 中修改 `registry-v1.json`，将插件添加到 `plugins` 数组，再向目录仓库的 `main` 提交 PR。更新已收录插件时，编辑同一个 `id` 的条目。保留其他插件条目。 [当前收录目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry/blob/main/registry-v1.json) · [从 GitHub 编辑并创建 PR](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry/edit/main/registry-v1.json)
 
 | 字段 | 内容 |
 | --- | --- |
@@ -61,7 +61,7 @@ PR 说明可直接使用下面的结构，实际填写已验证的内容。
 
 ## 3. 确认商店里能搜到
 
-1. PR 合并后，确认 `main` 的目录 JSON 已包含正确条目。客户端从这个地址读取目录。 [客户端读取的目录](https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop/main/plugins/registry-v1.json)
+1. PR 合并后，确认 `main` 的目录 JSON 已包含正确条目。客户端从这个地址读取目录。 [客户端读取的目录](https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugin-registry/main/registry-v1.json)
 2. 退出插件设置页再打开 **设置 → 插件 → 商店**，等待目录加载。可先清空搜索框核对条目，再搜索插件名或者一个型号。搜索按商店行展示的文本做连续片段匹配，忽略大小写。名称、版本、简介、仓库名和分类参与匹配。清单里的型号和 GitHub Topics 不会自动变成关键词，想让用户搜到型号就把常用型号写入目录简介。
 3. 点 **安装** 检查版本、来源和安装预览。若客户端还没有收到新目录，先核对线上 JSON，再打开设置重新读取。等待收录或目录暂不可读时，可以用发布链接或 ZIP 安装。
 
@@ -71,8 +71,8 @@ PR 说明可直接使用下面的结构，实际填写已验证的内容。
 
 | 安装来源 | 下一版怎么提供 |
 | --- | --- |
-| 通过商店收录条目安装 | 先发布更高版本的 Release，再更新同一目录条目的 `tag`、`version`、`digest`。现有 MCHOSE HUB 有专用目录同步任务。其他插件更新按目录 PR 提交。 |
+| 通过商店收录条目安装 | 先发布更高版本的 Release，再更新同一目录条目的 `tag`、`version`、`digest`。通过独立目录 PR 更新版本和 SHA-256。 |
 | 通过公开 GitHub 链接安装 | 在原仓库发布更高的稳定版本，保证仓库的最新稳定 Release 包含合规 ZIP。 |
 | 通过本地 ZIP 安装 | 可手动提供新版 ZIP。若已安装的 ID 已获收录，且 ZIP 摘要匹配该版本在目录或原仓库 `v版本号` Release 中的资产，也可跟随目录更新。 |
 
-客户端检测到新版本后，用户可在 **已安装** 里点击 **更新** 选择安装版本。创建新 Release 和发布商店目录是各自独立的步骤。 [MCHOSE HUB 目录同步工作流](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/.github/workflows/sync-mchose-plugin.yml)
+客户端检测到新版本后，用户可在 **已安装** 里点击 **更新** 选择安装版本。创建新 Release 和发布商店目录是各自独立的步骤。 [独立插件目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)

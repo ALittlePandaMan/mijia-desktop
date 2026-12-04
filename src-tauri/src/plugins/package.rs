@@ -21,7 +21,10 @@ pub struct Manifest {
     pub version: String,
     pub host: String,
     pub description: String,
+    #[serde(default)]
     pub devices: Vec<Model>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub extensions: Option<super::extensions::Extensions>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<Probe>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -78,6 +81,10 @@ pub struct Selector {
     pub product_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct CollectionRule{ vendor:u16, product:u16, product_prefix:Option<String> }
+
 impl Selector {
     fn same_collection(&self, other: &Self) -> bool {
         self.vendor_id == other.vendor_id
@@ -96,51 +103,15 @@ impl Selector {
             })
     }
 
-    pub fn glw_collection(&self) -> bool {
-        self.usage_page == 1
-            && self.usage == 0
-            && matches!(
-                (self.vendor_id, self.product_id),
-                (
-                    0x3837,
-                    0x200e
-                        | 0x2015
-                        | 0x2020
-                        | 0x2021
-                        | 0x3002
-                        | 0x3003
-                        | 0x3007
-                        | 0x3008
-                        | 0x300a
-                        | 0x300d
-                        | 0x301d
-                        | 0x3020
-                        | 0x3024
-                        | 0x3026
-                        | 0x3028
-                        | 0x302d
-                        | 0x3033
-                        | 0x303c
-                        | 0x3040
-                ) | (
-                    0x41e4,
-                    0x2101
-                        | 0x2103
-                        | 0x2112
-                        | 0x2114
-                        | 0x2116
-                        | 0x2118
-                        | 0x211a
-                        | 0x211c
-                        | 0x2120
-                        | 0x2122
-                        | 0x2126
-                        | 0x2132
-                ) | (0x19f5, 0xfc30 | 0xfc31)
-            )
+    fn reviewed_collection(&self) -> Option<&'static CollectionRule> {
+        static RULES: std::sync::LazyLock<Vec<CollectionRule>>=std::sync::LazyLock::new(||
+            serde_json::from_slice(include_bytes!("../../../plugins/compat/hid-collections.json")).expect("reviewed HID collections"));
+        if self.usage_page!=1||self.usage!=0{return None;}
+        RULES.iter().find(|rule|rule.vendor==self.vendor_id&&rule.product==self.product_id)
     }
+    pub fn restricted_collection(&self)->bool { self.usage_page==1 && self.usage==0 }
 
-    fn valid(&self, reports: &[Report]) -> bool {
+    fn valid(&self, reports: &[Report], reviewable:bool) -> bool {
         self.vendor_id != 0
             && self.product_id != 0
             && self
@@ -148,12 +119,8 @@ impl Selector {
                 .as_ref()
                 .is_none_or(|name| label(name, 120))
             && ((self.usage_page >= 0xff00 && self.usage != 0)
-                || (self.glw_collection()
-                    && (self.product_id != 0x3033
-                        || self.product_name.as_ref().is_some_and(|name| {
-                            name.get(..7)
-                                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("MCHOSE "))
-                        }))
+                || ((reviewable && self.usage_page==1 && self.usage==0 && self.reviewed_collection().is_none() || self.reviewed_collection().is_some_and(|rule|rule.product_prefix.as_ref().is_none_or(|prefix|
+                    self.product_name.as_ref().and_then(|name|name.get(..prefix.len())).is_some_and(|s|s.eq_ignore_ascii_case(prefix)))))
                     && reports.iter().all(|report| {
                         report.id == 0
                             && report.length == 65
@@ -261,7 +228,7 @@ pub(super) fn digest_valid(text: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn label(text: &str, limit: usize) -> bool {
+pub(super) fn label(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
 }
 impl Control {
@@ -344,7 +311,7 @@ impl Manifest {
         }
         let host = semver::VersionReq::parse(&self.host)
             .map_err(|_| invalid("插件的应用版本范围无效。"))?;
-        if self.plugin_api != 1 || !host.matches(&version) {
+        if !matches!(self.plugin_api,1|2) || !host.matches(&version) {
             return Err(invalid("此插件版本与当前应用不兼容。"));
         }
         if !identifier(&self.id)
@@ -352,10 +319,11 @@ impl Manifest {
             || self.version.len() > 64
             || !label(&self.name, 72)
             || !label(&self.description, 300)
-            || !(1..=192).contains(&self.devices.len())
+            || self.devices.len()>192 || (self.plugin_api==1 && (self.devices.is_empty() || self.extensions.is_some()))
         {
             return Err(invalid("插件清单无效。"));
         }
+        if self.plugin_api==2 { self.extensions.as_ref().ok_or_else(||invalid("缺少 extensions 声明。"))?.validate(self)?; }
         let mut models = HashSet::new();
         let mut selectors = Vec::<(&Selector, Option<&str>)>::new();
         let mut bluetooth_names = HashSet::new();
@@ -385,14 +353,14 @@ impl Manifest {
                 || probe.is_some_and(|id| !probes.contains(id))
                 || !(1..=12).contains(&model.interfaces.len())
                 || !model.interfaces.iter().all(|s| {
-                    let reports_allowed = |reports| s.valid(reports);
+                    let reports_allowed = |reports| s.valid(reports,self.plugin_api==2);
                     let probe_allowed = self
                         .probes
                         .iter()
                         .find(|rule| Some(rule.id.as_str()) == probe)
                         .is_none_or(|rule| reports_allowed(&rule.reports));
                     let overlaps = |other: &Selector| s.matches(other) || other.matches(s);
-                    if !s.valid(&model.reports)
+                    if !s.valid(&model.reports,self.plugin_api==2)
                         || !probe_allowed
                         || !interfaces.insert(s)
                         || selectors.iter().any(|(other, previous)| {
@@ -436,7 +404,7 @@ pub(super) struct Package {
     pub manifest: Manifest,
     pub adapter: Vec<u8>,
 }
-fn read_member(
+pub(super) fn read_member(
     zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
     limit: usize,
@@ -467,27 +435,32 @@ impl Package {
         Ok(package)
     }
 
+    // The digest already identifies a package validated at installation. Read only the module on each invocation.
+    pub fn adapter_at(root:&std::path::Path, origin:&super::store::Origin)->Result<Vec<u8>>{
+        let bytes=super::store::read_limited(&root.join(format!("{}.zip",origin.digest())),MAX_ZIP)?;
+        if super::github::sha256(&bytes)!=origin.digest(){return Err(super::storage_error());}
+        let mut zip=zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|_|super::storage_error())?;
+        read_member(&mut zip,"adapter.wasm",MAX_WASM)
+    }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_ZIP {
             return Err(invalid("插件包超过 5 MiB。"));
         }
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|_| invalid("插件包不是有效的 ZIP。"))?;
-        if zip.len() != 2
-            || zip
-                .file_names()
-                .any(|name| !matches!(name.as_deref(), Ok("manifest.json" | "adapter.wasm")))
-        {
-            return Err(invalid(
-                "插件包只能包含根目录中的 manifest.json 和 adapter.wasm。",
-            ));
+        if !(2..=194).contains(&zip.len()) { return Err(invalid("插件包成员数量无效。")); }
+        let json=read_member(&mut zip,"manifest.json",MAX_MANIFEST)?;
+        let parse_error=|e:serde_json::Error|invalid(&format!("manifest.json 第 {} 行第 {} 列的字段或类型无效。",e.line(),e.column()));
+        let mut manifest:Manifest=serde_json::from_slice(&json).map_err(parse_error)?;
+        if manifest.plugin_api==2{
+            let raw:Value=serde_json::from_slice(&json).map_err(parse_error)?;
+            super::extensions::validate_members(&raw["extensions"])?;
         }
-        let mut manifest: Manifest =
-            serde_json::from_slice(&read_member(&mut zip, "manifest.json", MAX_MANIFEST)?)
-                .map_err(|_| invalid("插件清单无效。"))?;
         manifest.expand_report_profiles()?;
         manifest.validate()?;
+        super::assets::validate(&mut zip,&manifest)?;
         let adapter = read_member(&mut zip, "adapter.wasm", MAX_WASM)?;
+        if manifest.plugin_api==1 {manifest.extensions=super::assets::legacy(bytes); }
         Ok(Self { manifest, adapter })
     }
 }
@@ -577,7 +550,8 @@ impl Guest {
             pointer,
         })
     }
-    pub fn step(&mut self, input: &impl Serialize) -> Result<Step> {
+    pub fn step(&mut self, input: &impl Serialize) -> Result<Step> { self.invoke(input) }
+    pub fn invoke<T: serde::de::DeserializeOwned>(&mut self, input:&impl Serialize)->Result<T> {
         let input = serde_json::to_vec(input).map_err(|_| runtime_error())?;
         if input.len() > MAX_MESSAGE {
             return Err(runtime_error());

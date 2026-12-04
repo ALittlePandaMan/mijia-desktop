@@ -120,7 +120,7 @@ pub(super) fn enumerate() -> Result<Vec<Device>> {
                 usage: item.usage(),
                 product_name: item.product_string().map(str::to_owned),
             };
-            if !(selector.usage_page >= 0xff00 && selector.usage != 0 || selector.glw_collection())
+            if !(selector.usage_page >= 0xff00 && selector.usage != 0 || selector.restricted_collection())
             {
                 return None;
             }
@@ -202,7 +202,7 @@ impl Native {
                         .as_ref()
                         .and_then(|_| product_name(raw)),
                 })
-            || device.selector.glw_collection()
+            || device.selector.restricted_collection()
                 && (caps.InputReportByteLength != 65 || caps.OutputReportByteLength != 65)
         {
             return Err(offline());

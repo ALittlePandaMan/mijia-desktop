@@ -124,7 +124,8 @@ impl<'a> Transcript<'a> {
 // and fresh instances are isolated per operation.
 #[macro_export]
 macro_rules! export_adapter {
-    ($handler:path) => {
+    ($handler:path) => { $crate::export_adapter!($handler,dispatch); };
+    ($handler:path,$dispatch:ident) => {
         #[cfg(target_arch = "wasm32")]
         static mut PLUGIN_BUFFER: [u8; 32768] = [0; 32768];
 
@@ -144,7 +145,7 @@ macro_rules! export_adapter {
             // Host calls cannot be concurrent or reentrant. Deserialize before
             // replacing the input with the response.
             let input = unsafe { std::slice::from_raw_parts(exported, length) };
-            let response = $crate::dispatch(input, $handler);
+            let response = $crate::$dispatch(input, $handler);
             if response.len() > 32768 {
                 return 0;
             }
@@ -161,4 +162,14 @@ pub fn dispatch(input: &[u8], handler: fn(&Request) -> Step) -> Vec<u8> {
         .map(|request| handler(&request))
         .unwrap_or(Step::Unavailable);
     serde_json::to_vec(&step).unwrap_or_default()
+}
+
+/// An explicit settings-page action in an isolated, import-free guest.
+#[derive(serde::Deserialize)]
+pub struct ToolRequest {
+    pub action: String,
+    pub settings: std::collections::BTreeMap<String, Value>,
+}
+pub fn dispatch_tool(input:&[u8],handler:fn(&ToolRequest)->Value)->Vec<u8>{
+    serde_json::from_slice(input).ok().and_then(|request|serde_json::to_vec(&handler(&request)).ok()).unwrap_or_default()
 }

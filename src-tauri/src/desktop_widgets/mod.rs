@@ -715,6 +715,7 @@ impl Widgets {
             .and_then(|host| host.peripheral_card(&pin.did))
             .filter(|card| card.plugin_id == plugin_id && card.model_id == model_id);
         Some(detected.unwrap_or_else(|| PeripheralCard {
+            artwork:None,
             id: pin.did.clone(), plugin_id: plugin_id.into(), model_id: model_id.into(),
             name: pin.name.clone(), connection: PeripheralConnection::Disconnected, has_battery: false, battery: None,
         }))

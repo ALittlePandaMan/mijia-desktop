@@ -1,8 +1,9 @@
-"""Build a deterministic v1 plugin release asset."""
+"""Build a deterministic plugin release asset."""
 import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tomllib
@@ -38,8 +39,20 @@ def main():
         p.error("WebAssembly module size/format is invalid")
     output = (args.output or ROOT / "dist" / directory.name / "mijia-plugin.zip").resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
+    extensions = metadata.get("extensions", {})
+    paths = {view["image"] for view in extensions.get("views", {}).values() if view.get("image")}
+    if extensions.get("icon"):
+        paths.add(extensions["icon"])
+    members = [("manifest.json", manifest), ("adapter.wasm", wasm)]
+    for name in sorted(paths):
+        if not re.fullmatch(r"assets/[a-z0-9][a-z0-9-]{0,63}\.(png|webp)", name):
+            p.error(f"invalid asset name: {name}")
+        path = (directory / name).resolve()
+        if not path.is_relative_to(directory) or path.stat().st_size > MAX_MANIFEST:
+            p.error(f"invalid asset: {name}")
+        members.append((name, path.read_bytes()))
     with zipfile.ZipFile(output, "w") as archive:
-        for name, data in [("manifest.json", manifest), ("adapter.wasm", wasm)]:
+        for name, data in members:
             member = zipfile.ZipInfo(name)
             member.create_system = 3
             member.external_attr = 0o100644 << 16

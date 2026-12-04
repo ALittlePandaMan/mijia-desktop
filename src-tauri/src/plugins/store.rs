@@ -47,6 +47,10 @@ impl Origin {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Slot {
+    #[serde(default)]
+    pub values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    secret_keys: BTreeMap<String, uuid::Uuid>,
     pub current: Origin,
     pub previous: Option<Origin>,
     pub enabled: bool,
@@ -54,6 +58,7 @@ pub(super) struct Slot {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
+    settings: BTreeMap<String, serde_json::Value>,
     manifest: Manifest,
     origin: Origin,
     enabled: bool,
@@ -103,7 +108,7 @@ impl Store {
         let path = root.join("installed.json");
         let slots: BTreeMap<String, Slot> = match fs::metadata(&path) {
             Ok(_) => {
-                serde_json::from_slice(&read_limited(&path, 256 * 1024)?).map_err(|_| storage())?
+                serde_json::from_slice(&read_limited(&path, 2 * 1024 * 1024)?).map_err(|_| storage())?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(_) => return Err(storage()),
@@ -127,6 +132,7 @@ impl Store {
                 store.manifests.insert(id.clone(), package.manifest);
             }
         }
+        store.collect_credentials();
         store.remove_unused();
         Ok(store)
     }
@@ -164,6 +170,78 @@ impl Store {
             .filter_map(|(id, slot)| Some((self.manifests.get(id)?, &slot.current)))
     }
 
+    fn secret(key: uuid::Uuid) -> Result<keyring::Entry> {
+        keyring::Entry::new("mijia.desktop.plugin.v2", &key.to_string()).map_err(|_| storage())
+    }
+    // Record the handle before creating the OS credential. A crash at either side of
+    // installing the new slot leaves enough information to collect the unused handle.
+    fn credential_marker(&self, key: uuid::Uuid) -> PathBuf {
+        self.root.join("credentials").join(key.to_string())
+    }
+    fn collect_credentials(&self) {
+        let Ok(entries) = fs::read_dir(self.root.join("credentials")) else { return };
+        let live: HashSet<_> = self.slots.values().flat_map(|s| s.secret_keys.values().copied()).collect();
+        for entry in entries.flatten() {
+            let Some(key) = entry.file_name().to_str().and_then(|name| uuid::Uuid::parse_str(name).ok()) else { continue };
+            if live.contains(&key) { continue; }
+            if let Ok(secret) = Self::secret(key) {
+                if matches!(secret.delete_credential(), Ok(()) | Err(keyring::Error::NoEntry)) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    pub fn settings(&self, id: &str) -> BTreeMap<String, serde_json::Value> {
+        let mut out = BTreeMap::new();
+        if let (Some(ext), Some(slot)) = (self.manifest(id).and_then(|m|m.extensions.as_ref()), self.slot(id)) {
+            for field in &ext.settings {
+                let value = match field.spec {
+                    super::extensions::Field::Secret {} => serde_json::Value::Bool(slot.secret_keys.contains_key(&field.id)),
+                    _ => slot.values.get(&field.id).filter(|v|field.spec.accepts(v)).cloned().unwrap_or_else(||field.spec.default_value()),
+                };
+                out.insert(field.id.clone(),value);
+            }
+        }
+        out
+    }
+    pub fn configure(&mut self, id:&str, digest:&str, key:&str, value:serde_json::Value) -> Result<()> {
+        let field = self.manifest(id).and_then(|m|m.extensions.as_ref()).and_then(|e|e.settings.iter().find(|f|f.id==key))
+            .ok_or_else(||invalid("未声明的配置项。"))?;
+        let mut slots = self.slots.clone();
+        let slot = slots.get_mut(id).filter(|s|s.current.digest()==digest).ok_or_else(storage)?;
+        if matches!(field.spec, super::extensions::Field::Secret {}) {
+            let text=value.as_str().filter(|s|s.len()<=1024 && !s.chars().any(char::is_control)).ok_or_else(||invalid("密钥格式无效。"))?;
+            if text.is_empty() {
+                slot.secret_keys.remove(key);
+            } else {
+                let token = uuid::Uuid::new_v4();
+                let entry = Self::secret(token)?;
+                crate::app_settings::atomic_write(&self.credential_marker(token), b"").map_err(|_| storage())?;
+                if entry.set_password(text).is_err() {
+                    self.collect_credentials();
+                    return Err(storage());
+                }
+                slot.secret_keys.insert(key.to_owned(), token);
+                let result = self.save(slots);
+                if result.is_err() { self.collect_credentials(); }
+                return result;
+            }
+        } else {
+            if !field.spec.accepts(&value) {return Err(invalid("配置值超出声明范围。"));}
+            slot.values.insert(key.to_owned(),value);
+        }
+        self.save(slots)
+    }
+    pub fn admitted_action(&self, id:&str, digest:&str, name:&str) -> Result<(&Origin, &super::extensions::ActionKind)> {
+        let slot=self.slot(id).filter(|s|s.enabled && s.current.digest()==digest).ok_or_else(super::cancelled)?;
+        let action=self.manifest(id).and_then(|m|m.extensions.as_ref())
+            .and_then(|ext|ext.actions.iter().find(|action|action.id==name)).ok_or_else(super::cancelled)?;
+        Ok((&slot.current,&action.operation))
+    }
+    pub fn credential(&self,id:&str,key:&str)->Result<String>{
+        let token=self.slot(id).and_then(|s|s.secret_keys.get(key)).ok_or_else(||invalid("尚未设置插件密钥。"))?;
+        Self::secret(*token)?.get_password().map_err(|_|storage())
+    }
     pub fn list(&self) -> InstalledList {
         let mut list = InstalledList {
             installed: Vec::new(),
@@ -173,6 +251,7 @@ impl Store {
             match self.manifests.get(id) {
                 Some(manifest) => list.installed.push(Installed {
                     manifest: manifest.clone(),
+                    settings: self.settings(id),
                     origin: slot.current.clone(),
                     enabled: slot.enabled,
                     rollback: slot.previous.is_some(),
@@ -184,9 +263,11 @@ impl Store {
     }
     fn save(&mut self, next: BTreeMap<String, Slot>) -> Result<()> {
         let data = serde_json::to_vec_pretty(&next).map_err(|_| storage())?;
+        if data.len() > 2 * 1024 * 1024 { return Err(storage()); }
         crate::app_settings::atomic_write(&self.root.join("installed.json"), &data)
             .map_err(|_| storage())?;
         self.slots = next;
+        self.collect_credentials();
         self.remove_unused();
         Ok(())
     }
@@ -255,9 +336,13 @@ impl Store {
             .map_err(|_| storage())?;
         let mut slots = self.slots.clone();
         let previous = slots.get(&id).map(|slot| slot.current.clone());
+        // Upgrades always require a fresh enable. Only ordinary compatible preferences migrate.
+        let mut values=slots.get(&id).map(|s|s.values.clone()).unwrap_or_default();
+        values.retain(|key,value| package.manifest.extensions.as_ref().is_some_and(|e|e.settings.iter().any(|s|s.id==*key && s.spec.accepts(value))));
         slots.insert(
             id.clone(),
             Slot {
+                values, secret_keys: BTreeMap::new(),
                 current: origin,
                 previous,
                 enabled: false,
@@ -284,6 +369,7 @@ impl Store {
             .ok_or_else(|| invalid("没有可回退的版本。"))?;
         let package = self.load(id, &previous)?;
         super::package::Guest::new(&package.adapter)?;
+        slot.secret_keys.clear();
         slot.current = previous;
         slot.enabled = false;
         self.save(slots)?;

@@ -44,18 +44,18 @@
 }
 .peripheral-number:disabled { opacity:.65; }
 .peripheral-stage { --page-enter-offset:0px; }
-.mchose-detail-layout { --device-header-height:clamp(48px,13cqw,60px); }
-.mchose-detail-layout > .device-page-header { padding-inline:clamp(12px,4cqw,20px); }
-.mchose-detail {
+.declared-peripheral-detail-layout { --device-header-height:clamp(48px,13cqw,60px); }
+.declared-peripheral-detail-layout > .device-page-header { padding-inline:clamp(12px,4cqw,20px); }
+.declared-peripheral-detail {
  --peripheral-hero-start:#f1f6f9;
  --peripheral-hero-end:#c0d6e4;
  --device-section-gap:6px;
 }
-[data-theme="dark"] .mchose-detail {
+[data-theme="dark"] .declared-peripheral-detail {
  --peripheral-hero-start:#273947;
  --peripheral-hero-end:#1c2c39;
 }
-.mchose-detail :is(.peripheral-detail-header,.peripheral-product-hero) {
+.declared-peripheral-detail :is(.peripheral-detail-header,.peripheral-product-hero) {
  background:linear-gradient(90deg,var(--peripheral-hero-start),var(--peripheral-hero-end));
 }
 
@@ -69,7 +69,7 @@
  height:clamp(40px,18vw,92px);
  margin:clamp(6px,2.5cqw,12px) 0 clamp(8px,4.5cqw,22px);
 }
-.mchose-detail[data-peripheral-type="keyboard"] .peripheral-product-hero .peripheral-artwork {
+.declared-peripheral-detail[data-peripheral-type="keyboard"] .peripheral-product-hero .peripheral-artwork {
  width:min(82%,389px);
  height:clamp(42px,20vw,108px);
 }
@@ -152,7 +152,7 @@
 .peripheral-dpi .air-temperature-current {
  font-size:var(--device-aux-size);
 }
-.mchose-detail .device-section-title { font-size:var(--device-title-size); font-weight:500; }
+.declared-peripheral-detail .device-section-title { font-size:var(--device-title-size); font-weight:500; }
 .peripheral-range:has(.native-discrete-slider) { --adjustment-fill:var(--adjustment-accent); }
 .peripheral-switch-card { padding-inline:var(--device-control-inset); }
 .peripheral-setting-row { display:flex; align-items:center; justify-content:space-between; }
@@ -165,10 +165,10 @@
 .peripheral-system-mark { stroke:none; }
 .peripheral-stage-number { font-size:var(--device-title-size); }
 @container (width < 365px) {
- .mchose-detail .peripheral-product-hero .peripheral-artwork { height:clamp(52px,20cqw,79px); }
- .mchose-detail .peripheral-summary { font-size:var(--device-aux-size); }
- .mchose-detail .peripheral-dpi { --temperature-gap:8px; }
+ .declared-peripheral-detail .peripheral-product-hero .peripheral-artwork { height:clamp(52px,20cqw,79px); }
+ .declared-peripheral-detail .peripheral-summary { font-size:var(--device-aux-size); }
+ .declared-peripheral-detail .peripheral-dpi { --temperature-gap:8px; }
 }
 @media (height < 460px) {
- .mchose-detail .peripheral-product-hero .peripheral-artwork { height:52px; margin-block:4px; }
+ .declared-peripheral-detail .peripheral-product-hero .peripheral-artwork { height:52px; margin-block:4px; }
 }

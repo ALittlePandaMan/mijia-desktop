@@ -1,0 +1,35 @@
+{
+  "pluginApi": 2,
+  "id": "example.greeting",
+  "name": "离线问候",
+  "description": "按本地设置生成问候语。",
+  "version": "0.1.0",
+  "host": ">=0.1.3, <0.2.0",
+  "extensions": {
+    "settings": [
+      {
+        "id": "name",
+        "label": "称呼",
+        "kind": "text",
+        "default": "访客"
+      },
+      {
+        "id": "punctuation",
+        "label": "标点",
+        "kind": "choice",
+        "default": "！",
+        "options": [
+          "！",
+          "。"
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "id": "greet",
+        "label": "生成问候",
+        "kind": "local"
+      }
+    ]
+  }
+}
