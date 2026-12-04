@@ -39,6 +39,8 @@ gh api repos/OWNER/REPO/releases/tags/v0.1.0 --jq '.assets[] | select(.name == "
 | `digest` | 已上传的 `mijia-plugin.zip` 的 SHA-256，64 位小写十六进制。 |
 | `description` | 可选，最多 300 个字符。写清品牌、主要能力和已验证型号，方便用户搜索。 |
 | `category` | 可选，最多 24 个字符，例如 `外设`。 |
+| `iconPng` | 可选，商店列表使用的小图标。填写宽高各不超过 256 像素的 PNG 的 Base64 字符串。 |
+| `reviewedHidDigests` | 限目录维护者审核受限 HID 集合后填写。每个条目对应一个具体 ZIP 的 SHA-256。常规工具和厂商自定义 HID 集合可省略。 |
 
 PR 说明可直接使用下面的结构，实际填写已验证的内容。
 

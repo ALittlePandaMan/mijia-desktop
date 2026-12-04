@@ -48,7 +48,7 @@
 
 [设备适配](docs/DEVICE_COVERAGE.md)
 
-要开发 USB 或 2.4G 外设插件，可使用仓库自带的 SDK、示例和 Codex Skill。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
+开发插件可以从离线工具或 USB、2.4G 外设示例开始。清单声明配置、操作、权限和设备视图，客户端负责渲染与权限校验。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
 
 ## 从源码运行
 
