@@ -17,12 +17,18 @@
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/issues">Issues</a>
 </p>
 
-> [!NOTE]
-> The release supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime.
-
 Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi Home, also known as Mi Home. Scan the sign-in QR code with the mobile app to access the homes and devices on your Xiaomi account. The built-in Model Context Protocol (MCP) server also connects compatible AI assistants to your smart home.
 
 ![Mijia Desktop home screen with a room selector and device control cards](docs/screenshots/home.webp)
+
+## Download and get started
+
+Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime. Get the installer or portable ZIP from GitHub. [Download for Windows](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
+
+- **Installer (`.exe`).** Run the installer. It prompts you to install WebView2 if needed.
+- **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe` from the extracted folder.
+
+After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
 ## Features
 
@@ -38,22 +44,14 @@ Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi
 
 The screenshots use simulated devices and synthetic camera footage.
 
-## Install the Mi Home Windows client
-
-Choose a Windows x64 package from the [latest GitHub release](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest).
-
-- **Installer (`.exe`).** Run the installer. It prompts you to install WebView2 if needed.
-- **Portable (`.zip`).** Extract the entire archive, then run `mijia-desktop.exe` from the extracted folder.
-
-Scan the QR code with the Xiaomi Home mobile app, confirm sign-in and choose a home. Available controls depend on the device model, firmware and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
-
 ## Plugins
 
-Open **Settings → Plugins → Store** and search for a plugin by name. You can also paste a GitHub repository or release link into the search box, or use **Local upload** to select the `mijia-plugin.zip` release asset. After installation, enable the plugin under **Installed**. Use the gear button to access settings and manage versions.
+1. Open **Settings → Plugins → Store** (**设置 → 插件 → 商店**), then search for a plugin and install it. To install from a GitHub repository or release link, paste it into the search box and click **View plugin** (**查看插件**). To install a release ZIP, click **Local upload** (**本地上传**) and select `mijia-plugin.zip`.
+2. Enable the plugin under **Installed** (**已安装**). Click the gear button to configure it or manage versions.
 
-For example, search for **MCHOSE HUB** to manage compatible MCHOSE mice and keyboards over wired USB or a 2.4 GHz receiver. Mijia Desktop v0.1.4 supports both plugin API v2 and existing API v1 plugins. MCHOSE HUB v0.1.1 uses API v2. The store still offers v0.1.0 to older clients. [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [Plugin registry](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
+For example, search for **MCHOSE HUB** to manage compatible MCHOSE mice and keyboards over wired USB or a 2.4 GHz receiver. Mijia Desktop supports plugin API v2 starting with v0.1.4 and still supports API v1. MCHOSE HUB v0.1.1 uses API v2. The store offers v0.1.0 to older clients. [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [Plugin registry](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
 
-Use the SDK and examples to build a plugin and declare its permissions, settings, actions and device cards. The packaged plugin can be installed independently. Publish a GitHub release and submit it to the registry to make it searchable in the store. [Plugin development (中文)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (中文)](docs/PLUGIN_PUBLISHING.md)
+Use the SDK and examples to build, package, and publish a plugin independently. Once the registry lists it, users can find it by name in the store. [Plugin development (Chinese)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (Chinese)](docs/PLUGIN_PUBLISHING.md)
 
 ## Run from source
 
