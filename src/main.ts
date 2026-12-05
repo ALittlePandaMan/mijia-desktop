@@ -967,18 +967,6 @@ export class App {
     return {
       choices,
       homeName:home?.name,
-      targets:{
-        devices:(this.snapshot?.devices??[]).map(device=>({id:device.did,name:device.name})),
-        controls:async(did:string)=>{
-          const snapshot=this.snapshot;
-          if(!snapshot||snapshot.homeId!==home?.id||!snapshot.devices.some(d=>d.did===did))return [];
-          const [update]=await this.transport.homeCardPresentations(snapshot.homeId,snapshot.generation,[did]);
-          const p=update?.presentation;
-          if(this.snapshot?.generation!==snapshot.generation||this.snapshot?.homeId!==snapshot.homeId||!p||p.did!==did)return [];
-          return p.controls.filter(c=>!!c.fieldId&&!c.readBlocked).map(c=>({label:c.label,writable:c.enabled,target:{
-            homeId:snapshot.homeId,generation:snapshot.generation,did,templateId:p.templateId,controlId:c.id,fieldId:c.fieldId!}}));
-        },
-      },
       selected:(id:string)=>this.peripheralRoomFor(id),
       move:(id:string,room:string)=>{
         if(!scope||scope!==roomTabOrderKey(this.session,this.selectedHomeId)||

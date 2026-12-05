@@ -1,22 +1,22 @@
 ---
 name: mijia-desktop-plugin-development
-description: Build, verify, package, or list a declarative 米家 Desktop plugin (v2 tools, settings and device views, or a v1 HID adapter). Use for new USB or 2.4G device adapters, plugin Release assets, store submission, and plugin discovery or update troubleshooting.
+description: Develop and validate 米家 Desktop API v2 plugins with settings, actions, or device controls. Use for HID adapters, standalone ZIP packaging, GitHub releases, and store submissions.
 ---
 
 # 米家 Desktop 插件开发
 
-先确认用户要开发适配器、验证插件包、发布版本，还是提交商店收录。根据任务读取对应文档。若 Skill 单独复制到了 Codex 的技能目录，直接读取随附的 `references/abi-v1.md`，并从对应的宿主源码版本打开 `docs/PLUGIN_DEVELOPMENT.md` 和 `docs/PLUGIN_PUBLISHING.md`。独立插件仓库已有 SDK、Schema 或打包器时，先核对其版本与目标宿主匹配。
+先确认用户要开发适配器、验证插件包、发布版本，还是提交商店收录。根据任务读取对应文档。若 Skill 单独复制到了 Codex 的技能目录，直接读取随附的 `references/wasm-abi.md`，并从对应的宿主源码版本打开 `docs/PLUGIN_DEVELOPMENT.md` 和 `docs/PLUGIN_PUBLISHING.md`。独立插件仓库已有 SDK、Schema 或打包器时，先核对其版本与目标宿主匹配。
 
 | 当前任务 | 只读所需资料 | 交付与核对 |
 | --- | --- | --- |
-| 新建插件、适配新型号或修改控件 | [开发指南](../../PLUGIN_DEVELOPMENT.md) · [v1 ABI](references/abi-v1.md) | 按型号、硬件版本和连接方式核对匹配规则、报文权限与控件，交付适配器、清单和离线结果。 |
-| 打包、发布或升级 | [发布指南](../../PLUGIN_PUBLISHING.md#1-发布公开-github-release) | 测试并构建 `mijia-plugin.zip`，核对资产名、标签、包内 ID 和版本、ZIP SHA-256，以及本地或链接安装结果。 |
+| 新建插件、适配新型号或修改控件 | [开发指南](../../PLUGIN_DEVELOPMENT.md) · [WebAssembly 接口](references/wasm-abi.md) | 按型号、硬件版本和连接方式核对匹配规则、报文权限与控件，交付适配器、清单和离线结果。 |
+| 打包、发布或升级 | [发布指南](../../PLUGIN_PUBLISHING.md#1-发布公开-github-release) | 用目标客户端版本运行 `mijia-plugin-check`，再核对 ZIP SHA-256、标签、包内版本及安装结果。 |
 | 收录或排查商店搜索 | [商店收录与搜索](../../PLUGIN_PUBLISHING.md#2-提交商店收录-pr) | 检查 Release 和目录锁定值，准备目录 PR 或核对已合并的线上条目。用展示名称、简介、仓库名或分类验证搜索。 |
 
 ## 声明式接入
 
 - 开发设置或工具插件时，从 `plugins/example-tool` 复制示例。按清单声明字段、默认值、操作和最小权限。在应用中使用第三方 ZIP 完成导入、启用、配置、执行、停用和卸载。 [v2 扩展规范](references/extensions-v2.md)
-- 模型图片与品牌图标随包分发。按控件 ID 声明布局与依赖，在模拟传输上覆盖立即调节、回读失败与撤销。受限 HID 集合还需由目录维护者审查具体包摘要。
+- 外设插件从 `plugins/example` 起步，声明通用 HID 权限、独立设备 ID 和控件绑定，再按目标客户端版本运行打包器。模型图片与品牌图标随包分发。按控件 ID 声明布局与依赖，在模拟传输上覆盖立即调节、回读失败与撤销。受限 HID 集合还需由目录维护者审查具体包摘要。
 
 ## 适配和验证
 

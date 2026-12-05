@@ -5,7 +5,7 @@ import type {Json} from './types';
 export type Setting={id:string;label:string}&(
  {kind:'toggle';default:boolean}|{kind:'number';min:number;max:number;step:number;default:number}|
  {kind:'choice';options:string[];default:string}|{kind:'text';default:string}|{kind:'secret'});
-export interface PluginAction {id:string;label:string;kind:'local'|'http'|'homeRead'|'homeWrite';url?:string;method?:string;value?:Json}
+export type PluginAction={id:string;label:string}&({kind:'local'}|{kind:'http';url:string;method:'GET'|'POST';bearer?:string});
 export interface ControlRule {source:string;allowed:Json[];scoped?:boolean}
 export interface StageBindings {active:string;count?:string;remove?:string;slots:string[];value:string}
 export interface ViewItem {
@@ -18,7 +18,6 @@ export interface DeviceView {
 }
 export interface Extensions { permissions:string[];settings?:Setting[];actions?:PluginAction[];views:Record<string,DeviceView>;icon?:string }
 export interface AssetRef {id:string;digest:string;path:string}
-export interface HomeTarget {homeId:string;generation:number;did:string;templateId:string;controlId:string;fieldId:string}
 export const pluginDigest=(plugin:InstalledPlugin)=>plugin.origin.kind==='file'?plugin.origin.digest:plugin.origin.source.digest;
 export function assetRef(plugin:InstalledPlugin,path?:string):AssetRef|undefined {
  return path?{id:plugin.manifest.id,digest:pluginDigest(plugin),path}:undefined;

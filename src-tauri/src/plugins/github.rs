@@ -108,7 +108,7 @@ fn component(text: &str, max: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
 }
-fn parse_repository(repo: &str) -> Result<(&str, &str)> {
+pub(super) fn parse_repository(repo: &str) -> Result<(&str, &str)> {
     let (owner, name) = repo
         .split_once('/')
         .ok_or_else(|| invalid("请输入公开的 GitHub 仓库链接。"))?;

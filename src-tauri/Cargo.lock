@@ -2584,6 +2584,7 @@ dependencies = [
  "image",
  "keyring",
  "md-5",
+ "mijia-plugin-contract",
  "minisign-verify",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -2610,13 +2611,25 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
- "wasmi",
  "wat",
  "webview2-com",
  "windows",
  "windows-collections",
  "windows-sys 0.61.2",
  "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "mijia-plugin-contract"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "semver",
+ "serde",
+ "serde_json",
+ "url",
+ "wasmi",
  "zip",
 ]
 

@@ -49,7 +49,7 @@ The screenshots use simulated devices and synthetic camera footage.
 1. Open **Settings → Plugins → Store** (**设置 → 插件 → 商店**), then search for a plugin and install it. To install from a GitHub repository or release link, paste it into the search box and click **View plugin** (**查看插件**). To install a release ZIP, click **Local upload** (**本地上传**) and select `mijia-plugin.zip`.
 2. Enable the plugin under **Installed** (**已安装**). Click the gear button to configure it or manage versions.
 
-For example, search for **MCHOSE HUB** to manage compatible MCHOSE mice and keyboards over wired USB or a 2.4 GHz receiver. Mijia Desktop supports plugin API v2 starting with v0.1.4 and still supports API v1. MCHOSE HUB v0.1.1 uses API v2. The store offers v0.1.0 to older clients. [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [Plugin registry](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
+For example, search for **MCHOSE HUB** to manage compatible MCHOSE mice and keyboards over wired USB or a 2.4 GHz receiver. Mijia Desktop introduced plugin API v2 in v0.1.4. The current source uses API v2. MCHOSE HUB v0.1.1 uses API v2. The store offers v0.1.0 to older clients. [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [Plugin registry](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
 
 Use the SDK and examples to build, package, and publish a plugin independently. Once the registry lists it, users can find it by name in the store. [Plugin development (Chinese)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (Chinese)](docs/PLUGIN_PUBLISHING.md)
 

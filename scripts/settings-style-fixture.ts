@@ -37,6 +37,9 @@ const status=()=>({state:auth,expiresAt:auth==='authorized'?1893456000:null,auth
 const qr='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><text x="20" y="100">MOCK QR ONLY</text></svg>');
 const pluginOrigin={kind:'gitHub',source:{repo:'example/demo',tag:'v0.1.0',digest:'0'.repeat(64),curated:true}};
 const toolSettings:Record<string,unknown>={name:'访客',punctuation:'！'};
+const legacyIssue={kind:'pluginLegacyApi',message:'此插件使用旧版接口。请先卸载，再从插件商店或本地 ZIP 安装新版。'};
+const incompatibleIssue={kind:'pluginLegacyApi',message:'此插件使用旧版接口（API v1）。请选择 API v2 插件包。'};
+let legacyInstalled=params.has('legacyInstalled');
 let pluginInstalled=params.has('preinstalled'),pluginEnabled=pluginInstalled&&!params.has('disabled'),pluginValue=false;
 const releaseFixture=params.has('pluginUpdates');
 const latestRelease={tag:'v0.2.0',version:'0.2.0'};
@@ -107,7 +110,7 @@ const invoke=async(command:string,args:any={})=>{
     {...pluginOrigin,source:{...pluginOrigin.source,tag:installedRelease.tag,digest:releaseDigest()}};
    const list=()=>({installed:[...(pluginInstalled?[{manifest:releaseFixture?{...manifest,version:installedRelease.version}:manifest,
     origin:origin(),settings:toolSettings,enabled:pluginEnabled,rollback:false}]:[]),
-    ...(secondPlugin?[{manifest:demoManifest,origin:pluginOrigin,enabled:true,rollback:false}]:[])],broken:[]});
+    ...(secondPlugin?[{manifest:demoManifest,origin:pluginOrigin,enabled:true,rollback:false}]:[])],broken:legacyInstalled?[{id:manifest.id,issue:legacyIssue}]:[]});
    switch(action.type){
     case'configure':toolSettings[action.key]=action.value;return null;
     case'invoke':if(!pluginEnabled)throw Error('Disabled');return '你好，'+toolSettings.name+toolSettings.punctuation;
@@ -121,6 +124,7 @@ const invoke=async(command:string,args:any={})=>{
      [{id:manifest.id,installedDigest:releaseDigest(),latest:latestRelease}]:[];
     case'releaseHistory':return installedRelease.tag===olderRelease.tag?[{tag:'v0.1.1',version:'0.1.1'}]:[olderRelease];
     case'previewVersion':{
+     if(params.has('incompatibleHistory')&&action.history)throw incompatibleIssue;
      if(failPluginUpdate){failPluginUpdate=false;throw Error('模拟下载失败');}
      preparedRelease=action.history?olderRelease:latestRelease;
      if(action.tag!==preparedRelease.tag)throw Error('Unexpected version');
@@ -128,11 +132,13 @@ const invoke=async(command:string,args:any={})=>{
     }
     case'catalogHistory':return [olderRelease,{tag:'v0.0.9',version:'0.0.9'}];
     case'previewCatalog':case'previewLink':case'previewFile':{
+     if(params.has('incompatibleHistory')&&action.tag===olderRelease.tag)throw incompatibleIssue;
      const fromFile=action.type==='previewFile';
-     expectedInstallText=thirdPartyInstall?(fromFile?manifest.id:pluginOrigin.source.repo):undefined;
+     const restrictedHid=fromFile&&params.has('restrictedZip');
+     expectedInstallText=thirdPartyInstall||restrictedHid?(fromFile?manifest.id:pluginOrigin.source.repo):undefined;
      acknowledgedInstall=false;
      return {id:'mock-preview',manifest:action.tag?{...manifest,version:action.tag.slice(1)}:manifest,
-      origin:fromFile?{kind:'file',digest:'0'.repeat(64)}:pluginOrigin,confirmation:expectedInstallText??null};
+      origin:fromFile?{kind:'file',digest:'0'.repeat(64)}:pluginOrigin,confirmation:expectedInstallText??null,restrictedHid};
     }
     case'acknowledgeRisk':acknowledgedInstall=true;return null;
     case'discardPreview':acknowledgedInstall=false;expectedInstallText=undefined;return null;
@@ -216,7 +222,7 @@ const invoke=async(command:string,args:any={})=>{
       return null;
      }
      pluginValue=action.value;return null;
-    case'uninstall':pluginInstalled=pluginEnabled=false;pluginReaders.clear();return list();
+    case'uninstall':legacyInstalled=false;pluginInstalled=pluginEnabled=false;pluginReaders.clear();return list();
    }
    throw Error('Mock denied plugin action: '+action.type);
   }

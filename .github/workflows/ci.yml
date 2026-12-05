@@ -37,7 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.98.1
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
@@ -79,5 +79,16 @@ jobs:
         run: node scripts/check-production-boundary.mjs --dist
       - name: Run offline Rust regressions
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }}
+      - name: Build and verify the standalone plugin package
+        shell: pwsh
+        run: |
+          cargo test --manifest-path plugins/contract/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:MIJIA_TEST_PLUGIN_ZIP = Join-Path $env:RUNNER_TEMP 'mijia-plugin.zip'
+          python plugins/package.py example-tool --output $env:MIJIA_TEST_PLUGIN_ZIP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }} plugins::tests::independent_tool_zip_runs_without_host_registration -- --ignored --exact
       - name: Compile Rust source and retained test sources without running tests
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --target ${{ matrix.target }}

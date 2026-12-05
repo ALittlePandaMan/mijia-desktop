@@ -1,3 +1,4 @@
+import widgetIcons from '../../plugins/contract/data/widget-icons.json';
 import { missingReadingText } from '../logic';
 import {pluginEndpointModel} from '../peripheral-model';
 import type {ViewItem,StageBindings} from '../plugin-extensions';
@@ -43,8 +44,7 @@ const keyboardSleepTimes=new WeakMap<DetailSession,number>();
 function connection(session?:DetailSession,model?:PluginModel){
  const binding=model?.view?.connection;
  if(binding && session?.observed.has(binding) && session.display(binding)!==model?.view?.online)return {label:'设备未连接',online:false,offline:true};
- if(session?.display('connection')==='离线')return {label:'设备未连接',online:false,offline:true};
- if(session?.observed.size)return {label:'已连接',online:true,offline:false};
+ if(session?.observed.size||model?.controls.length===0)return {label:'已连接',online:true,offline:false};
  const offline=!!session?.initialReadComplete;
  return {label:offline?'设备未连接':'正在读取',online:false,offline};
 }
@@ -77,7 +77,7 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
   const state=connection(session,model);
   const status:PeripheralCardStatus={artwork:model.artwork,
    connection:state.online?'connected':state.offline?'disconnected':'reading',
-   hasBattery:model.controls.some(control=>control.id===(model.view?.battery??'battery')),battery:session?.display(model.view?.battery??'battery'),
+   hasBattery:!!model.view?.battery,battery:model.view?.battery?session?.display(model.view.battery):undefined,
    caption:rich?undefined:caption(model,session)};
   const previous=existing?.get(endpoint.cardId??endpoint.id);
   // The binding includes the live endpoint, so a replacement transport cannot inherit its old click handler.
@@ -113,7 +113,7 @@ function deviceControl(control:PluginControl, session?:DetailSession, blocked=fa
  if(control.kind==='reading')return card;
  if(control.kind==='switch'){
   const toggle=deviceInlineSwitch(control.label,typeof projected==='boolean'?projected:undefined,
-   value=>session?.write(control,value),blocked||session?.display('connection')==='离线');
+   value=>session?.write(control,value),blocked);
   toggle.dataset.focusKey=key;
   card.append(toggle);
   return card;
@@ -157,13 +157,15 @@ function deviceControl(control:PluginControl, session?:DetailSession, blocked=fa
 
 function pollingRateCard(control:PluginControl,session?:DetailSession,blocked=false):HTMLElement {
  const current=session?.display(control.id);
- const canWrite=!blocked&&typeof current==='number'&&session?.display('connection')!=='离线';
+ const canWrite=!blocked&&typeof current==='number';
  const reading=session?.observed.get(control.id);
- const options=reading?(control.options??[]).filter(option=>!reading.options||reading.options.includes(option.value)):[];
+ const declared=control.options??[];
+ const options=reading?declared.filter(option=>!reading.options||reading.options.includes(option.value)):[];
+ const ranked=declared.map(option=>option.value).sort((a,b)=>a-b);
  return modeCard(control.label,options.map(({label,value})=>{
   const bars=element('span','peripheral-rate-bars');
   bars.setAttribute('aria-hidden','true');
-  const strength=Math.min(4,1+Math.round(Math.log2(value/125)));
+  const strength=ranked.length===1?4:1+Math.round(3*ranked.indexOf(value)/(ranked.length-1));
   for(let index=0;index<4;index++){
    const bar=element('i',index<strength?'active':'');
    bars.append(bar);
@@ -215,7 +217,7 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
  const available=typeof current==='number'&&valueAt(initial)===current;
  const slider=element('input');
  slider.type='range';slider.min='0';slider.max=String(last);slider.step='1';slider.value=String(initial);
- slider.disabled=blocked||!available||last===0||session?.display('connection')==='离线';
+ slider.disabled=blocked||!available||last===0;
  slider.setAttribute('aria-label',label);
  slider.dataset.focusKey='peripheral-control-'+focusId;
  const output=available?element('span'):null;
@@ -319,14 +321,14 @@ function systemMark(mac:boolean) {
  return svg;
 }
 
-const optionIcons=new Set<IconName>(['power','sun','wind','swing-horizontal','light','droplet','fan','refresh','snowflake','grid','swing-vertical','room','volume','leaf','arrow','device']);
+const optionIcons=new Set(widgetIcons);
 function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,blocked=false):HTMLElement{
  const current=session?.display(control.id);
  const reported=session?.observed.get(control.id)?.options;
  const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(!reported||reported.includes(value)));
  return modeCard(control.label,choices.map(({label,value})=>{
   const name=item.icons?.[String(value)]??item.icons?.['*'];
-  const graphic=name==='windows'||name==='macos'?systemMark(name==='macos'):icon(optionIcons.has(name as IconName)?name as IconName:'device');
+  const graphic=name==='windows'||name==='macos'?systemMark(name==='macos'):icon(name&&optionIcons.has(name)?name as IconName:'device');
   return {label,graphic,selected:value===current,focusKey:'peripheral-control-'+control.id+'-'+value,
    press:typeof current==='number'&&!blocked?()=>session?.write(control,value):undefined};
  }),format(control,current));
@@ -338,18 +340,18 @@ function dpiStagesCard(control:PluginControl,bindings:StageBindings,unit:string|
  const changingCount=session?.dpiStageListUpdating??(typeof count==='number'&&count!==liveCount);
  const selected=session?.display(control.id);
  const active=typeof selected==='number'&&typeof count==='number'?Math.min(selected,count):selected;
- const online=!blocked&&session?.display('connection')!=='离线';
+ const online=!blocked;
  const reportedChoices=session?.observed.get(control.id)?.options;
  const choices=typeof count==='number'
   ?(control.options??[]).filter(option=>option.value<=count).map(option=>option.value)
-  :reportedChoices??[];
+  :reportedChoices??(control.options??[]).map(option=>option.value);
  const stageOptions=choices.map(stage=>{
   const value=changingCount&&stage===count&&typeof liveCount==='number'&&count>liveCount
    ?session?.display(bindings.slots[Number(selected)-1]):session?.display(bindings.slots[stage-1]);
   const label=typeof value==='number'?value.toLocaleString('zh-CN')+(unit?' '+unit:''):missingReadingText;
   return {label,graphic:element('span','peripheral-stage-number',String(stage)),selected:stage===active,
    focusKey:'peripheral-control-'+control.id+'-'+stage,ariaLabel:'第 '+stage+' 挡，'+label,
-   press:typeof selected==='number'&&!changingCount&&online&&reportedChoices?.includes(stage)?()=>session?.write(control,stage):undefined};
+   press:typeof selected==='number'&&!changingCount&&online&&(!reportedChoices||reportedChoices.includes(stage))?()=>session?.write(control,stage):undefined};
  });
  if(countControl?.kind==='range'){
   const canChange=typeof count==='number'&&typeof active==='number'&&!changingCount&&online&&reportedChoices?.length===count&&session?.canChangeDpiStageList!==false;
@@ -409,7 +411,7 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
       const range=c.ranges?.[0];
       if(session && typeof time==='number' && time>0)keyboardSleepTimes.set(session,time);
       card.append(settingRow(item.offLabel,c.id+'-off',typeof time==='number'?time===0:undefined,
-       checked=>session?.write(c,checked?0:keyboardSleepTimes.get(session)??(range?.min||range?.step||1)),!!offline));
+       checked=>session?.write(c,checked?0:keyboardSleepTimes.get(session)??(range?.min||range?.step||1)),blocked(c.id)));
      }
     }
     return card;

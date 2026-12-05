@@ -95,20 +95,29 @@ impl<'a> Transcript<'a> {
     }
 
     pub fn send(&mut self, direction: Direction, data: Vec<u8>) -> Next<()> {
+        let Some(&id) = data.first() else {
+            return Err(Step::Unavailable);
+        };
+        if !matches!(direction, Direction::SetFeature | Direction::Output) {
+            return Err(Step::Unavailable);
+        }
         match self.0.next() {
             Some(reply) if reply.is_empty() => Ok(()),
             Some(_) => Err(Step::Unavailable),
             None => Err(Step::Exchange {
                 direction,
-                id: data[0],
+                id,
                 length: data.len(),
                 data,
             }),
         }
     }
     pub fn receive(&mut self, direction: Direction, id: u8, length: usize) -> Next<&'a [u8]> {
+        if length == 0 || !matches!(direction, Direction::GetFeature | Direction::Input) {
+            return Err(Step::Unavailable);
+        }
         match self.0.next() {
-            Some(reply) if reply.len() == length && reply[0] == id => Ok(reply),
+            Some(reply) if reply.len() == length && reply.first() == Some(&id) => Ok(reply),
             Some(_) => Err(Step::Unavailable),
             None => Err(Step::Exchange {
                 direction,
@@ -172,4 +181,21 @@ pub struct ToolRequest {
 }
 pub fn dispatch_tool(input:&[u8],handler:fn(&ToolRequest)->Value)->Vec<u8>{
     serde_json::from_slice(input).ok().and_then(|request|serde_json::to_vec(&handler(&request)).ok()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_report_requests_without_panic() {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "modelId":"demo", "controlId":"status", "operation":"read", "replies":[[]]
+        })).unwrap();
+        let mut transcript = Transcript::new(&request);
+        assert!(matches!(transcript.send(Direction::Output, Vec::new()), Err(Step::Unavailable)));
+        assert!(matches!(transcript.receive(Direction::Input, 0, 0), Err(Step::Unavailable)));
+        assert!(matches!(transcript.send(Direction::Input, vec![0]), Err(Step::Unavailable)));
+        assert!(transcript.send(Direction::Output, vec![0]).is_ok());
+    }
 }

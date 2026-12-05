@@ -48,6 +48,7 @@ fn archive(manifest: &str, wasm: &[u8], wasm_name: &str) -> Vec<u8> {
 fn local(bytes: &[u8]) -> Origin {
     Origin::File {
         digest: github::sha256(bytes),
+        verified_repo: None,
     }
 }
 
@@ -58,9 +59,9 @@ fn accepts_manifests_up_to_one_mib_and_rejects_larger_members() {
     let mut manifest = SAMPLE.to_owned();
     manifest.extend(std::iter::repeat_n(' ', LIMIT - SAMPLE.len()));
     assert_eq!(manifest.len(), LIMIT);
-    assert!(Package::parse(&archive(&manifest, &wasm, "adapter.wasm")).is_ok());
+    assert!(package::parse(&archive(&manifest, &wasm, "adapter.wasm")).is_ok());
     let oversized = archive(&(manifest + " "), &wasm, "adapter.wasm");
-    assert!(Package::parse(&oversized).is_err());
+    assert!(package::parse(&oversized).is_err());
 }
 
 #[tokio::test]
@@ -68,7 +69,7 @@ fn accepts_manifests_up_to_one_mib_and_rejects_larger_members() {
 async fn published_mchose_package_installs_with_its_catalog_pin() {
     let path = std::env::var_os("MIJIA_TEST_MCHOSE_RELEASE").unwrap();
     let bytes = std::fs::read(path).unwrap();
-    let manifest = Package::decode(&bytes).unwrap().manifest;
+    let manifest = package::decode(&bytes).unwrap().manifest;
     let entry = github::bundled_catalog().into_iter().find(|entry|
         entry.id == manifest.id && entry.version == manifest.version
     ).unwrap();
@@ -105,7 +106,7 @@ async fn published_mchose_package_installs_with_its_catalog_pin() {
 fn untrusted_install_requires_acknowledgement_and_exact_candidate_text() {
     let wasm = guest(&[], "");
     let bytes = archive(SAMPLE, &wasm, "adapter.wasm");
-    let package = Package::parse(&bytes).unwrap();
+    let package = package::parse(&bytes).unwrap();
     let origin = Origin::GitHub { source: github::Source {
         repo: "community/plugin".into(), tag: "v0.1.0".into(), digest: github::sha256(&bytes),
         asset_id: 1, curated: true, catalog_history: false,
@@ -120,7 +121,7 @@ fn untrusted_install_requires_acknowledgement_and_exact_candidate_text() {
     assert_eq!(confirmation.as_deref(), Some("community/plugin"));
     // Matching the plugin ID and version alone cannot vouch for a local ZIP.
     entry.repo = "ALittlePandaMan/plugin".into();
-    let changed_bytes = Origin::File { digest: "1".repeat(64) };
+    let changed_bytes = Origin::File { digest: "1".repeat(64), verified_repo: None };
     assert_eq!(installation_confirmation(&package.manifest, &changed_bytes, [&entry].into_iter()).as_deref(),
         Some(package.manifest.id.as_str()));
 
@@ -142,10 +143,10 @@ fn untrusted_install_requires_acknowledgement_and_exact_candidate_text() {
 #[test]
 fn rejects_path_traversal_unknown_imports_and_unbounded_guest() {
     let good = guest(&[r#"{"type":"value","value":true}"#], "");
-    assert!(Package::parse(&archive(SAMPLE, &good, "../adapter.wasm")).is_err());
-    assert!(Package::parse(&archive(SAMPLE, &good, "adapter.wasm")).is_ok());
+    assert!(package::parse(&archive(SAMPLE, &good, "../adapter.wasm")).is_err());
+    assert!(package::parse(&archive(SAMPLE, &good, "adapter.wasm")).is_ok());
     let imports = guest(&[], r#"(import "wasi" "open" (func))"#);
-    assert!(Package::parse(&archive(SAMPLE, &imports, "adapter.wasm")).is_err());
+    assert!(package::parse(&archive(SAMPLE, &imports, "adapter.wasm")).is_err());
     let busy = wat::parse_str(
         r#"(module (memory (export "memory") 1)
         (func (export "plugin_buffer_v1") (result i32) i32.const 32768)
@@ -166,20 +167,20 @@ fn plugin_install_reopen_update_reject_rollback_and_remove() {
     let mut store = Store::open(root.into()).unwrap();
     let id = "demo.mock.hid";
     assert!(store
-        .install(Package::parse(&first).unwrap(), local(&second), &first)
+        .install(package::parse(&first).unwrap(), local(&second), &first)
         .is_err());
     assert!(store.list().installed.is_empty());
     store
-        .install(Package::parse(&first).unwrap(), local(&first), &first)
+        .install(package::parse(&first).unwrap(), local(&first), &first)
         .unwrap();
     assert!(!store.slot(id).unwrap().enabled);
     store.enable(id, true).unwrap();
     let mut reopened = Store::open(root.into()).unwrap();
     assert!(reopened.slot(id).unwrap().enabled);
-    assert!(Package::parse(&archive(SAMPLE, &[], "adapter.wasm")).is_err());
+    assert!(package::parse(&archive(SAMPLE, &[], "adapter.wasm")).is_err());
     assert_eq!(reopened.manifest(id).unwrap().version, "0.1.0");
     reopened
-        .install(Package::parse(&second).unwrap(), local(&second), &second)
+        .install(package::parse(&second).unwrap(), local(&second), &second)
         .unwrap();
     assert!(!reopened.slot(id).unwrap().enabled);
     assert_eq!(reopened.manifest(id).unwrap().version, "0.2.0");
@@ -213,16 +214,16 @@ fn historical_release_requires_explicit_selection_and_preserves_catalog_source()
     let latest = origin(&second, "v0.2.0", true, false);
     let history = origin(&first, "v0.1.0", false, true);
     let id = "demo.mock.hid";
-    store.install(Package::parse(&first).unwrap(), local(&first), &first).unwrap();
-    assert!(store.install(Package::parse(&second).unwrap(), latest.clone(), &second).is_err());
-    store.install_version(Package::parse(&second).unwrap(), latest.clone(), &second,
+    store.install(package::parse(&first).unwrap(), local(&first), &first).unwrap();
+    assert!(store.install(package::parse(&second).unwrap(), latest.clone(), &second).is_err());
+    store.install_version(package::parse(&second).unwrap(), latest.clone(), &second,
         InstallMode::Release { history: false, verified_file: true }).unwrap();
-    assert!(store.install(Package::parse(&first).unwrap(), history.clone(), &first).is_err());
+    assert!(store.install(package::parse(&first).unwrap(), history.clone(), &first).is_err());
     let mode = InstallMode::Release { history: true, verified_file: false };
     let wrong_source = origin(&first, "v0.1.0", false, false);
-    assert!(store.install_version(Package::parse(&first).unwrap(), wrong_source, &first, mode).is_err());
+    assert!(store.install_version(package::parse(&first).unwrap(), wrong_source, &first, mode).is_err());
     assert_eq!(store.slot(id).unwrap().current, latest);
-    store.install_version(Package::parse(&first).unwrap(), history.clone(), &first, mode).unwrap();
+    store.install_version(package::parse(&first).unwrap(), history.clone(), &first, mode).unwrap();
     let reopened = Store::open(directory.path().into()).unwrap();
     assert_eq!(reopened.slot(id).unwrap().current, history);
     assert_eq!(reopened.slot(id).unwrap().previous, Some(latest));
@@ -233,7 +234,7 @@ fn auto_connect_matches_enabled_interfaces_and_cancels_removed_devices() {
     let directory = tempfile::tempdir().unwrap();
     let wasm = guest(&[r#"{"type":"value","value":true}"#], "");
     let zip = archive(SAMPLE, &wasm, "adapter.wasm");
-    let package = Package::parse(&zip).unwrap();
+    let package = package::parse(&zip).unwrap();
     let plugin_id = package.manifest.id.clone();
     let selector = package.manifest.devices[0].interfaces[0].clone();
     let hardware = [
@@ -316,9 +317,9 @@ fn shared_receiver_uses_one_probe_and_rebinds_on_new_identity() {
         &wasm,
         "adapter.wasm",
     );
-    assert!(Package::parse(&invalid).is_err());
+    assert!(package::parse(&invalid).is_err());
     let zip = archive(&manifest.to_string(), &wasm, "adapter.wasm");
-    let package = Package::parse(&zip).unwrap();
+    let package = package::parse(&zip).unwrap();
     let plugin = package.manifest.id.clone();
     let hardware = [Device {
         path: "shared".into(),
@@ -454,7 +455,7 @@ fn packaged_mchose_rebinds_and_confirms_a_write_with_mock_hid() {
         .spawn(|| {
             let path = std::env::var_os("MIJIA_MCHOSE_TEST_ZIP").expect("MIJIA_MCHOSE_TEST_ZIP");
             let bytes = std::fs::read(path).unwrap();
-            let package = Package::parse(&bytes).unwrap();
+            let package = package::parse(&bytes).unwrap();
             assert!(package
                 .manifest
                 .devices
@@ -733,7 +734,7 @@ fn writes_and_live_reads_are_bounded_on_a_windows_worker_stack() {
             r#"{"type":"submitted"}"#], "");
         let read = guest(&[r#"{"type":"exchange","direction":"getFeature","id":1,"length":2}"#,
             r#"{"type":"value","value":true}"#], "");
-        let package = Package::parse(&archive(SAMPLE, &write, "adapter.wasm")).unwrap();
+        let package = package::parse(&archive(SAMPLE, &write, "adapter.wasm")).unwrap();
         let model = &package.manifest.devices[0];
         let control = &model.controls[0];
         let cancel = CancellationToken::new();
@@ -759,8 +760,9 @@ fn paired_bluetooth_is_status_only_and_same_model_endpoints_keep_their_identity(
     let mut manifest: Value = serde_json::from_str(SAMPLE).unwrap();
     manifest["devices"][0]["bluetoothNames"] = serde_json::json!(["MCHOSE Example 5.0"]);
     let wasm = guest(&[r#"{"type":"value","value":true}"#], "");
+    manifest["extensions"]["permissions"] = serde_json::json!(["hid", "bluetoothStatus"]);
     let bytes = archive(&manifest.to_string(), &wasm, "adapter.wasm");
-    let package = Package::parse(&bytes).unwrap();
+    let package = package::parse(&bytes).unwrap();
     let plugin = package.manifest.id.clone();
     let mut store = Store::open(directory.path().into()).unwrap();
     store.install(package, local(&bytes), &bytes).unwrap();
@@ -868,7 +870,7 @@ fn packaged_qhw_round_trips_polling_rate_on_usb_and_radio() {
         .stack_size(1024 * 1024)
         .spawn(|| {
             let path = std::env::var_os("MIJIA_MCHOSE_TEST_ZIP").unwrap();
-            let package = Package::parse(&std::fs::read(path).unwrap()).unwrap();
+            let package = package::parse(&std::fs::read(path).unwrap()).unwrap();
             let cancel = CancellationToken::new();
             let models = package
                 .manifest
@@ -957,14 +959,14 @@ fn unknown_v2_plugin_roundtrips_settings_and_rejects_undeclared_access() {
     let wasm=guest(&[r#""hello""#],"");
     let manifest=include_str!("../../../plugins/example-tool/manifest.json");
     let bytes=archive(manifest,&wasm,"adapter.wasm");
-    let package=Package::parse(&bytes).unwrap();
+    let package=package::parse(&bytes).unwrap();
     let id=package.manifest.id.clone();
     let digest=github::sha256(&bytes);
     let root=tempfile::tempdir().unwrap();
     let mut store=Store::open(root.path().into()).unwrap();
     store.install(package,local(&bytes),&bytes).unwrap();
     assert!(!store.slot(&id).unwrap().enabled);
-    let action=store.manifest(&id).unwrap().extensions.as_ref().unwrap().actions[0].id.clone();
+    let action=store.manifest(&id).unwrap().extensions.actions[0].id.clone();
     assert!(store.admitted_action(&id,&digest,&action).is_err());
     store.enable(&id,true).unwrap();
     assert!(store.admitted_action(&id,&digest,&action).is_ok());
@@ -978,10 +980,10 @@ fn unknown_v2_plugin_roundtrips_settings_and_rejects_undeclared_access() {
     assert!(reopened.configure(&id,"stale","name",Value::from("覆盖")).is_err());
     let mut data:Value=serde_json::from_str(manifest).unwrap();
     data["extensions"]["actions"][0]["kind"]="homeRead".into();
-    assert!(Package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
+    assert!(package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
     data["extensions"]["actions"][0]["kind"]="local".into();
     data["extensions"]["settings"][0]["unexpected"]=true.into();
-    assert!(Package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
+    assert!(package::parse(&archive(&data.to_string(),&wasm,"adapter.wasm")).is_err());
     reopened.uninstall(&id).unwrap();
     let cleared=Store::open(root.path().into()).unwrap();
     assert!(cleared.slot(&id).is_none());
@@ -992,15 +994,15 @@ fn unknown_v2_plugin_roundtrips_settings_and_rejects_undeclared_access() {
 #[ignore="set MIJIA_TEST_PLUGIN_ZIP to a separately built local plugin"]
 fn independent_tool_zip_runs_without_host_registration(){
  let bytes=std::fs::read(std::env::var_os("MIJIA_TEST_PLUGIN_ZIP").unwrap()).unwrap();
- let package=Package::parse(&bytes).unwrap();
+ let package=package::parse(&bytes).unwrap();
  let id=package.manifest.id.clone();
  let root=tempfile::tempdir().unwrap();
  let mut store=Store::open(root.path().into()).unwrap();
  store.install(package,local(&bytes),&bytes).unwrap();
  store.enable(&id,true).unwrap();
- let action=&store.manifest(&id).unwrap().extensions.as_ref().unwrap().actions[0].id;
+ let action=&store.manifest(&id).unwrap().extensions.actions[0].id;
  let origin=&store.slot(&id).unwrap().current;
- let module=Package::adapter_at(root.path(),origin).unwrap();
+ let module=super::package::adapter_at(root.path(),origin).unwrap();
  let output:Value=Guest::new(&module).unwrap().invoke(&serde_json::json!({"action":action,"settings":store.settings(&id)})).unwrap();
  assert_eq!(output,"你好，访客！");
 }
@@ -1021,31 +1023,153 @@ fn disabling_a_plugin_and_replacing_the_page_cancel_only_the_owned_operations() 
 }
 
 #[test]
-#[ignore = "requires the public legacy ZIP and the separately built declarative release"]
-fn upgrade_public_v1_to_independent_v2_and_restore_previous_version() {
-    let read=|key|std::fs::read(std::env::var_os(key).unwrap()).unwrap();
-    let original=read("MIJIA_TEST_MCHOSE_RELEASE");
-    let next=read("MIJIA_MCHOSE_TEST_ZIP");
-    let package=Package::parse(&original).unwrap();
-    let id=package.manifest.id.clone();
-    let root=tempfile::tempdir().unwrap();
-    let mut store=Store::open(root.path().into()).unwrap();
-    store.install(package,local(&original),&original).unwrap();
-    store.enable(&id,true).unwrap();
-    let upgraded=Package::parse(&next).unwrap();
-    let models=upgraded.manifest.devices.len();
-    let reviewed=github::bundled_catalog().into_iter().find(|e|e.id==id).unwrap();
-    assert!(reviewed.reviewed_hid_digests.contains(&github::sha256(&original)));
-    store.install(upgraded,local(&next),&next).unwrap();
-    let mut store=Store::open(root.path().into()).unwrap();
-    assert!(!store.slot(&id).unwrap().enabled);
-    let manifest=store.manifest(&id).unwrap();
-    assert_eq!(manifest.plugin_api,2);
-    assert_eq!(manifest.extensions.as_ref().unwrap().views.len(),models);
-    store.rollback(&id).unwrap();
-    assert_eq!(store.manifest(&id).unwrap().plugin_api,1);
-    assert!(store.manifest(&id).unwrap().extensions.is_some());
-    assert!(!store.slot(&id).unwrap().enabled);
-    store.uninstall(&id).unwrap();
-    assert!(store.slot(&id).is_none());
+fn installed_v1_can_only_be_uninstalled_before_installing_v2() {
+    let root = tempfile::tempdir().unwrap();
+    let wasm = guest(&[], "");
+    let legacy = archive(r#"{"pluginApi":1}"#, &wasm, "adapter.wasm");
+    let origin = local(&legacy);
+    let id = "demo.mock.hid";
+    let path = root.path().join("installed.json");
+    let blob = root.path().join(format!("{}.zip", origin.digest()));
+    let saved = serde_json::json!({id: {"current": origin, "enabled": true}});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    std::fs::write(&blob, &legacy).unwrap();
+    let mut store = Store::open(root.path().into()).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved.to_string());
+    assert!(blob.is_file());
+    assert!(store.list().installed.is_empty());
+    let list = store.list();
+    assert_eq!(list.broken[0].issue.kind, "pluginLegacyApi");
+    assert!(list.broken[0].issue.message.contains("请先卸载"));
+    assert_eq!(store.enable(id, true).unwrap_err().kind, "pluginLegacyApi");
+    assert!(store.rollback(id).is_err());
+    let current = archive(SAMPLE, &wasm, "adapter.wasm");
+    let install = |store: &mut Store| {
+        store.install(package::parse(&current).unwrap(), local(&current), &current)
+    };
+    assert_eq!(install(&mut store).unwrap_err().kind, "pluginLegacyApi");
+    store.uninstall(id).unwrap();
+    assert!(!blob.exists());
+    install(&mut store).unwrap();
+    assert!(store.list().broken.is_empty());
+    assert!(store.rollback(id).is_err());
+
+    // A v1 rollback copy left by an earlier client is never offered or loaded.
+    std::fs::write(&blob, &legacy).unwrap();
+    let saved = serde_json::json!({id: {"current": local(&current), "previous": origin, "enabled": true}});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let mut reopened = Store::open(root.path().into()).unwrap();
+    let installed = serde_json::to_value(reopened.list()).unwrap();
+    assert_eq!(installed["installed"][0]["rollback"], false);
+    assert!(reopened.rollback(id).is_err());
+    assert!(reopened.slot(id).unwrap().enabled);
+}
+
+#[test]
+fn rejects_incompatible_interfaces_and_names_the_required_host_range() {
+    let wasm = guest(&[], "");
+    let failed = |manifest: &str| match package::parse(&archive(manifest, &wasm, "adapter.wasm")) {
+        Ok(_) => panic!("incompatible manifest accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(failed(r#"{"pluginApi":1,"oldField":true}"#).kind, "pluginLegacyApi");
+    let newer_api = failed(r#"{"pluginApi":3}"#);
+    assert_eq!(newer_api.kind, "pluginUnsupportedApi");
+    assert!(newer_api.message.contains("API v3"));
+    let newer_host = failed(&SAMPLE.replace(">=0.1.4", ">=1.0.0"));
+    assert_eq!(newer_host.kind, "pluginHostVersion");
+    assert!(newer_host.message.contains(">=1.0.0"));
+    assert!(newer_host.message.contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[tokio::test]
+async fn restricted_hid_local_preview_requires_typed_consent_and_online_admission_is_repo_bound() {
+    let mut manifest: Value = serde_json::from_str(SAMPLE).unwrap();
+    manifest["devices"][0]["interfaces"][0]["usagePage"] = 0x0c.into();
+    manifest["devices"][0]["reports"][1]["prefix"] = serde_json::json!([9]);
+    let bytes = archive(&manifest.to_string(), &guest(&[], ""), "adapter.wasm");
+    let directory = tempfile::tempdir().unwrap();
+    let host = PluginHost {
+        root: directory.path().into(),
+        client: OnceLock::new(),
+        inner: Mutex::new(Inner { store: None, page: None }),
+        workers: Semaphore::new(1),
+        #[cfg(windows)]
+        device_changes: OnceLock::new(),
+    };
+    let session = Uuid::new_v4();
+    host.open(session).unwrap();
+    let id = "demo.mock.hid";
+    let digest = github::sha256(&bytes);
+    let mut entry = github::bundled_catalog().remove(0);
+    entry.id = id.into();
+    entry.repo = "ALittlePandaMan/demo".into();
+    entry.version = "0.1.0".into();
+    entry.tag = "v0.1.0".into();
+    entry.digest = digest.clone();
+    {
+        let mut inner = host.state().unwrap();
+        let (page, _) = scoped(&mut inner, session).unwrap();
+        page.catalog = vec![entry.clone()];
+    }
+    let ticket = host.reserve_preview(session).unwrap();
+    let preview = host.preview(session, ticket, bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
+    assert_eq!(preview["confirmation"], id);
+    {
+        let mut inner = host.state().unwrap();
+        let (page, store) = scoped(&mut inner, session).unwrap();
+        let preview_id = serde_json::from_value(preview["id"].clone()).unwrap();
+        let candidate = pending_candidate(page, preview_id).unwrap();
+        assert!(candidate.verify_confirmation(Some(id)).is_err());
+        candidate.risk_acknowledged = true;
+        assert!(candidate.verify_confirmation(Some("other")).is_err());
+        candidate.verify_confirmation(Some(id)).unwrap();
+        let candidate = page.candidate.take().unwrap();
+        assert_eq!(candidate.origin.verified_repo(), Some(entry.repo.as_str()));
+        store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
+        assert!(!store.slot(id).unwrap().enabled);
+        store.uninstall(id).unwrap();
+    }
+    let online = |repo: &str| Origin::GitHub { source: github::Source {
+        repo: repo.into(), tag: "v0.1.0".into(), digest: digest.clone(),
+        asset_id: 1, curated: false, catalog_history: false,
+    }};
+    let ticket = host.reserve_preview(session).unwrap();
+    assert!(host.preview(session, ticket, bytes.clone(), online(&entry.repo), PreviewPolicy::Direct)
+        .await.unwrap_err().message.contains("目录审核"));
+    {
+        let mut inner = host.state().unwrap();
+        let (page, _) = scoped(&mut inner, session).unwrap();
+        page.catalog[0].reviewed_hid_digests.push(digest.clone());
+    }
+    let ticket = host.reserve_preview(session).unwrap();
+    assert!(host.preview(session, ticket, bytes.clone(), online("other/demo"), PreviewPolicy::Direct).await.is_err());
+    let ticket = host.reserve_preview(session).unwrap();
+    assert!(host.preview(session, ticket, bytes.clone(), online(&entry.repo), PreviewPolicy::Direct).await.is_ok());
+}
+
+#[test]
+fn plugin_invoke_cannot_accept_a_household_target() {
+    assert!(serde_json::from_value::<Action>(serde_json::json!({
+        "type":"invoke","id":"demo","digest":"fixture","name":"run","target":{"homeId":"test"}
+    })).is_err());
+}
+
+#[test]
+fn schema_matches_the_pinned_hid_pages_and_device_categories() {
+    let schema: Value = serde_json::from_str(include_str!("../../../plugins/manifest-v2.schema.json")).unwrap();
+    let pages: Vec<u16> = serde_json::from_str(include_str!("../../../plugins/contract/data/hid-usage-pages.json")).unwrap();
+    let declared = &schema["$defs"]["selector"]["oneOf"][2]["properties"]["usagePage"]["enum"];
+    assert_eq!(declared, &serde_json::json!(&pages[1..]));
+    let device = &schema["$defs"]["device"]["properties"];
+    for item in device["deviceType"]["enum"].as_array().unwrap() {
+        assert!(serde_json::from_value::<package::DeviceType>(item.clone()).is_ok());
+    }
+    for item in device["connection"]["enum"].as_array().unwrap() {
+        assert!(serde_json::from_value::<package::Connection>(item.clone()).is_ok());
+    }
+    let allowed = &schema["$defs"]["widget"]["properties"]["icons"]["additionalProperties"]["enum"];
+    let mut icons: Vec<String> = serde_json::from_str(include_str!("../../../plugins/contract/data/widget-icons.json")).unwrap();
+    icons.sort();
+    assert_eq!(allowed, &serde_json::json!(icons));
 }

@@ -20,7 +20,7 @@ function assertClean(file) {
 
 for (const file of source) {
   assert.ok(!developerPath.test(file), `Development feature in production: ${file}`);
-  if (/^(?:src\/|src-tauri\/src\/).*\.(?:rs|ts|css)$/.test(file) && !file.endsWith('.test.ts')) assertClean(file);
+  if (/^(?:src\/|src-tauri\/src\/|plugins\/contract\/src\/).*\.(?:rs|ts|css)$/.test(file) && !file.endsWith('.test.ts')) assertClean(file);
 }
 for (const file of ['package.json', 'vite.config.ts', 'src-tauri/tauri.conf.json', 'src-tauri/build.rs', '.github/workflows/ci.yml', 'README.md', 'CHANGELOG.md', 'docs/DEVICE_COVERAGE.md']) assertClean(file);
 

@@ -1,5 +1,5 @@
 mod bluetooth;
-mod extensions;
+use mijia_plugin_contract::extensions;
 mod actions;
 mod assets;
 mod device;
@@ -45,6 +45,7 @@ struct Preview {
     manifest: Manifest,
     origin: Origin,
     confirmation: Option<String>,
+    restricted_hid: bool,
 }
 struct Candidate {
     id: Uuid,
@@ -401,18 +402,22 @@ impl PluginHost {
             return None;
         }
         let model = store.manifest(&endpoint.plugin_id)?.devices.iter().find(|model| model.id == endpoint.model_id)?;
-        let has_control = |id| model.controls.iter().any(|control| control.id == id);
-        let view=store.manifest(&endpoint.plugin_id)?.extensions.as_ref().and_then(|e|e.views.get(&model.id));
-        let battery_control=view.and_then(|v|v.battery.clone()).or_else(||has_control("battery").then(||"battery".into()));
-        let has_battery=battery_control.is_some();
-        let link=view.and_then(|v|v.connection.clone()).or_else(||has_control("connection").then(||"connection".into()));
-        let expected=link.as_ref().map(|_|view.and_then(|v|v.online.clone()).unwrap_or_else(||"在线".into()));
-        let connection_control=link.or_else(||battery_control.clone()).or_else(||model.controls.first().map(|c|c.id.clone()));
+        let view = store.manifest(&endpoint.plugin_id)?.extensions.views.get(&model.id);
+        let (link, expected, battery_control) = if matches!(&endpoint.device, ConnectedDevice::Bluetooth(_)) {
+            (Some("connection".into()), Some("在线".into()), Some("battery".into()))
+        } else {
+            (view.and_then(|v| v.connection.clone()), view.and_then(|v| v.online.clone()),
+                view.and_then(|v| v.battery.clone()))
+        };
+        let has_battery = battery_control.is_some();
+        let connection_control = link.or_else(|| battery_control.clone())
+            .or_else(|| model.controls.first().map(|control| control.id.clone()));
+        let connection = if connection_control.is_some() { PeripheralConnection::Reading } else { PeripheralConnection::Connected };
         Some(PeripheralCardTarget {
             card: PeripheralCard {
                 artwork:view.and_then(|v|v.image.as_ref()).map(|path|AssetRef{id:endpoint.plugin_id.clone(),digest:endpoint.digest.clone(),path:path.clone()}),
                 id: id.to_owned(), plugin_id: endpoint.plugin_id.clone(), model_id: endpoint.model_id.clone(),
-                name: model.name.clone(), connection: PeripheralConnection::Reading, has_battery, battery: None,
+                name: model.name.clone(), connection, has_battery, battery: None,
             },
             session: page.token, endpoint: endpoint.id, connection_control, expected, battery_control,
         })
@@ -514,12 +519,12 @@ impl PluginHost {
         session: Uuid,
         ticket: u64,
         bytes: Vec<u8>,
-        origin: Origin,
+        mut origin: Origin,
         policy: PreviewPolicy,
     ) -> Result<Value> {
         let _permit = self.workers.acquire().await.map_err(|_| cancelled())?;
         let (bytes, package) = blocking(move || {
-            let package = Package::parse(&bytes)?;
+            let package = package::parse(&bytes)?;
             Ok((bytes, package))
         })
         .await?;
@@ -544,19 +549,29 @@ impl PluginHost {
         if let Some(plan) = &update {
             plan.verify_installed(store)?;
         }
-        let mode = update.as_ref().map_or(InstallMode::Default, updates::VersionPlan::mode);
-        store.validate_install(&package.manifest, &origin, mode)?;
-        // Use the independently reviewed digest list, including for local ZIPs and history.
-        // A history selection rewrites entry.digest, so membership in that entry alone cannot authorize HID.
-        if package.manifest.devices.iter().any(|m|m.interfaces.iter().any(|s|s.usage_page<0xff00)) &&
-            !page.catalog.iter().chain(github::bundled_catalog().iter()).any(|entry|entry.id==package.manifest.id &&
-                entry.reviewed_hid_digests.iter().any(|pin|pin==origin.digest())) {
-            return Err(invalid("该版本的受限 HID 集合尚未通过目录审核。"));
+        let bundled = github::bundled_catalog();
+        let catalog = || page.catalog.iter().chain(&bundled);
+        let manifest = &package.manifest;
+        if let Origin::File { digest, verified_repo } = &mut origin {
+            *verified_repo = verified_zip_publisher(manifest, digest, catalog());
         }
-        let confirmation = if update.is_some() {
-            None
-        } else {
-            installation_confirmation(&package.manifest, &origin, selected.iter().chain(&page.catalog))
+        let mode = update.as_ref().map_or(InstallMode::Default, updates::VersionPlan::mode);
+        store.validate_install(manifest, &origin, mode)?;
+        let restricted = manifest.devices.iter().any(|model| {
+            model.interfaces.iter().any(package::Selector::restricted_collection)
+        });
+        let confirmation = match &origin {
+            Origin::File { .. } if restricted => Some(manifest.id.clone()),
+            Origin::GitHub { source } if restricted
+                && !catalog().any(|entry| {
+                    entry.id == manifest.id && entry.repo.eq_ignore_ascii_case(&source.repo)
+                        && entry.reviewed_hid_digests.contains(&source.digest)
+                }) =>
+            {
+                return Err(invalid("该仓库的此版本尚未通过受限 HID 目录审核。"));
+            }
+            _ if update.is_some() => None,
+            _ => installation_confirmation(manifest, &origin, selected.iter().chain(catalog())),
         };
         let id = Uuid::new_v4();
         let preview = Preview {
@@ -564,6 +579,7 @@ impl PluginHost {
             manifest: package.manifest.clone(),
             origin: origin.clone(),
             confirmation: confirmation.clone(),
+            restricted_hid: restricted,
         };
         page.candidate = Some(Candidate {
             id,
@@ -682,7 +698,7 @@ impl PluginHost {
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
-            let adapter = Package::adapter_at(&root, &source)?;
+            let adapter = package::adapter_at(&root, &source)?;
             let send = rule.reports.iter().any(|report| report.direction.sends());
             let mut native = Native::open(&device, send)?;
             device::identify(&mut native, &adapter, &rule, &cancel)
@@ -771,7 +787,7 @@ impl PluginHost {
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
-            let adapter = Package::adapter_at(&root, &source)?;
+            let adapter = package::adapter_at(&root, &source)?;
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
@@ -806,6 +822,18 @@ fn scoped(inner: &mut Inner, id: Uuid) -> Result<(&mut Page, &mut Store)> {
 fn reply(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|_| storage_error())
 }
+fn verified_zip_publisher<'a>(
+    manifest: &Manifest,
+    digest: &str,
+    entries: impl Iterator<Item = &'a Entry>,
+) -> Option<String> {
+    let mut matches = entries.filter(|entry| {
+        entry.id == manifest.id && entry.version == manifest.version && entry.digest == digest
+    });
+    let repo = &matches.next()?.repo;
+    matches.all(|entry| entry.repo.eq_ignore_ascii_case(repo)).then(|| repo.clone())
+}
+
 fn installation_confirmation<'a>(
     manifest: &Manifest,
     origin: &Origin,
@@ -887,7 +915,7 @@ pub(crate) enum Action {
         history: bool,
     },
     Configure { id:String, digest:String, key:String, value:Value },
-    Invoke { id:String, digest:String, name:String, target:Option<actions::HomeTarget> },
+    Invoke { id:String, digest:String, name:String },
     PreviewFile,
     AcknowledgeRisk {
         preview_id: Uuid,
@@ -929,7 +957,7 @@ pub(crate) async fn plugin_image(window:WebviewWindow, state:State<'_,PluginHost
         let inner=state.loaded()?;
         let store=inner.store.as_ref().ok_or_else(storage_error)?;
         store.slot(&id).filter(|s|s.current.digest()==digest).ok_or_else(cancelled)?;
-        if !store.manifest(&id).and_then(|m|m.extensions.as_ref()).is_some_and(|e|e.assets().contains(path.as_str())) {
+        if !store.manifest(&id).is_some_and(|m|m.extensions.assets().contains(path.as_str())) {
             return Err(cancelled());
         }
     }
@@ -938,7 +966,7 @@ pub(crate) async fn plugin_image(window:WebviewWindow, state:State<'_,PluginHost
     blocking(move||{
         let bytes=store::read_limited(&root.join(format!("{digest}.zip")),MAX_ZIP)?;
         if github::sha256(&bytes)!=digest{return Err(storage_error());}
-        assets::data_url(&bytes,&digest,&path)
+        assets::data_url(&bytes,&path)
     }).await
 }
 
@@ -996,6 +1024,22 @@ pub(crate) async fn plugins_action(
         Action::PreviewLink { link } => {
             let ticket = host.reserve_preview(session)?;
             let (repo, tag) = github::parse_link(&link)?;
+            let needs_catalog = {
+                let mut inner = host.state()?;
+                let (page, _) = scoped(&mut inner, session)?;
+                page.catalog.is_empty()
+            };
+            if needs_catalog {
+                let entries = github::catalog(host.client()?).await.unwrap_or_else(|_| github::bundled_catalog());
+                let mut inner = host.state()?;
+                let (page, _) = scoped(&mut inner, session)?;
+                if page.preview_ticket != ticket {
+                    return Err(cancelled());
+                }
+                if page.catalog.is_empty() {
+                    page.catalog = entries;
+                }
+            }
             let pinned = {
                 let mut inner = host.state()?;
                 let (page, _) = scoped(&mut inner, session)?;
@@ -1071,10 +1115,10 @@ pub(crate) async fn plugins_action(
                 .map_err(|_| invalid("请选择本机的 ZIP 插件包。"))?;
             let bytes = blocking(move || store::read_limited(&path, MAX_ZIP)).await?;
             let digest = github::sha256(&bytes);
-            host.preview(session, ticket, bytes, Origin::File { digest }, PreviewPolicy::Direct)
+            host.preview(session, ticket, bytes, Origin::File { digest, verified_repo: None }, PreviewPolicy::Direct)
                 .await
         }
-        Action::Invoke{id,digest,name,target}=>host.invoke(session,id,digest,name,target,window.app_handle()).await,
+        Action::Invoke{id,digest,name}=>host.invoke(session,id,digest,name).await,
         Action::Scan => host.scan(session).await,
         Action::WatchDevices { after } => host.watch_devices(session, after).await,
         Action::Read {

@@ -1,6 +1,6 @@
 use super::{
     invalid,
-    package::{identifier, label, Manifest},
+    package::{identifier, label, Kind, Manifest},
     Result,
 };
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,6 @@ pub enum Permission {
     Hid,
     BluetoothStatus,
     Https,
-    HomeRead,
-    HomeWrite,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,12 +104,8 @@ pub enum ActionKind {
         #[serde(default)]
         bearer: Option<String>,
     },
-    HomeRead {},
-    HomeWrite {
-        value: Value,
-    },
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Method {
     GET,
     POST,
@@ -232,13 +226,6 @@ impl Extensions {
         for (i, a) in self.actions.iter().enumerate() {
             let allowed = match &a.operation {
                 ActionKind::Local {} => true,
-                ActionKind::HomeRead {} => needs(Permission::HomeRead),
-                ActionKind::HomeWrite { value } => {
-                    needs(Permission::HomeWrite)
-                        && (value.is_boolean()
-                            || value.is_number()
-                            || value.as_str().is_some_and(|s| label(s, 128)))
-                }
                 ActionKind::Http { url, bearer, .. } => {
                     needs(Permission::Https)
                         && url.len() <= 1024
@@ -268,62 +255,99 @@ impl Extensions {
             };
             let known = |key: &String| d.controls.iter().any(|c| c.id == *key);
             let invalid_view = || invalid(&format!("extensions.views.{model} 的控件绑定无效。"));
-            if !view
-                .summary
-                .iter()
-                .chain(&view.battery)
-                .chain(&view.connection)
-                .chain(&view.readiness)
-                .all(known)
-                || view.connection.is_some() != view.online.is_some()
+            let find = |id: &str| d.controls.iter().find(|control| control.id == id);
+            let at = |field: &str| {
+                invalid(&format!(
+                    "extensions.views.{model}.{field} 的控件绑定无效。"
+                ))
+            };
+            if !view.summary.iter().chain(&view.readiness).all(known)
                 || view.summary.len() > 32
                 || view.sections.len() > 32
             {
                 return Err(invalid_view());
             }
+            match (&view.connection, &view.online) {
+                (None, None) => {}
+                (Some(id), Some(value))
+                    if find(id).is_some_and(|control| control.accepts(value)) => {}
+                _ => return Err(at("connection/online")),
+            }
+            if view.battery.as_ref().is_some_and(|id| {
+                find(id).is_none_or(|control| matches!(control.kind, Kind::Switch))
+            }) {
+                return Err(at("battery"));
+            }
             for (key, rule) in &view.rules {
-                if !known(key)
-                    || !known(&rule.source)
-                    || rule.allowed.is_empty()
-                    || rule.allowed.len() > 32
-                {
-                    return Err(invalid_view());
+                if !known(key) || rule.allowed.is_empty() || rule.allowed.len() > 32 {
+                    return Err(at(&format!("rules.{key}")));
                 }
-                let source = d.controls.iter().find(|c| c.id == rule.source).unwrap();
-                if !rule.allowed.iter().all(|v| source.accepts(v)) {
-                    return Err(invalid_view());
+                if !find(&rule.source)
+                    .is_some_and(|source| rule.allowed.iter().all(|v| source.accepts(v)))
+                {
+                    return Err(at(&format!("rules.{key}.source")));
+                }
+                if rule.scoped
+                    && view
+                        .rules
+                        .get(&rule.source)
+                        .is_some_and(|source| source.scoped)
+                {
+                    return Err(at(&format!("rules.{key}.scoped")));
                 }
                 let mut seen = BTreeSet::new();
                 let mut next = key;
                 while let Some(r) = view.rules.get(next) {
                     if !seen.insert(next) {
-                        return Err(invalid_view());
+                        return Err(at(&format!("rules.{key}")));
                     }
                     next = &r.source;
                 }
             }
             if let Some(s) = &view.stages {
-                if s.slots.is_empty()
-                    || s.slots.len() > 32
-                    || !s
-                        .slots
+                let n = s.slots.len();
+                let keys: BTreeSet<_> = s
+                    .slots
+                    .iter()
+                    .chain([&s.active, &s.value])
+                    .chain(&s.remove)
+                    .chain(&s.count)
+                    .collect();
+                let picker = |id: &str| {
+                    find(id).is_some_and(|control| {
+                        control.kind == Kind::Range
+                            && (1..=n).all(|value| control.accepts(&Value::from(value)))
+                    })
+                };
+                if !(1..=32).contains(&n)
+                    || keys.len()
+                        != n + 2 + usize::from(s.remove.is_some()) + usize::from(s.count.is_some())
+                    || find(&s.active).is_none_or(|control| {
+                        control.kind != Kind::Enum
+                            || control
+                                .options
+                                .iter()
+                                .any(|option| !(1..=n as i32).contains(&option.value))
+                    })
+                    || s.slots
                         .iter()
-                        .chain([&s.active, &s.value])
-                        .chain(&s.remove)
-                        .chain(&s.count)
-                        .all(known)
+                        .chain([&s.value])
+                        .any(|id| find(id).is_none_or(|control| control.kind != Kind::Range))
+                    || s.count.as_deref().is_some_and(|id| !picker(id))
+                    || s.remove
+                        .as_deref()
+                        .is_some_and(|id| s.count.is_none() || !picker(id))
                 {
-                    return Err(invalid_view());
+                    return Err(at("stages"));
                 }
             }
             let mut used = BTreeSet::new();
-            for section in &view.sections {
+            for (section_index, section) in view.sections.iter().enumerate() {
                 if section.title.as_ref().is_some_and(|s| !label(s, 72)) || section.items.len() > 32
                 {
                     return Err(invalid_view());
                 }
-                for w in &section.items {
-                    use super::package::Kind;
+                for (item_index, w) in section.items.iter().enumerate() {
                     let kinds = w
                         .controls
                         .iter()
@@ -353,17 +377,23 @@ impl Extensions {
                     if !valid_kind
                         || w.controls.is_empty()
                         || !w.controls.iter().all(|k| known(k) && used.insert(k))
-                        || w.scale
-                            .is_some_and(|s| !s.is_finite() || s <= 0.0 || s > 10000.0)
-                        || w.quick_step == Some(0)
-                        || w.suffix.as_ref().is_some_and(|s| s.len() > 32)
-                        || w.off_label.as_ref().is_some_and(|s| !label(s, 72))
-                        || w.icons.len() > 32
-                        || w.icons.values().any(|s| !identifier(s))
-                        || w.omit.len() > 32
+                        || !w.valid_options()
                     {
-                        return Err(invalid_view());
+                        return Err(at(&format!(
+                            "sections[{section_index}].items[{item_index}]"
+                        )));
                     }
+                }
+            }
+            if let Some(stages) = &view.stages {
+                let mut widgets = view.sections.iter().flat_map(|section| &section.items);
+                let uses_stages = widgets.any(|widget| {
+                    matches!(widget.kind, WidgetKind::Stages)
+                        || matches!(widget.kind, WidgetKind::Stepper)
+                            && widget.controls == [stages.value.as_str()]
+                });
+                if !uses_stages {
+                    return Err(at("stages"));
                 }
             }
         }
@@ -371,9 +401,74 @@ impl Extensions {
     }
 }
 
+impl Widget {
+    fn valid_options(&self) -> bool {
+        use WidgetKind::*;
+        static ICONS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../data/widget-icons.json"))
+                .expect("plugin widget icons")
+        });
+        let range = matches!(self.kind, Range | Brightness | Discrete | Sleep);
+        let choices = matches!(self.kind, Choices);
+        self.quick_step
+            .is_none_or(|step| matches!(self.kind, Stepper) && step > 0)
+            && self.scale.is_none_or(|scale| {
+                range && scale.is_finite() && (0.0..=10000.0).contains(&scale) && scale > 0.0
+            })
+            && self.suffix.as_ref().is_none_or(|suffix| {
+                range && suffix.chars().count() <= 32 && !suffix.chars().any(char::is_control)
+            })
+            && (self.minimum.is_none() || range)
+            && self
+                .off_label
+                .as_ref()
+                .is_none_or(|label_text| matches!(self.kind, Sleep) && label(label_text, 72))
+            && (choices || self.icons.is_empty() && self.omit.is_empty())
+            && self.icons.len() <= 32
+            && self.icons.iter().all(|(value, name)| {
+                ICONS.contains(name)
+                    && (value == "*"
+                        || value
+                            .parse::<i32>()
+                            .is_ok_and(|number| number.to_string() == *value))
+            })
+            && self.omit.len() <= 32
+    }
+}
+
+pub(super) fn reject_retired_household_access(ext: &Value) -> Result<()> {
+    let is_retired = |name| matches!(name, Some("homeRead" | "homeWrite"));
+    let retired = ext["permissions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|permission| is_retired(permission.as_str()))
+        || ext["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|action| is_retired(action["kind"].as_str()));
+    if retired {
+        return Err(super::Error::new(
+            "pluginRetiredCapability",
+            "客户端已移除插件的米家家庭设备访问权限。请选择已移除此权限的插件版本。",
+        ));
+    }
+    Ok(())
+}
+
 /// Serde flattens the tagged field into its enclosing object. Check the original keys
 /// so ignored fields cannot imply a permission that the runtime does not implement.
 pub(super) fn validate_members(ext: &Value) -> Result<()> {
+    if let Some(permissions) = ext["permissions"].as_array() {
+        let distinct = permissions
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<BTreeSet<_>>();
+        if distinct.len() != permissions.len() {
+            return Err(invalid("extensions.permissions 包含重复权限。"));
+        }
+    }
     for group in ["settings", "actions"] {
         for (index, item) in ext[group].as_array().into_iter().flatten().enumerate() {
             let extras: &[&str] = match (group, item["kind"].as_str()) {
@@ -381,7 +476,6 @@ pub(super) fn validate_members(ext: &Value) -> Result<()> {
                 ("settings", Some("choice")) => &["default", "options"],
                 ("settings", Some("number")) => &["min", "max", "step", "default"],
                 ("actions", Some("http")) => &["url", "method", "bearer"],
-                ("actions", Some("homeWrite")) => &["value"],
                 _ => &[],
             };
             if item.as_object().is_none_or(|obj| {

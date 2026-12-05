@@ -1,9 +1,9 @@
 {
-  "pluginApi": 1,
+  "pluginApi": 2,
   "id": "demo.mock.hid",
   "name": "模拟设备示例",
   "version": "0.1.0",
-  "host": ">=0.1.1, <0.2.0",
+  "host": ">=0.1.4",
   "description": "用离线模拟传输演示读写和确认。",
   "devices": [
     {
@@ -43,5 +43,10 @@
         }
       ]
     }
-  ]
+  ],
+  "extensions": {
+    "permissions": [
+      "hid"
+    ]
+  }
 }

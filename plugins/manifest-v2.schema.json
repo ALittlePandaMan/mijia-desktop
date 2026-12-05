@@ -95,9 +95,7 @@
             "enum": [
               "hid",
               "bluetoothStatus",
-              "https",
-              "homeRead",
-              "homeWrite"
+              "https"
             ]
           }
         },
@@ -181,18 +179,61 @@
         },
         {
           "properties": {
-            "vendorId": {
-              "enum": [
-                14391,
-                16868,
-                6645
-              ]
-            },
             "usagePage": {
               "const": 1
             },
             "usage": {
-              "const": 0
+              "not": {
+                "enum": [
+                  2,
+                  6,
+                  7
+                ]
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "usagePage": {
+              "enum": [
+                2,
+                3,
+                4,
+                5,
+                6,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                20,
+                32,
+                64,
+                65,
+                89,
+                128,
+                129,
+                130,
+                132,
+                133,
+                140,
+                141,
+                142,
+                144,
+                145,
+                146,
+                61904
+              ]
+            },
+            "usage": {
+              "minimum": 1
             }
           }
         }
@@ -437,13 +478,19 @@
         "deviceType": {
           "enum": [
             "mouse",
-            "keyboard"
+            "keyboard",
+            "controller",
+            "audio",
+            "keypad",
+            "ups",
+            "other"
           ]
         },
         "connection": {
           "enum": [
             "usb",
-            "receiver"
+            "receiver",
+            "bluetooth"
           ]
         },
         "bluetoothNames": {
@@ -457,16 +504,98 @@
           }
         }
       },
-      "oneOf": [
+      "allOf": [
         {
-          "required": [
-            "reports"
-          ]
+          "not": {
+            "allOf": [
+              {
+                "required": [
+                  "reportProfile"
+                ]
+              },
+              {
+                "required": [
+                  "reports"
+                ],
+                "properties": {
+                  "reports": {
+                    "minItems": 1
+                  }
+                }
+              }
+            ]
+          }
         },
         {
-          "required": [
-            "reportProfile"
-          ]
+          "if": {
+            "properties": {
+              "controls": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "reportProfile"
+                ]
+              },
+              {
+                "required": [
+                  "reports"
+                ],
+                "properties": {
+                  "reports": {
+                    "minItems": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "interfaces": {
+                "contains": {
+                  "properties": {
+                    "usagePage": {
+                      "maximum": 65279
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reports": {
+                "items": {
+                  "if": {
+                    "properties": {
+                      "direction": {
+                        "enum": [
+                          "setFeature",
+                          "output"
+                        ]
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "prefix"
+                    ],
+                    "properties": {
+                      "prefix": {
+                        "minItems": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -594,17 +723,18 @@
               "const": "number"
             },
             "min": {
-              "type": "integer"
+              "$ref": "#/$defs/i32"
             },
             "max": {
-              "type": "integer"
+              "$ref": "#/$defs/i32"
             },
             "step": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 4294967295
             },
             "default": {
-              "type": "integer"
+              "$ref": "#/$defs/i32"
             }
           },
           "required": [
@@ -743,58 +873,6 @@
             "method"
           ],
           "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/id"
-            },
-            "label": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 72
-            },
-            "kind": {
-              "const": "homeRead"
-            }
-          },
-          "required": [
-            "id",
-            "label",
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/id"
-            },
-            "label": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 72
-            },
-            "kind": {
-              "const": "homeWrite"
-            },
-            "value": {
-              "type": [
-                "string",
-                "number",
-                "boolean"
-              ]
-            }
-          },
-          "required": [
-            "id",
-            "label",
-            "kind",
-            "value"
-          ],
-          "additionalProperties": false
         }
       ]
     },
@@ -822,7 +900,8 @@
             "$ref": "#/$defs/id"
           },
           "maxItems": 32,
-          "minItems": 1
+          "minItems": 1,
+          "uniqueItems": true
         },
         "scale": {
           "type": "number",
@@ -835,10 +914,11 @@
         },
         "quickStep": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 4294967295
         },
         "minimum": {
-          "type": "integer"
+          "$ref": "#/$defs/i32"
         },
         "offLabel": {
           "type": "string",
@@ -848,13 +928,36 @@
         "icons": {
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/id"
+            "enum": [
+              "arrow",
+              "device",
+              "droplet",
+              "fan",
+              "grid",
+              "leaf",
+              "light",
+              "macos",
+              "power",
+              "refresh",
+              "room",
+              "snowflake",
+              "sun",
+              "swing-horizontal",
+              "swing-vertical",
+              "volume",
+              "wind",
+              "windows"
+            ]
+          },
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^(\\*|0|-?[1-9][0-9]{0,9})$"
           }
         },
         "omit": {
           "type": "array",
           "items": {
-            "type": "integer"
+            "$ref": "#/$defs/i32"
           },
           "maxItems": 32,
           "minItems": 0
@@ -864,7 +967,132 @@
         "kind",
         "controls"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "stepper"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "quickStep": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "range",
+                    "brightness",
+                    "discrete",
+                    "sleep"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "scale": false,
+              "suffix": false,
+              "minimum": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "sleep"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "offLabel": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "not": {
+                  "enum": [
+                    "choices"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "icons": {
+                "maxProperties": 0
+              },
+              "omit": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "control",
+                  "range",
+                  "brightness",
+                  "discrete",
+                  "choices",
+                  "rate",
+                  "stages",
+                  "stepper"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "controls": {
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "sleep"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "controls": {
+                "maxItems": 2
+              }
+            }
+          }
+        }
+      ]
     },
     "view": {
       "type": "object",
@@ -879,7 +1107,7 @@
         "online": {
           "type": [
             "string",
-            "number",
+            "integer",
             "boolean"
           ]
         },
@@ -910,7 +1138,7 @@
                 "items": {
                   "type": [
                     "string",
-                    "number",
+                    "integer",
                     "boolean"
                   ]
                 },
@@ -960,7 +1188,8 @@
                 "$ref": "#/$defs/id"
               },
               "maxItems": 32,
-              "minItems": 1
+              "minItems": 1,
+              "uniqueItems": true
             },
             "value": {
               "$ref": "#/$defs/id"
@@ -982,7 +1211,9 @@
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "minLength": 1,
+                "maxLength": 72
               },
               "items": {
                 "type": "array",
@@ -1003,7 +1234,85 @@
         }
       },
       "required": [],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "connection": [
+          "online"
+        ],
+        "online": [
+          "connection"
+        ]
+      }
     }
-  }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "devices"
+      ],
+      "properties": {
+        "devices": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "properties": {
+        "extensions": {
+          "required": [
+            "settings"
+          ],
+          "properties": {
+            "settings": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "extensions": {
+          "required": [
+            "actions"
+          ],
+          "properties": {
+            "actions": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "minItems": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "extensions": {
+            "required": [
+              "permissions"
+            ],
+            "properties": {
+              "permissions": {
+                "contains": {
+                  "const": "hid"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

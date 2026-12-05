@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import tempfile
 import tomllib
 import zipfile
 
@@ -15,12 +16,42 @@ MAX_MANIFEST = 1024 * 1024
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("plugin", type=Path, help="Directory containing Cargo.toml and manifest.json")
+    p.add_argument("plugin", type=Path, nargs="?", default=Path("."),
+                   help="Directory containing Cargo.toml and manifest.json (default: script directory)")
     p.add_argument("--output", type=Path)
+    p.add_argument("--host-version", help="Target Desktop version in SemVer format")
+    p.add_argument("--validator", type=Path, help="Path to a built mijia-plugin-check executable")
     args = p.parse_args()
+
+    host_version = args.host_version
+    host_manifest = ROOT.parent / "src-tauri/Cargo.toml"
+    if host_version is None and host_manifest.is_file():
+        host_version = tomllib.loads(host_manifest.read_text(encoding="utf-8"))["package"]["version"]
+    if args.validator:
+        validator = [str(args.validator.resolve())]
+    elif (ROOT / "contract/Cargo.toml").is_file():
+        validator = [
+            "cargo", "run", "--quiet", "--locked", "--manifest-path", str(ROOT / "contract/Cargo.toml"),
+            "--bin", "mijia-plugin-check", "--",
+        ]
+    else:
+        p.error("supply --validator with a built mijia-plugin-check executable or include the contract directory")
+    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
+
+    def run_checked(command, step):
+        try:
+            subprocess.run(command, check=True, env=env)
+        except FileNotFoundError as error:
+            p.error(f"{step}: executable missing ({error.filename or command[0]})")
+        except subprocess.CalledProcessError as error:
+            p.exit(error.returncode, f"{step} failed. See the diagnostic above.\n")
+
+    def validate(path):
+        run_checked([*validator, host_version if host_version is not None else "--no-host-check", str(path)], "Plugin validation")
 
     directory = (ROOT / args.plugin).resolve()
     manifest_path = directory / "manifest.json"
+    validate(manifest_path)
     metadata = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest = (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if len(manifest) > MAX_MANIFEST:
@@ -28,11 +59,10 @@ def main():
     cargo_manifest = directory / "Cargo.toml"
     config = tomllib.loads(cargo_manifest.read_text(encoding="utf-8"))
     crate = config.get("lib", {}).get("name", config["package"]["name"].replace("-", "_"))
-    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
-    subprocess.run(
+    run_checked(
         ["cargo", "build", "--manifest-path", str(cargo_manifest),
          "--locked", "--release", "--target", "wasm32-unknown-unknown"],
-        check=True, env=env,
+        "Adapter build",
     )
     wasm = (ROOT / "target/wasm32-unknown-unknown/release" / (crate + ".wasm")).read_bytes()
     if len(wasm) > 1024 * 1024 or not wasm.startswith(b"\0asm"):
@@ -51,12 +81,21 @@ def main():
         if not path.is_relative_to(directory) or path.stat().st_size > MAX_MANIFEST:
             p.error(f"invalid asset: {name}")
         members.append((name, path.read_bytes()))
-    with zipfile.ZipFile(output, "w") as archive:
-        for name, data in members:
-            member = zipfile.ZipInfo(name)
-            member.create_system = 3
-            member.external_attr = 0o100644 << 16
-            archive.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED)
+    # Validate the exact bytes that will be published. Keep an existing output on failure.
+    fd, staging_name = tempfile.mkstemp(dir=output.parent, suffix=".zip")
+    os.close(fd)
+    staging = Path(staging_name)
+    try:
+        with zipfile.ZipFile(staging, "w") as archive:
+            for name, data in members:
+                member = zipfile.ZipInfo(name)
+                member.create_system = 3
+                member.external_attr = 0o100644 << 16
+                archive.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED)
+        validate(staging)
+        staging.replace(output)
+    finally:
+        staging.unlink(missing_ok=True)
     print(f"{metadata['id']} {metadata['version']} {output}")
     print(hashlib.sha256(output.read_bytes()).hexdigest())
 

@@ -6,7 +6,7 @@ const model:PluginModel={id:'mock',name:'Mock',interfaces:[],reports:[],controls
  {id:'rate',label:'回报率',kind:'enum',options:[{value:500,label:'500 Hz'},{value:1000,label:'1000 Hz'}]},
 ]};
 const tick=()=>vi.advanceTimersByTimeAsync(0);
-const connectionModel:PluginModel={...model,controls:[
+const connectionModel:PluginModel={...model,view:{connection:"connection",online:"在线",summary:[],sections:[],rules:{}},controls:[
  {id:'connection',label:'连接状态',kind:'reading'},model.controls[0],
 ]};
 describe('peripheral display and ordered submission',()=>{
@@ -181,7 +181,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('reads only summary properties until detail opens and refreshes per-effect values after confirmation',async()=>{
-  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
+  const keyboard:PluginModel={view:{summary:['polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
    {id:'polling-rate',label:'回报率',kind:'enum'},
    {id:'lighting-mode',label:'灯效',kind:'enum'},
    {id:'backlight-brightness',label:'亮度',kind:'range'},
@@ -226,7 +226,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('rolls back a dependent lighting adjustment without sending it when the mode is refused',async()=>{
-  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},...model,id:'g87-24g',controls:[
+  const keyboard:PluginModel={view:{summary:['polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},...model,id:'g87-24g',controls:[
    {id:'lighting-mode',label:'灯效',kind:'enum'},
    {id:'lighting-speed',label:'速度',kind:'range'},
   ]};
@@ -249,7 +249,7 @@ describe('peripheral display and ordered submission',()=>{
   view.dispose();
  });
  it('stops detail queries when the receiver does not answer and reloads once it becomes reachable',async()=>{
-  const keyboard:PluginModel={view:{summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
+  const keyboard:PluginModel={view:{connection:'connection',online:'在线',summary:['connection','polling-rate'],readiness:'polling-rate',sections:[],rules:{'lighting-speed':{source:'lighting-mode',allowed:[2,3],scoped:true},'backlight-brightness':{source:'lighting-mode',allowed:[1,2,3],scoped:true}}},id:'g87-24g',name:'G87',interfaces:[],reports:[],controls:[
    {id:'connection',label:'连接状态',kind:'reading'},
    {id:'polling-rate',label:'回报率',kind:'enum'},
    {id:'lighting-mode',label:'灯效',kind:'enum'},

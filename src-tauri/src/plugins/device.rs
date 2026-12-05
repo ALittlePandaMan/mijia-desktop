@@ -82,11 +82,10 @@ fn observation(
             .is_some_and(|scope| !qualified_scope(scope))
         || options.as_ref().is_some_and(|options| {
             control.kind != Kind::Enum
-                || options.is_empty()
                 || options.len() > control.options.len()
-                || !options
-                    .iter()
-                    .all(|option| control.accepts(&(*option).into()))
+                || options.iter().enumerate().any(|(index, option)| {
+                    options[..index].contains(option) || !control.accepts(&(*option).into())
+                })
         })
     {
         return Err(offline());

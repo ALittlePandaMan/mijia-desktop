@@ -1,6 +1,6 @@
 use super::{
     device::{cancelled, offline, Device, Transport},
-    package::{Direction, Selector},
+    package::{is_standard_input, Direction, Selector},
     AppError, Result,
 };
 use std::{
@@ -19,8 +19,10 @@ use windows_sys::Win32::{
     },
     Devices::HumanInterfaceDevice::{
         HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidD_GetProductString,
-        HidP_Feature, HidP_GetCaps, HidP_InitializeReportForID, HidP_Input, HidP_Output,
-        GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, PHIDP_PREPARSED_DATA,
+        HidP_Feature, HidP_GetButtonCaps, HidP_GetCaps, HidP_GetLinkCollectionNodes,
+        HidP_GetValueCaps, HidP_InitializeReportForID, HidP_Input, HidP_Output,
+        GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_BUTTON_CAPS, HIDP_CAPS,
+        HIDP_LINK_COLLECTION_NODE, HIDP_REPORT_TYPE, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
     },
     Foundation::{
         CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
@@ -120,8 +122,7 @@ pub(super) fn enumerate() -> Result<Vec<Device>> {
                 usage: item.usage(),
                 product_name: item.product_string().map(str::to_owned),
             };
-            if !(selector.usage_page >= 0xff00 && selector.usage != 0 || selector.restricted_collection())
-            {
+            if !selector.supports_collection() {
                 return None;
             }
             Some(Device {
@@ -155,9 +156,14 @@ pub(super) struct Native {
     product_id: u16,
     caps: HIDP_CAPS,
     descriptor: Preparsed,
+    protected_input: [bool; 256],
+    protected_feature: [bool; 256],
 }
 impl Native {
     pub fn open(device: &Device, send_allowed: bool) -> Result<Self> {
+        if !device.selector.supports_collection() {
+            return Err(offline());
+        }
         let path: Vec<u16> = device.path.encode_utf16().chain([0]).collect();
         let access = GENERIC_READ | if send_allowed { GENERIC_WRITE } else { 0 };
         let raw = unsafe {
@@ -202,19 +208,114 @@ impl Native {
                         .as_ref()
                         .and_then(|_| product_name(raw)),
                 })
-            || device.selector.restricted_collection()
-                && (caps.InputReportByteLength != 65 || caps.OutputReportByteLength != 65)
         {
             return Err(offline());
         }
+        let mut node_count = u32::from(caps.NumberLinkCollectionNodes);
+        let mut nodes = vec![HIDP_LINK_COLLECTION_NODE::default(); node_count as usize];
+        if node_count > 0 {
+            let status = unsafe {
+                HidP_GetLinkCollectionNodes(nodes.as_mut_ptr(), &mut node_count, descriptor.0)
+            };
+            if status != HIDP_STATUS_SUCCESS || node_count as usize > nodes.len() {
+                return Err(offline());
+            }
+            nodes.truncate(node_count as usize);
+        }
+        let protected_input = protected_reports(
+            HidP_Input,
+            &descriptor,
+            &nodes,
+            caps.NumberInputButtonCaps,
+            caps.NumberInputValueCaps,
+        )?;
+        let protected_feature = protected_reports(
+            HidP_Feature,
+            &descriptor,
+            &nodes,
+            caps.NumberFeatureButtonCaps,
+            caps.NumberFeatureValueCaps,
+        )?;
         Ok(Self {
             handle,
             product_id: attributes.ProductID,
             caps,
             descriptor,
+            protected_input,
+            protected_feature,
         })
     }
 }
+fn protected_report_field(page: u16, mut link: u16, nodes: &[HIDP_LINK_COLLECTION_NODE]) -> bool {
+    if page == 0x07 {
+        return true;
+    }
+    // The top-level collection was screened before opening the handle.
+    for _ in 0..nodes.len() {
+        if link == 0 {
+            return false;
+        }
+        let Some(node) = nodes.get(usize::from(link)) else {
+            return true;
+        };
+        if is_standard_input(node.LinkUsagePage, node.LinkUsage) {
+            return true;
+        }
+        link = node.Parent;
+    }
+    link != 0
+}
+
+fn protected_reports(
+    report_type: HIDP_REPORT_TYPE,
+    descriptor: &Preparsed,
+    nodes: &[HIDP_LINK_COLLECTION_NODE],
+    mut button_count: u16,
+    mut value_count: u16,
+) -> Result<[bool; 256]> {
+    let mut buttons = vec![HIDP_BUTTON_CAPS::default(); usize::from(button_count)];
+    let mut values = vec![HIDP_VALUE_CAPS::default(); usize::from(value_count)];
+    if button_count > 0
+        && (unsafe {
+            HidP_GetButtonCaps(
+                report_type,
+                buttons.as_mut_ptr(),
+                &mut button_count,
+                descriptor.0,
+            )
+        } != HIDP_STATUS_SUCCESS
+            || usize::from(button_count) > buttons.len())
+    {
+        return Err(offline());
+    }
+    if value_count > 0
+        && (unsafe {
+            HidP_GetValueCaps(
+                report_type,
+                values.as_mut_ptr(),
+                &mut value_count,
+                descriptor.0,
+            )
+        } != HIDP_STATUS_SUCCESS
+            || usize::from(value_count) > values.len())
+    {
+        return Err(offline());
+    }
+    let fields = buttons[..usize::from(button_count)]
+        .iter()
+        .map(|caps| (caps.ReportID, caps.UsagePage, caps.LinkCollection))
+        .chain(
+            values[..usize::from(value_count)]
+                .iter()
+                .map(|caps| (caps.ReportID, caps.UsagePage, caps.LinkCollection)),
+        );
+    let mut denied = [false; 256];
+    for (id, page, link) in fields {
+        denied[usize::from(id)] |= protected_report_field(page, link, nodes);
+    }
+    Ok(denied)
+}
+
 fn product_name(handle: HANDLE) -> Option<String> {
     let mut buffer = [0u16; 127];
     if !unsafe {
@@ -247,6 +348,12 @@ impl Transport for Native {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
+        let index = usize::from(id);
+        if (direction == Direction::Input && self.protected_input[index])
+            || (direction == Direction::GetFeature && self.protected_feature[index])
+        {
+            return Err(offline());
+        }
         let (report_type, capacity) = match direction {
             Direction::Input => (HidP_Input, self.caps.InputReportByteLength),
             Direction::Output => (HidP_Output, self.caps.OutputReportByteLength),
@@ -382,5 +489,41 @@ impl Transport for Native {
         }
         buffer.truncate(length);
         Ok(buffer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_reports_are_separate_from_standard_input_fields() {
+        let nodes = [
+            HIDP_LINK_COLLECTION_NODE {
+                LinkUsagePage: 1,
+                LinkUsage: 5,
+                ..Default::default()
+            },
+            HIDP_LINK_COLLECTION_NODE {
+                LinkUsagePage: 1,
+                LinkUsage: 2,
+                ..Default::default()
+            },
+            HIDP_LINK_COLLECTION_NODE {
+                LinkUsagePage: 9,
+                LinkUsage: 1,
+                Parent: 1,
+                ..Default::default()
+            },
+            HIDP_LINK_COLLECTION_NODE {
+                LinkUsagePage: 9,
+                LinkUsage: 1,
+                ..Default::default()
+            },
+        ];
+        assert!(protected_report_field(9, 2, &nodes));
+        assert!(protected_report_field(7, 0, &nodes));
+        assert!(!protected_report_field(9, 3, &nodes));
+        assert!(protected_report_field(9, 9, &nodes));
     }
 }

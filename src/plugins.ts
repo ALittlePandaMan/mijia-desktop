@@ -1,5 +1,5 @@
 import {api} from './api';
-import {pluginDigest,type AssetRef,type DeviceView,type Extensions,type HomeTarget} from './plugin-extensions';
+import {pluginDigest,type AssetRef,type DeviceView,type Extensions} from './plugin-extensions';
 import {pluginEndpointModel} from './peripheral-model';
 import {PropertyOperations,type PropertyReply} from './property-operations';
 import type {Json} from './types';
@@ -17,7 +17,7 @@ export interface PluginModel {
  view?:DeviceView; artwork?:AssetRef;
  id:string;name:string;interfaces:{vendorId:number;productId:number;usagePage:number;usage:number;productName?:string}[];
  reports:PluginReport[];controls:PluginControl[];probe?:string;
- deviceType?:'mouse'|'keyboard';connection?:'usb'|'receiver';bluetoothNames?:string[];
+ deviceType?:'mouse'|'keyboard'|'controller'|'audio'|'keypad'|'ups'|'other';connection?:'usb'|'receiver'|'bluetooth';bluetoothNames?:string[];
 }
 interface Manifest {
  extensions?:Extensions;
@@ -28,18 +28,19 @@ type Origin={kind:'gitHub';source:{repo:string;tag:string;digest:string;curated:
 export interface InstalledPlugin {manifest:Manifest;origin:Origin;enabled:boolean;rollback:boolean;settings?:Record<string,Json>}
 function bindViews(list:InstalledList):InstalledList {
  for(const plugin of list.installed)for(const model of plugin.manifest.devices){
-  const view=plugin.manifest.extensions?.views?.[model.id];
+  const views=plugin.manifest.extensions?.views;
+  const view=views&&Object.hasOwn(views,model.id)?views[model.id]:undefined;
   if(view){view.rules=Object.assign(Object.create(null),view.rules);model.view=view;if(view.image)model.artwork={id:plugin.manifest.id,digest:pluginDigest(plugin),path:view.image};}
  }
  return list;
 }
-interface InstalledList {installed:InstalledPlugin[];broken:{id:string}[]}
-export interface PluginPreview {id:string;manifest:Manifest;origin:Origin;confirmation?:string|null}
+interface InstalledList {installed:InstalledPlugin[];broken:{id:string;issue:{kind:string;message:string}}[]}
+export interface PluginPreview {id:string;manifest:Manifest;origin:Origin;confirmation?:string|null;restrictedHid?:boolean}
 export interface PluginDirectoryEntry {iconPng?:string;id:string;name:string;repo:string;tag:string;version:string;digest:string;description?:string;category?:string}
 export interface PluginReleaseVersion {tag:string;version:string}
 interface PluginUpdate {id:string;installedDigest:string;latest:PluginReleaseVersion}
 interface VersionSelection {
- latest?:PluginReleaseVersion;history:boolean;selected?:string;
+ latest?:PluginReleaseVersion;history:boolean;selected?:string;incompatible?:boolean;
  releases?:PluginReleaseVersion[];loading?:boolean;error?:string;
 }
 interface UpdateDialog extends VersionSelection {plugin:InstalledPlugin;focusKey:string}
@@ -79,16 +80,18 @@ export class PeripheralControls {
  private readonly operations:PropertyOperations;
 
  constructor(readonly model:PluginModel,private readonly id:string,private readonly call:PluginTransport,private readonly changed:()=>void,summaryOnly=false){
-  this.summaryControls=model.controls.map(control=>control.id).filter(id=>!summaryOnly||(model.view?.summary??['connection','dpi','polling-rate','polling-rate-reading','battery']).includes(id));
-  this.hasSettings=model.controls.some(control=>control.id!==this.link&&control.id!==(model.view?.battery??'battery'));
+  const ids=model.controls.map(control=>control.id);
+  const summary=[model.view?.connection,model.view?.battery,...(model.view?.summary??[])].filter((id):id is string=>id!==undefined);
+  this.summaryControls=summaryOnly?(summary.length?[...new Set(summary)]:ids.slice(0,1)):ids;
+  this.hasSettings=ids.some(id=>id!==this.link&&id!==model.view?.battery);
   this.operations=new PropertyOperations((key,value)=>this.submit(key,value),(key,target)=>this.confirm(key,target),()=>{
    this.notifySubmission();changed();
   });
  }
  private get stages(){return this.model.view?.stages;}
- private get link(){return this.model.view?.connection??'connection';}
- private get live(){return this.model.view?.online??'在线';}
- get offline(){const value=this.observed.get(this.link)?.value;return value!=null && value!==this.live;}
+ private get link(){return this.model.view?.connection;}
+ private get live(){return this.model.view?.online;}
+ get offline(){const link=this.link;return link!==undefined&&this.observed.has(link)&&this.observed.get(link)?.value!==this.live;}
  private stageKey(id:string){const s=this.stages;return !!s&&(id===s.active||id===s.count||id===s.remove||s.slots.includes(id));}
  private dependencies(source:string){
   return Object.entries(this.model.view?.rules??{}).filter(([,r])=>r.source===source).map(([key])=>key);
@@ -144,15 +147,15 @@ export class PeripheralControls {
  }
  private async readDetail(revision:number){
   const delays=this.detailState==='loading'?detailRetryDelays:[0];
-  const link=this.model.controls.some(control=>control.id===this.link);
+  const link=this.link;
   const current=()=>!this.disposed&&this.detailRevision===revision;
   for(const delay of delays){
    if(delay)await this.waitForDetailRetry(delay);
    if(!current())return;
    await this.load('all',this.detailState==='ready');
    if(!current()||this.detailState==='ready')return;
-   const readable=(!link||this.display(this.link)===this.live)&&(!this.hasSettings||this.model.controls.some(control=>
-    control.id!==this.link&&control.id!==(this.model.view?.battery??'battery')&&this.observed.has(control.id)));
+   const readable=(!link||this.display(link)===this.live)&&(!this.hasSettings||this.model.controls.some(control=>
+    control.id!==this.link&&control.id!==this.model.view?.battery&&this.observed.has(control.id)));
    if(readable){this.detailState='ready';this.changed();return;}
   }
   if(this.detailState!=='unavailable'){this.detailState='unavailable';this.changed();}
@@ -177,6 +180,7 @@ export class PeripheralControls {
   const keys=scope==='summary'?this.summaryControls:this.model.controls.map(control=>control.id);
   const ordered=new Set<string>();
   const add=(key:string)=>{if(ordered.has(key))return;const rule=this.model.view?.rules[key];if(rule)add(rule.source);ordered.add(key);};
+  if(this.link)add(this.link);
   for(const key of keys)add(key);
   for(const id of ordered){
    if(id===this.stages?.remove)continue;
@@ -490,9 +494,16 @@ export class PluginsController {
  chooseReleaseHistory(history:boolean){
   const dialog=this.updateDialog??this.installDialog;
   if(!dialog||this.busy)return;
-  dialog.history=history;dialog.error=undefined;
+  dialog.history=history;dialog.error=undefined;dialog.incompatible=false;
   if(history&&!dialog.releases&&!dialog.loading)void this.loadReleaseHistory(dialog);
   else this.changed();
+ }
+ selectRelease(tag:string){
+  const dialog=this.updateDialog??this.installDialog;
+  if(!dialog||this.busy||!dialog.releases?.some(item=>item.tag===tag))return;
+  if(dialog.selected===tag)return;
+  dialog.selected=tag;dialog.error=undefined;dialog.incompatible=false;
+  this.settingsFocusKey='plugins-release-select';this.changed();
  }
  private async loadReleaseHistory(dialog:UpdateDialog|InstallDialog){
   const token=this.token;
@@ -524,7 +535,7 @@ export class PluginsController {
  async updatePlugin(){
   const dialog=this.updateDialog;
   const tag=dialog?.history?dialog.selected:dialog?.latest?.tag;
-  if(!dialog||!tag)return;
+  if(!dialog||!tag||dialog.incompatible)return;
   dialog.error=undefined;
   const id=dialog.plugin.manifest.id;
   await this.manage(async send=>{
@@ -540,7 +551,7 @@ export class PluginsController {
     this.syncDiscovery();
     if(dialog.history)void this.refreshUpdateAfterInstall(send,id);
    }catch(error){
-    if(this.updateDialog===dialog)dialog.error=message(error);
+    if(this.updateDialog===dialog)versionIssue(dialog,error);
    }
   });
  }
@@ -572,7 +583,7 @@ export class PluginsController {
     if(!this.watchAvailable||this.scanError)void this.scan();
     for(const endpoint of this.endpoints){
      const session=this.sessions.get(endpoint.id);
-     if(session?.initialReadComplete&&(!session.observed.size||session.display('connection')==='离线'))
+     if(session?.initialReadComplete&&(!session.observed.size||session.offline))
       void session.load('summary').then(()=>this.scheduleLinkCheck());
     }
     if(!this.scanBusy)this.scheduleScan();
@@ -612,15 +623,10 @@ export class PluginsController {
   });
  }
  actionResults=new Map<string,Json>();
- async invoke(plugin:InstalledPlugin,name:string,target?:HomeTarget){
+ async invoke(plugin:InstalledPlugin,name:string){
   const epoch=this.settingsEpoch;
   await this.manage(async send=>{
-   let result:Json;
-   try{result=await send<Json>({type:'invoke',id:plugin.manifest.id,digest:pluginDigest(plugin),name,target});}
-   catch(error){
-    if(plugin.manifest.extensions?.actions?.some(action=>action.id===name&&action.kind==='homeWrite'))return;
-    throw error;
-   }
+   const result=await send<Json>({type:'invoke',id:plugin.manifest.id,digest:pluginDigest(plugin),name});
    if(this.settingsEpoch===epoch && this.settingsPluginId===plugin.manifest.id)this.actionResults.set(name,result);
   });
  }
@@ -705,7 +711,7 @@ export class PluginsController {
  }
  async install(){
   const dialog=this.installDialog;
-  if(!dialog||dialog.step==='risk')return;
+  if(!dialog||dialog.step==='risk'||dialog.incompatible)return;
   if(dialog.step==='type'&&(!dialog.preview?.confirmation||dialog.typed!==dialog.preview.confirmation))return;
   await this.manage(async send=>{
    dialog.error=undefined;
@@ -726,7 +732,7 @@ export class PluginsController {
      this.settingsFocusKey=preview.manifest.id+'-enable';
     }
     this.syncDiscovery();
-   }catch(error){if(this.installDialog===dialog)dialog.error=message(error);}
+   }catch(error){if(this.installDialog===dialog)versionIssue(dialog,error);}
   });
  }
  async setInstalled(request:Action,id:string){
@@ -871,3 +877,9 @@ export class PluginsController {
 }
 
 const message=(error:unknown)=>(error as {message?:string})?.message??'插件请求未完成。';
+
+function versionIssue(dialog:VersionSelection,error:unknown){
+ dialog.error=message(error);
+ const kind=(error as {kind?:string}|null)?.kind;
+ dialog.incompatible=kind==='pluginLegacyApi'||kind==='pluginUnsupportedApi'||kind==='pluginHostVersion'||kind==='pluginRetiredCapability';
+}

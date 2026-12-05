@@ -3,22 +3,10 @@ use super::{
     extensions::{ActionKind, Method},
     invalid,
     package::Guest,
-    scoped, Package, PluginHost, Result,
+    scoped, PluginHost, Result,
 };
 use serde_json::{json, Value};
 use std::{net::Ipv4Addr, time::Duration};
-use tokio_util::sync::CancellationToken;
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HomeTarget {
-    pub home_id: String,
-    pub generation: u64,
-    pub did: String,
-    pub template_id: String,
-    pub control_id: String,
-    pub field_id: String,
-}
 
 impl PluginHost {
     pub(super) async fn invoke(
@@ -27,8 +15,6 @@ impl PluginHost {
         id: String,
         digest: String,
         name: String,
-        target: Option<HomeTarget>,
-        app: &tauri::AppHandle,
     ) -> Result<Value> {
         let (operation, config, origin, cancel, credential) = {
             let mut inner = self.state()?;
@@ -69,7 +55,7 @@ impl PluginHost {
                     if token.is_cancelled() {
                         return Err(cancelled());
                     }
-                    let bytes = Package::adapter_at(&root, &origin)?;
+                    let bytes = super::package::adapter_at(&root, &origin)?;
                     let value: Value = Guest::new(&bytes)?.invoke(&input)?;
                     if !value.is_boolean()
                         && !value.is_number()
@@ -87,10 +73,6 @@ impl PluginHost {
                 _=cancel.cancelled()=>return Err(cancelled()),
                 result=tokio::time::timeout(Duration::from_secs(6),https(&url,method,credential))=>result.map_err(|_|invalid("插件请求超时。"))??
             },
-            ActionKind::HomeRead {} | ActionKind::HomeWrite { .. } => {
-                let target = target.ok_or_else(|| invalid("请选择家庭设备和控件。"))?;
-                household(app, target, operation, &cancel).await?
-            }
         };
         if cancel.is_cancelled() {
             Err(cancelled())
@@ -153,96 +135,6 @@ async fn https(text: &str, method: Method, credential: Option<String>) -> Result
     Ok(Value::String(
         String::from_utf8(bytes).map_err(|_| denied())?,
     ))
-}
-
-async fn household(
-    app: &tauri::AppHandle,
-    target: HomeTarget,
-    action: ActionKind,
-    cancel: &CancellationToken,
-) -> Result<Value> {
-    use crate::{home_cards::presentation::CardControlChange, state::AppState};
-    use tauri::Manager;
-    let state = app.state::<AppState>();
-    let HomeTarget {
-        home_id,
-        generation,
-        did,
-        template_id,
-        control_id,
-        field_id,
-    } = target;
-    let context = || invalid("家庭设备控件已更改。");
-    let mut cards = tokio::select! {
-        biased;
-        _=cancel.cancelled()=>return Err(cancelled()),
-        result=Box::pin(state.home_card_presentations(home_id.clone(),generation,vec![did.clone()]))=>result?
-    };
-    let card = cards
-        .pop()
-        .and_then(|p| p.presentation)
-        .filter(|p| p.did == did && p.template_id == template_id)
-        .ok_or_else(context)?;
-    let control = card
-        .controls
-        .iter()
-        .find(|c| c.id == control_id && c.field_id == field_id && !c.read_blocked)
-        .ok_or_else(context)?;
-    match action {
-        ActionKind::HomeRead {} => Ok(control.value.clone().unwrap_or(Value::Null)),
-        ActionKind::HomeWrite { value } if control.enabled => {
-            let change = CardControlChange {
-                template_id,
-                control_id,
-                value,
-                request_id: uuid::Uuid::new_v4().to_string(),
-                confirm_only: false,
-            };
-            let field = Some(format!(
-                "template:{}:{}",
-                change.template_id, change.control_id
-            ));
-            let result = state
-                .with_ui_control_key(
-                    &home_id.clone(),
-                    generation,
-                    &did.clone(),
-                    field,
-                    Box::pin(async {
-                        if cancel.is_cancelled() {
-                            return Err(cancelled());
-                        }
-                        Box::pin(state.change_home_card_control(
-                            home_id.clone(),
-                            generation,
-                            did.clone(),
-                            change.clone(),
-                        ))
-                        .await
-                    }),
-                )
-                .await?;
-            app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>()
-                .publish_presentation(&result);
-            if result.submitted && !cancel.is_cancelled() {
-                let confirmation = CardControlChange {
-                    confirm_only: true,
-                    ..change
-                };
-                let confirmed = Box::pin(state.change_home_card_control(
-                    home_id,
-                    generation,
-                    did,
-                    confirmation,
-                ))
-                .await?;
-                app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>()
-                    .publish_presentation(&confirmed);
-            }
-            Ok(Value::Null)
-        }
-        _ => Err(context()),
-    }
 }
 
 #[cfg(test)]

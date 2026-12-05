@@ -1,7 +1,8 @@
 use super::{
     github::{sha256, Source},
+    extensions::{ActionKind, Field},
     invalid,
-    package::{digest_valid, identifier, Manifest, Package, MAX_ZIP},
+    package::{self, digest_valid, identifier, Manifest, Package, MAX_ZIP},
     AppError, Result,
 };
 use serde::{Deserialize, Serialize};
@@ -18,21 +19,46 @@ const MAX_INSTALLED: usize = 64;
 #[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
 pub(super) enum Origin {
     GitHub { source: Source },
-    File { digest: String },
+    File {
+        digest: String,
+        #[serde(default, rename = "verifiedRepo", skip_serializing_if = "Option::is_none")]
+        verified_repo: Option<String>,
+    },
 }
 impl Origin {
     pub fn digest(&self) -> &str {
         match self {
             Self::GitHub { source } => &source.digest,
-            Self::File { digest } => digest,
+            Self::File { digest, .. } => digest,
         }
     }
     fn valid(&self) -> bool {
         match self {
             Self::GitHub { source } => source.valid(),
-            Self::File { digest } => digest_valid(digest),
+            Self::File { digest, verified_repo } => {
+                digest_valid(digest)
+                    && verified_repo.as_deref().is_none_or(|repo| super::github::parse_repository(repo).is_ok())
+            }
         }
     }
+    pub(super) fn verified_repo(&self) -> Option<&str> {
+        match self {
+            Self::GitHub { source } => Some(&source.repo),
+            Self::File { verified_repo, .. } => verified_repo.as_deref(),
+        }
+    }
+
+    fn has_verified_publisher(&self, candidate: &Self, mode: InstallMode) -> bool {
+        if matches!(mode, InstallMode::Release { verified_file: true, .. })
+            && matches!(self, Self::File { .. })
+            && matches!(candidate, Self::GitHub { .. })
+        {
+            // The version target checked the old ZIP's exact release digest for the candidate repository.
+            return self.verified_repo().is_none_or(|old| candidate.verified_repo().is_some_and(|new| old.eq_ignore_ascii_case(new)));
+        }
+        self.verified_repo().zip(candidate.verified_repo()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
     fn same_publisher(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::GitHub { source: a }, Self::GitHub { source: b }) => {
@@ -68,6 +94,7 @@ pub struct Installed {
 #[serde(rename_all = "camelCase")]
 pub struct Broken {
     pub id: String,
+    pub issue: AppError,
 }
 #[derive(Serialize)]
 pub struct InstalledList {
@@ -79,12 +106,50 @@ pub(super) struct Store {
     root: PathBuf,
     slots: BTreeMap<String, Slot>,
     manifests: BTreeMap<String, Manifest>,
+    issues: BTreeMap<String, AppError>,
+    rollback_versions: HashSet<String>,
 }
 #[derive(Clone, Copy)]
 pub(super) enum InstallMode {
     Default,
     Release { history: bool, verified_file: bool },
 }
+fn retained_secrets(
+    slot: &Slot,
+    old: &Manifest,
+    next: &Manifest,
+    origin: &Origin,
+    mode: InstallMode,
+) -> BTreeMap<String, uuid::Uuid> {
+    let forward = semver::Version::parse(&next.version).ok().zip(semver::Version::parse(&old.version).ok())
+        .is_some_and(|(next, old)| next > old);
+    if !forward || !slot.current.has_verified_publisher(origin, mode)
+        || !next.extensions.permissions.is_subset(&old.extensions.permissions)
+    {
+        return BTreeMap::new();
+    }
+
+    let is_secret = |manifest: &Manifest, key: &str| {
+        manifest.extensions.settings.iter().any(|setting| setting.id == key && matches!(setting.spec, Field::Secret {}))
+    };
+    slot.secret_keys.iter().filter(|(key, _)| {
+        is_secret(old, key) && is_secret(next, key)
+            && next.extensions.actions.iter().all(|action| {
+                let ActionKind::Http { url, method, bearer: Some(bearer) } = &action.operation else {
+                    return true;
+                };
+                if bearer != *key {
+                    return true;
+                }
+                let target = url::Url::parse(url);
+                target.is_ok() && old.extensions.actions.iter().any(|old_action| {
+                    matches!(&old_action.operation, ActionKind::Http { url: old_url, method: old_method, bearer: Some(old_bearer) }
+                        if old_bearer == *key && old_method == method && url::Url::parse(old_url) == target)
+                })
+            })
+    }).map(|(name, handle)| (name.clone(), *handle)).collect()
+}
+
 fn storage() -> AppError {
     AppError::new("pluginStorage", "无法读取或保存插件。", true)
 }
@@ -126,10 +191,23 @@ impl Store {
             root,
             slots,
             manifests: BTreeMap::new(),
+            issues: BTreeMap::new(),
+            rollback_versions: HashSet::new(),
         };
         for (id, slot) in &store.slots {
-            if let Ok(package) = store.load(id, &slot.current) {
-                store.manifests.insert(id.clone(), package.manifest);
+            match store.load(id, &slot.current) {
+                Ok(package) => {
+                    store.manifests.insert(id.clone(), package.manifest);
+                    if slot.previous.as_ref().is_some_and(|origin| store.load(id, origin).is_ok()) {
+                        store.rollback_versions.insert(id.clone());
+                    }
+                }
+                Err(mut issue) => {
+                    if issue.kind == "pluginLegacyApi" {
+                        issue.message = "此插件使用旧版接口。请先卸载，再从插件商店或本地 ZIP 安装新版。".into();
+                    }
+                    store.issues.insert(id.clone(), issue);
+                }
             }
         }
         store.collect_credentials();
@@ -148,7 +226,7 @@ impl Store {
         if sha256(&bytes) != origin.digest() {
             return Err(storage());
         }
-        let package = Package::decode(&bytes)?;
+        let package = package::decode(&bytes)?;
         if package.manifest.id != id {
             return Err(storage());
         }
@@ -193,7 +271,7 @@ impl Store {
     }
     pub fn settings(&self, id: &str) -> BTreeMap<String, serde_json::Value> {
         let mut out = BTreeMap::new();
-        if let (Some(ext), Some(slot)) = (self.manifest(id).and_then(|m|m.extensions.as_ref()), self.slot(id)) {
+        if let (Some(ext), Some(slot)) = (self.manifest(id).map(|m| &m.extensions), self.slot(id)) {
             for field in &ext.settings {
                 let value = match field.spec {
                     super::extensions::Field::Secret {} => serde_json::Value::Bool(slot.secret_keys.contains_key(&field.id)),
@@ -205,7 +283,7 @@ impl Store {
         out
     }
     pub fn configure(&mut self, id:&str, digest:&str, key:&str, value:serde_json::Value) -> Result<()> {
-        let field = self.manifest(id).and_then(|m|m.extensions.as_ref()).and_then(|e|e.settings.iter().find(|f|f.id==key))
+        let field = self.manifest(id).map(|m| &m.extensions).and_then(|e|e.settings.iter().find(|f|f.id==key))
             .ok_or_else(||invalid("未声明的配置项。"))?;
         let mut slots = self.slots.clone();
         let slot = slots.get_mut(id).filter(|s|s.current.digest()==digest).ok_or_else(storage)?;
@@ -234,7 +312,7 @@ impl Store {
     }
     pub fn admitted_action(&self, id:&str, digest:&str, name:&str) -> Result<(&Origin, &super::extensions::ActionKind)> {
         let slot=self.slot(id).filter(|s|s.enabled && s.current.digest()==digest).ok_or_else(super::cancelled)?;
-        let action=self.manifest(id).and_then(|m|m.extensions.as_ref())
+        let action=self.manifest(id).map(|m| &m.extensions)
             .and_then(|ext|ext.actions.iter().find(|action|action.id==name)).ok_or_else(super::cancelled)?;
         Ok((&slot.current,&action.operation))
     }
@@ -254,9 +332,12 @@ impl Store {
                     settings: self.settings(id),
                     origin: slot.current.clone(),
                     enabled: slot.enabled,
-                    rollback: slot.previous.is_some(),
+                    rollback: self.rollback_versions.contains(id),
                 }),
-                None => list.broken.push(Broken { id: id.clone() }),
+                None => list.broken.push(Broken {
+                    id: id.clone(),
+                    issue: self.issues.get(id).cloned().unwrap_or_else(storage),
+                }),
             }
         }
         list
@@ -294,6 +375,9 @@ impl Store {
         }
     }
     pub fn validate_install(&self, manifest: &Manifest, origin: &Origin, mode: InstallMode) -> Result<()> {
+        if let Some(issue) = self.issues.get(&manifest.id).filter(|e| e.kind == "pluginLegacyApi") {
+            return Err(issue.clone());
+        }
         if let Some(old) = self.slot(&manifest.id) {
             let verified_file = matches!(mode, InstallMode::Release { verified_file: true, .. })
                 && matches!(&old.current, Origin::File { .. })
@@ -332,35 +416,66 @@ impl Store {
         if sha256(bytes) != origin.digest() {
             return Err(invalid("插件包 SHA-256 校验失败。"));
         }
+        if let (Some(old), Origin::File { digest, verified_repo: Some(_) }) = (self.slot(&id), &origin) {
+            if matches!(&old.current, Origin::File { digest: current, verified_repo: None } if current == digest) {
+                let mut slots = self.slots.clone();
+                slots.get_mut(&id).ok_or_else(storage)?.current = origin;
+                return self.save(slots);
+            }
+        }
+        if self.slot(&id).is_some_and(|slot| {
+            matches!((&slot.current, &origin),
+                (Origin::File { digest: a, .. }, Origin::File { digest: b, .. }) if a == b)
+        }) {
+            return Ok(());
+        }
         crate::app_settings::atomic_write(&self.blob(origin.digest()), bytes)
             .map_err(|_| storage())?;
         let mut slots = self.slots.clone();
-        let previous = slots.get(&id).map(|slot| slot.current.clone());
-        // Upgrades always require a fresh enable. Only ordinary compatible preferences migrate.
-        let mut values=slots.get(&id).map(|s|s.values.clone()).unwrap_or_default();
-        values.retain(|key,value| package.manifest.extensions.as_ref().is_some_and(|e|e.settings.iter().any(|s|s.id==*key && s.spec.accepts(value))));
+        let previous = slots.get(&id).filter(|_| self.manifests.contains_key(&id)).map(|slot| slot.current.clone());
+        // Upgrades always require a fresh enable.
+        let mut values = slots.get(&id).map(|slot| slot.values.clone()).unwrap_or_default();
+        values.retain(|key, value| package.manifest.extensions.settings.iter().any(|setting| {
+            setting.id == *key && setting.spec.accepts(value)
+        }));
+        let secret_keys = slots.get(&id).zip(self.manifest(&id)).map_or_else(BTreeMap::new, |(slot, old)| {
+            retained_secrets(slot, old, &package.manifest, &origin, mode)
+        });
+        let can_rollback = previous.is_some();
         slots.insert(
             id.clone(),
             Slot {
-                values, secret_keys: BTreeMap::new(),
+                values, secret_keys,
                 current: origin,
                 previous,
                 enabled: false,
             },
         );
         self.save(slots)?;
+        if can_rollback {
+            self.rollback_versions.insert(id.clone());
+        } else {
+            self.rollback_versions.remove(&id);
+        }
+        self.issues.remove(&id);
         self.manifests.insert(id, package.manifest);
         Ok(())
     }
     pub fn enable(&mut self, id: &str, enabled: bool) -> Result<()> {
-        if enabled && !self.manifests.contains_key(id) {
-            return Err(storage());
+        if let Some(issue) = self.issues.get(id) {
+            return Err(issue.clone());
         }
         let mut slots = self.slots.clone();
         slots.get_mut(id).ok_or_else(storage)?.enabled = enabled;
         self.save(slots)
     }
     pub fn rollback(&mut self, id: &str) -> Result<()> {
+        if let Some(issue) = self.issues.get(id) {
+            return Err(issue.clone());
+        }
+        if !self.rollback_versions.contains(id) {
+            return Err(invalid("没有可回退的兼容版本。"));
+        }
         let mut slots = self.slots.clone();
         let slot = slots.get_mut(id).ok_or_else(storage)?;
         let previous = slot
@@ -373,6 +488,7 @@ impl Store {
         slot.current = previous;
         slot.enabled = false;
         self.save(slots)?;
+        self.rollback_versions.remove(id);
         self.manifests.insert(id.to_owned(), package.manifest);
         Ok(())
     }
@@ -383,6 +499,119 @@ impl Store {
         }
         self.save(slots)?;
         self.manifests.remove(id);
+        self.issues.remove(id);
+        self.rollback_versions.remove(id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{Cursor, Write};
+
+    fn tool_manifest(version: &str) -> serde_json::Value {
+        json!({
+            "pluginApi": 2, "id": "demo.credentials", "name": "Example", "version": version,
+            "description": "Offline test", "host": "*",
+            "extensions": {
+                "permissions": ["https"],
+                "settings": [{"id": "token", "label": "Token", "kind": "secret"}],
+                "actions": [{"id": "fetch", "label": "Fetch", "kind": "http", "method": "GET",
+                    "url": "https://example.org/info", "bearer": "token"}]
+            }
+        })
+    }
+
+    fn module_zip(value: &serde_json::Value) -> (Package, Vec<u8>) {
+        let wasm = wat::parse_str(r#"(module (memory (export "memory") 1)
+            (func (export "plugin_buffer_v1") (result i32) i32.const 32768)
+            (func (export "plugin_step_v1") (param i32) (result i32) i32.const 0))"#).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(value.to_string().as_bytes()).unwrap();
+        zip.start_file("adapter.wasm", options).unwrap();
+        zip.write_all(&wasm).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        (package::parse(&bytes).unwrap(), bytes)
+    }
+
+    fn release(repo: &str, bytes: &[u8]) -> Origin {
+        Origin::GitHub { source: Source {
+            repo: repo.into(), tag: "v1".into(), digest: sha256(bytes), asset_id: 1,
+            curated: true, catalog_history: false,
+        }}
+    }
+
+    #[test]
+    fn requires_verified_publisher_and_unchanged_bearer_destinations() {
+        let old: Manifest = serde_json::from_value(tool_manifest("0.1.0")).unwrap();
+        let key = uuid::Uuid::new_v4();
+        let mut slot = Slot {
+            values: BTreeMap::new(), secret_keys: BTreeMap::from([("token".into(), key)]),
+            current: release("example/plugin", b"first"), previous: None, enabled: true,
+        };
+        let new = release("EXAMPLE/plugin", b"second");
+        let candidate = tool_manifest("0.1.1");
+        let retain = |slot: &Slot, value: &serde_json::Value, origin: &Origin, mode| {
+            retained_secrets(slot, &old, &serde_json::from_value(value.clone()).unwrap(), origin, mode)
+        };
+        assert_eq!(retain(&slot, &candidate, &new, InstallMode::Default)["token"], key);
+        assert!(retain(&slot, &candidate, &release("other/plugin", b"second"), InstallMode::Default).is_empty());
+        assert!(retain(&slot, &tool_manifest("0.0.9"), &new, InstallMode::Default).is_empty());
+        for (key, value) in [("url", json!("https://example.org/new")), ("method", json!("POST"))] {
+            let mut expanded = candidate.clone();
+            expanded["extensions"]["actions"][0][key] = value;
+            assert!(retain(&slot, &expanded, &new, InstallMode::Default).is_empty());
+        }
+        let mut expanded = candidate.clone();
+        expanded["extensions"]["permissions"] = json!(["https", "hid"]);
+        assert!(retain(&slot, &expanded, &new, InstallMode::Default).is_empty());
+        let mut removed = candidate.clone();
+        removed["extensions"]["settings"] = json!([]);
+        removed["extensions"]["actions"] = json!([]);
+        assert!(retain(&slot, &removed, &new, InstallMode::Default).is_empty());
+        slot.current = Origin::File { digest: "1".repeat(64), verified_repo: None };
+        let verified = Origin::File { digest: "2".repeat(64), verified_repo: Some("example/plugin".into()) };
+        assert!(retain(&slot, &candidate, &verified, InstallMode::Default).is_empty());
+        let verified_release = InstallMode::Release { history: false, verified_file: true };
+        assert_eq!(retain(&slot, &candidate, &new, verified_release)["token"], key);
+        slot.current = Origin::File { digest: "1".repeat(64), verified_repo: Some("example/plugin".into()) };
+        assert_eq!(retain(&slot, &candidate, &verified, InstallMode::Default)["token"], key);
+    }
+
+    #[test]
+    fn preserves_a_secret_reference_through_commit_and_leaves_it_live_on_save_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().into()).unwrap();
+        let id = "demo.credentials";
+        let (old, old_bytes) = module_zip(&tool_manifest("0.1.0"));
+        store.install(old, release("example/plugin", &old_bytes), &old_bytes).unwrap();
+        let key = uuid::Uuid::new_v4();
+        let mut slots = store.slots.clone();
+        slots.get_mut(id).unwrap().secret_keys.insert("token".into(), key);
+        store.save(slots).unwrap();
+
+        // UUIDs are only test references, with no credential marker or system entry.
+        let installed = dir.path().join("installed.json");
+        let backup = dir.path().join("test-backup.json");
+        let (next, next_bytes) = module_zip(&tool_manifest("0.1.1"));
+        std::fs::rename(&installed, &backup).unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        assert!(store.install(next, release("example/plugin", &next_bytes), &next_bytes).is_err());
+        assert_eq!(store.slot(id).unwrap().secret_keys["token"], key);
+        assert_eq!(store.manifest(id).unwrap().version, "0.1.0");
+
+        std::fs::remove_dir(installed.clone()).unwrap();
+        std::fs::rename(backup, installed).unwrap();
+        store.install(package::parse(&next_bytes).unwrap(), release("example/plugin", &next_bytes), &next_bytes).unwrap();
+        let mut reopened = Store::open(dir.path().into()).unwrap();
+        assert_eq!(reopened.slot(id).unwrap().secret_keys["token"], key);
+        assert_eq!(reopened.settings(id)["token"], true);
+        assert!(!reopened.slot(id).unwrap().enabled);
+        reopened.rollback(id).unwrap();
+        assert!(reopened.slot(id).unwrap().secret_keys.is_empty());
     }
 }

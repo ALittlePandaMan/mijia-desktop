@@ -10,7 +10,7 @@
 
 ## 1. 发布公开 GitHub Release
 
-1. 运行离线测试，打包并在客户端用 **本地上传** 验证。ZIP 根目录包含 `manifest.json` 和 `adapter.wasm`。v2 可附带清单声明的 `assets/` 图片。ZIP 上限为 5 MiB，单个成员上限为 1 MiB，图片解压后合计上限为 8 MiB。 [开发与打包](PLUGIN_DEVELOPMENT.md)
+1. 运行离线测试，打包并在客户端用 **本地上传** 验证。ZIP 根目录包含 `manifest.json` 和 `adapter.wasm`。包必须采用 API v2，可附带清单声明的 `assets/` 图片。ZIP 上限为 5 MiB，单个成员上限为 1 MiB，图片解压后合计上限为 8 MiB。 [开发与打包](PLUGIN_DEVELOPMENT.md)
 2. 在插件仓库创建稳定版 Release，例如清单版本 `0.1.0` 对应标签 `v0.1.0`。标签指向生成该 ZIP 的提交。在 Release 附件上传 `mijia-plugin.zip`，描述新增能力、验证过的型号和连接方式。发布后用公开链接检查下载；GitHub 自动生成的 **Source code (zip)** 是源码归档。 [GitHub Release 操作说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 3. 在商店搜索框粘贴 `https://github.com/OWNER/REPO` 或 `https://github.com/OWNER/REPO/releases/tag/v0.1.0`，点击 **查看插件**。前者读取仓库的最新 Release，后者用于验证指定标签。首次安装未获官方身份识别的插件会出现风险确认。GitHub 来源按界面提示输入仓库名，本地来源输入插件 ID。
 4. 如需收录，从已发布 Release 下载 ZIP，核对它的 SHA-256 与打包输出和 GitHub Release API 返回的 `digest` 一致。目录填写 SHA-256 的 64 位小写十六进制值，去除 API 值中的 `sha256:` 前缀。
@@ -40,7 +40,7 @@ gh api repos/OWNER/REPO/releases/tags/v0.1.0 --jq '.assets[] | select(.name == "
 | `description` | 可选，最多 300 个字符。写清品牌、主要能力和已验证型号，方便用户搜索。 |
 | `category` | 可选，最多 24 个字符，例如 `外设`。 |
 | `iconPng` | 可选，商店列表使用的小图标。填写宽高各不超过 256 像素的 PNG 的 Base64 字符串。 |
-| `reviewedHidDigests` | 限目录维护者审核受限 HID 集合后填写。每个条目对应一个具体 ZIP 的 SHA-256。常规工具和厂商自定义 HID 集合可省略。 |
+| `reviewedHidDigests` | 限目录维护者审核受限 HID 集合后填写。每个条目对应一个具体 ZIP 的 SHA-256。在线安装包含非厂商页集合的插件时必填，包括通过 GitHub 链接和历史版本安装。开发者可先使用 **本地上传**，阅读风险提示后输入插件 ID 调试。 |
 
 PR 说明可直接使用下面的结构，实际填写已验证的内容。
 
@@ -65,7 +65,7 @@ PR 说明可直接使用下面的结构，实际填写已验证的内容。
 
 1. PR 合并后，确认 `main` 的目录 JSON 已包含正确条目。客户端从这个地址读取目录。 [客户端读取的目录](https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugin-registry/main/registry-v1.json)
 2. 退出插件设置页再打开 **设置 → 插件 → 商店**，等待目录加载。可先清空搜索框核对条目，再搜索插件名或者一个型号。搜索按商店行展示的文本做连续片段匹配，忽略大小写。名称、版本、简介、仓库名和分类参与匹配。清单里的型号和 GitHub Topics 不会自动变成关键词，想让用户搜到型号就把常用型号写入目录简介。
-3. 点 **安装** 检查版本、来源和安装预览。若客户端还没有收到新目录，先核对线上 JSON，再打开设置重新读取。等待收录或目录暂不可读时，可以用发布链接或 ZIP 安装。
+3. 点 **安装** 检查版本、来源和安装预览。若客户端还没有收到新目录，先核对线上 JSON，再打开设置重新读取。若历史版本提示接口或应用版本不兼容，选择支持当前客户端的发布包。等待收录或目录暂不可读时，可以用发布链接或 ZIP 安装。
 
 如果设置里没有 **插件** 入口，先确认使用的是支持插件功能的 Windows 客户端。
 
