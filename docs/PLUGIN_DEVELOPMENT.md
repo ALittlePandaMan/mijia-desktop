@@ -4,6 +4,9 @@ API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置�
 
 - [设置与操作示例](../plugins/example-tool)通过配置面板修改称呼，再运行一个本地操作。
 - [模拟外设示例](../plugins/example)用厂商自定义 HID 集合演示读取和设置指示灯。
+- [PC 硬件验证示例](../plugins/legion-zone)用 Mock 验证系统通道的档位、读数和参数写入。
+- [局域网设备示例](../plugins/wled-example)用两条独立配置的灯带演示局域网设备卡片、调色及后台周期。
+- [BLE 外设示例](../plugins/flydigi-cooler)通过独立适配器读取设备通知，演示通道声明、报文校验和实时读数。
 - [Rust SDK](../plugins/sdk)、[清单 Schema](../plugins/manifest-v2.schema.json)和[插件开发 Skill](skills/mijia-desktop-plugin-development/SKILL.md)随客户端源码维护。
 
 ## 1. 创建插件
@@ -19,7 +22,11 @@ API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置�
 | `devices[].id`、`name`、`deviceType`、`connection` | 保留实际型号名及后缀，分别核对 USB 有线和 2.4G 接收器。 |
 | `interfaces` | 使用设备实际的 VID、PID、Usage Page 和 Usage。共用 HID 集合的型号通过 `probes` 识别。 |
 | `reports` 或 `reportProfile` | 声明报告方向、ID、含 ID 的长度和已确认的命令前缀。读取前发送的查询使用 `read`。 |
-| `controls` | 声明 `reading`、`switch`、`enum` 或 `range`。使用实际单位、步长和值域。对动态枚举，由读回结果提供可用子集。 |
+| `bleGatt` | 声明配对要求、精确名称、服务 UUID 和可用的特征通道。BLE 型号可以省略 HID 接口。 |
+| `system` | 按整机、主板、WMI 类或显卡选择设备，声明通道和具体操作。 |
+| `serial` | 通过 USB VID/PID 选择串口，声明波特率、帧长度、读写通道及可选前缀。 |
+| `localHttp` | 引用默认值为空的文本地址配置，为指定的私有 IP 绑定固定 HTTP 路径和请求上限。 |
+| `controls` | 声明 `reading`、`switch`、`enum` 或 `range`，也可以使用 `curve`、`color`、`palette` 和 `action`。使用实际单位、步长和值域。对动态枚举，由读回结果提供可用子集。 |
 | `extensions.views` | 按型号声明控件布局、连接、电量和设备图片。控件 ID 可以自由命名，连接和电量通过字段绑定。 |
 
 测试覆盖型号识别、未知型号、报文序列、超时、写入拒绝与独立读回。以新鲜、可匹配的硬件读数确认写入。记录离线覆盖和实际设备验证范围。运行协议测试时使用模拟传输。 [WebAssembly 接口与运行限制](skills/mijia-desktop-plugin-development/references/wasm-abi.md)
@@ -41,8 +48,8 @@ Schema 检查字段结构。共享校验器还会核对字段引用、权限、�
 
 ## 4. 安装和发布
 
-在 **设置 → 插件 → 商店 → 本地上传** 选择 ZIP，完成确认后在 **已安装** 中启用。受限 HID 插件可以先本地自测。阅读风险提示并输入完整插件 ID，安装后再启用。点击齿轮打开插件详情。模拟外设示例可验证打包和安装，设备读写通过离线传输测试。
+在 **设置 → 插件 → 商店 → 本地上传** 选择 ZIP，完成确认后在 **已安装** 中启用。受限 HID 和含 GATT 发送通道的插件可以先本地自测。阅读风险提示并输入完整插件 ID，安装后再启用。点击齿轮打开插件详情。模拟外设示例可验证打包和安装，设备读写通过离线传输测试。
 
-验证新接入的 HID 集合时，`host` 下限应填写首个支持该集合且通过验证的客户端发布版。已有不同来源的同 ID 插件时，可使用独立的测试 ID。
+验证新接入的 HID 集合或 GATT、复合控件时，`host` 下限应填写首个支持该集合且通过验证的客户端发布版。已有不同来源的同 ID 插件时，可使用独立的测试 ID。
 
 若看到已安装插件提示使用旧版接口，先卸载旧包，再通过商店或本地 ZIP 安装 API v2 包。核对兼容客户端版本和 ZIP 后，将 `mijia-plugin.zip` 上传至自己的 GitHub Release。 [发布与商店收录](PLUGIN_PUBLISHING.md)

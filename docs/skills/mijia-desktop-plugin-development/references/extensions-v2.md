@@ -6,7 +6,7 @@
 | --- | --- |
 | settings | 每项填写 id、label、kind。toggle、text 填 default，number 再填 min、max、step，choice 再填 options。secret 使用独立系统凭据条目，前端仅获得是否已设置。 |
 | actions | 每项填写 id、label、kind。local 接收 action 和 settings，返回有限长度文本、数字、布尔值或 null。http 填固定 HTTPS URL 与 GET 或 POST，可用 bearer 引用已声明的 secret。 |
-| permissions | 设备需要 hid，已验证的蓝牙状态需要 bluetoothStatus。网络操作需要 https。 |
+| permissions | HID 外设需要 hid，GATT 外设需要 bleGatt，配对状态需要 bluetoothStatus，网络操作需要 https。 |
 | views | 按型号 ID 声明 summary、readiness、connection 与对应的 online 值、battery、image 和 sections。section.items 按顺序引用真实控件，遗漏的控件使用通用渲染。 |
 | rules | 在具体型号视图内，以从属控件 ID 为键，填写 source 与 allowed。scoped 为 true 时，各源值分开保存读数。作用域的源控件直接提供已确认值。 |
 | icon 与 image | 使用包内 assets/ 下的小写 PNG 或 WebP 路径。每个成员最多 1 MiB，每张图的宽和高各不超过 2048 像素，整个 ZIP 最多 5 MiB。 |
@@ -30,4 +30,29 @@
 
 使用 SDK 的 `export_adapter!(handler, dispatch_tool)` 处理本地操作。导出符号为 `plugin_buffer_v1` 和 `plugin_step_v1`。每次操作有独立内存、燃料与消息大小上限。插件升级或回退后需重新启用。同源升级仅在发布来源可验证、权限未扩大且凭据的 HTTPS 请求范围未增加时保留同名密钥。普通配置按当前字段的类型和范围读取。
 
-商店收录提交到独立目录。受限 HID 插件可通过本地上传调试。先阅读风险提示，再输入插件 ID。通过商店、GitHub 链接或更新流程安装时，目录维护者需审核具体包的选择器和报文，并将其 ZIP 摘要加入 `reviewedHidDigests`。
+商店收录提交到独立目录。未收录的版本在安装或更新前展示声明权限。通过 GitHub 链接输入 `owner/repo`，通过本地上传输入插件 ID。
+
+## 复合控件与读数卡片
+
+- `curve` 以递增的整数数组 `x` 指定 2–32 个横坐标，可声明 `xUnit`。`y` 包含 `min`、`max`、`step`，纵轴单位使用控件的 `unit`。读写值使用纵坐标整数数组。`monotonic` 可指定 `increasing` 或 `decreasing`。`maximumControl` 引用同型号的数值范围控件。提交曲线前宿主独立读取该值。
+- `color` 使用小写 `#rrggbb` 字符串。`palette` 使用相同格式的数组，通过 `minColors`、`maxColors` 限定 1–16 色。
+- `action` 只接收一次性写入，值为 `null`。型号至少有一个可读控件。动作本身不提供读回。
+- `readings` 小组件组合多个只读控件。`icons` 以控件 ID 或 `*` 为键。范围、档位和选项卡的 `headerSwitch` 可引用同型号的布尔控件。Hero 的 `summary` 根据控件 ID 显示实时读数。
+
+## 动态边界
+
+数值控件可使用 `minimumControl` 和 `maximumControl` 引用同一型号的数值读数，供滑块与步进器共用。边界沿用原声明的区间和步长。缺少边界时暂不可编辑。宿主在提交设备写入前独立读取边界，并拒绝越界或无法确认的操作。`curve.maximumControl` 同样支持数值读数。
+
+## 系统设备与局域网
+
+`devices[].system` 使用 `models` 匹配型号，或使用 `match` 匹配一组同时成立的条件，包含 `familyPrefix`、`versionPrefix`、`modelPrefix`、`boardManufacturer`、`boardProductPrefix`、`gpu` 和 `requiredWmiClasses`。省略整机厂商时，每组条件都要包含主板、显卡或必需 WMI 类。
+
+`system.channels` 声明绑定的控件、能力和操作阶段，用同名 `system.operations` 声明操作。WMI 查询接收固定属性名。`ROOT\WMI` 方法需要匹配宿主审核的机型和操作。宿主和 Broker 校验包、参数和联锁，写入需要设备卡片授权。`bytes` 接收定长字节数组。离线夹具使用 `ioctl` 模拟传输，真实设备通道仅提供已接入的 WMI、显示和 GPU 操作。
+
+GPU 规则使用 `gpuIndex`，默认 `0`，按厂商及完整 PCI 地址稳定排序。已有的 `pci` 规则也支持可选 `domain`。两种字段互斥。Broker 按实际显卡身份重新核验，设备变化后重新授权。功耗支持 NVIDIA 的 `powerLimitWatts` 与 AMD 的 `powerOffsetPercent`。风扇通过 `gpuFan` 绑定 `fanMode`（自动为 0，手动为 1）和 `fanTargetPercent`。读数、实际转速与目标值分开。写入取决于驱动报告的能力、温度和可恢复性。可以从 [GPU 示例](../../../../plugins/gpu-example/) 生成测试 ZIP。
+
+`devices[].localHttp` 引用一个默认值为空的文本设置。用户填写完整的私有 IPv4 或 IPv6 ULA 设备地址后出现标准卡片。每条通道固定一个相对路径，读操作使用 GET，写操作使用 POST 和 JSON 对象。每个请求和响应最多 2048 字节。重定向、回环、链路本地地址和自动代理均不适用于该传输。更新或回退后须重新绑定设备地址。
+
+`devices[].serial` 按 USB VID/PID 选择端口并固定波特率。通道声明读写方向、帧长度和可选前缀。所有帧最多 1024 字节。Windows 重新打开串口时核对 USB 身份。
+
+后台周期为 500 至 60000 毫秒。一个型号最多 128 个控件。`tick` 支持范围、开关、枚举、单色和多色目标。宿主独立读回写入结果，手动接管、设备解绑或系统挂起取消闭环。

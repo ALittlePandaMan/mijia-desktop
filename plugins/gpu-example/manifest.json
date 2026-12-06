@@ -1,0 +1,357 @@
+{
+  "pluginApi": 2,
+  "id": "gpu-example",
+  "version": "0.1.0",
+  "host": ">=0.1.4",
+  "name": "GPU 风扇示例",
+  "description": "按厂商枚举首块显卡，读取温度和转速，并在授权后控制风扇。",
+  "devices": [
+    {
+      "id": "nvidia",
+      "name": "NVIDIA GPU",
+      "deviceType": "other",
+      "controls": [
+        {
+          "id": "temperature",
+          "label": "GPU 温度",
+          "kind": "reading",
+          "unit": "°C"
+        },
+        {
+          "id": "fan-speed",
+          "label": "实际风扇转速",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "minimum",
+          "label": "最低设定",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "maximum",
+          "label": "最高设定",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "fan-mode",
+          "label": "风扇模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "驱动自动"
+            },
+            {
+              "value": 1,
+              "label": "手动"
+            }
+          ]
+        },
+        {
+          "id": "target",
+          "label": "目标风扇转速",
+          "kind": "range",
+          "unit": "%",
+          "ranges": [
+            {
+              "min": 1,
+              "max": 100,
+              "step": 1
+            }
+          ],
+          "minimumControl": "minimum",
+          "maximumControl": "maximum"
+        }
+      ],
+      "system": {
+        "match": [
+          {
+            "gpu": "nvidia"
+          }
+        ],
+        "channels": {
+          "temperature-read": {
+            "capability": "gpu",
+            "control": "temperature",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-speed-read": {
+            "capability": "gpu",
+            "control": "fan-speed",
+            "operation": "read",
+            "optional": true
+          },
+          "minimum-read": {
+            "capability": "gpu",
+            "control": "minimum",
+            "operation": "read",
+            "optional": true
+          },
+          "maximum-read": {
+            "capability": "gpu",
+            "control": "maximum",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-mode-read": {
+            "capability": "gpu",
+            "control": "fan-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-mode-write": {
+            "capability": "gpu",
+            "control": "fan-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "target-read": {
+            "capability": "gpu",
+            "control": "target",
+            "operation": "read",
+            "optional": true
+          },
+          "target-write": {
+            "capability": "gpu",
+            "control": "target",
+            "operation": "write",
+            "optional": true
+          }
+        },
+        "operations": {
+          "temperature-read": {
+            "kind": "readGpu",
+            "vendor": "nvidia",
+            "metric": "temperature"
+          },
+          "fan-speed-read": {
+            "kind": "readGpu",
+            "vendor": "nvidia",
+            "metric": "fanPercent"
+          },
+          "minimum-read": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "control": "fanTargetPercent"
+          },
+          "maximum-read": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "control": "fanTargetPercent"
+          },
+          "fan-mode-read": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "gpuIndex": 0,
+            "control": "fanMode"
+          },
+          "fan-mode-write": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "gpuIndex": 0,
+            "control": "fanMode"
+          },
+          "target-read": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "gpuIndex": 0,
+            "control": "fanTargetPercent"
+          },
+          "target-write": {
+            "kind": "gpuFan",
+            "vendor": "nvidia",
+            "gpuIndex": 0,
+            "control": "fanTargetPercent"
+          }
+        }
+      }
+    },
+    {
+      "id": "amd",
+      "name": "AMD GPU",
+      "deviceType": "other",
+      "controls": [
+        {
+          "id": "temperature",
+          "label": "GPU 温度",
+          "kind": "reading",
+          "unit": "°C"
+        },
+        {
+          "id": "fan-speed",
+          "label": "实际风扇转速",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "minimum",
+          "label": "最低设定",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "maximum",
+          "label": "最高设定",
+          "kind": "reading",
+          "unit": "%"
+        },
+        {
+          "id": "fan-mode",
+          "label": "风扇模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "驱动自动"
+            },
+            {
+              "value": 1,
+              "label": "手动"
+            }
+          ]
+        },
+        {
+          "id": "target",
+          "label": "目标风扇转速",
+          "kind": "range",
+          "unit": "%",
+          "ranges": [
+            {
+              "min": 1,
+              "max": 100,
+              "step": 1
+            }
+          ],
+          "minimumControl": "minimum",
+          "maximumControl": "maximum"
+        }
+      ],
+      "system": {
+        "match": [
+          {
+            "gpu": "amd"
+          }
+        ],
+        "channels": {
+          "temperature-read": {
+            "capability": "gpu",
+            "control": "temperature",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-speed-read": {
+            "capability": "gpu",
+            "control": "fan-speed",
+            "operation": "read",
+            "optional": true
+          },
+          "minimum-read": {
+            "capability": "gpu",
+            "control": "minimum",
+            "operation": "read",
+            "optional": true
+          },
+          "maximum-read": {
+            "capability": "gpu",
+            "control": "maximum",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-mode-read": {
+            "capability": "gpu",
+            "control": "fan-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-mode-write": {
+            "capability": "gpu",
+            "control": "fan-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "target-read": {
+            "capability": "gpu",
+            "control": "target",
+            "operation": "read",
+            "optional": true
+          },
+          "target-write": {
+            "capability": "gpu",
+            "control": "target",
+            "operation": "write",
+            "optional": true
+          }
+        },
+        "operations": {
+          "temperature-read": {
+            "kind": "readGpu",
+            "vendor": "amd",
+            "metric": "temperature"
+          },
+          "fan-speed-read": {
+            "kind": "readGpu",
+            "vendor": "amd",
+            "metric": "fanPercent"
+          },
+          "minimum-read": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "control": "fanTargetPercent"
+          },
+          "maximum-read": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "control": "fanTargetPercent"
+          },
+          "fan-mode-read": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "gpuIndex": 0,
+            "control": "fanMode"
+          },
+          "fan-mode-write": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "gpuIndex": 0,
+            "control": "fanMode"
+          },
+          "target-read": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "gpuIndex": 0,
+            "control": "fanTargetPercent"
+          },
+          "target-write": {
+            "kind": "gpuFan",
+            "vendor": "amd",
+            "gpuIndex": 0,
+            "control": "fanTargetPercent"
+          }
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "permissions": [
+      "gpu"
+    ],
+    "views": {
+      "nvidia": {
+        "summary": [
+          "temperature",
+          "fan-speed"
+        ]
+      },
+      "amd": {
+        "summary": [
+          "temperature",
+          "fan-speed"
+        ]
+      }
+    }
+  }
+}

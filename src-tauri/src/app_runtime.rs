@@ -214,6 +214,9 @@ impl Runtime {
             return;
         }
         *rt.power.lock().unwrap() = None;
+        if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
+            plugins.stop_automation();
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let rt = app.state::<Self>();

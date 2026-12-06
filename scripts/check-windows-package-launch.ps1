@@ -75,8 +75,14 @@ try {
 } finally {
     if (!$setup.HasExited) { $setup.Kill() }
 }
+$installedBroker = Join-Path $install 'mijia-hardware-broker.exe'
+if (!(Test-Path -LiteralPath $installedBroker -PathType Leaf)) { throw 'NSIS installation is missing its hardware broker.' }
 $portable = Join-Path $work 'portable'
 Expand-Archive -LiteralPath (Join-Path $ArtifactDirectory "$prefix-portable.zip") -DestinationPath $portable
+$portableBroker = Join-Path $portable 'mijia-hardware-broker.exe'
+if ((Get-FileHash -LiteralPath $installedBroker).Hash -ne (Get-FileHash -LiteralPath $portableBroker).Hash) {
+    throw 'Broker differs between NSIS and portable distributions.'
+}
 if (!(Test-Path -LiteralPath (Join-Path $portable '.mijia-desktop-portable'))) {
     throw 'Portable archive is missing its launch marker.'
 }
@@ -123,3 +129,29 @@ foreach ($variant in @(@{ Name = 'installed'; Path = $install }, @{ Name = 'port
         }
     }
 }
+
+# Run only against the test installation created above.
+$expectedRoot = (Resolve-Path -LiteralPath $work).Path
+$resolvedInstall = (Resolve-Path -LiteralPath $install).Path
+if ([IO.Path]::GetDirectoryName($resolvedInstall) -ne $expectedRoot -or
+    [IO.Path]::GetFileName($resolvedInstall) -ne 'installed') {
+    throw 'Unexpected NSIS test installation path.'
+}
+$uninstaller = Join-Path $resolvedInstall 'uninstall.exe'
+if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+    throw 'NSIS installation is missing its uninstaller.'
+}
+$process = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$resolvedInstall" -WindowStyle Hidden -PassThru
+try {
+    if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) {
+        throw 'Silent NSIS removal failed.'
+    }
+} finally {
+    if (!$process.HasExited) { $process.Kill() }
+}
+foreach ($name in @('mijia-desktop.exe', 'mijia-hardware-broker.exe')) {
+    if (Test-Path -LiteralPath (Join-Path $resolvedInstall $name)) {
+        throw "NSIS removal left $name."
+    }
+}
+Write-Host 'installed: application and hardware broker removed.'

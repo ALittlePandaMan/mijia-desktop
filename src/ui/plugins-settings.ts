@@ -386,11 +386,14 @@ function installDialog(controller:PluginsController,state:NonNullable<PluginsCon
   body.append(element('div','plugin-install-source',pluginBadge(),element('strong','',name),
    element('span','plugin-dialog-secondary',source)));
   if(step==='risk'){
-   const restrictedLocal=preview?.origin.kind==='file'&&preview.restrictedHid;
+   const local=preview?.origin.kind==='file';
+   const riskHeading=local&&preview.systemAccess?'此本地插件请求控制电脑硬件':
+    local&&preview.bleGattWrite?'此本地插件请求向蓝牙外设发送命令':
+    local&&preview.restrictedHid?'此本地插件请求访问受限 HID 集合':'此插件来自第三方发布者';
    const warning=element('p','plugin-install-warning',icon('warning'),
-    element('strong','',restrictedLocal?'此本地插件请求访问受限 HID 集合':'此插件来自第三方发布者'));
+    element('strong','',riskHeading));
    const requested=preview?.manifest.extensions?.permissions??[];
-   const names:Record<string,string>={hid:'HID 外设读写',bluetoothStatus:'蓝牙状态',https:'HTTPS 请求'};
+   const names:Record<string,string>={hid:'HID 外设读写',bluetoothStatus:'蓝牙状态',bleGatt:'蓝牙外设读写',hostTelemetry:'本机硬件指标',wmi:'Windows 硬件管理',ioctl:'系统驱动操作',display:'屏幕刷新率',gpu:'独立显卡功耗控制',https:'HTTPS 请求',localHttp:'局域网设备读写',serial:'USB 串口读写'};
    const details=[requested.length?'请求权限：'+requested.map(p=>names[p]??p).join('、'):'请核对插件声明的操作及访问范围。','请在信任发布者及安装包来源时继续。'];
    body.append(warning,element('ul','plugin-install-risks',...details.map(text=>element('li','',text))));
    confirm=command('我已阅读并理解风险','plugins-acknowledge-risk',
@@ -409,7 +412,7 @@ function installDialog(controller:PluginsController,state:NonNullable<PluginsCon
   }
  }
  appendDialogError(body,error);
- return pluginDialog('安装插件',close,busy,body,confirm,'plugins-cancel-install');
+ return pluginDialog(state.updating?'更新插件':'安装插件',close,busy,body,confirm,'plugins-cancel-install');
 }
 
 export function pluginsSettings(controller:PluginsController,deviceRooms?:PluginDeviceRooms){

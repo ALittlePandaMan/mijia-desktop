@@ -2,9 +2,10 @@ import widgetIcons from '../../plugins/contract/data/widget-icons.json';
 import { missingReadingText } from '../logic';
 import {pluginEndpointModel} from '../peripheral-model';
 import type {ViewItem,StageBindings} from '../plugin-extensions';
+import {declaredRanges,internalAutomationControl,pluginTasks,type PluginTick} from '../plugins';
 import type {InstalledPlugin, PeripheralControls, PluginControl, PluginEndpoint, PluginModel, PluginsController} from '../plugins';
 import type {Json} from '../types';
-import {icon,type IconName} from '../icons';
+import {icon,productIcon,type IconName} from '../icons';
 import {button, element} from './dom';
 import {deviceDetailHeader,deviceOpeningStage,deviceUnavailableStage} from './device-loading';
 import {controlHeading} from './control-heading';
@@ -12,6 +13,7 @@ import {modeCard} from './mode-card';
 import {bindRangeInteraction,brightnessSurface,setRangeReadout,temperatureSurface} from './adjustment-surfaces';
 import {deviceInlineSwitch,deviceSurfaces} from './device-surfaces';
 import {batteryPercentage,peripheralArtwork,peripheralCard,updatePeripheralCard,type PeripheralCardStatus} from './peripheral-card';
+import {automationControl,colorControl,curveControl} from './plugin-controls';
 import './peripheral-room.css';
 
 const isKeyboard=(model:PluginModel)=>model.deviceType==='keyboard';
@@ -30,7 +32,7 @@ function format(control: PluginControl, value: Json|undefined): string {
 function caption(model:PluginModel, session?:PeripheralControls){
  const state=connection(session,model);
  if(!session||!state.online)return state.label;
- const values=model.controls.filter(control=>control.kind!=='reading').flatMap(control=>{
+ const values=model.controls.filter(control=>['switch','enum','range'].includes(control.kind)).flatMap(control=>{
   const value=session.display(control.id);
   return value===undefined||value===null?[]:[format(control,value)];
  });
@@ -38,7 +40,7 @@ function caption(model:PluginModel, session?:PeripheralControls){
 }
 
 type DetailSession=Pick<PeripheralControls,'display'|'observed'|'write'|'load'|'initialReadComplete'|'numericDraft'|'setNumericDraft'>
- & Partial<Pick<PeripheralControls,'dpiStageListUpdating'|'canChangeDpiStageList'|'removeDpiStage'>>;
+ & Partial<Pick<PeripheralControls,'controlObservation'|'dpiStageListUpdating'|'canChangeDpiStageList'|'removeDpiStage'|'trigger'|'actionPending'|'automationActive'|'automationBusy'|'setAutomation'|'taskActive'|'taskBusy'|'needsHardwareAuthorization'>>;
 const keyboardSleepTimes=new WeakMap<DetailSession,number>();
 
 function connection(session?:DetailSession,model?:PluginModel){
@@ -93,9 +95,23 @@ export function peripheralRoomCards(controller: PluginsController, pluginIds:Rea
  });
 }
 
-function deviceControl(control:PluginControl, session?:DetailSession, blocked=false):HTMLElement {
+function deviceControl(control:PluginControl, session?:DetailSession, blocked=false, ended?:()=>void,product=false):HTMLElement {
  const projected=session?.display(control.id);
  const key='peripheral-control-'+control.id;
+ if(control.kind==='action'){
+  const action=button(control.label,'device-action',()=>session?.trigger?.(control));
+  action.disabled=blocked||!session?.observed.size||!session.trigger||!!session.actionPending?.(control.id);
+  action.dataset.focusKey=key;
+  return element('section','native-card peripheral-control',action);
+ }
+ if(control.kind==='curve'){
+  const source=control.curve?.maximumControl;
+  const maximum=source?session?.display(source):undefined;
+  return curveControl(control,projected,blocked||!!source&&typeof maximum!=='number',
+   points=>session?.write(control,points),typeof maximum==='number'?maximum:undefined,ended,session);
+ }
+ if(control.kind==='color'||control.kind==='palette')
+  return colorControl(control,projected,blocked,value=>session?.write(control,value),product);
  if(control.kind==='enum'){
   const observedOptions=session?.observed.get(control.id)?.options;
   const choices=(control.options??[]).filter(option=>!observedOptions||observedOptions.includes(option.value));
@@ -122,8 +138,8 @@ function deviceControl(control:PluginControl, session?:DetailSession, blocked=fa
  input.type='number';input.className='peripheral-number';input.dataset.focusKey=key;
  input.setAttribute('aria-label',control.label);
  input.placeholder=missingReadingText;
- input.disabled=blocked||projected===undefined;
- const ranges=control.ranges??[];
+ const ranges=declaredRanges(control,id=>session?.display(id));
+ input.disabled=blocked||projected===undefined||!ranges.length;
  const valid=(value:number)=>ranges.some(range=>value>=range.min&&value<=range.max&&(value-range.min)%range.step===0);
  if(ranges.length){input.min=String(ranges[0].min);input.max=String(ranges.at(-1)!.max);}
  input.step=ranges.length===1?String(ranges[0].step):'any';
@@ -207,17 +223,18 @@ function rangeSlots(ranges:NonNullable<PluginControl['ranges']>){
 function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:()=>void,stage?:number,blocked=false,quickStep?:number,label=control.label,focusId=control.id):HTMLElement {
  const heading=controlHeading(label,{tag:'h3',className:'air-temperature-heading'});
  const card=element('section','native-card air-temperature-card peripheral-dpi',heading.root);
- const ranges=control.ranges??[];
+ const clipped=declaredRanges(control,id=>session?.display(id));
+ const ranges=clipped.length?clipped:control.ranges??[];
  if(!ranges.length)return card;
 
  // A slider slot represents one supported setting, including across gaps or step changes.
  const {last,valueAt,nearest}=rangeSlots(ranges);
  const current=session?.display(control.id);
  const initial=typeof current==='number'?nearest(current):0;
- const available=typeof current==='number'&&valueAt(initial)===current;
+ const available=typeof current==='number';
  const slider=element('input');
  slider.type='range';slider.min='0';slider.max=String(last);slider.step='1';slider.value=String(initial);
- slider.disabled=blocked||!available||last===0;
+ slider.disabled=blocked||!available||last===0||!clipped.length;
  slider.setAttribute('aria-label',label);
  slider.dataset.focusKey='peripheral-control-'+focusId;
  const output=available?element('span'):null;
@@ -227,17 +244,17 @@ function dpiCard(control:PluginControl,session?:DetailSession,interactionEnded?:
   if(slider.disabled||(direction===1?index===last:index===0))return;
   const next=quickStep===undefined?index+direction:nearest(valueAt(index)+direction*quickStep,direction);
   slider.value=String(direction===1?Math.max(index+1,next):Math.min(index-1,next));
-  paint();commit();
+  paint(true);commit();
  };
  const adjustment=quickStep===undefined?label:[quickStep,control.unit??label].join(' ');
  const surface=temperatureSurface(slider,output,move,['降低 '+adjustment,'提高 '+adjustment]);
  surface.buttons[0].dataset.focusKey=slider.dataset.focusKey+'-minus';
  surface.buttons[1].dataset.focusKey=slider.dataset.focusKey+'-plus';
 
- function paint(){
+ function paint(fromInput=false){
   const index=slider.valueAsNumber;
   const fraction=last?index/last:0;
-  const text=available?valueAt(index).toLocaleString('zh-CN')+(control.unit?' '+control.unit:''):undefined;
+  const text=available?(fromInput?valueAt(index):current).toLocaleString('zh-CN')+(control.unit?' '+control.unit:''):undefined;
   heading.setValue(stage===undefined?text??missingReadingText:'第 '+stage+' 挡');
   if(output)output.textContent=text??'';
   setRangeReadout(slider,text);
@@ -273,7 +290,8 @@ function rangeCard(control:PluginControl,session:DetailSession|undefined,ended: 
  const reported=session?.observed.get(control.id)?.options;
  const values=control.kind==='enum'?control.options?.map(option=>option.value).filter(n=>
   (!reported||reported.includes(n))&&(style.minimum===undefined||n>=style.minimum)):undefined;
- const ranges=(control.ranges??[]).map(r=>({...r,min:r.min+Math.max(0,Math.ceil(((style.minimum??r.min)-r.min)/r.step))*r.step})).filter(r=>r.min<=r.max);
+ const clipped=declaredRanges(control,id=>session?.display(id),style.minimum);
+ const ranges=clipped.length||(!control.minimumControl&&!control.maximumControl)?clipped:control.ranges??[];
  const range=ranges[0];
  const slots=ranges.length>1?rangeSlots(ranges):undefined;
  if(!values?.length&&!range){title.setValue(missingReadingText);return card;}
@@ -281,18 +299,20 @@ function rangeCard(control:PluginControl,session:DetailSession|undefined,ended: 
  const max=values?values.length-1:slots?.last??range!.max;
  const current=session?.display(control.id);
  const index=typeof current==='number'?(values?values.indexOf(current):slots?slots.nearest(current):current):undefined;
- const available=index!==undefined&&index>=min&&index<=max&&(!slots||slots.valueAt(index)===current);
+ const available=index!==undefined&&index>=min&&index<=max&&(!slots||slots.valueAt(index)===current)&&(!range||!!values||!!slots||(index-min)%range.step===0);
  const slider=element('input',style.brightness?'':'native-slider');
  if(!style.brightness&&(values||style.discrete))slider.classList.add('native-discrete-slider');
  slider.type='range';slider.min=String(min);slider.max=String(max);slider.step=String(values||slots?1:range!.step);
  slider.value=String(available?index:min);
  slider.dataset.focusKey='peripheral-control-'+control.id;
  slider.setAttribute('aria-label',control.label);
- slider.disabled=(!available&&!style.editableWithoutReading)||!!style.blocked||min===max;
+ const bound=!!(control.minimumControl||control.maximumControl);
+ slider.disabled=(!available&&!style.editableWithoutReading&&!(bound&&typeof current==='number'))
+  ||!!style.blocked||min===max||bound&&!clipped.length;
  const valueAt=()=>values?.[slider.valueAsNumber]??slots?.valueAt(slider.valueAsNumber)??slider.valueAsNumber;
  const formatValue=(value:number)=>style.format?.(value)??format(control,value);
  function paint(fromInput=false){
-  const visible=available||fromInput?valueAt():current;
+  const visible=fromInput?valueAt():current;
   const text=typeof visible==='number'?formatValue(visible):undefined;
   title.setValue(text??missingReadingText);
   setRangeReadout(slider,text);
@@ -322,16 +342,30 @@ function systemMark(mac:boolean) {
 }
 
 const optionIcons=new Set(widgetIcons);
-function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,blocked=false):HTMLElement{
+function widgetIcon(name:string|undefined,product=false){
+ if(name==='windows'||name==='macos')return systemMark(name==='macos');
+ const glyph=name&&optionIcons.has(name)?name as IconName:'device';
+ return product?productIcon(glyph):icon(glyph);
+}
+function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,blocked=false,product=false):HTMLElement{
  const current=session?.display(control.id);
- const reported=session?.observed.get(control.id)?.options;
- const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(!reported||reported.includes(value)));
- return modeCard(control.label,choices.map(({label,value})=>{
+ const reading=session?.controlObservation?session.controlObservation(control.id):session?.observed.get(control.id);
+ const reported=reading?.options;
+ const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(product&&item.segments?!!reported?.includes(value):product||!reported||reported.includes(value)));
+ const card=modeCard(control.label,choices.map(({label,value})=>{
   const name=item.icons?.[String(value)]??item.icons?.['*'];
-  const graphic=name==='windows'||name==='macos'?systemMark(name==='macos'):icon(name&&optionIcons.has(name)?name as IconName:'device');
-  return {label,graphic,selected:value===current,focusKey:'peripheral-control-'+control.id+'-'+value,
-   press:typeof current==='number'&&!blocked?()=>session?.write(control,value):undefined};
+  const graphic=widgetIcon(name,product);
+  return {label,graphic:item.segments?undefined:graphic,selected:value===current,focusKey:'peripheral-control-'+control.id+'-'+value,
+   press:typeof current==='number'&&!blocked&&(!reported||reported.includes(value))?()=>{
+    const task=item.taskOption;
+    if(task && value===current && session?.taskActive?.(task.id)!==(value===task.value)){
+     void session?.setAutomation?.(value===task.value,task.id);
+    }else session?.write(control,value);
+   }:undefined};
  }),format(control,current));
+ if(item.segments)card.classList.add('peripheral-options','product-segments');
+ if(choices.length===6)card.classList.add('product-six-choices');
+ return card;
 }
 
 function dpiStagesCard(control:PluginControl,bindings:StageBindings,unit:string|undefined,blocked:boolean,countControl?:PluginControl,session?:DetailSession):HTMLElement{
@@ -367,15 +401,30 @@ function dpiStagesCard(control:PluginControl,bindings:StageBindings,unit:string|
  return modeCard(control.label,stageOptions,format(control,active));
 }
 
+function taskInChoices(model:PluginModel,id:string){
+ return model.view?.sections?.some(section=>section.items.some(item=>item.taskOption?.id===id));
+}
+
+function declaredAutomation(id:string,task:PluginTick,online:boolean,session?:DetailSession){
+ if(!session?.setAutomation)return null;
+ const guard=task.guard;
+ const active=session.taskActive?.(id)??(id==='default'&&!!session.automationActive);
+ const busy=session.taskBusy?.(id)??(id==='default'&&!!session.automationBusy);
+ return automationControl(task.label,active,busy||!online||!active&&task.writes.some(control=>session.needsHardwareAuthorization?.(control))||!!guard&&session.display(guard.control)!==guard.value,
+  enabled=>void session.setAutomation?.(enabled,id));
+}
+
 function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSession,ended?:()=>void){
  const view=model.view;
- const controls=new Map(model.controls.map(c=>[c.id,c]));
+ const visible=model.controls.filter(control=>!internalAutomationControl(model,control.id));
+ const controls=new Map(visible.map(c=>[c.id,c]));
  const used=new Set([view?.connection,view?.battery]);
  const offline=view?.connection && session?.display(view.connection)!==view.online;
- const blocked=(key:string)=>{
+ const allowed=(key:string):boolean=>{
   const rule=view?.rules[key];
-  return !!offline || !!rule&&!rule.allowed.some(v=>v===session?.display(rule.source));
+  return !rule || rule.allowed.some(v=>v===session?.display(rule.source)) && allowed(rule.source);
  };
+ const blocked=(key:string)=>!!offline || !!controls.get(key)?.readOnly || !!session?.needsHardwareAuthorization?.(key) || !allowed(key);
  const toggle=(c:PluginControl)=>{
   const reading=session?.display(c.id),disabled=blocked(c.id);
   return settingRow(c.label,c.id,typeof reading==='boolean'?reading:undefined,value=>session?.write(c,value),disabled);
@@ -384,13 +433,22 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
   const items=item.controls.map(id=>controls.get(id)).filter(c=>c!==undefined);
   const [c,second]=items;if(!c)return;
   for(const control of items)used.add(control.id);
+  if(item.headerSwitch)used.add(item.headerSwitch);
+  if(item.when?.some(rule=>!rule.allowed.some(value=>value===session?.display(rule.source))))return;
   const stages=view?.stages;
   const active=stages && session?.display(stages.active);
   const index=c.id===stages?.value && typeof active==='number'?active:undefined;
   switch(item.kind){
    case 'hidden':return;
-   case 'control':return deviceControl(c,session,blocked(c.id));
-   case 'choices':return choiceCard(c,item,session,blocked(c.id));
+   case 'control':return deviceControl(c,session,blocked(c.id),ended,!!view?.productHeader);
+   case 'readings':return element('section','native-card plugin-reading-list',...items.map(reading=>{
+    const name=item.icons?.[reading.id]??item.icons?.['*'];
+    const glyph=element('span','device-function-disc',widgetIcon(name));
+    glyph.setAttribute('aria-hidden','true');
+    return element('div','device-list-row plugin-reading-row',glyph,element('div','device-row-copy',
+     element('strong','',reading.label),element('span','',format(reading,session?.display(reading.id)))));
+   }));
+   case 'choices':return choiceCard(c,item,session,blocked(c.id),!!view?.productHeader);
    case 'rate':return pollingRateCard(c,session,blocked(c.id));
    case 'stages':return stages?dpiStagesCard(c,stages,controls.get(stages.value)?.unit,blocked(c.id),stages.count?controls.get(stages.count):undefined,session):deviceControl(c,session);
    case 'stepper':{
@@ -419,10 +477,37 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
   }
  }
  for(const section of view?.sections??[]){
-  const cards=section.items.map(render).filter(card=>card!==undefined);
+  const cards=section.items.flatMap(item=>{
+   const card=render(item),control=item.headerSwitch&&controls.get(item.headerSwitch);
+   if(!card)return [];
+   if(control){
+    used.add(control.id);
+    const value=session?.display(control.id);
+    const toggle=deviceInlineSwitch(control.label,typeof value==='boolean'?value:undefined,
+     value=>session?.write(control,value),blocked(control.id));
+    toggle.dataset.focusKey='peripheral-control-'+control.id;
+    const heading=card.querySelector('.control-heading');
+    if(heading){heading.classList.add('plugin-header-switch');heading.append(toggle);}
+    else card.prepend(settingRow(control.label,control.id,typeof value==='boolean'?value:undefined,
+     checked=>session?.write(control,checked),blocked(control.id)));
+   }
+   const anchored=pluginTasks(model).flatMap(([id,task])=>{
+    if(taskInChoices(model,id)||!task.afterControl||!item.controls?.includes(task.afterControl))return [];
+    const taskCard=declaredAutomation(id,task,!offline,session);
+    return taskCard?[taskCard]:[];
+   });
+   return [card,...anchored];
+  });
   if(cards.length){if(section.title)stack.append(element('h3','device-section-title',section.title));stack.append(...cards);}
  }
- for(const c of model.controls)if(!used.has(c.id))stack.append(deviceControl(c,session,blocked(c.id)));
+ for(const c of visible)if(!used.has(c.id)){
+  stack.append(deviceControl(c,session,blocked(c.id),ended));
+  for(const [id,task] of pluginTasks(model)){
+   if(taskInChoices(model,id)||task.afterControl!==c.id)continue;
+   const card=declaredAutomation(id,task,!offline,session);
+   if(card)stack.append(card);
+  }
+ }
 }
 
 export function declaredPeripheralDetail(
@@ -434,11 +519,40 @@ export function declaredPeripheralDetail(
  const status=element('span','peripheral-link-status',state.label);
  status.dataset.online=String(state.online);
  const summary=element('div','peripheral-summary',status,model.view?.battery?peripheralBattery(session?.display(model.view.battery)):null);
- const hero=element('div','peripheral-product-hero',peripheralArtwork(model.artwork),summary);
+ const metrics=(model.view?.summary??[]).flatMap(id=>{
+  if(id===model.view?.connection||id===model.view?.battery)return [];
+  const c=model.controls.find(control=>control.id===id);
+  return c?[element('span','plugin-summary-reading',element('span','',c.label),element('strong','',format(c,session?.display(id))))]:[];
+ });
+ const hero=element('div','peripheral-product-hero',peripheralArtwork(model.artwork),summary,metrics.length?element('div','plugin-summary-metrics',...metrics):null);
+ const product=model.view?.productHeader;
+ if(product){
+  const reading=(id:string,withLabel:boolean)=>{
+   const control=model.controls.find(c=>c.id===id);
+   if(!control)return null;
+   const value=session?.display(id);
+   const formatted=typeof value==='number'?value.toLocaleString('zh-CN')+(control.unit?' '+control.unit:''):format(control,value);
+   const glyph=product.icons[id];
+   const entry=element('span','product-stat',withLabel?control.label:glyph?widgetIcon(glyph,true):null,element('strong','',formatted));
+   entry.setAttribute('aria-label',control.label+' '+formatted);
+   return entry;
+  };
+  const transport=model.connection==='bluetooth'?'蓝牙':model.connection==='usb'?'USB':undefined;
+  hero.replaceChildren(header,peripheralArtwork(model.artwork),
+   element('div','product-temperatures',...product.metrics.map(id=>reading(id,true))),
+   element('div','product-status-bar',element('div','product-stats',status,state.online&&transport?element('span','product-stat',transport):null),
+    element('div','product-stats',...product.status.map(id=>reading(id,false)))));
+ }
  const stack=element('div','device-card-stack peripheral-controls');
+ for(const [id,task] of pluginTasks(model)){
+  if(taskInChoices(model,id)||task.afterControl)continue;
+  const card=declaredAutomation(id,task,state.online,session);
+  if(card)stack.append(card);
+ }
  declaredControls(model,stack,session,interactionEnded);
  const body=element('div','device-page-scroll',hero,element('div','device-controls-region',stack));
- const page=element('section','device-page peripheral-page declared-peripheral-detail-layout declared-peripheral-detail',header,body);
+ const page=element('section','device-page peripheral-page declared-peripheral-detail-layout declared-peripheral-detail',product?null:header,body);
+ if(product)page.classList.add('product-panel');
  page.dataset.model=model.id;
  if(isKeyboard(model))page.dataset.peripheralType='keyboard';
  page.setAttribute('aria-label',model.name);
@@ -450,18 +564,33 @@ export function peripheralStage(_plugin:InstalledPlugin, endpoint:PluginEndpoint
  const session=controller.sessions.get(endpoint.id);
  const rich=!!model.view;
  let stage:HTMLElement;
+ const needsAuthorization=endpoint.systemBroker&&session&&!session.hardwareAuthorized;
+ const authorization=needsAuthorization?hardwareAuthorization(session):undefined;
  if(session?.detailState==='ready'){
   const page=rich?declaredPeripheralDetail(model,session,close,interactionEnded):genericPeripheralDetail(model,session,close);
+  if(authorization)page.querySelector('.peripheral-controls')?.prepend(authorization);
   stage=element('div','device-stage',page);
  }else{
   stage=session?.detailState==='unavailable'
    ?deviceUnavailableStage(model.name,(!session.offline && session.observed.size)?'暂时无法读取设备设置。':'设备未连接',close,'返回设备','peripheral-back')
    :deviceOpeningStage(model.name,close,'返回设备','peripheral-back');
+  if(authorization&&session?.detailState==='unavailable'){
+   const page=element('section','device-page',deviceDetailHeader(model.name,close,'返回设备','peripheral-back'),
+    element('div','device-page-scroll',element('div','device-reading-status',authorization)));
+   page.setAttribute('aria-label',model.name);stage=element('div','device-stage',page);
+  }
   if(rich)stage.firstElementChild?.classList.add('declared-peripheral-detail-layout');
  }
  stage.classList.add('peripheral-stage');
  stage.dataset.peripheralEndpoint=endpoint.id;
  return stage;
+}
+
+function hardwareAuthorization(session:PeripheralControls){
+ const authorize=button('授权硬件控制','button button-primary',()=>void session.authorizeHardware());
+ authorize.disabled=session.hardwareBusy;
+ authorize.dataset.focusKey='peripheral-authorize-hardware';
+ return element('div','native-card',authorize,session.hardwareError?element('p','',session.hardwareError):null);
 }
 
 function genericPeripheralDetail(model:PluginModel,session:DetailSession,close:()=>void):HTMLElement {
@@ -474,7 +603,7 @@ function genericPeripheralDetail(model:PluginModel,session:DetailSession,close:(
  const hero=element('section','native-card peripheral-hero',peripheralArtwork(model.artwork),
   element('span','peripheral-connection',state.label),read);
  stack.append(hero);
- stack.append(...model.controls.map(control=>deviceControl(control,session)));
+ stack.append(...model.controls.map(control=>deviceControl(control,session,session.needsHardwareAuthorization?.(control.id))));
  body.append(stack);
  const page=element('section','device-page device-surfaces peripheral-page',header,body);
  page.setAttribute('aria-label',model.name);

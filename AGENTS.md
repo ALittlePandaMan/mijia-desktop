@@ -28,6 +28,11 @@
 - The smart-home Agent only routes requests, splits explicitly independent ordinary actions when useful, and relays cloud answers. Submit independent actions concurrently with distinct UUIDs; preserve only the user's stated actions and shared context. Keep ordered, conditional, same-device dependent and scene requests intact for the cloud. Never enumerate actual devices to split a room/group command or ask which lights before a simple submission.
 - Ordinary MCP requests go directly to the business tool; discovery, status and inventory are not control prerequisites. Simple requests may omit an unclear household; complex requests may ask once for a required household. Relay only an explicit cloud clarification otherwise. Reuse a concise cloud reply or summarize it briefly without a mandatory source prefix. Combine parallel outcomes in input order, preserve partial failures, and stop querying each completed task. Poll only unfinished original UUIDs or necessary truncated pages; never read devices or create another request to verify a completed operation. Keep backend evidence, permissions and anti-replay rules unchanged; host reasoning displays and parallel scheduling remain host-owned.
 
+## Independent plugins
+
+- Build plugin UI with the existing shared components exposed by the current client API. Keep layout, control bindings, device assets, and behavior in the independent plugin.
+- Scope plugin work to the plugin's source, manifest, assets, tests, and packaging. Leave client source, shared components, the host API, and `development` untouched during plugin work. Propose missing host capabilities as a separate client change.
+
 ## Device card design
 
 - Use the app's MiSans font stack and shared device typography in production and in the component library. Device titles use 18px, control labels use 16px, secondary copy uses 14px, and auxiliary text uses 12px at the standard detail size. Keep the hierarchy when the shared compact layout scales it. Use theme tokens for surface, text, border and focus colors.

@@ -25,11 +25,16 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Package> {
 }
 
 // The digest identifies a package admitted through the current manifest validator.
-pub(super) fn adapter_at(root: &Path, origin: &Origin) -> Result<Vec<u8>> {
+pub(super) fn verified_bytes(root: &Path, origin: &Origin) -> Result<Vec<u8>> {
     let bytes = read_limited(&root.join(format!("{}.zip", origin.digest())), MAX_ZIP)?;
     if super::github::sha256(&bytes) != origin.digest() {
         return Err(storage_error());
     }
+    Ok(bytes)
+}
+
+pub(super) fn adapter_at(root: &Path, origin: &Origin) -> Result<Vec<u8>> {
+    let bytes = verified_bytes(root, origin)?;
     let mut zip =
         zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|_| storage_error())?;
     Ok(read_member(&mut zip, "adapter.wasm", MAX_WASM)?)

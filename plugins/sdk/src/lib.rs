@@ -40,6 +40,23 @@ pub enum Direction {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Step {
+    SerialExchange {
+        channel: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        data: Vec<u8>,
+    },
+    LocalHttpExchange {
+        channel: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        data: Vec<u8>,
+    },
+    SystemExchange { channel: String, value: Value },
+    GattExchange {
+        channel: String,
+        data: Vec<u8>,
+        #[serde(rename = "afterWrite")]
+        after_write: bool,
+    },
     Exchange {
         direction: Direction,
         id: u8,
@@ -112,6 +129,40 @@ impl<'a> Transcript<'a> {
             }),
         }
     }
+    /// An empty request reads a characteristic or awaits a notification.
+    /// after_write requires a notification from the current transaction's last write.
+    pub fn system(&mut self, channel: &str, value: Value) -> Next<Value> {
+        match self.0.next() {
+            Some(reply) => serde_json::from_slice(reply).map_err(|_| Step::Unavailable),
+            None => Err(Step::SystemExchange { channel: channel.to_owned(), value }),
+        }
+    }
+
+    pub fn local_http(&mut self, channel: &str, data: Vec<u8>) -> Next<&'a [u8]> {
+        match self.0.next() {
+            Some(reply) => Ok(reply),
+            None => Err(Step::LocalHttpExchange { channel: channel.into(), data }),
+        }
+    }
+
+    pub fn serial(&mut self, channel: &str, data: Vec<u8>) -> Next<&'a [u8]> {
+        match self.0.next() {
+            Some(reply) => Ok(reply),
+            None => Err(Step::SerialExchange { channel: channel.into(), data }),
+        }
+    }
+
+    pub fn gatt(&mut self, channel: &str, data: Vec<u8>, after_write: bool) -> Next<&'a [u8]> {
+        match self.0.next() {
+            Some(reply) => Ok(reply),
+            None => Err(Step::GattExchange {
+                channel: channel.into(),
+                data,
+                after_write,
+            }),
+        }
+    }
+
     pub fn receive(&mut self, direction: Direction, id: u8, length: usize) -> Next<&'a [u8]> {
         if length == 0 || !matches!(direction, Direction::GetFeature | Direction::Input) {
             return Err(Step::Unavailable);
@@ -166,11 +217,72 @@ macro_rules! export_adapter {
     };
 }
 
+#[derive(Deserialize)]
+pub struct ConfiguredRequest {
+    #[serde(flatten)]
+    pub request: Request,
+    #[serde(default)]
+    pub configuration: std::collections::BTreeMap<String, Value>,
+}
+
+pub fn dispatch_configured(input: &[u8], handler: fn(&ConfiguredRequest) -> Step) -> Vec<u8> {
+    let step = serde_json::from_slice(input).map(|request| handler(&request)).unwrap_or(Step::Unavailable);
+    serde_json::to_vec(&step).unwrap_or_default()
+}
+
 pub fn dispatch(input: &[u8], handler: fn(&Request) -> Step) -> Vec<u8> {
     let step = serde_json::from_slice(input)
         .map(|request| handler(&request))
         .unwrap_or(Step::Unavailable);
     serde_json::to_vec(&step).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickRequest {
+    pub model_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub readings: std::collections::BTreeMap<String, Value>,
+    pub telemetry: std::collections::BTreeMap<String, TelemetrySample>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySample {
+    pub value: i32,
+    pub sampled_at: i64,
+    pub unit: String,
+    pub source: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickTarget {
+    pub control_id: String,
+    pub value: Value,
+}
+
+#[macro_export]
+macro_rules! export_tick {
+    ($handler:path) => {
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn plugin_tick_v2(length: usize) -> usize {
+            if length > 32768 { return 0; }
+            let pointer = plugin_buffer_v1();
+            let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+            let response = $crate::tick_response(bytes, $handler);
+            if response.len() > 32768 { return 0; }
+            unsafe { std::ptr::copy_nonoverlapping(response.as_ptr(), pointer, response.len()); }
+            response.len()
+        }
+    };
+}
+
+pub fn tick_response(input: &[u8], handler: fn(&TickRequest) -> Option<TickTarget>) -> Vec<u8> {
+    let Ok(request) = serde_json::from_slice(input) else { return Vec::new(); };
+    serde_json::to_vec(&handler(&request)).unwrap_or_default()
 }
 
 /// An explicit settings-page action in an isolated, import-free guest.

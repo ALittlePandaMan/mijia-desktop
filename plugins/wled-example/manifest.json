@@ -1,0 +1,362 @@
+{
+  "pluginApi": 2,
+  "id": "wled-example",
+  "version": "0.1.0",
+  "host": ">=0.1.4",
+  "name": "WLED 灯带",
+  "description": "通过局域网调节两条 WLED 灯带的亮度与颜色。",
+  "devices": [
+    {
+      "id": "strip-1",
+      "name": "WLED 灯带 1",
+      "deviceType": "other",
+      "localHttp": {
+        "addressSetting": "address-1",
+        "channels": {
+          "power-read": {
+            "control": "power",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "power-write": {
+            "control": "power",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "brightness-read": {
+            "control": "brightness",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "brightness-write": {
+            "control": "brightness",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "color-read": {
+            "control": "color",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "color-write": {
+            "control": "color",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "palette-read": {
+            "control": "palette",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "palette-write": {
+            "control": "palette",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          }
+        }
+      },
+      "controls": [
+        {
+          "id": "power",
+          "label": "开关",
+          "kind": "switch"
+        },
+        {
+          "id": "brightness",
+          "label": "亮度",
+          "kind": "range",
+          "ranges": [
+            {
+              "min": 1,
+              "max": 255,
+              "step": 1
+            }
+          ]
+        },
+        {
+          "id": "color",
+          "label": "主色",
+          "kind": "color"
+        },
+        {
+          "id": "palette",
+          "label": "三色灯效",
+          "kind": "palette",
+          "palette": {
+            "minColors": 3,
+            "maxColors": 3
+          }
+        }
+      ],
+      "ticks": {
+        "temperature-colors": {
+          "label": "温度联动灯效",
+          "intervalMs": 2000,
+          "reads": [
+            "power",
+            "palette"
+          ],
+          "writes": [
+            "palette"
+          ],
+          "metrics": [
+            "cpuTemperature",
+            "gpuTemperature"
+          ],
+          "guard": {
+            "control": "power",
+            "value": true
+          },
+          "stopOn": [
+            "power",
+            "color",
+            "palette"
+          ]
+        }
+      }
+    },
+    {
+      "id": "strip-2",
+      "name": "WLED 灯带 2",
+      "deviceType": "other",
+      "localHttp": {
+        "addressSetting": "address-2",
+        "channels": {
+          "power-read": {
+            "control": "power",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "power-write": {
+            "control": "power",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "brightness-read": {
+            "control": "brightness",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "brightness-write": {
+            "control": "brightness",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "color-read": {
+            "control": "color",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "color-write": {
+            "control": "color",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          },
+          "palette-read": {
+            "control": "palette",
+            "path": "/json/state",
+            "method": "GET",
+            "operation": "read",
+            "maxRequest": 0,
+            "maxResponse": 2048
+          },
+          "palette-write": {
+            "control": "palette",
+            "path": "/json/state",
+            "method": "POST",
+            "operation": "write",
+            "maxRequest": 768,
+            "maxResponse": 2048
+          }
+        }
+      },
+      "controls": [
+        {
+          "id": "power",
+          "label": "开关",
+          "kind": "switch"
+        },
+        {
+          "id": "brightness",
+          "label": "亮度",
+          "kind": "range",
+          "ranges": [
+            {
+              "min": 1,
+              "max": 255,
+              "step": 1
+            }
+          ]
+        },
+        {
+          "id": "color",
+          "label": "主色",
+          "kind": "color"
+        },
+        {
+          "id": "palette",
+          "label": "三色灯效",
+          "kind": "palette",
+          "palette": {
+            "minColors": 3,
+            "maxColors": 3
+          }
+        }
+      ],
+      "ticks": {
+        "temperature-colors": {
+          "label": "温度联动灯效",
+          "intervalMs": 2000,
+          "reads": [
+            "power",
+            "palette"
+          ],
+          "writes": [
+            "palette"
+          ],
+          "metrics": [
+            "cpuTemperature",
+            "gpuTemperature"
+          ],
+          "guard": {
+            "control": "power",
+            "value": true
+          },
+          "stopOn": [
+            "power",
+            "color",
+            "palette"
+          ]
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "permissions": [
+      "localHttp",
+      "hostTelemetry"
+    ],
+    "settings": [
+      {
+        "id": "address-1",
+        "kind": "text",
+        "label": "灯带 1 地址",
+        "default": ""
+      },
+      {
+        "id": "address-2",
+        "kind": "text",
+        "label": "灯带 2 地址",
+        "default": ""
+      }
+    ],
+    "views": {
+      "strip-1": {
+        "sections": [
+          {
+            "items": [
+              {
+                "kind": "control",
+                "controls": [
+                  "power"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "brightness"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "color"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "palette"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "strip-2": {
+        "sections": [
+          {
+            "items": [
+              {
+                "kind": "control",
+                "controls": [
+                  "power"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "brightness"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "color"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "palette"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

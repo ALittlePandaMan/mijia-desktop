@@ -1,6 +1,19 @@
 // Public documentation shared by the installer and portable distribution.
 import fs from 'node:fs';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
+
+export const windowsHardwareBroker = 'mijia-hardware-broker.exe';
+
+export function copyWindowsHardwareBroker(destination, executable) {
+  const payload = fs.readFileSync(path.join(path.dirname(executable), windowsHardwareBroker));
+  const digest = createHash('sha256').update(payload).digest('hex');
+  if (!fs.readFileSync(executable).includes(digest)) {
+    throw Error('Windows broker does not match the embedded digest.');
+  }
+  fs.writeFileSync(path.join(destination, windowsHardwareBroker), payload);
+}
+
 
 export const distributionDocuments = Object.freeze([
   'LICENSE', 'README.md', 'CHANGELOG.md',

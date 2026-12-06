@@ -9,7 +9,7 @@ const candidates=[process.env.CHROME_PATH,path.join(process.env.PROGRAMFILES??''
 let browserPath;for(const candidate of candidates.filter(Boolean)){try{await fs.access(candidate);browserPath=candidate;break;}catch{}}if(!browserPath)throw Error('Set CHROME_PATH to an installed Chrome or Edge executable');
 const profile=await fs.mkdtemp(path.join(os.tmpdir(),'mijia-offline-browser-'));
 const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','1421','--strictPort'],{windowsHide:true,stdio:'ignore'});
-const browser=spawn(browserPath,['--headless=new','--disable-extensions','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=9444','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
+const browser=spawn(browserPath,['--headless=new','--disable-extensions','--disable-sync','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=9444','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
 
 import {pages,connect} from './perf/cdp.mjs';
 const filters=new Set((process.env.MIJIA_BROWSER_SCRIPTS??'').split(',').filter(Boolean));
@@ -37,9 +37,11 @@ for(let n=0;n<100;n++){try{if((await pages(9444)).length&&(await fetch('http://1
 for(const [script,resultPath,...args]of entries){
  await fs.mkdir(path.dirname(resultPath),{recursive:true});
  const targets=await pages(9444);const c=await connect(targets[0]);
+ let targetId;
  try{
    if(!results.length)console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await c.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));
    const fresh=await c.call('Target.createTarget',{url:'about:blank'});
+   targetId=fresh.targetId;
    const newPage=(await pages(9444)).find(target=>target.id===fresh.targetId);
    if(!newPage)throw Error('New browser fixture target is missing');
    const active=await connect(newPage);
@@ -48,7 +50,7 @@ for(const [script,resultPath,...args]of entries){
      for(const target of targets)await active.call('Target.closeTarget',{targetId:target.id});
    }finally{active.close();}
  }finally{c.close();}
- const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
+ const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,MIJIA_FIXTURE_TARGET:targetId}});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
  const name=script.split('/').at(-1).replace('.mjs','');await fs.writeFile(path.join(out,`${name}.log`),run.output);
  const pluginCheck=name==='check-plugins-ui'||name==='check-plugin-updates-ui';
  let report;try{

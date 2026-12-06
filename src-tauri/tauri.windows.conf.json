@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "externalBin": [
+      "hardware-sidecar/mijia-hardware-broker"
+    ]
+  }
+}

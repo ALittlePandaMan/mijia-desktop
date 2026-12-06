@@ -2,7 +2,8 @@ export type IconName = 'speaker:play' | 'speaker:pause' | 'speaker:previous' | '
   | `bath:${'warm_wind_low_gear' | 'warm_wind_high_gear' | 'bhf_switch'}:${'on' | 'off'}`
   | `ceiling:${'light' | 'fan'}:${'normal' | 'selected'}`
   | keyof typeof televisionInputPaths
-  | keyof typeof ceilingModePaths;
+  | keyof typeof ceilingModePaths
+  | keyof typeof peripheralPaths;
 import {officialIconAssets} from './mijia-icon-assets';
 import roundedCheck from './assets/rounded-check.svg?url';
 import githubMark from './assets/brand/github-mark.svg?url&no-inline';
@@ -40,6 +41,31 @@ const ceilingModePaths = {
   'ceiling-swing': 'M5 13V5h8m4 0 2.5 2.5L22 5M19.5 7.5A12 12 0 0 1 8 19m0-3-3 3 3 3',
 } as const;
 
+const peripheralPaths = {
+  waves:'M2 6q2.5 2.5 5 0t5 0 5 0 5 0M2 12q2.5 2.5 5 0t5 0 5 0 5 0M2 18q2.5 2.5 5 0t5 0 5 0 5 0',
+  'rotate-cw':'M21 4v5h-5m5 0a9 9 0 1 0 .3 5',
+  'circle-off':'M2 2l20 20M9.5 3.4a9 9 0 0 1 11.1 11.1M5.6 5.6a9 9 0 0 0 12.8 12.8',
+  thermometer:'M14 14.7V5a2 2 0 0 0-4 0v9.7a4 4 0 1 0 4 0ZM12 18h.01',
+  gauge:'M4 19a9 9 0 1 1 16 0m-8-3 4-5',
+  bolt:'M13 2 4 14h7l-1 8 10-12h-7l1-8Z',
+  sliders:'M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 3v6m5 0v6M6 15v6',
+  'color-circle':'M12 3a9 9 0 1 0 .01 0',
+  palette:'M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1.2-3.6 1 1 0 0 1 .6-1.8H17a4 4 0 0 0 4-4c0-4.6-4-8.6-9-8.6ZM7 10h.01M10 7h.01M15 7h.01M18 10h.01',
+  sparkles:'M12 2 9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2ZM19 2v4m-2-2h4M5 18v4m-2-2h4',
+} as const;
+
+const productOutlinePaths = {
+ fan:'M12 10c-1-3 1-6 4-7-6-3-10 2-8 8-2 1-4 0-6-2-1 7 4 10 10 6 2 1 2 4 1 7 6-2 7-8 1-12 1-2 4-3 7-2-3-6-8-6-10 2Zm3 2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+ moon:'M20.5 14a8.7 8.7 0 0 1-10.6-10.6A9 9 0 1 0 20.5 14Z',
+ wind:'M2 8h10a2.5 2.5 0 1 0-2.5-2.5M2 12h16a3 3 0 1 0-3-3M3 16h10a2.5 2.5 0 1 1-2.5 2.5',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
+} as const;
+
+export function productIcon(name:IconName):SVGSVGElement{
+ const path=(productOutlinePaths as Partial<Record<IconName,string>>)[name];
+ return path?lineIcon(name,path,'peripheral-control'):icon(name);
+}
+
 const octicons={
  github:{url:githubMark,sha256:'0b28b57d6003bde6ff4e6bdc3cb13a62f111400fd69869dad6c10511272ab0c5'},
  settings:{url:settingsGear,sha256:'f25378e59fd21d6f0bef66fc452828ef73aecc2794c17feb2cb999dc7095dcaa'},
@@ -51,6 +77,8 @@ export function icon(name:IconName,className=''):SVGSVGElement{
   mark.dataset.iconSource='github-octicons';
   return mark;
  }
+ const peripheralPath=(peripheralPaths as Partial<Record<IconName,string>>)[name];
+ if(peripheralPath)return lineIcon(name,peripheralPath,'peripheral-control',className);
  const ceilingPath=(ceilingModePaths as Partial<Record<IconName,string>>)[name];
  const pathData=ceilingPath??(televisionInputPaths as Partial<Record<IconName,string>>)[name];
  if(!pathData)return officialIcon(name,className);

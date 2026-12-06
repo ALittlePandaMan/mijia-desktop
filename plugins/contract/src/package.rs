@@ -2,7 +2,7 @@ use super::{invalid, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Cursor, Read},
 };
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
@@ -34,7 +34,20 @@ pub struct Manifest {
 pub struct Model {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub interfaces: Vec<Selector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ble_gatt: Option<crate::gatt::Gatt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tick: Option<crate::automation::Tick>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ticks: BTreeMap<String, crate::automation::Tick>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<crate::system::System>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_http: Option<crate::local_http::LocalHttp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<crate::serial::Serial>,
     #[serde(default)]
     pub reports: Vec<Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +61,17 @@ pub struct Model {
     pub connection: Option<Connection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bluetooth_names: Vec<String>,
+}
+
+impl Model {
+    pub fn tasks(&self) -> impl Iterator<Item = (&str, &crate::automation::Tick)> {
+        self.tick.iter().map(|tick| ("default", tick))
+            .chain(self.ticks.iter().map(|(id, tick)| (id.as_str(), tick)))
+    }
+
+    pub fn reply_only(&self, control: &str) -> bool {
+        self.tasks().any(|(_, task)| task.reply_only && task.writes.iter().any(|id| id == control))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -118,7 +142,6 @@ impl Selector {
         self.vendor_id != 0
             && self.product_id != 0
             && !is_standard_input(self.usage_page, self.usage)
-            && (self.usage != 0 || self.usage_page == 0x01)
             && (self.usage_page >= 0xff00 || STANDARD_PAGES.contains(&self.usage_page))
     }
 
@@ -126,16 +149,9 @@ impl Selector {
         self.usage_page < 0xff00
     }
 
-    fn valid(&self, reports: &[Report]) -> bool {
+    fn valid(&self) -> bool {
         self.supports_collection()
-            && self
-                .product_name
-                .as_ref()
-                .is_none_or(|name| label(name, 120))
-            && (!self.restricted_collection()
-                || reports
-                    .iter()
-                    .all(|report| !report.direction.sends() || !report.prefix.is_empty()))
+            && self.product_name.as_ref().is_none_or(|name| label(name, 120))
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
@@ -184,6 +200,10 @@ pub enum Kind {
     Enum,
     Range,
     Reading,
+    Curve,
+    Color,
+    Palette,
+    Action,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -209,6 +229,63 @@ impl NumericRange {
             && (n - i64::from(self.min)) % i64::from(self.step) == 0
     }
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Monotonic {
+    Increasing,
+    Decreasing,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Curve {
+    pub x: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_unit: Option<String>,
+    pub y: NumericRange,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monotonic: Option<Monotonic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_control: Option<String>,
+}
+impl Curve {
+    fn valid(&self) -> bool {
+        (2..=32).contains(&self.x.len())
+            && self.x.windows(2).all(|pair| pair[0] < pair[1])
+            && self.x_unit.as_ref().is_none_or(|unit| label(unit, 16))
+            && self.y.valid()
+            && self.y.min < self.y.max
+    }
+
+    fn accepts(&self, values: &[Value]) -> bool {
+        values.len() == self.x.len()
+            && values.iter().all(|v| v.as_i64().is_some_and(|n| self.y.contains(n)))
+            && values.windows(2).all(|pair| {
+                let a = pair[0].as_i64();
+                let b = pair[1].as_i64();
+                match self.monotonic {
+                    Some(Monotonic::Increasing) => a <= b,
+                    Some(Monotonic::Decreasing) => a >= b,
+                    None => true,
+                }
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Palette {
+    pub min_colors: usize,
+    pub max_colors: usize,
+}
+
+fn color(value: &Value) -> bool {
+    value.as_str().is_some_and(|color| {
+        color.len() == 7 && color.starts_with('#')
+            && color.as_bytes()[1..].iter().all(|n| n.is_ascii_digit() || (b'a'..=b'f').contains(n))
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Control {
@@ -221,6 +298,20 @@ pub struct Control {
     pub ranges: Vec<NumericRange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<OptionItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Curve>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette: Option<Palette>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_control: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_control: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metric: Option<crate::automation::Metric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_default: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configuration: Vec<String>,
 }
 pub fn identifier(text: &str) -> bool {
     !text.is_empty()
@@ -240,10 +331,60 @@ pub fn label(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
 }
 impl Control {
+    pub fn bound_controls(&self) -> (Option<&str>, Option<&str>) {
+        let maximum = self.maximum_control.as_deref().or_else(|| {
+            self.curve.as_ref().and_then(|curve| curve.maximum_control.as_deref())
+        });
+        (self.minimum_control.as_deref(), maximum)
+    }
+
+    fn valid_configuration(&self, controls: &[Control]) -> bool {
+        self.configuration.is_empty() || self.kind == Kind::Action && self.configuration.len() <= 8
+            && self.configuration.iter().collect::<HashSet<_>>().len() == self.configuration.len()
+            && self.configuration.iter().all(|id| {
+                controls.iter().any(|control| control.id == *id && control.local_default.is_some())
+            })
+    }
+
+    fn valid_bounds(&self, controls: &[Control]) -> bool {
+        fn visit<'a>(id: &'a str, controls: &'a [Control], path: &mut HashSet<&'a str>, checked: &mut HashSet<&'a str>) -> bool {
+            if checked.contains(id) { return true; }
+            if path.len() >= 32 || !path.insert(id) {
+                return false;
+            }
+            let valid = controls.iter().find(|c| c.id == id).is_some_and(|source| {
+                let (minimum, maximum) = source.bound_controls();
+                matches!(source.kind, Kind::Range | Kind::Reading)
+                    && [minimum, maximum].into_iter().flatten().all(|id| visit(id, controls, path, checked))
+            });
+            path.remove(id);
+            if valid { checked.insert(id); }
+            valid
+        }
+        let (minimum, maximum) = self.bound_controls();
+        let mut path = HashSet::from([self.id.as_str()]);
+        let mut checked = HashSet::new();
+        [minimum, maximum].into_iter().flatten().all(|id| visit(id, controls, &mut path, &mut checked))
+    }
+
     fn valid(&self) -> bool {
         if !identifier(&self.id)
             || !label(&self.label, 72)
             || self.unit.as_ref().is_some_and(|unit| !label(unit, 16))
+        {
+            return false;
+        }
+        if self.local_default.as_ref().is_some_and(|value| {
+            self.metric.is_some() || matches!(self.kind, Kind::Reading | Kind::Action) || !self.accepts(value)
+        }) || (self.metric.is_some() && self.kind != Kind::Reading)
+            || (self.kind != Kind::Range && (self.minimum_control.is_some() || self.maximum_control.is_some()))
+            || (self.kind == Kind::Curve) != self.curve.is_some()
+            || (self.kind == Kind::Palette) != self.palette.is_some()
+            || self.curve.as_ref().is_some_and(|curve| !curve.valid())
+            || self.palette.as_ref().is_some_and(|palette| {
+                palette.min_colors == 0 || palette.min_colors > palette.max_colors
+                    || palette.max_colors > 16
+            })
         {
             return false;
         }
@@ -279,6 +420,13 @@ impl Control {
             Kind::Range => value
                 .as_i64()
                 .is_some_and(|n| self.ranges.iter().any(|range| range.contains(n))),
+            Kind::Curve => self.curve.as_ref().zip(value.as_array())
+                .is_some_and(|(curve, values)| curve.accepts(values)),
+            Kind::Color => color(value),
+            Kind::Palette => self.palette.as_ref().zip(value.as_array()).is_some_and(|(palette, values)| {
+                (palette.min_colors..=palette.max_colors).contains(&values.len()) && values.iter().all(color)
+            }),
+            Kind::Action => value.is_null(),
             Kind::Reading => {
                 value.as_i64().is_some()
                     || value.as_bool().is_some()
@@ -365,17 +513,15 @@ impl Manifest {
                 || !models.insert(&model.id)
                 || !label(&model.name, 72)
                 || probe.is_some_and(|id| !probes.contains(id))
-                || !(1..=12).contains(&model.interfaces.len())
+                || model.interfaces.len() > 12
+                || (model.interfaces.is_empty() && model.ble_gatt.is_none() && model.system.is_none() && model.local_http.is_none() && model.serial.is_none())
+                || (model.interfaces.is_empty() && (!model.reports.is_empty() || probe.is_some()))
+                || model.ble_gatt.as_ref().is_some_and(|gatt| !gatt.valid())
+                || model.serial.as_ref().is_some_and(|serial| !serial.valid(model))
+                || model.local_http.as_ref().is_some_and(|http| !http.valid(model, &self.extensions.settings))
                 || !model.interfaces.iter().all(|s| {
-                    let reports_allowed = |reports| s.valid(reports);
-                    let probe_allowed = self
-                        .probes
-                        .iter()
-                        .find(|rule| Some(rule.id.as_str()) == probe)
-                        .is_none_or(|rule| reports_allowed(&rule.reports));
                     let overlaps = |other: &Selector| s.matches(other) || other.matches(s);
-                    if !s.valid(&model.reports)
-                        || !probe_allowed
+                    if !s.valid()
                         || !interfaces.insert(s)
                         || selectors.iter().any(|(other, previous)| {
                             overlaps(other) && (probe.is_none() || probe != *previous)
@@ -392,8 +538,16 @@ impl Manifest {
                 })
                 || model.reports.len() > 48
                 || !model.reports.iter().all(Report::valid)
-                || model.controls.len() > 32
-                || (!model.controls.is_empty() && model.reports.is_empty())
+                || model.system.as_ref().is_some_and(|system| !system.valid(model))
+                || model.ticks.len() > 4
+                || model.ticks.contains_key("default")
+                || model.tasks().any(|(id, tick)| !identifier(id) || !tick.valid(model)
+                    || (model.interfaces.is_empty() && model.ble_gatt.is_none() && model.system.is_none() && model.local_http.is_none() && model.serial.is_none()))
+                || model.tasks().flat_map(|(_, tick)| &tick.writes)
+                    .any(|control| model.tasks().filter(|(_, tick)| tick.writes.contains(control)).count() > 1)
+                || model.controls.len() > 128
+                || (!model.controls.is_empty() && model.controls.iter().all(|c| c.kind == Kind::Action))
+                || (!model.controls.is_empty() && !model.interfaces.is_empty() && model.reports.is_empty())
             {
                 return Err(invalid(&format!(
                     "devices.{} 的设备接口或报文声明无效。",
@@ -405,7 +559,9 @@ impl Manifest {
             if !model
                 .controls
                 .iter()
-                .all(|c| c.valid() && controls.insert(&c.id))
+                .all(|c| c.valid() && controls.insert(&c.id)
+                    && c.valid_bounds(&model.controls)
+                    && c.valid_configuration(&model.controls))
             {
                 return Err(invalid(&format!(
                     "devices.{}.controls 的控件声明无效。",
@@ -469,7 +625,10 @@ fn manifest_error(error: serde_json::Error) -> Error {
 impl Package {
     pub fn parse(bytes: &[u8], host_version: Option<&semver::Version>) -> Result<Self> {
         let package = Self::decode(bytes, host_version)?;
-        Guest::new(&package.adapter)?;
+        let guest = Guest::new(&package.adapter)?;
+        if package.manifest.devices.iter().any(|model| model.tasks().next().is_some()) && guest.tick.is_none() {
+            return Err(invalid("声明后台周期的适配器必须导出 plugin_tick_v2。"));
+        }
         Ok(package)
     }
 
@@ -522,6 +681,27 @@ impl Package {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type", deny_unknown_fields)]
 pub enum Step {
+    SerialExchange {
+        channel: String,
+        #[serde(default)]
+        data: Vec<u8>,
+    },
+    LocalHttpExchange {
+        channel: String,
+        #[serde(default)]
+        data: Vec<u8>,
+    },
+    SystemExchange {
+        channel: String,
+        value: Value,
+    },
+    GattExchange {
+        channel: String,
+        #[serde(default)]
+        data: Vec<u8>,
+        #[serde(default, rename = "afterWrite")]
+        after_write: bool,
+    },
     Exchange {
         direction: Direction,
         id: u8,
@@ -551,6 +731,7 @@ pub struct Guest {
     store: Store<StoreLimits>,
     memory: wasmi::Memory,
     step: wasmi::TypedFunc<i32, i32>,
+    tick: Option<wasmi::TypedFunc<i32, i32>>,
     pointer: usize,
 }
 fn runtime_error() -> Error {
@@ -597,17 +778,27 @@ impl Guest {
         let step = instance
             .get_typed_func::<i32, i32>(&store, "plugin_step_v1")
             .map_err(|_| runtime_error())?;
+        let tick = instance.get_typed_func::<i32, i32>(&store, "plugin_tick_v2").ok();
         Ok(Self {
             store,
             memory,
             step,
+            tick,
             pointer,
         })
     }
     pub fn step(&mut self, input: &impl Serialize) -> Result<Step> {
         self.invoke(input)
     }
+    pub fn tick(&mut self, input: &crate::automation::TickRequest<'_>) -> Result<Option<crate::automation::TickTarget>> {
+        self.call(self.tick.ok_or_else(runtime_error)?, input)
+    }
+
     pub fn invoke<T: serde::de::DeserializeOwned>(&mut self, input: &impl Serialize) -> Result<T> {
+        self.call(self.step, input)
+    }
+
+    fn call<T: serde::de::DeserializeOwned>(&mut self, entry: wasmi::TypedFunc<i32, i32>, input: &impl Serialize) -> Result<T> {
         let input = serde_json::to_vec(input).map_err(|_| runtime_error())?;
         if input.len() > MAX_MESSAGE {
             return Err(runtime_error());
@@ -619,8 +810,7 @@ impl Guest {
             .set_fuel(1_000_000)
             .map_err(|_| runtime_error())?;
         let size = usize::try_from(
-            self.step
-                .call(&mut self.store, input.len() as i32)
+            entry.call(&mut self.store, input.len() as i32)
                 .map_err(|_| runtime_error())?,
         )
         .map_err(|_| runtime_error())?;
@@ -658,6 +848,31 @@ mod tests {
     }
 
     #[test]
+    fn compound_values_reject_invalid_lengths_steps_and_order() {
+        let mut base = manifest(0xff00, 1);
+        base["devices"][0]["controls"] = json!([
+            {"id":"maximum","label":"Maximum","kind":"range","ranges":[{"min":0,"max":100,"step":5}]},
+            {"id":"curve","label":"Curve","kind":"curve","curve":{"x":[20,30,40],"maximumControl":"maximum",
+             "y":{"min":0,"max":100,"step":5},"monotonic":"increasing"}},
+            {"id":"palette","label":"Palette","kind":"palette","palette":{"minColors":1,"maxColors":2}},
+            {"id":"reset","label":"Reset","kind":"action"}
+        ]);
+        let parse = |raw: &Value| Package::read_manifest(raw.to_string().as_bytes(), None);
+        let valid = parse(&base).unwrap();
+        let controls = &valid.devices[0].controls;
+        assert!(controls[1].accepts(&json!([0, 25, 100])));
+        assert!(!controls[1].accepts(&json!([0, 24, 100])));
+        assert!(!controls[1].accepts(&json!([0, 50, 25])));
+        assert!(!controls[1].accepts(&json!([0, 25])));
+        assert!(controls[2].accepts(&json!(["#70bcff", "#ffff00"])));
+        assert!(!controls[2].accepts(&json!(["#BAD"])));
+        assert!(!controls[2].accepts(&json!(["#000000", "#000000", "#000000"])));
+        assert!(controls[3].accepts(&Value::Null) && !controls[3].accepts(&Value::Bool(true)));
+        base["devices"][0]["controls"][1]["curve"]["maximumControl"] = json!("unknown");
+        assert!(parse(&base).is_err());
+    }
+
+    #[test]
     fn accepts_generic_hid_reports_and_rejects_standard_input() {
         for (page, usage) in [
             (1, 0),
@@ -668,6 +883,7 @@ mod tests {
             (0x59, 1),
             (0x84, 4),
             (0xff00, 1),
+            (0xff00, 0),
         ] {
             let manifest =
                 Package::read_manifest(manifest(page, usage).to_string().as_bytes(), None).unwrap();
@@ -681,7 +897,6 @@ mod tests {
             (1, 7),
             (7, 4),
             (0x13, 1),
-            (0xff00, 0),
         ] {
             assert!(
                 Package::read_manifest(manifest(page, usage).to_string().as_bytes(), None).is_err()
@@ -690,12 +905,12 @@ mod tests {
     }
 
     #[test]
-    fn restricted_sends_require_prefix_even_in_read_queries_and_shared_profiles() {
+    fn restricted_reports_allow_optional_prefix_in_read_queries_and_shared_profiles() {
         let mut data = manifest(0x0c, 1);
         let reports = data["devices"][0]["reports"].as_array_mut().unwrap();
         reports[1]["prefix"] = json!([]);
         reports[1]["operations"] = json!(["read"]);
-        assert!(Package::read_manifest(data.to_string().as_bytes(), None).is_err());
+        assert!(Package::read_manifest(data.to_string().as_bytes(), None).is_ok());
         let reports = data["devices"][0]
             .as_object_mut()
             .unwrap()
@@ -703,7 +918,7 @@ mod tests {
             .unwrap();
         data["devices"][0]["reportProfile"] = json!("shared");
         data["reportProfiles"] = json!({"shared": reports});
-        assert!(Package::read_manifest(data.to_string().as_bytes(), None).is_err());
+        assert!(Package::read_manifest(data.to_string().as_bytes(), None).is_ok());
         data["reportProfiles"]["shared"][1]["prefix"] = json!([42]);
         assert!(Package::read_manifest(data.to_string().as_bytes(), None).is_ok());
     }

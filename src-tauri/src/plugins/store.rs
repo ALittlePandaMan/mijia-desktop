@@ -269,6 +269,27 @@ impl Store {
             }
         }
     }
+    pub fn local_value(&self, plugin: &str, card: &str, control: &package::Control) -> Option<serde_json::Value> {
+        let fallback = control.local_default.as_ref()?;
+        let key = format!("{card}/{}", control.id);
+        Some(self.slot(plugin)?.values.get(&key).filter(|value| control.accepts(value)).unwrap_or(fallback).clone())
+    }
+
+    pub fn set_local_value(&mut self, plugin: &str, digest: &str, card: &str, control: &package::Control, value: serde_json::Value) -> Result<()> {
+        if control.local_default.is_none() || !control.accepts(&value) {
+            return Err(invalid("外设配置值超出声明范围。"));
+        }
+        let mut slots = self.slots.clone();
+        let slot = slots.get_mut(plugin).filter(|slot| slot.enabled && slot.current.digest() == digest).ok_or_else(storage)?;
+        let key = format!("{card}/{}", control.id);
+        if !slot.values.contains_key(&key)
+            && slot.values.keys().filter(|key| key.starts_with(super::PERIPHERAL_CARD_PREFIX)).count() >= 256 {
+            return Err(invalid("插件的外设配置数量已达上限。"));
+        }
+        slot.values.insert(key, value);
+        self.save(slots)
+    }
+
     pub fn settings(&self, id: &str) -> BTreeMap<String, serde_json::Value> {
         let mut out = BTreeMap::new();
         if let (Some(ext), Some(slot)) = (self.manifest(id).map(|m| &m.extensions), self.slot(id)) {
@@ -366,10 +387,11 @@ impl Store {
         };
         for file in files.flatten() {
             let name = file.file_name();
-            let Some(digest) = name.to_str().and_then(|name| name.strip_suffix(".zip")) else {
-                continue;
-            };
-            if digest_valid(digest) && !live.contains(digest) {
+            let Some(name) = name.to_str() else { continue; };
+            let expired_archive = name.strip_suffix(".zip")
+                .is_some_and(|digest| digest_valid(digest) && !live.contains(digest));
+            let retired_profile = name.strip_suffix(".system-review").is_some_and(digest_valid);
+            if expired_archive || retired_profile {
                 let _ = fs::remove_file(file.path());
             }
         }
@@ -435,9 +457,14 @@ impl Store {
         let previous = slots.get(&id).filter(|_| self.manifests.contains_key(&id)).map(|slot| slot.current.clone());
         // Upgrades always require a fresh enable.
         let mut values = slots.get(&id).map(|slot| slot.values.clone()).unwrap_or_default();
-        values.retain(|key, value| package.manifest.extensions.settings.iter().any(|setting| {
-            setting.id == *key && setting.spec.accepts(value)
-        }));
+        values.retain(|key, value| {
+            // A binding authorizes an endpoint described by this exact installed package.
+            !package.manifest.devices.iter().any(|model| {
+                model.local_http.as_ref().is_some_and(|http| http.address_setting == *key)
+            }) && package.manifest.extensions.settings.iter().any(|setting| {
+                setting.id == *key && setting.spec.accepts(value)
+            })
+        });
         let secret_keys = slots.get(&id).zip(self.manifest(&id)).map_or_else(BTreeMap::new, |(slot, old)| {
             retained_secrets(slot, old, &package.manifest, &origin, mode)
         });
@@ -485,6 +512,11 @@ impl Store {
         let package = self.load(id, &previous)?;
         super::package::Guest::new(&package.adapter)?;
         slot.secret_keys.clear();
+        for model in &package.manifest.devices {
+            if let Some(http) = &model.local_http {
+                slot.values.remove(&http.address_setting);
+            }
+        }
         slot.current = previous;
         slot.enabled = false;
         self.save(slots)?;

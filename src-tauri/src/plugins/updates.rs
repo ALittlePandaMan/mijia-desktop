@@ -96,6 +96,7 @@ pub(super) struct History {
 pub(super) struct VersionPlan {
     target: Target,
     selected: github::Version,
+    pub catalog_pin: Option<github::Entry>,
     history: bool,
 }
 
@@ -306,6 +307,7 @@ impl PluginHost {
         let plan = VersionPlan {
             target,
             selected: version,
+            catalog_pin: pinned,
             history,
         };
         self.preview(

@@ -27,3 +27,5 @@ playwright-report/
 
 *.dpapi
 app-settings-v1.json
+/src-tauri/hardware-sidecar/
+/src-tauri/hardware-broker/target/

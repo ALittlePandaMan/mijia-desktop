@@ -3,21 +3,55 @@ import {pluginDigest,type AssetRef,type DeviceView,type Extensions} from './plug
 import {pluginEndpointModel} from './peripheral-model';
 import {PropertyOperations,type PropertyReply} from './property-operations';
 import type {Json} from './types';
+import type {CompositeControl} from './ui/plugin-controls';
 import {showToast} from './ui/toast';
+
+function equalControlValue(a:Json|undefined,b:Json):boolean {
+ return a===b||Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,index)=>value===b[index]);
+}
 
 export interface PluginReport {
  direction:'getFeature'|'setFeature'|'input'|'output';
  id:number;length:number;operations:('read'|'write')[];prefix?:number[];
 }
-export interface PluginControl {
- id:string;label:string;kind:'switch'|'enum'|'range'|'reading';unit?:string;
+export interface PluginControl extends CompositeControl {
+ kind:'switch'|'enum'|'range'|'reading'|'curve'|'color'|'palette'|'action';
+ minimumControl?:string;maximumControl?:string;configuration?:string[];readOnly?:boolean;
  ranges?:{min:number;max:number;step:number}[];options?:{label:string;value:number}[];
+}
+export function boundControlIds(control:PluginControl):string[]{
+ return [...new Set([control.minimumControl,control.maximumControl??control.curve?.maximumControl]
+  .filter((id):id is string=>id!==undefined))];
+}
+
+export function declaredRanges(control:PluginControl, display:(id:string)=>Json|undefined, minimum=-Infinity){
+ const lower=control.minimumControl?display(control.minimumControl):-Infinity;
+ const upper=control.maximumControl?display(control.maximumControl):Infinity;
+ if(typeof lower!=='number'||typeof upper!=='number'||lower>upper)return [];
+ return (control.ranges??[]).flatMap(range=>{
+  const min=range.min+Math.ceil((Math.max(range.min,minimum,lower)-range.min)/range.step)*range.step;
+  const max=range.min+Math.floor((Math.min(range.max,upper)-range.min)/range.step)*range.step;
+  return min<=max?[{...range,min,max}]:[];
+ });
+}
+
+export interface PluginTick {
+ label:string;intervalMs:number;reads:string[];writes:string[];stopOn?:string[];
+ guard?:{control:string;value:Json};replyOnly?:boolean;afterControl?:string;
 }
 export interface PluginModel {
  view?:DeviceView; artwork?:AssetRef;
  id:string;name:string;interfaces:{vendorId:number;productId:number;usagePage:number;usage:number;productName?:string}[];
  reports:PluginReport[];controls:PluginControl[];probe?:string;
+ tick?:PluginTick;ticks?:Record<string,PluginTick>;
+ system?:unknown;authorizationControls?:string[];
  deviceType?:'mouse'|'keyboard'|'controller'|'audio'|'keypad'|'ups'|'other';connection?:'usb'|'receiver'|'bluetooth';bluetoothNames?:string[];
+}
+export function pluginTasks(model:PluginModel):[string,PluginTick][] {
+ return [...(model.tick?[['default',model.tick] as [string,PluginTick]]:[]),...Object.entries(model.ticks??{})];
+}
+export function internalAutomationControl(model:PluginModel,id:string):boolean {
+ return pluginTasks(model).some(([,tick])=>tick.replyOnly&&tick.writes.includes(id));
 }
 interface Manifest {
  extensions?:Extensions;
@@ -35,7 +69,7 @@ function bindViews(list:InstalledList):InstalledList {
  return list;
 }
 interface InstalledList {installed:InstalledPlugin[];broken:{id:string;issue:{kind:string;message:string}}[]}
-export interface PluginPreview {id:string;manifest:Manifest;origin:Origin;confirmation?:string|null;restrictedHid?:boolean}
+export interface PluginPreview {id:string;manifest:Manifest;origin:Origin;confirmation?:string|null;restrictedHid?:boolean;bleGattWrite?:boolean;systemAccess?:boolean}
 export interface PluginDirectoryEntry {iconPng?:string;id:string;name:string;repo:string;tag:string;version:string;digest:string;description?:string;category?:string}
 export interface PluginReleaseVersion {tag:string;version:string}
 interface PluginUpdate {id:string;installedDigest:string;latest:PluginReleaseVersion}
@@ -45,9 +79,9 @@ interface VersionSelection {
 }
 interface UpdateDialog extends VersionSelection {plugin:InstalledPlugin;focusKey:string}
 interface InstallDialog extends VersionSelection {
- entry?:PluginDirectoryEntry;preview?:PluginPreview;focusKey:string;step:'select'|'risk'|'type';typed:string;
+ entry?:PluginDirectoryEntry;preview?:PluginPreview;focusKey:string;step:'select'|'risk'|'type';typed:string;updating?:boolean;
 }
-export interface PluginEndpoint {id:string;cardId?:string;pluginId:string;modelId:string;bluetooth?:boolean}
+export interface PluginEndpoint {id:string;cardId?:string;pluginId:string;modelId:string;bluetooth?:boolean;systemBroker?:boolean;systemAccess?:{read:string[];write:string[];authorize?:string[]}}
 export const isPeripheralCardId=(id:string)=>/^@peripheral:[a-f0-9]{64}$/.test(id);
 interface Observation {value:Json;options:number[]|null;scope?:string}
 interface PluginSubmission {scope:string}
@@ -65,7 +99,129 @@ export class PeripheralControls {
  private readonly submissionWaiters=new Set<()=>void>();
  private dpiRemoval?:{stage:number;remaining:number};
  private serial:Promise<unknown>=Promise.resolve();
+ private actions=new Set<string>();
+ actionPending(id:string){return this.actions.has(id);}
+ trigger(control:PluginControl){
+  const id=control.id,rule=this.model.view?.rules[id];
+  if(control.kind!=='action'||this.needsHardwareAuthorization(id)||this.disposed||this.offline||!this.observed.size||this.actions.has(id)||
+   rule&&!this.allowed(id,this.display(rule.source)))return;
+  const prerequisites=(control.configuration??[]).flatMap(key=>{
+   const state=this.operations.get(key);
+   return state?.pending?[{key,revision:state.revision}]:[];
+  });
+  const prepared=()=>{
+   if(this.disposed)return false;
+   let waiting=false;
+   for(const {key,revision} of prerequisites){
+    const state=this.operations.get(key);
+    if(!state||state.revision!==revision||state.outcome==='rejected')return false;
+    if(this.submitted.get(key)?.revision!==revision){
+     if(!state.pending)return false;
+     waiting=true;
+    }
+   }
+   return waiting?undefined:true;
+  };
+  this.actions.add(id);this.changed();
+  void this.awaitSubmission(prepared).then(async ready=>{
+   if(!ready)return;
+   const queued=this.serial.then(async()=>{
+    if(!prepared()||this.offline||rule&&!this.allowed(id,this.display(rule.source)))return;
+    this.stopTasksFor(id);
+    await this.call({type:'write',deviceId:this.id,controlId:id,value:null});
+   }).catch(()=>{});
+   this.serial=queued;
+   await queued;
+  }).finally(()=>{
+   this.actions.delete(id);
+   if(!this.disposed)this.changed();
+  });
+ }
  private disposed=false;
+ hardwareAuthorized=false;
+ needsHardwareAuthorization(id:string){return !this.hardwareAuthorized&&!!this.model.authorizationControls?.includes(id);}
+
+ hardwareBusy=false;
+ hardwareError='';
+ async authorizeHardware(){
+  if(this.disposed||this.hardwareBusy)return;
+  this.hardwareBusy=true;this.hardwareError='';this.changed();
+  try{
+   await this.call({type:'authorizeSystem',deviceId:this.id});
+   if(!this.disposed){this.hardwareAuthorized=true;void this.loadDetail();}
+  }catch(error){
+   if(!this.disposed)this.hardwareError=message(error);
+  }finally{
+   this.hardwareBusy=false;
+   if(!this.disposed)this.changed();
+  }
+ }
+ private activeTasks=new Set<string>();
+ private busyTasks=new Set<string>();
+ get automationActive(){return this.taskActive('default');}
+ get automationBusy(){return this.taskBusy('default');}
+ taskActive(id:string){return this.activeTasks.has(id);}
+ taskBusy(id:string){return this.busyTasks.has(id);}
+ private automationTimer?:ReturnType<typeof setTimeout>;
+ private observingAutomation=false;
+ private automationRevision=0;
+ private taskRevisions=new Map<string,number>();
+ async setAutomation(active:boolean,id='default'){
+  const task=pluginTasks(this.model).find(([key])=>key===id)?.[1];
+  if(this.disposed||this.taskBusy(id)||!task||active&&task.writes.some(control=>this.needsHardwareAuthorization(control)))return;
+  const revision=(this.taskRevisions.get(id)??0)+1;
+  this.taskRevisions.set(id,revision);this.automationRevision++;
+  this.busyTasks.add(id);this.changed();
+  try{
+   const confirmed=await this.call<boolean>({type:'setAutomation',deviceId:this.id,active,
+    ...(id==='default'?{}:{taskId:id})});
+   if(!this.disposed&&revision===this.taskRevisions.get(id)){
+    if(confirmed)this.activeTasks.add(id);else this.activeTasks.delete(id);
+   }
+  }catch{}finally{
+   this.busyTasks.delete(id);
+   if(!this.disposed){this.changed();this.scheduleAutomationCheck();}
+  }
+ }
+ observeAutomation(observe:boolean){
+  if(this.observingAutomation!==observe)this.automationRevision++;
+  this.observingAutomation=observe;
+  clearTimeout(this.automationTimer);
+  if(observe&&pluginTasks(this.model).length)void this.checkAutomation();
+ }
+ private async checkAutomation(){
+  const revision=this.automationRevision;
+  try{
+   const states=await Promise.all(pluginTasks(this.model).filter(([id])=>!this.taskBusy(id))
+    .map(async ([id])=>[id,await this.call<boolean>({type:'automationStatus',deviceId:this.id,
+     ...(id==='default'?{}:{taskId:id})})] as const));
+   if(this.disposed||!this.observingAutomation||revision!==this.automationRevision)return;
+   let changed=false;
+   for(const [id,active] of states){
+    if(this.taskActive(id)===active)continue;
+    if(active)this.activeTasks.add(id);else this.activeTasks.delete(id);
+    changed=true;
+   }
+   if(changed)this.changed();
+   if(this.activeTasks.size)void this.load('summary',true);
+  }catch{}finally{this.scheduleAutomationCheck();}
+ }
+ private scheduleAutomationCheck(){
+  clearTimeout(this.automationTimer);
+  if(this.observingAutomation&&this.activeTasks.size&&!this.disposed){
+   const intervals=pluginTasks(this.model).filter(([id])=>this.taskActive(id)).map(([,task])=>task.intervalMs);
+   this.automationTimer=setTimeout(()=>void this.checkAutomation(),Math.max(2000,Math.min(...intervals)));
+  }
+ }
+ private stopTasksFor(control:string){
+  for(const [id,task] of pluginTasks(this.model)){
+   if(!(task.stopOn?.includes(control)||task.writes.includes(control)))continue;
+   this.activeTasks.delete(id);
+   this.taskRevisions.set(id,(this.taskRevisions.get(id)??0)+1);
+   this.automationRevision++;
+  }
+  this.scheduleAutomationCheck();
+ }
  private loading?:Promise<void>;
  private readonly queuedReads=new Set<string>();
  private readonly quietReads=new Set<string>();
@@ -80,10 +236,10 @@ export class PeripheralControls {
  private readonly operations:PropertyOperations;
 
  constructor(readonly model:PluginModel,private readonly id:string,private readonly call:PluginTransport,private readonly changed:()=>void,summaryOnly=false){
-  const ids=model.controls.map(control=>control.id);
+  const ids=model.controls.filter(control=>control.kind!=='action'&&!internalAutomationControl(model,control.id)).map(control=>control.id);
   const summary=[model.view?.connection,model.view?.battery,...(model.view?.summary??[])].filter((id):id is string=>id!==undefined);
   this.summaryControls=summaryOnly?(summary.length?[...new Set(summary)]:ids.slice(0,1)):ids;
-  this.hasSettings=ids.some(id=>id!==this.link&&id!==model.view?.battery);
+  this.hasSettings=model.controls.some(control=>control.id!==this.link&&control.id!==model.view?.battery);
   this.operations=new PropertyOperations((key,value)=>this.submit(key,value),(key,target)=>this.confirm(key,target),()=>{
    this.notifySubmission();changed();
   });
@@ -105,6 +261,11 @@ export class PeripheralControls {
  get needsConnectionCheck(){
   const key=this.model.view?.readiness;
   return this.initialReadComplete&&!this.loading&&!this.detailTask&&(!this.observed.size||this.offline||!!key&&!this.observed.has(key));
+ }
+ controlObservation(id:string){
+  if(!this.model.view?.rules[id]?.scoped)return this.observed.get(id);
+  const key=this.scopedKey(id);
+  return key?this.scopedReadings.get(key)?.get(id):undefined;
  }
  display(id:string):Json|undefined{
   const cell=this.operations.get(id);
@@ -177,7 +338,7 @@ export class PeripheralControls {
  }
  load(scope:'summary'|'all'='all',quiet=false):Promise<void>{
   if(this.disposed)return Promise.resolve();
-  const keys=scope==='summary'?this.summaryControls:this.model.controls.map(control=>control.id);
+  const keys=scope==='summary'?this.summaryControls:this.model.controls.filter(control=>control.kind!=='action'&&!internalAutomationControl(this.model,control.id)).map(control=>control.id);
   const ordered=new Set<string>();
   const add=(key:string)=>{if(ordered.has(key))return;const rule=this.model.view?.rules[key];if(rule)add(rule.source);ordered.add(key);};
   if(this.link)add(this.link);
@@ -250,15 +411,20 @@ export class PeripheralControls {
   const id=control.id,current=this.display(id);
   const rule=this.model.view?.rules[id],scope=this.scopedKey(id);
   const observed=scope?this.scopedReadings.get(scope)?.get(id):this.observed.get(id);
-  if(this.disposed||this.offline||control.kind==='reading'||current===value||
+  if(this.disposed||this.offline||control.readOnly||this.needsHardwareAuthorization(id)||control.kind==='reading'||control.kind==='action'||equalControlValue(current,value)||
    rule&&!this.allowed(id,this.display(rule.source))||
+   internalAutomationControl(this.model,id)||
    control.kind==='enum'&&observed?.options&&(typeof value!=='number'||!observed.options.includes(value))||
    (!rule?.scoped && (!observed||current===undefined)))return;
+  if(control.kind==='range'&&boundControlIds(control).length&&
+   (typeof value!=='number'||!declaredRanges(control,id=>this.display(id)).some(range=>
+    value>=range.min&&value<=range.max&&(value-range.min)%range.step===0)))return;
   if(id===this.stages?.count){
    if(!this.canChangeDpiStageList)return;
    this.dpiRemoval=undefined;
   }else if(this.dpiStageListUpdating&&(id===this.stages?.value||this.stageKey(id)))return;
-  const dependencies=rule?[rule.source]:[];
+  this.stopTasksFor(id);
+  const dependencies=[...new Set([...(rule?[rule.source]:[]),...boundControlIds(control)])];
   const pending=dependencies.flatMap(key=>{
    const revision=this.operations.get(key);
    return revision?.pending?[{key,revision:revision.revision}]:[];
@@ -273,7 +439,7 @@ export class PeripheralControls {
  }
  numericDraft(id:string){return this.drafts.get(id);}
  setNumericDraft(id:string,value:string|undefined){if(value===undefined)this.drafts.delete(id);else this.drafts.set(id,value);}
- dispose(){this.disposed=true;this.cancelDetailLoad();this.operations.reset();this.notifySubmission();this.observed.clear();this.revisions.clear();this.drafts.clear();this.queuedReads.clear();this.quietReads.clear();this.scopedReadings.clear();this.submitted.clear();}
+ dispose(){this.disposed=true;this.observeAutomation(false);this.cancelDetailLoad();this.operations.reset();this.notifySubmission();this.observed.clear();this.revisions.clear();this.drafts.clear();this.queuedReads.clear();this.quietReads.clear();this.scopedReadings.clear();this.submitted.clear();}
  private notifySubmission(){for(const notify of this.submissionWaiters)notify();}
  private submissionReady(id:string,revision:number):boolean|undefined{
   const current=this.operations.get(id);
@@ -290,9 +456,12 @@ export class PeripheralControls {
   return waiting?undefined:true;
  }
  private waitForSubmission(id:string,revision:number):Promise<boolean>{
+  return this.awaitSubmission(()=>this.submissionReady(id,revision));
+ }
+ private awaitSubmission(check:()=>boolean|undefined):Promise<boolean>{
   return new Promise(resolve=>{
    const notify=()=>{
-    const state=this.submissionReady(id,revision);
+    const state=check();
     if(state===undefined)return;
     this.submissionWaiters.delete(notify);
     resolve(state);
@@ -313,6 +482,22 @@ export class PeripheralControls {
     const receipt=await this.call<PluginSubmission|null>({type:'write',deviceId:this.id,
      controlId:removal?this.stages!.remove:id,value:removal?removal.stage:value});
     this.submitted.set(id,{revision,scope:receipt?.scope});
+    // A linked action consumes the configuration only after its local write was accepted.
+    const item=this.model.view?.sections?.flatMap(section=>section.items).find(item=>item.controls[0]===id);
+    if(item && !this.disposed && this.operations.get(id)?.revision===revision){
+     const task=item.taskOption;
+     if(task && this.taskActive(task.id)!==(value===task.value)){
+      await this.setAutomation(value===task.value,task.id);
+     }
+     if(item.applyAction && value!==task?.value && !this.disposed){
+      const action=this.model.controls.find(c=>c.id===item.applyAction && c.kind==='action');
+      const rule=action&&this.model.view?.rules[action.id];
+      if(action && !this.needsHardwareAuthorization(action.id) && (!rule||this.allowed(action.id,this.display(rule.source)))){
+       this.stopTasksFor(action.id);
+       await this.call({type:'write',deviceId:this.id,controlId:action.id,value:null});
+      }
+     }
+    }
    }catch{this.operations.reject(id,revision);return rejection();}
    this.notifySubmission();
    return {outcome:'pending',message:''} satisfies PropertyReply;
@@ -329,7 +514,14 @@ export class PeripheralControls {
   const effect=this.scopedKey(id,true);
   if(rule?.scoped && (!effect||effect!==this.scopedKey(id)||!this.allowed(id,this.display(rule.source))))return;
   this.revisions.set(id,version);
-  const reading=await this.call<Observation>({type:'read',deviceId:this.id,controlId:id});
+  let reading:Observation;
+  try{reading=await this.call<Observation>({type:'read',deviceId:this.id,controlId:id});}
+  catch(error){
+   if(!this.disposed&&this.hardwareAuthorized&&(error as {kind?:string})?.kind==='pluginHardwareAuthorization'){
+    this.hardwareAuthorized=false;this.changed();
+   }
+   throw error;
+  }
   if(this.disposed||epoch!==this.observationEpoch||version!==this.revisions.get(id)||started!==this.operations.get(id)?.revision||
    this.stageKey(id)&&(this.dpiStageListUpdating||stageRevision!==this.operations.get(this.stages?.count??'')?.revision)||
    rule?.scoped&&(effect!==this.scopedKey(id,true)||effect!==this.scopedKey(id)))return;
@@ -371,14 +563,14 @@ export class PeripheralControls {
   const reading=await this.read(id,undefined,scope);
   if(!reading)return {outcome:'pending',message:''};
   const actual=reading.value;
-  if(actual===target){
+  if(equalControlValue(actual,target)){
    const dependent=this.dependencies(id);
    for(const key of dependent){
     if(!this.model.controls.some(control=>control.id===key)||this.operations.get(key)?.pending)continue;
     void this.read(key).catch(()=>{});
    }
   }
-  return {outcome:actual===target?'confirmed':'pending',actual,message:''};
+  return {outcome:equalControlValue(actual,target)?'confirmed':'pending',actual,message:''};
  }
 }
 
@@ -425,9 +617,16 @@ export class PluginsController {
  get enabledPlugins(){return this.installed.installed.filter(plugin=>plugin.enabled);}
  setDetail(id?:string){
   if(this.detailId===id)return;
-  if(this.detailId)this.sessions.get(this.detailId)?.stopDetailReads();
+  if(this.detailId){
+   const previous=this.sessions.get(this.detailId);
+   previous?.stopDetailReads();previous?.observeAutomation(false);
+  }
   this.detailId=id;
-  if(id)void this.sessions.get(id)?.loadDetail(true).then(()=>this.scheduleLinkCheck());
+  if(id){
+   const current=this.sessions.get(id);
+   current?.observeAutomation(true);
+   void current?.loadDetail(true).then(()=>this.scheduleLinkCheck());
+  }
  }
  setPaused(paused:boolean){
   if(this.paused===paused)return;
@@ -542,6 +741,11 @@ export class PluginsController {
    try{
     const preview=await send<PluginPreview>({type:'previewVersion',id,tag,history:dialog.history});
     if(this.updateDialog!==dialog)return;
+    if(preview.confirmation){
+     this.updateDialog=undefined;
+     this.installDialog={preview,focusKey:dialog.focusKey,step:'risk',typed:'',history:false,updating:true};
+     return;
+    }
     this.acceptInstalled(await send<InstalledList>({type:'install',previewId:preview.id}));
     this.clearDevices(id);
     this.updates.delete(id);
@@ -620,6 +824,7 @@ export class PluginsController {
   await this.manage(async send=>{
    await send({type:'configure',id:plugin.manifest.id,digest:pluginDigest(plugin),key,value});
    this.acceptInstalled(await send<InstalledList>({type:'list'}));
+   void this.scan();
   });
  }
  actionResults=new Map<string,Json>();
@@ -726,6 +931,10 @@ export class PluginsController {
     this.acceptInstalled(await send<InstalledList>({type:'install',previewId:preview.id,
      confirmation:dialog.step==='type'?dialog.typed:undefined}));
     this.clearDevices(preview.manifest.id);
+    if(dialog.updating){
+     this.updates.delete(preview.manifest.id);
+     void this.refreshUpdateAfterInstall(send,preview.manifest.id);
+    }
     if(this.installDialog===dialog){
      this.installDialog=undefined;
      this.tab='installed';
@@ -842,10 +1051,13 @@ export class PluginsController {
    }
    for(const {device,model} of matches){
     const existing=this.sessions.get(device.id);
-    if(existing){
+    const accessChanged=existing&&device.systemAccess&&JSON.stringify(existing.model.controls.map(({id,readOnly})=>[id,readOnly]))!==
+     JSON.stringify(model.controls.map(({id,readOnly})=>[id,readOnly]));
+    if(existing&&!accessChanged){
      if(device.bluetooth)void (device.id===this.detailId?existing.loadDetail():existing.load('summary'));
      continue;
     }
+    existing?.dispose();
     const controls=new PeripheralControls(model,device.id,send,()=>{
      if(this.current(token)&&this.sessions.get(device.id)===controls&&this.surface?.kind==='room'){
       this.changed();

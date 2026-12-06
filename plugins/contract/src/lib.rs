@@ -1,6 +1,11 @@
 mod assets;
+pub mod automation;
+pub mod gatt;
+pub mod local_http;
 pub mod extensions;
 pub mod package;
+pub mod serial;
+pub mod system;
 
 pub use assets::MAX_IMAGE;
 

@@ -8,10 +8,11 @@ pub(super) struct Peripheral {
     pub connected: bool,
     pub battery: Option<u8>,
     pub low_energy: bool,
+    pub paired: bool,
 }
 
 #[cfg(not(windows))]
-pub(super) async fn enumerate(_: &CancellationToken) -> Vec<Peripheral> {
+pub(super) async fn enumerate(_: &CancellationToken, _: bool) -> Vec<Peripheral> {
     Vec::new()
 }
 
@@ -58,34 +59,39 @@ mod winrt {
         }
     }
 
-    pub(in crate::plugins) async fn enumerate(cancel: &CancellationToken) -> Vec<Peripheral> {
-        let (classic, le) = tokio::join!(
-            bounded(paired(false), cancel),
-            bounded(paired(true), cancel),
+    pub(in crate::plugins) async fn enumerate(cancel: &CancellationToken, discover_unpaired: bool) -> Vec<Peripheral> {
+        let unpaired = async {
+            if discover_unpaired { bounded(discover(true, false), cancel).await } else { None }
+        };
+        let (classic, le, unpaired) = tokio::join!(
+            bounded(discover(false, true), cancel),
+            bounded(discover(true, true), cancel),
+            unpaired,
         );
-        classic.into_iter().chain(le).flatten().collect()
+        classic.into_iter().chain(le).chain(unpaired).flatten().collect()
     }
 
-    async fn paired(low_energy: bool) -> Option<Vec<Peripheral>> {
+    async fn discover(low_energy: bool, paired: bool) -> Option<Vec<Peripheral>> {
         let query = if low_energy {
-            BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)
+            BluetoothLEDevice::GetDeviceSelectorFromPairingState(paired)
         } else {
-            BluetoothDevice::GetDeviceSelectorFromPairingState(true)
+            BluetoothDevice::GetDeviceSelectorFromPairingState(paired)
         }
         .ok()?;
-        let operation = {
-            let keys = windows_collections::IIterable::<HSTRING>::from(vec![
-                HSTRING::from(CONNECTED),
-                HSTRING::from(BATTERY),
-                HSTRING::from(AEP_BATTERY),
-            ]);
+        let find = |properties: &[&str]| {
+            let keys = windows_collections::IIterable::<HSTRING>::from(
+                properties.iter().map(|&key| HSTRING::from(key)).collect::<Vec<_>>(),
+            );
             DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
                 &query,
                 &keys,
                 DeviceInformationKind::AssociationEndpoint,
             )
-            .ok()?
         };
+        // Windows rejects the whole query if its property catalog lacks this optional key.
+        let operation = find(&[CONNECTED, BATTERY, AEP_BATTERY])
+            .or_else(|_| find(&[CONNECTED, BATTERY]))
+            .ok()?;
         let values = operation.await.ok()?;
         Some(
             values
@@ -99,7 +105,7 @@ mod winrt {
                             .cast::<IPropertyValue>()
                             .ok()
                     };
-                    let connected = lookup(CONNECTED)?.GetBoolean().ok()?;
+                    let connected = lookup(CONNECTED).and_then(|value| value.GetBoolean().ok()).unwrap_or(false);
                     let battery = [BATTERY, AEP_BATTERY].into_iter().find_map(|key| {
                         let value = lookup(key)?;
                         value
@@ -119,6 +125,7 @@ mod winrt {
                         connected,
                         battery,
                         low_energy,
+                        paired,
                     })
                 })
                 .collect(),

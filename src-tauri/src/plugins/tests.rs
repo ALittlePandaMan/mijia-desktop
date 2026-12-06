@@ -117,7 +117,8 @@ fn untrusted_install_requires_acknowledgement_and_exact_candidate_text() {
     entry.tag = "v0.1.0".into();
     entry.digest = github::sha256(&bytes);
     entry.repo = "community/plugin".into();
-    let confirmation = installation_confirmation(&package.manifest, &origin, [&entry].into_iter());
+    assert_eq!(installation_confirmation(&package.manifest, &origin, [&entry].into_iter()), None);
+    let confirmation = installation_confirmation(&package.manifest, &origin, std::iter::empty());
     assert_eq!(confirmation.as_deref(), Some("community/plugin"));
     // Matching the plugin ID and version alone cannot vouch for a local ZIP.
     entry.repo = "ALittlePandaMan/plugin".into();
@@ -596,6 +597,7 @@ fn packaged_mchose_rebinds_and_confirms_a_write_with_mock_hid() {
                     connected: true,
                     battery: Some(76),
                     low_energy: true,
+        paired: true,
                 }),
             ];
             let mut mapped = ProbeResults::new();
@@ -775,6 +777,7 @@ fn paired_bluetooth_is_status_only_and_same_model_endpoints_keep_their_identity(
             connected,
             battery: Some(0),
             low_energy: true,
+        paired: true,
         })
     };
     let devices = [
@@ -1083,7 +1086,7 @@ fn rejects_incompatible_interfaces_and_names_the_required_host_range() {
 }
 
 #[tokio::test]
-async fn restricted_hid_local_preview_requires_typed_consent_and_online_admission_is_repo_bound() {
+async fn restricted_hid_installation_uses_the_same_digest_pinning_for_both_sources() {
     let mut manifest: Value = serde_json::from_str(SAMPLE).unwrap();
     manifest["devices"][0]["interfaces"][0]["usagePage"] = 0x0c.into();
     manifest["devices"][0]["reports"][1]["prefix"] = serde_json::json!([9]);
@@ -1107,11 +1110,6 @@ async fn restricted_hid_local_preview_requires_typed_consent_and_online_admissio
     entry.version = "0.1.0".into();
     entry.tag = "v0.1.0".into();
     entry.digest = digest.clone();
-    {
-        let mut inner = host.state().unwrap();
-        let (page, _) = scoped(&mut inner, session).unwrap();
-        page.catalog = vec![entry.clone()];
-    }
     let ticket = host.reserve_preview(session).unwrap();
     let preview = host.preview(session, ticket, bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
     assert_eq!(preview["confirmation"], id);
@@ -1125,7 +1123,7 @@ async fn restricted_hid_local_preview_requires_typed_consent_and_online_admissio
         assert!(candidate.verify_confirmation(Some("other")).is_err());
         candidate.verify_confirmation(Some(id)).unwrap();
         let candidate = page.candidate.take().unwrap();
-        assert_eq!(candidate.origin.verified_repo(), Some(entry.repo.as_str()));
+        assert_eq!(candidate.origin.verified_repo(), None);
         store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
         assert!(!store.slot(id).unwrap().enabled);
         store.uninstall(id).unwrap();
@@ -1134,18 +1132,20 @@ async fn restricted_hid_local_preview_requires_typed_consent_and_online_admissio
         repo: repo.into(), tag: "v0.1.0".into(), digest: digest.clone(),
         asset_id: 1, curated: false, catalog_history: false,
     }};
-    let ticket = host.reserve_preview(session).unwrap();
-    assert!(host.preview(session, ticket, bytes.clone(), online(&entry.repo), PreviewPolicy::Direct)
-        .await.unwrap_err().message.contains("目录审核"));
     {
         let mut inner = host.state().unwrap();
         let (page, _) = scoped(&mut inner, session).unwrap();
-        page.catalog[0].reviewed_hid_digests.push(digest.clone());
+        page.catalog = vec![entry.clone()];
     }
     let ticket = host.reserve_preview(session).unwrap();
-    assert!(host.preview(session, ticket, bytes.clone(), online("other/demo"), PreviewPolicy::Direct).await.is_err());
+    let preview = host.preview(session, ticket, bytes.clone(), online("other/demo"), PreviewPolicy::Direct).await.unwrap();
+    assert_eq!(preview["confirmation"], "other/demo");
     let ticket = host.reserve_preview(session).unwrap();
-    assert!(host.preview(session, ticket, bytes.clone(), online(&entry.repo), PreviewPolicy::Direct).await.is_ok());
+    let preview = host.preview(session, ticket, bytes.clone(), online(&entry.repo), PreviewPolicy::Direct).await.unwrap();
+    assert!(preview["confirmation"].is_null());
+    let ticket = host.reserve_preview(session).unwrap();
+    let preview = host.preview(session, ticket, bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
+    assert!(preview["confirmation"].is_null());
 }
 
 #[test]
@@ -1172,4 +1172,472 @@ fn schema_matches_the_pinned_hid_pages_and_device_categories() {
     let mut icons: Vec<String> = serde_json::from_str(include_str!("../../../plugins/contract/data/widget-icons.json")).unwrap();
     icons.sort();
     assert_eq!(allowed, &serde_json::json!(icons));
+}
+
+#[test]
+fn gatt_runtime_requires_declared_channels_and_fresh_matching_readback() {
+    struct MockGatt(usize);
+    impl Transport for MockGatt {
+        fn is_gatt(&self) -> bool { true }
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
+            -> Result<Vec<u8>> {
+            panic!("no HID transport for this endpoint");
+        }
+        fn gatt(&mut self, channel: &mijia_plugin_contract::gatt::Channel, data: &[u8],
+            after_write: bool, _: Instant, _: &CancellationToken) -> Result<Vec<u8>> {
+            self.0 += 1;
+            match channel.id.as_str() {
+                "query" => {
+                    assert_eq!(data, [42, 1]);
+                    assert!(!after_write);
+                    Ok(vec![])
+                }
+                "notify" => {
+                    assert!(data.is_empty() && after_write);
+                    Ok(vec![33, 7])
+                }
+                _ => panic!("unknown channel must be rejected before I/O"),
+            }
+        }
+    }
+
+    let mut manifest: Value = serde_json::from_str(SAMPLE).unwrap();
+    manifest["extensions"]["permissions"] = serde_json::json!(["bleGatt"]);
+    let model = manifest["devices"][0].as_object_mut().unwrap();
+    model.remove("interfaces");
+    model.remove("reports");
+    model.insert("bleGatt".into(), serde_json::json!({
+        "pairedOnly":true, "name":"Example BLE Peripheral", "serviceUuid":"12345678-1234-5678-9876-123456789abc",
+        "channels":[
+            {"id":"query","characteristicUuid":"12345678-0001-5678-9876-123456789abc",
+             "direction":"writeWithResponse","maxLength":2,"operations":["read"],"prefix":[42,1]},
+            {"id":"notify","characteristicUuid":"12345678-0002-5678-9876-123456789abc",
+             "direction":"notify","maxLength":2,"operations":["read"],"prefix":[33]}
+        ]
+    }));
+    let parse = |manifest: &Value| mijia_plugin_contract::package::Package::read_manifest(
+        manifest.to_string().as_bytes(), None);
+    let parsed = parse(&manifest).unwrap();
+    let model = &parsed.devices[0];
+    let control = &model.controls[0];
+    let mut transport = MockGatt(0);
+    let cancel = CancellationToken::new();
+    let steps = [
+        r#"{"type":"gattExchange","channel":"query","data":[42,1],"afterWrite":false}"#,
+        r#"{"type":"gattExchange","channel":"notify","data":[],"afterWrite":true}"#,
+        r#"{"type":"value","value":true}"#,
+    ];
+    let result = device::run(&mut transport, &guest(&steps, ""), model, control,
+        Operation::Read, None, true, &cancel).unwrap();
+    assert!(result.unwrap().into_observed().unwrap().value == true);
+    assert_eq!(transport.0, 2);
+
+    for malformed in [
+        r#"{"type":"gattExchange","channel":"query","data":[42,9],"afterWrite":false}"#,
+        r#"{"type":"gattExchange","channel":"undeclared","data":[],"afterWrite":false}"#,
+        r#"{"type":"value","value":true}"#,
+    ] {
+        assert!(device::run(&mut transport, &guest(&[malformed], ""), model, control,
+            Operation::Read, None, true, &cancel).is_err());
+    }
+    assert_eq!(transport.0, 2);
+    manifest["devices"][0]["bleGatt"]["serviceUuid"] = Value::from("00001812-0000-1000-8000-00805f9b34fb");
+    assert!(parse(&manifest).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires the independently built Flydigi ZIP"]
+async fn packaged_gatt_adapter_installs_after_confirmation_and_reads_mock_pulse() {
+    struct Notification;
+    impl Transport for Notification {
+        fn is_gatt(&self) -> bool { true }
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
+            -> Result<Vec<u8>> {
+            panic!("GATT package must not use HID");
+        }
+        fn gatt(&mut self, channel: &mijia_plugin_contract::gatt::Channel, data: &[u8],
+            after_write: bool, _: Instant, _: &CancellationToken) -> Result<Vec<u8>> {
+            assert_eq!(channel.id, "pulse");
+            assert!(data.is_empty() && !after_write);
+            Ok(vec![0x5a, 0xa5, 0xef, 9, 0x61, 1, 0, 0, 0, 0x34, 8, 0x96])
+        }
+    }
+    let bytes = std::fs::read(std::env::var_os("MIJIA_TEST_GATT_PACKAGE").unwrap()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost {
+        root: temp.path().into(),
+        client: OnceLock::new(),
+        inner: Mutex::new(Inner { store: None, page: None }),
+        workers: Semaphore::new(1),
+        #[cfg(windows)]
+        device_changes: OnceLock::new(),
+    };
+    let session = Uuid::new_v4();
+    host.open(session).unwrap();
+    let ticket = host.reserve_preview(session).unwrap();
+    let preview = host.preview(session, ticket, bytes.clone(), local(&bytes), PreviewPolicy::Direct)
+        .await.unwrap();
+    assert_eq!(preview["confirmation"], "flydigi-cooler");
+    assert_eq!(preview["bleGattWrite"], true);
+    let id = serde_json::from_value(preview["id"].clone()).unwrap();
+    let mut inner = host.state().unwrap();
+    let (page, store) = scoped(&mut inner, session).unwrap();
+    let candidate = pending_candidate(page, id).unwrap();
+    assert!(candidate.verify_confirmation(Some("flydigi-cooler")).is_err());
+    candidate.risk_acknowledged = true;
+    assert!(candidate.verify_confirmation(Some("other")).is_err());
+    candidate.verify_confirmation(Some("flydigi-cooler")).unwrap();
+    let candidate = page.candidate.take().unwrap();
+    let adapter = candidate.package.adapter.clone();
+    store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
+    let manifest = store.manifest("flydigi-cooler").unwrap();
+    for model in &manifest.devices {
+        let control = model.controls.iter().find(|c| c.id == "target-rpm").unwrap();
+        let result = device::run(&mut Notification, &adapter, model, control, Operation::Read,
+            None, true, &CancellationToken::new()).unwrap().unwrap().into_observed().unwrap();
+        assert_eq!(result.value, 2100);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the independently built Legion Zone validation ZIP"]
+async fn installs_legion_fixture_and_controls_all_channels_offline() {
+    struct Fixture {
+        state: BTreeMap<String, Value>,
+        writes: usize,
+    }
+    impl Transport for Fixture {
+        fn is_system(&self) -> bool { true }
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
+            -> Result<Vec<u8>> {
+            panic!("system endpoints have no HID transport");
+        }
+        fn system(&mut self, channel: &str, binding: &mijia_plugin_contract::system::Channel, value: &Value,
+            _: Instant, cancel: &CancellationToken) -> Result<Value> {
+            assert!(!cancel.is_cancelled());
+            assert_eq!(channel, format!("{}-{}", binding.control, if binding.operation == Operation::Read { "read" } else { "write" }));
+            let current = self.state.get_mut(&binding.control).expect("declared fixture control");
+            if binding.operation == Operation::Write {
+                *current = value.clone();
+                self.writes += 1;
+                return Ok(Value::Null);
+            }
+            if binding.control == "refresh-rate" {
+                return Ok(serde_json::json!({"current":current,"rates":[60,120,165]}));
+            }
+            Ok(current.clone())
+        }
+    }
+    let bytes = std::fs::read(std::env::var_os("MIJIA_TEST_LEGION_PACKAGE").unwrap()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost {
+        root: temp.path().into(),
+        client: OnceLock::new(),
+        inner: Mutex::new(Inner { store: None, page: None }),
+        workers: Semaphore::new(1),
+        #[cfg(windows)]
+        device_changes: OnceLock::new(),
+    };
+    let session = Uuid::new_v4();
+    host.open(session).unwrap();
+    let preview = host.preview(session, host.reserve_preview(session).unwrap(), bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
+    assert_eq!(preview["confirmation"], "legion-zone");
+    assert_eq!(preview["systemAccess"], true);
+    let mut inner = host.state().unwrap();
+    let (page, store) = scoped(&mut inner, session).unwrap();
+    let candidate = page.candidate.as_mut().unwrap();
+    assert!(candidate.verify_confirmation(Some("legion-zone")).is_err());
+    candidate.risk_acknowledged = true;
+    candidate.verify_confirmation(Some("legion-zone")).unwrap();
+    let candidate = page.candidate.take().unwrap();
+    let adapter = candidate.package.adapter.clone();
+    store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
+    store.enable("legion-zone", true).unwrap();
+    let model = &store.manifest("legion-zone").unwrap().devices[0];
+    let identity = system::Identity { manufacturer: "LENOVO".into(), model:"MIJIA-LEGION-OFFLINE-FIXTURE".into(), ..Default::default() };
+    assert!(model.system.as_ref().unwrap().matches(&identity));
+
+    let values = serde_json::json!({
+        "power-mode":1,"gpu-mode":0,"overdrive":false,"cpu-temperature":62,"gpu-temperature":55,
+        "fan-speed":2100,"spl-floor":25,"spl":45,"sppt":85,"fppt":100,
+        "fan-curve":[20,25,30,35,40,55,65,85],"battery-care":false,"rapid-charge":false,"refresh-rate":60
+    });
+    let mut fixture = Fixture { state: serde_json::from_value(values).unwrap(), writes: 0 };
+    let cancel = CancellationToken::new();
+    let control = |id: &str| model.controls.iter().find(|control| control.id == id).unwrap();
+    for ctl in &model.controls {
+        let result = device::run(&mut fixture, &adapter, model, ctl, Operation::Read, None, true, &cancel)
+            .unwrap().unwrap().into_observed().unwrap();
+        assert_eq!(result.value, fixture.state[&ctl.id]);
+        if ctl.id == "refresh-rate" { assert_eq!(result.options, Some(vec![60,120,165])); }
+    }
+    let writes = serde_json::json!([
+      ["power-mode",0],["power-mode",2],["power-mode",3],["gpu-mode",1],["overdrive",true],
+      ["spl",60],["sppt",90],["fppt",110],["fan-curve",[20,30,40,50,60,70,80,100]],
+      ["battery-care",true],["rapid-charge",true],["refresh-rate",165]
+    ]);
+    for change in writes.as_array().unwrap() {
+        let id = change[0].as_str().unwrap();
+        device::run(&mut fixture, &adapter, model, control(id), Operation::Write, Some(change[1].clone()), true, &cancel).unwrap();
+        let confirmed = device::run(&mut fixture, &adapter, model, control(id), Operation::Read, None, true, &cancel)
+            .unwrap().unwrap().into_observed().unwrap();
+        assert_eq!(confirmed.value, change[1]);
+    }
+    let accepted = fixture.writes;
+    for request in [20, 95] {
+        assert!(device::run(&mut fixture, &adapter, model, control("spl"), Operation::Write, Some(Value::from(request)), true, &cancel).is_err());
+    }
+    assert_eq!(fixture.writes, accepted);
+    let malformed = guest(&[r#"{"type":"systemExchange","channel":"gpu-mode-write","value":1}"#], "");
+    assert!(device::run(&mut fixture, &malformed, model, control("power-mode"), Operation::Write, Some(Value::from(1)), true, &cancel).is_err());
+    assert_eq!(fixture.writes, accepted);
+}
+
+#[test]
+#[ignore = "requires the independently built Flydigi ZIP"]
+fn packaged_palette_upload_uses_fresh_acknowledgements_and_stops_on_rejection() {
+    struct Lights { next: u8, finish: bool, deny_at: Option<u8>, last: Option<u8> }
+    impl Transport for Lights {
+        fn is_gatt(&self) -> bool { true }
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken) -> Result<Vec<u8>> {
+            panic!("lights fixture is GATT only");
+        }
+        fn gatt(&mut self, channel: &mijia_plugin_contract::gatt::Channel, data: &[u8], after_write: bool,
+            _: Instant, _: &CancellationToken) -> Result<Vec<u8>> {
+            if channel.direction.sends() {
+                assert!(!after_write);
+                assert_eq!(self.last, None);
+                let command = data[2];
+                if command == 0x47 {
+                    assert_eq!(data[4], self.next);
+                    self.next += 1;
+                }
+                if command == 0x43 { self.finish = true; }
+                self.last = Some(command);
+                return Ok(vec![]);
+            }
+            assert!(after_write);
+            let command = self.last.take().unwrap();
+            assert_eq!(channel.prefix[2], command);
+            let code = if command == 9 { 0xff }
+                else if command == 0x47 && self.deny_at == Some(self.next) { 0 } else { 1 };
+            Ok(vec![0x5a, 0xa5, command, 3, code, command.wrapping_add(3).wrapping_add(code)])
+        }
+    }
+    let bytes = std::fs::read(std::env::var_os("MIJIA_TEST_GATT_PACKAGE").unwrap()).unwrap();
+    let package = package::parse(&bytes).unwrap();
+    let model = &package.manifest.devices[0];
+    let control = model.controls.iter().find(|control| control.id == "rgb-apply").unwrap();
+    let configuration = serde_json::from_value(serde_json::json!({
+        "rgb-effect":1, "rgb-color":"#336699", "rgb-colors":["#112233","#ffaa66"], "rgb-brightness":60, "rgb-speed":10
+    })).unwrap();
+    let run = |lights: &mut Lights| device::run_configured(lights, &package.adapter, model, control,
+        Operation::Write, Some(Value::Null), true, &CancellationToken::new(),
+        Instant::now() + Duration::from_secs(8), Some(&configuration));
+    let mut working = Lights { next:0, finish:false, deny_at:None, last:None };
+    assert!(run(&mut working).is_ok());
+    assert_eq!(working.next, 31);
+    assert!(working.finish);
+    let mut interrupted = Lights { deny_at:Some(4), next:0, finish:false, last:None };
+    assert!(run(&mut interrupted).is_err());
+    assert_eq!(interrupted.next, 4);
+    assert!(!interrupted.finish);
+}
+
+
+#[tokio::test]
+#[ignore = "set MIJIA_TEST_WLED_PACKAGE to the independently built example"]
+async fn local_http_zip_rebinds_one_card_and_controls_two_independent_mock_devices() {
+    use mijia_plugin_contract::local_http::Channel;
+    use serde_json::json;
+    struct Strip {
+        state: Value,
+        writes: usize,
+    }
+    impl device::Transport for Strip {
+        fn is_local_http(&self) -> bool { true }
+
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
+            -> Result<Vec<u8>> {
+            panic!("a LAN fixture must not open HID");
+        }
+
+        fn local_http(&mut self, channel: &Channel, data: &[u8], _: Instant, cancel: &CancellationToken)
+            -> Result<Vec<u8>> {
+            assert!(!cancel.is_cancelled());
+            assert_eq!(channel.path, "/json/state");
+            if channel.operation == Operation::Write {
+                let next: Value = serde_json::from_slice(data).unwrap();
+                if let Some(on) = next.get("on") { self.state["on"] = on.clone(); }
+                if let Some(bri) = next.get("bri") { self.state["bri"] = bri.clone(); }
+                if let Some(colors) = next.pointer("/seg/0/col") {
+                    for (index, color) in colors.as_array().unwrap().iter().enumerate() {
+                        self.state["seg"][0]["col"][index] = color.clone();
+                    }
+                }
+                self.writes += 1;
+                return Ok(Vec::new());
+            }
+            Ok(serde_json::to_vec(&self.state).unwrap())
+        }
+    }
+
+    let bytes = std::fs::read(std::env::var_os("MIJIA_TEST_WLED_PACKAGE").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let host = PluginHost {
+        root: dir.path().into(), client: OnceLock::new(), inner: Mutex::new(Inner { store: None, page: None }),
+        workers: Semaphore::new(1),
+        #[cfg(windows)]
+        device_changes: OnceLock::new(),
+    };
+    let session = Uuid::new_v4();
+    let plugin = "wled-example";
+    host.open(session).unwrap();
+    let digest = github::sha256(&bytes);
+    let view = host.preview(session, host.reserve_preview(session).unwrap(), bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
+    assert_eq!(view["confirmation"], plugin);
+    let mut inner = host.state().unwrap();
+    let (page, store) = scoped(&mut inner, session).unwrap();
+    let candidate = page.candidate.take().unwrap();
+    let adapter = candidate.package.adapter.clone();
+    assert!(candidate.verify_confirmation(Some(plugin)).is_err());
+    store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
+    store.enable(plugin, true).unwrap();
+    assert!(page.reconcile(store, &[], &HashMap::new()).is_empty());
+
+    let bind = |store: &mut Store, model: usize, ip: &str| {
+        store.configure(plugin, &digest, &format!("address-{model}"), json!(ip)).unwrap();
+        ConnectedDevice::LocalHttp(local_http::Target {
+            plugin: plugin.into(), model: format!("strip-{model}"),
+            key: format!("@local-http:strip-{model}"),
+            origin: mijia_plugin_contract::local_http::origin(ip).unwrap(),
+        })
+    };
+    let first = bind(store, 1, "http://192.168.7.10");
+    let second = bind(store, 2, "http://192.168.7.11");
+    let endpoints = page.reconcile(store, &[first, second.clone()], &HashMap::new());
+    assert_eq!(endpoints.len(), 2);
+    let original = page.endpoints.get(&endpoints[0].id).unwrap().cancel.clone();
+    let first = bind(store, 1, "http://192.168.7.12");
+    let new_endpoints = page.reconcile(store, &[first, second], &HashMap::new());
+    assert!(original.is_cancelled());
+    assert_eq!(endpoints[0].card_id, new_endpoints[0].card_id);
+    assert_ne!(endpoints[0].id, new_endpoints[0].id);
+    assert_eq!(endpoints[1].id, new_endpoints[1].id);
+
+    let manifest = store.manifest(plugin).unwrap();
+    for (index, model) in manifest.devices.iter().enumerate() {
+        let template = json!({"on":false,"bri":100,"seg":[{"id":0,"col":[[0,0,0],[0,0,0],[0,0,0]]}]});
+        let mut strip = Strip { state: template, writes: 0 };
+        let cancel = CancellationToken::new();
+        for (id, target) in [("power", json!(true)), ("brightness", json!(index + 125)),
+            ("color", json!("#112233")), ("palette", json!(["#445566", "#000000", "#008844"]))] {
+            let control = model.controls.iter().find(|control| control.id == id).unwrap();
+            device::run(&mut strip,&adapter,model,control,Operation::Write,Some(target.clone()),true,&cancel).unwrap();
+            let read = device::run(&mut strip,&adapter,model,control,Operation::Read,None,true,&cancel)
+                .unwrap().unwrap().into_observed().unwrap();
+            assert_eq!(read.value, target);
+        }
+        assert_eq!(strip.writes, 4);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the packaged GPU example"]
+async fn gpu_zip_installs_reads_writes_and_uninstalls_with_mock_transport() {
+    use mijia_plugin_contract::system::{GpuDevice, GpuVendor, Pci};
+    struct Fan {
+        mode: i32,
+        target: i32,
+        authorized: bool,
+    }
+
+    impl Transport for Fan {
+        fn is_system(&self) -> bool { true }
+
+        fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
+            -> Result<Vec<u8>> {
+            panic!("GPU must use system transport");
+        }
+
+        fn system(&mut self, channel: &str, _: &mijia_plugin_contract::system::Channel, value: &Value,
+            _: Instant, _: &CancellationToken) -> Result<Value> {
+            Ok(match channel {
+                "temperature-read" => serde_json::json!(59),
+                "fan-speed-read" => serde_json::json!(46),
+                "fan-mode-read" => self.mode.into(),
+                "target-read" | "minimum-read" | "maximum-read" =>
+                    serde_json::json!({"current": self.target, "min": 30, "max": 90, "step": 1}),
+                "fan-mode-write" if self.authorized => {
+                    self.mode = value.as_i64().unwrap() as i32;
+                    Value::Null
+                }
+                "target-write" if self.authorized && self.mode == 1 => {
+                    self.target = value.as_i64().unwrap() as i32;
+                    Value::Null
+                }
+                _ => return Err(device::offline()),
+            })
+        }
+    }
+
+    let path = std::env::var_os("MIJIA_TEST_GPU_PACKAGE").expect("GPU ZIP");
+    let bytes = std::fs::read(path).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost {
+        root: temp.path().into(),
+        client: OnceLock::new(),
+        inner: Mutex::new(Inner { store: None, page: None }),
+        workers: Semaphore::new(1),
+        #[cfg(windows)]
+        device_changes: OnceLock::new(),
+    };
+    let session = Uuid::new_v4();
+    host.open(session).unwrap();
+    let preview = host.preview(session, host.reserve_preview(session).unwrap(), bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
+    assert_eq!(preview["confirmation"], "gpu-example");
+    assert_eq!(preview["systemAccess"], true);
+    let mut inner = host.state().unwrap();
+    let (page, store) = scoped(&mut inner, session).unwrap();
+    let mut candidate = page.candidate.take().unwrap();
+    candidate.risk_acknowledged = true;
+    candidate.verify_confirmation(Some("gpu-example")).unwrap();
+    let adapter = candidate.package.adapter.clone();
+    store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
+    store.enable("gpu-example", true).unwrap();
+    let manifest = store.manifest("gpu-example").unwrap();
+    let model = &manifest.devices[0];
+    let profile = model.system.as_ref().unwrap();
+    let mut other = Fan { mode: 0, target: 45, authorized: false };
+
+    for bus in [1, 3, 7] {
+        let gpu = GpuDevice {
+            vendor: GpuVendor::Nvidia,
+            pci: Pci { domain: 0, bus, device: 0, function: 0 },
+            instance: format!("GPU-{bus}"),
+        };
+        assert_eq!(profile.operations["target-write"].gpu_device(std::slice::from_ref(&gpu)), Some(&gpu));
+        let cancel = CancellationToken::new();
+        let mut fan = Fan { mode: 0, target: 46, authorized: false };
+        let run = |fan: &mut Fan, id: &str, op, value| {
+            let control = model.controls.iter().find(|control| control.id == id).unwrap();
+            device::run(fan, &adapter, model, control, op, value, true, &cancel)
+        };
+        let read = |fan: &mut Fan, id: &str| {
+            run(fan, id, Operation::Read, None).unwrap().unwrap().into_observed().unwrap().value
+        };
+        assert_eq!(read(&mut fan, "temperature"), 59);
+        assert!(run(&mut fan, "fan-mode", Operation::Write, Some(1.into())).is_err());
+        fan.authorized = true;
+        run(&mut fan, "fan-mode", Operation::Write, Some(1.into())).unwrap();
+        run(&mut fan, "target", Operation::Write, Some(65.into())).unwrap();
+        assert_eq!(read(&mut fan, "target"), 65);
+        assert_eq!(read(&mut fan, "fan-speed"), 46);
+        assert_eq!(read(&mut other, "target"), 45);
+        run(&mut fan, "fan-mode", Operation::Write, Some(0.into())).unwrap();
+        assert_eq!(read(&mut fan, "fan-mode"), 0);
+        assert_eq!(read(&mut other, "fan-mode"), 0);
+    }
+    store.uninstall("gpu-example").unwrap();
+    assert!(store.slot("gpu-example").is_none());
 }

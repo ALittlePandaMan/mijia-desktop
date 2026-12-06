@@ -75,6 +75,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      - name: Check the bundled Windows hardware broker
+        shell: pwsh
+        run: |
+          $broker = Start-Process -FilePath ./src-tauri/target/${{ matrix.target }}/release/mijia-hardware-broker.exe -WindowStyle Hidden -Wait -PassThru
+          if ($broker.ExitCode -ne 2) { throw "The hardware broker must reject launch without a bound pipe." }
       - name: Inspect architecture and collect distribution files
         run: node scripts/package-artifacts.mjs ${{ matrix.platform }}
         env:

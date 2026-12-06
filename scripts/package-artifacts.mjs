@@ -4,7 +4,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {verifyUpdateSignature} from './updater-signatures.mjs';
-import {copyDistributionFiles} from './distribution-files.mjs';
+import {copyDistributionFiles, copyWindowsHardwareBroker, windowsHardwareBroker} from './distribution-files.mjs';
 import {copyMediaDecoder} from './media-decoder-files.mjs';
 const targets = {'windows-x64':'x86_64-pc-windows-msvc','linux-x64':'x86_64-unknown-linux-gnu','macos-arm64':'aarch64-apple-darwin','macos-x64':'x86_64-apple-darwin'};
 const platform = process.argv[2], target = targets[platform];
@@ -26,10 +26,12 @@ function machine(binary, expected, kind) {
 }
 if(platform==='windows-x64') {
  const binary=path.join(release,'mijia-desktop.exe'); machine(binary,0x8664,'pe');
+ machine(path.join(release,windowsHardwareBroker),0x8664,'pe');
  const installer=one(walk(path.join(bundle,'nsis')).filter(name=>name.endsWith('-setup.exe')),'NSIS installer'); copy(installer,'-setup.exe');
  const stage=fs.mkdtempSync(path.join(output,'.portable-'));
  fs.writeFileSync(path.join(stage,'.mijia-desktop-portable'),'1\n');
  fs.copyFileSync(binary,path.join(stage,'mijia-desktop.exe'));
+ copyWindowsHardwareBroker(stage,binary);
  copyDistributionFiles(stage);
  copyMediaDecoder(stage);
  const archive=prefix+'-portable.zip', archivePath=path.join(output,archive);

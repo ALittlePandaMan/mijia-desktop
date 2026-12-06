@@ -1,0 +1,453 @@
+{
+  "pluginApi": 2,
+  "id": "legion-zone",
+  "name": "Legion Zone",
+  "version": "0.1.2",
+  "host": ">=0.1.4",
+  "description": "在 Windows 上调节 Lenovo Legion R7000P2021H 的性能模式、显卡启动模式、触摸板和屏幕设置，并查看可用温度读数。",
+  "devices": [
+    {
+      "id": "legion-zone-native",
+      "name": "Legion Zone",
+      "deviceType": "other",
+      "controls": [
+        {
+          "id": "power-mode",
+          "label": "性能模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "安静"
+            },
+            {
+              "value": 1,
+              "label": "均衡"
+            },
+            {
+              "value": 2,
+              "label": "野兽"
+            },
+            {
+              "value": 3,
+              "label": "自定义"
+            }
+          ]
+        },
+        {
+          "id": "gpu-mode",
+          "label": "显卡启动模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "混合模式"
+            },
+            {
+              "value": 1,
+              "label": "独显直连"
+            }
+          ]
+        },
+        {
+          "id": "overdrive",
+          "label": "OverDrive",
+          "kind": "switch"
+        },
+        {
+          "id": "cpu-temperature",
+          "label": "CPU 温度",
+          "kind": "reading",
+          "unit": "°C",
+          "metric": "cpuTemperature"
+        },
+        {
+          "id": "gpu-temperature",
+          "label": "GPU 温度",
+          "kind": "reading",
+          "unit": "°C",
+          "metric": "gpuTemperature"
+        },
+        {
+          "id": "refresh-rate",
+          "label": "屏幕刷新率",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 48,
+              "label": "48 Hz"
+            },
+            {
+              "value": 50,
+              "label": "50 Hz"
+            },
+            {
+              "value": 60,
+              "label": "60 Hz"
+            },
+            {
+              "value": 75,
+              "label": "75 Hz"
+            },
+            {
+              "value": 90,
+              "label": "90 Hz"
+            },
+            {
+              "value": 100,
+              "label": "100 Hz"
+            },
+            {
+              "value": 120,
+              "label": "120 Hz"
+            },
+            {
+              "value": 144,
+              "label": "144 Hz"
+            },
+            {
+              "value": 165,
+              "label": "165 Hz"
+            },
+            {
+              "value": 240,
+              "label": "240 Hz"
+            },
+            {
+              "value": 300,
+              "label": "300 Hz"
+            },
+            {
+              "value": 360,
+              "label": "360 Hz"
+            }
+          ]
+        },
+        {
+          "id": "touchpad",
+          "label": "触摸板",
+          "kind": "switch"
+        }
+      ],
+      "system": {
+        "manufacturer": "LENOVO",
+        "channels": {
+          "power-mode-read": {
+            "capability": "wmi",
+            "control": "power-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "power-mode-write": {
+            "capability": "wmi",
+            "control": "power-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "power-mode-bits": {
+            "capability": "wmi",
+            "control": "power-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "gpu-mode-read": {
+            "capability": "wmi",
+            "control": "gpu-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "gpu-mode-write": {
+            "capability": "wmi",
+            "control": "gpu-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "overdrive-read": {
+            "capability": "wmi",
+            "control": "overdrive",
+            "operation": "read",
+            "optional": true
+          },
+          "overdrive-write": {
+            "capability": "wmi",
+            "control": "overdrive",
+            "operation": "write",
+            "optional": true
+          },
+          "refresh-rate-read": {
+            "capability": "display",
+            "control": "refresh-rate",
+            "operation": "read",
+            "optional": true
+          },
+          "refresh-rate-write": {
+            "capability": "display",
+            "control": "refresh-rate",
+            "operation": "write",
+            "optional": true
+          },
+          "touchpad-read": {
+            "capability": "wmi",
+            "control": "touchpad",
+            "operation": "read",
+            "optional": true
+          },
+          "touchpad-write": {
+            "capability": "wmi",
+            "control": "touchpad",
+            "operation": "write",
+            "optional": true
+          }
+        },
+        "operations": {
+          "power-mode-read": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "GetSmartFanMode",
+            "operation": "read",
+            "output": "Data"
+          },
+          "power-mode-bits": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_OTHER_METHOD",
+            "method": "GetSupportThermalMode",
+            "operation": "read",
+            "output": "mode"
+          },
+          "power-mode-write": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "SetSmartFanMode",
+            "operation": "write",
+            "arguments": {
+              "Data": {
+                "kind": "mapping",
+                "values": {
+                  "0": 1,
+                  "1": 2,
+                  "2": 3,
+                  "3": 255
+                }
+              }
+            },
+            "guard": {
+              "class": "LENOVO_OTHER_METHOD",
+              "method": "GetSupportThermalMode",
+              "output": "mode",
+              "targetMasks": {
+                "0": 1,
+                "1": 2,
+                "2": 4,
+                "3": 65536
+              }
+            },
+            "acRequiredValues": [
+              2,
+              3
+            ],
+            "supplyGuard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "GetPowerChargeMode",
+              "output": "Data",
+              "equals": 1
+            }
+          },
+          "gpu-mode-read": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "GetGSyncStatus",
+            "operation": "read",
+            "output": "Data",
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportGSync",
+              "output": "Data",
+              "equals": 1
+            }
+          },
+          "gpu-mode-write": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "SetGSyncStatus",
+            "operation": "write",
+            "arguments": {
+              "Data": {
+                "kind": "mapping",
+                "values": {
+                  "0": 0,
+                  "1": 1
+                }
+              }
+            },
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportGSync",
+              "output": "Data",
+              "equals": 1
+            }
+          },
+          "overdrive-read": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "GetODStatus",
+            "operation": "read",
+            "output": "Data",
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportOD",
+              "output": "Data",
+              "equals": 1
+            }
+          },
+          "overdrive-write": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "SetODStatus",
+            "operation": "write",
+            "arguments": {
+              "Data": {
+                "kind": "mapping",
+                "values": {
+                  "false": 0,
+                  "true": 1
+                }
+              }
+            },
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportOD",
+              "output": "Data",
+              "equals": 1
+            }
+          },
+          "refresh-rate-read": {
+            "kind": "readDisplayRates"
+          },
+          "refresh-rate-write": {
+            "kind": "setDisplayRate",
+            "rates": [
+              48,
+              50,
+              60,
+              75,
+              90,
+              100,
+              120,
+              144,
+              165,
+              240,
+              300,
+              360
+            ]
+          },
+          "touchpad-read": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "GetTPStatus",
+            "operation": "read",
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportDisableTP",
+              "output": "Data",
+              "equals": 1
+            },
+            "output": "Data"
+          },
+          "touchpad-write": {
+            "kind": "wmiMethod",
+            "class": "LENOVO_GAMEZONE_DATA",
+            "method": "SetTPStatus",
+            "operation": "write",
+            "guard": {
+              "class": "LENOVO_GAMEZONE_DATA",
+              "method": "IsSupportDisableTP",
+              "output": "Data",
+              "equals": 1
+            },
+            "arguments": {
+              "Data": {
+                "kind": "mapping",
+                "values": {
+                  "false": 1,
+                  "true": 0
+                }
+              }
+            }
+          }
+        },
+        "models": [
+          "82JU"
+        ]
+      }
+    }
+  ],
+  "extensions": {
+    "permissions": [
+      "wmi",
+      "display",
+      "hostTelemetry"
+    ],
+    "views": {
+      "legion-zone-native": {
+        "summary": [
+          "cpu-temperature",
+          "gpu-temperature"
+        ],
+        "sections": [
+          {
+            "title": "性能",
+            "items": [
+              {
+                "kind": "choices",
+                "controls": [
+                  "power-mode"
+                ]
+              },
+              {
+                "kind": "readings",
+                "controls": [
+                  "cpu-temperature",
+                  "gpu-temperature"
+                ]
+              }
+            ]
+          },
+          {
+            "title": "显示",
+            "items": [
+              {
+                "kind": "choices",
+                "controls": [
+                  "gpu-mode"
+                ]
+              },
+              {
+                "kind": "choices",
+                "controls": [
+                  "refresh-rate"
+                ]
+              },
+              {
+                "kind": "switches",
+                "controls": [
+                  "overdrive"
+                ]
+              }
+            ]
+          },
+          {
+            "title": "输入",
+            "items": [
+              {
+                "kind": "switches",
+                "controls": [
+                  "touchpad"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

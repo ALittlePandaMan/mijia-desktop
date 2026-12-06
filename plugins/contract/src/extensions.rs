@@ -21,7 +21,15 @@ pub struct Extensions {
 pub enum Permission {
     Hid,
     BluetoothStatus,
+    BleGatt,
+    HostTelemetry,
+    Wmi,
+    Ioctl,
+    Display,
+    Gpu,
     Https,
+    LocalHttp,
+    Serial,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -121,8 +129,23 @@ pub struct DeviceView {
     pub summary: Vec<String>,
     pub readiness: Option<String>,
     pub sections: Vec<Section>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_header: Option<ProductHeader>,
     pub rules: BTreeMap<String, Rule>,
     pub stages: Option<Stages>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductHeader {
+    pub metrics: Vec<String>,
+    pub status: Vec<String>,
+    pub icons: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskOption {
+    pub id: String,
+    pub value: i32,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -151,6 +174,16 @@ pub struct Section {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Widget {
     pub kind: WidgetKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_switch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Rule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_option: Option<TaskOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apply_action: Option<String>,
     pub controls: Vec<String>,
     pub scale: Option<f64>,
     pub suffix: Option<String>,
@@ -176,6 +209,7 @@ pub enum WidgetKind {
     Stepper,
     Sleep,
     Hidden,
+    Readings,
 }
 
 pub fn asset_path(path: &str) -> bool {
@@ -198,7 +232,24 @@ impl Extensions {
             return Err(invalid("extensions 的图片路径无效。"));
         }
         let needs = |p| self.permissions.contains(&p);
-        if (!m.devices.is_empty() && !needs(Permission::Hid))
+        let system_permissions = m.devices.iter().filter_map(|model| model.system.as_ref())
+            .flat_map(|system| system.channels.values()).all(|channel| {
+                use crate::system::Capability;
+                needs(match channel.capability {
+                    Capability::Wmi => Permission::Wmi,
+                    Capability::Ioctl => Permission::Ioctl,
+                    Capability::Display => Permission::Display,
+                    Capability::Gpu => Permission::Gpu,
+                })
+            });
+        if !system_permissions || (m.devices.iter().any(|model| !model.interfaces.is_empty()) && !needs(Permission::Hid))
+            || (m.devices.iter().any(|model| model.serial.is_some()) && !needs(Permission::Serial))
+            || (m.devices.iter().any(|model| model.local_http.is_some()) && !needs(Permission::LocalHttp))
+            || (m.devices.iter().any(|model| model.ble_gatt.is_some()) && !needs(Permission::BleGatt))
+            || (m.devices.iter().any(|model| {
+                model.controls.iter().any(|control| control.metric.is_some())
+                    || model.tasks().any(|(_, tick)| !tick.metrics.is_empty())
+            }) && !needs(Permission::HostTelemetry))
             || (m.devices.iter().any(|d| !d.bluetooth_names.is_empty())
                 && !needs(Permission::BluetoothStatus))
         {
@@ -234,7 +285,7 @@ impl Extensions {
                                 && u.username().is_empty()
                                 && u.password().is_none()
                                 && u.fragment().is_none()
-                                && matches!(u.host(), Some(url::Host::Domain(_)))
+                                && u.host().is_some()
                         })
                         && bearer.as_ref().is_none_or(|id| {
                             self.settings
@@ -261,11 +312,18 @@ impl Extensions {
                     "extensions.views.{model}.{field} 的控件绑定无效。"
                 ))
             };
-            if !view.summary.iter().chain(&view.readiness).all(known)
+            if !view.summary.iter().chain(&view.readiness).all(|id| find(id).is_some_and(|c| c.kind != Kind::Action))
                 || view.summary.len() > 32
                 || view.sections.len() > 32
             {
                 return Err(invalid_view());
+            }
+            if let Some(header) = &view.product_header {
+                if header.metrics.len() > 3 || header.status.len() > 3
+                    || !header.metrics.iter().chain(&header.status).all(|id| view.summary.contains(id) && find(id).is_some_and(|c| c.kind == Kind::Reading))
+                    || !header.icons.iter().all(|(id, icon)| header.status.contains(id) && widget_icons().contains(icon)) {
+                    return Err(at("productHeader"));
+                }
             }
             match (&view.connection, &view.online) {
                 (None, None) => {}
@@ -342,12 +400,21 @@ impl Extensions {
                 }
             }
             let mut used = BTreeSet::new();
+            let mut task_options = BTreeSet::new();
             for (section_index, section) in view.sections.iter().enumerate() {
                 if section.title.as_ref().is_some_and(|s| !label(s, 72)) || section.items.len() > 32
                 {
                     return Err(invalid_view());
                 }
                 for (item_index, w) in section.items.iter().enumerate() {
+                    if w.header_switch.as_ref().is_some_and(|id| {
+                        !matches!(w.kind, WidgetKind::Choices | WidgetKind::Rate | WidgetKind::Range | WidgetKind::Brightness | WidgetKind::Discrete | WidgetKind::Stages | WidgetKind::Stepper | WidgetKind::Sleep)
+                            || w.controls.contains(id)
+                            || !used.insert(id)
+                            || find(id).is_none_or(|control| control.kind != Kind::Switch)
+                    }) {
+                        return Err(at("sections.headerSwitch"));
+                    }
                     let kinds = w
                         .controls
                         .iter()
@@ -355,6 +422,7 @@ impl Extensions {
                         .collect::<Vec<_>>();
                     let valid_kind = match w.kind {
                         WidgetKind::Control => kinds.len() == 1,
+                        WidgetKind::Readings => kinds.iter().all(|k| *k == Kind::Reading),
                         WidgetKind::Rate | WidgetKind::Choices => kinds == [Kind::Enum],
                         WidgetKind::Stages => {
                             kinds == [Kind::Enum]
@@ -374,6 +442,26 @@ impl Extensions {
                         WidgetKind::Switches => kinds.iter().all(|k| *k == Kind::Switch),
                         WidgetKind::Hidden => true,
                     };
+                    let first = w.controls.first().and_then(|id| find(id));
+                    if w.when.len() > 8 || w.when.iter().any(|rule| rule.scoped || rule.allowed.is_empty() || rule.allowed.len() > 32
+                        || !find(&rule.source).is_some_and(|c| rule.allowed.iter().all(|v| c.accepts(v)))) {
+                        return Err(at("sections.when"));
+                    }
+                    if w.segments.is_some() && !matches!(w.kind, WidgetKind::Choices) {
+                        return Err(at("sections.segments"));
+                    }
+                    if let Some(option) = &w.task_option {
+                        if !matches!(w.kind, WidgetKind::Choices) || !first.is_some_and(|c| c.accepts(&Value::from(option.value)))
+                            || !d.tasks().any(|(id, _)| id == option.id) || !task_options.insert(&option.id) {
+                            return Err(at("sections.taskOption"));
+                        }
+                    }
+                    if let Some(action) = &w.apply_action {
+                        if !first.is_some_and(|c| c.local_default.is_some()
+                            && find(action).is_some_and(|a| a.kind == Kind::Action && a.configuration.contains(&c.id))) {
+                            return Err(at("sections.applyAction"));
+                        }
+                    }
                     if !valid_kind
                         || w.controls.is_empty()
                         || !w.controls.iter().all(|k| known(k) && used.insert(k))
@@ -401,13 +489,17 @@ impl Extensions {
     }
 }
 
-impl Widget {
-    fn valid_options(&self) -> bool {
-        use WidgetKind::*;
+fn widget_icons() -> &'static BTreeSet<String> {
         static ICONS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("../data/widget-icons.json"))
                 .expect("plugin widget icons")
         });
+        &ICONS
+}
+
+impl Widget {
+    fn valid_options(&self) -> bool {
+        use WidgetKind::*;
         let range = matches!(self.kind, Range | Brightness | Discrete | Sleep);
         let choices = matches!(self.kind, Choices);
         self.quick_step
@@ -423,14 +515,17 @@ impl Widget {
                 .off_label
                 .as_ref()
                 .is_none_or(|label_text| matches!(self.kind, Sleep) && label(label_text, 72))
-            && (choices || self.icons.is_empty() && self.omit.is_empty())
+            && (choices || self.omit.is_empty())
+            && (choices || matches!(self.kind, Readings) || self.icons.is_empty())
             && self.icons.len() <= 32
             && self.icons.iter().all(|(value, name)| {
-                ICONS.contains(name)
+                widget_icons().contains(name)
                     && (value == "*"
-                        || value
-                            .parse::<i32>()
-                            .is_ok_and(|number| number.to_string() == *value))
+                        || match self.kind {
+                            Readings => self.controls.contains(value),
+                            _ => value.parse::<i32>().is_ok_and(|number| number.to_string() == *value),
+                        })
+                    && (!matches!(self.kind, Readings) || !matches!(name.as_str(), "windows" | "macos"))
             })
             && self.omit.len() <= 32
     }

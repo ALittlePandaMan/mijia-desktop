@@ -1,11 +1,17 @@
+mod automation;
 mod bluetooth;
+mod telemetry;
 use mijia_plugin_contract::extensions;
 mod actions;
 mod assets;
 mod device;
 mod github;
+mod gatt;
+mod local_http;
+mod serial;
 mod package;
 mod store;
+mod system;
 mod updates;
 #[cfg(test)]
 mod tests;
@@ -46,6 +52,8 @@ struct Preview {
     origin: Origin,
     confirmation: Option<String>,
     restricted_hid: bool,
+    ble_gatt_write: bool,
+    system_access: bool,
 }
 struct Candidate {
     id: Uuid,
@@ -82,6 +90,9 @@ struct Endpoint {
     send: bool,
     cancel: CancellationToken,
     lock: Arc<AsyncMutex<()>>,
+    gatt: Option<Arc<gatt::Connection>>,
+    automation: HashMap<String, CancellationToken>,
+    broker: Option<system::Broker>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +103,10 @@ struct EndpointView {
     model_id: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     bluetooth: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    system_broker: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_access: Option<system::ControlAccess>,
 }
 
 pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
@@ -138,13 +153,20 @@ fn peripheral_card_id(plugin: &str, model: &str, device: &ConnectedDevice) -> St
 enum ConnectedDevice {
     Hid(Device),
     Bluetooth(bluetooth::Peripheral),
+    Gatt(bluetooth::Peripheral, String),
+    System(system::Identity),
+    LocalHttp(local_http::Target),
+    Serial(serial::Port),
 }
 
 impl ConnectedDevice {
     fn path(&self) -> &str {
         match self {
             Self::Hid(device) => &device.path,
-            Self::Bluetooth(device) => &device.id,
+            Self::LocalHttp(target) => &target.key,
+            Self::Serial(port) => &port.id,
+            Self::System(_) => "@local-system",
+            Self::Bluetooth(device) | Self::Gatt(device, _) => &device.id,
         }
     }
 
@@ -154,7 +176,13 @@ impl ConnectedDevice {
                 .interfaces
                 .iter()
                 .any(|rule| rule.matches(&device.selector)),
-            Self::Bluetooth(device) => model
+            Self::Serial(port) => model.serial.as_ref().is_some_and(|serial| port.matches(serial)),
+            Self::LocalHttp(target) => model.id == target.model && model.local_http.is_some(),
+            Self::System(identity) => model.system.as_ref().is_some_and(|system| system.matches(identity)),
+            Self::Gatt(device, service) => model.ble_gatt.as_ref().is_some_and(|gatt| {
+                &gatt.service_uuid == service && gatt.matches(&device.name, device.paired)
+            }),
+            Self::Bluetooth(device) => device.paired && model
                 .bluetooth_names
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(&device.name)),
@@ -165,6 +193,11 @@ impl ConnectedDevice {
         match (self, other) {
             (Self::Hid(a), Self::Hid(b)) => a.path == b.path && a.selector == b.selector,
             (Self::Bluetooth(a), Self::Bluetooth(b)) => a.id == b.id && a.name == b.name,
+            (Self::System(a), Self::System(b)) => a == b,
+            (Self::LocalHttp(a), Self::LocalHttp(b)) => a == b,
+            (Self::Serial(a), Self::Serial(b)) => a == b,
+            (Self::Gatt(a, service_a), Self::Gatt(b, service_b)) =>
+                a.id == b.id && a.name == b.name && a.paired == b.paired && service_a == service_b,
             _ => false,
         }
     }
@@ -218,6 +251,9 @@ impl Page {
         next.endpoints=std::mem::take(&mut self.endpoints);
         for endpoint in next.endpoints.values_mut(){
             endpoint.cancel.cancel();
+            endpoint.automation.clear();
+            endpoint.broker=None;
+            endpoint.gatt = endpoint.gatt.take().map(|_| Arc::default());
             endpoint.cancel=next.cancel.child_token();
         }
         next.last_pin_scan=self.last_pin_scan;
@@ -284,10 +320,17 @@ impl Page {
             let path = device.path();
             let bluetooth = matches!(device, ConnectedDevice::Bluetooth(_));
             for &(manifest, origin) in &enabled {
+                if matches!(device, ConnectedDevice::LocalHttp(target) if target.plugin != manifest.id) {
+                    continue;
+                }
                 for model in &manifest.devices {
                     if !device.matches(model) {
                         continue;
                     }
+                    let (system_broker, system_access) = if let ConnectedDevice::System(identity) = device {
+                        let Some(profile) = &model.system else { continue; };
+                        (!system::broker_targets(profile, identity).is_empty(), Some(system::ControlAccess::for_model(profile, model, identity)))
+                    } else { (false, None) };
                     let previous = old
                         .iter()
                         .find(|(_, e)| {
@@ -297,7 +340,7 @@ impl Page {
                                 && device.same_identity(&e.device)
                         })
                         .map(|(id, _)| *id);
-                    if !bluetooth && model.probe.is_some() {
+                    if matches!(device, ConnectedDevice::Hid(_)) && model.probe.is_some() {
                         let Some((digest, result)) =
                             identified.get(&(manifest.id.clone(), path.to_owned()))
                         else {
@@ -312,7 +355,8 @@ impl Page {
                             continue;
                         }
                     }
-                    if !unique.insert((&manifest.id, path)) {
+                    let separate_system_model = matches!(device, ConnectedDevice::System(_));
+                    if !unique.insert((&manifest.id, path, separate_system_model.then_some(model.id.as_str()))) {
                         continue;
                     }
                     let mut endpoint =
@@ -325,10 +369,26 @@ impl Page {
                                 model_id: model.id.clone(),
                                 digest: origin.digest().into(),
                                 device: device.clone(),
-                                send: !bluetooth
-                                    && model.reports.iter().any(|report| report.direction.sends()),
+                                send: match device {
+                                    ConnectedDevice::Hid(_) => model.reports.iter().any(|report| report.direction.sends()),
+                                    ConnectedDevice::Gatt(_, _) => model.ble_gatt.as_ref().is_some_and(|gatt| gatt.writes()),
+                                    ConnectedDevice::Bluetooth(_) => false,
+                                    ConnectedDevice::System(_) => true,
+                                    ConnectedDevice::Serial(_) => model.serial.as_ref()
+                                        .is_some_and(|serial| serial.channels.values().any(|channel| {
+                                            channel.direction == mijia_plugin_contract::serial::Direction::Write
+                                        })),
+                                    ConnectedDevice::LocalHttp(_) => model.local_http.as_ref()
+                                        .is_some_and(|http| http.channels.values().any(|channel| channel.operation == Operation::Write)),
+                                },
                                 cancel: CancellationToken::new(),
-                                lock: self.device_lock(path),
+                                lock: self.device_lock(match device {
+                                    ConnectedDevice::LocalHttp(target) => target.origin.as_str(),
+                                    _ => path,
+                                }),
+                                gatt: matches!(device, ConnectedDevice::Gatt(..)).then(Arc::default),
+                                automation: HashMap::new(),
+                                broker: None,
                             });
                     endpoint.device = device.clone();
                     endpoints.insert(
@@ -339,10 +399,12 @@ impl Page {
                             plugin_id: endpoint.plugin_id.clone(),
                             model_id: endpoint.model_id.clone(),
                             bluetooth,
+                            system_broker,
+                            system_access,
                         },
                     );
                     self.endpoints.insert(endpoint.id, endpoint);
-                    break;
+                    if !separate_system_model { break; }
                 }
             }
         }
@@ -458,6 +520,10 @@ impl PluginHost {
         (current.session == session && current.endpoint == endpoint).then_some(card)
     }
     pub(crate) fn install(app: &AppHandle) -> Result<()> {
+        #[cfg(windows)]
+        if let Some(subscription) = automation::PowerSignals::register() {
+            app.manage(subscription);
+        }
         let root = app
             .path()
             .app_local_data_dir()
@@ -522,25 +588,32 @@ impl PluginHost {
         mut origin: Origin,
         policy: PreviewPolicy,
     ) -> Result<Value> {
-        let _permit = self.workers.acquire().await.map_err(|_| cancelled())?;
+        let permit = self.workers.acquire().await.map_err(|_| cancelled())?;
         let (bytes, package) = blocking(move || {
             let package = package::parse(&bytes)?;
             Ok((bytes, package))
         })
         .await?;
+        drop(permit);
         let (update, selected) = match policy {
             PreviewPolicy::Direct => (None, None),
             PreviewPolicy::Catalog(entry) => {
                 if entry.id != package.manifest.id || entry.version != package.manifest.version {
                     return Err(invalid("插件清单与目录条目不一致。"));
                 }
-                (None, Some(entry))
+                let trusted = matches!(&origin, Origin::GitHub { source } if source.curated);
+                (None, trusted.then_some(entry))
             }
             PreviewPolicy::Update(plan) => {
                 plan.verify_package(&package.manifest, &origin)?;
-                (Some(plan), None)
+                let entry = plan.catalog_pin.clone();
+                (Some(plan), entry)
             }
         };
+        let gatt_write = package.manifest.devices.iter().any(|model| {
+            model.ble_gatt.as_ref().is_some_and(|gatt| gatt.writes())
+        });
+        let system_access = package.manifest.devices.iter().any(|model| model.system.is_some());
         let mut inner = self.state()?;
         let (page, store) = scoped(&mut inner, session)?;
         if page.preview_ticket != ticket {
@@ -560,19 +633,7 @@ impl PluginHost {
         let restricted = manifest.devices.iter().any(|model| {
             model.interfaces.iter().any(package::Selector::restricted_collection)
         });
-        let confirmation = match &origin {
-            Origin::File { .. } if restricted => Some(manifest.id.clone()),
-            Origin::GitHub { source } if restricted
-                && !catalog().any(|entry| {
-                    entry.id == manifest.id && entry.repo.eq_ignore_ascii_case(&source.repo)
-                        && entry.reviewed_hid_digests.contains(&source.digest)
-                }) =>
-            {
-                return Err(invalid("该仓库的此版本尚未通过受限 HID 目录审核。"));
-            }
-            _ if update.is_some() => None,
-            _ => installation_confirmation(manifest, &origin, selected.iter().chain(catalog())),
-        };
+        let confirmation = installation_confirmation(manifest, &origin, selected.iter().chain(catalog()));
         let id = Uuid::new_v4();
         let preview = Preview {
             id,
@@ -580,6 +641,8 @@ impl PluginHost {
             origin: origin.clone(),
             confirmation: confirmation.clone(),
             restricted_hid: restricted,
+            ble_gatt_write: gatt_write,
+            system_access,
         };
         page.candidate = Some(Candidate {
             id,
@@ -615,33 +678,94 @@ impl PluginHost {
         let _ = (cancel, after);
         Ok(Value::Null)
     }
+    async fn authorize_system(&self, session: Uuid, id: Uuid) -> Result<()> {
+        let (serial, cancel, source, model_id, operations) = {
+            let mut inner = self.state()?;
+            let (page, store) = scoped(&mut inner, session)?;
+            let endpoint = page.endpoints.get(&id).ok_or_else(cancelled)?;
+            let ConnectedDevice::System(machine) = &endpoint.device else { return Err(cancelled()); };
+            let source = store.slot(&endpoint.plugin_id)
+                .filter(|slot| slot.enabled && slot.current.digest() == endpoint.digest)
+                .ok_or_else(cancelled)?.current.clone();
+            let system = store.manifest(&endpoint.plugin_id)
+                .and_then(|manifest| manifest.devices.iter().find(|model| model.id==endpoint.model_id))
+                .and_then(|model| model.system.as_ref()).ok_or_else(cancelled)?;
+            let operations = system::broker_targets(system, machine);
+            if operations.is_empty() { return Err(cancelled()); }
+            (endpoint.lock.clone(), endpoint.cancel.clone(), source, endpoint.model_id.clone(), operations)
+        };
+        let _serial = tokio::select! { biased; _ = cancel.cancelled()=>return Err(cancelled()), serial=serial.lock()=>serial };
+        let epoch = automation::power_epoch();
+        let digest = source.digest().to_owned();
+        let root = self.root.clone();
+        let package_source = source.clone();
+        let package = blocking(move || package::verified_bytes(&root, &package_source)).await?;
+        let broker = Box::pin(system::connect_broker(operations, digest, model_id, package, &cancel)).await?;
+        if epoch != automation::power_epoch() { return Err(cancelled()); }
+        let mut inner = self.state()?;
+        let (page,_) = scoped(&mut inner,session)?;
+        let endpoint = page.endpoints.get_mut(&id)
+            .filter(|endpoint| !cancel.is_cancelled() && endpoint.digest==source.digest()).ok_or_else(cancelled)?;
+        system::revoke(endpoint.broker.replace(broker));
+        Ok(())
+    }
+
     async fn scan(&self, session: Uuid) -> Result<Value> {
-        let (ticket, bluetooth_enabled, cancel) = {
+        let (ticket, bluetooth_enabled, profiles, system_profiles, serial_pairs, cancel) = {
             let mut inner = self.state()?;
             let (page, store) = scoped(&mut inner, session)?;
             if !store.enabled().any(|(m,_)|!m.devices.is_empty()) {
                 return reply(Vec::<EndpointView>::new());
             }
             page.scan_ticket += 1;
-            let bluetooth_enabled = store.enabled().any(|(manifest, _)| {
-                manifest
-                    .devices
-                    .iter()
-                    .any(|model| !model.bluetooth_names.is_empty())
-            });
-            (page.scan_ticket, bluetooth_enabled, page.cancel.clone())
+            let models = || store.enabled().flat_map(|(manifest, _)| &manifest.devices);
+            let bluetooth_enabled = models().any(|model| !model.bluetooth_names.is_empty());
+            let profiles = models().filter_map(|model| model.ble_gatt.clone()).collect::<Vec<_>>();
+            let system_profiles = models().filter_map(|model| model.system.as_ref()).collect::<Vec<_>>();
+            let classes = (!system_profiles.is_empty()).then(|| system_profiles.iter()
+                .flat_map(|system| &system.selectors)
+                .flat_map(|selector| &selector.required_wmi_classes)
+                .cloned()
+                .collect());
+            let serial_pairs = models().filter_map(|model| model.serial.as_ref())
+                .map(|port| (port.vendor_id, port.product_id)).collect();
+            (page.scan_ticket, bluetooth_enabled, profiles, classes, serial_pairs, page.cancel.clone())
         };
         let hid = async {
             let _permit = self.workers.acquire().await.map_err(|_| cancelled())?;
             blocking(device::enumerate).await
         };
         let bluetooth = async {
+            if !bluetooth_enabled && profiles.is_empty() { return Vec::new(); }
+            let devices = bluetooth::enumerate(&cancel, profiles.iter().any(|profile| !profile.paired_only)).await;
+            let mut wireless = Vec::new();
+            let discovery = async {
+                let mut seen = HashSet::new();
+                for device in devices.iter().filter(|device| device.low_energy) {
+                    for profile in profiles.iter().filter(|profile| profile.matches(&device.name, device.paired)) {
+                        if seen.insert((&device.id, &profile.service_uuid))
+                            && gatt::Native::supports(device, profile, &cancel).await
+                        {
+                            wireless.push(ConnectedDevice::Gatt(device.clone(), profile.service_uuid.clone()));
+                        }
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(4), discovery).await;
             if bluetooth_enabled {
-                return bluetooth::enumerate(&cancel).await;
+                wireless.extend(devices.into_iter().filter(|device| device.paired).map(ConnectedDevice::Bluetooth));
             }
-            Vec::new()
+            wireless
         };
-        let (hardware, wireless) = tokio::join!(hid, bluetooth);
+        let system = async {
+            let classes = system_profiles?;
+            let cancel = cancel.clone();
+            let _permit = self.workers.acquire().await.ok()?;
+            blocking(move || Ok(system::identity(classes, &cancel))).await.ok().flatten().map(ConnectedDevice::System)
+        };
+        let (hardware, wireless, system, ports) = tokio::join!(
+            hid, Box::pin(bluetooth), Box::pin(system), Box::pin(serial::enumerate(serial_pairs, &cancel)),
+        );
         let hardware = hardware?;
         let jobs = {
             let mut inner = self.state()?;
@@ -677,7 +801,23 @@ impl PluginHost {
         let detected = hardware
             .into_iter()
             .map(ConnectedDevice::Hid)
-            .chain(wireless.into_iter().map(ConnectedDevice::Bluetooth))
+            .chain(wireless)
+            .chain(system)
+            .chain(ports.into_iter().map(ConnectedDevice::Serial))
+            .chain(store.enabled().flat_map(|(manifest, _)| {
+                let settings = store.settings(&manifest.id);
+                manifest.devices.iter().filter_map(move |model| {
+                    let binding = model.local_http.as_ref()?;
+                    let address = settings.get(&binding.address_setting)?.as_str()?;
+                    let origin = mijia_plugin_contract::local_http::origin(address)?;
+                    Some(ConnectedDevice::LocalHttp(local_http::Target {
+                        plugin: manifest.id.clone(),
+                        model: model.id.clone(),
+                        key: format!("@local-http:{}", model.id),
+                        origin,
+                    }))
+                })
+            }))
             .collect::<Vec<_>>();
         reply(page.reconcile(store, &detected, &identified))
     }
@@ -716,7 +856,7 @@ impl PluginHost {
         let (endpoint, lock, model, source) = {
             let mut inner = self.state()?;
             let (page, store) = scoped(&mut inner, session)?;
-            let endpoint = page.endpoints.get(&device_id).ok_or_else(cancelled)?;
+            let endpoint = page.endpoints.get_mut(&device_id).ok_or_else(cancelled)?;
             let source = store
                 .slot(&endpoint.plugin_id)
                 .filter(|slot| slot.enabled && slot.current.digest() == endpoint.digest)
@@ -733,16 +873,32 @@ impl PluginHost {
                 })
                 .ok_or_else(cancelled)?
                 .clone();
+            if model.reply_only(&control_id) {
+                return Err(invalid("此外设操作仅由授权的后台任务触发。"));
+            }
+            if operation == Operation::Write {
+                for (id, tick) in model.tasks() {
+                    if tick.stop_on.contains(&control_id) || tick.writes.contains(&control_id) {
+                        if let Some(active) = endpoint.automation.remove(id) {
+                            active.cancel();
+                        }
+                    }
+                }
+            }
             let target = (
                 endpoint.device.clone(),
                 endpoint.send,
                 endpoint.cancel.clone(),
+                endpoint.gatt.clone(),
+                endpoint.plugin_id.clone(),
+                endpoint.card_id.clone(),
+                endpoint.broker.clone(),
             );
             (target, endpoint.lock.clone(), model, source)
         };
-        let (device, send, cancel) = endpoint;
+        let (device, send, cancel, gatt_connection, plugin_id, card_id, broker) = endpoint;
         let device = match device {
-            ConnectedDevice::Hid(device) => device,
+            device @ (ConnectedDevice::Hid(_) | ConnectedDevice::Gatt(_, _) | ConnectedDevice::LocalHttp(_) | ConnectedDevice::Serial(_) | ConnectedDevice::System(_)) => device,
             ConnectedDevice::Bluetooth(device) => {
                 if operation != Operation::Read {
                     return Err(invalid("外设参数超出已授权范围。"));
@@ -773,13 +929,40 @@ impl PluginHost {
             .ok_or_else(|| invalid("外设控件无效。"))?
             .clone();
         if operation == Operation::Write
-            && (!send
+            && ((!send && control.local_default.is_none())
                 || control.kind == Kind::Reading
                 || !value.as_ref().is_some_and(|value| control.accepts(value)))
         {
             return Err(invalid("外设参数超出已授权范围。"));
         }
+        if operation == Operation::Read && control.kind == Kind::Action {
+            return Err(invalid("触发操作没有可读取的值。"));
+        }
         let _serial = tokio::select! { biased; _ = cancel.cancelled() => return Err(cancelled()), guard = lock.lock() => guard };
+        if control.local_default.is_some() {
+            let mut inner = self.state()?;
+            let (page, store) = scoped(&mut inner, session)?;
+            if cancel.is_cancelled() || !page.endpoints.contains_key(&device_id) { return Err(cancelled()); }
+            if operation == Operation::Write {
+                store.set_local_value(&plugin_id, source.digest(), &card_id, &control, value.ok_or_else(offline)?)?;
+                return Ok(None);
+            }
+            let value = store.local_value(&plugin_id, &card_id, &control).ok_or_else(offline)?;
+            return Ok(Some(device::ControlResult::Reading(device::Observed {
+                value, options: None, scope: None,
+            })));
+        }
+        let configuration = if control.configuration.is_empty() { None } else {
+            let mut inner = self.state()?;
+            let (page, store) = scoped(&mut inner, session)?;
+            if cancel.is_cancelled() || !page.endpoints.contains_key(&device_id) { return Err(cancelled()); }
+            let ready = control.configuration.iter().map(|id| {
+                let field = model.controls.iter().find(|control| &control.id == id).ok_or_else(offline)?;
+                let value = store.local_value(&plugin_id, &card_id, field).ok_or_else(offline)?;
+                Ok((id.clone(), value))
+            }).collect::<Result<BTreeMap<_, _>>>()?;
+            Some(ready)
+        };
         let _worker = tokio::select! { biased; _ = cancel.cancelled() => return Err(cancelled()), guard = self.workers.acquire() => guard.map_err(|_| cancelled())? };
         let root = self.root.clone();
         let cancelled = cancel.clone();
@@ -787,21 +970,47 @@ impl PluginHost {
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
+            if let Some(metric) = control.metric {
+                let reading = telemetry::snapshot(&[metric]).remove(&metric).ok_or_else(offline)?;
+                return Ok(Some(device::ControlResult::Reading(device::Observed {
+                    value: Value::from(reading.value), options: None, scope: None,
+                })));
+            }
             let adapter = package::adapter_at(&root, &source)?;
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
             }
-            let mut native = Native::open(&device, send)?;
-            device::run(
-                &mut native,
-                &adapter,
-                &model,
-                &control,
-                operation,
-                value,
-                send,
-                &cancel,
-            )
+            match device {
+                ConnectedDevice::Hid(device) => {
+                    let mut native = Native::open(&device, send)?;
+                    device::run_configured(&mut native, &adapter, &model, &control, operation, value, send, &cancel,
+                        Instant::now() + Duration::from_secs(8), configuration.as_ref())
+                }
+                ConnectedDevice::Gatt(device, _) => {
+                    let profile = model.ble_gatt.as_ref().ok_or_else(offline)?;
+                    gatt_connection.ok_or_else(offline)?.run(&device, profile, &cancel, |native| {
+                        device::run_configured(native, &adapter, &model, &control, operation, value, send, &cancel,
+                            Instant::now() + Duration::from_secs(8), configuration.as_ref())
+                    })
+                }
+                ConnectedDevice::Serial(port) => {
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    let profile = model.serial.as_ref().ok_or_else(offline)?;
+                    let mut native = serial::Native::open(&port, profile, deadline, &cancel)?;
+                    device::run_configured(&mut native, &adapter, &model, &control, operation, value, send,
+                        &cancel, deadline, configuration.as_ref())
+                }
+                ConnectedDevice::LocalHttp(target) => {
+                    device::run_configured(&mut local_http::Native(&target), &adapter, &model, &control,
+                        operation, value, send, &cancel, Instant::now() + Duration::from_secs(8), configuration.as_ref())
+                }
+                ConnectedDevice::System(identity) => {
+                    let profile = model.system.as_ref().filter(|system| system.matches(&identity)).ok_or_else(offline)?;
+                    let mut native = system::Native(profile.clone(), broker, identity);
+                    device::run(&mut native, &adapter, &model, &control, operation, value, send, &cancel)
+                }
+                ConnectedDevice::Bluetooth(_) => Err(device::cancelled()),
+            }
         })
         .await?;
         if cancelled.is_cancelled() {
@@ -839,12 +1048,10 @@ fn installation_confirmation<'a>(
     origin: &Origin,
     catalog: impl Iterator<Item = &'a Entry>,
 ) -> Option<String> {
-    const FIRST_PARTY_OWNER: &str = "ALittlePandaMan";
     let official = catalog.into_iter().any(|entry| {
         entry.id == manifest.id
             && entry.version == manifest.version
             && entry.digest == origin.digest()
-            && entry.repo.split_once('/').is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(FIRST_PARTY_OWNER))
             && match origin {
                 Origin::GitHub { source } => source.repo.eq_ignore_ascii_case(&entry.repo) && source.tag == entry.tag,
                 Origin::File { .. } => true,
@@ -941,6 +1148,16 @@ pub(crate) enum Action {
         device_id: Uuid,
         control_id: String,
     },
+    SetAutomation {
+        device_id: Uuid,
+        task_id: Option<String>,
+        active: bool,
+    },
+    AutomationStatus {
+        device_id: Uuid,
+        task_id: Option<String>,
+    },
+    AuthorizeSystem { device_id: Uuid },
     Write {
         device_id: Uuid,
         control_id: String,
@@ -1125,6 +1342,14 @@ pub(crate) async fn plugins_action(
             device_id,
             control_id,
         } => reply(host.control(session, device_id, control_id, None, Operation::Read).await?),
+        Action::SetAutomation { device_id, task_id, active } => {
+            reply(host.set_automation(window.app_handle(), session, device_id, task_id.as_deref().unwrap_or("default"), active)?)
+        }
+        Action::AutomationStatus { device_id, task_id } => reply(host.automation_active(session, device_id, task_id.as_deref().unwrap_or("default"))?),
+        Action::AuthorizeSystem { device_id } => {
+            Box::pin(host.authorize_system(session,device_id)).await?;
+            Ok(Value::Null)
+        },
         Action::Write {
             device_id,
             control_id,
@@ -1143,7 +1368,25 @@ pub(crate) async fn plugins_action(
             match other {
                 Action::List => reply(store.list()),
                 Action::Configure {id,digest,key,value} => {
+                    let models = store.manifest(&id).into_iter().flat_map(|manifest| &manifest.devices)
+                        .filter(|model| model.local_http.as_ref().is_some_and(|http| http.address_setting == key))
+                        .map(|model| model.id.clone()).collect::<HashSet<_>>();
+                    if !models.is_empty() && !value.as_str().is_some_and(|text| {
+                        text.is_empty() || mijia_plugin_contract::local_http::origin(text).is_some()
+                    }) {
+                        return Err(invalid("请输入设备的局域网 IP 地址，例如 http://192.168.1.20。"));
+                    }
+                    let changed = !models.is_empty() && store.settings(&id).get(&key) != Some(&value);
                     store.configure(&id,&digest,&key,value)?;
+                    if changed {
+                        page.scan_ticket += 1;
+                        page.endpoints.retain(|_, endpoint| {
+                            let stale = endpoint.plugin_id == id && models.contains(&endpoint.model_id)
+                                && matches!(endpoint.device, ConnectedDevice::LocalHttp(_));
+                            if stale { endpoint.cancel.cancel(); }
+                            !stale
+                        });
+                    }
                     Ok(Value::Null)
                 }
                 Action::AcknowledgeRisk { preview_id } => {

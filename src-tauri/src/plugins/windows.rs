@@ -17,6 +17,7 @@ use windows_sys::Win32::{
         CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_0_0,
         CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CR_SUCCESS, HCMNOTIFICATION,
     },
+    Devices::Display::GUID_DEVINTERFACE_DISPLAY_ADAPTER,
     Devices::HumanInterfaceDevice::{
         HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetPreparsedData, HidD_GetProductString,
         HidP_Feature, HidP_GetButtonCaps, HidP_GetCaps, HidP_GetLinkCollectionNodes,
@@ -45,55 +46,54 @@ const HIDP_STATUS_SUCCESS: i32 = 0x00110000;
 const MAX_REPORT: usize = 1024;
 
 pub(super) struct DeviceChanges {
-    registration: usize,
-    context: usize,
+    _registrations: Vec<Registration>,
     pub revision: watch::Receiver<u32>,
+}
+
+struct Registration {
+    handle: usize,
+    context: usize,
 }
 
 impl DeviceChanges {
     pub fn register() -> Option<Self> {
+        // GUID_DEVINTERFACE_COMPORT is available even when no serial device is opened.
+        let interfaces = [GUID_DEVINTERFACE_HID, windows_sys::core::GUID::from_u128(
+            0x86e0d1e0_8089_11d0_9ce4_08003e301f73,
+        ), GUID_DEVINTERFACE_DISPLAY_ADAPTER];
         let (sender, revision) = watch::channel(0);
-        let context = Box::into_raw(Box::new(sender));
-        let mut filter = CM_NOTIFY_FILTER {
-            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
-            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
-            ..Default::default()
-        };
-        filter.u.DeviceInterface = CM_NOTIFY_FILTER_0_0 {
-            ClassGuid: GUID_DEVINTERFACE_HID,
-        };
-        let mut registration = null_mut();
-        let result = unsafe {
-            CM_Register_Notification(
-                &filter,
-                context.cast(),
-                Some(hid_changed),
-                &mut registration,
-            )
-        };
-        if result != CR_SUCCESS {
-            unsafe { drop(Box::from_raw(context)) };
-            return None;
-        }
-        Some(Self {
-            registration: registration as usize,
-            context: context as usize,
-            revision,
-        })
+        let registrations = interfaces.into_iter().filter_map(|class| {
+            let context = Box::into_raw(Box::new(sender.clone()));
+            let mut filter = CM_NOTIFY_FILTER {
+                cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+                FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+                ..Default::default()
+            };
+            filter.u.DeviceInterface = CM_NOTIFY_FILTER_0_0 { ClassGuid: class };
+            let mut handle = null_mut();
+            let result = unsafe { CM_Register_Notification(
+                &filter, context.cast(), Some(interface_changed), &mut handle,
+            ) };
+            if result != CR_SUCCESS {
+                unsafe { drop(Box::from_raw(context)) };
+                return None;
+            }
+            Some(Registration { handle: handle as usize, context: context as usize })
+        }).collect::<Vec<_>>();
+        (!registrations.is_empty()).then_some(Self { _registrations: registrations, revision })
     }
 }
 
-impl Drop for DeviceChanges {
+impl Drop for Registration {
     fn drop(&mut self) {
-        // Unregister waits for pending callbacks. If it fails, keep the callback context alive.
-        if unsafe { CM_Unregister_Notification(self.registration as HCMNOTIFICATION) } == CR_SUCCESS
-        {
+        // Unregister waits for pending callbacks. Retain the context if Windows rejects it.
+        if unsafe { CM_Unregister_Notification(self.handle as HCMNOTIFICATION) } == CR_SUCCESS {
             unsafe { drop(Box::from_raw(self.context as *mut watch::Sender<u32>)) };
         }
     }
 }
 
-unsafe extern "system" fn hid_changed(
+unsafe extern "system" fn interface_changed(
     _: HCMNOTIFICATION,
     context: *const c_void,
     action: CM_NOTIFY_ACTION,

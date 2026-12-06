@@ -3,6 +3,8 @@ import '../src/style.css';import '../src/theme.css';import '../src/ui/app-font.c
 import {PluginsController} from '../src/plugins';
 import toolManifest from '../plugins/example-tool/manifest.json';
 import demoManifest from '../plugins/example/manifest.json';
+import wledManifest from '../plugins/wled-example/manifest.json';
+import gpuManifest from '../plugins/gpu-example/manifest.json';
 import mchoseManifest from '../plugins/mchose-hub/manifest.json';
 import pluginRegistry from '../plugins/compat/registry-v1.json';
 import {mchoseSample} from '../src/fixtures/mchose-detail';
@@ -12,9 +14,9 @@ import {settingsPage,createSettingsViewState,captureSettingsView,restoreSettings
 import type {DesktopGridSettings} from '../src/desktop-widgets';
 import {projectPreferences,type LocalPreferences} from '../src/local-preferences';
 const params=new URLSearchParams(location.search),root=document.querySelector<HTMLElement>('#app')!;
-const pluginApp=params.has('pluginApp');
+const pluginApp=params.has('pluginApp'),wled=params.has('wled'),gpu=params.has('gpu');
 const reportProfiles:Record<string,unknown>=mchoseManifest.reportProfiles;
-const manifest=params.has('toolPlugin')?{...toolManifest,devices:[]}:pluginApp?{
+const manifest=gpu?gpuManifest:wled?wledManifest:params.has('toolPlugin')?{...toolManifest,devices:[]}:pluginApp?{
  ...mchoseManifest,devices:mchoseManifest.devices.map(model=>({
   ...model,reports:'reports' in model?model.reports:reportProfiles[model.reportProfile],
  })),
@@ -51,7 +53,7 @@ const thirdPartyInstall=params.has('thirdPartyInstall');
 let expectedInstallText:string|undefined,acknowledgedInstall=false;
 const secondPlugin=params.has('secondPlugin'),demoId='mock-peripheral';
 const widgetPins:{id:string;homeId:string;did:string}[]=[];
-const pluginReaders=new Set<string>(),mockValues:Record<string,Json>={};
+const pluginReaders=new Set<string>(),gpuAuthorized=new Set<string>(),mockValues:Record<string,Json>={};
 let activePluginPage='';
 let pluggedIn=!params.has('unplugged'),keyboardId='mock-keyboard',callbackId=0,hidRevision=0,resourceRevision=1;
 let keyboardSleeping=params.has('keyboardSleeping');
@@ -63,7 +65,7 @@ let watchReply:((revision:number|null)=>void)|undefined;
 const callbacks=new Map<number,(event:unknown)=>void>(),listeners=new Map<string,number>();
 const signal=(event:string,payload:unknown)=>{const id=listeners.get(event);if(id!==undefined)callbacks.get(id)?.({event,id,payload});};
 const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;};
-const mockKey=(id:string,control:string)=>control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
+const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
 const invoke=async(command:string,args:any={})=>{
  calls.push({command,args:structuredClone(args)});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
@@ -112,7 +114,7 @@ const invoke=async(command:string,args:any={})=>{
     origin:origin(),settings:toolSettings,enabled:pluginEnabled,rollback:false}]:[]),
     ...(secondPlugin?[{manifest:demoManifest,origin:pluginOrigin,enabled:true,rollback:false}]:[])],broken:legacyInstalled?[{id:manifest.id,issue:legacyIssue}]:[]});
    switch(action.type){
-    case'configure':toolSettings[action.key]=action.value;return null;
+    case'configure':toolSettings[action.key]=action.value;if(wled)hotplug();return null;
     case'invoke':if(!pluginEnabled)throw Error('Disabled');return '你好，'+toolSettings.name+toolSettings.punctuation;
     case'list':case'inventory':return list();
     case'open':activePluginPage=args.session;return list();
@@ -135,10 +137,17 @@ const invoke=async(command:string,args:any={})=>{
      if(params.has('incompatibleHistory')&&action.tag===olderRelease.tag)throw incompatibleIssue;
      const fromFile=action.type==='previewFile';
      const restrictedHid=fromFile&&params.has('restrictedZip');
-     expectedInstallText=thirdPartyInstall||restrictedHid?(fromFile?manifest.id:pluginOrigin.source.repo):undefined;
+     const repo=action.type==='previewLink'
+      ?new URL(action.link).pathname.split('/').slice(1,3).join('/')
+      :params.has('realCatalog')?pluginRegistry.plugins[0].repo:pluginOrigin.source.repo;
+     expectedInstallText=fromFile
+      ? restrictedHid?manifest.id:undefined
+      : action.tag||action.type==='previewLink'&&thirdPartyInstall?repo:undefined;
      acknowledgedInstall=false;
      return {id:'mock-preview',manifest:action.tag?{...manifest,version:action.tag.slice(1)}:manifest,
-      origin:fromFile?{kind:'file',digest:'0'.repeat(64)}:pluginOrigin,confirmation:expectedInstallText??null,restrictedHid};
+      origin:fromFile?{kind:'file',digest:'0'.repeat(64)}
+       :{...pluginOrigin,source:{...pluginOrigin.source,repo}},
+      confirmation:expectedInstallText??null,restrictedHid};
     }
     case'acknowledgeRisk':acknowledgedInstall=true;return null;
     case'discardPreview':acknowledgedInstall=false;expectedInstallText=undefined;return null;
@@ -147,7 +156,8 @@ const invoke=async(command:string,args:any={})=>{
         (!acknowledgedInstall||action.confirmation!==expectedInstallText))throw Error('Missing third-party confirmation');
      if(action.previewId==='mock-version'&&preparedRelease){installedRelease=preparedRelease;preparedRelease=undefined;pluginEnabled=releaseFromZip=false;}
      pluginInstalled=true;return list();
-    case'enable':pluginEnabled=action.enabled;if(!pluginEnabled)pluginReaders.clear();return list();
+    case'enable':pluginEnabled=action.enabled;if(!pluginEnabled){pluginReaders.clear();gpuAuthorized.clear();}return list();
+    case'authorizeSystem':if(gpu&&pluginReaders.has(action.deviceId)){gpuAuthorized.add(action.deviceId);return null;}break;
     case'watchDevices':
      if(activePluginPage!==args.session)throw Error('Invalid HID watch scope');
      if(params.has('noWatcher'))return null;
@@ -156,17 +166,27 @@ const invoke=async(command:string,args:any={})=>{
     case'scan':{
      if(activePluginPage!==args.session)throw Error('Invalid HID scan scope');
      pluginReaders.clear();
-     const devices=(pluginEnabled?(pluginApp?mockModels:manifest.devices):[]).flatMap((model,index)=>{
+     const devices=(pluginEnabled?(pluginApp&&!wled&&!gpu?mockModels:manifest.devices):[]).flatMap((model,index)=>{
       if(index===1&&!pluggedIn)return [];
-      const id=pluginApp?(index===0?'mock-mouse':keyboardId):'mock-peripheral';
+      if(wled&&!toolSettings['address-'+(index+1)])return [];
+      const id=gpu?'gpu-'+model.id:wled?'lan-'+model.id:pluginApp?(index===0?'mock-mouse':keyboardId):'mock-peripheral';
       pluginReaders.add(id);
-      return [{id,cardId:'@peripheral:'+(index===0?'a':'b').repeat(64),pluginId:manifest.id,modelId:model.id,bluetooth:index===1&&params.has('bluetoothKeyboard')}];
+      return [{id,cardId:'@peripheral:'+(index===0?'a':'b').repeat(64),pluginId:manifest.id,modelId:model.id,bluetooth:index===1&&params.has('bluetoothKeyboard'),
+       ...(gpu?{systemBroker:true,systemAccess:{read:model.controls.map(control=>control.id),write:['fan-mode','target'],authorize:['fan-mode','target']}}:{})}];
      });
      if(secondPlugin){pluginReaders.add(demoId);devices.push({id:demoId,cardId:'@peripheral:'+'c'.repeat(64),pluginId:demoManifest.id,modelId:'demo',bluetooth:false});}
      return devices;
     }
     case'read':
      if(activePluginPage!==args.session||!pluginReaders.has(action.deviceId))break;
+     if(gpu){
+      const initial:Record<string,Json>={temperature:59,'fan-speed':46,minimum:30,maximum:90,'fan-mode':0,target:46};
+      return {value:mockValues[mockKey(action.deviceId,action.controlId)]??initial[action.controlId],options:null};
+     }
+     if(wled){
+      const initial:Record<string,Json>={power:false,brightness:100,color:'#112233',palette:['#000000','#223344','#eeffaa']};
+      return {value:mockValues[mockKey(action.deviceId,action.controlId)]??initial[action.controlId],options:null};
+     }
      if(pluginApp&&action.deviceId!==demoId){
       if(action.deviceId===keyboardId&&params.has('bluetoothKeyboard')&&action.controlId==='battery'){
        if(params.has('missingBattery'))throw {kind:'offline'};
@@ -195,6 +215,14 @@ const invoke=async(command:string,args:any={})=>{
      return {value:pluginValue,options:null};
     case'write':
      if(activePluginPage!==args.session||!pluginEnabled||!pluginReaders.has(action.deviceId))break;
+     if(gpu){
+      if(!gpuAuthorized.has(action.deviceId))throw {kind:'pluginHardwareAuthorization'};
+      mockValues[mockKey(action.deviceId,action.controlId)]=action.value;
+      return null;
+     }
+     if(wled){
+      mockValues[mockKey(action.deviceId,action.controlId)]=action.value;return null;
+     }
      if(pluginApp){
       if(action.controlId==='dpi-stage-remove'){
        const count=Number(mockValues['dpi-stage-count']??6),active=Number(mockValues['dpi-stage']??3);
@@ -222,7 +250,7 @@ const invoke=async(command:string,args:any={})=>{
       return null;
      }
      pluginValue=action.value;return null;
-    case'uninstall':legacyInstalled=false;pluginInstalled=pluginEnabled=false;pluginReaders.clear();return list();
+    case'uninstall':legacyInstalled=false;pluginInstalled=pluginEnabled=false;pluginReaders.clear();gpuAuthorized.clear();return list();
    }
    throw Error('Mock denied plugin action: '+action.type);
   }

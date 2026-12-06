@@ -9,10 +9,12 @@ export type PluginAction={id:string;label:string}&({kind:'local'}|{kind:'http';u
 export interface ControlRule {source:string;allowed:Json[];scoped?:boolean}
 export interface StageBindings {active:string;count?:string;remove?:string;slots:string[];value:string}
 export interface ViewItem {
- kind:'control'|'brightness'|'range'|'stepper'|'rate'|'choices'|'discrete'|'stages'|'hidden'|'switches'|'sleep';
- controls:string[];icons?:Record<string,string>;omit?:number[];quickStep?:number;minimum?:number;offLabel?:string;scale?:number;suffix?:string;
+ kind:'control'|'brightness'|'range'|'stepper'|'rate'|'choices'|'discrete'|'stages'|'hidden'|'readings'|'switches'|'sleep';
+ when?:ControlRule[];segments?:boolean;taskOption?:{id:string;value:number};applyAction?:string;
+ headerSwitch?:string;controls:string[];icons?:Record<string,string>;omit?:number[];quickStep?:number;minimum?:number;offLabel?:string;scale?:number;suffix?:string;
 }
 export interface DeviceView {
+ productHeader?:{metrics:string[];status:string[];icons:Record<string,string>};
  image?:string;connection?:string;online?:Json;battery?:string;summary:string[];readiness?:string;
  sections:{title?:string;items:ViewItem[]}[];rules:Record<string,ControlRule>;stages?:StageBindings;
 }

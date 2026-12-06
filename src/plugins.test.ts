@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {PeripheralControls,type PluginModel} from './plugins';
+import {declaredRanges,PeripheralControls,type PluginControl,type PluginModel} from './plugins';
 
 const model:PluginModel={id:'mock',name:'Mock',interfaces:[],reports:[],controls:[
  {id:'dpi',label:'DPI',kind:'range',ranges:[{min:100,max:6400,step:100}]},
@@ -12,6 +12,30 @@ const connectionModel:PluginModel={...model,view:{connection:"connection",online
 describe('peripheral display and ordered submission',()=>{
  beforeEach(()=>{vi.useFakeTimers();});
  afterEach(()=>{vi.useRealTimers();});
+ it('submits a linked action once after a setting is accepted and never after refusal',async()=>{
+  const property=model.controls[0];
+  const linked:PluginModel={...model,controls:[property,{kind:'action',id:'apply',label:'应用',configuration:[property.id]}],
+   view:{summary:[],rules:{},sections:[{items:[{kind:'range',controls:[property.id],applyAction:'apply'}]}]}};
+  const writes:string[]=[];
+  let setting=800,refuse=false;
+  const session=new PeripheralControls(linked,'fixture',async<T>(request:{type:string;controlId?:string;value?:unknown})=>{
+   if(request.type==='read')return {value:setting,options:null} as T;
+   writes.push(request.controlId!);
+   if(request.controlId===property.id){if(refuse)throw Error('refused');setting=Number(request.value);}
+   return null as T;
+  },()=>{});
+  session.observed.set(property.id,{value:setting,options:null});
+  session.write(property,1000);
+  expect(session.display(property.id)).toBe(1000);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(writes).toEqual(['dpi','apply']);
+  refuse=true;
+  session.write(property,1200);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.display(property.id)).toBe(1000);
+  expect(writes).toEqual(['dpi','apply','dpi']);
+  session.dispose();
+ });
  it('keeps detail loading until a repeated connection read succeeds',async()=>{
   let attempts=0;
   const view=new PeripheralControls(connectionModel,'mock',async<T>(action:{type:string;[key:string]:unknown})=>{
@@ -50,6 +74,38 @@ describe('peripheral display and ordered submission',()=>{
   await reopened;
   expect(view.detailState).toBe('unread');
   expect(attempts).toBe(4);
+  view.dispose();
+ });
+ it('keeps hardware reads usable until explicit authorization and handles UAC cancellation',async()=>{
+  const limit:PluginControl={id:'power-limit',label:'功耗上限',kind:'range',ranges:[{min:50,max:150,step:5}],unit:'W'};
+  const gpu:PluginModel={...model,controls:[limit],authorizationControls:[limit.id]};
+  const calls:string[]=[];
+  let refuse=true, watts=100;
+  const view=new PeripheralControls(gpu,'gpu',async<T>(action:{type:string;[key:string]:unknown})=>{
+   calls.push(action.type);
+   if(action.type==='read')return {value:watts,options:null} as T;
+   if(action.type==='authorizeSystem'&&refuse)throw {kind:'hardwarePermission',message:'已取消 Windows 硬件控制授权。'};
+   if(action.type==='write')watts=Number(action.value);
+   return null as T;
+  },()=>{});
+  await view.load();
+  expect(view.display(limit.id)).toBe(100);
+  expect(calls).toEqual(['read']);
+  view.write(limit,110);
+  await tick();
+  expect(calls).toEqual(['read']);
+  await view.authorizeHardware();
+  expect(view.needsHardwareAuthorization(limit.id)).toBe(true);
+  expect(view.display(limit.id)).toBe(100);
+  expect(view.hardwareError).toContain('已取消');
+  refuse=false;
+  await view.authorizeHardware();
+  await tick();
+  view.write(limit,110);
+  await tick();
+  expect(calls.filter(type=>type==='authorizeSystem')).toHaveLength(2);
+  expect(calls.filter(type=>type==='write')).toHaveLength(1);
+  expect(view.display(limit.id)).toBe(110);
   view.dispose();
  });
  it('projects immediately and skips a superseded queued property without removing another write',async()=>{
@@ -275,5 +331,54 @@ describe('peripheral display and ordered submission',()=>{
   await view.load();
   expect(view.display('backlight-brightness')).toBeUndefined();
   view.dispose();
+ });
+});
+
+describe('dynamic peripheral bounds',()=>{
+ it('clips disjoint ranges to valid steps and preserves the original grids',()=>{
+  const control:PluginControl={id:'power',label:'功耗',kind:'range',minimumControl:'floor',maximumControl:'ceiling',
+   ranges:[{min:10,max:20,step:5},{min:32,max:48,step:8}]};
+  expect(declaredRanges(control,id=>id==='floor'?13:47)).toEqual([{min:15,max:20,step:5},{min:32,max:40,step:8}]);
+  expect(declaredRanges(control,id=>id==='floor'?25:30)).toEqual([]);
+  expect(declaredRanges(control,id=>id==='floor'?25:undefined)).toEqual([]);
+ });
+
+ it('keeps independent tasks running when a manual write stops the default task',async()=>{
+  const taskModel:PluginModel={...model,
+   tick:{label:'自动调节',intervalMs:2000,reads:['dpi'],writes:['dpi']},
+   ticks:{light:{label:'温度联动灯效',intervalMs:2000,reads:['dpi'],writes:['light-level'],replyOnly:true}}};
+  const calls:unknown[]=[];
+  const session=new PeripheralControls(taskModel,'fixture',async<T>(request:{type:string})=>{
+   calls.push(request);
+   if(request.type==='setAutomation')return true as T;
+   if(request.type==='read')return {value:800,options:null} as T;
+   return null as T;
+  },()=>{});
+  await Promise.all([session.setAutomation(true),session.setAutomation(true,'light')]);
+  expect(calls).toContainEqual({type:'setAutomation',deviceId:'fixture',active:true,taskId:'light'});
+  session.observed.set('dpi',{value:800,options:null});
+  session.write(taskModel.controls[0],1000);
+  expect(session.automationActive).toBe(false);
+  expect(session.taskActive('light')).toBe(true);
+  session.dispose();
+ });
+
+ it('ignores a status reply issued before a manual override',async()=>{
+  let resolveStatus:(active:boolean)=>void=()=>{};
+  const tickModel:PluginModel={...model,tick:{label:'自动',intervalMs:2000,reads:['dpi'],writes:['dpi']}};
+  const session=new PeripheralControls(tickModel,'fixture',async<T>({type}: {type:string})=>{
+   if(type==='automationStatus')return await new Promise<boolean>(resolve=>{resolveStatus=resolve;}) as T;
+   if(type==='setAutomation')return true as T;
+   if(type==='read')return {value:800,options:null} as T;
+   return null as T;
+  },()=>{});
+  await session.setAutomation(true);
+  session.observed.set('dpi',{value:800,options:null});
+  session.observeAutomation(true);
+  session.write(tickModel.controls[0],1000);
+  resolveStatus(true);
+  await Promise.resolve();
+  expect(session.automationActive).toBe(false);
+  session.dispose();
  });
 });

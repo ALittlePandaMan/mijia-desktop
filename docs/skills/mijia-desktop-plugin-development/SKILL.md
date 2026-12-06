@@ -16,7 +16,7 @@ description: Develop and validate 米家 Desktop API v2 plugins with settings, a
 ## 声明式接入
 
 - 开发设置或工具插件时，从 `plugins/example-tool` 复制示例。按清单声明字段、默认值、操作和最小权限。在应用中使用第三方 ZIP 完成导入、启用、配置、执行、停用和卸载。 [v2 扩展规范](references/extensions-v2.md)
-- 外设插件从 `plugins/example` 起步，声明通用 HID 权限、独立设备 ID 和控件绑定，再按目标客户端版本运行打包器。模型图片与品牌图标随包分发。按控件 ID 声明布局与依赖，在模拟传输上覆盖立即调节、回读失败与撤销。受限 HID 集合还需由目录维护者审查具体包摘要。
+- 外设插件从 `plugins/example` 起步，声明通用 HID 权限、独立设备 ID 和控件绑定，再按目标客户端版本运行打包器。模型图片与品牌图标随包分发。按控件 ID 声明布局与依赖，在模拟传输上覆盖立即调节、回读失败与撤销。插件商店按具体版本和 ZIP SHA-256 锁定发布包。
 
 ## 适配和验证
 

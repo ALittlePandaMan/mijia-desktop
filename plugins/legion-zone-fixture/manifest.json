@@ -1,0 +1,503 @@
+{
+  "pluginApi": 2,
+  "id": "legion-zone",
+  "name": "Legion Zone",
+  "version": "0.1.0",
+  "host": ">=0.1.4",
+  "description": "使用模拟的操作档案验证电脑硬件控制和读回。",
+  "devices": [
+    {
+      "id": "legion-zone-fixture",
+      "name": "Legion Zone",
+      "deviceType": "other",
+      "controls": [
+        {
+          "id": "power-mode",
+          "label": "性能模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "安静"
+            },
+            {
+              "value": 1,
+              "label": "均衡"
+            },
+            {
+              "value": 2,
+              "label": "野兽"
+            },
+            {
+              "value": 3,
+              "label": "自定义"
+            }
+          ]
+        },
+        {
+          "id": "gpu-mode",
+          "label": "显卡模式",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 0,
+              "label": "混合模式"
+            },
+            {
+              "value": 1,
+              "label": "独显直连"
+            }
+          ]
+        },
+        {
+          "id": "overdrive",
+          "label": "OverDrive",
+          "kind": "switch"
+        },
+        {
+          "id": "cpu-temperature",
+          "label": "CPU 温度",
+          "kind": "reading",
+          "unit": "°C"
+        },
+        {
+          "id": "gpu-temperature",
+          "label": "GPU 温度",
+          "kind": "reading",
+          "unit": "°C"
+        },
+        {
+          "id": "fan-speed",
+          "label": "风扇转速",
+          "kind": "reading",
+          "unit": "RPM"
+        },
+        {
+          "id": "spl-floor",
+          "label": "功耗下限",
+          "kind": "reading",
+          "unit": "W"
+        },
+        {
+          "id": "spl",
+          "label": "SPL",
+          "kind": "range",
+          "unit": "W",
+          "ranges": [
+            {
+              "min": 10,
+              "max": 180,
+              "step": 1
+            }
+          ],
+          "maximumControl": "sppt",
+          "minimumControl": "spl-floor"
+        },
+        {
+          "id": "sppt",
+          "label": "SPPT",
+          "kind": "range",
+          "unit": "W",
+          "ranges": [
+            {
+              "min": 10,
+              "max": 180,
+              "step": 1
+            }
+          ],
+          "maximumControl": "fppt",
+          "minimumControl": "spl-floor"
+        },
+        {
+          "id": "fppt",
+          "label": "FPPT",
+          "kind": "range",
+          "unit": "W",
+          "ranges": [
+            {
+              "min": 10,
+              "max": 180,
+              "step": 1
+            }
+          ],
+          "minimumControl": "spl-floor"
+        },
+        {
+          "id": "fan-curve",
+          "label": "风扇曲线",
+          "kind": "curve",
+          "unit": "%",
+          "curve": {
+            "x": [
+              30,
+              40,
+              50,
+              60,
+              70,
+              80,
+              90,
+              100
+            ],
+            "xUnit": "°C",
+            "y": {
+              "min": 0,
+              "max": 100,
+              "step": 5
+            },
+            "monotonic": "increasing"
+          }
+        },
+        {
+          "id": "battery-care",
+          "label": "80% 电池养护",
+          "kind": "switch"
+        },
+        {
+          "id": "rapid-charge",
+          "label": "快充",
+          "kind": "switch"
+        },
+        {
+          "id": "refresh-rate",
+          "label": "屏幕刷新率",
+          "kind": "enum",
+          "options": [
+            {
+              "value": 48,
+              "label": "48 Hz"
+            },
+            {
+              "value": 50,
+              "label": "50 Hz"
+            },
+            {
+              "value": 60,
+              "label": "60 Hz"
+            },
+            {
+              "value": 75,
+              "label": "75 Hz"
+            },
+            {
+              "value": 90,
+              "label": "90 Hz"
+            },
+            {
+              "value": 100,
+              "label": "100 Hz"
+            },
+            {
+              "value": 120,
+              "label": "120 Hz"
+            },
+            {
+              "value": 144,
+              "label": "144 Hz"
+            },
+            {
+              "value": 165,
+              "label": "165 Hz"
+            },
+            {
+              "value": 240,
+              "label": "240 Hz"
+            },
+            {
+              "value": 300,
+              "label": "300 Hz"
+            },
+            {
+              "value": 360,
+              "label": "360 Hz"
+            }
+          ]
+        }
+      ],
+      "system": {
+        "manufacturer": "LENOVO",
+        "models": [
+          "MIJIA-LEGION-OFFLINE-FIXTURE"
+        ],
+        "channels": {
+          "power-mode-read": {
+            "capability": "wmi",
+            "control": "power-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "power-mode-write": {
+            "capability": "wmi",
+            "control": "power-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "gpu-mode-read": {
+            "capability": "wmi",
+            "control": "gpu-mode",
+            "operation": "read",
+            "optional": true
+          },
+          "gpu-mode-write": {
+            "capability": "wmi",
+            "control": "gpu-mode",
+            "operation": "write",
+            "optional": true
+          },
+          "overdrive-read": {
+            "capability": "wmi",
+            "control": "overdrive",
+            "operation": "read",
+            "optional": true
+          },
+          "overdrive-write": {
+            "capability": "wmi",
+            "control": "overdrive",
+            "operation": "write",
+            "optional": true
+          },
+          "cpu-temperature-read": {
+            "capability": "wmi",
+            "control": "cpu-temperature",
+            "operation": "read",
+            "optional": true
+          },
+          "gpu-temperature-read": {
+            "capability": "wmi",
+            "control": "gpu-temperature",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-speed-read": {
+            "capability": "wmi",
+            "control": "fan-speed",
+            "operation": "read",
+            "optional": true
+          },
+          "spl-floor-read": {
+            "capability": "wmi",
+            "control": "spl-floor",
+            "operation": "read",
+            "optional": true
+          },
+          "spl-read": {
+            "capability": "wmi",
+            "control": "spl",
+            "operation": "read",
+            "optional": true
+          },
+          "spl-write": {
+            "capability": "wmi",
+            "control": "spl",
+            "operation": "write",
+            "optional": true
+          },
+          "sppt-read": {
+            "capability": "wmi",
+            "control": "sppt",
+            "operation": "read",
+            "optional": true
+          },
+          "sppt-write": {
+            "capability": "wmi",
+            "control": "sppt",
+            "operation": "write",
+            "optional": true
+          },
+          "fppt-read": {
+            "capability": "wmi",
+            "control": "fppt",
+            "operation": "read",
+            "optional": true
+          },
+          "fppt-write": {
+            "capability": "wmi",
+            "control": "fppt",
+            "operation": "write",
+            "optional": true
+          },
+          "fan-curve-read": {
+            "capability": "wmi",
+            "control": "fan-curve",
+            "operation": "read",
+            "optional": true
+          },
+          "fan-curve-write": {
+            "capability": "wmi",
+            "control": "fan-curve",
+            "operation": "write",
+            "optional": true
+          },
+          "battery-care-read": {
+            "capability": "ioctl",
+            "control": "battery-care",
+            "operation": "read",
+            "optional": true
+          },
+          "battery-care-write": {
+            "capability": "ioctl",
+            "control": "battery-care",
+            "operation": "write",
+            "optional": true
+          },
+          "rapid-charge-read": {
+            "capability": "ioctl",
+            "control": "rapid-charge",
+            "operation": "read",
+            "optional": true
+          },
+          "rapid-charge-write": {
+            "capability": "ioctl",
+            "control": "rapid-charge",
+            "operation": "write",
+            "optional": true
+          },
+          "refresh-rate-read": {
+            "capability": "display",
+            "control": "refresh-rate",
+            "operation": "read",
+            "optional": true
+          },
+          "refresh-rate-write": {
+            "capability": "display",
+            "control": "refresh-rate",
+            "operation": "write",
+            "optional": true
+          }
+        },
+        "operations": {
+          "refresh-rate-read": {
+            "kind": "readDisplayRates"
+          }
+        }
+      }
+    }
+  ],
+  "extensions": {
+    "permissions": [
+      "wmi",
+      "ioctl",
+      "display"
+    ],
+    "views": {
+      "legion-zone-fixture": {
+        "summary": [
+          "cpu-temperature",
+          "gpu-temperature",
+          "fan-speed"
+        ],
+        "rules": {
+          "spl": {
+            "source": "power-mode",
+            "allowed": [
+              3
+            ]
+          },
+          "sppt": {
+            "source": "power-mode",
+            "allowed": [
+              3
+            ]
+          },
+          "fppt": {
+            "source": "power-mode",
+            "allowed": [
+              3
+            ]
+          },
+          "fan-curve": {
+            "source": "power-mode",
+            "allowed": [
+              3
+            ]
+          }
+        },
+        "sections": [
+          {
+            "title": "性能",
+            "items": [
+              {
+                "kind": "choices",
+                "controls": [
+                  "power-mode"
+                ]
+              },
+              {
+                "kind": "stepper",
+                "controls": [
+                  "spl"
+                ]
+              },
+              {
+                "kind": "stepper",
+                "controls": [
+                  "sppt"
+                ]
+              },
+              {
+                "kind": "stepper",
+                "controls": [
+                  "fppt"
+                ]
+              },
+              {
+                "kind": "control",
+                "controls": [
+                  "fan-curve"
+                ]
+              },
+              {
+                "kind": "readings",
+                "controls": [
+                  "fan-speed",
+                  "cpu-temperature",
+                  "gpu-temperature"
+                ]
+              },
+              {
+                "kind": "hidden",
+                "controls": [
+                  "spl-floor"
+                ]
+              }
+            ]
+          },
+          {
+            "title": "显示",
+            "items": [
+              {
+                "kind": "choices",
+                "controls": [
+                  "gpu-mode"
+                ]
+              },
+              {
+                "kind": "choices",
+                "controls": [
+                  "refresh-rate"
+                ]
+              },
+              {
+                "kind": "switches",
+                "controls": [
+                  "overdrive"
+                ]
+              }
+            ]
+          },
+          {
+            "title": "电池",
+            "items": [
+              {
+                "kind": "switches",
+                "controls": [
+                  "battery-care",
+                  "rapid-charge"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {distributionDocuments, copyDistributionFiles} from './distribution-files.mjs';
+import {createHash} from 'node:crypto';
+import {distributionDocuments, copyDistributionFiles, copyWindowsHardwareBroker, windowsHardwareBroker} from './distribution-files.mjs';
 
 test('installer and portable share the exact public document list', () => {
   const resources = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle.resources;
@@ -31,5 +32,27 @@ test('copy distributes allowlisted documents and license bytes without developme
     assert.deepEqual(fs.readFileSync(path.join(output, 'licenses', 'NOTICE')), Buffer.from([0, 13, 10, 255]));
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+test('Windows installer and portable distribution bind the bundled broker', () => {
+  const windowsConfig = JSON.parse(fs.readFileSync('src-tauri/tauri.windows.conf.json', 'utf8'));
+  assert(windowsConfig.bundle.externalBin.some(bin => path.basename(bin) + '.exe' === windowsHardwareBroker));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mijia-broker-distribution-'));
+  try {
+    const payload = Buffer.from('mock broker payload');
+    const executable = path.join(directory, 'mijia-desktop.exe');
+    const broker = path.join(directory, windowsHardwareBroker);
+    const digest = createHash('sha256').update(payload).digest('hex');
+    const portable = path.join(directory, 'portable');
+    fs.mkdirSync(portable);
+    fs.writeFileSync(executable, Buffer.from(digest));
+    fs.writeFileSync(broker, payload);
+    copyWindowsHardwareBroker(portable, executable);
+    assert.deepEqual(fs.readFileSync(path.join(portable, windowsHardwareBroker)), payload);
+    fs.writeFileSync(broker, 'unexpected broker contents');
+    assert.throws(() => copyWindowsHardwareBroker(portable, executable), /embedded digest/);
+  } finally {
+    fs.rmSync(directory, {recursive: true, force: true});
   }
 });

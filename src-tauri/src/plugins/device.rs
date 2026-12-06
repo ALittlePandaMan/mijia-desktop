@@ -5,6 +5,7 @@ use super::{
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     sync::atomic::{AtomicU8, Ordering},
     time::{Duration, Instant},
 };
@@ -17,8 +18,63 @@ pub(super) struct Device {
 }
 
 pub(super) trait Transport {
+    fn is_gatt(&self) -> bool {
+        false
+    }
+    fn is_serial(&self) -> bool {
+        false
+    }
+    fn serial(
+        &mut self,
+        _: &mijia_plugin_contract::serial::Channel,
+        _: &[u8],
+        _: Instant,
+        _: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        Err(denied())
+    }
+
+    fn is_local_http(&self) -> bool {
+        false
+    }
+    fn local_http(
+        &mut self,
+        _: &mijia_plugin_contract::local_http::Channel,
+        _: &[u8],
+        _: Instant,
+        _: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        Err(denied())
+    }
+
+    fn is_system(&self) -> bool {
+        false
+    }
+
+    fn system(
+        &mut self,
+        _: &str,
+        _: &mijia_plugin_contract::system::Channel,
+        _: &Value,
+        _: Instant,
+        _: &CancellationToken,
+    ) -> Result<Value> {
+        Err(denied())
+    }
+
     fn hid_product_id(&self) -> Option<u16> {
         None
+    }
+
+    fn gatt(
+        &mut self,
+        _: &mijia_plugin_contract::gatt::Channel,
+        _: &[u8],
+        _: bool,
+        _: Instant,
+        _: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        Err(denied())
     }
 
     fn exchange(
@@ -108,6 +164,8 @@ struct Request<'a> {
     control_id: &'a str,
     value: &'a Option<Value>,
     replies: Vec<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration: Option<&'a BTreeMap<String, Value>>,
 }
 
 pub(super) fn run(
@@ -120,7 +178,7 @@ pub(super) fn run(
     send_allowed: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<ControlResult>> {
-    run_until(
+    run_with_deadline(
         transport,
         wasm,
         model,
@@ -130,6 +188,108 @@ pub(super) fn run(
         send_allowed,
         cancel,
         Instant::now() + Duration::from_secs(8),
+    )
+}
+
+pub(super) fn run_with_deadline(
+    transport: &mut impl Transport,
+    wasm: &[u8],
+    model: &Model,
+    control: &Control,
+    operation: Operation,
+    value: Option<Value>,
+    send_allowed: bool,
+    cancel: &CancellationToken,
+    deadline: Instant,
+) -> Result<Option<ControlResult>> {
+    run_configured(
+        transport,
+        wasm,
+        model,
+        control,
+        operation,
+        value,
+        send_allowed,
+        cancel,
+        deadline,
+        None,
+    )
+}
+
+pub(super) fn run_configured(
+    transport: &mut impl Transport,
+    wasm: &[u8],
+    model: &Model,
+    control: &Control,
+    operation: Operation,
+    value: Option<Value>,
+    send_allowed: bool,
+    cancel: &CancellationToken,
+    deadline: Instant,
+    configuration: Option<&BTreeMap<String, Value>>,
+) -> Result<Option<ControlResult>> {
+    if operation == Operation::Write {
+        let target = value
+            .as_ref()
+            .filter(|value| control.accepts(value))
+            .ok_or_else(denied)?;
+        let (minimum, maximum) = control.bound_controls();
+        if minimum.is_some() || maximum.is_some() {
+            let mut resolve = |id: Option<&str>, default| -> Result<i64> {
+                let Some(id) = id else {
+                    return Ok(default);
+                };
+                let source = model
+                    .controls
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or_else(denied)?;
+                run_until(
+                    transport,
+                    wasm,
+                    model,
+                    source,
+                    Operation::Read,
+                    None,
+                    send_allowed,
+                    cancel,
+                    deadline,
+                    None,
+                )?
+                .and_then(ControlResult::into_observed)
+                .and_then(|reading| reading.value.as_i64())
+                .ok_or_else(denied)
+            };
+            let lower = resolve(minimum, i64::MIN)?;
+            let upper = if minimum == maximum {
+                lower
+            } else {
+                resolve(maximum, i64::MAX)?
+            };
+            let in_bounds = |value: &Value| {
+                value
+                    .as_i64()
+                    .is_some_and(|value| (lower..=upper).contains(&value))
+            };
+            if !target
+                .as_array()
+                .map_or_else(|| in_bounds(target), |points| points.iter().all(in_bounds))
+            {
+                return Err(denied());
+            }
+        }
+    }
+    run_until(
+        transport,
+        wasm,
+        model,
+        control,
+        operation,
+        value,
+        send_allowed,
+        cancel,
+        deadline,
+        configuration,
     )
 }
 
@@ -143,6 +303,12 @@ pub(super) fn identify(
         id: probe.id.clone(),
         name: String::new(),
         interfaces: Vec::new(),
+        ble_gatt: None,
+        tick: None,
+        ticks: Default::default(),
+        system: None,
+        local_http: None,
+        serial: None,
         reports: probe.reports.clone(),
         report_profile: None,
         controls: Vec::new(),
@@ -158,6 +324,13 @@ pub(super) fn identify(
         unit: None,
         ranges: Vec::new(),
         options: Vec::new(),
+        curve: None,
+        palette: None,
+        minimum_control: None,
+        maximum_control: None,
+        metric: None,
+        local_default: None,
+        configuration: Vec::new(),
     };
     run_until(
         transport,
@@ -169,6 +342,7 @@ pub(super) fn identify(
         true,
         cancel,
         Instant::now() + Duration::from_millis(1500),
+        None,
     )?
     .and_then(ControlResult::into_observed)
     .and_then(|observed| observed.value.as_str().map(str::to_owned))
@@ -186,6 +360,7 @@ fn run_until(
     send_allowed: bool,
     cancel: &CancellationToken,
     deadline: Instant,
+    configuration: Option<&BTreeMap<String, Value>>,
 ) -> Result<Option<ControlResult>> {
     static NEXT_SEQUENCE: AtomicU8 = AtomicU8::new(0);
     let mut guest = Guest::new(wasm)?;
@@ -197,10 +372,18 @@ fn run_until(
         control_id: &control.id,
         value: &value,
         replies: Vec::new(),
+        configuration,
     };
     let mut sent_write = false;
+    let mut got_write_reply = false;
     let mut received_data = false;
-    for iteration in 0..=64 {
+    // Configured GATT actions can transfer a bounded multi-frame update.
+    let max_exchanges = if configuration.is_some() && transport.is_gatt() {
+        80
+    } else {
+        64
+    };
+    for iteration in 0..=max_exchanges {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
@@ -208,14 +391,135 @@ fn run_until(
             return Err(AppError::new("timeout", "外设请求已超时。", true));
         }
         match guest.step(&request)? {
-            Step::Exchange { .. } if iteration == 64 => return Err(offline()),
+            Step::Exchange { .. } | Step::GattExchange { .. } | Step::SystemExchange { .. } | Step::LocalHttpExchange { .. } | Step::SerialExchange { .. }
+                if iteration == max_exchanges =>
+            {
+                return Err(offline())
+            }
+            Step::SerialExchange { channel, data } => {
+                use mijia_plugin_contract::serial::Direction as SerialDirection;
+                let channel = model.serial.as_ref().filter(|_| transport.is_serial())
+                    .and_then(|serial| serial.channels.get(&channel))
+                    .filter(|channel| channel.control == control.id && channel.operation == operation)
+                    .ok_or_else(denied)?;
+                let sends = channel.direction == SerialDirection::Write;
+                if sends && (!send_allowed || data.len() != channel.length || !data.starts_with(&channel.prefix))
+                    || !sends && !data.is_empty()
+                {
+                    return Err(denied());
+                }
+                let reply = transport.serial(channel, &data, deadline, cancel)?;
+                if sends {
+                    if !reply.is_empty() { return Err(offline()); }
+                    sent_write |= operation == Operation::Write;
+                } else {
+                    if reply.len() != channel.length || !reply.starts_with(&channel.prefix) { return Err(offline()); }
+                    received_data = true;
+                }
+                request.replies.push(reply);
+            }
+            Step::LocalHttpExchange { channel, data } => {
+                let channel = model.local_http.as_ref().filter(|_| transport.is_local_http())
+                    .and_then(|http| http.channels.get(&channel))
+                    .filter(|channel| channel.control == control.id && channel.operation == operation)
+                    .ok_or_else(denied)?;
+                if data.len() > channel.max_request
+                    || operation == Operation::Write && (
+                        !send_allowed || sent_write
+                            || !serde_json::from_slice::<Value>(&data).is_ok_and(|body| body.is_object())
+                    )
+                {
+                    return Err(denied());
+                }
+                let reply = transport.local_http(channel, &data, deadline, cancel)?;
+                if reply.len() > channel.max_response { return Err(offline()); }
+                sent_write |= operation == Operation::Write;
+                received_data |= operation == Operation::Read && !reply.is_empty();
+                request.replies.push(reply);
+            }
+            Step::SystemExchange { channel, value } => {
+                let binding = model
+                    .system
+                    .as_ref()
+                    .filter(|_| transport.is_system())
+                    .and_then(|system| system.channels.get(&channel))
+                    .filter(|binding| {
+                        binding.control == control.id && binding.operation == operation
+                    })
+                    .ok_or_else(denied)?;
+                match operation {
+                    Operation::Read if !value.is_null() => return Err(denied()),
+                    Operation::Write if !send_allowed || request.value.as_ref() != Some(&value) => {
+                        return Err(denied())
+                    }
+                    Operation::Write if sent_write => return Err(denied()),
+                    _ => {}
+                }
+                let reply = transport.system(&channel, binding, &value, deadline, cancel)?;
+                let reply = serde_json::to_vec(&reply).map_err(|_| offline())?;
+                if reply.len() > 2048 {
+                    return Err(offline());
+                }
+                sent_write |= operation == Operation::Write;
+                received_data |= operation == Operation::Read;
+                request.replies.push(reply);
+            }
+            Step::GattExchange {
+                channel,
+                data,
+                after_write,
+            } => {
+                use mijia_plugin_contract::gatt::GattDirection;
+                let channel = model
+                    .ble_gatt
+                    .as_ref()
+                    .filter(|_| transport.is_gatt())
+                    .and_then(|gatt| gatt.channels.iter().find(|item| item.id == channel))
+                    .filter(|item| item.operations.contains(&operation))
+                    .ok_or_else(denied)?;
+                let sends = channel.direction.sends();
+                if (after_write && channel.direction != GattDirection::Notify)
+                    || (sends
+                        && (!send_allowed
+                            || data.len() > channel.max_length
+                            || !data.starts_with(&channel.prefix)))
+                    || (!sends && !data.is_empty())
+                {
+                    return Err(denied());
+                }
+                let reply = transport.gatt(channel, &data, after_write, deadline, cancel)?;
+                if sends {
+                    if !reply.is_empty() {
+                        return Err(offline());
+                    }
+                    if !channel.operations.contains(&Operation::Read) {
+                        sent_write = true;
+                    }
+                    got_write_reply = false;
+                } else {
+                    if reply.is_empty()
+                        || reply.len() > channel.max_length
+                        || !reply.starts_with(&channel.prefix)
+                    {
+                        return Err(offline());
+                    }
+                    received_data = true;
+                    got_write_reply |= after_write && sent_write;
+                }
+                request.replies.push(reply);
+            }
             Step::Exchange {
                 direction,
                 id,
                 length,
                 data,
             } => {
-                if direction.sends() && !send_allowed {
+                if transport.is_system()
+                    || transport.is_local_http()
+                    || transport.is_serial()
+                    || transport.is_gatt()
+                    || direction.sends() && !send_allowed
+                {
                     return Err(denied());
                 }
                 let allowed = model.reports.iter().filter(|r| {
@@ -257,11 +561,12 @@ fn run_until(
                 return observation(control, value, options, Some(scope)).map(Some);
             }
             Step::ScopedSubmitted { scope }
-                if operation == Operation::Write && sent_write && qualified_scope(&scope) =>
+                if operation == Operation::Write && sent_write && (!model.reply_only(&control.id) || got_write_reply) && qualified_scope(&scope) =>
             {
                 return Ok(Some(ControlResult::Submitted { scope }));
             }
-            Step::Submitted if operation == Operation::Write && sent_write => return Ok(None),
+            Step::Submitted if operation == Operation::Write && sent_write
+                && (!model.reply_only(&control.id) || got_write_reply) => return Ok(None),
             Step::Unavailable => {
                 return Err(AppError::new(
                     "unsupported",

@@ -6,7 +6,7 @@ use super::{
     scoped, PluginHost, Result,
 };
 use serde_json::{json, Value};
-use std::{net::Ipv4Addr, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
 impl PluginHost {
     pub(super) async fn invoke(
@@ -82,34 +82,45 @@ impl PluginHost {
     }
 }
 
-// Permit only public unicast IPv4 and pin the checked address for this request.
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !matches!(a, 0 | 10 | 127 | 224..=255)
-        && !matches!(
-            (a, b),
-            (100, 64..=127) | (169, 254) | (172, 16..=31) | (192, 168) | (192, 0) | (198, 18..=19)
-        )
-        && !matches!((a, b, c), (192, 88, 99) | (198, 51, 100) | (203, 0, 113))
+// CGNAT and benchmark ranges may be intercepted by the user's tunnel or Fake-IP proxy.
+fn public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            !ip.is_unspecified() && !ip.is_loopback() && !ip.is_private()
+                && !ip.is_link_local() && !ip.is_broadcast()
+                && !(224..=255).contains(&ip.octets()[0])
+                && ip.octets()[0] != 0
+        }
+        IpAddr::V6(ip) => {
+            if let Some(ip) = ip.to_ipv4() { return public_address(ip.into()); }
+            !ip.is_unspecified() && !ip.is_loopback() && !ip.is_unique_local()
+                && !ip.is_unicast_link_local() && !ip.is_multicast()
+        }
+    }
 }
 async fn https(text: &str, method: Method, credential: Option<String>) -> Result<Value> {
     let denied = || invalid("插件 HTTPS 请求失败。");
     let url = reqwest::Url::parse(text).map_err(|_| denied())?;
-    let domain = url.domain().ok_or_else(denied)?;
     let port = url.port_or_known_default().ok_or_else(denied)?;
-    let address = tokio::net::lookup_host((domain, port))
-        .await
-        .map_err(|_| denied())?
-        .find(|addr| matches!(addr.ip(),std::net::IpAddr::V4(ip) if public_v4(ip)))
-        .ok_or_else(denied)?;
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .https_only(true)
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .resolve(domain, address)
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| denied())?;
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(5));
+    match url.host().ok_or_else(denied)? {
+        url::Host::Domain(domain) => {
+            let addresses = tokio::net::lookup_host((domain, port)).await.map_err(|_| denied())?
+                .take(32).collect::<Vec<_>>();
+            if addresses.is_empty() || addresses.iter().any(|address| !public_address(address.ip())) {
+                return Err(denied());
+            }
+            builder = builder.resolve_to_addrs(domain, &addresses);
+        }
+        url::Host::Ipv4(ip) if public_address(ip.into()) => {}
+        url::Host::Ipv6(ip) if public_address(ip.into()) => {}
+        _ => return Err(denied()),
+    }
+    let client = builder.build().map_err(|_| denied())?;
     let mut request = match method {
         Method::GET => client.get(url),
         Method::POST => client.post(url),
@@ -139,23 +150,16 @@ async fn https(text: &str, method: Method, credential: Option<String>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::public_v4;
+    use super::public_address;
+
     #[test]
-    fn https_only_selects_public_unicast_addresses() {
-        for ip in [
-            "0.0.0.0",
-            "127.0.0.1",
-            "169.254.169.254",
-            "100.127.255.255",
-            "172.31.0.1",
-            "192.168.1.1",
-            "198.18.0.1",
-            "224.1.2.3",
-            "255.255.255.255",
-            "203.0.113.10",
-        ] {
-            assert!(!public_v4(ip.parse().unwrap()), "{ip}");
+    fn public_https_accepts_ipv6_and_tunnel_ranges_but_rejects_local_targets() {
+        for ip in ["0.0.0.0", "127.0.0.1", "169.254.169.254", "172.31.0.1", "192.168.1.1",
+            "224.1.2.3", "::1", "::", "fe80::1", "fd00::1", "::ffff:192.168.1.1"] {
+            assert!(!public_address(ip.parse().unwrap()), "{ip}");
         }
-        assert!(public_v4("1.1.1.1".parse().unwrap()));
+        for ip in ["1.1.1.1", "100.127.255.255", "198.18.0.1", "2606:4700:4700::1111"] {
+            assert!(public_address(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

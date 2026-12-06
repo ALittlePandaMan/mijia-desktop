@@ -45,6 +45,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "mijia-plugin-flydigi-cooler"
+version = "0.2.0"
+dependencies = [
+ "mijia-peripheral-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "mijia-plugin-gpu-example"
+version = "0.1.0"
+dependencies = [
+ "mijia-peripheral-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "mijia-plugin-legion-zone"
+version = "0.1.2"
+dependencies = [
+ "mijia-peripheral-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "mijia-plugin-legion-zone-fixture"
+version = "0.1.0"
+dependencies = [
+ "mijia-peripheral-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "mijia-plugin-wled-example"
+version = "0.1.0"
+dependencies = [
+ "mijia-peripheral-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"

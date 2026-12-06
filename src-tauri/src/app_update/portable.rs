@@ -156,6 +156,7 @@ fn payload_path(name: &str) -> Result<PathBuf> {
     if !matches!(
         first,
         "mijia-desktop.exe"
+            | "mijia-hardware-broker.exe"
             | ".mijia-desktop-portable"
             | "LICENSE"
             | "README.md"
@@ -218,20 +219,36 @@ fn extract(bytes: &[u8], stage: &Path) -> Result<Vec<PathBuf>> {
         return Err(issue("便携更新包不完整。"));
     }
     let binary = fs::read(stage.join("mijia-desktop.exe")).map_err(storage)?;
-    let pe = binary
-        .get(60..64)
-        .map(|v| u32::from_le_bytes(v.try_into().unwrap()) as usize)
-        .unwrap_or(usize::MAX);
-    if !binary.starts_with(b"MZ")
-        || binary.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0")
-        || binary.get(pe.saturating_add(4)..pe.saturating_add(6)) != Some(&0x8664u16.to_le_bytes())
-    {
+    if !is_windows_x64(&binary) {
         return Err(issue("更新程序架构无效。"));
+    }
+    if files.iter().any(|p| p == Path::new("mijia-hardware-broker.exe")) {
+        let broker_path = stage.join("mijia-hardware-broker.exe");
+        if fs::metadata(&broker_path).map_err(storage)?.len() > 32 * 1024 * 1024 {
+            return Err(issue("硬件控制组件大小无效。"));
+        }
+        let broker = fs::read(&broker_path).map_err(storage)?;
+        if !valid_broker(&binary, &broker) {
+            return Err(issue("硬件控制组件与更新程序不匹配。"));
+        }
     }
     verify_decoder_payload(stage,&files)?;
     // Commit the executable last; rollback all replaced files if any rename fails.
     files.sort_by_key(|p| p == Path::new("mijia-desktop.exe"));
     Ok(files)
+}
+fn is_windows_x64(binary: &[u8]) -> bool {
+    let Some(offset) = binary.get(60..64) else { return false; };
+    let pe = u32::from_le_bytes(offset.try_into().unwrap()) as usize;
+    binary.starts_with(b"MZ")
+        && binary.get(pe..pe.saturating_add(4)) == Some(b"PE\0\0")
+        && binary.get(pe.saturating_add(4)..pe.saturating_add(6)) == Some(&0x8664u16.to_le_bytes())
+}
+
+fn valid_broker(binary: &[u8], broker: &[u8]) -> bool {
+    if !is_windows_x64(broker) { return false; }
+    let digest = sha(broker);
+    binary.windows(digest.len()).any(|candidate| candidate == digest.as_bytes())
 }
 fn verify_decoder_payload(stage:&Path,files:&[PathBuf])->Result<()>{
     let members:Vec<_>=files.iter().filter(|p|p.starts_with("media-decoder")).collect();
@@ -431,6 +448,19 @@ pub fn previous_failure() -> Option<String> {
 
 #[cfg(test)]mod decoder_payload_tests{
  use super::*;
+ #[test]
+ fn portable_broker_is_flat_and_matches_the_new_client() {
+  assert!(payload_path("mijia-hardware-broker.exe").is_ok());
+  assert!(payload_path("mijia-hardware-broker.exe/example.dll").is_err());
+  let mut broker=vec![0u8;128];
+  broker[..2].copy_from_slice(b"MZ");
+  broker[60]=64;
+  broker[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+  let digest=sha(&broker);
+  assert!(valid_broker(digest.as_bytes(),&broker));
+  broker[127]=1;
+  assert!(!valid_broker(digest.as_bytes(),&broker));
+ }
  #[test]fn decoder_updates_accept_only_fixed_members(){
   for file in ["mijia-media-decoder.exe","avcodec-63.dll","avformat-63.dll","avutil-61.dll","swscale-10.dll","swresample-7.dll","COPYING.LGPLv2.1","ffmpeg-source.tar.xz","build-decoder.sh","media-decoder.json","manifest.json"]{assert!(payload_path(&format!("media-decoder/{file}")).is_ok());}
   for path in ["media-decoder/evil.dll","media-decoder/nested/avcodec-63.dll","media-decoder/../mijia-desktop.exe","media-decoder/C:/file","media-decoder/avcodec-63.dll "]{assert!(payload_path(path).is_err(),"{path}");}

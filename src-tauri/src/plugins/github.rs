@@ -41,8 +41,6 @@ impl Source {
 pub struct Entry {
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub icon_png:Option<String>,
-    #[serde(default,skip_serializing_if="Vec::is_empty")]
-    pub reviewed_hid_digests:Vec<String>,
     pub id: String,
     pub name: String,
     pub repo: String,
@@ -56,8 +54,7 @@ pub struct Entry {
 }
 impl Entry {
     fn valid(&self) -> bool {
-        self.reviewed_hid_digests.len()<=32 && self.reviewed_hid_digests.iter().all(|v|digest_valid(v))
-            && self.icon_png.as_ref().is_none_or(|s|{
+        self.icon_png.as_ref().is_none_or(|s|{
                 use base64::Engine;
                 s.len()<=22000 && base64::engine::general_purpose::STANDARD.decode(s).is_ok_and(|data|
                     image::ImageReader::with_format(std::io::Cursor::new(data),image::ImageFormat::Png)
@@ -80,22 +77,27 @@ impl Entry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Directory {
     plugin_api: u16,
-    plugins: Vec<Entry>,
+    plugins: Vec<serde_json::Value>,
 }
 fn parse_catalog(bytes: &[u8]) -> Result<Vec<Entry>> {
     let index: Directory =
         serde_json::from_slice(bytes).map_err(|_| invalid("插件目录格式无效。"))?;
+    let plugins = index.plugins.into_iter().map(|mut value| {
+        if let Some(entry) = value.as_object_mut() {
+            entry.remove("reviewedHidDigests");
+        }
+        serde_json::from_value::<Entry>(value).map_err(|_| invalid("插件目录包含无效条目。"))
+    }).collect::<Result<Vec<_>>>()?;
     let mut ids = std::collections::HashSet::new();
     if index.plugin_api != 1
-        || index.plugins.len() > 200
-        || !index
-            .plugins
+        || plugins.len() > 200
+        || !plugins
             .iter()
             .all(|entry| entry.valid() && ids.insert(&entry.id))
     {
         return Err(invalid("插件目录包含无效条目。"));
     }
-    Ok(index.plugins)
+    Ok(plugins)
 }
 fn display_text(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
@@ -279,13 +281,23 @@ impl From<&Entry> for Version {
 
 impl Release {
     fn asset(&self) -> Result<(&Asset, &str)> {
-        let mut assets = self.assets.iter().filter(|asset| asset.name == ASSET);
+        let official = self.assets.iter().any(|asset| asset.name == ASSET);
+        let mut assets = self.assets.iter().filter(|asset| {
+            if official {
+                asset.name == ASSET
+            } else {
+                asset.name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+            }
+        });
         let asset = assets
             .next()
-            .filter(|asset| asset.state == "uploaded" && asset.id != 0 && (1..=MAX_ZIP).contains(&asset.size))
-            .ok_or_else(|| invalid("此 Release 没有可安装的 mijia-plugin.zip。"))?;
+            .filter(|asset| asset.state == "uploaded" && asset.id != 0
+                && (1..=MAX_ZIP).contains(&asset.size)
+                && asset.name.len() <= 255
+                && !asset.name.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '\\')))
+            .ok_or_else(|| invalid("此 Release 没有可安装的 ZIP 附件。"))?;
         if assets.next().is_some() {
-            return Err(invalid("Release 插件资产重复。"));
+            return Err(invalid("此 Release 有多个 ZIP 附件，请将插件包命名为 mijia-plugin.zip。"));
         }
         let digest = asset
             .digest
@@ -405,11 +417,11 @@ where
     }) {
         return Err(invalid("Release 资产与插件目录锁定的版本不一致。"));
     }
-    let url = format!(
-        "https://github.com/{repo}/releases/download/{}/{ASSET}",
-        release.tag_name
-    );
-    let data = fetch(url, MAX_ZIP).await?;
+    let mut url = Url::parse(&format!("https://github.com/{repo}/releases/download/"))
+        .map_err(|_| network())?;
+    url.path_segments_mut().map_err(|_| network())?.pop_if_empty()
+        .extend([release.tag_name.as_str(), asset.name.as_str()]);
+    let data = fetch(url.into(), MAX_ZIP).await?;
     if data.len() != asset.size || sha256(&data) != digest {
         return Err(invalid("插件包 SHA-256 校验失败。"));
     }
@@ -452,6 +464,23 @@ mod tests {
         release.draft = false;
         release.assets[0].digest = None;
         assert!(release.stable_version().is_none());
+    }
+
+    #[test]
+    fn zip_selection_prefers_canonical_name_and_rejects_ambiguity() {
+        let asset = |id, name: &str| Asset {
+            id, name: name.into(), state: "uploaded".into(), size: 10,
+            digest: Some(format!("sha256:{}", "0".repeat(64))),
+        };
+        let mut release = Release {
+            tag_name: "v1.0.0".into(), draft: false, prerelease: false,
+            assets: vec![asset(1, "插件 beta.ZIP"), asset(2, "notes.txt")],
+        };
+        assert_eq!(release.asset().unwrap().0.id, 1);
+        release.assets.push(asset(3, "also.zip"));
+        assert!(release.asset().is_err());
+        release.assets.push(asset(4, ASSET));
+        assert_eq!(release.asset().unwrap().0.id, 4);
     }
 
     #[tokio::test]
@@ -530,7 +559,7 @@ mod tests {
             version: "1.0.0".into(),
             digest,
             description: None,
-            category: None,icon_png:None,reviewed_hid_digests:vec![],
+            category: None,icon_png:None,
         };
         let (source, data) = resolve_with("demo/adapter", Some(&entry.tag), Some(&entry), fetch)
             .await

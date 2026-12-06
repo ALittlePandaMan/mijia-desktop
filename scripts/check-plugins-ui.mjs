@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {connect, pages, until, delay} from './perf/cdp.mjs';
 
 const port=Number(process.argv[2]??9444);
-const client=await connect((await pages(port))[0]);
+const targets=await pages(port);
+const target=process.env.MIJIA_FIXTURE_TARGET?targets.find(t=>t.id===process.env.MIJIA_FIXTURE_TARGET):targets[0];
+assert(target,'Fixture browser page is unavailable');
+const client=await connect(target);
 const assess=expression=>client.evaluate(expression);
 const wait=expression=>until(client,expression,45);
 const focusKey=key=>'[data-focus-key="'+key+'"]';
@@ -251,7 +254,7 @@ try{
  assert(await assess(cardName('mock-keyboard','G87')));
  assert.equal(await assess('!!document.querySelector(".peripheral-grid .peripheral-battery-icon")'),false);
  assert(await assess('[...document.querySelectorAll(".peripheral-grid .peripheral-product-image")].every(image=>image.clientWidth===image.parentElement.clientWidth)'));
- assert.equal(await assess(pluginCalls('authorize')+'.length'),0);
+ assert.equal(await assess(pluginCalls('authorizeSystem')+'.length'),0);
  assert.equal(await assess('document.querySelector(".home-content").tabIndex'),0);
  checks+=7;
  await client.call('Emulation.setDeviceMetricsOverride',{width:1120,height:850,deviceScaleFactor:1,mobile:false});
@@ -728,6 +731,24 @@ try{
  assert.equal(await assess('!!'+on('example.greeting-room')),false);
  assert.equal(await assess(pluginCalls('scan')+'.length'),0);
  checks+=4;
+ await client.call('Page.navigate',{url:fixture+'&gpu&preinstalled'});
+ await wait('document.querySelector(".room-tabs")?.textContent.includes("设备")');
+ await click('room-tab-@devices');
+ await wait(on('peripheral-card-gpu-nvidia'));
+ await click('peripheral-card-gpu-nvidia');
+ await wait(on('peripheral-authorize-hardware'));
+ assert.equal(await assess(pluginCalls('authorizeSystem')+'.length'),0);
+ await wait('document.querySelector(".declared-peripheral-detail")?.textContent.includes("59 °C")');
+ await click('peripheral-authorize-hardware');
+ await wait(pluginCalls('authorizeSystem')+'.some(c=>c.args.action.deviceId==="gpu-nvidia")');
+ await wait('!'+on('peripheral-authorize-hardware'));
+ const chooseMode=label=>assess(`(()=>{const buttons=[...document.querySelectorAll('.declared-peripheral-detail button')];const button=buttons.find(item=>item.textContent.trim()===${JSON.stringify(label)});if(!button||button.disabled)throw Error('Missing GPU mode');button.click();})()`);
+ await chooseMode('手动');
+ await wait('settingsFixture.mockValues["gpu-nvidia:fan-mode"]===1');
+ await chooseMode('驱动自动');
+ await wait('settingsFixture.mockValues["gpu-nvidia:fan-mode"]===0');
+ assert.equal(await assess(pluginCalls('write')+'.filter(c=>c.args.action.deviceId==="gpu-amd").length'),0);
+ checks+=6;
  // An unrelated adapter uses its own control IDs, units, gapped ranges and live enum subset.
  const thirdParty=await assess(`(async()=>{
   const {declaredPeripheralDetail}=await import('/src/ui/peripheral-room.ts');
@@ -759,5 +780,39 @@ try{
  })()`);
  assert.deepEqual(thirdParty,['目标温度','20 ℃','1',[['target',20]],true,true]);
  checks+=6;
+ const compound=await assess(`(async()=>{
+  const {declaredPeripheralDetail}=await import('/src/ui/peripheral-room.ts');
+  const controls=[
+   {id:'enabled',label:'手动调节',kind:'switch'},
+   {id:'cap',label:'上限',kind:'range',ranges:[{min:10,max:60,step:10}]},
+   {id:'curve',label:'曲线',unit:'%',kind:'curve',curve:{x:[30,50,70],xUnit:'℃',y:{min:0,max:100,step:10},monotonic:'increasing',maximumControl:'cap'}},
+   {id:'palette',label:'颜色',kind:'palette',palette:{minColors:1,maxColors:2}},
+   {id:'reset',label:'恢复默认',kind:'action'},
+   {id:'rpm',label:'转速',kind:'reading',unit:'RPM'}
+  ];
+  const view={summary:['rpm'],rules:{},sections:[{items:[{kind:'range',controls:['cap'],headerSwitch:'enabled'},{kind:'readings',controls:['rpm'],icons:{rpm:'fan'}}]}]};
+  const observed=new Map([['enabled',true],['cap',60],['curve',[10,40,60]],['palette',['#0088ff']],['rpm',0]].map(([id,value])=>[id,{value}]));
+  const commands=[];
+  const session={observed,display:id=>observed.get(id)?.value,initialReadComplete:true,
+   numericDraft:()=>undefined,setNumericDraft:()=>{},
+   write:(c,v)=>commands.push([c.id,v]),trigger:c=>commands.push(c.id)};
+  const detail=declaredPeripheralDetail({id:'compound',name:'验证外设',controls,view},session,()=>{});
+  document.body.append(detail);
+  const point=detail.querySelector('[data-focus-key="plugin-curve-curve-1"]');
+  point.focus();
+  point.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+  const readout=point.getAttribute('aria-valuetext');
+  detail.querySelector('[aria-label="添加颜色"]').click();
+  detail.querySelector('[data-focus-key="peripheral-control-reset"]').click();
+  const toggle=detail.querySelector('.plugin-header-switch [role="switch"]');
+  const enabled=toggle.getAttribute('aria-checked');
+  toggle.click();
+  const metrics=[detail.querySelector('.plugin-summary-reading strong').textContent,
+   detail.querySelector('.plugin-reading-row .device-row-copy span').textContent];
+  detail.remove();
+  return {metrics,commands,readout,enabled};
+ })()`);
+ assert.deepEqual(compound,{metrics:['0 RPM','0 RPM'],commands:[['curve',[10,60,60]],['palette',['#0088ff','#0088ff']],'reset',['enabled',false]],readout:'60 %',enabled:'true'});
+ checks+=5;
  console.log(JSON.stringify({checks,transport:'mock plugin and room IPC'}));
 }finally{client.close();}
