@@ -8,6 +8,13 @@ interface Registration {
 }
 
 const mounted=new WeakMap<HTMLElement,Registration>();
+const componentSelector='[data-ui-component]';
+
+// A composed card can contain a separately mounted control. Keep the inner
+// handle and let the adapter rebuild the container so both bindings stay current.
+function reusable(node:HTMLElement):boolean {
+  return !node.hasAttribute('data-ui-rebuild')&&!node.querySelector(componentSelector);
+}
 
 export function registerComponent<S>(component:Component<S>,key:string,state:S):HTMLElement {
   component.root.dataset.uiComponent='';
@@ -22,15 +29,15 @@ export function registerComponent<S>(component:Component<S>,key:string,state:S):
 export function retainComponents(previous:HTMLElement,next:HTMLElement):void {
   if(previous===next)return;
   const candidates=new Map<string,HTMLElement[]>();
-  for(const node of previous.querySelectorAll<HTMLElement>('[data-ui-component]')){
+  for(const node of previous.querySelectorAll<HTMLElement>(componentSelector)){
     const entry=mounted.get(node);
-    if(!entry)continue;
+    if(!entry||!reusable(node))continue;
     const list=candidates.get(entry.key)??[];
     list.push(node);
     candidates.set(entry.key,list);
   }
-  for(const replacement of next.querySelectorAll<HTMLElement>('[data-ui-component]')){
-    if(!next.contains(replacement)||replacement.hasAttribute('data-ui-rebuild'))continue;
+  for(const replacement of next.querySelectorAll<HTMLElement>(componentSelector)){
+    if(!reusable(replacement))continue;
     const entry=mounted.get(replacement);
     if(!entry)continue;
     const current=candidates.get(entry.key)?.shift();
@@ -41,9 +48,9 @@ export function retainComponents(previous:HTMLElement,next:HTMLElement):void {
     entry.destroy?.();
     replacement.replaceWith(current);
   }
-  for(const remaining of candidates.values())for(const node of remaining)mounted.get(node)?.destroy?.();
+  destroyComponents(previous);
 }
 
 export function destroyComponents(root:HTMLElement):void {
-  for(const node of root.querySelectorAll<HTMLElement>('[data-ui-component]'))mounted.get(node)?.destroy?.();
+  for(const node of root.querySelectorAll<HTMLElement>(componentSelector))mounted.get(node)?.destroy?.();
 }

@@ -141,6 +141,18 @@ try {
       preSwitch.click();
       const retained = after.firstChild===preSwitch&&preSwitch.getAttribute('aria-checked')==='true'&&calls.pop()==='latest:false';
 
+      const previousCard=document.createElement('section'),nextCard=document.createElement('section');
+      let cleanupCount=0;
+      registerComponent({root:previousCard,update:()=>{},destroy:()=>cleanupCount++},'container',null);
+      registerComponent({root:nextCard,update:()=>{}},'container',null);
+      previousCard.append(preSwitch); after.append(previousCard); here.append(nextCard);
+      const nestedState={...nextState,checked:false,change:value=>calls.push('nested:'+value)};
+      nextCard.append(registerComponent(inlineSwitch(nestedState),'test',nestedState));
+      retainComponents(after,here);
+      preSwitch.click();
+      const nested=here.firstChild===nextCard&&nextCard.firstChild===preSwitch&&cleanupCount===1
+        &&preSwitch.getAttribute('aria-checked')==='false'&&calls.pop()==='nested:true';
+
       const owner=document.createElement('section'), slider=rangeInput('', '测试档位');
       const caption=document.createElement('span'),writes=[];
       owner.append(caption,slider); after.append(owner);
@@ -172,7 +184,7 @@ try {
       palette.root.style.setProperty('--ui-swatch-radius','6px');
       after.append(palette.root);
       const swatch=palette.root.querySelector('.plugin-color-swatch'), style=getComputedStyle(swatch);
-      return {retained,draftKept,restored,releasedTarget,disabled,disposed,swatch:style.width==='24px'&&style.height==='24px'&&style.borderRadius==='6px'};
+      return {retained,nested,draftKept,restored,releasedTarget,disabled,disposed,swatch:style.width==='24px'&&style.height==='24px'&&style.borderRadius==='6px'};
     })()`);
     assert(Object.values(componentChecks).every(Boolean),JSON.stringify(componentChecks));
     const report = { scenarios: Object.keys(snapshots).length, elements: Object.values(snapshots).flat().length, maxError, differences, componentChecks };
