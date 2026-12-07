@@ -7,6 +7,9 @@ import {PropertyOperations} from '../src/property-operations';
 import {projectCardStatus} from '../src/home-card-display';
 import {deviceSurfaces} from '../src/ui/device-surfaces';
 import {renderControl} from '../src/ui/controls';
+import {BathHeaterState,bathHeaterModel,projectBath,type BathHeaterReport} from '../src/bath-heater';
+import {bathHeaterPage} from '../src/ui/bath-heater-page';
+import {standardBathHeaterPage} from '../src/ui/bathroom-page';
 import type {CardControlChange,CardControlResult,CurtainOpening,HomeCardPresentation,HomeCardEntry,HomeCardStatus,SwitchGroupResult,Json,Device,Property} from '../src/types';
 import {CARD_GAP,cardDimensions,packCards,type CardSize} from '../src/card-size';
 const captionMode=new URLSearchParams(location.search).has('captions'),localFirst=new URLSearchParams(location.search).has('local')||captionMode;
@@ -185,6 +188,37 @@ Object.assign(window,{templateFixture:{
   root.querySelector('#template-detail')?.remove();
   const detail=document.createElement('section');detail.id='template-detail';detail.className=`device-page ${climate?'page-air-conditioner':'page-light'}${profile.startsWith('rgb')?' page-yeelight-strip':''}`;
   detail.append(climate?owner.renderAirConditionerPage(device):owner.renderLightPage(device,profile==='group'));root.append(deviceSurfaces(detail));
+ },
+ async bathDetail(standard:boolean,running:boolean){
+  const device:Device={...devices[0],did:'bath-fixture',name:'浴霸',model:bathHeaterModel,online:true};
+  const back=()=>{};
+  const light:Property={siid:2,piid:1,name:'on',description:'on',format:'bool',value:false,access:['read','write'],code:0};
+  const mode:Property={...light,siid:3,name:'mode',description:'mode',format:'uint8',value:running?1:0,
+   valueList:[{value:0,description:'Off'},{value:1,description:'Heat'}]};
+  let detail:HTMLElement;
+  if(standard){
+   const panel={did:device.did,model:device.model,services:[
+    {siid:2,name:'light',description:'Light',properties:[light],actions:[]},
+    {siid:3,name:'ptc-bath-heater',description:'PTC Bath Heater',properties:[mode],actions:[]},
+   ]};
+   detail=standardBathHeaterPage({device,panel,back,disabled:false,actionPending:()=>false,
+    control:()=>{throw Error('Unexpected adjustment in bath fixture');},
+    execute:command=>{if('property' in command)detailWrites.push({name:command.property.name,value:command.value});}});
+  }else{
+   let report:BathHeaterReport={did:device.did,model:device.model,lightOn:false,mode:running?'warmwind':'bh_off',
+    gears:111,bathDelay:0,lightDelay:0,targetTemperature:25,revision:'fixture'};
+   const state=new BathHeaterState({read:async()=>report,change:async(_context,_baseline,change)=>{
+    detailWrites.push({name:change.operation,value:change.operation==='light'?change.on:null});
+    report=projectBath(report,change);
+    return {report,confirmed:true};
+   }},()=>{},()=>{});
+   state.bind({homeId:'mock-home',generation:1,did:device.did},'fixture');
+   await state.read();
+   detail=bathHeaterPage({device,state,back});
+  }
+  root.querySelector('#template-detail')?.remove();
+  detail.id='template-detail';
+  root.append(detail);
  },
  curtainDetail(){
   const property:Property={siid:2,piid:4,name:'target-position',description:'目标位置',format:'uint8',value:50,unit:'percentage',valueRange:[0,100,5],access:['read','write'],code:0};

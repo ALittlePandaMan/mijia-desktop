@@ -6,7 +6,7 @@ import {button,element} from './dom';
 import {deviceLoading} from './device-loading';
 import {deviceSurfaces} from './device-surfaces';
 import {modeCard,type ModeOption} from './mode-card';
-import {powerCard,roundPowerButton} from './power-button';
+import {powerCardRow,roundPowerButton} from './power-button';
 export function bathFrame(device:Device,goBack:()=>void){
  const stage=element('div','device-stage'),page=element('section','device-page page-bath-heater'),body=element('div','device-page-scroll bath-content');
  stage.append(page);const back=button('','page-icon-button',goBack,'back');back.setAttribute('aria-label','返回家庭');
@@ -26,14 +26,14 @@ export function bathHeaterPage(p:{device:Device;state:BathHeaterState;back:()=>v
  const cards=element('div','bath-cards device-card-stack');body.append(cards);
  const disabled=!p.device.online||!!p.device.sharedReadOnly||s.loading||!!s.error;
  const power=(label:string,key:string,selected:boolean,change:BathHeaterChange,locked=false)=>{
-  const control=roundPowerButton({label,graphic:officialIcon('bath:'+key+':'+(selected?'on':'off')),
+  const control=roundPowerButton({label,wholeCard:true,graphic:officialIcon('bath:'+key+':'+(selected?'on':'off')),
    on:selected,pressed:change.operation==='stop'?undefined:selected,
    press:disabled||locked?undefined:()=>void s.change(change)});
   control.dataset.bathOperation=change.operation;
   control.dataset.focusKey=`bath-${key}`;
-  return powerCard(label,control);
+  return control;
  };
- cards.append(element('div','bath-power detail-power-row',
+ cards.append(powerCardRow('bath-power',
   power('停止浴霸','bhf_switch',running,{operation:'stop'},!running),
   power(r.lightOn?'关闭照明':'开启照明','light_switch',r.lightOn,{operation:'light',on:!r.lightOn})));
  const option=(label:string,key:string,mode:string,gear:number):ModeOption=>{

@@ -179,6 +179,35 @@ try{
  check('clicking the light group box or its caption sends the correct command once',groupActions.length===2&&groupActions[0].value===true&&groupActions[1].value===false);
  await c.evaluate('window.templateFixture.detail("group",true)');
  check('light group boxes remain blocked for a shared read-only device',await c.evaluate(`document.querySelectorAll('${groupPowers}:disabled').length===2`));
+ const bathPowers='#template-detail .bath-power > button.detail-power-card';
+ const bathTrace=()=>c.evaluate('window.templateFixture.detailTrace().writes');
+ for(const standard of [true,false]){
+  const kind=standard?'standard':'vendor';
+  await c.evaluate(`window.templateFixture.bathDetail(${standard},false)`);
+  check(`${kind} bath heater uses whole-card buttons with stop disabled when idle`,await c.evaluate(`(() => {
+   const [stop,light]=document.querySelectorAll('${bathPowers}');
+   return stop?.disabled && light && !light.disabled &&
+    [stop,light].every(button=>!button.querySelector('button')&&button.querySelector('.native-power[aria-hidden=true]'));
+  })()`));
+  await c.evaluate(`document.querySelector('${bathPowers}').parentElement.scrollIntoView({block:'center'})`);
+  const before=(await bathTrace()).length;
+  await click(`${bathPowers}:first-child .detail-power-label`);
+  await click(`${bathPowers}:last-child .detail-power-label`);
+  check(`${kind} bath heater only submits the enabled illumination from its caption`,
+   JSON.stringify((await bathTrace()).slice(before))===JSON.stringify([{name:standard?'on':'light',value:true}]));
+  await c.evaluate(`window.templateFixture.bathDetail(${standard},true)`);
+  const stopSelector=`${bathPowers}:first-child`;
+  await c.evaluate(`document.querySelector('${stopSelector}').scrollIntoView({block:'center'})`);
+  const stop=await box(stopSelector),x=stop.x+stop.width-8,y=stop.y+stop.height/2;
+  await mouse('mouseMoved',x,y);
+  check(`${kind} bath heater shows a pointer on the stop card padding`,await c.evaluate(`(() => {
+   const hit=document.elementFromPoint(${x},${y});
+   return hit===document.querySelector('${stopSelector}')&&getComputedStyle(hit).cursor==='pointer';
+  })()`));
+  await mouse('mousePressed',x,y,1);await mouse('mouseReleased',x,y);
+  check(`${kind} bath heater submits stop once from the card padding`,
+   JSON.stringify((await bathTrace()).slice(before+1))===JSON.stringify([{name:standard?'mode':'stop',value:standard?0:null}]));
+ }
  await c.evaluate('window.templateFixture.detail("rgb")');
  check('RGB uses one switchable color surface without preset or mode panels',await c.evaluate('(()=>{const n=document.querySelector("#template-detail");return n.querySelector(".brightness-rgb input")&&n.querySelectorAll("[role=tab]").length===2&&n.querySelector(".light-color-plane")&&!/我的模式|情景模式|自定义/.test(n.textContent)})()'));
  check('the color tabs share the target-temperature card inset',await c.evaluate(`(()=>{

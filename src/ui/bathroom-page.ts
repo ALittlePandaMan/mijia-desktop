@@ -14,7 +14,7 @@ import {deviceSurfaces} from './device-surfaces';
 import {button,element} from './dom';
 import {modeCard} from './mode-card';
 import {modeChoiceIcon} from './mode-icons';
-import {powerCard,roundPowerButton} from './power-button';
+import {powerCardRow,roundPowerButton} from './power-button';
 
 interface PageProps {
   device:Device;
@@ -162,9 +162,9 @@ export function standardBathHeaterPage(p:PageProps):HTMLElement{
   const enabled=(command:BathroomCommand|undefined,locked=false)=>command&&!p.disabled&&!locked&&!p.actionPending(command)
     ?()=>p.execute(command):undefined;
   const power=(label:string,glyph:string,command:BathroomCommand|undefined,selected:boolean,locked=false)=>
-    powerCard(label,roundPowerButton({label,on:selected,pressed:glyph==='light_switch'?selected:undefined,
-      graphic:officialIcon('bath:'+glyph+':'+(selected?'on':'off')),press:enabled(command,locked)}));
-  const primary=element('div','bath-power detail-power-row');
+    roundPowerButton({label,wholeCard:true,on:selected,pressed:glyph==='light_switch'?selected:undefined,
+      graphic:officialIcon('bath:'+glyph+':'+(selected?'on':'off')),press:enabled(command,locked)});
+  const primary=powerCardRow('bath-power');
   if(bath.stop)primary.append(power('停止浴霸','bhf_switch',bath.stop,bath.running,bath.known&&!bath.running));
   if(bath.light)primary.append(power(bath.lightOn?'关闭照明':'开启照明','light_switch',bath.lightCommand,bath.lightOn));
   if(primary.childElementCount)cards.append(primary);
