@@ -1,4 +1,5 @@
 import {api} from './api';
+import {boundControlIds,declaredRanges,internalAutomationControl,pluginTasks} from './plugin-control-bindings';
 import {pluginDigest,type AssetRef,type DeviceView,type Extensions} from './plugin-extensions';
 import {pluginEndpointModel} from './peripheral-model';
 import {PropertyOperations,type PropertyReply} from './property-operations';
@@ -20,22 +21,6 @@ export interface PluginControl extends CompositeControl {
  metric?:string;hostInfo?:'cpuName'|'cpuSpecs'|'motherboardName'|'biosVersion'|'memorySummary'|'gpuSummary'|'storageSummary'|'osVersion'|'batterySummary';
  ranges?:{min:number;max:number;step:number}[];options?:{label:string;value:number}[];
 }
-export function boundControlIds(control:PluginControl):string[]{
- return [...new Set([control.minimumControl,control.maximumControl??control.curve?.maximumControl]
-  .filter((id):id is string=>id!==undefined))];
-}
-
-export function declaredRanges(control:PluginControl, display:(id:string)=>Json|undefined, minimum=-Infinity){
- const lower=control.minimumControl?display(control.minimumControl):-Infinity;
- const upper=control.maximumControl?display(control.maximumControl):Infinity;
- if(typeof lower!=='number'||typeof upper!=='number'||lower>upper)return [];
- return (control.ranges??[]).flatMap(range=>{
-  const min=range.min+Math.ceil((Math.max(range.min,minimum,lower)-range.min)/range.step)*range.step;
-  const max=range.min+Math.floor((Math.min(range.max,upper)-range.min)/range.step)*range.step;
-  return min<=max?[{...range,min,max}]:[];
- });
-}
-
 export interface PluginTick {
  label:string;intervalMs:number;reads:string[];writes:string[];stopOn?:string[];
  guard?:{control:string;value:Json};replyOnly?:boolean;afterControl?:string;
@@ -47,12 +32,6 @@ export interface PluginModel {
  tick?:PluginTick;ticks?:Record<string,PluginTick>;
  system?:unknown;authorizationControls?:string[];
  deviceType?:'mouse'|'keyboard'|'controller'|'audio'|'keypad'|'ups'|'other';connection?:'usb'|'receiver'|'bluetooth';bluetoothNames?:string[];
-}
-export function pluginTasks(model:PluginModel):[string,PluginTick][] {
- return [...(model.tick?[['default',model.tick] as [string,PluginTick]]:[]),...Object.entries(model.ticks??{})];
-}
-export function internalAutomationControl(model:PluginModel,id:string):boolean {
- return pluginTasks(model).some(([,tick])=>tick.replyOnly&&tick.writes.includes(id));
 }
 interface Manifest {
  extensions?:Extensions;

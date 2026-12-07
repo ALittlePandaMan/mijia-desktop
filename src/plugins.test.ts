@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {declaredRanges,PeripheralControls,type PluginControl,type PluginModel} from './plugins';
+import {declaredRanges} from './plugin-control-bindings';
+import {PeripheralControls,type PluginControl,type PluginModel} from './plugins';
 
 const model:PluginModel={id:'mock',name:'Mock',interfaces:[],reports:[],controls:[
  {id:'dpi',label:'DPI',kind:'range',ranges:[{min:100,max:6400,step:100}]},
