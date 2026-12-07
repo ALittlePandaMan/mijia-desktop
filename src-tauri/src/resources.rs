@@ -25,6 +25,13 @@ fn window_events_ready() -> bool {
     false
 }
 
+async fn debounce_resource_hint(immediate: &tokio::sync::Notify, delay: Duration) {
+    tokio::select! {
+        _ = immediate.notified() => {},
+        _ = tokio::time::sleep(delay) => {},
+    }
+}
+
 struct Entry {
     state: ResourceState,
     idle: Arc<Mutex<IdlePolicy>>,
@@ -37,6 +44,8 @@ pub struct Resources {
     started: Instant,
     revision: AtomicU64,
     pub(crate) changed: tokio::sync::Notify,
+    immediate: tokio::sync::Notify,
+    main_activation: AtomicU64,
     scans: AtomicU64,
     transitions: AtomicU64,
     stopped: AtomicBool,
@@ -48,6 +57,8 @@ impl Resources {
             started: Instant::now(),
             revision: AtomicU64::new(1),
             changed: tokio::sync::Notify::new(),
+            immediate: tokio::sync::Notify::new(),
+            main_activation: AtomicU64::new(0),
             scans: AtomicU64::new(0),
             transitions: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
@@ -60,11 +71,14 @@ impl Resources {
             let timer = tokio::time::sleep(Duration::ZERO);
             tokio::pin!(timer);
             let mut needs_timer = true;
+            let mut restored_focus = 0;
             loop {
                 tokio::select! {
+                    biased;
+                    _ = this.immediate.notified() => {},
                     _ = &mut timer, if needs_timer || !window_events_ready() => {},
                     _ = this.changed.notified() => {
-                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        debounce_resource_hint(&this.immediate, Duration::from_millis(60)).await;
                         // A scan consumes the entire burst, including hints
                         // queued during the debounce window.
                         use std::future::Future;
@@ -75,6 +89,12 @@ impl Resources {
                 }
                 if this.stopped.load(Ordering::Acquire) {
                     break;
+                }
+                let activation = this.main_activation.load(Ordering::Acquire);
+                if activation != restored_focus
+                    && crate::app_runtime::Runtime::restore_focused_main(&app).await
+                {
+                    restored_focus = activation;
                 }
                 needs_timer = this.tick(&app);
                 let interval = if needs_timer { Duration::from_secs(1) } else { Duration::from_secs(5) };
@@ -152,6 +172,16 @@ impl Resources {
     pub fn wake_hint(&self) {
         self.changed.notify_one();
     }
+    pub(crate) fn main_focused(&self, app: &tauri::AppHandle) {
+        self.main_activation.fetch_add(1, Ordering::AcqRel);
+        crate::desktop_idle::Idle::request_focus(app);
+        self.wake_immediately();
+    }
+
+    pub(crate) fn wake_immediately(&self) {
+        self.immediate.notify_one();
+    }
+
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         self.changed.notify_one();
@@ -159,6 +189,7 @@ impl Resources {
         native::stop();
     }
     fn tick(self: &Arc<Self>, app: &tauri::AppHandle) -> bool {
+        let activation = self.main_activation.load(Ordering::Acquire);
         self.scans.fetch_add(1, Ordering::Relaxed);
         let widgets = app.try_state::<Arc<crate::desktop_widgets::Widgets>>();
         let mut targets = widgets
@@ -232,6 +263,16 @@ impl Resources {
                     locked,
                 )
             });
+            if label == "main" {
+                if activation != self.main_activation.load(Ordering::Acquire) {
+                    continue;
+                }
+                crate::desktop_idle::Idle::observe(app, keep_main_webview_awake(monitor_background == Some(true)));
+                // Publish an exposed main webview only after its controller can paint.
+                if visible && !crate::desktop_idle::Idle::controller_ready(app) {
+                    continue;
+                }
+            }
             let visible_cards = if label == "main" || detached {
                 None
             } else {
@@ -260,6 +301,9 @@ impl Resources {
             let card_ids: HashSet<_> = rects.iter().map(|(id, _)| id.clone()).collect();
             let (changed, idle) = {
                 let mut states = self.states.lock().unwrap();
+                if label == "main" && activation != self.main_activation.load(Ordering::Acquire) {
+                    continue;
+                }
                 let entry = states.entry(label.clone()).or_insert_with(|| Entry {
                     state: ResourceState::new(0, true),
                     idle: Arc::new(Mutex::new(IdlePolicy::default())),
@@ -294,16 +338,8 @@ impl Resources {
                 self.transitions.fetch_add(1, Ordering::Relaxed);
                 let _ = app.emit_to(&label, "desktop-resource-state", self.state(&label));
             }
-            if let Some(background) = monitor_background {
+            if monitor_background.is_some() {
                 if detached { continue; }
-                let monitoring = app
-                    .state::<crate::app_runtime::Runtime>()
-                    .monitor
-                    .load(Ordering::Acquire);
-                crate::desktop_idle::Idle::observe(
-                    app,
-                    keep_main_webview_awake(visible, monitoring, background),
-                );
                 if changed && visible {
                     if let Some(w) = widgets.as_ref() {
                         w.resource_resumed(&label);
@@ -480,3 +516,20 @@ fn suspend_host(
 }
 #[cfg(not(windows))]
 fn suspend_host(_: &tauri::AppHandle, _: &WebviewWindow, _: Arc<Mutex<IdlePolicy>>, _: u64) {}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_immediate_hint_interrupts_an_active_debounce() {
+        use std::{future::Future, task::Poll};
+        let immediate = tokio::sync::Notify::new();
+        let waiting = debounce_resource_hint(&immediate, Duration::from_secs(60));
+        tokio::pin!(waiting);
+        let first = std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await;
+        assert!(first.is_pending());
+        immediate.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap();
+    }
+}

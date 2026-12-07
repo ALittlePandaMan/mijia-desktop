@@ -8,12 +8,8 @@ pub(crate) fn monitor_background(shown: bool, minimized: bool, locked: bool) -> 
     !shown || minimized || locked
 }
 
-pub(crate) fn keep_main_webview_awake(
-    exposed: bool,
-    monitoring: bool,
-    monitor_background: bool,
-) -> bool {
-    exposed || (monitoring && !monitor_background)
+pub(crate) fn keep_main_webview_awake(background: bool) -> bool {
+    !background
 }
 
 /// Subtract only confirmed opaque rectangles. Uncertain windows never hide UI.
@@ -146,25 +142,27 @@ impl RefreshDeadline {
 mod tests {
     use super::*;
     #[test]
-    fn covered_monitor_does_not_suspend_but_hidden_minimized_and_locked_do() {
+    fn covered_main_stays_awake_while_frontend_work_can_pause() {
         let mut idle = crate::idle_policy::IdlePolicy::default();
+        let background = monitor_background(true, false, false);
         for now in [0, 30_001, 90_000] {
-            let background = monitor_background(true, false, false);
-            assert!(!background);
-            assert!(!keep_main_webview_awake(false, false, background));
-            idle.visibility(keep_main_webview_awake(false, true, background), now);
+            idle.visibility(keep_main_webview_awake(background), now);
             idle.report(true, now);
             assert!(idle.attempt(now).is_none());
         }
+        assert!(!ResourceState::new(1, false).visible);
+    }
+    #[test]
+    fn hidden_minimized_and_locked_main_can_suspend_after_thirty_seconds() {
         for (shown, minimized, locked) in [(false, false, false), (true, true, false), (true, false, true)] {
-            assert!(monitor_background(shown, minimized, locked));
-            assert!(!keep_main_webview_awake(false, true, monitor_background(shown, minimized, locked)));
+            let background = monitor_background(shown, minimized, locked);
+            let mut idle = crate::idle_policy::IdlePolicy::default();
+            idle.visibility(keep_main_webview_awake(background), 0);
+            idle.report(true, 0);
+            idle.report(true, 29_999);
+            assert!(idle.attempt(29_999).is_none());
+            assert!(idle.attempt(30_000).is_some());
         }
-        idle.visibility(false, 90_001);
-        idle.report(true, 120_001);
-        let epoch = idle.attempt(120_001).expect("hidden monitor may suspend");
-        assert!(idle.visibility(keep_main_webview_awake(false, true, false), 120_002));
-        assert!(!idle.complete(epoch, true, 120_003));
     }
     fn r(x: f64, y: f64, w: f64, h: f64) -> PixelRect {
         PixelRect {

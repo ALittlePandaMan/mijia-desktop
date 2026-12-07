@@ -204,8 +204,27 @@ impl Runtime {
             let _ = w.set_focus();
         }
         let _ = app.emit("desktop-action", action);
-        app.state::<Arc<crate::resources::Resources>>().wake_hint();
     }
+
+    pub(crate) async fn restore_focused_main(app: &tauri::AppHandle) -> bool {
+        let Some(rt) = app.try_state::<Self>() else { return false; };
+        let Some(window) = app.get_webview_window("main") else { return false; };
+        let state = || window_state(&window, rt.hidden.load(Ordering::Acquire)).0;
+        let foreground = |state: NativeWindowState| {
+            !rt.is_exiting() && state.visible && !state.minimized
+                && window.is_focused().unwrap_or(false) && desktop_unlocked()
+        };
+        if !foreground(state()) || !crate::desktop_idle::Idle::restore_focus(app).await {
+            return false;
+        }
+        let current = state();
+        if !foreground(current) {
+            return false;
+        }
+        let _ = app.emit_to("main", "desktop-native-state", current);
+        true
+    }
+
     pub fn quit(app: &tauri::AppHandle) {
         Self::shutdown(app, false);
     }
@@ -253,7 +272,13 @@ impl Runtime {
         };
         if matches!(event, tauri::WindowEvent::Focused(true)) {
             if let Some(resources) = app.try_state::<Arc<crate::resources::Resources>>() {
-                resources.wake_hint();
+                if window.label() == "main" {
+                    // This callback can run inside the Win32 window procedure.
+                    // The resource worker checks the restored HWND and resumes COM later.
+                    resources.main_focused(app);
+                } else {
+                    resources.wake_hint();
+                }
             }
         }
         if DetachedMonitor::is_label(window.label()) {

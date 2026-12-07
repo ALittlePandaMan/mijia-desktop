@@ -26,7 +26,7 @@ async function homeSelection(checks){
   ]}]});
   const outlet={did:'mock-outlet',model:'chuangmi.plug.212a01',specType:'urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2',name:'插座',online:true,roomId:'kitchen',roomName:'厨房'};
   const outletPanel=()=>({did:outlet.did,model:outlet.model,specType:outlet.specType,services:[
-   {siid:2,name:'switch',description:'开关',actions:[],properties:[{siid:2,piid:1,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}]},
+   {siid:2,name:'switch',description:'开关',actions:[],properties:[{siid:2,piid:1,name:'on',description:'开关',format:'bool',access:window.fixtureReadOnly?['read']:['read','write'],value:true,code:0}]},
    {siid:3,name:'power-consumption',description:'电量',actions:[],properties:[
     {siid:3,piid:1,name:'electric-power',description:'功率',format:'float',access:['read'],unit:'watt',value:window.fixtureWatts??15,code:0},
     {siid:3,piid:2,name:'power-consumption',description:'用电量',format:'float',access:['read'],unit:'kilowatt-hour',value:7,code:0}
@@ -283,6 +283,33 @@ async function homeSelection(checks){
  await c.evaluate(`window.outletDetail=document.querySelector('.device-stage');releaseDetailReads.get('outlet_energy')();releaseDetailReads.delete('outlet_energy');`);
  await until(c,"document.querySelector('.outlet-energy-card .energy-metric strong')?.textContent==='2.0'",20);
  await record('the delayed energy report only updates the outlet summary',`outletDetail.isConnected&&document.querySelector('.device-card-stack > .outlet-energy-card.device-control-unit')?.textContent.includes('20.0')`);
+ await c.evaluate(`(() => {
+  document.activeElement?.blur();
+  window.unchangedOutlet=document.querySelector('.device-stage .device-page');
+  window.outletStageChanges=0;
+  new MutationObserver(records=>{
+   for(const record of records)for(const node of record.addedNodes)
+    if(node instanceof HTMLElement&&node.matches('.device-stage'))++window.outletStageChanges;
+  }).observe(document.querySelector('.app-shell'),{childList:true});
+  setFixtureBackground(true);
+  advanceFixtureTime(12_000);
+  holdDetailReads.add('read_properties');
+  setFixtureBackground(false);
+ })()`);
+ await until(c,"releaseDetailReads.has('read_properties')");
+ await c.evaluate("releaseDetailReads.get('read_properties')();releaseDetailReads.delete('read_properties')");
+ await record('unchanged ordinary outlet readback preserves the existing detail page',`(async()=>{
+  ${settle}
+  return unchangedOutlet===document.querySelector('.device-stage .device-page')&&outletStageChanges===0;
+ })()`);
+ await c.evaluate(`(() => {
+  window.retainedOutletHome=document.querySelector('.home-screen');
+  window.fixtureReadOnly=true;
+  setFixtureBackground(true);advanceFixtureTime(40_000);setFixtureBackground(false);
+ })()`);
+ await until(c,"unchangedOutlet!==document.querySelector('.device-stage .device-page')");
+ await record('changed device permissions update detail without replacing the home behind it',
+  "retainedOutletHome===document.querySelector('.home-screen')");
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
  await c.evaluate(`(async()=>{
   const {historyChart,scaleWeightChart}=await import('/src/ui/history-chart.ts');
@@ -305,4 +332,66 @@ async function homeSelection(checks){
  await until(c,"document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg] svg').length===3",20);
  await record('temperature, humidity and weight charts mount with the shared line engine',
   `[...document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg]')].every(chart=>!!chart.querySelector('svg path'))`);
+
+ await c.call('Page.navigate',{url:base+'/scripts/settings-style-fixture.html?pluginApp&ordinaryDevice&preinstalled'});
+ await until(c,`(() => {
+  const image=document.querySelector('[data-device-id=mock-light] img.device-product-image');
+  return !!document.querySelector('[data-room-id="@devices"]')&&image?.complete&&image.naturalWidth>0;
+ })()`);
+ await c.evaluate(`(() => {
+  const home=document.querySelector('.home-screen'),card=document.querySelector('[data-device-id=mock-light]');
+  const image=card.querySelector('img.device-product-image');
+  window.homeRetention={home,card,image,removed:0};
+  new MutationObserver(records=>{
+   for(const record of records)for(const removed of record.removedNodes){
+    if(removed===home||removed===card||removed===image||removed instanceof Element&&
+      (removed.contains(home)||removed.contains(card)||removed.contains(image)))++homeRetention.removed;
+   }
+  }).observe(document.querySelector('#app'),{childList:true,subtree:true});
+  settingsFixture.windowVisible(false);
+ })()`);
+ await c.evaluate(`(async()=>{
+  settingsFixture.unplugKeyboard();settingsFixture.settingsChanged();settingsFixture.homePreferencesChanged();
+  const now=Date.now;
+  Date.now=()=>now()+31_000;
+  await settingsFixture.reloadPluginInventory();
+  window.wakeScanStart=settingsFixture.calls.filter(call=>call.args.action?.type==='scan').length;
+  window.pausedPropertyReads=settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length;
+ })()`);
+ await record('plugin and settings changes while covered keep the original home mounted',`(async()=>{
+  ${settle}
+  return homeRetention.home.isConnected&&homeRetention.removed===0&&
+    settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length===pausedPropertyReads;
+ })()`);
+ await c.evaluate('settingsFixture.windowVisible(true)');
+ await until(c,"settingsFixture.calls.filter(call=>call.args.action?.type==='scan').length>wakeScanStart&&settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length>pausedPropertyReads");
+ await record('resumed plugin scan on All Home preserves the home, ordinary card and loaded image',`(async()=>{
+  ${settle}
+  const {home,card,image,removed}=homeRetention;
+  return home===document.querySelector('.home-screen')&&card===document.querySelector('[data-device-id=mock-light]')&&
+    image===card.querySelector('img.device-product-image')&&removed===0&&!home.querySelector('.peripheral-card');
+ })()`);
+ await c.evaluate("document.querySelector('[data-room-id=\"@devices\"]').click()");
+ await until(c,"!!document.querySelector('[data-device-id=mock-mouse]')&&!document.querySelector('[data-device-id=mock-keyboard]')");
+ await c.evaluate(`(() => {
+  window.peripheralHome=document.querySelector('.home-screen');
+  settingsFixture.windowVisible(false);settingsFixture.plugKeyboard();settingsFixture.windowVisible(true);
+ })()`);
+ await until(c,"!!document.querySelector('[data-device-id=mock-keyboard-replugged]')");
+ await record('the device tab applies hotplug updates in place after resume',
+  "peripheralHome===document.querySelector('.home-screen')");
+ await c.evaluate("document.querySelector('[data-room-id=\"*\"]').click();document.querySelector('[data-device-id=mock-light] .device-card-open').click()");
+ await until(c,"!!document.querySelector('.device-stage .device-page:not(.device-page-opening)')");
+ await c.evaluate(`(async()=>{
+  window.detailWithPlugin=document.querySelector('.device-stage .device-page');
+  const backgroundHome=document.querySelector('.home-screen');
+  settingsFixture.windowVisible(false);settingsFixture.settingsChanged();await settingsFixture.reloadPluginInventory();
+  settingsFixture.windowVisible(true);
+  window.homeWithDetail=backgroundHome;
+ })()`);
+ await record('unrelated plugin callbacks do not redraw open ordinary device details',`(async()=>{
+  ${settle}
+  return detailWithPlugin===document.querySelector('.device-stage .device-page')&&homeWithDetail===document.querySelector('.home-screen');
+ })()`);
+
 }

@@ -69,6 +69,13 @@ impl IdlePolicy {
         }
         true
     }
+    /// Cancel a queued suspend while the platform is still restoring the HWND.
+    /// Keep the recovery requirement until the WebView has actually resumed.
+    pub fn request_focus(&mut self) {
+        self.epoch += 1;
+        self.pending = false;
+    }
+
     pub fn wake(&mut self) {
         self.epoch += 1;
         self.hidden = false;
@@ -116,6 +123,31 @@ mod tests {
         assert!(!p.complete(epoch, true, 30001));
         assert!(!p.suspended);
     }
+    #[test]
+    fn focus_invalidates_a_pending_suspend_without_losing_the_need_to_resume() {
+        let mut p = ready();
+        let epoch = p.attempt(30000).unwrap();
+        p.request_focus();
+        assert!(p.hidden);
+        assert!(!p.pending);
+        assert!(!p.complete(epoch, true, 30001));
+        p.wake();
+        assert!(p.attempt(30001).is_none());
+    }
+
+    #[test]
+    fn focus_keeps_an_already_suspended_webview_pending_restoration() {
+        let mut p = ready();
+        let epoch = p.attempt(30000).unwrap();
+        assert!(p.complete(epoch, true, 30001));
+        p.request_focus();
+        assert!(p.hidden && p.suspended);
+        p.request_focus();
+        assert!(!p.complete(epoch, true, 30002));
+        p.wake();
+        assert!(!p.hidden && !p.suspended);
+    }
+
     #[test]
     fn failed_attempt_is_backed_off() {
         let mut p = ready();

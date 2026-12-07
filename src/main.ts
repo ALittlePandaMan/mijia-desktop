@@ -839,7 +839,7 @@ export class App {
     window.addEventListener('monitor-exit',()=>{if(this.monitorWall?.active)this.exitMonitor();},{signal:this.lifetime.signal});
     window.addEventListener('desktop-window-state',event=>{this.monitorMinimized=!!(event as CustomEvent<{minimized:boolean}>).detail?.minimized;this.syncWindowPolling();},{signal:this.lifetime.signal});
     document.addEventListener('visibilitychange',()=>this.syncWindowPolling(),{signal:this.lifetime.signal});
-    const applyDeferredUpdates=()=>{if(this.resourceInventoryPending||this.settingsRefreshPending)queueMicrotask(()=>this.applyDeferredUpdates());};
+    const applyDeferredUpdates=()=>{if(this.resourceInventoryPending||this.settingsRefreshPending||this.resourceRenderPending||this.peripheralChangesPending)queueMicrotask(()=>this.applyDeferredUpdates());};
     for(const event of ['focusout','pointerup','pointercancel','click','keyup'])
       this.root.addEventListener(event,applyDeferredUpdates,{signal:this.lifetime.signal});
     document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
@@ -1114,29 +1114,54 @@ export class App {
     return order;
   }
 
-  private pluginStateChanged(){
-    if(this.drag.tracking&&!this.settingsOpen&&!this.accountOpen){this.deferredRender=true;return;}
-    const home=this.root.querySelector<HTMLElement>('.home-screen');
-    const content=home?.querySelector<HTMLElement>('.home-content');
-    const grid=content?.querySelector<HTMLElement>(':scope > .device-grid');
-    if(!home||!content||!grid||this.arrangement||this.drag.active||this.settingsOpen||this.accountOpen||this.context||this.pluginDeviceId||this.disposed||this.workPaused||this.deviceMenu||this.homeContentLoading||home.querySelector('.room-tabs[data-tab-gesture]')){
-      this.render();return;
+  private pluginStateChanged():void{
+    if(this.disposed)return;
+    this.peripheralChangesPending=true;
+    this.applyPeripheralChanges();
+  }
+
+  private applyPeripheralChanges():void{
+    if(!this.peripheralChangesPending||this.disposed||this.workPaused||this.starting)return;
+    if(this.settingsOpen){
+      if(this.settingsView.category==='plugins'){this.peripheralChangesPending=false;this.render();}
+      return;
     }
+    if(this.context||this.accountOpen||this.monitorWall?.active||this.monitorRunning||this.cameraGallery||
+      this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.deviceMenu)return;
+    const home=this.root.querySelector<HTMLElement>('.home-screen');
+    if(this.homeContentLoading||home?.querySelector('.room-tabs[data-tab-gesture]'))return;
+    this.peripheralChangesPending=false;
+    const hadDetail=!!this.pluginDeviceId;
+    this.syncPluginView();
+    if(hadDetail||home&&home.dataset.mountScope!==this.homeMountScope()){this.render();return;}
+    const content=home?.querySelector<HTMLElement>('.home-content');
+    if(!home||!content){
+      if(!this.session?.loggedIn&&this.root.querySelector('.login-screen'))this.render();
+      return;
+    }
+    this.updateRoomTabs(home);
+    if(!this.deviceRoomOpen&&this.roomId==='@scenes')return;
+    let grid=content.querySelector<HTMLElement>(':scope > .device-grid');
     const ids=this.peripheralPluginsInRoom();
-    if(!ids.size){this.render();return;}
-    const existing=new Map([...grid.querySelectorAll<HTMLElement>(':scope > .peripheral-card')].map(card=>[deviceGridCardId(card),card]));
+    const existing=new Map([...(grid?.querySelectorAll<HTMLElement>(':scope > .peripheral-card')??[])].map(card=>[deviceGridCardId(card),card]));
+    if(!ids.size&&!existing.size)return;
     const cards=this.renderPeripheralCards(ids,existing),cardIds=cards.map(deviceGridCardId);
     const order=this.deviceRoomOpen?cardIds:this.homeGridOrder(undefined,cardIds);
-    const currentOrder=this.gridCardIds(grid);
-    this.updateRoomTabs(home);
+    const currentOrder=grid?this.gridCardIds(grid):[];
     if(cards.length===existing.size&&cards.every(card=>existing.get(deviceGridCardId(card))===card)
       &&order.length===currentOrder.length&&order.every((id,index)=>id===currentOrder[index])){
-      // Read-only status changes keep the current card nodes and their layout.
+      // The first scan can finish without finding a device.
+      if(this.deviceRoomOpen&&this.plugins.scanned)content.querySelector(':scope > .device-loading')?.remove();
       return;
     }
     const focused=document.activeElement instanceof HTMLElement&&document.activeElement.closest('.peripheral-card')
       ?document.activeElement:undefined;
     const key=focused?.dataset.focusKey;
+    if(!grid){
+      grid=element('div',this.deviceRoomOpen?'device-grid peripheral-grid':'device-grid');
+      const placeholder=content.querySelector(':scope > :is(.home-devices-empty,.device-loading)');
+      if(placeholder)placeholder.replaceWith(grid);else content.append(grid);
+    }
     const retained=new Set(cards);
     for(const old of existing.values())if(!retained.has(old))old.remove();
     for(const card of cards)if(card.parentElement!==grid)grid.append(card);
@@ -1265,11 +1290,13 @@ export class App {
       if(reuseControls&&next)retainComponents(previousStage,next);
       else destroyComponents(previousStage);
     };
-    const createDeviceStage=()=>{const next=this.renderDrawer(keepFocus&&deviceOnly?previousStage as HTMLElement|null:undefined);if(keepFocus&&previousStage&&next!==previousStage)preserveDeviceArtwork(previousStage,next);return next;};
+    const createDeviceStage=()=>{this.renderedPanelDevice=this.panelDeviceSignature();const next=this.renderDrawer(keepFocus&&deviceOnly?previousStage as HTMLElement|null:undefined);if(keepFocus&&previousStage&&next!==previousStage)preserveDeviceArtwork(previousStage,next);return next;};
     if((deviceOnly||!!this.currentDevice()&&cameraPageEligible(this.currentDevice()!))&&previousStage&&this.context&&this.session?.loggedIn&&!this.accountOpen){
       const nextStage=createDeviceStage();updateComponents(nextStage);if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
      }else{
      this.resourceInventoryPending=undefined;
+     this.resourceRenderPending=undefined;
+     this.peripheralChangesPending=false;
      this.root.replaceChildren();
     if (this.starting) { updateComponents(); this.root.append(deviceLoading('米家',true)); return; }
     if (!this.session?.loggedIn&&!devicesOpen) {updateComponents();this.root.append(this.settingsOpen?this.renderWorkspace():this.renderLogin());if(this.settingsOpen)restoreSettingsView(this.root,this.settingsView); return; }
@@ -1594,6 +1621,8 @@ export class App {
   }
 
   private resourcePaused=false;private workPaused=false;private resourceCardsPending=false;private resourceRevisions=new ResourceRevisions();
+  private peripheralChangesPending=false;
+  private resourceScenesPending=false;
   private resourceRenderPending?:'device'|'workspace';
   private resourceInventoryPending?:HomeSnapshot;
   private nativeMonitorBackground?:boolean;
@@ -1630,12 +1659,8 @@ export class App {
         this.syncPluginView();
         this.plugins.setPaused(false);
         this.cameraPlayer?.backgroundResume();
-        const render=this.resourceRenderPending,inventory=this.resourceInventoryPending,updateCards=this.resourceCardsPending;
-        this.resourceRenderPending=undefined;this.resourceCardsPending=false;
-        if(render)this.render(render==='device');
         if(this.profileRefreshPending)this.updateAccountProfile();
         this.applyDeferredUpdates();
-        if(updateCards&&!inventory)this.homeCardChanged();
         void this.verifySessionExpiry();
         this.scheduleVisibleState(this.homeCardsRequest?this.stateDelay:remainingRefreshDelay(this.homeCardsReadAt,this.stateDelay));
         this.scheduleHomeRefresh(true);this.schedulePanelRefresh(true);
@@ -1670,14 +1695,57 @@ export class App {
     }
   }
 
+  private homeMountScope():string{
+    return JSON.stringify([this.session?.region,this.session?.userId,this.session?.loggedIn,this.homeEpoch,
+      this.selectedHomeId,this.snapshot?.generation,this.roomId,this.deviceRoomOpen]);
+  }
+
+  private applyResourceRender():void{
+    const pending=this.resourceRenderPending;
+    if(!pending||this.settingsOpen&&this.settingsEditing()&&this.root.querySelector('.settings-page'))return;
+    const home=this.root.querySelector<HTMLElement>('.app-shell > .home-screen');
+    const sameHome=home&&!home.inert&&home.dataset.mountScope===this.homeMountScope()&&!this.starting&&
+      !this.root.querySelector('.app-shell > .device-stage,.account-dialog')&&
+      !this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId&&!this.monitorRunning&&!this.cameraGallery;
+    if(sameHome&&this.snapshot&&this.preferences.view){
+      if(this.homeContentLoading||this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.editing(true)||
+        home.querySelector('.room-tabs[data-tab-gesture]'))return;
+      this.resourceRenderPending=undefined;
+      const previous=this.resourceInventoryPending??this.snapshot;
+      if(this.refreshHomeInventory(previous))this.resourceInventoryPending=undefined;
+      this.syncHomeFeedback(home);
+      this.updateHomeCardSizes();
+      this.updateHomeScenes();
+      this.updateCardPresentationViews();
+      this.peripheralChangesPending=true;
+      return;
+    }
+    const sameDetail=this.renderedContext&&sameContext(this.renderedContext,this.context)&&
+      home?.dataset.mountScope===this.homeMountScope()&&!this.settingsOpen&&!this.accountOpen&&!this.monitorRunning;
+    if(sameDetail&&this.editing(true))return;
+    this.resourceRenderPending=undefined;
+    this.render(pending==='device'||!!sameDetail);
+  }
+
   private applyDeferredUpdates():void{
     if(this.disposed||this.workPaused)return;
+    this.applyResourceRender();
     if(this.settingsRefreshPending){
       if(!this.settingsOpen)this.settingsRefreshPending=false;
       else if(!this.settingsEditing())this.render();
     }
     const previous=this.resourceInventoryPending;
-    if(previous&&this.refreshHomeInventory(previous))this.resourceInventoryPending=undefined;
+    if(previous&&this.refreshHomeInventory(previous)){
+      this.resourceInventoryPending=undefined;
+      this.resourceCardsPending=false;
+    }
+    if(this.resourceCardsPending&&!this.resourceInventoryPending){
+      this.resourceCardsPending=false;
+      this.homeCardChanged();
+      this.updateCardPresentationViews();
+    }
+    this.applyPeripheralChanges();
+    if(this.resourceScenesPending){this.resourceScenesPending=false;this.updateHomeScenes();}
   }
 
   private observingSterilization():boolean {
@@ -1719,6 +1787,10 @@ export class App {
         this.clearPanel();this.render();
       }else if(!automatic)this.render();
       else{
+        if(this.context&&this.renderedPanelDevice!==this.panelDeviceSignature()){
+          if(this.workPaused||this.editing(true))this.resourceRenderPending??='device';
+          else this.render(true);
+        }
         this.resourceInventoryPending??=previous;
         this.applyDeferredUpdates();
       }
@@ -1933,6 +2005,7 @@ export class App {
       },180);
     },{passive:true});
     main.dataset.homeCardsReady=String(!!this.homeCards);main.dataset.quickPending=String(this.homeCardOps.pendingCount+this.propertyOps.pendingCount);
+    main.dataset.mountScope=this.homeMountScope();
     main.inert=!!this.context||!!this.pluginDeviceId;
     main.dataset.localPending=String(this.preferences.pendingCount);main.dataset.localPreferencesReady=String(!!this.preferences.view);
     const top = element('div', 'home-topbar');
@@ -1974,13 +2047,7 @@ export class App {
     }
     content.setAttribute('aria-label',this.roomId==='@scenes'?'家庭场景':'设备列表');
     if(this.snapshot&&this.preferences.view&&!this.homeContentLoading)content.append(this.renderSceneShortcuts());
-    if (this.homeError) {
-      const box = notice({ tone: 'error', title: this.homeError.message });
-      if (this.homeError.retryable) box.append(button('重试', 'button button-small button-secondary', () => { if (this.selectedHomeId) void this.selectHome(this.selectedHomeId); else void this.loadHomes(); })); content.append(box);
-    }
-    if (this.uiNotice) content.append(notice(this.uiNotice));
-    const preferenceError=this.preferencesError??this.preferences.error;
-    if(preferenceError){const box=notice({tone:'error',title:preferenceError.message});box.append(button('重试','button button-small button-secondary',()=>{void this.loadPreferences();}));content.append(box);}
+    content.append(...this.homeFeedback());
     if (this.snapshot?.orderNotice) content.append(this.homeOrderNotice(this.snapshot.orderNotice));
     if (this.homesLoading || this.homeContentLoading || (this.homeBusy && !this.snapshot) || this.preferencesLoading) content.append(loading(this.homesLoading?'正在获取家庭…':this.homeContentLoading?'正在加载家庭…':this.preferencesLoading?'正在读取本地设置…':'正在获取设备…'));
     else if (!this.homes.length && !this.homeError) {
@@ -2002,6 +2069,32 @@ export class App {
     }
     main.append(content);
     return main;
+  }
+
+  private homeFeedback():HTMLElement[]{
+    const items:HTMLElement[]=[];
+    if (this.homeError) {
+      const box = notice({ tone: 'error', title: this.homeError.message });
+      if (this.homeError.retryable) box.append(button('重试', 'button button-small button-secondary', () => { if (this.selectedHomeId) void this.selectHome(this.selectedHomeId); else void this.loadHomes(); })); items.push(box);
+    }
+    if (this.uiNotice) items.push(notice(this.uiNotice));
+    const preferenceError=this.preferencesError??this.preferences.error;
+    if(preferenceError){const box=notice({tone:'error',title:preferenceError.message});box.append(button('重试','button button-small button-secondary',()=>{void this.loadPreferences();}));items.push(box);}
+    for(const item of items)item.dataset.homeFeedback='';
+    return items;
+  }
+
+  private syncHomeFeedback(home:HTMLElement):void{
+    const content=home.querySelector('.home-content');
+    if(!content||this.deviceRoomOpen)return;
+    home.dataset.localPending=String(this.preferences.pendingCount);
+    home.dataset.localPreferencesReady=String(!!this.preferences.view);
+    const previous=[...content.querySelectorAll(':scope > [data-home-feedback]')];
+    const next=this.homeFeedback();
+    if(previous.length===next.length&&previous.every((node,index)=>node.isEqualNode(next[index])))return;
+    const anchor=content.querySelector(':scope > :is(.home-order-notice,.device-grid,.home-devices-empty,.scene-dashboard)');
+    for(const node of previous)node.remove();
+    for(const node of next)content.insertBefore(node,anchor);
   }
 
   private renderAccount(): HTMLElement {
@@ -2518,7 +2611,7 @@ export class App {
   }
   private updateHomeScenes():void{
     if(!this.snapshot||this.settingsOpen||this.homeContentLoading)return;
-    if(this.workPaused){this.resourceCardsPending=true;return;}
+    if(this.workPaused){this.resourceScenesPending=true;return;}
     if(this.scenePicker?.open){const visible=new Set(this.visibleSceneTasks().map(scene=>scene.id));updateSceneShortcutPicker(this.scenePicker,this.scenes.scenes.filter(scene=>!visible.has(scene.id)),orderedRooms(this.currentHome()?.rooms??[],this.snapshot.order),this.scenes.loading);}
     if(this.arrangement){
       if(!this.sceneDrag.active){this.arrangement.sceneOrder=this.visibleSceneTasks().map(scene=>scene.id);this.refreshSceneShortcuts();}
@@ -2910,6 +3003,13 @@ export class App {
     this.root.querySelector<HTMLElement>('[data-focus-key=washer-program-order]')?.focus({preventScroll:true});
   }
 
+  private renderedPanelDevice?:string;
+
+  private panelDeviceSignature():string|undefined{
+    const device=this.currentDevice();
+    return device&&JSON.stringify(device);
+  }
+
   private panelReadAt=0;
   private panelSecondaryReadAt=0;
   private async readProperties(automatic = false, stateOnly = false): Promise<void> {
@@ -2934,7 +3034,8 @@ export class App {
       if(this.currentDevice()?.model===airerModel&&airerReadVersion!==(this._airerCommands?.version??0)||this.currentDevice()?.model===fridgeModel&&fridgeReadVersion!==(this._fridgeCommands?.version??0)){if(!automatic)this.render(true);return;}
       if(this.currentDevice()?.model===dispenserModel&&(dispenserReadVersion!==(this._dispenserCommands?.version??0)||sterilizationReadVersion!==(this._dispenserSterilization?.version??0)||selfCheckReadVersion!==(this._dispenserSelfCheck?.version??0)||reminderReadVersion!==(this._dispenserReminders?.version??0))){if(!automatic)this.render(true);return;}
       if (!automatic || !this.editing(stateOnly) || this.observingSterilization() || this.observingSelfCheck()) {
-        const previous=this.panel,refreshChrome=!!this.panelError||this.panelIsCached||this.panelHasCachedState;
+        const previous=this.panel,refreshChrome=!!this.panelError||this.panelIsCached||this.panelHasCachedState||
+          this.renderedPanelDevice!==this.panelDeviceSignature();
         this.acceptPanel(panel,readVersion,stateOnly,Date.now());
         this.panelError=undefined;this.panelIsCached=false;this.panelHasCachedState=false;this.propertyOps.resume();
         if(!automatic||refreshChrome||!panelDisplayEqual(previous,this.panel)){

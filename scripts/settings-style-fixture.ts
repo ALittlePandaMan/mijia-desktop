@@ -35,6 +35,7 @@ let auth=params.get('auth')??'authorized',failSave=false,qrCount=0,clipboard='',
 const homes=[{id:'mock-one',name:'我的家',rooms:[{id:'r1',name:'客厅'},{id:'r2',name:'卧室'}]},{id:'mock-two',name:'父母家',rooms:[{id:'r3',name:'客厅'}]},{id:'mock-three',name:'办公室',rooms:[]}];
 if(params.has('manyRooms'))homes[0].rooms.push(...Array.from({length:16},(_,n)=>({id:`room-${n}`,name:`房间 ${n+1}`})));
 const ordinaryDevice:Device={did:'mock-light',name:'客厅灯',online:true,model:'fixture.light.mock',roomId:'r1',roomName:'客厅',
+ icon:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
  specType:'urn:miot-spec-v2:device:light:0000A001:fixture-mock:1'};
 const ordinaryPanel:DevicePanel={did:ordinaryDevice.did,model:ordinaryDevice.model,specType:ordinaryDevice.specType,
  services:[{siid:2,name:'light',description:'灯',actions:[],properties:[
@@ -294,11 +295,16 @@ if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 if(pluginApp){
  const {App}=await import('../src/main');
  const {mountDesktopFrame}=await import('../src/ui/desktop-frame');
+ const app=new App();
  const noop=async()=>{};
  mountDesktopFrame({minimize:noop,toggleMaximize:noop,close:noop,startDragging:noop,
   isMaximized:async()=>false,onResized:async()=>()=>{}});
  Object.assign((window as any).settingsFixture,{
   openNativeSettings(){signal('desktop-action','settings');},
+  homePreferencesChanged(){(app as unknown as {preferenceChanged():void}).preferenceChanged();},
+  settingsChanged(){signal('application-settings-changed',null);},
+  reloadPluginInventory(){return (app as unknown as {plugins:PluginsController}).plugins.loadInstalled();},
+
   openPluginPin(){const pin=widgetPins[0];if(pin)signal('desktop-widget-open',{...pin,pluginId:manifest.id});},
   failPluginUpdate(){failPluginUpdate=true;},
   unplugKeyboard(){pluggedIn=false;pluginReaders.delete(keyboardId);hotplug();},
@@ -318,5 +324,5 @@ if(pluginApp){
   windowVisible(visible:boolean){signal('desktop-resource-state',{version:1,revision:++resourceRevision,visible});},
   mockValues,
  });
- void new App().start();
+ void app.start();
 }else render();

@@ -4,7 +4,7 @@ use crate::{
     idle_policy::IdlePolicy,
 };
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 use std::time::Instant;
@@ -13,6 +13,7 @@ pub struct Idle {
     policy: Mutex<IdlePolicy>,
     started: Instant,
     waking: AtomicU64,
+    restoring: AtomicBool,
     next_wake: AtomicU64,
     awake: tokio::sync::Notify,
 }
@@ -22,6 +23,7 @@ impl Idle {
             policy: Mutex::new(IdlePolicy::default()),
             started: Instant::now(),
             waking: AtomicU64::new(0),
+            restoring: AtomicBool::new(false),
             next_wake: AtomicU64::new(1),
             awake: tokio::sync::Notify::new(),
         });
@@ -34,18 +36,78 @@ impl Idle {
         if idle.waking.load(Ordering::Acquire) != 0 {
             return;
         }
-        let (wake, attempt) = {
-            let mut p = idle.policy.lock().unwrap();
-            let wake = p.visibility(visible, idle.now());
-            (wake, p.attempt(idle.now()))
+        let attempt = {
+            let mut policy = idle.policy.lock().unwrap();
+            if visible {
+                if !policy.hidden || idle.restoring.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let epoch = policy.epoch;
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<Idle>();
+                    // The async task owns the restore flag until the controller completes.
+                    let restored = Self::restore_epoch(&app, epoch).await;
+                    state.restoring.store(false, Ordering::Release);
+                    if restored || state.policy.lock().unwrap().epoch != epoch {
+                        if let Some(resources) = app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
+                            resources.wake_immediately();
+                        }
+                    }
+                });
+                return;
+            }
+            policy.visibility(false, idle.now());
+            policy.attempt(idle.now())
         };
-        if wake {
-            resume(app, None);
-        }
         if let Some(epoch) = attempt {
             suspend(app, epoch);
         }
     }
+
+    pub(crate) fn controller_ready(app: &tauri::AppHandle) -> bool {
+        let idle = app.state::<Self>();
+        !idle.policy.lock().unwrap().hidden && idle.waking.load(Ordering::Acquire) == 0
+    }
+
+    pub(crate) fn request_focus(app: &tauri::AppHandle) {
+        let idle = app.state::<Self>();
+        idle.policy.lock().unwrap().request_focus();
+    }
+
+    pub(crate) async fn restore_focus(app: &tauri::AppHandle) -> bool {
+        let idle = app.state::<Self>();
+        if idle.waking.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        let epoch = {
+            let policy = idle.policy.lock().unwrap();
+            if !policy.hidden {
+                return true;
+            }
+            policy.epoch
+        };
+        if idle.restoring.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let restored = Self::restore_epoch(app, epoch).await;
+        idle.restoring.store(false, Ordering::Release);
+        restored
+    }
+
+    async fn restore_epoch(app: &tauri::AppHandle, epoch: u64) -> bool {
+        let idle = app.state::<Self>();
+        if !resume_controller(app, Some(epoch)).await {
+            return false;
+        }
+        let mut policy = idle.policy.lock().unwrap();
+        if policy.epoch != epoch || idle.waking.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        policy.wake();
+        true
+    }
+
     pub(crate) fn needs_periodic_poll(app: &tauri::AppHandle) -> bool {
         let idle = app.state::<Self>();
         let p = idle.policy.lock().unwrap();
@@ -59,7 +121,12 @@ impl Idle {
         if let Some(resources) = app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
             resources.wake_hint();
         }
-        resume(app, Some((ticket, action.into())));
+        let app = app.clone();
+        let action = action.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let _ = resume_controller(&app, None).await;
+            finish_resume(&app, ticket, &action);
+        });
     }
     pub fn status(&self) -> serde_json::Value {
         serde_json::to_value(&*self.policy.lock().unwrap()).unwrap_or_default()
@@ -114,56 +181,54 @@ pub fn desktop_frontend_idle(
     }
     Ok(())
 }
-type Wake = Option<(u64, String)>;
-fn finish_resume(app: &tauri::AppHandle, wake: Wake) {
-    if let Some((ticket, action)) = wake {
-        let state = app.state::<Idle>();
-        if state.waking.load(Ordering::Acquire) != ticket { return; }
-        crate::app_runtime::Runtime::show_resumed(app, &action);
-        if state.waking.compare_exchange(ticket, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            state.awake.notify_waiters();
+fn finish_resume(app: &tauri::AppHandle, ticket: u64, action: &str) {
+    let state = app.state::<Idle>();
+    if state.waking.load(Ordering::Acquire) != ticket {
+        return;
+    }
+    crate::app_runtime::Runtime::show_resumed(app, action);
+    if state.waking.compare_exchange(ticket, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        if let Some(resources) = app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
+            resources.main_focused(app);
         }
+        state.awake.notify_waiters();
     }
 }
+
 #[cfg(windows)]
-fn resume(app: &tauri::AppHandle, action: Wake) {
+async fn resume_controller(app: &tauri::AppHandle, focus_epoch: Option<u64>) -> bool {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use windows::core::Interface;
-    let Some(window) = app.get_webview_window("main") else {
-        finish_resume(app, action);
-        return;
-    };
+    let Some(window) = app.get_webview_window("main") else { return false; };
+    let app = app.clone();
     let (done, receive) = tokio::sync::oneshot::channel();
-    if window
-        .with_webview(move |native| unsafe {
-            if let Ok(core) = native.controller().CoreWebView2() {
-                if let Ok(memory) = core.cast::<ICoreWebView2_19>() {
-                    let _ = memory
-                        .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-                }
-                if let Ok(lifecycle) = core.cast::<ICoreWebView2_3>() {
-                    let _ = lifecycle.Resume();
-                }
+    if window.with_webview(move |native| unsafe {
+        if let Some(epoch) = focus_epoch {
+            let state = app.state::<Idle>();
+            if state.waking.load(Ordering::Acquire) != 0 || state.policy.lock().unwrap().epoch != epoch {
+                let _ = done.send(false);
+                return;
             }
-            let _ = native.controller().SetIsVisible(true);
-            // Tauri holds the originating webview dispatcher while this
-            // callback runs. Emitting to it here would reenter that mutex.
-            let _ = done.send(());
-        })
-        .is_err()
-    {
-        finish_resume(app, action);
-    } else {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), receive).await;
-            finish_resume(&app, action);
+        }
+        let resumed = native.controller().CoreWebView2().is_ok_and(|core| {
+            let resumed = core.cast::<ICoreWebView2_3>().ok().is_none_or(|lifecycle| lifecycle.Resume().is_ok());
+            if let Ok(memory) = core.cast::<ICoreWebView2_19>() {
+                let _ = memory.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            }
+            resumed
         });
+        let visible = native.controller().SetIsVisible(true).is_ok();
+        // Emit to the webview only after this callback releases its dispatcher.
+        let _ = done.send(resumed && visible);
+    }).is_err() {
+        return false;
     }
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(4), receive).await, Ok(Ok(true)))
 }
+
 #[cfg(not(windows))]
-fn resume(app: &tauri::AppHandle, action: Wake) {
-    finish_resume(app, action);
+async fn resume_controller(_: &tauri::AppHandle, _: Option<u64>) -> bool {
+    true
 }
 #[cfg(windows)]
 fn suspend(app: &tauri::AppHandle, epoch: u64) {
@@ -181,27 +246,20 @@ fn suspend(app: &tauri::AppHandle, epoch: u64) {
         if state.policy.lock().unwrap().epoch != epoch {
             return;
         }
-        if app
-            .state::<std::sync::Arc<crate::resources::Resources>>()
-            .visible("main")
-            || main_handle.is_some_and(|h| {
-                use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
-                let hwnd = windows::Win32::Foundation::HWND(h as *mut _);
-                let background = crate::resource_policy::monitor_background(
-                    IsWindowVisible(hwnd).as_bool(),
-                    IsIconic(hwnd).as_bool(),
-                    !crate::app_runtime::desktop_unlocked(),
-                );
-                let monitoring = app
-                    .state::<crate::app_runtime::Runtime>()
-                    .monitor
-                    .load(Ordering::Acquire);
-                !background
-                    && (monitoring
-                        || windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd)
-            })
-        {
-            state.policy.lock().unwrap().wake();
+        let still_background = main_handle.is_some_and(|h| {
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
+            let hwnd = windows::Win32::Foundation::HWND(h as *mut _);
+            IsWindow(Some(hwnd)).as_bool() && crate::resource_policy::monitor_background(
+                IsWindowVisible(hwnd).as_bool(),
+                IsIconic(hwnd).as_bool(),
+                !crate::app_runtime::desktop_unlocked(),
+            )
+        });
+        if !still_background {
+            let mut policy = state.policy.lock().unwrap();
+            if policy.epoch == epoch {
+                policy.request_focus();
+            }
             return;
         }
         let Ok(core) = native.controller().CoreWebView2() else {
@@ -223,6 +281,9 @@ fn suspend(app: &tauri::AppHandle, epoch: u64) {
         };
         // WebView2 requires the controller itself to be invisible. Hiding or
         // minimizing only its parent HWND does not establish that condition.
+        if state.policy.lock().unwrap().epoch != epoch {
+            return;
+        }
         let _ = native.controller().SetIsVisible(false);
         let callback_app = app.clone();
         let recovery = lifecycle.clone();
