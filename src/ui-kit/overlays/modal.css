@@ -3,4 +3,3 @@
  align-items:center;justify-content:center;background:var(--ui-dialog-backdrop,#0005);
 }
 .ui-dialog-actions { display:flex; }
-.ui-dialog-accent { color:var(--on-color,#fff);background:var(--ui-dialog-accent,var(--adjustment-accent)); }

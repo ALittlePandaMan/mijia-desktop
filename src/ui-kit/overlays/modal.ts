@@ -55,6 +55,6 @@ interface DialogPanel {
 }
 export function dialogPanel(options:DialogPanel):HTMLElement {
  const dialog=element('section',options.className,options.hideTitle?null:element('h3','',options.label),
-  ...options.content??[],dialogActions(options.actions));
+  ...(options.content??[]),dialogActions(options.actions));
  return mountModal({dialog,label:options.label,close:options.close,backdropClass:options.backdropClass}).root;
 }

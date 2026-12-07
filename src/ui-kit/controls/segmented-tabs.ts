@@ -1,5 +1,6 @@
 import {button,element,type Child} from '../dom';
 import type {Component} from '../component';
+import './segmented-tabs.css';
 
 export interface TabState<T> {
  value:T;

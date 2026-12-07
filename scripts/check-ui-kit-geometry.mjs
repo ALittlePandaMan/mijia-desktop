@@ -138,6 +138,7 @@ try {
       const {mountRange,rangeInput} = await import('/src/ui-kit/controls/range-card.ts');
       const {inlineSwitch} = await import('/src/ui-kit/controls/inline-switch.ts');
       const {colorSwatchCard} = await import('/src/ui-kit/composites/color-swatch-card.ts');
+      await import('/src/ui-kit/composites/controls.css');
       const {registerComponent,retainComponents,destroyComponents} = await import('/src/ui-kit/component-tree.ts');
       const here = document.createElement('div'), after = document.createElement('div');
       document.body.append(here,after);

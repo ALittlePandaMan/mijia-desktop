@@ -276,9 +276,6 @@ button.washer-home-status:hover { background:#0085df; }
 .washer-drums-hero { display:grid; place-items:center; }
 .washer-drums-art { z-index:1; pointer-events:none; }
 .washer-drums-art .device-artwork,.washer-drums-art .device-product-image { width:130px; height:130px; object-fit:contain; }
-.device-channel-picker { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-bottom:14px; }
-.device-channel-choice { --channel-idle-background:var(--surface-card,#fff); min-height:36px; padding:6px 16px; border:0; border-radius:999px; background:var(--channel-idle-background); color:var(--text-primary,#111); font-size:var(--device-label-size,16px); font-weight:600; }
-.device-channel-choice[aria-pressed=true] { background:var(--adjustment-accent); color:var(--on-color,#fff); }
 .washer-program:disabled,.washer-more-row:disabled { opacity:.52; cursor:default; }
 .washer-bubble { position:absolute; border-radius:50%; background:linear-gradient(140deg,#fff4,#fff0); }
 .washer-bubble.bubble-one { width:90px; height:90px; left:50%; top:25px; }
@@ -542,10 +539,6 @@ button.washer-home-status:hover { background:#0085df; }
 .yeelight-page-content .control-off { position:relative; opacity:1; }
 .yeelight-page-content .control-off:not(.yeelight-brightness)::after { content:''; position:absolute; inset:0; z-index:2; background:var(--disabled-veil,#ffffffb3); pointer-events:none; }
 .yeelight-page-content .control-off > .control-heading { position:relative; z-index:3; }
-.light-color-tabs { display:flex; padding:5px; margin-bottom:25px; border-radius:8px; background:var(--surface-subtle,#f7f7f7); }
-.light-color-tab { --tab-idle-text:var(--text-secondary,#7f7f7f); --tab-active-text:var(--text-primary,#000); --tab-active-background:var(--surface-selected,#fff);
-  flex:1; min-width:0; min-height:37.3333px; padding:10px; border:0; border-radius:8px; color:var(--tab-idle-text); background:transparent; font-size:var(--device-description-size); font-weight:700; }
-.light-color-tab.selected { color:var(--tab-active-text); background:var(--tab-active-background); }
 .light-color-plane { position:relative; width:100%; aspect-ratio:5/2; border-radius:8px; background:linear-gradient(to bottom,transparent,#fff),linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); touch-action:none; }
 .light-color-marker { position:absolute; width:30px; height:30px; border:4px solid white; border-radius:50%; transform:translate(-50%,-50%); pointer-events:none; box-shadow:0 0.6667px 3.3333px #0002; }
 .light-color-swatch { display:block; width:20px; height:20px; border-radius:3px; }

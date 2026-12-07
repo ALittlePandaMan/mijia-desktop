@@ -55,7 +55,6 @@
 .settings-page .settings-device-name{display:flex;flex:1;flex-direction:column;min-width:0;gap:4px}
 .settings-page .settings-device-name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:19px;font-weight:500}
 .settings-page .settings-device-name small{color:var(--settings-secondary);font-size:11px;line-height:16px;overflow-wrap:anywhere}
-.settings-page .settings-monitor-device:hover input[type=checkbox]:not(:disabled){border-color:var(--settings-control)}
 .settings-page .hidden-device-row{min-height:70px;padding-inline:18px;gap:12px}.settings-page .hidden-device-row+.hidden-device-row{border-top:1px solid var(--settings-border)}
 .settings-page .hidden-device-row>.device-artwork{flex:none;width:34px;height:34px;object-fit:contain}
 .settings-page .settings-media-location{display:flex;flex-direction:column;gap:16px;padding:22px}
