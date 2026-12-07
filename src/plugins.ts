@@ -17,6 +17,7 @@ export interface PluginReport {
 export interface PluginControl extends CompositeControl {
  kind:'switch'|'enum'|'range'|'reading'|'curve'|'color'|'palette'|'action';
  minimumControl?:string;maximumControl?:string;configuration?:string[];readOnly?:boolean;
+ metric?:string;hostInfo?:'cpuName'|'cpuSpecs'|'motherboardName'|'biosVersion'|'memorySummary'|'gpuSummary'|'storageSummary'|'osVersion'|'batterySummary';
  ranges?:{min:number;max:number;step:number}[];options?:{label:string;value:number}[];
 }
 export function boundControlIds(control:PluginControl):string[]{
@@ -187,7 +188,8 @@ export class PeripheralControls {
   if(this.observingAutomation!==observe)this.automationRevision++;
   this.observingAutomation=observe;
   clearTimeout(this.automationTimer);
-  if(observe&&pluginTasks(this.model).length)void this.checkAutomation();
+  if(observe&&(pluginTasks(this.model).length||this.hasTelemetryToRefresh))
+   void this.checkAutomation();
  }
  private async checkAutomation(){
   const revision=this.automationRevision;
@@ -203,14 +205,15 @@ export class PeripheralControls {
     changed=true;
    }
    if(changed)this.changed();
+   this.refreshTelemetry();
    if(this.activeTasks.size)void this.load('summary',true);
   }catch{}finally{this.scheduleAutomationCheck();}
  }
  private scheduleAutomationCheck(){
   clearTimeout(this.automationTimer);
-  if(this.observingAutomation&&this.activeTasks.size&&!this.disposed){
+  if(this.observingAutomation&&!this.disposed&&(this.activeTasks.size||this.hasTelemetryToRefresh)){
    const intervals=pluginTasks(this.model).filter(([id])=>this.taskActive(id)).map(([,task])=>task.intervalMs);
-   this.automationTimer=setTimeout(()=>void this.checkAutomation(),Math.max(2000,Math.min(...intervals)));
+   this.automationTimer=setTimeout(()=>void this.checkAutomation(),Math.max(2000,Math.min(3000,...intervals)));
   }
  }
  private stopTasksFor(control:string){
@@ -225,6 +228,8 @@ export class PeripheralControls {
  private loading?:Promise<void>;
  private readonly queuedReads=new Set<string>();
  private readonly quietReads=new Set<string>();
+ private readonly staticReads=new Set<string>();
+ private readonly hostInfoControls:ReadonlySet<string>;
  private readonly summaryControls:readonly string[];
  private readonly hasSettings:boolean;
  initialReadComplete=false;
@@ -239,7 +244,8 @@ export class PeripheralControls {
   const ids=model.controls.filter(control=>control.kind!=='action'&&!internalAutomationControl(model,control.id)).map(control=>control.id);
   const summary=[model.view?.connection,model.view?.battery,...(model.view?.summary??[])].filter((id):id is string=>id!==undefined);
   this.summaryControls=summaryOnly?(summary.length?[...new Set(summary)]:ids.slice(0,1)):ids;
-  this.hasSettings=model.controls.some(control=>control.id!==this.link&&control.id!==model.view?.battery);
+  this.hostInfoControls=new Set(model.controls.filter(control=>control.hostInfo).map(control=>control.id));
+  this.hasSettings=model.controls.some(control=>!control.hostInfo&&control.id!==this.link&&control.id!==model.view?.battery);
   this.operations=new PropertyOperations((key,value)=>this.submit(key,value),(key,target)=>this.confirm(key,target),()=>{
    this.notifySubmission();changed();
   });
@@ -299,7 +305,11 @@ export class PeripheralControls {
  loadDetail(opening=false):Promise<void>{
   if(this.disposed)return Promise.resolve();
   if(this.detailTask)return this.detailTask;
-  if(opening)this.detailState='loading';
+  if(opening){
+   this.detailRevision++;
+   this.staticReads.clear();
+   this.detailState='loading';
+  }
   const task=this.readDetail(this.detailRevision).finally(()=>{
    if(this.detailTask===task)this.detailTask=undefined;
   });
@@ -344,12 +354,24 @@ export class PeripheralControls {
   if(this.link)add(this.link);
   for(const key of keys)add(key);
   for(const id of ordered){
-   if(id===this.stages?.remove)continue;
+   if(id===this.stages?.remove||this.staticReads.has(id))continue;
    if(!quiet)this.quietReads.delete(id);
    else if(!this.queuedReads.has(id))this.quietReads.add(id);
    this.queuedReads.add(id);
   }
   return this.loading??=this.drainReads();
+ }
+ private get hasTelemetryToRefresh(){
+  return this.model.controls.some(control=>control.metric);
+ }
+ private refreshTelemetry(){
+  if(this.offline)return;
+  for(const control of this.model.controls){
+   if(!control.metric)continue;
+   if(!this.queuedReads.has(control.id))this.quietReads.add(control.id);
+   this.queuedReads.add(control.id);
+  }
+  if(this.queuedReads.size&&!this.loading)this.loading=this.drainReads();
  }
  private async drainReads(){
   // Defer the first read until the shared promise is assigned, even for an empty manifest.
@@ -361,12 +383,19 @@ export class PeripheralControls {
     this.queuedReads.delete(id);
     const quiet=this.quietReads.delete(id);
     if(this.dpiStageListUpdating&&this.stageKey(id))continue;
+    const staticField=this.hostInfoControls.has(id);
+    const detailRevision=this.detailRevision;
+    if(staticField){
+     if(this.staticReads.has(id))continue;
+     this.staticReads.add(id);
+    }
     try{
      const result=await this.read(id,quiet?()=>{quietChanged=true;}:undefined);
      if(id===this.link&&result&&result.value!==this.live)this.clearDisconnectedReadings();
     }
     catch(error){
-     if(!this.disposed&&(!quiet||id===this.link&&(error as {kind?:string})?.kind!=='staleContext')){
+     if(staticField&&detailRevision!==this.detailRevision)continue;
+     if(!this.disposed&&(!quiet||this.model.controls.some(control=>control.id===id&&(control.metric||control.hostInfo))||id===this.link&&(error as {kind?:string})?.kind!=='staleContext')){
       if(id===this.link){
        const hadConnection=this.observed.delete(id);
        this.clearDisconnectedReadings();
@@ -507,6 +536,7 @@ export class PeripheralControls {
  }
  private async read(id:string,notify=()=>this.readingsChanged(),scope?:string):Promise<Observation|undefined>{
   const epoch=this.observationEpoch;
+  const detailRevision=this.hostInfoControls.has(id)?this.detailRevision:undefined;
   const version=(this.revisions.get(id)??0)+1;
   const started=this.operations.get(id)?.revision;
   const stageRevision=this.stageKey(id)?this.operations.get(this.stages?.count??'')?.revision:undefined;
@@ -522,7 +552,8 @@ export class PeripheralControls {
    }
    throw error;
   }
-  if(this.disposed||epoch!==this.observationEpoch||version!==this.revisions.get(id)||started!==this.operations.get(id)?.revision||
+  if(this.disposed||epoch!==this.observationEpoch||detailRevision!==undefined&&detailRevision!==this.detailRevision||
+   version!==this.revisions.get(id)||started!==this.operations.get(id)?.revision||
    this.stageKey(id)&&(this.dpiStageListUpdating||stageRevision!==this.operations.get(this.stages?.count??'')?.revision)||
    rule?.scoped&&(effect!==this.scopedKey(id,true)||effect!==this.scopedKey(id)))return;
   if(scope!==undefined&&reading.scope!==scope)throw {kind:'staleContext'};

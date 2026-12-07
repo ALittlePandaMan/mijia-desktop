@@ -38,3 +38,11 @@ MCHOSE HUB 插件标识使用 M HUB 1.0.0 自带的 `resources/icon.ico` 中原�
 锁定依赖清单、许可原文和声明见 [DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md) 与 `licenses/`。许可证表达式来自对应版本，不同平台可选依赖也在清单中披露。MPL-2.0 单一许可依赖的同版本原始源码归档保存在 `licenses/sources/cargo/`，未修改这些第三方源码。更新依赖后应同步许可和来源记录。
 
 本软件是独立第三方客户端，与小米及各参考项目没有隶属或背书关系。
+
+## Windows 硬件遥测
+
+安装版的只读服务使用 LibreHardwareMonitorLib 0.9.6（MPL-2.0）及系统已有的 .NET Framework 4.7.2 或更高版本。安装程序优先复用已安装的 PawnIO，需要时从上游获取固定版本的官方安装器并校验 SHA-256 和 Authenticode。PawnIO 驱动遵循 GPL-2.0 及上游许可例外，Pawn 模块遵循归档中的许可。卸载米家时保留共享驱动。 [PawnIO 2.2.0](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0)
+
+安装包和便携包包含许可证、声明及来源摘要。LibreHardwareMonitor、PawnIO 驱动与模块、MPL-2.0 传递依赖的原始源码归档可在对应发行版的 `mijia-desktop-v<版本>-windows-x64-telemetry-sources.zip` 附件中获取，也可按来源清单下载同版本归档。Cargo 依赖的原始源码链接与摘要见锁定依赖清单。 [发行版与源码附件](https://github.com/ALittlePandaMan/mijia-desktop/releases) · [遥测源码来源](../licenses/sources/hardware-telemetry/sources.json) · [锁定依赖](DEPENDENCY_LICENSES.md)
+
+用户态遥测可读用户自行启用的 AIDA64 共享内存。AIDA64 软件另行分发并适用其自身许可。

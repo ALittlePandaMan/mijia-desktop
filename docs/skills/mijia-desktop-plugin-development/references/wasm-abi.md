@@ -49,9 +49,11 @@ Rust 适配器用 `Transcript::gatt(channel, data, after_write)` 请求已声明
 
 ## 主机指标和后台周期
 
-开发版 Windows 宿主通过 `hostTelemetry` 提供 `cpuTemperature`、`cpuUtilization`、`gpuTemperature` 和 `gpuUtilization`。只读控件使用 `metric` 绑定指标。温度以 °C、占用率以 % 计。缺少可确认的传感器时报告不可用。
+Windows 宿主通过 `hostTelemetry` 提供可选主机指标。只读控件用 `metric` 绑定数值，`tick.metrics` 请求相同名称。快照随指标分别标注 `source`，缺少可确认的传感器时省略该样本。API v2 的 32 KB 缓冲区和请求结构沿用现有契约。`hostInfo` 直接产生宿主格式化的只读文本，可作为普通 `reads` 值传入 `tick`。[完整字段](extensions-v2.md#主机遥测)
 
-用户打开自动调节后，宿主按 `intervalMs` 读取 `reads` 和 `metrics`，调用适配器可选导出 `plugin_tick_v2(length) -> length`。请求包含 `modelId`、`readings` 与 `telemetry`。传感器样本包括数值、单位、来源和采样时间。Rust SDK 可用 `export_tick!`。返回 `null` 暂无调整，或返回 `{ "controlId": "target", "value": 2300 }`。目标须在 `writes` 中声明。`guard` 校验已读取的硬件状态，`stopOn` 指定手动接管的控件。`keepAliveMs` 只允许重新发送已经独立读回确认的幂等目标。失去连接、禁用、系统休眠或退出会停止任务。
+用户打开自动调节后，宿主按 `intervalMs` 调用适配器可选导出 `plugin_tick_v2(length) -> length`。请求包含 `modelId`、`readings` 与 `telemetry`。传感器样本包括数值、单位、来源和采样时间。宿主持续采集活动任务声明的指标，并传入当前可用的新鲜样本。首轮可能只包含部分指标或没有指标，适配器可根据已有样本选择安全回退或返回 `null`。
+
+Rust SDK 可用 `export_tick!`。返回 `null` 表示暂无调整，返回 `{ "controlId": "target", "value": 2300 }` 表示调整目标。目标须在 `writes` 中声明。`guard` 校验已读取的硬件状态，`stopOn` 指定手动接管的控件。`keepAliveMs` 只允许重新发送已经独立读回确认的幂等目标。失去连接、禁用或退出会停止任务。系统休眠中止当前轮次，唤醒后宿主在设备与权限复核通过时用新鲜样本恢复仍启用的任务。已撤销的硬件授权需由用户重新取得。
 
 ## 配置驱动的设备动作
 

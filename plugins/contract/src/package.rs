@@ -308,6 +308,8 @@ pub struct Control {
     pub maximum_control: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric: Option<crate::automation::Metric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_info: Option<crate::automation::HostInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_default: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -331,6 +333,10 @@ pub fn label(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
 }
 impl Control {
+    pub fn is_host_reading(&self) -> bool {
+        self.metric.is_some() || self.host_info.is_some()
+    }
+
     pub fn bound_controls(&self) -> (Option<&str>, Option<&str>) {
         let maximum = self.maximum_control.as_deref().or_else(|| {
             self.curve.as_ref().and_then(|curve| curve.maximum_control.as_deref())
@@ -376,7 +382,8 @@ impl Control {
         }
         if self.local_default.as_ref().is_some_and(|value| {
             self.metric.is_some() || matches!(self.kind, Kind::Reading | Kind::Action) || !self.accepts(value)
-        }) || (self.metric.is_some() && self.kind != Kind::Reading)
+        }) || (self.is_host_reading() && self.kind != Kind::Reading)
+            || (self.host_info.is_some() && (self.metric.is_some() || self.unit.is_some()))
             || (self.kind != Kind::Range && (self.minimum_control.is_some() || self.maximum_control.is_some()))
             || (self.kind == Kind::Curve) != self.curve.is_some()
             || (self.kind == Kind::Palette) != self.palette.is_some()
@@ -845,6 +852,22 @@ mod tests {
                 ]
             }]
         })
+    }
+
+    #[test]
+    fn requires_permission_and_exclusive_bindings_for_host_information() {
+        let mut data = manifest(0xff00, 1);
+        data["devices"][0]["controls"] =
+            json!([{"id":"cpu-name","label":"CPU","kind":"reading","hostInfo":"cpuName"}]);
+        assert!(Package::read_manifest(&serde_json::to_vec(&data).unwrap(), None).is_err());
+        data["extensions"]["permissions"] = json!(["hid", "hostTelemetry"]);
+        assert!(Package::read_manifest(&serde_json::to_vec(&data).unwrap(), None).is_ok());
+        for (key, value) in [("metric", json!("cpuTemperature")), ("kind", json!("switch")),
+            ("localDefault", json!("CPU")), ("unit", json!("MHz"))] {
+            let mut incompatible = data.clone();
+            incompatible["devices"][0]["controls"][0][key] = value;
+            assert!(Package::read_manifest(&serde_json::to_vec(&incompatible).unwrap(), None).is_err(), "{key}");
+        }
     }
 
     #[test]

@@ -938,6 +938,31 @@ impl PluginHost {
         if operation == Operation::Read && control.kind == Kind::Action {
             return Err(invalid("触发操作没有可读取的值。"));
         }
+        if control.is_host_reading() {
+            // The background collector never holds a peripheral operation lock.
+            let value = if let Some(info) = control.host_info {
+                telemetry::detail_host_info(info, &cancel).await.map(Value::from)
+            } else {
+                let mut value = telemetry::control_value(&control);
+                if value.is_none() {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(cancelled()),
+                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    }
+                    value = telemetry::control_value(&control);
+                }
+                value
+            };
+            let mut inner = self.state()?;
+            let (page, _) = scoped(&mut inner, session)?;
+            if cancel.is_cancelled() || !page.endpoints.contains_key(&device_id) {
+                return Err(cancelled());
+            }
+            return Ok(Some(device::ControlResult::Reading(device::Observed {
+                value: value.ok_or_else(offline)?, options: None, scope: None,
+            })));
+        }
         let _serial = tokio::select! { biased; _ = cancel.cancelled() => return Err(cancelled()), guard = lock.lock() => guard };
         if control.local_default.is_some() {
             let mut inner = self.state()?;
@@ -969,12 +994,6 @@ impl PluginHost {
         let result = blocking(move || {
             if cancel.is_cancelled() {
                 return Err(device::cancelled());
-            }
-            if let Some(metric) = control.metric {
-                let reading = telemetry::snapshot(&[metric]).remove(&metric).ok_or_else(offline)?;
-                return Ok(Some(device::ControlResult::Reading(device::Observed {
-                    value: Value::from(reading.value), options: None, scope: None,
-                })));
             }
             let adapter = package::adapter_at(&root, &source)?;
             if cancel.is_cancelled() {

@@ -14,6 +14,63 @@ pub enum Metric {
     MemoryUtilization,
     GpuPower,
     GpuFanSpeed,
+    CpuPower,
+    CpuFrequency,
+    CpuFanSpeed,
+    SystemFanSpeed,
+    GpuHotspotTemperature,
+    GpuFrequency,
+    GpuFanRpm,
+    DiskTemperature,
+}
+
+impl Metric {
+    pub const ALL: [Self; 15] = [
+        Self::CpuTemperature, Self::CpuUtilization, Self::GpuTemperature,
+        Self::GpuUtilization, Self::MemoryUtilization, Self::GpuPower, Self::GpuFanSpeed,
+        Self::CpuPower, Self::CpuFrequency, Self::CpuFanSpeed, Self::SystemFanSpeed,
+        Self::GpuHotspotTemperature, Self::GpuFrequency, Self::GpuFanRpm, Self::DiskTemperature,
+    ];
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::CpuTemperature | Self::GpuTemperature | Self::GpuHotspotTemperature
+            | Self::DiskTemperature => "°C",
+            Self::CpuUtilization | Self::GpuUtilization | Self::MemoryUtilization
+            | Self::GpuFanSpeed => "%",
+            Self::CpuPower | Self::GpuPower => "W",
+            Self::CpuFrequency | Self::GpuFrequency => "MHz",
+            Self::CpuFanSpeed | Self::SystemFanSpeed | Self::GpuFanRpm => "RPM",
+        }
+    }
+
+    pub fn accepts(self, value: i32) -> bool {
+        match self {
+            Self::CpuTemperature => (1..=125).contains(&value),
+            Self::GpuTemperature | Self::GpuHotspotTemperature => (1..=130).contains(&value),
+            Self::DiskTemperature => (1..=105).contains(&value),
+            Self::CpuUtilization | Self::GpuUtilization | Self::MemoryUtilization
+            | Self::GpuFanSpeed => (0..=100).contains(&value),
+            Self::CpuPower => (1..=1000).contains(&value),
+            Self::GpuPower => (0..=2000).contains(&value),
+            Self::CpuFrequency | Self::GpuFrequency => (1..=12000).contains(&value),
+            Self::CpuFanSpeed | Self::SystemFanSpeed | Self::GpuFanRpm => (0..=30000).contains(&value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostInfo {
+    CpuName,
+    CpuSpecs,
+    MotherboardName,
+    BiosVersion,
+    MemorySummary,
+    GpuSummary,
+    StorageSummary,
+    OsVersion,
+    BatterySummary,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -12,7 +12,7 @@ catch(error){if(!/not found|HTTP 404/i.test(String(error.stderr))) throw error;}
 if(existing&&!existing.isDraft) throw Error('This version is already public; publish a new version instead of overwriting it.');
 const directory=path.resolve('release-assets'),files=fs.readdirSync(directory).sort().map(name=>path.join(directory,name));
 const packages=[`mijia-desktop-v${version}-windows-x64-setup.exe`,`mijia-desktop-v${version}-windows-x64-portable.zip`];
-const expectedFiles=new Set([...packages,...packages.map(file=>file+'.sig'),'latest.json','SHA256SUMS','SHA256.json']);
+const expectedFiles=new Set([...packages,...packages.map(file=>file+'.sig'),`mijia-desktop-v${version}-windows-x64-telemetry-sources.zip`,'latest.json','SHA256SUMS','SHA256.json']);
 if(files.length!==expectedFiles.size||files.some(file=>!expectedFiles.has(path.basename(file)))) throw Error('Expected two signed Windows packages, updater metadata and checksum files.');
 if(!existing){
  const notes=fs.readFileSync('CHANGELOG.md','utf8').split(/^## /m).find(section=>section.startsWith(version+' ')||section.startsWith(version+'\n')||section.startsWith(`[${version}]`));

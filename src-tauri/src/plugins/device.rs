@@ -329,6 +329,7 @@ pub(super) fn identify(
         minimum_control: None,
         maximum_control: None,
         metric: None,
+        host_info: None,
         local_default: None,
         configuration: Vec::new(),
     };

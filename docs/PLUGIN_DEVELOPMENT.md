@@ -31,6 +31,12 @@ API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置�
 
 测试覆盖型号识别、未知型号、报文序列、超时、写入拒绝与独立读回。以新鲜、可匹配的硬件读数确认写入。记录离线覆盖和实际设备验证范围。运行协议测试时使用模拟传输。 [WebAssembly 接口与运行限制](skills/mijia-desktop-plugin-development/references/wasm-abi.md)
 
+### 主机遥测与硬件概览
+
+在 `extensions.permissions` 中声明 `hostTelemetry`。只读控件可用 `metric` 绑定数值，或用 `hostInfo` 绑定脱敏规格文本。使用 `hostInfo` 的控件省略 `metric`、`unit` 和 `localDefault`。将这些控件放进 `readings` 视图可显示被动列表。
+
+`tick.metrics` 使用同样的指标名称。任务运行时持续采集已声明的指标，即使设备详情页已关闭。宿主传入当前可用的新鲜样本。适配器检查所需样本和 `sampledAt`，并根据可用数据决定回退或暂停调整。安装版优先读取后台服务，便携版在服务缺失时使用 AIDA64 共享内存和 Windows 用户态接口。[遥测字段与风扇映射](skills/mijia-desktop-plugin-development/references/extensions-v2.md#主机遥测)
+
 ## 3. 离线校验和打包
 
 在**独立插件仓库**运行打包器。示例位于 `example` 子目录时执行下列命令。如果插件的 `Cargo.toml` 和 `manifest.json` 位于脚本同级，可以省略 `example`。已有锁文件时直接沿用。

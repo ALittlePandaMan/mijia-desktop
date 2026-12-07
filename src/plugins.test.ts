@@ -12,6 +12,61 @@ const connectionModel:PluginModel={...model,view:{connection:"connection",online
 describe('peripheral display and ordered submission',()=>{
  beforeEach(()=>{vi.useFakeTimers();});
  afterEach(()=>{vi.useRealTimers();});
+ it('refreshes visible telemetry without requiring an active task or dispatching a write',async()=>{
+  const telemetryModel:PluginModel={...model,controls:[
+   {id:'cpu-temperature',label:'CPU',kind:'reading',metric:'cpuTemperature'},
+   {id:'cpu-name',label:'CPU',kind:'reading',hostInfo:'cpuName'},
+  ]};
+  const calls:{type:string;controlId?:string}[]=[];
+  let reading:number|undefined=72;
+  const session=new PeripheralControls(telemetryModel,'fixture',async<T>(request:{type:string;controlId?:string})=>{
+   calls.push(request);
+   if(request.controlId==='cpu-name')return {value:'Example CPU',options:null} as T;
+   if(reading===undefined)throw Error('unavailable');
+   return {value:reading,options:null} as T;
+  },()=>{});
+  await session.loadDetail(true);
+  session.observeAutomation(true);
+  await tick();
+  expect(session.display('cpu-temperature')).toBe(72);
+  expect(session.display('cpu-name')).toBe('Example CPU');
+  reading=undefined;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(session.display('cpu-temperature')).toBeUndefined();
+  session.observeAutomation(false);
+  const stopped=calls.length;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls).toHaveLength(stopped);
+  expect(calls.every(command=>command.type==='read')).toBe(true);
+  expect(calls.filter(command=>command.controlId==='cpu-name')).toHaveLength(1);
+  session.dispose();
+ });
+ it('attempts missing battery information once per detail session despite active task refreshes',async()=>{
+  const battery={id:'battery-info',label:'电池',kind:'reading',hostInfo:'batterySummary'} as const;
+  const telemetryModel:PluginModel={...model,controls:[battery,model.controls[0],
+   {id:'temperature',label:'温度',kind:'reading',metric:'cpuTemperature'}],
+   tick:{label:'温控',intervalMs:10000,reads:['dpi'],writes:['dpi']},
+   view:{summary:[battery.id,'temperature'],rules:{},sections:[]}};
+  const calls:{type:string;controlId?:string}[]=[];
+  const session=new PeripheralControls(telemetryModel,'desktop',async<T>(request:{type:string;controlId?:string})=>{
+   calls.push(request);
+   if(request.type==='automationStatus')return true as T;
+   if(request.controlId===battery.id)throw {kind:'offline'};
+   return {value:request.controlId==='temperature'?70:800,options:null} as T;
+  },()=>{});
+  await session.loadDetail(true);
+  session.observeAutomation(true);
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(session.display(battery.id)).toBeUndefined();
+  expect(session.detailState).toBe('ready');
+  expect(calls.filter(request=>request.controlId===battery.id)).toHaveLength(1);
+  expect(calls.filter(request=>request.controlId==='temperature').length).toBeGreaterThan(1);
+  session.stopDetailReads();
+  await session.loadDetail(true);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls.filter(request=>request.controlId===battery.id)).toHaveLength(2);
+  session.dispose();
+ });
  it('submits a linked action once after a setting is accepted and never after refusal',async()=>{
   const property=model.controls[0];
   const linked:PluginModel={...model,controls:[property,{kind:'action',id:'apply',label:'应用',configuration:[property.id]}],

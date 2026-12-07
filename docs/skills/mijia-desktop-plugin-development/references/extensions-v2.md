@@ -56,3 +56,21 @@ GPU 规则使用 `gpuIndex`，默认 `0`，按厂商及完整 PCI 地址稳定�
 `devices[].serial` 按 USB VID/PID 选择端口并固定波特率。通道声明读写方向、帧长度和可选前缀。所有帧最多 1024 字节。Windows 重新打开串口时核对 USB 身份。
 
 后台周期为 500 至 60000 毫秒。一个型号最多 128 个控件。`tick` 支持范围、开关、枚举、单色和多色目标。宿主独立读回写入结果，手动接管、设备解绑或系统挂起取消闭环。
+
+## 主机遥测
+
+以下控件需要在 `extensions.permissions` 声明 `hostTelemetry`。`metric` 和 `hostInfo` 仅用于 `reading` 控件且互斥。`hostInfo` 使用文本，省略 `unit` 和 `localDefault`。
+
+| 单位 | 指标 |
+| --- | --- |
+| °C | `cpuTemperature`、`gpuTemperature`、`gpuHotspotTemperature`、`diskTemperature` |
+| % | `cpuUtilization`、`gpuUtilization`、`memoryUtilization`、`gpuFanSpeed` |
+| W | `cpuPower`、`gpuPower` |
+| MHz | `cpuFrequency`、`gpuFrequency` |
+| RPM | `cpuFanSpeed`、`systemFanSpeed`、`gpuFanRpm` |
+
+`hostInfo` 可取 `cpuName`、`cpuSpecs`、`motherboardName`、`biosVersion`、`memorySummary`、`gpuSummary`、`storageSummary`、`osVersion`、`batterySummary`。宿主省略无法验证的字段。
+
+对已验证的联想双风扇接口，宿主将 Fan1 映射为 `cpuFanSpeed`、Fan2 映射为 `systemFanSpeed`。单风扇使用 `cpuFanSpeed`。该映射用于稳定展示，连体散热模组可能同时为 CPU 和 GPU 散热。
+
+支持华硕风扇状态接口的机型可通过 OEM WMI 读取 CPU 风扇和第二路机身风扇。返回状态缺少传感器存在标记时，该路读数不可用。

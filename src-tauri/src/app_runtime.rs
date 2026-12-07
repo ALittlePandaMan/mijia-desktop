@@ -12,6 +12,9 @@ use std::sync::{
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
+
+#[cfg(windows)]
+pub(crate) mod startup_migration;
 pub struct Runtime {
     pub settings: Arc<Store>,
     pub mcp: Arc<transport::Manager>,

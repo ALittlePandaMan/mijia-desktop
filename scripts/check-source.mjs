@@ -26,7 +26,7 @@ for (const name of names) {
   if (/^(?:research|deliverables|\.tools|dist|node_modules|artifacts|release-assets)\//.test(name) || /^src-tauri\/(?:target|examples)\//.test(name)) fail(name, 'private/generated material in source set');
   if (/\.(?:apk|mp4|pfx|p12|key|pem|dpapi|mobileprovision|log)$/i.test(name) || /(?:^|\/)\.env(?:\.|$)/.test(name)) fail(name, 'private/exported file type in source set');
   if (fs.statSync(name).size > 50 * 1024 * 1024) fail(name, 'file exceeds the source size budget');
-  if (!/\.(?:ts|rs|mjs|cjs|json|md|toml|yml|yaml|css|html|txt)$/.test(name) && !['README.md','LICENSE'].includes(name)) continue;
+  if (!/\.(?:ts|rs|cs|ps1|nsh|mjs|cjs|json|md|toml|yml|yaml|css|html|txt)$/.test(name) && !['README.md','LICENSE'].includes(name)) continue;
   const text = fs.readFileSync(name, 'utf8');
   if (/(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/.test(text)) fail(name, 'credential/private-key pattern; value omitted');
   if (/[A-Za-z]:[\\/](?:Users|agent)[\\/](?!Public[\\/])/.test(text)) fail(name, 'personal absolute path; value omitted');
@@ -42,6 +42,13 @@ for (const name of names) {
     if (!link || /^[a-z]+:|^\//i.test(link)) continue;
     if (!fs.existsSync(path.resolve(path.dirname(name), decodeURIComponent(link)))) fail(name, `missing documentation link ${link}`);
   }
+}
+const telemetrySources = 'licenses/sources/hardware-telemetry';
+for (const row of JSON.parse(fs.readFileSync(path.join(telemetrySources, 'sources.json'), 'utf8'))) {
+  const archive = path.join(telemetrySources, row.file);
+  if (path.basename(row.file) !== row.file || !fs.existsSync(archive) ||
+      createHash('sha256').update(fs.readFileSync(archive)).digest('hex') !== row.sha256 ||
+      !fs.existsSync(archive + '.LICENSE.txt')) fail(archive, 'missing or inconsistent telemetry source archive or license');
 }
 const assetRoot = 'src/assets/mijia';
 const manifest = JSON.parse(fs.readFileSync(`${assetRoot}/library-manifest.json`, 'utf8'));

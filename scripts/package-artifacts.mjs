@@ -4,14 +4,17 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {verifyUpdateSignature} from './updater-signatures.mjs';
-import {copyDistributionFiles, copyWindowsHardwareBroker, windowsHardwareBroker} from './distribution-files.mjs';
+import {copyDistributionFiles, copyWindowsHardwareBroker, telemetrySourceDirectory, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 import {copyMediaDecoder} from './media-decoder-files.mjs';
+import {checkWindowsTelemetrySize} from './windows-telemetry-size.mjs';
 const targets = {'windows-x64':'x86_64-pc-windows-msvc','linux-x64':'x86_64-unknown-linux-gnu','macos-arm64':'aarch64-apple-darwin','macos-x64':'x86_64-apple-darwin'};
+const unsignedLocal = process.argv[3] === '--unsigned-local';
+if (process.argv[3] && !unsignedLocal) throw Error('Unknown packaging option.');
 const platform = process.argv[2], target = targets[platform];
 if (!target) throw Error('Expected a supported platform identifier.');
 const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
-const release = path.resolve('src-tauri', 'target', target, 'release'), bundle = path.join(release, 'bundle');
-const output = path.resolve('artifacts', platform); fs.mkdirSync(output, {recursive:true});
+const release = path.resolve(process.env.CARGO_TARGET_DIR ?? 'src-tauri/target', target, 'release'), bundle = path.join(release, 'bundle');
+const output = path.resolve(process.env.MIJIA_ARTIFACTS_ROOT ?? 'artifacts', platform); fs.mkdirSync(output, {recursive:true});
 const prefix = `mijia-desktop-v${version}-${platform}`, files = [];
 function walk(directory) { return fs.readdirSync(directory, {withFileTypes:true}).flatMap(entry => entry.isDirectory() ? walk(path.join(directory, entry.name)) : [path.join(directory, entry.name)]); }
 function one(list, description) { if(list.length !== 1) throw Error(`Expected one ${description}, found ${list.length}.`); return list[0]; }
@@ -24,10 +27,18 @@ function machine(binary, expected, kind) {
  else { if(buffer.readUInt32LE(0)!==0xfeedfacf) throw Error('Expected a thin 64-bit Mach-O file.'); actual=buffer.readUInt32LE(4); }
  if(actual!==expected) throw Error(`Wrong ${kind} architecture: ${actual}.`);
 }
+function zip(stage, archivePath, portable = false) {
+ const inspect = portable ? `$zip=[IO.Compression.ZipFile]::OpenRead($env:MIJIA_RELEASE_ZIP);try{foreach($item in $zip.Entries){if($item.Name -match '\\.(?:zip|crate)$|^(?:mijia-telemetry-service|PawnIO_setup)'){throw 'Unexpected portable contents.'}};$stream=$zip.GetEntry('mijia-desktop.exe').Open();$sha=[Security.Cryptography.SHA256]::Create();try{([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','').ToLowerInvariant()}finally{$stream.Dispose();$sha.Dispose()}}finally{$zip.Dispose()}` : '';
+ const script=`$ErrorActionPreference='Stop';Add-Type -AssemblyName System.IO.Compression.FileSystem;[IO.Compression.ZipFile]::CreateFromDirectory($env:MIJIA_RELEASE_STAGE,$env:MIJIA_RELEASE_ZIP,[IO.Compression.CompressionLevel]::Optimal,$false);${inspect}`;
+ return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',env:{...process.env,MIJIA_RELEASE_STAGE:stage,MIJIA_RELEASE_ZIP:archivePath}}).trim();
+}
+let telemetry, windowsTelemetrySize;
 if(platform==='windows-x64') {
  const binary=path.join(release,'mijia-desktop.exe'); machine(binary,0x8664,'pe');
  machine(path.join(release,windowsHardwareBroker),0x8664,'pe');
- const installer=one(walk(path.join(bundle,'nsis')).filter(name=>name.endsWith('-setup.exe')),'NSIS installer'); copy(installer,'-setup.exe');
+ telemetry=verifyWindowsTelemetryPayload('src-tauri/telemetry-payload',binary);
+ const installer=one(walk(path.join(bundle,'nsis')).filter(name=>name.endsWith('-setup.exe')),'NSIS installer');
+ windowsTelemetrySize=checkWindowsTelemetrySize(release,installer); copy(installer,'-setup.exe');
  const stage=fs.mkdtempSync(path.join(output,'.portable-'));
  fs.writeFileSync(path.join(stage,'.mijia-desktop-portable'),'1\n');
  fs.copyFileSync(binary,path.join(stage,'mijia-desktop.exe'));
@@ -35,18 +46,20 @@ if(platform==='windows-x64') {
  copyDistributionFiles(stage);
  copyMediaDecoder(stage);
  const archive=prefix+'-portable.zip', archivePath=path.join(output,archive);
- const script=`$ErrorActionPreference='Stop';Add-Type -AssemblyName System.IO.Compression.FileSystem;[IO.Compression.ZipFile]::CreateFromDirectory($env:MIJIA_RELEASE_STAGE,$env:MIJIA_RELEASE_ZIP,[IO.Compression.CompressionLevel]::Optimal,$false);$zip=[IO.Compression.ZipFile]::OpenRead($env:MIJIA_RELEASE_ZIP);try{$stream=$zip.GetEntry('mijia-desktop.exe').Open();$sha=[Security.Cryptography.SHA256]::Create();try{([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','').ToLowerInvariant()}finally{$stream.Dispose();$sha.Dispose()}}finally{$zip.Dispose()}`;
- const zipHash=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',env:{...process.env,MIJIA_RELEASE_STAGE:stage,MIJIA_RELEASE_ZIP:archivePath}}).trim();
+ const zipHash=zip(stage,archivePath,true);
  if(zipHash!==createHash('sha256').update(fs.readFileSync(binary)).digest('hex')) throw Error('Portable EXE mismatch.');
  fs.rmSync(stage,{recursive:true});
  files.push(archive);
- for(const file of [...files]){
+ if(!unsignedLocal)for(const file of [...files]){
   const filename=path.join(output,file);
   // The key comes only from the CI secret or the caller's protected key path.
   execFileSync(process.execPath,['node_modules/@tauri-apps/cli/tauri.js','signer','sign','--app-version',version,filename],{stdio:'pipe'});
   verifyUpdateSignature(filename,fs.readFileSync(filename+'.sig','utf8'),version);
   files.push(file+'.sig');
  }
+ const sources=prefix+'-telemetry-sources.zip';
+ zip(path.resolve(telemetrySourceDirectory),path.join(output,sources));
+ files.push(sources);
 } else if(platform==='linux-x64') {
  machine(path.join(release,'mijia-desktop'),62,'elf');
  const appImage=one(walk(path.join(bundle,'appimage')).filter(name=>name.endsWith('.AppImage')),'AppImage'); machine(appImage,62,'elf'); copy(appImage,'.AppImage');
@@ -60,5 +73,5 @@ if(platform==='windows-x64') {
  const archive=prefix+'.app.tar.gz'; execFileSync('tar',['-czf',path.join(output,archive),'-C',path.dirname(appPath),path.basename(appPath)]); files.push(archive);
 }
 const artifacts=files.map(file=>{const bytes=fs.readFileSync(path.join(output,file));return {file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};});
-fs.writeFileSync(path.join(output,'build.json'),JSON.stringify({version,platform,target,commit:process.env.GITHUB_SHA??null,artifacts,scope:'static build/package inspection only; no application/UI/device execution'},null,2)+'\n');
+fs.writeFileSync(path.join(output,'build.json'),JSON.stringify({version,platform,target,commit:process.env.GITHUB_SHA??null,artifacts,telemetry,windowsTelemetrySize,unsignedLocal,scope:'static build/package inspection only; no application/UI/device execution'},null,2)+'\n');
 console.log(JSON.stringify({platform,artifacts},null,2));

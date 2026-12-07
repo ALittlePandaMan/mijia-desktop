@@ -1,12 +1,24 @@
 use super::*;
 use mijia_plugin_contract::automation::{Tick, TickRequest};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+use tokio::sync::watch;
 
-static POWER_EPOCH: AtomicU64 = AtomicU64::new(0);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PowerState {
+    pub epoch: u64,
+    pub suspended: bool,
+    pub since: i64,
+}
 
-#[cfg(windows)]
+static POWER: LazyLock<watch::Sender<PowerState>> =
+    LazyLock::new(|| watch::channel(PowerState::default()).0);
+
+pub(super) fn power_state() -> PowerState {
+    *POWER.borrow()
+}
+
 pub(super) fn power_epoch() -> u64 {
-    POWER_EPOCH.load(Ordering::Acquire)
+    power_state().epoch
 }
 
 #[cfg(windows)]
@@ -30,12 +42,20 @@ impl PowerSignals {
             event: u32,
             _: *const c_void,
         ) -> u32 {
-            if matches!(
-                event,
-                PBT_APMSUSPEND | PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC
-            ) {
-                POWER_EPOCH.fetch_add(1, Ordering::AcqRel);
-            }
+            let suspended = match event {
+                PBT_APMSUSPEND => true,
+                PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => false,
+                _ => return 0,
+            };
+            POWER.send_if_modified(|power| {
+                if power.suspended == suspended { return false; }
+                *power = PowerState {
+                    epoch: power.epoch.wrapping_add(1),
+                    suspended,
+                    since: chrono::Utc::now().timestamp_millis(),
+                };
+                true
+            });
             0
         }
         let mut callback = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
@@ -139,23 +159,29 @@ impl PluginHost {
             return Err(invalid("此连接不支持自动调节。"));
         }
         #[cfg(windows)]
-        let fan_session = endpoint.broker.clone().filter(|_| {
+        let restore_fan = endpoint.broker.is_some() && {
             model.system.as_ref().is_some_and(|system| system.channels.iter().any(|(id, channel)| {
                 channel.operation == Operation::Write && tick.writes.contains(&channel.control)
                     && matches!(system.operations.get(id), Some(mijia_plugin_contract::system::InlineRule::GpuFan { .. }))
             }))
-        });
+        };
+        let may_resume = endpoint.broker.is_none();
+        #[cfg(windows)]
+        let broker_at_start = endpoint.broker.clone();
         let task = endpoint.cancel.child_token();
         endpoint.automation.insert(task_id.into(), task.clone());
         let task_id: Arc<str> = Arc::from(task_id);
-        let epoch = POWER_EPOCH.load(Ordering::Acquire);
+        let power = POWER.subscribe();
+        let epoch = power.borrow().epoch;
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let host = app.state::<PluginHost>();
-            let _ = Box::pin(host.run_cycles(session, id, task_id, &task, epoch)).await;
+            if may_resume || power_epoch() == epoch {
+                let _ = Box::pin(host.run_automation(session, id, task_id, &task, power, may_resume)).await;
+            }
             task.cancel();
             #[cfg(windows)]
-            if let Some(broker) = fan_session {
+            if let Some(broker) = broker_at_start.filter(|_| restore_fan || power_epoch() != epoch) {
                 broker.revoke();
                 if let Ok(mut inner) = host.state() {
                     if let Ok((page, _)) = scoped(&mut inner, session) {
@@ -186,6 +212,43 @@ impl PluginHost {
         }
     }
 
+    async fn run_automation(
+        &self,
+        session: Uuid,
+        id: Uuid,
+        task_id: Arc<str>,
+        task: &CancellationToken,
+        mut power: watch::Receiver<PowerState>,
+        may_resume: bool,
+    ) -> Result<()> {
+        loop {
+            let current = *power.borrow_and_update();
+            if current.suspended {
+                if !may_resume { return Err(cancelled()); }
+                tokio::select! {
+                    biased;
+                    _ = task.cancelled() => return Err(cancelled()),
+                    _ = power.changed() => continue,
+                }
+            }
+
+            let run = task.child_token();
+            let mut cycles = Box::pin(self.run_cycles(session, id, task_id.clone(), &run, current.epoch));
+            let result = tokio::select! {
+                biased;
+                _ = power.changed() => {
+                    run.cancel();
+                    // Join any submitted exchange before releasing its device lane.
+                    cycles.await
+                }
+                result = &mut cycles => result,
+            };
+            if task.is_cancelled() || !may_resume || power_epoch() == current.epoch {
+                return result;
+            }
+        }
+    }
+
     async fn run_cycles(
         &self,
         session: Uuid,
@@ -197,7 +260,7 @@ impl PluginHost {
         let (connected, gatt, lock, model, source, broker) = {
             let mut inner = self.state()?;
             let (page, store) = scoped(&mut inner, session)?;
-            let endpoint = page.endpoints.get(&id).ok_or_else(cancelled)?;
+            let endpoint = page.endpoints.get(&id).filter(|endpoint| endpoint.send).ok_or_else(cancelled)?;
             let slot = store
                 .slot(&endpoint.plugin_id)
                 .filter(|slot| slot.enabled && slot.current.digest() == endpoint.digest)
@@ -228,10 +291,12 @@ impl PluginHost {
             .1
             .clone();
         let period = Duration::from_millis(tick.interval_ms.into());
+        let lease = Arc::new(telemetry::Lease::new(&tick.metrics, task));
         let model = Arc::new(model);
         let tick = Arc::new(tick);
         let root = self.root.clone();
         let wasm = Arc::new(blocking(move || package::adapter_at(&root, &source)).await?);
+        lease.wait_for_first(task).await;
         let mut next = Instant::now();
         let mut state = CycleState::default();
         loop {
@@ -240,7 +305,7 @@ impl PluginHost {
                 _ = task.cancelled() => return Err(cancelled()),
                 _ = tokio::time::sleep_until(next.into()) => {}
             }
-            if POWER_EPOCH.load(Ordering::Acquire) != epoch {
+            if power_epoch() != epoch {
                 return Err(cancelled());
             }
             if next.elapsed() > period {
@@ -280,11 +345,12 @@ impl PluginHost {
             let confirming = state.pending.is_some();
             let task_id = task_id.clone();
             let broker = broker.clone();
+            let lease = lease.clone();
             state = blocking(move || {
                 if cancel.is_cancelled() {
                     return Err(cancelled());
                 }
-                let samples = telemetry::snapshot(&tick.metrics);
+                let samples = lease.snapshot();
                 match connected {
                     ConnectedDevice::Hid(device) => {
                         let mut transport = Native::open(&device, true)?;
@@ -352,6 +418,7 @@ struct CycleState {
     pending: Option<Pending>,
     confirmed_write: Option<(String, Instant)>,
     last_reply_target: Option<(String, Value)>,
+    sampled_telemetry: bool,
 }
 
 fn cycle(
@@ -415,6 +482,11 @@ fn cycle(
                 continue;
             };
             Value::from(sample.value)
+        } else if let Some(info) = source.host_info {
+            let Some(value) = telemetry::host_info(info) else {
+                continue;
+            };
+            Value::from(value)
         } else {
             device::run_with_deadline(
                 transport,
@@ -433,7 +505,7 @@ fn cycle(
         };
         readings.insert(id.clone(), value);
     }
-    if cancel.is_cancelled() || POWER_EPOCH.load(Ordering::Acquire) != power_epoch {
+    if cancel.is_cancelled() || self::power_epoch() != power_epoch {
         return Err(cancelled());
     }
     if tick
@@ -443,9 +515,10 @@ fn cycle(
     {
         return Err(cancelled());
     }
-    if !tick.reply_only && !tick.metrics.is_empty() && telemetry.is_empty() {
+    if !tick.reply_only && state.sampled_telemetry && telemetry.is_empty() {
         return Err(offline());
     }
+    state.sampled_telemetry |= !telemetry.is_empty();
     let mut guest = package::Guest::new(wasm)?;
     let request = TickRequest {
         model_id: &model.id,
@@ -475,7 +548,7 @@ fn cycle(
     if !refresh && readings.get(&target.control_id) == Some(&target.value) {
         return Ok(state);
     }
-    if POWER_EPOCH.load(Ordering::Acquire) != power_epoch {
+    if self::power_epoch() != power_epoch {
         return Err(cancelled());
     }
     let receipt = device::run_with_deadline(
@@ -577,7 +650,7 @@ mod tests {
         let model = &package.manifest.devices[0];
         let mut tick = model.tick.clone().unwrap();
         tick.keep_alive_ms = None;
-        let epoch = POWER_EPOCH.load(Ordering::Acquire);
+        let epoch = power_epoch();
         let cancel = CancellationToken::new();
         let locals = BTreeMap::from([
             ("thermal-mode".into(), Value::from(2)),
@@ -629,11 +702,11 @@ mod tests {
         device.target = 2300;
         let confirmed = run(&mut device, &cancel, sensors.clone(), pending).unwrap();
         assert!(confirmed.pending.is_none());
-        assert!(run(&mut device, &cancel, sensors.clone(), confirmed)
-            .unwrap()
-            .pending
-            .is_none());
-        assert!(run(&mut device, &cancel, BTreeMap::new(), CycleState::default()).is_err());
+        let settled = run(&mut device, &cancel, sensors.clone(), confirmed).unwrap();
+        assert!(settled.pending.is_none());
+        assert!(run(&mut device, &cancel, BTreeMap::new(), settled).is_err());
+        let startup = run(&mut device, &cancel, BTreeMap::new(), CycleState::default()).unwrap();
+        assert!(startup.pending.is_none());
         device.eva = true;
         assert!(run(&mut device, &cancel, sensors.clone(), CycleState::default()).is_err());
         cancel.cancel();

@@ -3,6 +3,7 @@ fn main() {
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
             stage_hardware_broker();
+            embed_telemetry_payload_digest();
         }
         // Use one shared compatibility resource for the app and native tests.
         // Layered child input windows require Windows 8+ compatibility.
@@ -72,4 +73,15 @@ fn stage_hardware_broker() {
         fs::rename(temporary, &sidecar).expect("publish the Windows sidecar");
     }
     println!("cargo:rustc-env=MIJIA_BROKER_BUILD_SHA256={digest}");
+}
+
+#[cfg(feature = "desktop")]
+fn embed_telemetry_payload_digest() {
+    use sha2::{Digest, Sha256};
+
+    let manifest = "telemetry-payload/manifest.json";
+    println!("cargo:rerun-if-changed={manifest}");
+    if let Ok(bytes) = std::fs::read(manifest) {
+        println!("cargo:rustc-env=MIJIA_TELEMETRY_PAYLOAD_SHA256={:x}", Sha256::digest(bytes));
+    }
 }

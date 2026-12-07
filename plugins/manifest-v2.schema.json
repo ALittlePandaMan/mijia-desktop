@@ -391,6 +391,12 @@
         "metric": {
           "$ref": "#/$defs/metric"
         },
+        "hostInfo": {
+          "enum": [
+            "cpuName", "cpuSpecs", "motherboardName", "biosVersion", "memorySummary",
+            "gpuSummary", "storageSummary", "osVersion", "batterySummary"
+          ]
+        },
         "localDefault": {
           "type": [
             "boolean",
@@ -534,6 +540,17 @@
               "kind": {
                 "const": "reading"
               }
+            }
+          }
+        },
+        {
+          "if": { "required": ["hostInfo"] },
+          "then": {
+            "properties": {
+              "kind": { "const": "reading" },
+              "metric": false,
+              "unit": false,
+              "localDefault": false
             }
           }
         },
@@ -1163,37 +1180,37 @@
           "type": "object",
           "additionalProperties": {
             "enum": [
-              "power",
-              "sun",
-              "wind",
-              "swing-horizontal",
-              "light",
+              "arrow",
+              "bolt",
+              "circle-off",
+              "clock",
+              "color-circle",
+              "device",
               "droplet",
               "fan",
-              "refresh",
-              "snowflake",
+              "gauge",
               "grid",
-              "swing-vertical",
-              "room",
-              "volume",
               "leaf",
-              "arrow",
-              "device",
-              "windows",
+              "light",
+              "light-all-off",
               "macos",
               "moon",
-              "gauge",
-              "bolt",
-              "thermometer",
-              "sliders",
-              "waves",
-              "rotate-cw",
-              "circle-off",
-              "color-circle",
               "palette",
+              "power",
+              "refresh",
+              "room",
+              "rotate-cw",
+              "sliders",
+              "snowflake",
               "sparkles",
-              "light-all-off",
-              "clock"
+              "sun",
+              "swing-horizontal",
+              "swing-vertical",
+              "thermometer",
+              "volume",
+              "waves",
+              "wind",
+              "windows"
             ]
           },
           "maxProperties": 32
@@ -1839,7 +1856,9 @@
         "gpuUtilization",
         "memoryUtilization",
         "gpuPower",
-        "gpuFanSpeed"
+        "gpuFanSpeed",
+        "cpuPower", "cpuFrequency", "cpuFanSpeed", "systemFanSpeed",
+        "gpuHotspotTemperature", "gpuFrequency", "gpuFanRpm", "diskTemperature"
       ]
     },
     "tick": {
@@ -1891,7 +1910,7 @@
         },
         "metrics": {
           "type": "array",
-          "maxItems": 4,
+          "maxItems": 15,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/metric"
@@ -3083,8 +3102,9 @@
                   "properties": {
                     "controls": {
                       "contains": {
-                        "required": [
-                          "metric"
+                        "anyOf": [
+                          { "required": ["metric"] },
+                          { "required": ["hostInfo"] }
                         ]
                       }
                     }

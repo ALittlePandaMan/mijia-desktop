@@ -59,9 +59,50 @@ function Wait-ForClientWindow($Process, [string]$Title) {
     throw 'Client window did not become visible.'
 }
 
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (![Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this SCM smoke test in an elevated shell on an isolated Windows runner.'
+}
+$telemetryService = 'MijiaDesktopTelemetry'
+$telemetryPath = Join-Path $env:ProgramW6432 $telemetryService
+if ((Get-Service -Name $telemetryService -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $telemetryPath)) {
+    throw 'The smoke runner must start without an existing Mijia telemetry service.'
+}
+
+function Assert-TelemetryRemoved {
+    $until = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-Service -Name $telemetryService -ErrorAction SilentlyContinue) -and $until.Elapsed.TotalSeconds -lt 10) {
+        Start-Sleep -Milliseconds 200
+    }
+    if ((Get-Service -Name $telemetryService -ErrorAction SilentlyContinue) -or
+        (Test-Path -LiteralPath $telemetryPath) -or
+        (Get-Process -Name 'mijia-telemetry-service' -ErrorAction SilentlyContinue)) {
+        throw 'NSIS uninstall left the telemetry service, process or protected directory.'
+    }
+}
+function Read-TelemetryFrame {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'io.mijiadesktop.telemetry.v1', [IO.Pipes.PipeDirection]::In,
+        [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
+    try {
+        $pipe.Connect(2000)
+        $reader = [IO.StreamReader]::new($pipe)
+        $task = $reader.ReadLineAsync()
+        if (!$task.Wait(2000) -or !$task.Result -or $task.Result.Length -gt 8192) {
+            throw 'Telemetry pipe did not return a bounded snapshot.'
+        }
+        $frame = $task.Result | ConvertFrom-Json
+        if ($frame.version -ne 1 -or $null -eq $frame.values) { throw 'Invalid telemetry handshake.' }
+    } finally { $pipe.Dispose() }
+}
+
 $config = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
 $clientTitle = ($config.app.windows | Where-Object label -EQ 'main').title
 if (!$clientTitle) { throw 'The main window title is missing.' }
+$uninstallRegistry = Join-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' $config.productName
+$telemetryRegistry = 'HKLM:\SOFTWARE\io.mijiadesktop.client\TelemetryInstall'
+if ((Test-Path -LiteralPath $uninstallRegistry) -or (Test-Path -LiteralPath $telemetryRegistry)) {
+    throw 'The smoke runner must start without an existing machine installation.'
+}
 $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
 $prefix = "mijia-desktop-v$version-windows-x64"
 $work = Join-Path $env:RUNNER_TEMP ('mijia-package-smoke-' + [Guid]::NewGuid().ToString('N'))
@@ -75,10 +116,43 @@ try {
 } finally {
     if (!$setup.HasExited) { $setup.Kill() }
 }
+$releaseInfo = Get-Content -LiteralPath (Join-Path $ArtifactDirectory 'build.json') -Raw | ConvertFrom-Json
+$framework = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release -ErrorAction SilentlyContinue
+if ($framework -ge 461808) {
+    $telemetry = Get-CimInstance -ClassName Win32_Service -Filter "Name='$telemetryService'"
+    if ($telemetry.State -ne 'Running' -or $telemetry.StartMode -ne 'Auto' -or
+        $telemetry.PathName -ne ('"' + (Join-Path $telemetryPath 'mijia-telemetry-service.exe') + '"') -or
+        (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$telemetryService" -Name DelayedAutoStart -ErrorAction SilentlyContinue).DelayedAutoStart -eq 1) {
+        throw 'Telemetry service is missing or has the wrong SCM configuration.'
+    }
+    Read-TelemetryFrame
+    $telemetryManifest = Join-Path $telemetryPath 'manifest.json'
+    if ((Get-FileHash -LiteralPath $telemetryManifest).Hash -ne $releaseInfo.telemetry.digest) {
+        throw 'Installed telemetry manifest hash differs from the verified build.'
+    }
+    $installedTelemetry = Get-Content -LiteralPath $telemetryManifest -Raw | ConvertFrom-Json
+    if ($installedTelemetry.framework -ne 'net472' -or
+        (Get-ChildItem -LiteralPath $telemetryPath -File | Where-Object Name -Match '^(?:coreclr|hostfxr|hostpolicy|pawnio[-_])')) {
+        throw 'The protected telemetry directory contains a runtime or a temporary installer.'
+    }
+    foreach ($member in $installedTelemetry.serviceFiles.PSObject.Properties) {
+        if ($member.Name -notmatch '^[A-Za-z0-9_.-]+$' -or
+            (Get-FileHash -LiteralPath (Join-Path $telemetryPath $member.Name)).Hash -ne $member.Value) {
+            throw 'Installed telemetry service file hash mismatch.'
+        }
+    }
+} else {
+    Assert-TelemetryRemoved
+    Write-Host 'installed: telemetry uses the user-mode fallback on this version of .NET Framework.'
+}
 $installedBroker = Join-Path $install 'mijia-hardware-broker.exe'
 if (!(Test-Path -LiteralPath $installedBroker -PathType Leaf)) { throw 'NSIS installation is missing its hardware broker.' }
 $portable = Join-Path $work 'portable'
 Expand-Archive -LiteralPath (Join-Path $ArtifactDirectory "$prefix-portable.zip") -DestinationPath $portable
+if (Get-ChildItem -LiteralPath $portable -Recurse -File |
+    Where-Object Name -Match '\.(?:zip|crate)$|^(?:mijia-telemetry-service|PawnIO_setup)') {
+    throw 'Portable archive contains installer-only files or nested source archives.'
+}
 $portableBroker = Join-Path $portable 'mijia-hardware-broker.exe'
 if ((Get-FileHash -LiteralPath $installedBroker).Hash -ne (Get-FileHash -LiteralPath $portableBroker).Hash) {
     throw 'Broker differs between NSIS and portable distributions.'
@@ -87,7 +161,7 @@ if (!(Test-Path -LiteralPath (Join-Path $portable '.mijia-desktop-portable'))) {
     throw 'Portable archive is missing its launch marker.'
 }
 
-foreach ($variant in @(@{ Name = 'installed'; Path = $install }, @{ Name = 'portable'; Path = $portable })) {
+foreach ($variant in @(@{ Name = 'installed'; Path = $install })) {
     $executable = (Resolve-Path -LiteralPath (Join-Path $variant.Path 'mijia-desktop.exe')).Path
     $dataDirectory = Join-Path $work ($variant.Name + '-profile')
     $settings = Join-Path $dataDirectory 'io.mijiadesktop.client'
@@ -141,7 +215,9 @@ $uninstaller = Join-Path $resolvedInstall 'uninstall.exe'
 if (!(Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
     throw 'NSIS installation is missing its uninstaller.'
 }
-$process = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$resolvedInstall" -WindowStyle Hidden -PassThru
+$uninstallCopy = Join-Path $work 'uninstall-smoke.exe'
+Copy-Item -LiteralPath $uninstaller -Destination $uninstallCopy
+$process = Start-Process -FilePath $uninstallCopy -ArgumentList "/S _?=$resolvedInstall" -WindowStyle Hidden -PassThru
 try {
     if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) {
         throw 'Silent NSIS removal failed.'
@@ -149,9 +225,29 @@ try {
 } finally {
     if (!$process.HasExited) { $process.Kill() }
 }
+Remove-Item -LiteralPath $uninstallCopy
 foreach ($name in @('mijia-desktop.exe', 'mijia-hardware-broker.exe')) {
     if (Test-Path -LiteralPath (Join-Path $resolvedInstall $name)) {
         throw "NSIS removal left $name."
     }
 }
 Write-Host 'installed: application and hardware broker removed.'
+
+Assert-TelemetryRemoved
+if ((Test-Path -LiteralPath $uninstallRegistry) -or (Test-Path -LiteralPath $telemetryRegistry)) {
+    throw 'NSIS removal left the application or telemetry registration.'
+}
+if (Test-Path -LiteralPath $resolvedInstall) {
+    $leftovers = Get-ChildItem -LiteralPath $resolvedInstall -Recurse -File -Filter '*.exe'
+    if ($leftovers) { throw 'The isolated installation still contains executables.' }
+}
+
+$portableExe = Join-Path $portable 'mijia-desktop.exe'
+$portableClient = Start-Client $portableExe (Join-Path $work 'portable-without-service-profile')
+try {
+    Wait-ForClientWindow $portableClient $clientTitle
+    Assert-TelemetryRemoved
+    Write-Host 'portable: window visible with no telemetry service.'
+} finally {
+    if (!$portableClient.HasExited) { $portableClient.Kill(); $portableClient.WaitForExit() }
+}

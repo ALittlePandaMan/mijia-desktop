@@ -25,8 +25,8 @@
 
 正式版支持 **Windows 10 和 11（x64）**，需要 Microsoft Edge WebView2 Runtime。请从 GitHub 下载对应的安装包。 [下载 Windows 版](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
-- **安装版**（`.exe`）运行安装程序。缺少 WebView2 时，安装程序会引导安装。
-- **便携版**（`.zip`）完整解压后，在解压目录运行 `mijia-desktop.exe`。
+- **安装版**（`.exe`）运行安装程序，确认一次管理员授权。系统具备 .NET Framework 4.7.2 或更高版本时，安装程序注册只读遥测服务，并按需获取 PawnIO 驱动。系统运行时不足时，应用仍可安装，遥测使用 Windows 用户态接口或已开启的 AIDA64 共享内存。缺少 WebView2 时，安装程序会引导安装。
+- **便携版**（`.zip`）完整解压后运行 `mijia-desktop.exe`。可复用已安装的遥测服务，否则使用 Windows 用户态接口及已开启的 AIDA64 共享内存。
 
 打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 
@@ -67,6 +67,8 @@ cd mijia-desktop
 npm ci
 npm run tauri -- dev
 ```
+
+构建 Windows 安装包时，先用 .NET SDK 10.0.404 运行 `pwsh -File scripts/stage-windows-telemetry.ps1` 准备遥测服务，再运行 Tauri 打包。
 
 ## 反馈与许可
 

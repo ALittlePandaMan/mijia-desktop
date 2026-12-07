@@ -38,7 +38,18 @@
     "category": "Utility",
     "resources": {
       "media-decoder/": "media-decoder/",
-      "../licenses/": "licenses/",
+      "../licenses/camera/": "licenses/camera/",
+      "../licenses/cargo/": "licenses/cargo/",
+      "../licenses/fonts/": "licenses/fonts/",
+      "../licenses/mijia-assets/": "licenses/mijia-assets/",
+      "../licenses/npm/": "licenses/npm/",
+      "../licenses/references/": "licenses/references/",
+      "../licenses/dependency-inventory.json": "licenses/dependency-inventory.json",
+      "../licenses/github-octicons-LICENSE": "licenses/github-octicons-LICENSE",
+      "../licenses/README.md": "licenses/README.md",
+      "../licenses/supplemental-sources.json": "licenses/supplemental-sources.json",
+      "../licenses/sources/hardware-telemetry/*.txt": "licenses/sources/hardware-telemetry/",
+      "../licenses/sources/hardware-telemetry/sources.json": "licenses/sources/hardware-telemetry/sources.json",
       "../LICENSE": "LICENSE",
       "../README.md": "README.md",
       "../docs/screenshots/home.webp": "docs/screenshots/home.webp",
@@ -69,7 +80,7 @@
         "displayLanguageSelector": true,
         "installerIcon": "icons/mijia.ico",
         "uninstallerIcon": "icons/mijia.ico",
-        "installMode": "currentUser"
+        "installMode": "perMachine"
       }
     },
     "icon": [

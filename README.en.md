@@ -25,8 +25,8 @@ Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi
 
 Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime. Get the installer or portable ZIP from GitHub. [Download for Windows](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
-- **Installer (`.exe`).** Run the installer. It prompts you to install WebView2 if needed.
-- **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe` from the extracted folder.
+- **Installer (`.exe`).** Run setup and confirm the administrator prompt once. On systems with .NET Framework 4.7.2 or newer, setup registers the read-only telemetry service and fetches the PawnIO driver when needed. The app still installs on systems with an older framework and uses Windows user-mode APIs or AIDA64 shared memory when enabled. Setup can install WebView2 when needed.
+- **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe`. The app can use an installed telemetry service, or fall back to Windows user-mode APIs and AIDA64 shared memory when enabled.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
@@ -65,6 +65,8 @@ cd mijia-desktop
 npm ci
 npm run tauri -- dev
 ```
+
+To build the Windows installer, use .NET SDK 10.0.404 and run `pwsh -File scripts/stage-windows-telemetry.ps1` to stage the telemetry service before running the Tauri bundler.
 
 ## Feedback and license
 

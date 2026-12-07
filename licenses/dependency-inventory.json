@@ -3,6 +3,7 @@
   "inputs": {
     "cargoLock": "32f72d4094f5025629f6c0425e391ffe5b092e3ead4273209329e71c17158b1e",
     "packageLock": "65d3c9d7e01049cc0338e50e1acbc3e117bf334c94cb3781dcd0d27cc0c0932b",
+    "telemetryNuGetLock": "51eaa5ef97b9557c045b5a6ba6495911a0dccffa5e80967e28431e2b31adffb9",
     "platform": "x86_64-pc-windows-msvc"
   },
   "limitations": [
@@ -12393,6 +12394,50 @@
           "sha256": "a681e9d183c72b4af4856935893805eb48c08f0f5a3f260203db7444c20fb98a"
         }
       ]
+    }
+  ],
+  "telemetrySources": [
+    {
+      "file": "libre-hardware-monitor-0.9.6.zip",
+      "url": "https://codeload.github.com/LibreHardwareMonitor/LibreHardwareMonitor/zip/refs/tags/v0.9.6",
+      "sha256": "28100b87fcd7a9a213c58fabe1174e4f3064975b5ab11799224766993ca1fbfc",
+      "license": "LICENSE"
+    },
+    {
+      "file": "pawnio-2.2.0.zip",
+      "url": "https://codeload.github.com/namazso/PawnIO/zip/refs/tags/2.2.0",
+      "sha256": "93aa5d410b76c71e9004cac406ed19d0550a735410a9abe4d0c9a838b8b98eac",
+      "license": "COPYING"
+    },
+    {
+      "file": "pawnio-modules-0.1.6.zip",
+      "url": "https://codeload.github.com/namazso/PawnIO.Modules/zip/refs/tags/0.1.6",
+      "sha256": "665b2f7a028f8a317bc35cd6fbf64986115909239019ff2d30d19260d7dd0982",
+      "license": "COPYING"
+    },
+    {
+      "file": "blacksharp-core-1.0.7.zip",
+      "url": "https://codeload.github.com/Blacktempel/BlackSharp/zip/c70b735c6cec123ee8a046ac4a0bc6c606f52cf0",
+      "sha256": "ab50d38c8cfec1cc041d924730bc417b6d9c81b5b0ff542572a03ad9163cdc1e",
+      "license": "LICENSE"
+    },
+    {
+      "file": "diskinfotoolkit-1.1.2.zip",
+      "url": "https://codeload.github.com/Blacktempel/DiskInfoToolkit/zip/25319eae5781e75bcf141e844ceab2afe94d40ea",
+      "sha256": "2df4f067370fc3bb338ce60bdee12879c67ee5377d72e6cc8d79167001039102",
+      "license": "LICENSE"
+    },
+    {
+      "file": "ramspdtoolkit-ndd-1.4.2.zip",
+      "url": "https://codeload.github.com/Blacktempel/RAMSPDToolkit/zip/3b47b960e0830fef344624ad5e389675d5f0a1ce",
+      "sha256": "a1a0b3c3e94fea2d88a70abb74a08776a7602866b1e2d6ea6c3ab262dda925ba",
+      "license": "LICENSE"
+    },
+    {
+      "file": "pawnpp-e64e4c3.zip",
+      "url": "https://codeload.github.com/namazso/PawnPP/zip/e64e4c37b2d8ba0d8ee57205faf8183aee12c438",
+      "sha256": "20aa0638b95c90d296935310f3f28cc22de1fb24855c5baa6721e2ae95eb6042",
+      "license": "LICENSE"
     }
   ]
 }

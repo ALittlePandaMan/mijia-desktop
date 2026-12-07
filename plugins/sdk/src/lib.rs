@@ -237,6 +237,8 @@ pub fn dispatch(input: &[u8], handler: fn(&Request) -> Step) -> Vec<u8> {
     serde_json::to_vec(&step).unwrap_or_default()
 }
 
+/// Host telemetry names are open-ended so a newer host can add metrics without
+/// changing how existing adapters deserialize tick requests.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TickRequest {

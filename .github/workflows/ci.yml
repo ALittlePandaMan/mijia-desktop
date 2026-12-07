@@ -54,6 +54,13 @@ jobs:
           & ./src-tauri/media-decoder/mijia-media-decoder.exe
           if ($LASTEXITCODE -ne 2) { throw "The cross-compiled decoder did not start: $LASTEXITCODE" }
           exit 0
+      - name: Set up the Windows telemetry SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.404
+      - name: Verify and stage Windows telemetry
+        shell: pwsh
+        run: ./scripts/stage-windows-telemetry.ps1
       - run: npm run version:check
       - run: npm run source:check
       - run: npm run capabilities:check

@@ -1,104 +1,81 @@
-use mijia_plugin_contract::automation::{Metric, Sample};
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
+use mijia_plugin_contract::{
+    automation::{HostInfo, Metric, Sample},
+    package::Control,
 };
+use std::{collections::BTreeMap, time::{Duration, Instant}};
 
+#[cfg(windows)]
+mod aida;
+#[cfg(windows)]
+mod collection;
+#[cfg(windows)]
+mod inventory;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+mod specs;
+
+use tokio_util::sync::CancellationToken;
+
+type Readings = BTreeMap<Metric, Sample>;
+
+#[cfg(windows)]
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const IDLE: Duration = Duration::from_secs(5);
 
+#[cfg(windows)]
 #[derive(Default)]
 struct Cache {
-    values: BTreeMap<Metric, (Instant, Option<Sample>)>,
-    #[cfg(windows)]
     cpu: Option<(Instant, [u64; 3])>,
 }
 
 pub(super) fn snapshot(metrics: &[Metric]) -> BTreeMap<Metric, Sample> {
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    // Another endpoint can share the cached sample on its next turn instead of
-    // waiting on a driver call while holding its own hardware queue.
-    let Some(mut cache) = CACHE.get_or_init(Mutex::default).try_lock().ok() else {
-        return BTreeMap::new();
-    };
-    let now = Instant::now();
-    let needs_sample = |metric| {
-        metrics.contains(&metric)
-            && cache.values.get(&metric).is_none_or(|(sampled, _)| {
-                now.saturating_duration_since(*sampled) >= SAMPLE_INTERVAL
-            })
-    };
-    let gpu_metrics = [Metric::GpuTemperature, Metric::GpuUtilization, Metric::GpuPower, Metric::GpuFanSpeed];
-    let requested = gpu_metrics.map(needs_sample);
-    if requested.iter().any(|needed| *needed) {
-        let readings = platform_gpu(requested);
-        for ((metric, requested), value) in gpu_metrics.into_iter().zip(requested).zip(readings) {
-            if requested {
-                cache.values.insert(
-                    metric,
-                    (
-                        Instant::now(),
-                        value.map(|(value, source)| make_sample(metric, value, source)),
-                    ),
-                );
-            }
-        }
-    }
-    for &metric in metrics
-        .iter()
-        .filter(|m| matches!(m, Metric::CpuTemperature | Metric::CpuUtilization | Metric::MemoryUtilization))
-    {
-        if cache
-            .values
-            .get(&metric)
-            .is_none_or(|(sampled, _)| now.saturating_duration_since(*sampled) >= SAMPLE_INTERVAL)
-        {
-            let value = platform_cpu(metric, &mut cache);
-            cache.values.insert(
-                metric,
-                (
-                    Instant::now(),
-                    value.map(|(value, source)| make_sample(metric, value, source)),
-                ),
-            );
-        }
-    }
-    metrics
-        .iter()
-        .filter_map(|metric| {
-            let (time, sample) = cache.values.get(metric)?;
-            (time.elapsed() <= 3 * SAMPLE_INTERVAL).then_some((*metric, sample.as_ref()?.clone()))
-        })
-        .collect()
+    #[cfg(windows)]
+    return collection::snapshot(metrics);
+    #[cfg(not(windows))]
+    { let _ = metrics; BTreeMap::new() }
 }
 
-fn make_sample(metric: Metric, value: i32, source: &'static str) -> Sample {
-    let unit = match metric {
-        Metric::CpuTemperature | Metric::GpuTemperature => "°C",
-        Metric::CpuUtilization | Metric::GpuUtilization | Metric::MemoryUtilization | Metric::GpuFanSpeed => "%",
-        Metric::GpuPower => "W",
-    };
-    Sample {
-        value,
-        sampled_at: chrono::Utc::now().timestamp_millis(),
-        unit,
-        source,
-    }
+pub(super) fn host_info(info: HostInfo) -> Option<String> {
+    #[cfg(windows)]
+    return specs::get(info);
+    #[cfg(not(windows))]
+    { let _ = info; None }
 }
+
+pub(super) async fn detail_host_info(info: HostInfo, cancel: &CancellationToken) -> Option<String> {
+    #[cfg(windows)]
+    return specs::wait(info, cancel).await;
+    #[cfg(not(windows))]
+    { let _ = (info, cancel); None }
+}
+
+#[cfg(windows)]
+pub(super) use collection::Lease;
+
+#[cfg(not(windows))]
+pub(super) struct Lease;
+
+#[cfg(not(windows))]
+impl Lease {
+    pub(super) fn new(_: &[Metric], _: &CancellationToken) -> Self { Self }
+    pub(super) async fn wait_for_first(&self, _: &CancellationToken) {}
+    pub(super) fn snapshot(&self) -> Readings { Readings::new() }
+}
+
+pub(super) fn control_value(control: &Control) -> Option<serde_json::Value> {
+    if let Some(metric) = control.metric {
+        return snapshot(&[metric]).remove(&metric).map(|reading| reading.value.into());
+    }
+    host_info(control.host_info?).map(Into::into)
+}
+
 
 #[cfg(windows)]
 pub(super) use native::{computer_identity, wmi_integer};
 
 type Sensor = Option<(i32, &'static str)>;
-
-#[cfg(not(windows))]
-fn platform_cpu(_: Metric, _: &mut Cache) -> Sensor {
-    None
-}
-#[cfg(not(windows))]
-fn platform_gpu(_: [bool; 4]) -> [Sensor; 4] {
-    [None; 4]
-}
 
 #[cfg(windows)]
 fn platform_cpu(metric: Metric, cache: &mut Cache) -> Sensor {
@@ -140,22 +117,30 @@ fn utilization(previous: [u64; 3], current: [u64; 3]) -> Option<i32> {
 }
 
 #[cfg(windows)]
-fn platform_gpu([temperature, utilization, power, fan]: [bool; 4]) -> [Sensor; 4] {
+fn platform_gpu([temperature, utilization, power, fan, clock, rpm]: [bool; 6]) -> [Sensor; 6] {
+    use mijia_plugin_contract::system::{GpuMetric, GpuVendor};
     let win_usage = utilization.then(native::gpu_utilization).flatten();
-    let gpu = [temperature, utilization && win_usage.is_none(), power, fan];
-    let [temp, usage, watts, percent] = if gpu.iter().any(|v| *v) {
-        native::nvml(gpu).unwrap_or_default()
-    } else {
-        [None; 4]
-    };
+    let requests = [temperature, utilization && win_usage.is_none(), power, fan, clock];
+    let [temp, usage, watts, percent, frequency] = if requests.iter().any(|value| *value) {
+        native::nvml(requests).unwrap_or_default()
+    } else { [None; 5] };
     let amd = temperature.then(native::amd_temperature).flatten();
     let heat = [temp.map(|v| (v, "nvml")), amd.map(|v| (v, "amdAdl"))]
         .into_iter().flatten().max_by_key(|(v, _)| *v);
+    let adapters = if rpm || (fan && percent.is_none()) { mijia_hardware_broker::gpu::inventory() } else { Vec::new() };
+    let read_fans = |metric| adapters.iter().filter_map(|gpu| {
+        let source = match gpu.vendor { GpuVendor::Amd => "amdAdl", GpuVendor::Nvidia => "nvml", _ => return None };
+        // The broker's vendor code is reused as a library, with only its read entry point.
+        (0..4).filter_map(|index| mijia_hardware_broker::gpu::read(gpu, metric, index))
+            .max().map(|value| (value, source))
+    }).max_by_key(|(value, _)| *value);
     [
         heat,
         win_usage.map(|v| (v, "windowsGpuEngines")).or_else(|| usage.map(|v| (v, "nvml"))),
         watts.map(|v| (v, "nvml")),
-        percent.map(|v| (v, "nvml")),
+        percent.map(|v| (v, "nvml")).or_else(|| fan.then(|| read_fans(GpuMetric::FanPercent)).flatten()),
+        frequency.map(|v| (v, "nvml")),
+        rpm.then(|| read_fans(GpuMetric::FanRpm)).flatten(),
     ]
 }
 
@@ -258,7 +243,7 @@ mod native {
                     continue;
                 };
                 let celsius = ((i64::from(value) - 2732) / 10) as i32;
-                if (0..=115).contains(&celsius) {
+                if super::Metric::CpuTemperature.accepts(celsius) {
                     warmest = Some(warmest.map_or(celsius, |previous: i32| previous.max(celsius)));
                 }
             }
@@ -274,8 +259,8 @@ mod native {
     }
 
     pub(super) fn nvml(
-        [wants_temperature, wants_utilization, wants_power, wants_fan]: [bool; 4],
-    ) -> Option<[Option<i32>; 4]> {
+        [wants_temperature, wants_utilization, wants_power, wants_fan, wants_clock]: [bool; 5],
+    ) -> Option<[Option<i32>; 5]> {
         #[repr(C)]
         struct Utilization {
             gpu: u32,
@@ -311,6 +296,7 @@ mod native {
             type DeviceReading = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
             let power = optional!("nvmlDeviceGetPowerUsage", DeviceReading);
             let fan = optional!("nvmlDeviceGetFanSpeed", DeviceReading);
+            let clock = optional!("nvmlDeviceGetClockInfo", unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32);
             let temperature = optional!(
                 "nvmlDeviceGetTemperature",
                 unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32
@@ -327,6 +313,7 @@ mod native {
             let mut max_usage = None;
             let mut max_power = None;
             let mut max_fan = None;
+            let mut max_frequency = None;
             if count(&mut number) == 0 {
                 for index in 0..number.min(16) {
                     let mut device = std::ptr::null_mut();
@@ -350,6 +337,10 @@ mod native {
                     {
                         max_power = std::cmp::max(max_power, Some((result + 500) / 1000));
                     }
+                    if wants_clock && clock.is_some_and(|read| read(device, 0, &mut result) == 0)
+                        && (1..=12000).contains(&result) {
+                        max_frequency = max_frequency.max(Some(result));
+                    }
                     if wants_fan && fan.is_some_and(|read| read(device, &mut result) == 0)
                         && result <= 200
                     {
@@ -358,7 +349,7 @@ mod native {
                 }
             }
             shutdown();
-            Some([max_temperature, max_usage, max_power, max_fan].map(|value| value.map(|v| v as i32)))
+            Some([max_temperature, max_usage, max_power, max_fan, max_frequency].map(|value| value.map(|v| v as i32)))
         }
     }
 
@@ -484,6 +475,56 @@ mod native {
         }
     }
 
+    pub(super) fn processor_counter(metric: super::Metric) -> Option<i32> {
+        use windows::Win32::System::Performance::{PdhGetFormattedCounterValue, PDH_FMT_COUNTERVALUE, PDH_HQUERY, PDH_HCOUNTER};
+        struct Query(PDH_HQUERY);
+        impl Drop for Query {
+            fn drop(&mut self) { unsafe { PdhCloseQuery(self.0) }; }
+        }
+        let query = |paths: &[&str]| -> Option<Vec<f64>> {
+            unsafe {
+                let mut handle = PDH_HQUERY::default();
+                if PdhOpenQueryW(PCWSTR::null(), 0, &mut handle) != 0 { return None; }
+                let query = Query(handle);
+                let counters = paths.iter().map(|path| {
+                    let name = windows::core::HSTRING::from(*path);
+                    let mut counter = PDH_HCOUNTER::default();
+                    (PdhAddEnglishCounterW(query.0, PCWSTR(name.as_ptr()), 0, &mut counter) == 0)
+                        .then_some(counter)
+                }).collect::<Option<Vec<_>>>()?;
+                if PdhCollectQueryData(query.0) != 0 { return None; }
+                std::thread::sleep(Duration::from_millis(70));
+                if PdhCollectQueryData(query.0) != 0 { return None; }
+                counters.into_iter().map(|counter| {
+                    let mut reading = PDH_FMT_COUNTERVALUE::default();
+                    (PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, None, &mut reading) == 0
+                        && reading.CStatus <= 1).then(|| reading.Anonymous.doubleValue)
+                }).collect()
+            }
+        };
+        let value = match metric {
+            super::Metric::CpuPower => {
+                let data = query(&[r"\Energy Meter(RAPL_Package0_PKG)\Power"])
+                    .or_else(|| query(&[r"\Energy Meter(_Total)\Power"]))?;
+                return super::power_watts(data[0]);
+            }
+            super::Metric::CpuFrequency => {
+                if let Some(data) = query(&[r"\Processor Information(_Total)\Actual Frequency"]) {
+                    data[0]
+                } else {
+                    let data = query(&[
+                        r"\Processor Information(_Total)\Processor Frequency",
+                        r"\Processor Information(_Total)\% Processor Performance",
+                    ])?;
+                    data[0] * data[1] / 100.0
+                }
+            }
+            _ => return None,
+        };
+        let rounded = value.round() as i32;
+        (value.is_finite() && metric.accepts(rounded)).then_some(rounded)
+    }
+
     pub(super) fn gpu_utilization() -> Option<i32> {
         // The two PDH samples live in one bounded call. No poller or counter remains open.
         static SAMPLER: OnceLock<Mutex<()>> = OnceLock::new();
@@ -557,8 +598,21 @@ mod native {
     }
 }
 
+#[cfg(any(windows, test))]
+fn power_watts(milliwatts: f64) -> Option<i32> {
+    (milliwatts.is_finite() && (1000.0..=1_000_000.0).contains(&milliwatts))
+        .then(|| (milliwatts / 1000.0).round() as i32)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_power_uses_milliwatts_and_rejects_unknown_values() {
+        assert_eq!(super::power_watts(31_550.0), Some(32));
+        assert_eq!(super::power_watts(0.0), None);
+        assert_eq!(super::power_watts(f64::NAN), None);
+    }
+
     #[test]
     fn usage_excludes_idle_inside_kernel_time_and_handles_counter_reset() {
         assert_eq!(super::utilization([20, 30, 5], [25, 38, 7]), Some(50));

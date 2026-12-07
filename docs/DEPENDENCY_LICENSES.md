@@ -10,7 +10,7 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 
 个别发布包没有附带独立许可文件，其补充原文优先按 `.cargo_vcs_info.json` 的固定提交、同提交工作区根许可或 npm 对应发布提交取得；selectors 使用其源码声明的 MPL 2.0 官方原文。补充文件的来源 URL、依据、提交与 SHA-256 见 [supplemental-sources.json](../licenses/supplemental-sources.json)，生成时重新核对哈希；未取得原文的条目不会冒充已补齐。
 
-对声明仅为 MPL-2.0 的 crate，随附本地 Cargo cache 中同版本的完整原始 `.crate` 源码归档，并保留源下载链接；这些 crate 未作源码修改。双许可/多许可包的表达式原样保留。更新依赖或修改这些 crate 后须重新核对适用义务。
+对声明仅为 MPL-2.0 的 crate，在源码仓库保留同版本的完整原始 `.crate` 归档，并在发行包清单中列出下载链接和摘要；这些 crate 未作源码修改。双许可/多许可包的表达式原样保留。更新依赖或修改这些 crate 后须重新核对适用义务。
 
 ## Cargo 全部锁定依赖
 
@@ -101,8 +101,8 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/crossbeam-utils-0.8.23/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/crossbeam-utils-0.8.23/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/crossbeam-utils/0.8.23/download) |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/crypto-common-0.1.7/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/crypto-common-0.1.7/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/crypto-common/0.1.7/download) |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/crypto-common-0.2.2/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/crypto-common-0.2.2/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/crypto-common/0.2.2/download) |
-| cssparser | 0.37.0 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/cssparser-0.37.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/cssparser/0.37.0/download)；[随附源码](../licenses/sources/cargo/cssparser-0.37.0.crate) |
-| cssparser-macros | 0.7.1 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/cssparser-macros-0.7.1/LICENSE)；[上游源码](https://crates.io/api/v1/crates/cssparser-macros/0.7.1/download)；[随附源码](../licenses/sources/cargo/cssparser-macros-0.7.1.crate) |
+| cssparser | 0.37.0 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/cssparser-0.37.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/cssparser/0.37.0/download)；[仓库源码归档](../licenses/sources/cargo/cssparser-0.37.0.crate) |
+| cssparser-macros | 0.7.1 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/cssparser-macros-0.7.1/LICENSE)；[上游源码](https://crates.io/api/v1/crates/cssparser-macros/0.7.1/download)；[仓库源码归档](../licenses/sources/cargo/cssparser-macros-0.7.1.crate) |
 | ctor | 1.0.13 | Apache-2.0 OR MIT | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/ctor-1.0.13/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/ctor-1.0.13/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/ctor/1.0.13/download) |
 | darling | 0.24.1 | MIT | transitive / 包含 | [LICENSE](../licenses/cargo/darling-0.24.1/LICENSE)；[上游源码](https://crates.io/api/v1/crates/darling/0.24.1/download) |
 | darling_core | 0.24.1 | MIT | transitive / 包含 | [LICENSE](../licenses/cargo/darling_core-0.24.1/LICENSE)；[上游源码](https://crates.io/api/v1/crates/darling_core/0.24.1/download) |
@@ -130,7 +130,7 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 | downcast-rs | 2.0.2 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/downcast-rs-2.0.2/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/downcast-rs-2.0.2/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/downcast-rs/2.0.2/download) |
 | dpi | 0.1.2 | Apache-2.0 AND MIT | transitive / 包含 | [LICENSE](../licenses/cargo/dpi-0.1.2/LICENSE)，[LICENSE-LIBM-MIT](../licenses/cargo/dpi-0.1.2/LICENSE-LIBM-MIT)；[上游源码](https://crates.io/api/v1/crates/dpi/0.1.2/download) |
 | dtoa | 1.0.11 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/dtoa-1.0.11/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/dtoa-1.0.11/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/dtoa/1.0.11/download) |
-| dtoa-short | 0.3.5 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/dtoa-short-0.3.5/LICENSE)；[上游源码](https://crates.io/api/v1/crates/dtoa-short/0.3.5/download)；[随附源码](../licenses/sources/cargo/dtoa-short-0.3.5.crate) |
+| dtoa-short | 0.3.5 | MPL-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/dtoa-short-0.3.5/LICENSE)；[上游源码](https://crates.io/api/v1/crates/dtoa-short/0.3.5/download)；[仓库源码归档](../licenses/sources/cargo/dtoa-short-0.3.5.crate) |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | transitive / 包含 | [LICENSE](../licenses/cargo/dunce-1.0.5/LICENSE)；[上游源码](https://crates.io/api/v1/crates/dunce/1.0.5/download) |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/dyn-clone-1.0.20/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/dyn-clone-1.0.20/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/dyn-clone/1.0.20/download) |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/embed_plist-1.2.2/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/embed_plist-1.2.2/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/embed_plist/1.2.2/download) |
@@ -313,7 +313,7 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-web-kit-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-web-kit/0.3.2/download) |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/once_cell-1.21.4/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/once_cell-1.21.4/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/once_cell/1.21.4/download) |
 | openssl-probe | 0.2.2 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/openssl-probe-0.2.2/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/openssl-probe-0.2.2/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/openssl-probe/0.2.2/download) |
-| option-ext | 0.2.0 | MPL-2.0 | transitive / 包含 | [LICENSE.txt](../licenses/cargo/option-ext-0.2.0/LICENSE.txt)；[上游源码](https://crates.io/api/v1/crates/option-ext/0.2.0/download)；[随附源码](../licenses/sources/cargo/option-ext-0.2.0.crate) |
+| option-ext | 0.2.0 | MPL-2.0 | transitive / 包含 | [LICENSE.txt](../licenses/cargo/option-ext-0.2.0/LICENSE.txt)；[上游源码](https://crates.io/api/v1/crates/option-ext/0.2.0/download)；[仓库源码归档](../licenses/sources/cargo/option-ext-0.2.0.crate) |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/ordered-stream-0.2.0/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/ordered-stream-0.2.0/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/ordered-stream/0.2.0/download) |
 | os_info | 3.15.0 | MIT | transitive / 包含 | [LICENSE](../licenses/cargo/os_info-3.15.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/os_info/3.15.0/download) |
 | osakit | 0.3.1 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/osakit-0.3.1/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/osakit-0.3.1/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/osakit/0.3.1/download) |
@@ -406,7 +406,7 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 | security-framework | 2.11.1 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/security-framework-2.11.1/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/security-framework-2.11.1/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/security-framework/2.11.1/download) |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/security-framework-3.7.0/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/security-framework-3.7.0/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/security-framework/3.7.0/download) |
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/security-framework-sys-2.17.0/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/security-framework-sys-2.17.0/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/security-framework-sys/2.17.0/download) |
-| selectors | 0.38.0 | MPL-2.0 | transitive / 包含 | [LICENSE-MPL-2.0.txt](../licenses/cargo/selectors-0.38.0/upstream/LICENSE-MPL-2.0.txt)；[上游源码](https://crates.io/api/v1/crates/selectors/0.38.0/download)；[随附源码](../licenses/sources/cargo/selectors-0.38.0.crate) |
+| selectors | 0.38.0 | MPL-2.0 | transitive / 包含 | [LICENSE-MPL-2.0.txt](../licenses/cargo/selectors-0.38.0/upstream/LICENSE-MPL-2.0.txt)；[上游源码](https://crates.io/api/v1/crates/selectors/0.38.0/download)；[仓库源码归档](../licenses/sources/cargo/selectors-0.38.0.crate) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | normal / 包含 | [LICENSE-APACHE](../licenses/cargo/semver-1.0.28/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/semver-1.0.28/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/semver/1.0.28/download) |
 | serde | 1.0.229 | MIT OR Apache-2.0 | normal / 包含 | [LICENSE-APACHE](../licenses/cargo/serde-1.0.229/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/serde-1.0.229/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/serde/1.0.229/download) |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/serde_core-1.0.229/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/serde_core-1.0.229/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/serde_core/1.0.229/download) |
@@ -758,3 +758,9 @@ Rust：634 个第三方锁定软件包；Windows 目标 metadata 含 391 个。n
 | vitest | 5.0.5 | MIT | direct-development / 已安装 | [LICENSE.md](../licenses/npm/vitest-5.0.5/LICENSE.md) |
 | why-is-node-running | 3.2.1 | MIT | transitive / 已安装 | [LICENSE](../licenses/npm/why-is-node-running-3.2.1/LICENSE) |
 | zrender | 6.1.0 | BSD-3-Clause | transitive / 已安装 | [LICENSE](../licenses/npm/zrender-6.1.0/LICENSE) |
+
+## Windows 硬件遥测依赖
+
+安装版遥测服务的 NuGet 版本及包摘要见 `src-tauri/telemetry-service/packages.lock.json`。固定版本的上游源码、许可和 SHA-256 见[遥测归档索引](../licenses/sources/hardware-telemetry/sources.json)。MPL-2.0 源码归档保留上游原样。独立分发的 PawnIO 驱动与模块保留各自的上游许可。
+
+遥测服务使用系统已有的 .NET Framework 和系统 System.Management。随包分发的兼容程序集受上游许可约束。 [微软 .NET 许可](../licenses/sources/hardware-telemetry/.NET-10.0.15-LICENSE.txt) · [第三方声明](../licenses/sources/hardware-telemetry/.NET-10.0.15-NOTICES.txt) · [HidSharp 许可](../licenses/sources/hardware-telemetry/HidSharp-2.6.4-LICENSE.txt)

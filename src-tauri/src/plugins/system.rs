@@ -134,7 +134,7 @@ impl ControlAccess {
             read: model
                 .controls
                 .iter()
-                .filter(|control| control.metric.is_some())
+                .filter(|control| control.is_host_reading())
                 .map(|control| control.id.clone())
                 .collect(),
             write: BTreeSet::new(),

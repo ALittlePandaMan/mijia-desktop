@@ -247,7 +247,7 @@ impl Extensions {
             || (m.devices.iter().any(|model| model.local_http.is_some()) && !needs(Permission::LocalHttp))
             || (m.devices.iter().any(|model| model.ble_gatt.is_some()) && !needs(Permission::BleGatt))
             || (m.devices.iter().any(|model| {
-                model.controls.iter().any(|control| control.metric.is_some())
+                model.controls.iter().any(super::package::Control::is_host_reading)
                     || model.tasks().any(|(_, tick)| !tick.metrics.is_empty())
             }) && !needs(Permission::HostTelemetry))
             || (m.devices.iter().any(|d| !d.bluetooth_names.is_empty())

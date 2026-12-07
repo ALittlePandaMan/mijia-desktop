@@ -29,3 +29,7 @@ playwright-report/
 app-settings-v1.json
 /src-tauri/hardware-sidecar/
 /src-tauri/hardware-broker/target/
+
+/src-tauri/telemetry-service/bin/
+/src-tauri/telemetry-service/obj/
+/src-tauri/telemetry-payload/

@@ -1414,6 +1414,8 @@ mod desktop {
             .on_window_event(crate::app_runtime::Runtime::event)
             .manage(AppState::new().expect("初始化客户端失败"))
             .setup(move |app| {
+                #[cfg(windows)]
+                crate::app_runtime::startup_migration::migrate_default_autostart(app.handle());
                 app.state::<AppState>().install_ui_events(app.handle().clone());
                 crate::app_runtime::Runtime::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
