@@ -63,8 +63,6 @@ pub struct AppState {
     inventory_time: Mutex<Option<(String, std::time::Instant)>>,
     specs: Arc<SpecRepository>,
     pub(crate) property_intents: Arc<crate::mcp_core::intent::Intents>,
-    light_settings_write: Arc<Mutex<()>>,
-    light_favorites_write: Arc<Mutex<()>>,
     local_preferences: Arc<Mutex<()>>,
     washer_program_write: Arc<Mutex<HashMap<String, WasherCommandRecord>>>,
     purifier_write: Arc<Mutex<()>>,
@@ -106,14 +104,6 @@ struct Inner {
     state_revision: u64,
     property_versions: HashMap<String, u64>,
 }
-struct LightSettingsContext {
-    cloud: Arc<Cloud>,
-    device: Device,
-    panel: DevicePanel,
-    home_id: String,
-    generation: u64,
-    epoch: u64,
-}
 #[derive(Clone)]
 struct WasherReadContext {
     cloud: Arc<Cloud>,
@@ -137,7 +127,7 @@ impl Inner {
             && self.auth_version == self.auth_epoch.load(std::sync::atomic::Ordering::Acquire)
     }
     fn check_washer_identity(&self, context: &WasherReadContext) -> Result<()> {
-        self.check_light_modes_context(
+        self.check_direct_device_context(
             &context.home_id,
             context.generation,
             context.epoch,
@@ -218,7 +208,7 @@ impl Inner {
         }
         Ok(())
     }
-    fn check_light_modes_context(
+    fn check_direct_device_context(
         &self,
         home: &str,
         generation: u64,
@@ -241,31 +231,6 @@ impl Inner {
             })
         {
             return Err(AppError::stale());
-        }
-        Ok(())
-    }
-    fn check_light_settings_context(
-        &self,
-        context: &LightSettingsContext,
-        writing: bool,
-    ) -> Result<()> {
-        self.check_light_modes_context(
-            &context.home_id,
-            context.generation,
-            context.epoch,
-            &context.cloud,
-            &context.device,
-        )?;
-        self.check_panel(&context.home_id, context.generation, &context.panel)?;
-        if writing {
-            let device = self
-                .devices
-                .iter()
-                .find(|device| device.did == context.device.did)
-                .ok_or_else(AppError::stale)?;
-            if let Some(reason) = crate::light_settings::write_reason(device, &context.panel) {
-                return Err(AppError::new("permissionDenied", reason, false));
-            }
         }
         Ok(())
     }
@@ -412,8 +377,6 @@ impl AppState {
             inventory_time: Mutex::new(self.inventory_time.lock().await.clone()),
             specs: self.specs.clone(),
             property_intents: self.property_intents.clone(),
-            light_settings_write: self.light_settings_write.clone(),
-            light_favorites_write: self.light_favorites_write.clone(),
             local_preferences: self.local_preferences.clone(),
             washer_program_write: self.washer_program_write.clone(),
             purifier_write: self.purifier_write.clone(),
@@ -558,8 +521,6 @@ impl AppState {
             })),
             specs: Arc::new(SpecRepository::new()?),
             property_intents: Arc::new(crate::mcp_core::intent::Intents::default()),
-            light_settings_write: Arc::new(Mutex::new(())),
-            light_favorites_write: Arc::new(Mutex::new(())),
             panel_flights: Arc::new(Mutex::new(HashMap::new())),
             ui_resources: Arc::new(crate::ui_resources::UiResourceRepository::new()),
         })
@@ -1432,7 +1393,7 @@ impl AppState {
         let result = crate::washer::load(&cloud, &device).await;
         {
             let inner = self.inner.lock().await;
-            inner.check_light_modes_context(&home_id, generation, epoch, &cloud, &device)?;
+            inner.check_direct_device_context(&home_id, generation, epoch, &cloud, &device)?;
             if inner.state_revision != revision
                 || !inner
                     .devices
@@ -1447,7 +1408,7 @@ impl AppState {
             return result;
         }
         let inner = self.inner.lock().await;
-        inner.check_light_modes_context(&home_id, generation, epoch, &cloud, &device)?;
+        inner.check_direct_device_context(&home_id, generation, epoch, &cloud, &device)?;
         if inner.state_revision != revision {
             return Err(AppError::stale());
         }
@@ -1671,226 +1632,6 @@ impl AppState {
         let (cloud,device)=self.device(&home_id,generation,&did).await?;
         let panel=self.specs.panel(&device).await?;
         self.read_panel_with_mode(&cloud,&home_id,generation,panel,true,true).await
-    }
-    pub async fn light_modes(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_modes::LightModeReport> {
-        let (cloud, device, epoch) = {
-            let inner = self.inner.lock().await;
-            inner.check(&home_id, generation)?;
-            let device = inner
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .cloned()
-                .ok_or_else(|| AppError::invalid("设备不属于当前家庭。"))?;
-            crate::light_modes::validate_device(&device)?;
-            let cloud = inner.cloud.as_ref().ok_or_else(AppError::auth)?.clone();
-            inner.check_light_modes_context(&home_id, generation, inner.epoch, &cloud, &device)?;
-            (cloud, device, inner.epoch)
-        };
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
-            crate::light_modes::load(&cloud, &device),
-        )
-        .await
-        .unwrap_or_else(|_| Err(AppError::new("network", "读取灯光模式超时，请重试。", true)));
-        // Check all results, including errors, before forwarding account-bound
-        // data. The Cloud instance/epoch guards cover logout and relogin even
-        // if a caller still presents the same household and generation.
-        self.inner
-            .lock()
-            .await
-            .check_light_modes_context(&home_id, generation, epoch, &cloud, &device)?;
-        let result = self.handle(&cloud, result).await;
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind == "authExpired")
-        {
-            return result;
-        }
-        self.inner
-            .lock()
-            .await
-            .check_light_modes_context(&home_id, generation, epoch, &cloud, &device)?;
-        result
-    }
-    async fn light_settings_context(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<LightSettingsContext> {
-        let (cloud, device, epoch) = {
-            let inner = self.inner.lock().await;
-            inner.check(&home_id, generation)?;
-            let device = inner
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .cloned()
-                .ok_or_else(|| AppError::invalid("设备不属于当前家庭。"))?;
-            crate::light_modes::validate_device(&device)?;
-            (
-                inner.cloud.as_ref().ok_or_else(AppError::auth)?.clone(),
-                device,
-                inner.epoch,
-            )
-        };
-        let panel = self.specs.panel(&device).await?;
-        let context = LightSettingsContext {
-            cloud,
-            device,
-            panel,
-            home_id,
-            generation,
-            epoch,
-        };
-        self.ensure_light_settings_context(&context, false).await?;
-        Ok(context)
-    }
-    async fn ensure_light_settings_context(
-        &self,
-        context: &LightSettingsContext,
-        writing: bool,
-    ) -> Result<()> {
-        self.inner
-            .lock()
-            .await
-            .check_light_settings_context(context, writing)
-    }
-    async fn finish_light_settings<T>(
-        &self,
-        context: &LightSettingsContext,
-        result: Result<T>,
-    ) -> Result<T> {
-        self.ensure_light_settings_context(context, false).await?;
-        let result = self.handle(&context.cloud, result).await;
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind == "authExpired")
-        {
-            return result;
-        }
-        self.ensure_light_settings_context(context, false).await?;
-        result
-    }
-    pub async fn light_settings(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_settings::LightSettingsReport> {
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        let result =
-            crate::light_settings::load(&context.cloud, &context.device, &context.panel).await;
-        self.finish_light_settings(&context, result).await
-    }
-    pub async fn change_light_settings(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_settings::LightSettingsChange,
-    ) -> Result<crate::light_settings::LightSettingsResult> {
-        crate::light_settings::validate(&change)?;
-        let _guard = self
-            .light_settings_write
-            .try_lock()
-            .map_err(|_| AppError::new("busy", "正在保存另一项灯光模式，请稍后重试。", true))?;
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        self.ensure_light_settings_context(&context, true).await?;
-        let result = crate::light_settings::change(
-            &context.cloud,
-            &context.device,
-            &context.panel,
-            &change,
-            |writing| self.ensure_light_settings_context(&context, writing),
-        )
-        .await;
-        self.finish_light_settings(&context, result).await
-    }
-    pub async fn confirm_light_settings(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_settings::LightSettingsChange,
-    ) -> Result<crate::light_settings::LightSettingsResult> {
-        crate::light_settings::validate_confirmation(&change)?;
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        let result = crate::light_settings::confirm(
-            &context.cloud,
-            &context.device,
-            &context.panel,
-            &change,
-            |writing| self.ensure_light_settings_context(&context, writing),
-        )
-        .await;
-        self.finish_light_settings(&context, result).await
-    }
-    pub async fn light_favorites(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_favorites::LightFavoritesReport> {
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        let result = crate::light_favorites::load(&context.cloud, &context.device).await;
-        self.finish_light_settings(&context, result).await
-    }
-    pub async fn change_light_favorite(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_favorites::LightFavoriteChange,
-    ) -> Result<crate::light_favorites::LightFavoriteResult> {
-        crate::light_favorites::validate(&change)?;
-        let _guard = self
-            .light_favorites_write
-            .try_lock()
-            .map_err(|_| AppError::new("busy", "正在保存另一项收藏，请稍后重试。", true))?;
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        // Collection storage is cloud state, independent of the light's power
-        // or online status. The authenticated endpoint enforces its write role.
-        let result =
-            crate::light_favorites::change(&context.cloud, &context.device, &change, |_writing| {
-                self.ensure_light_settings_context(&context, false)
-            })
-            .await;
-        self.finish_light_settings(&context, result).await
-    }
-    pub async fn confirm_light_favorite(
-        &self,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_favorites::LightFavoriteChange,
-    ) -> Result<crate::light_favorites::LightFavoriteResult> {
-        crate::light_favorites::validate_confirmation(&change)?;
-        let context = self
-            .light_settings_context(home_id, generation, did)
-            .await?;
-        let result =
-            crate::light_favorites::confirm(&context.cloud, &context.device, &change, |_writing| {
-                self.ensure_light_settings_context(&context, false)
-            })
-            .await;
-        self.finish_light_settings(&context, result).await
     }
     pub async fn device_ui_resources(
         &self,
@@ -3403,7 +3144,7 @@ impl AppState {
         }
         if purifier_setting {
             if (siid, piid) == (2, 7)
-                && crate::purifier_options::flushing_supported(&device) != Some(true)
+                && crate::purifier::flushing_supported(&device) != Some(true)
             {
                 return Err(AppError::new(
                     "unsupported",
@@ -4064,21 +3805,21 @@ mod tests {
         );
     }
     #[test]
-    fn light_modes_result_rejects_old_household_generation_logout_and_relogin() {
+    fn direct_device_context_rejects_old_household_generation_logout_and_relogin() {
         let (mut state, cloud, device) = light_modes_context();
         assert!(state
-            .check_light_modes_context("a", 3, 1, &cloud, &device)
+            .check_direct_device_context("a", 3, 1, &cloud, &device)
             .is_ok());
         assert_eq!(
             state
-                .check_light_modes_context("b", 3, 1, &cloud, &device)
+                .check_direct_device_context("b", 3, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "staleContext"
         );
         assert_eq!(
             state
-                .check_light_modes_context("a", 2, 1, &cloud, &device)
+                .check_direct_device_context("a", 2, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "staleContext"
@@ -4086,7 +3827,7 @@ mod tests {
         state.epoch = 2;
         assert_eq!(
             state
-                .check_light_modes_context("a", 3, 1, &cloud, &device)
+                .check_direct_device_context("a", 3, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "staleContext"
@@ -4096,7 +3837,7 @@ mod tests {
         state.cloud = Some(new_cloud);
         assert_eq!(
             state
-                .check_light_modes_context("a", 3, 1, &cloud, &device)
+                .check_direct_device_context("a", 3, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "staleContext"
@@ -4104,7 +3845,7 @@ mod tests {
         state.cloud = None;
         assert_eq!(
             state
-                .check_light_modes_context("a", 3, 1, &cloud, &device)
+                .check_direct_device_context("a", 3, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "authExpired"
@@ -4113,18 +3854,18 @@ mod tests {
         state.clear_home();
         assert_eq!(
             state
-                .check_light_modes_context("a", 3, 1, &cloud, &device)
+                .check_direct_device_context("a", 3, 1, &cloud, &device)
                 .unwrap_err()
                 .kind,
             "staleContext"
         );
     }
     #[test]
-    fn light_modes_result_cannot_reuse_removed_device_changed_model_or_routing() {
+    fn direct_device_context_cannot_reuse_removed_device_changed_model_or_routing() {
         let (mut state, cloud, device) = light_modes_context();
         state.devices[0].model = "other.light.v1".into();
         assert!(state
-            .check_light_modes_context("a", 3, 1, &cloud, &device)
+            .check_direct_device_context("a", 3, 1, &cloud, &device)
             .is_err());
         state.devices[0] = device.clone();
         state.devices[0].split_route = Some(SplitRoute {
@@ -4132,120 +3873,17 @@ mod tests {
             service_iid: 2,
         });
         assert!(state
-            .check_light_modes_context("a", 3, 1, &cloud, &device)
+            .check_direct_device_context("a", 3, 1, &cloud, &device)
             .is_err());
         state.devices[0] = device.clone();
         state.devices[0].unsupported_reason = Some("changed route".into());
         assert!(state
-            .check_light_modes_context("a", 3, 1, &cloud, &device)
+            .check_direct_device_context("a", 3, 1, &cloud, &device)
             .is_err());
         state.devices.clear();
         assert!(state
-            .check_light_modes_context("a", 3, 1, &cloud, &device)
+            .check_direct_device_context("a", 3, 1, &cloud, &device)
             .is_err());
-    }
-    fn settings_context() -> (Inner, LightSettingsContext) {
-        let (state, cloud, device) = light_modes_context();
-        let panel: DevicePanel = serde_json::from_value(serde_json::json!({
-            "did":device.did,"model":device.model,"services":[{
-                "siid":2,"name":"light","description":"Light","actions":[],"properties":[{
-                    "siid":2,"piid":5,"name":"mode","description":"Mode","format":"uint8",
-                    "access":["read","write"],"valueList":(11..=15).map(|value|serde_json::json!({"value":value,"description":"mode"})).collect::<Vec<_>>()
-                }]
-            }]
-        })).unwrap();
-        (
-            state,
-            LightSettingsContext {
-                cloud,
-                device,
-                panel,
-                home_id: "a".into(),
-                generation: 3,
-                epoch: 1,
-            },
-        )
-    }
-    #[test]
-    fn settings_context_cannot_cross_account_home_epoch_or_device_after_async_work() {
-        let (mut state, context) = settings_context();
-        assert!(state.check_light_settings_context(&context, true).is_ok());
-        state.epoch += 1;
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "staleContext"
-        );
-        state.epoch = context.epoch;
-        let (_, new_account) = settings_context();
-        state.cloud = Some(new_account.cloud);
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "staleContext"
-        );
-        state.cloud = Some(context.cloud.clone());
-        state.selected = Some("other-home".into());
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "staleContext"
-        );
-        state.selected = Some("a".into());
-        state.devices[0].model = "other.light.v1".into();
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "staleContext"
-        );
-        state.devices[0] = context.device.clone();
-        state.clear_home();
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "staleContext"
-        );
-    }
-    #[test]
-    fn settings_write_boundary_rechecks_current_online_status_but_queries_remain_readonly() {
-        let (mut state, mut context) = settings_context();
-        state.devices[0].online = false;
-        assert!(state.check_light_settings_context(&context, false).is_ok());
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, true)
-                .unwrap_err()
-                .kind,
-            "permissionDenied"
-        );
-        state.devices[0].online = true;
-        context.panel.services[0].properties[0].access = vec!["read".into()];
-        assert!(state.check_light_settings_context(&context, false).is_ok());
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, true)
-                .unwrap_err()
-                .kind,
-            "permissionDenied"
-        );
-        state.cloud = None;
-        assert_eq!(
-            state
-                .check_light_settings_context(&context, false)
-                .unwrap_err()
-                .kind,
-            "authExpired"
-        );
     }
     #[test]
     fn opaque_or_disconnected_write_results_need_readback_instead_of_assumed_failure() {

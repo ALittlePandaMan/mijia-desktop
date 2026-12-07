@@ -47,9 +47,6 @@ pub mod idle_policy;
 #[cfg(any(all(feature = "desktop", windows), test))]
 mod widget_pointer;
 pub mod ir_remote;
-pub mod light_favorites;
-pub mod light_modes;
-pub mod light_settings;
 #[cfg(feature = "desktop")]
 mod local_secret;
 #[cfg(feature = "desktop")]
@@ -73,7 +70,6 @@ mod platform_paths;
 mod plugins;
 pub mod preferences;
 pub mod purifier;
-pub mod purifier_options;
 pub mod router;
 mod scale;
 pub mod speaker;
@@ -857,28 +853,6 @@ mod desktop {
     }
 
     #[tauri::command]
-    async fn change_home_card(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        intent: String,
-    ) -> Result<crate::home_cards::HomeCardResult> {
-        state.with_ui_control(&home_id.clone(),generation,&did.clone(),Box::pin(async{state.change_home_card(home_id,generation,did,intent,false).await})).await
-    }
-    #[tauri::command]
-    async fn confirm_home_card(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        intent: String,
-    ) -> Result<crate::home_cards::HomeCardResult> {
-        state
-            .change_home_card(home_id, generation, did, intent, true)
-            .await
-    }
-    #[tauri::command]
     async fn device_panel(
         state: tauri::State<'_, AppState>,
         home_id: String,
@@ -886,89 +860,6 @@ mod desktop {
         did: String,
     ) -> Result<DevicePanel> {
         state.device_panel(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn light_modes(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_modes::LightModeReport> {
-        state.light_modes(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn light_settings(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_settings::LightSettingsReport> {
-        state.light_settings(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn change_light_settings(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_settings::LightSettingsChange,
-    ) -> Result<crate::light_settings::LightSettingsResult> {
-        state
-            .with_ui_control(&home_id.clone(), generation, &did.clone(), Box::pin(async {
-                state
-                    .change_light_settings(home_id, generation, did, change)
-                    .await
-            }))
-            .await
-    }
-    #[tauri::command]
-    async fn confirm_light_settings(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_settings::LightSettingsChange,
-    ) -> Result<crate::light_settings::LightSettingsResult> {
-        state
-            .confirm_light_settings(home_id, generation, did, change)
-            .await
-    }
-    #[tauri::command]
-    async fn light_favorites(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-    ) -> Result<crate::light_favorites::LightFavoritesReport> {
-        state.light_favorites(home_id, generation, did).await
-    }
-    #[tauri::command]
-    async fn change_light_favorite(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_favorites::LightFavoriteChange,
-    ) -> Result<crate::light_favorites::LightFavoriteResult> {
-        state
-            .with_ui_control(&home_id.clone(), generation, &did.clone(), Box::pin(async {
-                state
-                    .change_light_favorite(home_id, generation, did, change)
-                    .await
-            }))
-            .await
-    }
-    #[tauri::command]
-    async fn confirm_light_favorite(
-        state: tauri::State<'_, AppState>,
-        home_id: String,
-        generation: u64,
-        did: String,
-        change: crate::light_favorites::LightFavoriteChange,
-    ) -> Result<crate::light_favorites::LightFavoriteResult> {
-        state
-            .confirm_light_favorite(home_id, generation, did, change)
-            .await
     }
     #[tauri::command]
     async fn device_ui_resources(
@@ -1493,7 +1384,6 @@ mod desktop {
                 crate::app_runtime::change_application_settings,
                 crate::app_runtime::mcp_connection_config,
                 crate::app_runtime::mcp_rotate_key,
-                crate::app_runtime::application_exit,
                 media_storage,
                 choose_media_storage,
                 reset_media_storage,
@@ -1565,18 +1455,9 @@ mod desktop {
                 home_scenes,
                 run_home_scene,
                 router_overview,
-                change_home_card,
-                confirm_home_card,
                 device_panel,
                 device_ui_resources,
                 washer_config,
-                light_modes,
-                light_settings,
-                change_light_settings,
-                confirm_light_settings,
-                light_favorites,
-                change_light_favorite,
-                confirm_light_favorite,
                 device_preview,
                 read_properties,
                 airer_lift,

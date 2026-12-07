@@ -98,13 +98,6 @@ export interface Property {
   valueRange?: number[] | null;
 }
 
-export interface LightModeSlot {index:number;mode:number;brightness:number|null;color:number|null;temperature:number|null;reason:string|null}
-export interface LightModeReport {did:string;model:string;fetchedAt:number;slots:LightModeSlot[]}
-export interface LightSettingsSlot {index:number;brightness:number|null;color:number|null;temperaturePercent:number|null;tab:'color'|'temperature';revision:string|null;reason:string|null}
-export interface LightSettingsReport {did:string;model:string;fetchedAt:number;slots:LightSettingsSlot[];flowSlots:LightSettingsSlot[];speed:{value:number|null;reason:string|null};writeReason:string|null}
-export type LightSettingsChange={operation:'saveMode';index:number;baseline:string;brightness:number;color:number;temperaturePercent:number;tab:'color'|'temperature'}|{operation:'saveFlow';index:number;baseline:string;brightness:number;color:number}|{operation:'setSpeed';baseline:number;value:number};
-export interface LightSettingsResult {status:'confirmed'|'rejected'|'uncertain';message:string;report:LightSettingsReport|null}
-
 export interface HistoryPoint { time: number; low: number; high: number; gateway: boolean; source?: string; bucketTime?: number; state?: 'measured' }
 export interface HistoryChannel { name: 'temperature' | 'humidity'; unit: string; points: HistoryPoint[]; error: string | null; complete: boolean; sources?: string[]; completeness?: 'complete'|'partial'|'failed' }
 export type EnergyPeriod='week'|'month'|'year';
@@ -174,12 +167,3 @@ export interface DeviceContext {
   /** Main-window camera gallery lease, bound to one authorized member. */
   galleryId?: string;
 }
-
-export interface LightFavorite {
-  id:string;name:string;brightness:number|null;color:number|null;temperaturePercent:number|null;
-  tab:'color'|'temperature';revision:string;reason:string|null;
-}
-export interface LightFavoritesReport { did:string;model:string;fetchedAt:number;items:LightFavorite[] }
-export interface LightFavoriteFields { name:string;brightness:number;color:number;temperaturePercent:number;tab:'color'|'temperature' }
-export type LightFavoriteChange=({operation:'create'}&LightFavoriteFields)|({operation:'edit';id:string;baseline:string}&LightFavoriteFields)|{operation:'delete';id:string;baseline:string};
-export interface LightFavoriteResult { status:'confirmed'|'rejected'|'uncertain';message:string;report:LightFavoritesReport|null }

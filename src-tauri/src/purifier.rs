@@ -3,7 +3,7 @@
 //! schema-valid readings participate in this projection or authorize changes.
 use crate::{
     error::{AppError, Result},
-    models::{DevicePanel, Property},
+    models::{Device, DevicePanel, Property},
     spec,
 };
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,19 @@ pub fn parse_cups(raw: &str) -> Result<Vec<Cup>> {
         ));
     }
     Ok(cups)
+}
+#[cfg(test)]
+fn encode_cups(cups: &[Cup]) -> Result<String> {
+    if !valid_cups(cups) {
+        return Err(AppError::invalid(
+            "杯量、编号或数量不符合此型号的原版配置。",
+        ));
+    }
+    Ok(cups
+        .iter()
+        .map(|c| format!("[{},{}]", c.id, c.volume_ml))
+        .collect::<Vec<_>>()
+        .join(","))
 }
 pub fn snapshot(panel: &DevicePanel) -> Option<Snapshot> {
     if panel.model != MODEL || panel.unsupported_reason.is_some() {
@@ -197,6 +210,34 @@ pub(crate) fn display_fields(panel: &DevicePanel) -> HashSet<(u32, u32)> {
 pub fn refresh(panel: &mut DevicePanel) {
     panel.purifier = snapshot(panel);
 }
+
+pub fn flushing_supported(device: &Device) -> Option<bool> {
+    if device.model != MODEL || device.split_route.is_some() {
+        return None;
+    }
+    let last = device.plugin_version.as_deref()?.rsplit('.').next()?;
+    if last.is_empty() || !last.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(last.parse::<u64>().ok()? > 9)
+}
+
+fn can_handle_flushing(panel: &DevicePanel) -> bool {
+    panel
+        .services
+        .iter()
+        .filter(|s| s.siid == 4)
+        .flat_map(|s| &s.properties)
+        .any(|p| {
+            p.siid == 4
+                && p.piid == 2
+                && p.name == "tds-out"
+                && p.code == Some(0)
+                && p.unsupported_reason.is_none()
+                && p.value.as_ref().and_then(Value::as_f64).is_some()
+        })
+}
+
 /// Vendor 10565 / 11741 / 11744. Preset selection is not dispensing.
 pub fn is_setting(siid: u32, piid: u32) -> bool {
     matches!((siid, piid), (2, 4 | 5 | 7) | (7, 2))
@@ -224,7 +265,7 @@ pub fn validate_setting(panel: &DevicePanel, siid: u32, piid: u32, value: &Value
     }
     spec::validate_value(p, value)?;
     if (siid, piid) == (2, 7) {
-        if !crate::purifier_options::can_handle(panel) {
+        if !can_handle_flushing(panel) {
             return Err(AppError::invalid("请先读取当前设备水质状态。"));
         }
         if p.format != "bool"
@@ -323,7 +364,9 @@ mod tests {
     }
     #[test]
     fn parses_only_the_verified_preset_grammar() {
-        let cups = parse_cups("[1,300],[4,1200],[6,999000]").unwrap();
+        let sample = "[1,300],[4,1200],[6,999000]";
+        let cups = parse_cups(sample).unwrap();
+        assert_eq!(encode_cups(&cups).unwrap(), sample);
         assert_eq!(
             cups.iter().map(|cup| (cup.id, cup.volume_ml)).collect::<Vec<_>>(),
             [(1, 300), (4, 1200), (6, 999000)]
@@ -376,5 +419,37 @@ mod tests {
         prop.code = Some(-1);
         assert!(snapshot(&p).unwrap().cups.is_empty());
         assert!(!snapshot(&p).unwrap().can_edit_cups);
+    }
+    #[test]
+    fn capability_uses_last_version_segment_and_exact_model() {
+        let p = panel();
+        let mut d: Device = serde_json::from_value(
+            json!({"did":p.did,"model":p.model,"name":"fixture","online":true,"roomId":"","roomName":""}),
+        )
+        .unwrap();
+        d.plugin_version = Some("1.1.3.0017".into());
+        assert_eq!(flushing_supported(&d), Some(true));
+        for (v, r) in [
+            ("1.1.3", Some(false)),
+            ("1.1.3.0009", Some(false)),
+            ("1.1.3.0010", Some(true)),
+            ("1.1.3.bad", None),
+            ("1.1.3.", None),
+        ] {
+            d.plugin_version = Some(v.into());
+            assert_eq!(flushing_supported(&d), r);
+        }
+        d.model = "other".into();
+        assert_eq!(flushing_supported(&d), None);
+    }
+    #[test]
+    fn flushing_is_a_persistent_bool_without_an_invented_instant_action() {
+        let mut p = panel();
+        assert!(validate_setting(&p, 2, 7, &json!(false)).is_ok());
+        assert!(validate_setting(&p, 2, 7, &json!(1)).is_err());
+        set(&mut p, 2, "status", json!(2));
+        assert!(validate_setting(&p, 2, 7, &json!(false)).is_ok());
+        set(&mut p, 2, "holiday-mode", json!(1));
+        assert!(validate_setting(&p, 2, 7, &json!(false)).is_err());
     }
 }

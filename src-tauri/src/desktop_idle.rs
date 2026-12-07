@@ -46,11 +46,19 @@ impl Idle {
             suspend(app, epoch);
         }
     }
+    pub(crate) fn needs_periodic_poll(app: &tauri::AppHandle) -> bool {
+        let idle = app.state::<Self>();
+        let p = idle.policy.lock().unwrap();
+        p.hidden && !p.suspended && !p.unsupported
+    }
     pub fn show(app: &tauri::AppHandle, action: &str) {
         let idle = app.state::<Self>();
         let ticket = idle.next_wake.fetch_add(1, Ordering::Relaxed);
         idle.waking.store(ticket, Ordering::Release);
         idle.policy.lock().unwrap().wake();
+        if let Some(resources) = app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
+            resources.wake_hint();
+        }
         resume(app, Some((ticket, action.into())));
     }
     pub fn status(&self) -> serde_json::Value {
@@ -93,7 +101,17 @@ pub fn desktop_frontend_idle(
         ));
     }
     let state = app.state::<Idle>();
-    state.policy.lock().unwrap().report(idle, state.now());
+    let changed = {
+        let mut p = state.policy.lock().unwrap();
+        let prev = p.idle;
+        p.report(idle, state.now());
+        prev != idle
+    };
+    if changed {
+        if let Some(resources) = app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
+            resources.wake_hint();
+        }
+    }
     Ok(())
 }
 type Wake = Option<(u64, String)>;
@@ -210,13 +228,18 @@ fn suspend(app: &tauri::AppHandle, epoch: u64) {
         let recovery = lifecycle.clone();
         let callback = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
             let state = callback_app.state::<Idle>();
+            let ok = result.is_ok() && suspended;
             let accepted = state.policy.lock().unwrap().complete(
                 epoch,
-                result.is_ok() && suspended,
+                ok,
                 state.now(),
             );
             if !accepted {
                 let _ = recovery.Resume();
+            } else if !ok {
+                if let Some(resources) = callback_app.try_state::<std::sync::Arc<crate::resources::Resources>>() {
+                    resources.wake_hint();
+                }
             }
             Ok(())
         }));

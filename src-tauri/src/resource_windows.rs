@@ -11,6 +11,14 @@ use windows::{
 };
 static WATCH: OnceLock<Weak<Resources>> = OnceLock::new();
 static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(true);
+static WATCH_READY: AtomicBool = AtomicBool::new(false);
+pub fn set_watch_active(active: bool) {
+    ACTIVE.store(active, Ordering::Release);
+}
+pub fn watch_ready() -> bool {
+    WATCH_READY.load(Ordering::Acquire)
+}
 struct Window {
     hwnd: isize,
     opaque: Option<PixelRect>,
@@ -20,10 +28,21 @@ pub struct Scene {
     locked: bool,
     valid: bool,
 }
-fn class(h: HWND) -> String {
-    let mut b = [0u16; 96];
+fn is_shell_backdrop(h: HWND) -> bool {
+    const WORKER_W: &[u16] = &[b'W' as u16, b'o' as u16, b'r' as u16, b'k' as u16, b'e' as u16, b'r' as u16, b'W' as u16];
+    const PROGMAN: &[u16] = &[b'P' as u16, b'r' as u16, b'o' as u16, b'g' as u16, b'm' as u16, b'a' as u16, b'n' as u16];
+    const DEF_VIEW: &[u16] = &[b'S' as u16, b'H' as u16, b'E' as u16, b'L' as u16, b'L' as u16, b'D' as u16, b'L' as u16, b'L' as u16, b'_' as u16, b'D' as u16, b'e' as u16, b'f' as u16, b'V' as u16, b'i' as u16, b'e' as u16, b'w' as u16];
+    const TRAY: &[u16] = &[b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16, b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'W' as u16, b'n' as u16, b'd' as u16];
+    const SECONDARY_TRAY: &[u16] = &[b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16, b'S' as u16, b'e' as u16, b'c' as u16, b'o' as u16, b'n' as u16, b'd' as u16, b'a' as u16, b'r' as u16, b'y' as u16, b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'W' as u16, b'n' as u16, b'd' as u16];
+    let mut b = [0u16; 32];
     let n = unsafe { GetClassNameW(h, &mut b) };
-    String::from_utf16_lossy(&b[..n.max(0) as usize])
+    if n <= 0 {
+        return false;
+    }
+    matches!(
+        &b[..n as usize],
+        WORKER_W | PROGMAN | DEF_VIEW | TRAY | SECONDARY_TRAY
+    )
 }
 fn rectangle(r: RECT) -> PixelRect {
     PixelRect {
@@ -80,15 +99,7 @@ impl Scene {
                 });
                 return BOOL(1);
             }
-            let kind = class(h);
-            if matches!(
-                kind.as_str(),
-                "WorkerW"
-                    | "Progman"
-                    | "SHELLDLL_DefView"
-                    | "Shell_TrayWnd"
-                    | "Shell_SecondaryTrayWnd"
-            ) {
+            if is_shell_backdrop(h) {
                 return BOOL(1);
             };
             let mut cloaked = 0u32;
@@ -178,16 +189,26 @@ impl Scene {
 }
 unsafe extern "system" fn event(
     _: HWINEVENTHOOK,
-    _: u32,
-    _: HWND,
+    kind: u32,
+    hwnd: HWND,
     object: i32,
-    _: i32,
+    child: i32,
     _: u32,
     _: u32,
 ) {
-    if object != 0 {
+    if object != 0 || child != 0 {
         return;
     };
+    if !ACTIVE.load(Ordering::Acquire) && kind != EVENT_SYSTEM_DESKTOPSWITCH {
+        if hwnd.0.is_null() {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() {
+            return;
+        }
+    }
     if let Some(w) = WATCH.get().and_then(Weak::upgrade) {
         w.changed.notify_one();
     }
@@ -197,12 +218,19 @@ pub fn events(resources: Weak<Resources>) {
     std::thread::Builder::new()
         .name("resource-events".into())
         .spawn(|| unsafe {
+            let Some(resources) = WATCH.get().and_then(Weak::upgrade) else {
+                return;
+            };
             let mut msg = MSG::default();
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
             THREAD.store(
                 windows_sys::Win32::System::Threading::GetCurrentThreadId(),
                 Ordering::Release,
             );
+            if resources.stopped.load(Ordering::Acquire) {
+                THREAD.store(0, Ordering::Release);
+                return;
+            }
             let hooks = [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
                 (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
@@ -212,12 +240,22 @@ pub fn events(resources: Weak<Resources>) {
                 (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
             ]
             .map(|(a, b)| SetWinEventHook(a, b, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT));
+            WATCH_READY.store(hooks.iter().all(|hook| !hook.is_invalid()), Ordering::Release);
+            resources.wake_hint();
+            drop(resources);
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             for h in hooks {
-                let _ = UnhookWinEvent(h);
+                if !h.is_invalid() {
+                    let _ = UnhookWinEvent(h);
+                }
+            }
+            WATCH_READY.store(false, Ordering::Release);
+            THREAD.store(0, Ordering::Release);
+            if let Some(resources) = WATCH.get().and_then(Weak::upgrade) {
+                resources.wake_hint();
             }
         })
         .ok();

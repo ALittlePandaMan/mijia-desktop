@@ -6,7 +6,7 @@ import type { LocalPreferences, PreferenceChange } from './local-preferences';
 import type { DeviceUiResources } from './ui-schema';
 import type {
   AccountProfile, AppError, ControlResult, DeviceContext, DevicePanel, Home, HomeSnapshot,
-  Json, LoginPoll, QrView, SessionView, SensorHistory, EnergySelection, EnergyReport, LightModeReport, LightSettingsReport, LightSettingsChange, LightSettingsResult,
+  Json, LoginPoll, QrView, SessionView, SensorHistory, EnergySelection, EnergyReport,
 } from './types';
 
 const reads=new ReadScheduler(4);
@@ -23,7 +23,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   // remain unable to reach native writes even if an API hook targets an old URL.
   if(import.meta.env.DEV){
     const guard=(window as Window&{__MIJIA_UI_TEST_GUARD?:{blocked:number}}).__MIJIA_UI_TEST_GUARD;
-    const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','confirm_home_card','device_panel','device_preview','device_ui_resources','read_properties','confirm_property','sensor_history','light_modes','light_settings','confirm_light_settings','light_favorites','confirm_light_favorite','outlet_energy','home_preferences'];
+    const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','device_panel','device_preview','device_ui_resources','read_properties','confirm_property','sensor_history','outlet_energy','home_preferences'];
     reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','dispenser_reminders');
     reads.push('camera_auxiliary','camera_power','fryer','ir_remote','speaker_player','camera_care','camera_care_thumbnail','camera_care_video','vacuum','bath_heater','ceiling_fan','doorbell_cloud');
     reads.push('router_overview','scale_history');
@@ -173,13 +173,6 @@ export const api = {
     call<import('./scale-history').ScaleHistory>('scale_history',{...context,query}),
   changeScalePending: (context:DeviceContext,change:import('./scale-history').ScaleRecordUpdate) =>
     call<void>('change_scale_pending',{...context,change}),
-  lightModes: (context: DeviceContext) => call<LightModeReport>('light_modes', { ...context }),
-  lightSettings:(context:DeviceContext)=>call<LightSettingsReport>('light_settings',{...context}),
-  changeLightSettings:(context:DeviceContext,change:LightSettingsChange)=>call<LightSettingsResult>('change_light_settings',{...context,change}),
-  confirmLightSettings:(context:DeviceContext,change:LightSettingsChange)=>call<LightSettingsResult>('confirm_light_settings',{...context,change}),
-  lightFavorites:(context:DeviceContext)=>call<import('./types').LightFavoritesReport>('light_favorites',{...context}),
-  changeLightFavorite:(context:DeviceContext,change:import('./types').LightFavoriteChange)=>call<import('./types').LightFavoriteResult>('change_light_favorite',{...context,change}),
-  confirmLightFavorite:(context:DeviceContext,change:import('./types').LightFavoriteChange)=>call<import('./types').LightFavoriteResult>('confirm_light_favorite',{...context,change}),
   outletEnergy:(context:DeviceContext,selection:EnergySelection)=>call<EnergyReport>('outlet_energy',{...context,selection}),
   setProperty: (context: DeviceContext, siid: number, piid: number, value: Json) =>
     call<ControlResult>('set_property', { ...context, siid, piid, value }),

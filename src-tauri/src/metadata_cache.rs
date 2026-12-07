@@ -89,12 +89,26 @@ struct Envelope {
     value: Value,
 }
 struct Inner {
-    client: Client,
+    client: std::sync::OnceLock<Client>,
     base: String,
     directory: Option<PathBuf>,
     memory: Mutex<HashMap<String, Entry>>,
     flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     failures: Mutex<HashMap<String, (u64, AppError)>>,
+}
+impl Inner {
+    fn client(&self) -> Result<&Client> {
+        if let Some(client) = self.client.get() {
+            return Ok(client);
+        }
+        let built = Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(AppError::network)?;
+        let _ = self.client.set(built);
+        Ok(self.client.get().unwrap())
+    }
 }
 #[derive(Clone)]
 pub(crate) struct MetadataCache {
@@ -124,11 +138,7 @@ impl MetadataCache {
     fn configured(base: String, directory: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
-                client: Client::builder()
-                    .connect_timeout(Duration::from_secs(8))
-                    .timeout(Duration::from_secs(15))
-                    .build()
-                    .map_err(AppError::network)?,
+                client: std::sync::OnceLock::new(),
                 base,
                 directory,
                 memory: Mutex::new(HashMap::new()),
@@ -245,7 +255,7 @@ impl MetadataCache {
             return Err(error.clone());
         }
         let fetched: Result<Entry> = async {
-            let mut request = self.inner.client.get(format!(
+            let mut request = self.inner.client()?.get(format!(
                 "{}{}",
                 self.inner.base,
                 match key {

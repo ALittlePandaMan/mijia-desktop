@@ -77,8 +77,8 @@ impl Runtime {
         });
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            let mut previous = Value::Null;
-            let mut previous_detached = Value::Null;
+            let mut previous: Option<NativeWindowState> = None;
+            let mut previous_detached: Option<(String, NativeWindowState)> = None;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 let rt = handle.state::<Runtime>();
@@ -89,18 +89,20 @@ impl Runtime {
                 let mut monitor_awake = false;
                 if let Some(window) = handle.get_webview_window("main") {
                     let (state, fullscreen_visible) = window_state(&window, rt.hidden.load(Ordering::Acquire));
-                    if state != previous {
+                    if previous != Some(state) {
                         let _ = handle.emit_to("main", "desktop-native-state", &state);
-                        previous = state;
+                        previous = Some(state);
                     }
                     monitor_awake = fullscreen_visible && rt.monitor.load(Ordering::Acquire);
                 }
                 if let Some(window) = rt.detached_monitor.label().and_then(|label| handle.get_webview_window(&label)) {
                     let (state, fullscreen_visible) = window_state(&window, false);
-                    let identified = json!([window.label(), state]);
-                    if identified != previous_detached {
-                        let _ = handle.emit_to(window.label(), "desktop-native-state", &identified[1]);
-                        previous_detached = identified;
+                    let unchanged = previous_detached
+                        .as_ref()
+                        .is_some_and(|(label, prev)| label == window.label() && *prev == state);
+                    if !unchanged {
+                        let _ = handle.emit_to(window.label(), "desktop-native-state", &state);
+                        previous_detached = Some((window.label().to_owned(), state));
                     }
                     monitor_awake |= fullscreen_visible;
                 }
@@ -249,6 +251,11 @@ impl Runtime {
         let Some(rt) = app.try_state::<Self>() else {
             return;
         };
+        if matches!(event, tauri::WindowEvent::Focused(true)) {
+            if let Some(resources) = app.try_state::<Arc<crate::resources::Resources>>() {
+                resources.wake_hint();
+            }
+        }
         if DetachedMonitor::is_label(window.label()) {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 rt.cancel_startup_monitor();
@@ -369,11 +376,25 @@ mod tests {
     }
 }
 
-fn window_state(window: &tauri::WebviewWindow, hidden: bool) -> (Value, bool) {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct NativeWindowState {
+    fullscreen: bool,
+    minimized: bool,
+    visible: bool,
+}
+
+fn window_state(window: &tauri::WebviewWindow, hidden: bool) -> (NativeWindowState, bool) {
     let fullscreen = window.is_fullscreen().unwrap_or(false);
     let minimized = window.is_minimized().unwrap_or(true);
     let visible = window.is_visible().unwrap_or(false) && !hidden;
-    (json!({"fullscreen":fullscreen,"minimized":minimized,"visible":visible}), fullscreen && visible && !minimized)
+    (
+        NativeWindowState {
+            fullscreen,
+            minimized,
+            visible,
+        },
+        fullscreen && visible && !minimized,
+    )
 }
 fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{
@@ -480,10 +501,6 @@ pub async fn mcp_rotate_key(app: tauri::AppHandle) -> Result<Value> {
         .fetch_add(1, Ordering::AcqRel);
     app.state::<Runtime>().mcp.apply().await;
     application_settings(app.clone()).await
-}
-#[tauri::command]
-pub fn application_exit(app: tauri::AppHandle) {
-    Runtime::quit(&app);
 }
 #[cfg(windows)]
 struct PowerRequest(usize);

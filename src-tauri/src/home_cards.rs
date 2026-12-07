@@ -118,7 +118,7 @@ pub struct HomeCardRepository {
     reading_flight: Mutex<()>,
     invalidated_readings: Mutex<HashSet<String>>,
     display_plans: Mutex<HashMap<String, CachedDisplayPlan>>,
-    client: reqwest::Client,
+    client: std::sync::OnceLock<reqwest::Client>,
     config: Mutex<Option<Arc<ConfigBundle>>>,
     config_flight: Mutex<()>,
     config_retry_after: Mutex<Option<std::time::Instant>>,
@@ -151,22 +151,30 @@ impl HomeCardRepository {
             reading_flight: Mutex::new(()),
             invalidated_readings: Default::default(),
             display_plans: Default::default(),
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(AppError::network)?,
+            client: std::sync::OnceLock::new(),
             config: Mutex::new(config),
             config_flight: Mutex::new(()),
             config_retry_after: Default::default(),
             cache_path,
         })
     }
+    fn client(&self) -> Result<&reqwest::Client> {
+        if let Some(client) = self.client.get() {
+            return Ok(client);
+        }
+        let built = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(AppError::network)?;
+        let _ = self.client.set(built);
+        Ok(self.client.get().unwrap())
+    }
     async fn fetch_config(&self, name: &str, version: &str, lang: &str) -> Result<Value> {
         // AppConfigHelper.OooO00o: this is an unsigned public GET, not Cloud RC4.
         let response = self
-            .client
+            .client()?
             .get("https://api.mijia.tech/app/service/getappconfig")
             .query(&[(
                 "data",

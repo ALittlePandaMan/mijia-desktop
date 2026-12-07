@@ -248,24 +248,6 @@ impl Cloud {
         )
         .await
     }
-    pub(crate) async fn request_favorite(
-        &self,
-        device: &Device,
-        path: &str,
-        data: Value,
-    ) -> Result<Value> {
-        if !matches!(
-            path,
-            "/user/get_user_coll"
-                | "/user/set_user_coll"
-                | "/user/edit_user_coll"
-                | "/user/del_user_coll"
-        ) {
-            return Err(AppError::invalid("不支持的收藏接口。"));
-        }
-        self.request_method(Method::POST, path, data, Some(&device.model))
-            .await
-    }
     async fn request_method(
         &self,
         method: Method,
@@ -820,10 +802,6 @@ impl Cloud {
             Some(&device.model),
         )
         .await
-    }
-    /// APK countdown dispatcher 14891. Read-only timer inventory for this device.
-    pub async fn timer_scenes(&self, device: &Device) -> Result<Value> {
-        self.request_method(Method::POST,"/scene/list",json!({"did":device.control_did(),"identify":"","type":0,"st_id":8,"support_second":true}),Some(&device.model)).await
     }
     /// SDK10032 scene.save and native XmPluginHostApi.delScenes contracts.
     pub(crate) async fn change_timer_scene(

@@ -4,12 +4,12 @@
 const notifications=new Set([
  'notice','account-error','bath-error','camera-browser-notice','camera-inline-message',
  'camera-recording-notice','category-private-notes','ceiling-error','dispenser-dnd-notice',
- 'dispenser-history-error','dispenser-name-error','error-message','family-feedback',
+ 'dispenser-history-error','dispenser-name-error','error-message',
  'fryer-error','home-operation-feedback','ir-remote-message',
  'purifier-error','reminder-note',
  'router-ipv6-error','router-ipv6-note','router-password-error','router-records-feedback',
- 'router-warning','scene-note',
- 'selfcheck-notice','sensor-history-warning','settings-caption','settings-error','vacuum-feedback',
+ 'router-warning',
+ 'selfcheck-notice','settings-caption','settings-error','vacuum-feedback',
 ]);
 export function quietFeedback(node:HTMLElement):void{
  if(![...node.classList].some(c=>notifications.has(c)))return;

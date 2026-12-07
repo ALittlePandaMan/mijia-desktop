@@ -93,18 +93,26 @@ pub trait Wire: Send + Sync {
     ) -> Io<'a, ()>;
 }
 pub struct Http {
-    client: Client,
+    client: std::sync::OnceLock<Client>,
 }
 impl Http {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            client: Client::builder()
-                .user_agent(protocol::USER_AGENT)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(15))
-                .build()
-                .map_err(|_| error("assistantNetwork"))?,
+            client: std::sync::OnceLock::new(),
         })
+    }
+    fn client(&self) -> Result<&Client> {
+        if let Some(client) = self.client.get() {
+            return Ok(client);
+        }
+        let built = Client::builder()
+            .user_agent(protocol::USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| error("assistantNetwork"))?;
+        let _ = self.client.set(built);
+        Ok(self.client.get().unwrap())
     }
     async fn request(
         &self,
@@ -141,7 +149,7 @@ impl Http {
             "application/json"
         };
         let request = self
-            .client
+            .client()?
             .post(url)
             .header("Cookie", cookie.as_str())
             .header("MIOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4")
@@ -225,7 +233,7 @@ impl Wire for Http {
     fn scope<'a>(&'a self, oauth: &'a str, cancel: CancellationToken) -> Io<'a, String> {
         Box::pin(async move {
             tokio::select! {_ =cancel.cancelled()=>Err(error("assistantCancelled")),result=tokio::time::timeout(Duration::from_secs(30),async{
-               let cookie=Zeroizing::new(format!("oauth2.0_serviceToken={oauth}"));let response=self.client.get("https://account.xiaomi.com/oauth2/user-credentials/scopes").query(&[("client_id",protocol::CLIENT_ID),("sid","oauth2.0")]).header("Cookie",cookie.as_str()).send().await.map_err(|_|error("assistantNetwork"))?;
+               let cookie=Zeroizing::new(format!("oauth2.0_serviceToken={oauth}"));let response=self.client()?.get("https://account.xiaomi.com/oauth2/user-credentials/scopes").query(&[("client_id",protocol::CLIENT_ID),("sid","oauth2.0")]).header("Cookie",cookie.as_str()).send().await.map_err(|_|error("assistantNetwork"))?;
                if !response.status().is_success(){return Err(error(if matches!(response.status().as_u16(),401|403){"assistantAuthorizationRequired"}else{"assistantNetwork"}))}let raw=Zeroizing::new(bytes(response).await?);let value:Value=serde_json::from_slice(&raw).map_err(|_|error("assistantProtocol"))?;value["code"].as_str().filter(|s|!s.is_empty()&&s.len()<16384).map(str::to_owned).ok_or_else(||error("assistantAuthorizationRequired"))
             })=>result.map_err(|_|error("assistantTimeout"))?}
         })

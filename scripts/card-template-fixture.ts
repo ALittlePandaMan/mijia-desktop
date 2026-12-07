@@ -122,7 +122,7 @@ Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{metadata:{currentWindow:
 }}});
 if(desktop){document.documentElement.classList.add('desktop-widget-document');root.replaceChildren();await import('../src/widget-host');}
 else{
- const {App}=await import('../src/main');const {api}=await import('../src/api');owner=Object.create(App.prototype);owner.transport=api;
+ const {App,ensureDetailViews}=await import('../src/main');const {api}=await import('../src/api');owner=Object.create(App.prototype);owner.transport=api;owner.ensureDetailViews=ensureDetailViews;
  const drag=new DeviceDrag({begin:()=>{drags++;owner.arrangement={dragging:true,selected:new Set()};return true;},preview:()=>{},ended:()=>{if(owner.arrangement?.dragging)owner.arrangement=undefined;owner.updateCardPresentationViews();}});
  Object.assign(owner,{root,snapshot:{homeId:'mock-home',generation:1,devices},session:{loggedIn:true,userId:'mock',region:'cn'},homeEpoch:1,selectedHomeId:'mock-home',renderedHomeId:'mock-home',roomId:'*',workPaused:false,deviceIndex:new IdentityIndex(),homeCardBindings:new WeakMap(),cardPress:new CardPress(),drag,sceneDrag:{active:false},preferences:{view:{cardSizes:sizes,dragLocked:false},pendingCount:0},homeCardOps:{get:()=>undefined},homeCards:{homeId:'mock-home',generation:1,cards:devices.map(d=>shortcut(d.did)).filter(Boolean),statuses:devices.map(d=>status(d.did))},displayedHomeCard:(d:any)=>shortcut(d.did),deviceCardCaption:()=> '客厅 | 设备已连接',deviceArtwork:()=>{const art=document.createElement('span');art.className='device-artwork';art.innerHTML='<svg class="device-product-image" viewBox="0 0 48 48"><rect x="6" y="6" width="36" height="36" rx="5" fill="#b8c6ce"/></svg>';return art;},openPanel:()=>{opens++;},activateHomeCard:()=>{legacyWrites++;},homeCardChanged:()=>owner.updateCardPresentationViews()});
  owner.updateArrangementChrome=()=>owner.updateCardPresentationViews();
@@ -162,8 +162,9 @@ Object.assign(window,{templateFixture:{
  setSize(id:string,size:CardSize){sizes[id]=size;if(desktop)emit('desktop-widget-host-state',frame());else owner.updateHomeCardSizes();},
  setEditing(editing:boolean){if(!desktop){owner.arrangement=editing?{selected:new Set()}:undefined;root.classList.toggle('is-arranging',editing);owner.updateCardPresentationViews();owner.scheduleCardPresentations();}},
  setDelay(ms:number){delay=ms;},
- detail(profile:'climate'|'white'|'group'|'rgb'|'rgb-only'|'brightness'|'power'|'invalid-rgb',readonly=false,powered=true){
+ async detail(profile:'climate'|'white'|'group'|'rgb'|'rgb-only'|'brightness'|'power'|'invalid-rgb',readonly=false,powered=true){
   if(desktop)throw Error('main only');
+  await owner.ensureDetailViews();
   const climate=profile==='climate',category=climate?'air-conditioner':'light',specType=`urn:miot-spec-v2:device:${category}:0000A001:fixture:1`;
   const device:Device={...devices[0],did:'detail-fixture',specType,model:profile==='group'?'mijia.light.group3':'fixture.device.mock',sharedReadOnly:readonly};
   const p=(piid:number,name:string,format:string,value:Json,unit?:string,valueRange?:number[]):Property=>({siid:2,piid,name,description:name,format,value,unit,valueRange,access:['read','write'],code:0});
@@ -196,7 +197,7 @@ Object.assign(window,{templateFixture:{
  setCloudLag(ms:number){cloudLag=ms;},
  failReads(id:string,on=true){if(on)readFailures.add(id);else readFailures.delete(id);},
  emitReadFailure(id:string,fieldId:string,sequence:number){const event={homeId:'mock-home',userId:'mock',region:'cn',dids:[id],fields:[{id:fieldId,sequence}]};if(desktop)emit('ui-control-readback-failed',event);else owner.acceptUiReadbackFailure(event);},
- detailWrite(id:string,fieldId:string,value:Json){if(desktop)throw Error('main only');const [siid,piid]=fieldId.split(':').map(Number),key=JSON.stringify([id,siid,piid]);owner.propertyOps.write(key,value,captionStatuses.get(id)?.fields?.find(f=>f.id===fieldId)?.value??null);owner.homeCardChanged();},
+ detailWrite(id:string,fieldId:string,value:Json){if(desktop)throw Error('main only');const [siid,piid]=fieldId.split(':').map(Number),key=owner.operationKey(id,siid,piid);owner.propertyOps.write(key,value,captionStatuses.get(id)?.fields?.find(f=>f.id===fieldId)?.value??null);owner.homeCardChanged();},
  setGroupFailures(ids:string[]){groupFailures=ids;},
  failNextWrite(){failNext=true;},
  setUnavailable(id:string,reason:string){const p=presentations.get(id)!;p.revision=++revision;for(const c of p.controls){c.enabled=false;c.reason=reason;}if(desktop)emit('desktop-widget-host-state',frame());else{owner.templateSession(devices.find(d=>d.did===id)).accept(structuredClone(p));owner.updateCardPresentationViews();}},

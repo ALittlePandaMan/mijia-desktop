@@ -18,6 +18,13 @@ use tauri::{Emitter, Manager, WebviewWindow};
 #[path = "resource_windows.rs"]
 mod native;
 
+fn window_events_ready() -> bool {
+    #[cfg(windows)]
+    return native::watch_ready();
+    #[cfg(not(windows))]
+    false
+}
+
 struct Entry {
     state: ResourceState,
     idle: Arc<Mutex<IdlePolicy>>,
@@ -50,11 +57,12 @@ impl Resources {
         native::events(Arc::downgrade(&this));
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let mut timer = tokio::time::interval(Duration::from_secs(1));
-            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let timer = tokio::time::sleep(Duration::ZERO);
+            tokio::pin!(timer);
+            let mut needs_timer = true;
             loop {
                 tokio::select! {
-                    _ = timer.tick() => {},
+                    _ = &mut timer, if needs_timer || !window_events_ready() => {},
                     _ = this.changed.notified() => {
                         tokio::time::sleep(Duration::from_millis(60)).await;
                         // A scan consumes the entire burst, including hints
@@ -63,13 +71,14 @@ impl Resources {
                         let pending = this.changed.notified();
                         tokio::pin!(pending);
                         let _ = std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx))).await;
-                        timer.reset();
                     }
                 }
                 if this.stopped.load(Ordering::Acquire) {
                     break;
                 }
-                this.tick(&app);
+                needs_timer = this.tick(&app);
+                let interval = if needs_timer { Duration::from_secs(1) } else { Duration::from_secs(5) };
+                timer.as_mut().reset(tokio::time::Instant::now() + interval);
             }
         });
     }
@@ -137,7 +146,8 @@ impl Resources {
         serde_json::json!({"scans":self.scans.load(Ordering::Relaxed),"transitions":self.transitions.load(Ordering::Relaxed),"windows":entries.iter().map(|(label,e)|serde_json::json!({"label":label,"inputReady":e.ready,"policy":e.state,"idle":*e.idle.lock().unwrap()})).collect::<Vec<_>>()})
     }
     pub fn prepare_widgets(self: &Arc<Self>, app: &tauri::AppHandle) {
-        self.tick(app);
+        let _ = self.tick(app);
+        self.changed.notify_one();
     }
     pub fn wake_hint(&self) {
         self.changed.notify_one();
@@ -148,7 +158,7 @@ impl Resources {
         #[cfg(windows)]
         native::stop();
     }
-    fn tick(self: &Arc<Self>, app: &tauri::AppHandle) {
+    fn tick(self: &Arc<Self>, app: &tauri::AppHandle) -> bool {
         self.scans.fetch_add(1, Ordering::Relaxed);
         let widgets = app.try_state::<Arc<crate::desktop_widgets::Widgets>>();
         let mut targets = widgets
@@ -168,12 +178,15 @@ impl Resources {
             .lock()
             .unwrap()
             .retain(|l, _| labels.contains(l));
-        #[cfg(windows)]
-        let scene = if targets.iter().any(|(label, _, _)| {
+        let any_on_screen = targets.iter().any(|(label, _, _)| {
             app.get_webview_window(label).is_some_and(|w| {
                 w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
             })
-        }) {
+        });
+        #[cfg(windows)]
+        native::set_watch_active(any_on_screen);
+        #[cfg(windows)]
+        let scene = if any_on_screen {
             let regions: Vec<_> = targets
                 .iter()
                 .flat_map(|(label, rects, _)| {
@@ -317,6 +330,14 @@ impl Resources {
                 }
             }
         }
+        let monitoring = runtime.monitor.load(Ordering::Acquire) || runtime.detached_monitor.label().is_some();
+        let widget_pending = self.states.lock().unwrap().iter().any(|(label, e)| {
+            label != "main" && !crate::detached_monitor::DetachedMonitor::is_label(label) && {
+                let p = e.idle.lock().unwrap();
+                p.hidden && !p.suspended && !p.unsupported
+            }
+        });
+        any_on_screen || monitoring || crate::desktop_idle::Idle::needs_periodic_poll(app) || widget_pending
     }
 }
 
@@ -424,16 +445,22 @@ fn suspend_host(
             w.controller().SetIsVisible(false)?;
             let p = idle.clone();
             let recovery = lifecycle.clone();
+            let callback_app = app.clone();
             let started = app.state::<Arc<Resources>>().started;
             let callback =
                 TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
+                    let ok = result.is_ok() && suspended;
                     let accepted = p.lock().unwrap().complete(
                         epoch,
-                        result.is_ok() && suspended,
+                        ok,
                         started.elapsed().as_millis() as u64,
                     );
                     if !accepted {
                         let _ = recovery.Resume();
+                    } else if !ok {
+                        if let Some(resources) = callback_app.try_state::<Arc<Resources>>() {
+                            resources.wake_hint();
+                        }
                     }
                     Ok(())
                 }));

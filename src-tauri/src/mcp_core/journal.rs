@@ -216,6 +216,7 @@ impl Journal {
             .read(true)
             .open(&path)
             .map_err(failure)?;
+        let initial_len = file.metadata().map(|m| m.len()).unwrap_or(1);
         let mut inner = Inner {
             poisoned: false,
             last_gc: now_ms(),
@@ -223,6 +224,12 @@ impl Journal {
             records: BTreeMap::new(),
             expired: BTreeMap::new(),
         };
+        if initial_len == 0 {
+            return Ok(Self {
+                inner: Mutex::new(inner),
+                path,
+            });
+        }
         let mut reader = BufReader::new(File::open(&path).map_err(failure)?);
         let mut line = String::new();
         loop {

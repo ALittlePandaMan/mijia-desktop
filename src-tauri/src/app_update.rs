@@ -43,7 +43,7 @@ pub struct Updates {
     candidate: Mutex<Option<Update>>,
     ready: Mutex<Option<Ready>>,
     operation: tokio::sync::Mutex<()>,
-    client: reqwest::Client,
+    client: std::sync::OnceLock<reqwest::Client>,
 }
 fn issue(message: &str) -> AppError {
     AppError::new("appUpdate", message, true)
@@ -173,7 +173,7 @@ impl Updates {
             candidate: Mutex::new(None),
             ready: Mutex::new(None),
             operation: tokio::sync::Mutex::new(()),
-            client: client()?,
+            client: std::sync::OnceLock::new(),
         });
         app.manage(updates.clone());
         if let Some(message) = portable::previous_failure() {
@@ -183,6 +183,14 @@ impl Updates {
             });
         }
         Ok(())
+    }
+    fn http(&self) -> Result<&reqwest::Client> {
+        if let Some(c) = self.client.get() {
+            return Ok(c);
+        }
+        let built = client()?;
+        let _ = self.client.set(built);
+        Ok(self.client.get().unwrap())
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
@@ -200,8 +208,9 @@ impl Updates {
         });
     }
     async fn discover(&self, app: &tauri::AppHandle) -> Result<Option<Update>> {
+        let http = self.http()?;
         let release: Release = json_get(
-            &self.client,
+            http,
             &format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"),
         )
         .await?;
@@ -231,7 +240,7 @@ impl Updates {
         if !release_asset(&manifest_url, &tag, "latest.json") {
             return Err(issue("更新信息来源不可信。"));
         }
-        let manifest: serde_json::Value = json_get(&self.client, manifest_url.as_str()).await?;
+        let manifest: serde_json::Value = json_get(http, manifest_url.as_str()).await?;
         let kind = self.status().package_kind;
         let target = if kind == "portable" {
             "windows-x86_64-portable"
@@ -350,7 +359,7 @@ impl Updates {
     }
     async fn download_bytes(&self, app: &tauri::AppHandle, update: &Update) -> Result<Vec<u8>> {
         let mut response = self
-            .client
+            .http()?
             .get(update.download_url.clone())
             .send()
             .await
