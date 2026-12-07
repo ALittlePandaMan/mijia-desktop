@@ -9,6 +9,7 @@
 .camera-gallery-section h3 { margin:0 0 var(--device-gap); font-size:var(--device-label-size); font-weight:500; }
 .camera-gallery-slot { position:relative; min-width:0; aspect-ratio:16/9; --home-card-radius:20px; }
 .camera-gallery-slot > .camera-card-preview:not(:fullscreen) {
+  cursor:pointer;
   --camera-tool-size:clamp(34px,18cqh,44px);
 }
 .camera-gallery-slot > .camera-card-preview:not(:fullscreen) .camera-card-center {
