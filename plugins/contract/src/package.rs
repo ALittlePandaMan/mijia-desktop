@@ -618,6 +618,7 @@ pub fn read_member(
 #[serde(rename_all = "camelCase")]
 struct ManifestHeader {
     plugin_api: u16,
+    host: Option<String>,
 }
 
 fn manifest_error(error: serde_json::Error) -> Error {
@@ -659,6 +660,11 @@ impl Package {
                 ))
             }
         }
+        if let (Some(version), Some(required)) = (host_version, header.host.as_deref()) {
+            if semver::VersionReq::parse(required).is_ok_and(|range| !range.matches(version)) {
+                return Err(Error::new("pluginHostVersion", format!("当前客户端版本为 {version}，此插件要求 {required}。")));
+            }
+        }
         let raw: Value = serde_json::from_slice(json).map_err(manifest_error)?;
         super::extensions::reject_retired_household_access(&raw["extensions"])?;
         let mut manifest: Manifest = serde_json::from_slice(json).map_err(manifest_error)?;
@@ -674,7 +680,7 @@ impl Package {
         }
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|_| invalid("插件包不是有效的 ZIP。"))?;
-        if !(2..=194).contains(&zip.len()) {
+        if !(2..=194 + crate::detail::MAX_FILES).contains(&zip.len()) {
             return Err(invalid("插件包成员数量无效。"));
         }
         let json = read_member(&mut zip, "manifest.json", MAX_MANIFEST)?;

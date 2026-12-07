@@ -273,6 +273,24 @@ export class PeripheralControls {
   const key=this.scopedKey(id);
   return key?this.scopedReadings.get(key)?.get(id):undefined;
  }
+ detailControl(id:string){
+  const control=this.model.controls.find(control=>control.id===id);
+  if(!control)return;
+  const rule=this.model.view?.rules[id];
+  const observation=this.controlObservation(id);
+  const displayed=this.display(id);
+  return {control,displayed,confirmed:observation?.value,pending:!!this.operations.get(id)?.pending,
+   options:observation?.options,
+   ranges:control.kind==='range'?declaredRanges(control,key=>this.display(key)):undefined,
+   maximum:this.display(control.curve?.maximumControl??''),
+   blocked:this.disposed||this.offline||this.needsHardwareAuthorization(id)||!!control.readOnly||
+    !!rule&&!this.allowed(id,this.display(rule.source))||
+    (control.kind==='action'?this.actionPending(id)||!this.observed.size:!rule?.scoped&&displayed===undefined)};
+ }
+ requestDetailRead(ids:string[]){
+  if(this.disposed||this.detailState!=='ready')return;
+  return this.load('all',true,ids);
+ }
  display(id:string):Json|undefined{
   const cell=this.operations.get(id);
   const rule=this.model.view?.rules[id];
@@ -346,9 +364,9 @@ export class PeripheralControls {
  pauseDetailLoad(){
   if(this.detailState==='loading')this.cancelDetailLoad();
  }
- load(scope:'summary'|'all'='all',quiet=false):Promise<void>{
+ load(scope:'summary'|'all'='all',quiet=false,selected?:string[]):Promise<void>{
   if(this.disposed)return Promise.resolve();
-  const keys=scope==='summary'?this.summaryControls:this.model.controls.filter(control=>control.kind!=='action'&&!internalAutomationControl(this.model,control.id)).map(control=>control.id);
+  const keys=selected??(scope==='summary'?this.summaryControls:this.model.controls.filter(control=>control.kind!=='action'&&!internalAutomationControl(this.model,control.id)).map(control=>control.id));
   const ordered=new Set<string>();
   const add=(key:string)=>{if(ordered.has(key))return;const rule=this.model.view?.rules[key];if(rule)add(rule.source);ordered.add(key);};
   if(this.link)add(this.link);
@@ -646,6 +664,7 @@ export class PluginsController {
  constructor(private readonly changed:()=>void){}
 
  get enabledPlugins(){return this.installed.installed.filter(plugin=>plugin.enabled);}
+ detailToken(id:string){return this.detailId===id&&!this.paused?this.token:undefined;}
  setDetail(id?:string){
   if(this.detailId===id)return;
   if(this.detailId){

@@ -16,3 +16,6 @@ zip = { version = "=9.5.0", default-features = false, features = ["deflate"] }
 wasmi = { version = "=0.46.0", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 url = "2"
+html5ever = "=0.39.0"
+quick-xml = "=0.42.0"
+cssparser = "=0.37.0"

@@ -1,4 +1,5 @@
 mod assets;
+pub mod detail;
 pub mod automation;
 pub mod gatt;
 pub mod local_http;

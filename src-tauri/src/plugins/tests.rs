@@ -53,6 +53,44 @@ fn local(bytes: &[u8]) -> Origin {
 }
 
 #[test]
+#[ignore = "requires the local Flydigi and MCHOSE custom detail ZIPs"]
+fn custom_detail_upgrade_changes_only_view_resources_and_keeps_rollback() {
+    let open = |name| std::fs::read(std::env::var_os(name).unwrap()).unwrap();
+    let original = open("MIJIA_TEST_FLYDIGI_ORIGINAL");
+    let with_page = open("MIJIA_TEST_FLYDIGI_DETAIL");
+    let restyled = open("MIJIA_TEST_FLYDIGI_CSS");
+    let mouse = open("MIJIA_TEST_MCHOSE_DETAIL");
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path().into()).unwrap();
+    let adapter = package::parse(&original).unwrap().adapter;
+    for (index, bytes) in [&original, &with_page, &restyled].into_iter().enumerate() {
+        let package = package::parse(bytes).unwrap();
+        assert_eq!(package.adapter, adapter);
+        store.install(package, local(bytes), bytes).unwrap();
+        let installed = store.manifest("flydigi-cooler").unwrap();
+        assert_eq!(installed.extensions.views["bs2-pro"].detail_page.is_some(), index != 0);
+        assert!(installed.extensions.views["bs1"].detail_page.is_none());
+        store.enable("flydigi-cooler", true).unwrap();
+    }
+    let css = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        mijia_plugin_contract::package::read_member(&mut zip, "detail/style.css", 1 << 20).unwrap()
+    };
+    let before = String::from_utf8(css(&with_page)).unwrap();
+    let after = String::from_utf8(css(&restyled)).unwrap();
+    assert_eq!(before.replace(".swatch { width:42px; height:42px;", ".swatch { width:50px; height:50px;"), after);
+    assert_ne!(before, after);
+    store.rollback("flydigi-cooler").unwrap();
+    assert_eq!(store.manifest("flydigi-cooler").unwrap().version, "0.2.13");
+    store.install(package::parse(&mouse).unwrap(), local(&mouse), &mouse).unwrap();
+    let views = &store.manifest("mchose.hub").unwrap().extensions.views;
+    for id in ["a5-pro-max-usb", "a5-pro-max-24g", "g87-usb", "g87-24g"] {
+        assert!(views[id].detail_page.is_some());
+    }
+    assert!(views["g87-v2-usb"].detail_page.is_none());
+}
+
+#[test]
 fn accepts_manifests_up_to_one_mib_and_rejects_larger_members() {
     const LIMIT: usize = 1024 * 1024;
     let wasm = guest(&[], "");

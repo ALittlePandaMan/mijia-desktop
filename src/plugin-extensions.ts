@@ -14,9 +14,13 @@ export interface ViewItem {
  headerSwitch?:string;controls:string[];icons?:Record<string,string>;omit?:number[];quickStep?:number;minimum?:number;offLabel?:string;scale?:number;suffix?:string;
 }
 export interface DeviceView {
+ detailPage?:DetailPage;
  productHeader?:{metrics:string[];status:string[];icons:Record<string,string>};
  image?:string;connection?:string;online?:Json;battery?:string;summary:string[];readiness?:string;
  sections:{title?:string;items:ViewItem[]}[];rules:Record<string,ControlRule>;stages?:StageBindings;
+}
+export interface DetailPage {
+ bridgeVersion:1;entry:string;files:string[];read:string[];write?:string[];actions?:string[];tasks?:string[];
 }
 export interface Extensions { permissions:string[];settings?:Setting[];actions?:PluginAction[];views:Record<string,DeviceView>;icon?:string }
 export interface AssetRef {id:string;digest:string;path:string}

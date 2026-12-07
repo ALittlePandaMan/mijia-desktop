@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "mijia-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes",
  "axum",
@@ -2639,7 +2639,10 @@ dependencies = [
 name = "mijia-plugin-contract"
 version = "0.1.0"
 dependencies = [
+ "cssparser",
+ "html5ever",
  "image",
+ "quick-xml",
  "semver",
  "serde",
  "serde_json",

@@ -21,6 +21,8 @@ def main():
     p.add_argument("--output", type=Path)
     p.add_argument("--host-version", help="Target Desktop version in SemVer format")
     p.add_argument("--validator", type=Path, help="Path to a built mijia-plugin-check executable")
+    p.add_argument("--adapter", type=Path, help="Reuse an existing adapter.wasm")
+    p.add_argument("--adapter-sha256", help="Expected SHA-256 for --adapter")
     args = p.parse_args()
 
     host_version = args.host_version
@@ -36,7 +38,8 @@ def main():
         ]
     else:
         p.error("supply --validator with a built mijia-plugin-check executable or include the contract directory")
-    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
 
     def run_checked(command, step):
         try:
@@ -51,20 +54,32 @@ def main():
 
     directory = (ROOT / args.plugin).resolve()
     manifest_path = directory / "manifest.json"
-    validate(manifest_path)
     metadata = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest = (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if len(manifest) > MAX_MANIFEST:
         p.error("manifest.json exceeds 1 MiB")
-    cargo_manifest = directory / "Cargo.toml"
-    config = tomllib.loads(cargo_manifest.read_text(encoding="utf-8"))
-    crate = config.get("lib", {}).get("name", config["package"]["name"].replace("-", "_"))
-    run_checked(
-        ["cargo", "build", "--manifest-path", str(cargo_manifest),
-         "--locked", "--release", "--target", "wasm32-unknown-unknown"],
-        "Adapter build",
-    )
-    wasm = (ROOT / "target/wasm32-unknown-unknown/release" / (crate + ".wasm")).read_bytes()
+    with tempfile.TemporaryDirectory(prefix="mijia-plugin-manifest-") as staging_manifest:
+        candidate = Path(staging_manifest) / "manifest.json"
+        candidate.write_bytes(manifest)
+        validate(candidate)
+    if args.adapter:
+        if args.adapter.stat().st_size > MAX_MANIFEST:
+            p.error("adapter.wasm exceeds 1 MiB")
+        wasm = args.adapter.read_bytes()
+        if hashlib.sha256(wasm).hexdigest() != args.adapter_sha256:
+            p.error("The existing adapter requires a matching --adapter-sha256")
+    else:
+        if args.adapter_sha256:
+            p.error("--adapter-sha256 requires --adapter")
+        cargo_manifest = directory / "Cargo.toml"
+        config = tomllib.loads(cargo_manifest.read_text(encoding="utf-8"))
+        crate = config.get("lib", {}).get("name", config["package"]["name"].replace("-", "_"))
+        run_checked(
+            ["cargo", "build", "--manifest-path", str(cargo_manifest),
+             "--locked", "--release", "--target", "wasm32-unknown-unknown"],
+            "Adapter build",
+        )
+        wasm = (target / "wasm32-unknown-unknown/release" / (crate + ".wasm")).read_bytes()
     if len(wasm) > 1024 * 1024 or not wasm.startswith(b"\0asm"):
         p.error("WebAssembly module size/format is invalid")
     output = (args.output or ROOT / "dist" / directory.name / "mijia-plugin.zip").resolve()
@@ -73,9 +88,11 @@ def main():
     paths = {view["image"] for view in extensions.get("views", {}).values() if view.get("image")}
     if extensions.get("icon"):
         paths.add(extensions["icon"])
+    for view in extensions.get("views", {}).values():
+        paths.update(view.get("detailPage", {}).get("files", []))
     members = [("manifest.json", manifest), ("adapter.wasm", wasm)]
     for name in sorted(paths):
-        if not re.fullmatch(r"assets/[a-z0-9][a-z0-9-]{0,63}\.(png|webp)", name):
+        if not re.fullmatch(r"(?:assets/[a-z0-9][a-z0-9-]{0,63}\.(?:png|webp)|detail/(?:[a-z0-9][a-z0-9.-]*/)*[a-z0-9][a-z0-9.-]*\.(?:html|css|js|svg|png|webp|woff2))", name):
             p.error(f"invalid asset name: {name}")
         path = (directory / name).resolve()
         if not path.is_relative_to(directory) or path.stat().st_size > MAX_MANIFEST:

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "cargoLock": "32f72d4094f5025629f6c0425e391ffe5b092e3ead4273209329e71c17158b1e",
-    "packageLock": "65d3c9d7e01049cc0338e50e1acbc3e117bf334c94cb3781dcd0d27cc0c0932b",
+    "cargoLock": "27f1e94080e58af011b7e0eba7f63ab133ce835bb0a4fd13941f45d2dcb79042",
+    "packageLock": "0175b322985dec8229740a2700e29e457e4b11fa091f5106fb3aa746bf4498d4",
     "telemetryNuGetLock": "51eaa5ef97b9557c045b5a6ba6495911a0dccffa5e80967e28431e2b31adffb9",
     "platform": "x86_64-pc-windows-msvc"
   },
@@ -4340,6 +4340,24 @@
       ]
     },
     {
+      "name": "mijia-hardware-broker",
+      "version": "0.1.0",
+      "license": "MIT",
+      "dependencyKind": "normal",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/mijia-hardware-broker/0.1.0/download",
+      "texts": []
+    },
+    {
+      "name": "mijia-plugin-contract",
+      "version": "0.1.0",
+      "license": "MIT",
+      "dependencyKind": "normal",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/mijia-plugin-contract/0.1.0/download",
+      "texts": []
+    },
+    {
       "name": "mime",
       "version": "0.3.17",
       "license": "MIT OR Apache-2.0",
@@ -7119,7 +7137,7 @@
       "name": "sha2",
       "version": "0.10.9",
       "license": "MIT OR Apache-2.0",
-      "dependencyKind": "normal",
+      "dependencyKind": "build",
       "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/sha2/0.10.9/download",
       "texts": [
@@ -7137,7 +7155,7 @@
       "name": "sha2",
       "version": "0.11.1",
       "license": "MIT OR Apache-2.0",
-      "dependencyKind": "normal",
+      "dependencyKind": "build",
       "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/sha2/0.11.1/download",
       "texts": [
@@ -9165,7 +9183,7 @@
       "name": "wasmi",
       "version": "0.46.0",
       "license": "MIT/Apache-2.0",
-      "dependencyKind": "normal",
+      "dependencyKind": "transitive",
       "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/wasmi/0.46.0/download",
       "texts": [

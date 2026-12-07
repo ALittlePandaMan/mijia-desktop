@@ -560,13 +560,21 @@ export function declaredPeripheralDetail(
 }
 
 export function peripheralStage(_plugin:InstalledPlugin, endpoint:PluginEndpoint, model:PluginModel,
- controller:PluginsController, close:()=>void, interactionEnded?:()=>void):HTMLElement {
+ controller:PluginsController, close:()=>void, interactionEnded?:()=>void,custom=false):HTMLElement {
  const session=controller.sessions.get(endpoint.id);
  const rich=!!model.view;
  let stage:HTMLElement;
  const needsAuthorization=endpoint.systemBroker&&session&&!session.hardwareAuthorized;
  const authorization=needsAuthorization?hardwareAuthorization(session):undefined;
- if(session?.detailState==='ready'){
+ if(custom){
+  const surface=element('div','plugin-custom-detail-surface');
+  surface.dataset.pluginCustomDetail='';surface.dataset.endpoint=endpoint.id;
+  const header=deviceDetailHeader('',close,'返回设备','peripheral-back');
+  header.classList.add('plugin-custom-detail-header');
+  const page=element('section','device-page peripheral-page',header,surface);
+  page.setAttribute('aria-label',model.name);
+  stage=element('div','device-stage',page);
+ }else if(session?.detailState==='ready'){
   const page=rich?declaredPeripheralDetail(model,session,close,interactionEnded):genericPeripheralDetail(model,session,close);
   if(authorization)page.querySelector('.peripheral-controls')?.prepend(authorization);
   stage=element('div','device-stage',page);

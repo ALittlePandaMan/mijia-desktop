@@ -31,6 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{InstallMode, Origin, Store};
+pub(crate) mod detail_view;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};

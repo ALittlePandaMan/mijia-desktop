@@ -131,6 +131,8 @@ pub struct DeviceView {
     pub sections: Vec<Section>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_header: Option<ProductHeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail_page: Option<crate::detail::DetailPage>,
     pub rules: BTreeMap<String, Rule>,
     pub stages: Option<Stages>,
 }
@@ -312,6 +314,10 @@ impl Extensions {
                     "extensions.views.{model}.{field} 的控件绑定无效。"
                 ))
             };
+            if let Some(page) = &view.detail_page {
+                page.validate(d, &self.assets(), &m.host).map_err(|error|
+                    invalid(&format!("extensions.views.{model}.detailPage。{}", error.message)))?;
+            }
             if !view.summary.iter().chain(&view.readiness).all(|id| find(id).is_some_and(|c| c.kind != Kind::Action))
                 || view.summary.len() > 32
                 || view.sections.len() > 32

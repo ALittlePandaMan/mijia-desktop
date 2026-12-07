@@ -59,3 +59,7 @@ Schema 检查字段结构。共享校验器还会核对字段引用、权限、�
 验证新接入的 HID 集合或 GATT、复合控件时，`host` 下限应填写首个支持该集合且通过验证的客户端发布版。已有不同来源的同 ID 插件时，可使用独立的测试 ID。
 
 若看到已安装插件提示使用旧版接口，先卸载旧包，再通过商店或本地 ZIP 安装 API v2 包。核对兼容客户端版本和 ZIP 后，将 `mijia-plugin.zip` 上传至自己的 GitHub Release。 [发布与商店收录](PLUGIN_PUBLISHING.md)
+
+## 5. Windows 独立详情页
+
+可选的 `detailPage` 允许插件在 ZIP 中分发自己的详情页面，详见[独立详情页开发指南](PLUGIN_CUSTOM_DETAIL.md)。
