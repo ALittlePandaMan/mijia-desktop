@@ -309,6 +309,10 @@ try{
  assert(await assess(sectionSpacing(['传感器','电源与连接','DPI 指示灯'])),'mouse section spacing');
  checks++;
  await wait('!!'+on('peripheral-control-dpi-stage-3'));
+ assert.equal(await assess(`settingsFixture.calls.some(c=>c.command.startsWith('plugin_detail_')||
+  c.command==='plugin:event|listen'&&c.args.event==='plugin-detail-message')`),false,
+ 'Legacy detail assets do not open a separate plugin view');
+ checks++;
  assert(await assess(scrollsPastHero),'mouse artwork and connection summary scroll under the toolbar');
  assert(await assess('document.querySelector(".home-screen").inert'));
  assert(await assess('document.querySelector(".peripheral-page").getAttribute("aria-modal")==="true"'));
@@ -814,5 +818,54 @@ try{
  })()`);
  assert.deepEqual(compound,{metrics:['0 RPM','0 RPM'],commands:[['curve',[10,60,60]],['palette',['#0088ff','#0088ff']],'reset',['enabled',false]],readout:'60 %',enabled:'true'});
  checks+=5;
+ const groupedHeader=await assess(`(async()=>{
+  const {declaredPeripheralDetail}=await import('/src/ui/peripheral-room.ts');
+  const controls=[
+   {id:'link',label:'连接',kind:'reading'},
+   {id:'cpu',label:'CPU 温度',kind:'reading',unit:'°C'},
+   {id:'gpu',label:'GPU 温度',kind:'reading',unit:'°C'},
+   {id:'speed',label:'实际转速',kind:'reading',unit:'rpm'},
+   {id:'voltage',label:'输入电压',kind:'reading',unit:'V'},
+   {id:'mode',label:'模式',kind:'enum',options:[{value:0,label:'普通'},{value:1,label:'增强'}]},
+  ];
+  const view={connection:'link',online:true,summary:['cpu','gpu','speed','voltage'],
+   sections:[{items:[{kind:'choices',controls:['mode']}]}],rules:{}};
+  const readings={link:true,cpu:59.3,gpu:42,speed:0,mode:0};
+  const observed=new Map(Object.entries(readings).map(([id,value])=>[id,{value}]));
+  const session={observed,display:id=>observed.get(id)?.value,initialReadComplete:true};
+  const layout={metrics:['cpu','gpu'],status:['speed','voltage'],icons:{speed:'fan',voltage:'bolt'}};
+  const make=extra=>declaredPeripheralDetail({id:'independent',name:'测试设备',connection:'bluetooth',
+   controls,view:{...view,...extra}},session,()=>{});
+  const split=make({headerLayout:layout}),standard=make({}),legacy=make({productHeader:layout});
+  const host=document.createElement('div');host.style.width='360px';host.append(split,standard,legacy);document.body.append(host);
+  const parts=(root,selector)=>[...root.querySelectorAll(selector)].map(node=>node.textContent);
+  const signature=page=>[...page.querySelectorAll(':scope > .device-page-header h2,.air-choices-card,.air-choice-symbol')].map(node=>{
+   const style=getComputedStyle(node);return [style.fontWeight,style.backgroundColor,style.padding,style.borderRadius];
+  });
+  const header=split.querySelector('.peripheral-split-header');
+  const theme=document.documentElement.dataset.theme;
+  const headingDivider=split.querySelector('.control-heading .control-heading-divider');
+  const dividerStyle=divider=>{const style=getComputedStyle(divider);return [style.color,style.fontSize,style.lineHeight];};
+  const separatorsMatch=['light','dark'].every(theme=>{
+   document.documentElement.dataset.theme=theme;
+   const dividers=[...header.querySelectorAll('.control-heading-divider')];
+   return !!headingDivider&&dividers.length===3&&dividers.every(divider=>divider.textContent==='|'&&
+    divider.getAttribute('aria-hidden')==='true'&&JSON.stringify(dividerStyle(divider))===JSON.stringify(dividerStyle(headingDivider)));
+  });
+  if(theme===undefined)delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme=theme;
+  const result={
+   shared:JSON.stringify(signature(split))===JSON.stringify(signature(standard)),
+   legacy:legacy.classList.contains('product-panel')&&!!legacy.querySelector('.peripheral-product-hero .device-page-header'),
+   metrics:parts(header,'.product-temperatures strong'),
+   status:parts(header,'.product-status-bar .product-stats'),
+   fullWidth:header.clientWidth===360&&header.scrollWidth<=header.clientWidth,
+   separatorsMatch,
+   summary:standard.querySelectorAll('.plugin-summary-reading').length
+  };host.remove();return result;
+ })()`);
+ assert.deepEqual(groupedHeader,{shared:true,legacy:true,metrics:['59.3 °C','42 °C'],
+  status:['已连接|蓝牙','0 rpm|—'],fullWidth:true,separatorsMatch:true,summary:4});
+ checks+=7;
  console.log(JSON.stringify({checks,transport:'mock plugin and room IPC'}));
 }finally{client.close();}

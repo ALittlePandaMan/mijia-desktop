@@ -78,7 +78,6 @@ import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, P
 import {settingsPage,createSettingsViewState,captureSettingsView,restoreSettingsView} from './ui/settings-page';
 import {isPeripheralCardId,PluginsController} from './plugins';
 import {peripheralRoomCards,peripheralModel,peripheralStage} from './ui/peripheral-room';
-import {CustomPluginDetail} from './ui/custom-plugin-detail';
 import {canHideRoomTab,deviceTabId,deviceTabName,roomTabOrderKey,RoomTabOrder,sceneTabId} from './room-tab-order';
 import type {MonitorWall} from './ui/monitor-wall';
 import { washerPage, type WasherView } from './ui/washer-page';
@@ -660,7 +659,6 @@ export class App {
   private settingsOpen = false;
   private settingsView=createSettingsViewState();
   private readonly plugins=new PluginsController(()=>this.pluginStateChanged());
-  private readonly customPluginDetail=new CustomPluginDetail();
   private readonly pluginRooms=new Map<string,string>();
   private readonly peripheralOrders=new Map<string,string[]>();
   private deviceRoomOpen=false;
@@ -734,7 +732,7 @@ export class App {
     const applicationRead=isTauri()?this.application.load():undefined;
     if(isTauri())void this.plugins.loadInstalled();
     window.addEventListener('pagehide',()=>{
-      this.disposed=true;this.customPluginDetail.reset();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
+      this.disposed=true;this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
       this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
@@ -788,7 +786,7 @@ export class App {
       if(event.key==='Tab'&&(this.dispenserView.picker||this.dispenserView.discard||this.dispenserSterilization.confirming||this.dispenserSelfCheck.confirming||this.dispenserReminderView.picker||this.dispenserReminderView.confirmation))return;
       if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.airerView.picker))return;
       if(event.key==='Tab'&&(this.context||this.pluginDeviceId)&&!this.accountOpen&&!this.settingsOpen){
-        const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.history-date-picker,.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
+        const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
       }
       if (event.key === 'Escape') {
@@ -1085,7 +1083,6 @@ export class App {
 
   private closePeripheral(){
     const id=this.pluginDeviceId;
-    this.customPluginDetail.reset();
     this.pluginDeviceId=undefined;
     this.render();
     this.root.querySelector<HTMLElement>('[data-focus-key="peripheral-card-'+CSS.escape(id??'')+'"]')?.focus({preventScroll:true});
@@ -1187,18 +1184,6 @@ export class App {
       this.plugins.endpoints.find(endpoint=>endpoint.id===this.pluginDeviceId):undefined;
     const owner=peripheral&&this.plugins.enabledPlugins.find(plugin=>plugin.manifest.id===peripheral.pluginId);
     const peripheralView=owner&&peripheral?peripheralModel(owner,peripheral):undefined;
-    const detailSession=peripheral?this.plugins.sessions.get(peripheral.id):undefined;
-    const detailToken=peripheral?this.plugins.detailToken(peripheral.id):undefined;
-    const customView=peripheralView?.view?.detailPage;
-    const custom=!!(customView&&detailToken&&detailSession?.detailState==='ready'&&this.customPluginDetail.available(detailSession)
-      &&(!peripheral?.systemBroker||detailSession.hardwareAuthorized));
-    const existingCustom=previousPeripheral?.querySelector<HTMLElement>('[data-plugin-custom-detail]');
-    if(custom&&existingCustom&&keepPeripheral){
-      this.customPluginDetail.sync(existingCustom,detailToken,detailSession,customView,()=>this.closePeripheral(),()=>this.render());
-      this.customPluginDetail.publish(existingCustom);
-      return;
-    }
-    if(!custom)this.customPluginDetail.sync(null,undefined,undefined,undefined,()=>{},()=>{});
     const createDeviceStage=()=>{const next=this.renderDrawer(keepFocus&&deviceOnly?previousStage as HTMLElement|null:undefined);if(keepFocus&&previousStage&&next!==previousStage)preserveDeviceArtwork(previousStage,next);return next;};
     if((deviceOnly||!!this.currentDevice()&&cameraPageEligible(this.currentDevice()!))&&previousStage&&this.context&&this.session?.loggedIn&&!this.accountOpen){
       const nextStage=createDeviceStage();if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
@@ -1210,11 +1195,9 @@ export class App {
     const showDevice=!!this.context||!!peripheralView;
     const shell = element('div', `app-shell${showDevice ? ' has-device-page' : ''}`, this.renderWorkspace());
     if(owner&&peripheral&&peripheralView){
-      shell.append(peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render(),custom));
+      shell.append(peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render()));
     }else if(this.context)shell.append(createDeviceStage());
     this.root.append(shell);
-    if(custom)this.customPluginDetail.sync(shell.querySelector('[data-plugin-custom-detail]'),detailToken,
-      detailSession,customView,()=>this.closePeripheral(),()=>this.render());
     // Resolve connected grid tracks before restoring scroll. A later change
     // from the initial single column makes browser scroll anchoring move home.
     for(const grid of shell.querySelectorAll<HTMLElement>('.home-screen .device-grid'))sizeDeviceGrid(grid);
@@ -1363,7 +1346,7 @@ export class App {
       await this.selectHome(homeId);
       if(epoch!==this.homeEpoch||session!==this.session||this.snapshot?.homeId!==homeId)return;
     }
-    await this.beginMonitor('allHomes' in target,ticket,true);
+    await this.beginMonitor('allHomes' in target,{ticket,fullscreen:true});
   }
   private async desktopAction(action:string):Promise<void>{
     if(action==='background'){this.cancelStartupMonitor();this.inBackground=true;this.syncWindowPolling();return;}
@@ -1556,7 +1539,6 @@ export class App {
       this.cameraGallery?.setPaused(paused);
       this.scenes.setResourcePaused(paused);this.fryer.setResourcePaused(paused);
       if(paused){
-        this.customPluginDetail.suspend();
         this.plugins.setPaused(true);
         this.cameraPlayer?.backgroundPause();
         clearTimeout(this.homeRefreshTimer);clearTimeout(this.panelRefreshTimer);clearTimeout(this.stateTimer);
@@ -2109,7 +2091,8 @@ export class App {
     catch(error){if(!this.disposed)showToast(document.body,normalizeError(error).message,false);}
     finally{this.detachedMonitorBusy=false;if(!this.disposed&&this.settingsOpen)this.render();}
   }
-  private async beginMonitor(allHomes=this.preferences.view?.monitorAllHomes??false,ticket?:string,fullscreen=false):Promise<void>{
+  private async beginMonitor(allHomes=this.preferences.view?.monitorAllHomes??false,
+    {ticket,fullscreen=false,explicitTarget=false}:{ticket?:string;fullscreen?:boolean;explicitTarget?:boolean}={}):Promise<void>{
     if(!ticket)this.cancelStartupMonitor();
     const epoch=++this.monitorStartEpoch;
     const session=this.session;
@@ -2117,7 +2100,7 @@ export class App {
     const scope=this.application.data?.scope,homeId=this.snapshot?.homeId;
     if(!ticket&&scope&&session?.loggedIn&&!this.monitorWall?.active&&(this.application.data?.desktopOptions.monitorSeparateWindow||this.detachedMonitor)){
       const target=allHomes?{scope,allHomes:true}as const:homeId?{scope,homeId}:undefined;
-      if(target&&(await this.launchDetachedMonitor(target))!=='unavailable')return;
+      if(target&&(await this.launchDetachedMonitor(target,explicitTarget))!=='unavailable')return;
       if(!current())return;
     }
     if(allHomes){this.monitorCatalog.setAccount(this.application.data?.scope??null);await this.monitorCatalog.load();if(epoch!==this.monitorStartEpoch)return;if(!this.monitorCatalog.data||!selectedMonitorMembers(this.monitorCatalog.data).length)return;}
@@ -2365,6 +2348,7 @@ export class App {
     if(restoreFocus&&this.deviceMenu?.kind==='peripheral'){
       this.root.querySelector<HTMLElement>(`.peripheral-card[data-layout-id="${CSS.escape(this.deviceMenu.did)}"] .device-card-open`)?.focus({preventScroll:true});
     }
+    if(restoreFocus&&this.deviceMenu?.kind==='home-monitor')this.root.querySelector<HTMLButtonElement>('.home-monitor-card')?.focus({preventScroll:true});
     this.deviceMenu=undefined;this.root.querySelector('.device-context-menu')?.remove();
   }
   private renderDeviceMenu():HTMLElement{
@@ -2379,6 +2363,11 @@ export class App {
     if(current.kind==='home-monitor'){
       const all=!!this.preferences.view?.cameraGroupAllHomes;
       menu.setAttribute('aria-label',all?'全屋监控选项':'摄像机选项');
+      const monitor=button('监控模式','account-menu-item',()=>{
+        this.closeDeviceMenu();
+        void this.beginMonitor(all,{explicitTarget:true});
+      });
+      monitor.setAttribute('role','menuitem');menu.append(monitor);
       const toggle=button(all?'切换到当前家庭':'切换到全屋监控','account-menu-item',()=>this.changePreferences({operation:'setCameraGroupAllHomes',value:!all}));
       toggle.setAttribute('role','menuitem');menu.append(toggle);
       const hide=button('仅在全屋隐藏','account-menu-item',()=>this.changePreferences({operation:'setHomeMonitorHidden',value:true}));

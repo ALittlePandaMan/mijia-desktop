@@ -8,7 +8,7 @@ import type {Json} from '../types';
 import {icon,productIcon,type IconName} from '../icons';
 import {button, element} from './dom';
 import {deviceDetailHeader,deviceOpeningStage,deviceUnavailableStage} from './device-loading';
-import {controlHeading} from './control-heading';
+import {controlHeading,controlHeadingDivider} from './control-heading';
 import {modeCard} from './mode-card';
 import {bindRangeInteraction,brightnessSurface,setRangeReadout,temperatureSurface} from './adjustment-surfaces';
 import {deviceInlineSwitch,deviceSurfaces} from './device-surfaces';
@@ -518,30 +518,40 @@ export function declaredPeripheralDetail(
  const state=connection(session,model);
  const status=element('span','peripheral-link-status',state.label);
  status.dataset.online=String(state.online);
- const summary=element('div','peripheral-summary',status,model.view?.battery?peripheralBattery(session?.display(model.view.battery)):null);
- const metrics=(model.view?.summary??[]).flatMap(id=>{
-  if(id===model.view?.connection||id===model.view?.battery)return [];
-  const c=model.controls.find(control=>control.id===id);
-  return c?[element('span','plugin-summary-reading',element('span','',c.label),element('strong','',format(c,session?.display(id))))]:[];
- });
- const hero=element('div','peripheral-product-hero',peripheralArtwork(model.artwork),summary,metrics.length?element('div','plugin-summary-metrics',...metrics):null);
+ const battery=model.view?.battery?peripheralBattery(session?.display(model.view.battery)):null;
  const product=model.view?.productHeader;
- if(product){
-  const reading=(id:string,withLabel:boolean)=>{
+ const layout=model.view?.headerLayout??product;
+ const hero=element('div','peripheral-product-hero',peripheralArtwork(model.artwork));
+ if(layout){
+  const reading=(id:string,withLabel:boolean,separator=false)=>{
    const control=model.controls.find(c=>c.id===id);
    if(!control)return null;
    const value=session?.display(id);
    const formatted=typeof value==='number'?value.toLocaleString('zh-CN')+(control.unit?' '+control.unit:''):format(control,value);
-   const glyph=product.icons[id];
-   const entry=element('span','product-stat',withLabel?control.label:glyph?widgetIcon(glyph,true):null,element('strong','',formatted));
+   const glyph=layout.icons[id];
+   const caption=withLabel||(!glyph&&!product)?control.label:glyph?widgetIcon(glyph,!!product):null;
+   const entry=element('span','product-stat',separator?controlHeadingDivider():null,caption,element('strong','',formatted));
    entry.setAttribute('aria-label',control.label+' '+formatted);
    return entry;
   };
   const transport=model.connection==='bluetooth'?'蓝牙':model.connection==='usb'?'USB':undefined;
-  hero.replaceChildren(header,peripheralArtwork(model.artwork),
-   element('div','product-temperatures',...product.metrics.map(id=>reading(id,true))),
-   element('div','product-status-bar',element('div','product-stats',status,state.online&&transport?element('span','product-stat',transport):null),
-    element('div','product-stats',...product.status.map(id=>reading(id,false)))));
+  const transportLabel=state.online&&transport?element('span','product-stat',product?null:controlHeadingDivider(),transport):null;
+  if(product)hero.prepend(header);
+  else hero.classList.add('peripheral-split-header');
+  if(product||layout.metrics.length)hero.append(element('div','product-temperatures',...layout.metrics.map((id,index)=>reading(id,true,!product&&index>0))));
+  hero.append(element('div','product-status-bar',
+   element('div','product-stats',status,transportLabel,product?null:battery),
+   element('div','product-stats',...layout.status.map((id,index)=>reading(id,false,!product&&index>0)))));
+ }else{
+  const metrics=(model.view?.summary??[]).flatMap(id=>{
+   if(id===model.view?.connection||id===model.view?.battery)return [];
+   const control=model.controls.find(c=>c.id===id);
+   if(!control)return [];
+   return [element('span','plugin-summary-reading',element('span','',control.label),
+    element('strong','',format(control,session?.display(id))))];
+  });
+  hero.append(element('div','peripheral-summary',status,battery));
+  if(metrics.length)hero.append(element('div','plugin-summary-metrics',...metrics));
  }
  const stack=element('div','device-card-stack peripheral-controls');
  for(const [id,task] of pluginTasks(model)){
@@ -560,21 +570,13 @@ export function declaredPeripheralDetail(
 }
 
 export function peripheralStage(_plugin:InstalledPlugin, endpoint:PluginEndpoint, model:PluginModel,
- controller:PluginsController, close:()=>void, interactionEnded?:()=>void,custom=false):HTMLElement {
+ controller:PluginsController, close:()=>void, interactionEnded?:()=>void):HTMLElement {
  const session=controller.sessions.get(endpoint.id);
  const rich=!!model.view;
  let stage:HTMLElement;
  const needsAuthorization=endpoint.systemBroker&&session&&!session.hardwareAuthorized;
  const authorization=needsAuthorization?hardwareAuthorization(session):undefined;
- if(custom){
-  const surface=element('div','plugin-custom-detail-surface');
-  surface.dataset.pluginCustomDetail='';surface.dataset.endpoint=endpoint.id;
-  const header=deviceDetailHeader('',close,'返回设备','peripheral-back');
-  header.classList.add('plugin-custom-detail-header');
-  const page=element('section','device-page peripheral-page',header,surface);
-  page.setAttribute('aria-label',model.name);
-  stage=element('div','device-stage',page);
- }else if(session?.detailState==='ready'){
+ if(session?.detailState==='ready'){
   const page=rich?declaredPeripheralDetail(model,session,close,interactionEnded):genericPeripheralDetail(model,session,close);
   if(authorization)page.querySelector('.peripheral-controls')?.prepend(authorization);
   stage=element('div','device-stage',page);

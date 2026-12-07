@@ -1403,6 +1403,44 @@ async function checkWindows(checks){
   return opened?.args.explicitTarget===true&&opened.args.target.homeId==='a'&&opened.args.target.scope==='monitor-fixture-account'
    &&!opened.args.target.allHomes&&!document.querySelector('.home-screen').inert;
  })()`);
+
+ await client.call('Page.navigate',{url:address});
+ await until(client,'!!document.querySelector(".home-monitor-card")&&!!document.querySelector(".home-title")');
+ const currentHome=await client.evaluate('document.querySelector(".home-title").textContent.trim().at(-1)');
+ if(!['a','b'].includes(currentHome))throw Error('Expected a household with a camera');
+ await client.evaluate(`(() => {
+  const card=document.querySelector('.home-monitor-card');
+  card.focus();
+  card.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));
+ })()`);
+ await check('the camera shortcut offers Monitor mode from the keyboard menu',client,
+  'document.activeElement?.getAttribute("role")==="menuitem"&&document.activeElement.textContent==="监控模式"');
+ await client.evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
+ await check('dismissal restores focus to the camera shortcut',client,
+  'document.activeElement?.matches(".home-monitor-card")&&!document.querySelector(".device-context-menu")');
+ await changeGroup('监控模式');
+ await until(client,`!!document.querySelector(".monitor-tile[data-did=camera-${currentHome}]")`);
+ await check('current-home camera shortcut enters inline monitoring directly',client,`(() => {
+  const calls=monitorFixture.calls;
+  return !document.querySelector('.camera-gallery,.device-context-menu')
+   &&[...document.querySelectorAll('.monitor-tile')].map(tile=>tile.dataset.did).join()==='camera-${currentHome}'
+   &&!calls.some(c=>c.command==='open_detached_monitor'||c.args.change?.operation==='setMonitorAllHomes');
+ })()`);
+
+ await client.call('Page.navigate',{url:address});
+ await until(client,'!!document.querySelector(".home-monitor-card")');
+ await client.evaluate('monitorFixture.label="monitor-fixture";monitorFixture.emit("desktop-monitor-window-changed",null)');
+ await changeGroup('切换到全屋监控');
+ await until(client,'document.querySelector(".home-monitor-card")?.textContent==="全屋监控全部摄像机(2)"');
+ await changeGroup('监控模式');
+ await until(client,'monitorFixture.calls.some(c=>c.command==="open_detached_monitor")');
+ await check('all-home camera shortcut switches an existing separate monitor to all households',client,`(() => {
+  const calls=monitorFixture.calls,opened=calls.find(c=>c.command==='open_detached_monitor');
+  return opened?.args.explicitTarget===true&&opened.args.target.allHomes===true
+   &&opened.args.target.scope==='monitor-fixture-account'
+   &&!document.querySelector('.camera-gallery,.device-context-menu')
+   &&!calls.some(c=>c.args.change?.operation==='setMonitorAllHomes');
+ })()`);
 }
 
 function cameraOverlayFades(setHover) {

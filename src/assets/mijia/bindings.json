@@ -434,17 +434,6 @@
       ],
       "source": "original Android resource r/a0/ao7.xml"
     },
-    "calendar:dropdown": {
-      "file": "library/2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764.svg",
-      "member": "main.bundle#1006883-10706/ArrowDown",
-      "package": "18254c5abe2485a7f60150e5ed8cbddb1c88991f6076142e99a3740c9e88ba14",
-      "sha256": "2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764",
-      "size": [
-        16,
-        16
-      ],
-      "source": "original Metro SVG ArrowDown"
-    },
     "previous": {
       "file": "library/584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae.svg",
       "member": "main.bundle#1006883-13001/WashQQMusicNext",

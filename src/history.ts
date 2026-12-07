@@ -45,20 +45,6 @@ export function parseDateKey(value: string): Date {
   if (dateKey(date)!==value) throw Error('日期无效。');
   return date;
 }
-export function selectableDate(date: Date, period: 'day' | 'month', today = new Date()): boolean {
-  const min = new Date(today.getFullYear()-1,today.getMonth(),today.getDate());
-  const maximum = new Date(today.getFullYear(),today.getMonth(),today.getDate());
-  const first = new Date(date.getFullYear(),date.getMonth(),period==='month'?1:date.getDate());
-  const last = period==='month'?new Date(date.getFullYear(),date.getMonth()+1,0):first;
-  return last>=min && first<=maximum;
-}
-export function calendarDates(month: Date): Date[] {
-  const start = new Date(month.getFullYear(),month.getMonth(),1);
-  const count = Math.ceil((start.getDay()+new Date(month.getFullYear(),month.getMonth()+1,0).getDate())/7)*7;
-  start.setDate(1-start.getDay());
-  return Array.from({length:count},(_,index)=>new Date(start.getFullYear(),start.getMonth(),start.getDate()+index));
-}
-
 /** Hourly display carries each channel's own last observation forward.
  * Source metadata stays measured/carried; no future reading fills earlier hours. */
 export function sensorHistorySlots(data:SensorHistory|undefined, referenceTime=Date.now()/1000):Record<'temperature'|'humidity',HistorySlot[]> {

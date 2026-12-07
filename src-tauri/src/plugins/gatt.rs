@@ -50,7 +50,11 @@ impl Connection {
         #[cfg(windows)]
         native.reset_exchange();
         let result = task(native);
-        if result.is_err() || cancel.is_cancelled() {
+        #[cfg(windows)]
+        let drop_session = result.is_err() && !native.waiting_for_live_notification();
+        #[cfg(not(windows))]
+        let drop_session = result.is_err();
+        if drop_session || cancel.is_cancelled() {
             *slot = None;
         } else if let Some((used, _)) = slot.as_mut() {
             *used = Instant::now();
@@ -129,12 +133,7 @@ impl Transport for Native {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| offline())?;
-        runtime.block_on(Box::pin(winrt::bounded(
-            deadline,
-            cancel,
-            self.exchange_gatt(channel, data, after_write),
-        )))
+        self.run_exchange(channel, data, after_write, deadline, cancel)
     }
 }
 
@@ -155,11 +154,12 @@ mod winrt {
     use windows::{
         core::{Ref, GUID, HSTRING},
         Devices::Bluetooth::{
-            BluetoothCacheMode, BluetoothLEDevice,
+            BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
             GenericAttributeProfile::{
                 GattCharacteristic, GattCharacteristicProperties,
                 GattClientCharacteristicConfigurationDescriptorValue, GattCommunicationStatus,
-                GattDeviceService, GattSession, GattValueChangedEventArgs, GattWriteOption,
+                GattDeviceService, GattOpenStatus, GattSession, GattSharingMode,
+                GattValueChangedEventArgs, GattWriteOption,
             },
         },
         Foundation::TypedEventHandler,
@@ -333,6 +333,7 @@ mod winrt {
         default_service: String,
         device: BluetoothLEDevice,
         last_write: Option<Instant>,
+        passive_timeout: bool,
     }
 
     impl Drop for Native {
@@ -377,12 +378,19 @@ mod winrt {
             // Windows can reject uncached discovery for a paired peripheral even
             // when its cached service can receive fresh notifications. Only use
             // the cache for discovery. Reads and replies keep their live checks.
-            if paired_named_device {
-                if let Ok(service) = Self::device_service(device, service_uuid, BluetoothCacheMode::Cached).await {
-                    return Ok(service);
-                }
+            let cached = if paired_named_device {
+                Self::device_service(device, service_uuid, BluetoothCacheMode::Cached).await.ok()
+            } else { None };
+            let service = match cached {
+                Some(service) => service,
+                None => Self::device_service(device, service_uuid, BluetoothCacheMode::Uncached).await?,
+            };
+            let access = checked(checked(service.OpenAsync(GattSharingMode::SharedReadAndWrite))?.await)?;
+            if !matches!(access, GattOpenStatus::Success | GattOpenStatus::AlreadyOpened) {
+                let _ = service.Close();
+                return Err(offline());
             }
-            Self::device_service(device, service_uuid, BluetoothCacheMode::Uncached).await
+            Ok(service)
         }
 
         pub async fn supports(
@@ -423,12 +431,11 @@ mod winrt {
                 let paired = checked(checked(connected.DeviceInformation())?.Pairing())?.IsPaired().unwrap_or(false);
                 if !gatt.matches(&current_name, paired) { return Err(offline()); }
                 let paired_named_device = paired && gatt.name.is_some();
-                let service = Self::open_service(&connected, &gatt.service_uuid, paired_named_device).await?;
-                let session = checked(service.Session())?;
+                let session = checked(checked(GattSession::FromDeviceIdAsync(&checked(connected.BluetoothDeviceId())?))?.await)?;
                 let mut native = Self {
                     subscriptions: HashMap::new(), characteristics: HashMap::new(),
-                    session, services: HashMap::from([(gatt.service_uuid.clone(), service)]),
-                    default_service: gatt.service_uuid.clone(), device: connected, last_write: None,
+                    session, services: HashMap::new(), default_service: gatt.service_uuid.clone(),
+                    device: connected, last_write: None, passive_timeout: false,
                 };
                 if checked(native.session.CanMaintainConnection())? {
                     checked(native.session.SetMaintainConnection(true))?;
@@ -490,9 +497,35 @@ mod winrt {
 
         pub(in crate::plugins) fn reset_exchange(&mut self) {
             self.last_write = None;
+            self.passive_timeout = false;
         }
 
-        pub(super) async fn exchange_gatt(
+        pub(super) fn waiting_for_live_notification(&self) -> bool {
+            self.passive_timeout
+                && self.device.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected)
+        }
+
+        pub(super) fn run_exchange(
+            &mut self,
+            channel: &Channel,
+            data: &[u8],
+            after_write: bool,
+            deadline: Instant,
+            cancel: &CancellationToken,
+        ) -> Result<Vec<u8>> {
+            let runtime = tokio::runtime::Handle::try_current().map_err(|_| offline())?;
+            let result = runtime.block_on(Box::pin(bounded(
+                deadline, cancel, self.exchange_gatt(channel, data, after_write),
+            )));
+            // Keep a live subscription through a missed passive frame. Never
+            // preserve a timed-out transaction that expected a write reply.
+            self.passive_timeout = channel.direction == GattDirection::Notify
+                && !after_write && self.last_write.is_none()
+                && result.as_ref().is_err_and(|error| error.kind == "timeout");
+            result
+        }
+
+        async fn exchange_gatt(
             &mut self,
             channel: &Channel,
             data: &[u8],

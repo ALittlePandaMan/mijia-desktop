@@ -50,7 +50,7 @@
 body { background:var(--surface-page,#f6f8f7); }
 .control-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px; color:var(--text-primary,#222); font-size:var(--device-label-size,16px); font-weight:400; line-height:19px; }
 .control-heading > strong { color:inherit; font-weight:inherit; }
-.control-heading > span { color:var(--text-secondary,#888); }
+.control-heading > span,.control-heading-divider { color:var(--text-secondary,#888); }
 :is(.device-page,.device-card) .reading-unavailable { color:var(--text-secondary,#888); }
 .device-context-menu,.account-menu,.home-menu { box-shadow:var(--shadow-float); }
 button { transition:background-color var(--motion-fast) var(--ease-feedback),color var(--motion-fast) var(--ease-feedback),border-color var(--motion-fast) var(--ease-feedback); }

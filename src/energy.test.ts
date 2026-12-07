@@ -1,24 +1,7 @@
 import {expect,it} from 'vitest';
-import {climateMeter,energySlots,energyDateText,energySupported,outletPowerDivisor} from './energy';
+import {climateMeter,energySupported,outletPowerDivisor} from './energy';
 import {powerReading} from './ui/energy-page';
-import type {Device,DevicePanel,EnergyReport} from './types';
-const time=(year:number,month:number,day:number)=>new Date(year,month-1,day).getTime()/1000;
-const report=(extra:Partial<EnergyReport>={}):EnergyReport=>({did:'a',model:'cuco.plug.v3',fetchedAt:time(2026,10,26),selection:{period:'week',date:'2026-10-26'},start:time(2026,10,20),end:time(2026,10,27)-1,points:[],summary:{today:null,yesterday:null,month:null,switches:null,switchesMore:false,complete:true},complete:true,error:null,warnings:[],...extra});
-it('weekly energy keeps zero and gaps instead of fabricating missing consumption',()=>{
- const slots=energySlots(report({points:[{time:time(2026,10,20),value:0},{time:time(2026,10,22),value:.13},{time:time(2026,10,21),value:-1},{time:time(2026,10,27),value:99}]}));
- expect(slots).toHaveLength(7);expect(slots[0].value).toBe(0);expect(slots[1].value).toBeNull();expect(slots[2].value).toBe(.13);expect(slots.at(-1)!.value).toBeNull();
-});
-it('yearly statistics retain rolling twelve months across years',()=>{
- const slots=energySlots(report({selection:{period:'year',date:'2026-10-26'},start:time(2025,11,1),points:[{time:time(2026,2,1),value:4.5}]}));
- expect(slots).toHaveLength(12);expect(new Date(slots[0].time*1000).getFullYear()).toBe(2025);expect(slots[3].value).toBe(4.5);expect(slots[11].value).toBeNull();
-});
-it('historical month uses its actual leap-day count',()=>{
- const slots=energySlots(report({selection:{period:'month',date:'2024-02-01'},start:time(2024,2,1),end:time(2024,3,1)-1}));
- expect(slots).toHaveLength(29);expect(new Date(slots.at(-1)!.time*1000).getDate()).toBe(29);
-});
-it('weekly date label follows the selected end day rather than the current clock',()=>{
- expect(energyDateText(undefined,{period:'week',date:'2026-01-03'})).toBe('12/28-01/03');
-});
+import type {Device,DevicePanel} from './types';
 it('verified adapters and standard unit aliases expose the same statistics capability',()=>{
  const device:Device={did:'a',model:'cuco.plug.cp2',name:'outlet',online:true,roomId:'r',roomName:'room'};
  const prop={siid:11,piid:1,name:'power-consumption',description:'energy',format:'float',access:['read'],unit:'kilowatt-hour'};

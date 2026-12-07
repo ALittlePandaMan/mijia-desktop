@@ -4,7 +4,6 @@ pub mod airer;
 #[cfg(feature = "desktop")]
 mod app_runtime;
 #[cfg(feature = "desktop")]
-mod tray_menu;
 pub mod app_settings;
 #[cfg(feature = "desktop")]
 pub mod app_update;
@@ -1443,13 +1442,9 @@ mod desktop {
                 }
                 Ok(())
             })
-            .invoke_handler(crate::tray_menu::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
-                crate::tray_menu::tray_menu_action,
+            .invoke_handler(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
                 crate::plugins::plugins_action,
                 crate::plugins::plugin_image,
-                crate::plugins::detail_view::plugin_detail_open,
-                crate::plugins::detail_view::plugin_detail_update,
-                crate::plugins::detail_view::plugin_detail_close,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,
                 crate::camera_decode::camera_decode_feed,
@@ -1609,7 +1604,7 @@ mod desktop {
                 set_property,
                 confirm_property,
                 run_action
-            ]))))
+            ])))
             .run(context)
             .expect("运行客户端失败");
     }

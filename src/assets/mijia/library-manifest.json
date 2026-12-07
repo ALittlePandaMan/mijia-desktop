@@ -3921,23 +3921,6 @@
     },
     {
       "package": "18254c5abe2485a7f60150e5ed8cbddb1c88991f6076142e99a3740c9e88ba14",
-      "member": "main.bundle#1006883-10706/ArrowDown",
-      "bundleMember": "assets/rn_plugins/miot.switch.spec.zip!/android/main.bundle",
-      "file": "library/2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764.svg",
-      "sha256": "2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764",
-      "bytes": 310,
-      "size": [
-        16,
-        16
-      ],
-      "alphaBounds": null,
-      "conversion": "Exact literal SVG XML extracted from shipped Metro module; no plugin execution",
-      "bundleSha256": "38f58139ff556c9f0e576962a7e51f885cf508da626e939d9516344d014aa11f",
-      "symbol": "ArrowDown",
-      "moduleId": "1006883-10706"
-    },
-    {
-      "package": "18254c5abe2485a7f60150e5ed8cbddb1c88991f6076142e99a3740c9e88ba14",
       "member": "main.bundle#1006883-10760/CameraAwayFromHome",
       "bundleMember": "assets/rn_plugins/miot.switch.spec.zip!/android/main.bundle",
       "file": "library/f9517c6244b18d53fa33a2c5b144fedf466d40f7be3c513e489bfe4eda731d3a.svg",

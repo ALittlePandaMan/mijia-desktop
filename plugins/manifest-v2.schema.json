@@ -1639,6 +1639,8 @@
           "minItems": 0
         },
         "detailPage": {
+          "description": "Legacy metadata kept for ZIP validation. Current clients display the declared view with built-in components.",
+          "deprecated": true,
           "type": "object",
           "additionalProperties": false,
           "required": ["bridgeVersion", "entry", "files", "read"],
@@ -1657,6 +1659,18 @@
             "actions": { "$ref": "#/$defs/detailControlIds" },
             "tasks": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/detailIdentifier" } }
           }
+        },
+        "headerLayout": {
+          "$ref": "#/$defs/view/properties/productHeader",
+          "description": "Grouped header readings for client 0.1.6 or later. Control cards keep the shared component preset.",
+          "properties": {
+            "metrics": { "uniqueItems": true },
+            "status": { "uniqueItems": true }
+          },
+          "anyOf": [
+            { "properties": { "metrics": { "minItems": 1 } } },
+            { "properties": { "status": { "minItems": 1 } } }
+          ]
         },
         "productHeader": {
           "type": "object",
@@ -1725,6 +1739,7 @@
       },
       "required": [],
       "additionalProperties": false,
+      "not": { "required": ["headerLayout", "productHeader"] },
       "dependentRequired": {
         "connection": [
           "online"

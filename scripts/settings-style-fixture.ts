@@ -16,10 +16,16 @@ import {projectPreferences,type LocalPreferences} from '../src/local-preferences
 const params=new URLSearchParams(location.search),root=document.querySelector<HTMLElement>('#app')!;
 const pluginApp=params.has('pluginApp'),wled=params.has('wled'),gpu=params.has('gpu');
 const reportProfiles:Record<string,unknown>=mchoseManifest.reportProfiles;
+const legacyDetail={bridgeVersion:1,entry:'detail/index.html',files:['detail/index.html'],read:['connection']};
 const manifest=gpu?gpuManifest:wled?wledManifest:params.has('toolPlugin')?{...toolManifest,devices:[]}:pluginApp?{
  ...mchoseManifest,devices:mchoseManifest.devices.map(model=>({
   ...model,reports:'reports' in model?model.reports:reportProfiles[model.reportProfile],
  })),
+ extensions:{...mchoseManifest.extensions,views:{
+  ...mchoseManifest.extensions.views,
+  'a5-pro-max-24g':{...mchoseManifest.extensions.views['a5-pro-max-24g'],detailPage:legacyDetail},
+  'g87-24g':{...mchoseManifest.extensions.views['g87-24g'],detailPage:legacyDetail},
+ }},
 }:demoManifest;
 const mockModels=(params.has('expandedModels')?['m7','g87-v2-24g']:['a5-pro-max-24g','g87-24g'])
  .map(id=>mchoseManifest.devices.find(model=>model.id===id)!);

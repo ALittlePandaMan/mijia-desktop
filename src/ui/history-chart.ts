@@ -2,9 +2,7 @@ import {backgroundWork} from '../background-work';
 import type { EChartsType } from 'echarts/core';
 import { historyExtremes, historySlotDescription, type HistorySlot } from '../history';
 import { element } from './dom';
-import type { EnergyReport } from '../types';
 import {scaleMetrics,scaleValue,type ScaleMeasurement,type ScaleMetric} from '../scale-history';
-import { energySlots } from '../energy';
 import { releaseSvgChartPointer } from './chart-pointer';
 import {claimCurveEntrance,curveEntranceOptions} from './curve-motion';
 
@@ -158,32 +156,6 @@ export function scaleWeightChart(records:readonly ScaleMeasurement[],metric:Scal
     if(plot.isConnected)plot.textContent='趋势图暂时无法显示';
   });});
   return plot;
-}
-
-export function energyChart(report:EnergyReport):HTMLElement {
-  const slots=energySlots(report),sum=slots.reduce((total,slot)=>total+(slot.value??0),0);
-  const section=element('section','energy-chart-section',element('h3','','电量'));
-  const value=element('strong','',sum.toFixed(1)),label=element('span','energy-chart-label','总计 电量');
-  section.append(element('div','energy-chart-value',value,element('small','','度')),label);
-  const plot=element('div','energy-chart');plot.dataset.energyChart='true';plot.dataset.slots=String(slots.length);plot.dataset.points=String(slots.filter(slot=>slot.value!==null).length);
-  plot.setAttribute('role','img');plot.setAttribute('aria-label',`用电统计，共${slots.filter(slot=>slot.value!==null).length}个周期有云端记录，已取得记录合计${sum.toFixed(1)}度。`);
-  section.append(plot);
-  queueMicrotask(()=>{void(async()=>{
-    if(!plot.isConnected)return;const{initHistoryChart,historyFontReady}=await import('./history-engine');await historyFontReady(plot);if(!plot.isConnected)return;
-    const chart=initHistoryChart(plot);trackChart(chart);
-    const format=(time:number)=>{const date=new Date(time*1000);return report.selection.period==='year'?`${date.getFullYear()}/${String(date.getMonth()+1).padStart(2,'0')}`:`${String(date.getMonth()+1).padStart(2,'0')}/${String(date.getDate()).padStart(2,'0')}`;};
-    chart.setOption({animation:false,grid:{left:27,right:27,top:20,bottom:20,containLabel:true,outerBoundsMode:'none'},
-      tooltip:{trigger:'axis',showContent:false,renderMode:'richText',axisPointer:{type:'shadow'}},
-      xAxis:{type:'category',data:slots.map(slot=>format(slot.time)),axisLine:{show:false},axisTick:{show:false},axisLabel:{interval:report.selection.period==='week'?0:report.selection.period==='month'?9:1,showMinLabel:true,showMaxLabel:true,color:'#999',fontSize:11.25}},
-      yAxis:{type:'value',position:'right',splitNumber:2,axisLabel:{color:'#999',fontSize:11.25},axisLine:{show:false},axisTick:{show:false},splitLine:{lineStyle:{color:'#ededed',type:'dashed'}}},
-      series:[{type:'bar',data:slots.map(slot=>slot.value),barMaxWidth:24,itemStyle:{color:'#5894fb',opacity:.3,borderRadius:[5,5,0,0]},emphasis:{itemStyle:{color:'#356ccc',opacity:1}}}]
-    });
-    const select=(index:number)=>{const slot=slots[index];if(!slot)return;section.dataset.selectedIndex=String(index);value.textContent=slot.value===null?'--':slot.value.toFixed(1);label.textContent=`${format(slot.time)} 电量`;};
-    chart.on('updateAxisPointer',(event:unknown)=>{if(event&&typeof event==='object'){const index=Number((event as {axesInfo?:{value?:unknown}[]}).axesInfo?.[0]?.value);if(Number.isInteger(index))select(index);}});
-    chart.on('click',(event:{dataIndex?:number})=>{if(event.dataIndex!==undefined)select(event.dataIndex);});
-    plot.dataset.rendered='true';
-  })().catch(()=>{for(const chart of charts)if(chart.getDom()===plot)disposeChart(chart);if(plot.isConnected){plot.dataset.rendered='error';plot.textContent='统计图表暂时无法显示，请重试。';}});});
-  return section;
 }
 
 export function sensorHistoryEntry(title:string, content:HTMLElement):HTMLElement {

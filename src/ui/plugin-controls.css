@@ -52,7 +52,7 @@
 .product-panel .peripheral-product-hero { display:flex; flex-direction:column; align-items:stretch; padding:0; gap:0; background:linear-gradient(115deg,var(--peripheral-hero-start),var(--peripheral-hero-end)); }
 .product-panel .peripheral-product-hero .peripheral-detail-header { flex:none; height:58px; min-height:58px; padding:0 17px; background:none; }
 .product-panel .device-page-title h2 { font-size:18px; font-weight:600; }
-.declared-peripheral-detail.product-panel .peripheral-product-hero .peripheral-artwork { align-self:center; margin:0; padding-block:3.5px; width:clamp(171px,41.57cqw,197px); height:clamp(98px,24.26cqw,115px); box-sizing:border-box; }
+.declared-peripheral-detail :is(.product-panel .peripheral-product-hero,.peripheral-split-header) .peripheral-artwork { align-self:center; margin:0; padding-block:3.5px; width:clamp(171px,41.57cqw,197px); height:clamp(98px,24.26cqw,115px); box-sizing:border-box; }
 .product-temperatures,.product-stats,.product-stat,.product-status-bar { display:flex; align-items:center; }
 .product-temperatures,.product-stats { gap:9px; }
 .product-temperatures { min-height:32px; justify-content:center; gap:12px; }
@@ -61,7 +61,15 @@
 .product-stat { gap:6px; }
 .product-stat strong { font-weight:400; color:var(--text-primary); font-variant-numeric:tabular-nums; }
 .product-stat > .icon { width:16px; height:16px; }
-.product-stat + .product-stat::before,.product-stats .peripheral-link-status + span::before { content:''; height:13px; border-inline-start:1px solid var(--product-rule); margin-inline-end:3px; }
+.product-panel :is(.product-stat + .product-stat,.product-stats .peripheral-link-status + span)::before { content:''; height:13px; border-inline-start:1px solid var(--product-rule); margin-inline-end:3px; }
+.peripheral-split-header :is(.product-temperatures,.product-status-bar,.product-stats) { flex-wrap:wrap; }
+.peripheral-split-header .product-temperatures { padding-inline:clamp(17px,4.85cqw,23px); }
+.peripheral-split-header .product-status-bar { gap:6px 12px; padding-block:6px; }
+.peripheral-split-header .product-stats { min-width:0; max-width:100%; }
+.peripheral-split-header .product-stats:last-child { margin-inline-start:auto; }
+.peripheral-split-header .product-stat { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.peripheral-split-header .product-stat > .icon { flex:none; }
+.peripheral-split-header .control-heading-divider { flex:none; font-size:var(--device-label-size,16px); line-height:19px; }
 .device-page.product-panel.device-surfaces .device-section-title { margin:0; padding-top:8px; font-size:18px; font-weight:600; line-height:25px; color:var(--text-primary); }
 .product-panel .air-choices-card { min-height:151px; padding:15px; }
 .product-panel .air-choices { gap:15px 10px; margin-top:15px; }

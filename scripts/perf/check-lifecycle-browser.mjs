@@ -282,4 +282,25 @@ async function homeSelection(checks){
  await until(c,"document.querySelector('.outlet-energy-card .energy-metric strong')?.textContent==='2.0'",20);
  await record('the delayed energy report only updates the outlet summary',`outletDetail.isConnected&&document.querySelector('.device-card-stack > .outlet-energy-card.device-control-unit')?.textContent.includes('20.0')`);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
+ await c.evaluate(`(async()=>{
+  const {historyChart,scaleWeightChart}=await import('/src/ui/history-chart.ts');
+  const now=Date.now(),second=now/1000;
+  const slots=value=>[value-1,value].map((reading,index)=>({
+   time:second-(1-index)*3600,low:reading,high:reading,origin:'measured'
+  }));
+  const records=[72.5,72.1].map((weight,index)=>({
+   key:String(index),timeMs:now-index*86400000,weight,metrics:{}
+  }));
+  const charts=document.createElement('section');charts.id='retained-line-charts';
+  charts.style.cssText='position:absolute;inset:0 auto auto 0;width:420px';
+  for(const chart of [historyChart(slots(24),'℃',1),historyChart(slots(55),'%',0),
+   scaleWeightChart(records,'weight',records[0],()=>{})]){
+   chart.style.height='200px';
+   charts.append(chart);
+  }
+  document.body.append(charts);
+ })()`);
+ await until(c,"document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg] svg').length===3",20);
+ await record('temperature, humidity and weight charts mount with the shared line engine',
+  `[...document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg]')].every(chart=>!!chart.querySelector('svg path'))`);
 }

@@ -11,8 +11,7 @@ interface HeadingOptions {
 export function controlHeading(title: string, options: HeadingOptions = {}) {
   const name = element('strong', options.titleClass, title);
   const root = element(options.tag ?? 'div', options.className ? 'control-heading ' + options.className : 'control-heading', name);
-  const divider = options.separator === false ? undefined : element('span', '', '|');
-  divider?.setAttribute('aria-hidden', 'true');
+  const divider = options.separator === false ? undefined : controlHeadingDivider();
   const value = element('span', options.valueClass);
 
   function setValue(content?: string | HTMLElement): void {
@@ -27,4 +26,10 @@ export function controlHeading(title: string, options: HeadingOptions = {}) {
   }
 
   return { root, setValue, setTitle: (title: string) => { name.textContent = title; } };
+}
+
+export function controlHeadingDivider(): HTMLElement {
+  const divider = element('span', 'control-heading-divider', '|');
+  divider.setAttribute('aria-hidden', 'true');
+  return divider;
 }

@@ -172,5 +172,3 @@
 @media (height < 460px) {
  .declared-peripheral-detail .peripheral-product-hero .peripheral-artwork { height:52px; margin-block:4px; }
 }
-.plugin-custom-detail-header { min-height:44px; }
-.plugin-custom-detail-surface { flex:1; min-height:0; margin:0 1px 1px; }

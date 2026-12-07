@@ -1,6 +1,7 @@
 use super::*;
 use device::{Observed, Transport};
 use package::{Direction, Guest};
+use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 
@@ -53,41 +54,76 @@ fn local(bytes: &[u8]) -> Origin {
 }
 
 #[test]
-#[ignore = "requires the local Flydigi and MCHOSE custom detail ZIPs"]
-fn custom_detail_upgrade_changes_only_view_resources_and_keeps_rollback() {
+#[ignore = "requires the local Flydigi and MCHOSE legacy and preset ZIPs"]
+fn legacy_detail_packages_can_upgrade_to_presets_and_roll_back() {
     let open = |name| std::fs::read(std::env::var_os(name).unwrap()).unwrap();
-    let original = open("MIJIA_TEST_FLYDIGI_ORIGINAL");
-    let with_page = open("MIJIA_TEST_FLYDIGI_DETAIL");
-    let restyled = open("MIJIA_TEST_FLYDIGI_CSS");
-    let mouse = open("MIJIA_TEST_MCHOSE_DETAIL");
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path().into()).unwrap();
-    let adapter = package::parse(&original).unwrap().adapter;
-    for (index, bytes) in [&original, &with_page, &restyled].into_iter().enumerate() {
-        let package = package::parse(bytes).unwrap();
-        assert_eq!(package.adapter, adapter);
-        store.install(package, local(bytes), bytes).unwrap();
-        let installed = store.manifest("flydigi-cooler").unwrap();
-        assert_eq!(installed.extensions.views["bs2-pro"].detail_page.is_some(), index != 0);
-        assert!(installed.extensions.views["bs1"].detail_page.is_none());
-        store.enable("flydigi-cooler", true).unwrap();
+    for (id, old, new) in [
+        ("flydigi-cooler", "MIJIA_TEST_FLYDIGI_DETAIL", "MIJIA_TEST_FLYDIGI_PRESET"),
+        ("mchose.hub", "MIJIA_TEST_MCHOSE_DETAIL", "MIJIA_TEST_MCHOSE_PRESET"),
+    ] {
+        let legacy_bytes = open(old);
+        let legacy = package::parse(&legacy_bytes).unwrap();
+        let preset_bytes = open(new);
+        let preset = package::parse(&preset_bytes).unwrap();
+        let legacy_version = legacy.manifest.version.clone();
+        assert_eq!(legacy.adapter, preset.adapter);
+        for (model, legacy_view) in &legacy.manifest.extensions.views {
+            let preset_view = &preset.manifest.extensions.views[model];
+            assert_eq!(legacy_view.image, preset_view.image);
+            if legacy_view.detail_page.is_some() {
+                assert!(!preset_view.sections.is_empty());
+            }
+            assert!(preset_view.detail_page.is_none());
+        }
+        store.install(legacy, local(&legacy_bytes), &legacy_bytes).unwrap();
+        store.enable(id, true).unwrap();
+        assert!(store.manifest(id).unwrap().extensions.views.values().any(|view| view.detail_page.is_some()));
+        let preset_version = preset.manifest.version.clone();
+        store.install(preset, local(&preset_bytes), &preset_bytes).unwrap();
+        assert_eq!(store.manifest(id).unwrap().version, preset_version);
+        store.rollback(id).unwrap();
+        assert_eq!(store.manifest(id).unwrap().version, legacy_version);
     }
-    let css = |bytes: &[u8]| {
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        mijia_plugin_contract::package::read_member(&mut zip, "detail/style.css", 1 << 20).unwrap()
-    };
-    let before = String::from_utf8(css(&with_page)).unwrap();
-    let after = String::from_utf8(css(&restyled)).unwrap();
-    assert_eq!(before.replace(".swatch { width:42px; height:42px;", ".swatch { width:50px; height:50px;"), after);
-    assert_ne!(before, after);
-    store.rollback("flydigi-cooler").unwrap();
-    assert_eq!(store.manifest("flydigi-cooler").unwrap().version, "0.2.13");
-    store.install(package::parse(&mouse).unwrap(), local(&mouse), &mouse).unwrap();
-    let views = &store.manifest("mchose.hub").unwrap().extensions.views;
-    for id in ["a5-pro-max-usb", "a5-pro-max-24g", "g87-usb", "g87-24g"] {
-        assert!(views[id].detail_page.is_some());
+}
+
+#[test]
+fn grouped_header_requires_bound_readings_and_a_compatible_client() {
+    let mut manifest: Value = serde_json::from_str(SAMPLE).unwrap();
+    let controls = manifest["devices"][0]["controls"].as_array_mut().unwrap();
+    controls.push(json!({"id":"temperature","label":"温度","kind":"reading","unit":"°C"}));
+    controls.push(json!({"id":"speed","label":"转速","kind":"reading","unit":"rpm"}));
+    let view = json!({
+        "summary":["temperature","speed"],
+        "headerLayout":{"metrics":["temperature"],"status":["speed"],"icons":{"speed":"fan"}}
+    });
+    let check = |manifest: &Value, version: &str| Package::read_manifest(
+        &serde_json::to_vec(manifest).unwrap(), Some(&semver::Version::parse(version).unwrap()),
+    );
+    manifest["host"] = json!(">=0.1.6");
+    manifest["extensions"]["views"] = json!({"demo":view});
+    assert!(check(&manifest, "0.1.6").unwrap().extensions.views["demo"].header_layout.is_some());
+    assert_eq!(check(&manifest, "0.1.5").unwrap_err().kind, "pluginHostVersion");
+    manifest["host"] = json!(">=0.1.5");
+    assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("0.1.6"));
+    manifest["host"] = json!(">=0.1.6");
+    let valid = manifest["extensions"]["views"]["demo"].clone();
+    for invalid_view in [
+        json!({"summary":["temperature","speed"],"headerLayout":{"metrics":["speed"],"status":["speed"],"icons":{}}}),
+        json!({"summary":["temperature"],"headerLayout":{"metrics":["temperature"],"status":[],"icons":{"temperature":"fan"}}}),
+        json!({"summary":["led"],"headerLayout":{"metrics":["led"],"status":[],"icons":{}}}),
+        json!({"summary":[],"headerLayout":{"metrics":[],"status":[],"icons":{}}}),
+    ] {
+        manifest["extensions"]["views"]["demo"] = invalid_view;
+        assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("headerLayout"));
     }
-    assert!(views["g87-v2-usb"].detail_page.is_none());
+    manifest["extensions"]["views"]["demo"] = valid.clone();
+    manifest["extensions"]["views"]["demo"]["productHeader"] = valid["headerLayout"].clone();
+    assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("headerLayout"));
+    manifest["extensions"]["views"]["demo"].as_object_mut().unwrap().remove("headerLayout");
+    manifest["host"] = json!(">=0.1.4");
+    assert!(check(&manifest, "0.1.5").unwrap().extensions.views["demo"].product_header.is_some());
 }
 
 #[test]

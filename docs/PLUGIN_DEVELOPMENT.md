@@ -60,6 +60,6 @@ Schema 检查字段结构。共享校验器还会核对字段引用、权限、�
 
 若看到已安装插件提示使用旧版接口，先卸载旧包，再通过商店或本地 ZIP 安装 API v2 包。核对兼容客户端版本和 ZIP 后，将 `mijia-plugin.zip` 上传至自己的 GitHub Release。 [发布与商店收录](PLUGIN_PUBLISHING.md)
 
-## 5. Windows 独立详情页
+## 5. 设备详情页
 
-可选的 `detailPage` 允许插件在 ZIP 中分发自己的详情页面，详见[独立详情页开发指南](PLUGIN_CUSTOM_DETAIL.md)。
+在 `extensions.views` 中声明型号的图片、读数、控件分组和显示条件。客户端使用内置组件绘制详情页，统一处理主题、布局、设备写入与读回。优先采用清单中的预设控件。 [详情页声明与旧包兼容](PLUGIN_CUSTOM_DETAIL.md)

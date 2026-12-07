@@ -51,7 +51,6 @@ import asset29 from './assets/mijia/library/e51041bb3490af3bbc3eab4221ef16dfc0a8
 import asset30 from './assets/mijia/library/8ef0f743dc51c52701207d53b3cc24942437bf25ffbe49267881c5a67e665670.svg?url&no-inline';
 import asset31 from './assets/mijia/library/584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae.svg?url&no-inline';
 import asset32 from './assets/mijia/library/0f2495077d4a2fec50c95637c9a612f9fbd4ae116cd9b1a83e6bfecc25ac8b4a.svg?url&no-inline';
-import asset33 from './assets/mijia/library/2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764.svg?url&no-inline';
 import asset34 from './assets/mijia/library/5877f787a34e70a737cc6f6327a4fee741aa39c3774c8822419448985c812550.svg?url&no-inline';
 import asset35 from './assets/mijia/library/d53b2550547f94e52888baeb0f266e85c89e470aefdbe18227e90935d3292c12.svg?url&no-inline';
 import asset36 from './assets/mijia/library/a9ff54ab436f439abfba25bc02af9a6cf80607742afb5f1c73b656f49879b21f.svg?url&no-inline';
@@ -306,7 +305,6 @@ export const officialIconAssets:Record<string,{url:string;member:string;sha256:s
 "speaker:next":{url:asset31,member:"main.bundle#1006883-13001/WashQQMusicNext",sha256:"584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae",size:[44,44],literal:false,captureDerived:false,rotate:0,viewBox:[12.9,12.4,19.2,19.2]},
 "speaker:previous":{url:asset31,member:"main.bundle#1006883-13001/WashQQMusicNext",sha256:"584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae",size:[44,44],literal:false,captureDerived:false,rotate:180,viewBox:[11.9,12.4,19.2,19.2]},
 "home:dropdown":{url:asset32,member:"r/a0/ao7.xml",sha256:"0f2495077d4a2fec50c95637c9a612f9fbd4ae116cd9b1a83e6bfecc25ac8b4a",size:[12,12],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
-"calendar:dropdown":{url:asset33,member:"main.bundle#1006883-10706/ArrowDown",sha256:"2ade754cdb5be690109ae207ea70736e85aa38d600ef9420318c86386c109764",size:[16,16],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
 "previous":{url:asset31,member:"main.bundle#1006883-13001/WashQQMusicNext",sha256:"584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae",size:[44,44],literal:false,captureDerived:false,rotate:180,viewBox:undefined},
 "next":{url:asset31,member:"main.bundle#1006883-13001/WashQQMusicNext",sha256:"584efa67d8698c433f6764dcfeba38eed4e3376a56eb7e7c461ea245ac27cdae",size:[44,44],literal:false,captureDerived:false,rotate:0,viewBox:undefined},
 "microphone":{url:asset34,member:"main.bundle#1006883-11747/LockMaxLiveTalk",sha256:"5877f787a34e70a737cc6f6327a4fee741aa39c3774c8822419448985c812550",size:[20,23],literal:false,captureDerived:false,rotate:0,viewBox:undefined},

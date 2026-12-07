@@ -154,7 +154,6 @@ impl Runtime {
         let app = app.clone();
         let action = action.to_owned();
         tauri::async_runtime::spawn(async move {
-            crate::tray_menu::dismiss(&app);
             let _ = Self::show_async(&app, &action).await;
         });
     }
@@ -250,9 +249,6 @@ impl Runtime {
         let Some(rt) = app.try_state::<Self>() else {
             return;
         };
-        if crate::tray_menu::event(window, event) {
-            return;
-        }
         if DetachedMonitor::is_label(window.label()) {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 rt.cancel_startup_monitor();
@@ -389,31 +385,23 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &monitor, &settings, &exit])?;
-    let builder = TrayIconBuilder::with_id("mijia-main")
+    let mut builder = TrayIconBuilder::with_id("mijia-main")
         .tooltip("米家Desktop")
+        .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "exit" => Runtime::quit(app),
             action @ ("open" | "monitor" | "settings") => Runtime::show(app, action),
             _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => Runtime::show(tray.app_handle(), "open"),
+            _ => {}
         });
-    #[cfg(not(windows))]
-    let builder = builder.menu(&menu);
-    let mut builder = builder.on_tray_icon_event(move |tray, event| match event {
-        TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } => Runtime::show(tray.app_handle(), "open"),
-        #[cfg(windows)]
-        TrayIconEvent::Click {
-            button: MouseButton::Right,
-            button_state: MouseButtonState::Up,
-            position,
-            ..
-        } => crate::tray_menu::show(tray.app_handle(), position, menu.clone()),
-        _ => {}
-    });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }

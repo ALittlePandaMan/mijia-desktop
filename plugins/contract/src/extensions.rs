@@ -3,6 +3,7 @@ use super::{
     package::{identifier, label, Kind, Manifest},
     Result,
 };
+use semver::{Op, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,6 +130,8 @@ pub struct DeviceView {
     pub summary: Vec<String>,
     pub readiness: Option<String>,
     pub sections: Vec<Section>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_layout: Option<ProductHeader>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_header: Option<ProductHeader>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,11 +327,29 @@ impl Extensions {
             {
                 return Err(invalid_view());
             }
-            if let Some(header) = &view.product_header {
+            if let Some(header) = &view.header_layout {
+                let minimum = Version::new(0, 1, 6);
+                let requires_minimum = VersionReq::parse(&m.host).is_ok_and(|requirement|
+                    requirement.comparators.iter().any(|bound|
+                        matches!(bound.op, Op::Greater | Op::GreaterEq | Op::Exact | Op::Caret | Op::Tilde)
+                        && bound.pre.is_empty()
+                        && Version::new(bound.major, bound.minor.unwrap_or(0), bound.patch.unwrap_or(0)) >= minimum));
+                if !requires_minimum {
+                    return Err(invalid("分组读数页头要求客户端 0.1.6 或更高版本。"));
+                }
+                let unique: BTreeSet<_> = header.metrics.iter().chain(&header.status).collect();
+                if view.product_header.is_some() || unique.is_empty()
+                    || unique.len() != header.metrics.len() + header.status.len() {
+                    return Err(at("headerLayout"));
+                }
+            }
+            let header = view.header_layout.as_ref().map(|header| ("headerLayout", header))
+                .or_else(|| view.product_header.as_ref().map(|header| ("productHeader", header)));
+            if let Some((field, header)) = header {
                 if header.metrics.len() > 3 || header.status.len() > 3
                     || !header.metrics.iter().chain(&header.status).all(|id| view.summary.contains(id) && find(id).is_some_and(|c| c.kind == Kind::Reading))
                     || !header.icons.iter().all(|(id, icon)| header.status.contains(id) && widget_icons().contains(icon)) {
-                    return Err(at("productHeader"));
+                    return Err(at(field));
                 }
             }
             match (&view.connection, &view.online) {
