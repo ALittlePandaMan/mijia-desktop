@@ -215,7 +215,7 @@ export function vacuumPage(o: {device: Device; state: NativeVacuumViewState | Sp
   }
 
   const dialog = (label: string, dismiss: () => void, children: HTMLElement[]) => {
-    const section = element('section','vacuum-dialog',...children);
+    const section = element('section','vacuum-dialog ui-card',...children);
     section.setAttribute('role','dialog');
     section.setAttribute('aria-modal','true');
     section.setAttribute('aria-label',label);

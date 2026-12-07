@@ -1,0 +1,5 @@
+.native-slider { --fill:0%; --slider-fill-color:var(--adjustment-fill,var(--continuous-slider-fill));
+  appearance:none; -webkit-appearance:none; display:block; width:100%; height:54px; margin:28px 0 0; border:none; border-radius:50px; background:linear-gradient(90deg,var(--slider-fill-color) var(--fill),var(--adjustment-track) var(--fill)); cursor:pointer; }
+.native-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 7px; height: 24px; margin: 0 10px; border-radius:5px; background:var(--control-thumb,#fff); box-shadow:none; }
+.native-slider::-moz-range-thumb { width: 7px; height: 24px; border:0; border-radius:5px; background:var(--control-thumb,#fff); }
+.native-slider:disabled { background:var(--adjustment-track); opacity:1; cursor:not-allowed; }

@@ -1,13 +1,12 @@
+import {element as createElement,type Child} from '../ui-kit/dom';
 import { icon, type IconName } from '../icons';
 import {quietFeedback} from './quiet-feedback';
 
-export type Child = Node | string | null | undefined | false;
+export type {Child};
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', ...children: Child[]): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
+  const node = createElement(tag,className,...children);
   quietFeedback(node);
-  for (const child of children) if (child !== null && child !== undefined && child !== false) node.append(child);
   return node;
 }
 

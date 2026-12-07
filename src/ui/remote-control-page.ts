@@ -76,7 +76,7 @@ export function remoteControlPage(p:RemotePageProps):HTMLElement{
     const pad=row('ir-direction-pad',['up','left','center','right','down']);
     pad.setAttribute('role','group');
     pad.setAttribute('aria-label','方向和确认');
-    const remote=element('section','ir-console',
+    const remote=element('section','ir-console ui-card',
       row('ir-top-row',['power','volume-down','volume-up']),
       element('div','ir-pad-area',pad),
       row('ir-bottom-row',['home','back','menu']));

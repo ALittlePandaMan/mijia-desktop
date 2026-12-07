@@ -45,7 +45,7 @@ export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;s
   }
   hero.append(wave);body.append(hero);
  if(!p.softener&&filters.length){
-  const list=element('ul','purifier-filter-card native-card');
+  const list=element('ul','purifier-filter-card native-card ui-card');
   list.setAttribute('aria-label','滤芯余量');
   filters.forEach((filter,index)=>{
    const badge=element('span','purifier-number device-function-disc',String(index+1));

@@ -1,12 +1,8 @@
-import {button} from './dom';
+import {inlineSwitch} from '../ui-kit/controls/inline-switch';
+import {cardStack} from '../ui-kit/layout/detail';
 
 export function deviceInlineSwitch(label:string,checked:boolean|undefined,change:(checked:boolean)=>void,blocked=false):HTMLButtonElement {
- const toggle=button('','device-toggle device-inline-switch',()=>change(checked!==true));
- toggle.disabled=checked===undefined||blocked;
- toggle.setAttribute('role','switch');
- toggle.setAttribute('aria-label',label);
- toggle.setAttribute('aria-checked',String(checked===true));
- return toggle;
+ return inlineSwitch({label,checked,change,blocked}).root;
 }
 
 /** Presentation-only layout roles. Existing nodes and their listeners are moved,
@@ -62,7 +58,7 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
   const children=[...parent.children];let stack:HTMLElement|undefined;
   for(const child of children){
    if(!(child instanceof HTMLElement)||!child.matches('.device-control-unit')||child.hidden){stack=undefined;continue;}
-   if(!stack){stack=document.createElement('div');stack.className='device-card-stack';parent.insertBefore(stack,child);}
+   if(!stack){stack=cardStack();parent.insertBefore(stack,child);}
    stack.append(child);
   }
  }

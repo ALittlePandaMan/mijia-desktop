@@ -48,7 +48,7 @@ function metrics(record:ScaleMeasurement,keys:readonly ScaleMetric[],className:s
     const present=value!==undefined&&Number.isFinite(value);
     if(!present&&!showMissing)continue;
     const [label,unit]=metricInfo(key);
-    const item=element('div','scale-metric',element('dt','reading-summary-label',label),
+    const item=element('div','scale-metric ui-card',element('dt','reading-summary-label',label),
       element('dd',present?'reading-summary-value':'reading-summary-value reading-unavailable',
         present?reading.format(value):missingReadingText,present&&unit?element('small','scale-unit',unit):null));
     item.dataset.scaleMetric=key;

@@ -1,0 +1,18 @@
+.native-power { --power-off-background:var(--surface-subtle,#f0f0f0); --power-on-background:var(--power-active,#558eff);
+  --power-off-icon:var(--text-secondary,#898989); --power-on-icon:var(--on-color,#fff);
+  display: grid; place-items: center; width: 45px; height: 45px; flex-shrink: 0; padding: 0; border:0; border-radius:50%; background:var(--power-off-background); color:var(--power-off-icon); }
+.native-power .icon { width: 27px; height: 27px; stroke-width: 2.5; }
+.native-power.is-on { background:var(--power-on-background); color:var(--power-on-icon); }
+.detail-power-card { display:flex; align-items:center; gap:var(--device-row-gap); min-height:var(--device-row-height); padding:16px var(--device-control-inset); }
+button.detail-power-card { text-align:start; }
+button.detail-power-card:disabled { opacity:1; }
+button.detail-power-card:disabled .native-power { opacity:.5; }
+.detail-power-card .native-power { --power-off-background:var(--power-inactive,#211d40); --power-on-background:var(--power-active,#ff743b);
+  --power-off-icon:var(--on-color,#fff); width:var(--device-function-disc); height:var(--device-function-disc); }
+.detail-power-card .native-power > .icon { width:var(--device-function-icon); height:var(--device-function-icon); }
+.detail-power-card .native-power > .icon[data-icon-name^="bath:"] { width:100%; height:100%; }
+.detail-power-card .native-power:has(> .icon[data-icon-name^="bath:"]) { background:transparent; }
+.detail-power-card .schema-control-icon { width:var(--device-function-icon); height:var(--device-function-icon); object-fit:contain; }
+.detail-power-label { color:var(--text-primary,#111); font:400 var(--device-label-size)/24px var(--app-font); overflow-wrap:anywhere; }
+.detail-power-card:is(:disabled,:has(.native-power:disabled)) .detail-power-label { color:var(--text-secondary,#969696); }
+.native-power:disabled { opacity: .5; }

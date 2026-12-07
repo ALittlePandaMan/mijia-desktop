@@ -1,15 +1,15 @@
 import {button,element} from './dom';
+import {detailHeader,detailPage} from '../ui-kit/layout/detail';
 
 export function deviceDetailHeader(name:string,back:()=>void,backLabel:string,backFocusKey='device-opening-back'):HTMLElement {
   const cancel=button('','page-icon-button',back,'back');
   cancel.setAttribute('aria-label',backLabel);
   cancel.dataset.focusKey=backFocusKey;
-  return element('header','device-page-header',cancel,element('div','device-page-title',element('h2','',name)));
+  return detailHeader(cancel,name);
 }
 
 function detailStatusStage(name:string,back:()=>void,backLabel:string,content:HTMLElement,loading:boolean,backFocusKey?:string):HTMLElement {
-  const page=element('section',loading?'device-page device-page-loading device-page-opening':'device-page',
-    deviceDetailHeader(name,back,backLabel,backFocusKey),element('div','device-page-scroll',content));
+  const page=detailPage(loading?'device-page-loading device-page-opening':'',deviceDetailHeader(name,back,backLabel,backFocusKey),content);
   page.setAttribute('aria-label',name);
   return element('div','device-stage',page);
 }

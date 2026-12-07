@@ -9,14 +9,14 @@
 .doorbell-day{aspect-ratio:1;min-width:0;border:0;border-radius:50%;background:transparent;color:var(--text-primary,#111);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:4px 0 0}
 .doorbell-day>span{font-size:12px;line-height:18px;font-weight:400}.doorbell-day>strong{font-size:16px;line-height:22px;font-weight:600}
 .doorbell-day[aria-pressed=true]{background:var(--surface-disabled,#eaeaea)}.doorbell-day:disabled{color:var(--text-secondary,#999);cursor:default;opacity:1}
-.doorbell-live-entry{display:flex;align-items:center;gap:16px;width:100%;height:92px;border:0;border-radius:16px;background:var(--surface-card,#fff);text-align:left;padding:0 17px;color:var(--text-primary,#111)}
+.doorbell-live-entry{--ui-card-radius:16px;--ui-card-padding:0 17px;display:flex;align-items:center;gap:16px;width:100%;height:92px;border:0;border-radius:var(--ui-card-radius);background:var(--surface-card,#fff);text-align:left;padding:var(--ui-card-padding);color:var(--text-primary,#111)}
 .doorbell-live-entry>.icon{width:30px;height:30px;flex:none}.doorbell-live-entry>div{display:flex;flex-direction:column;gap:4px;min-width:0}
 .doorbell-live-entry strong{font-size:15px;line-height:22px;font-weight:600}.doorbell-live-entry span{font-size:13px;line-height:19px;font-weight:400;color:var(--text-secondary,#7f7f7f)}
 .doorbell-filter{position:relative;display:flex;align-items:center;gap:4px;height:46px;padding:0 10px;color:var(--text-secondary,#8c93b0);width:max-content}
 .doorbell-filter .dropdown-select{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:10px 0;cursor:pointer;max-width:180px;gap:6px}
 .doorbell-filter .dropdown-chevron{width:11px;height:11px}
 .doorbell-event-list{display:flex;flex-direction:column;gap:8px;min-width:0}
-.doorbell-event{display:flex;align-items:center;gap:13px;height:88px;border:0;border-radius:12px;background:var(--surface-card,#fff);text-align:left;padding:0 12px 0 18px;color:var(--text-primary,#111);font:inherit}
+.doorbell-event{--ui-card-radius:12px;--ui-card-padding:0 12px 0 18px;display:flex;align-items:center;gap:13px;height:88px;border:0;border-radius:var(--ui-card-radius);background:var(--surface-card,#fff);text-align:left;padding:var(--ui-card-padding);color:var(--text-primary,#111);font:inherit}
 .doorbell-event:disabled{opacity:1;cursor:default}.doorbell-event>.icon{width:30px;height:30px;flex:none}
 .doorbell-event-copy{flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:2px;min-width:0;margin-right:8px}
 .doorbell-event-copy strong{font-size:16px;line-height:22px;font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}

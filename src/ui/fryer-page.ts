@@ -110,7 +110,7 @@ export function fryerPage(p:Props):HTMLElement {
   if(r&&fryerActive(r.status)){
    const task=button('','fryer-task',()=>open(r.mode));task.disabled=!fryerMode(r.mode);task.append(element('span','fryer-task-icon',icon('clock')),element('span','fryer-task-copy',element('strong','',`${fryerMode(r.mode)?.label??'当前任务'}${fryerStatus(r)}`),element('small','',taskTime(r))),icon('chevron'));body.append(task);
   }
-  const card=element('section','fryer-modes');card.append(element('p','fryer-section-title','设备上的模式'));
+  const card=element('section','fryer-modes ui-card');card.append(element('p','fryer-section-title','设备上的模式'));
   const grid=element('div','fryer-mode-grid');for(const mode of fryerModes){const b=button('','fryer-mode',()=>open(mode.mode));b.dataset.mode=String(mode.mode);b.append(fryerModeArtwork(mode.mode,'icon'),element('span','',mode.label));grid.append(b);}card.append(grid);
   body.append(card);return stage;
  }
@@ -118,7 +118,7 @@ export function fryerPage(p:Props):HTMLElement {
  const running=current&&r;
  const art=running&&(fryerCooking(r.status)||[2,9].includes(r.status))?cookingBubbles(p.state,fryerCooking(r.status)):fryerModeArtwork(m.mode,'image');
  body.append(fryerDetailHero(art,running?fryerStatus(r):`大约需要 ${draft.minutes} 分钟`,running?taskTime(r):undefined));
- const fields=element('section','fryer-fields');
+ const fields=element('section','fryer-fields ui-card');
  const normalized=(patch:Partial<FryerDraft>)=>{const next={...draft,...patch},max=fryerRange(m,next.temperature).minutes[1];next.minutes=Math.min(max,next.minutes);if(next.temperature<=80||!m.keepWarm||!r?.autoKeepWarm)next.keepWarm=false;return next;};
  const edit=(patch:Partial<FryerDraft>)=>{const next=normalized(patch);
   if(fryerSettingsProblem(next,current?r:undefined))return;

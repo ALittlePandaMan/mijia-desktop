@@ -15,7 +15,7 @@ export function powerReading(panel:DevicePanel|undefined):{value:number|null;sou
   return {value:prop?.unit==='watt'&&typeof reading.value==='number'&&Number.isFinite(reading.value)&&reading.value>=0?reading.value/outletPowerDivisor(panel?.model??''):null,source:reading.source==='reported'&&prop?`功率为云端记录 · ${reportedTime(prop)}`:reading.source==='live'?'功率为本次直接读取':undefined};
 }
 export function energyEntrance(report:EnergyReport|undefined,panel:DevicePanel|undefined,hasHistory:boolean,loading:boolean,readingsOnly=false):HTMLElement {
-  const power=powerReading(panel),card=element('section','native-card outlet-energy-card reading-summary-card device-control-unit');
+  const power=powerReading(panel),card=element('section','native-card outlet-energy-card reading-summary-card device-control-unit ui-card');
   card.setAttribute('aria-label','用电信息');
   const consumption=meterProperty(panel,'power-consumption');
   const powerProperty=meterProperty(panel,'electric-power'),powerMetric=boundMetric(metric(power.value,'当前功率(W)'),powerProperty);

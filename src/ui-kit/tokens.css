@@ -1,0 +1,54 @@
+:root {
+  --surface: #fff; --text: #171717; --secondary: #777; --border: #e8e8e8;
+  --radius-small: 8px; --radius-card: 14px; --radius-dialog: 18px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px;
+  --shadow-float: 0 8px 30px #18374c30;
+  --motion-fast: 130ms; --motion-medium: 190ms; --motion-page: 220ms;
+  --ease-feedback: cubic-bezier(.2,.7,.2,1); --ease-enter: cubic-bezier(.2,.8,.2,1);
+  --focus-ring: #50c0df;
+  --drop-preview-border: #2464d8;
+  --on-color: #fff; --control-thumb: #fff;
+  --adjustment-accent: #558eff; --adjustment-track: #f4f4f4;
+  --continuous-slider-fill: #ffbc39;
+  --chart-text: #999; --chart-grid: #ededed; --chart-tip: #fff;
+}
+:root[data-theme="dark"] {
+  --surface: #202427; --text: #edf0f2; --secondary: #adb5bb; --border: #363c40;
+  --surface-page: #141719; --surface-card: #202427; --surface-raised: #2a2f33;
+  --surface-subtle: #2b3034; --surface-input: #191d20; --surface-hover: #353c41;
+  --surface-disabled: #3a4146; --surface-selected: #214959; --surface-tint: #24323c;
+  --adjustment-track: var(--surface-disabled);
+  --text-primary: #edf0f2; --text-secondary: #adb5bb; --text-muted: #99a3ab;
+  --border-subtle: #363c40; --status-error: #ff8c85; --status-error-bg: #3d2627;
+  --drop-preview-border: #7baaff;
+  --shadow-float: 0 8px 30px #0008;
+  --chart-text: #adb5bb; --chart-grid: #3c4349; --chart-tip: #2a2f33;
+  --home-background: radial-gradient(ellipse at 15% 95%,#183d4e,transparent 55%),linear-gradient(135deg,#142d40,#1b3b50 52%,#21434e);
+  --washer-background: linear-gradient(#1e4176 0,#233b59 26%,#141719 44%);
+  --sensor-background: linear-gradient(#163e6f,#203a50);
+  --curtain-background: linear-gradient(#073965,#15557c 62%,#246681);
+  --airer-background: linear-gradient(#26364d,#141719);
+  --fridge-sky: #2a3245;
+  --purifier-background: linear-gradient(#243947,#23333e 65%,#141719);
+  --bath-hot-background: linear-gradient(#703d13,#49321f 43%,#29241e);
+  --bath-cold-background: linear-gradient(#154b50,#243e40 50%,#202e30);
+  --ceiling-background: linear-gradient(#214b7e,#223c58 50%,#213a52);
+  --home-card: #232e36ed; --home-card-offline: #202a31d9;
+  --disabled-veil: #141719b3;
+  --water-layer-0: #324957; --water-layer-1: #2b4252; --water-layer-2: #243947;
+  --muted: #adb5bb; --line: #363c40;
+  --status-warning: #e5c576; --status-warning-bg: #393322;
+  --status-success: #69d5ab; --status-success-bg: #20382f;
+}
+:root {
+ --device-gap:14px; --device-edge:14px; --device-section-gap:24px;
+ --device-control-inset:23px; --device-text-row-height:64px; --device-row-height:80px; --device-row-gap:16px;
+ --device-function-disc:45px; --device-function-icon:26px; --device-arrow:16px;
+ --adjustment-card-inset:15px; --adjustment-card-padding:19px var(--adjustment-card-inset) 15px; --device-track-height:44px; --device-slider-gap:25px;
+ --device-option-disc:54px; --device-option-icon:28px; --device-option-gap:10px;
+ --device-setting-height:var(--device-text-row-height); --device-action-height:48px;
+ --device-action-accent:#0ad2c7; --device-action-disabled-bg:#abf0ec;
+ --device-action-ink:#fff; --media-button-size:44px;
+}
+:root { --app-font:"MiSans", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; --device-card-radius:var(--radius-card); --device-dialog-radius:var(--radius-dialog); --device-option-radius:var(--radius-small); --device-title-size:18px; --device-label-size:16px; --device-header-height:56px; --device-description-size:14px; --device-aux-size:12px; --device-state-size:48px; }
+:root { --card-inactive-ink:rgb(137,137,137); --card-inactive-bg:rgb(204,216,225); --mode-accent:var(--adjustment-accent); --mode-card-inset:15px; }

@@ -1,0 +1,32 @@
+.device-page { position:relative; display:flex; flex-direction:column; width:100%; max-width:100%; min-height:0; height:100%; overflow:hidden; container-type:inline-size; color:var(--text-primary,#101010); background:var(--surface-page,#f7f7f7); }
+/* Scale text, artwork, controls and spacing together. A 405px page retains
+   the reference size; the gentler scale caps at 1.75 for larger dialogs. */
+@supports (zoom:clamp(1,calc(.4 + 100cqw / 675px),1.75)) {
+  .device-page { --device-content-zoom:clamp(1,calc(.4 + 100cqw / 675px),1.75); }
+  .device-page > :where(:not(.device-action-footer)) { zoom:var(--device-content-zoom); }
+  /* Cooking actions also appear inside the scaled scrolling content. */
+  .page-fryer > .device-page-scroll .device-action-footer { zoom:calc(1 / var(--device-content-zoom)); }
+}
+.device-page:focus { outline:none; }
+.device-page-header { position: relative; z-index: 3; flex: 0 0 var(--device-header-height); display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; padding: 0 16px 0 20px; height:var(--device-header-height); min-height:var(--device-header-height); background:transparent; }
+.page-icon-button { display: grid; place-items: center; place-content: center; flex-shrink: 0; width: 40px; height: 40px; padding: 0; border:0; border-radius:50%; background:transparent; color:inherit; }
+.page-icon-button:hover { background:#00000006; }
+.page-icon-button .icon { width: 24px; height: 24px; stroke-width: 1.35; }
+.device-page-title { position:relative; align-self: center; text-align: center; min-width: 0; }
+.device-page-title h2 { font-size:var(--device-title-size); font-weight: 400; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device-page-title p { position:absolute; top:100%; left:0; right:0; color:inherit; font-size: var(--device-description-size); line-height: 1.1; opacity: .6; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.device-page-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.device-page-scroll::-webkit-scrollbar { display: none; }
+:where(.ui-card, .native-card) {
+  background:var(--ui-card-bg,var(--surface-card,#fff));
+  border-radius:var(--ui-card-radius,var(--device-card-radius));
+  padding:var(--ui-card-padding,revert);
+  color:var(--ui-card-ink,var(--text-primary,#111));
+}
+.native-card { display:block; position:relative; border:0; }
+.native-card:where(button) { color:var(--ui-card-ink,var(--text-primary,#111)); }
+.device-action-footer { flex:none; display:flex; align-items:stretch; gap:var(--device-gap); padding:14px var(--device-control-inset); }
+.device-action-footer > button { flex:1 1 0; min-width:0; min-height:var(--device-action-height); padding:9px 16px; border:0; border-radius:999px; background:var(--surface-raised,#f5f5f5); color:var(--text-primary,#555); font:400 var(--device-label-size)/1.5 var(--app-font); overflow-wrap:anywhere; }
+.device-action-footer > .primary { background:var(--device-action-accent); color:var(--device-action-ink); }
+.device-action-footer > button:disabled { opacity:.45; }
+.device-action-footer > .primary:disabled { background:var(--device-action-disabled-bg); opacity:1; }

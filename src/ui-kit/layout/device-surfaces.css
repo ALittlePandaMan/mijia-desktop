@@ -1,0 +1,62 @@
+.device-page.device-surfaces .device-controls-region { padding-inline:var(--device-edge); padding-bottom:var(--device-edge); }
+.device-page.device-surfaces .device-controls-region:not(.device-backdrop-offset) { padding-top:0; }
+.device-page.device-surfaces .device-nested-region { padding-inline:0; padding-bottom:0; }
+.device-page.device-surfaces .device-card-stack { display:flex; flex-direction:column; gap:var(--device-gap); min-width:0; padding-top:var(--device-edge); padding-bottom:0; }
+.device-page.device-surfaces .device-section-title { margin:var(--device-section-gap) 0 0; padding:0; line-height:24px; }
+.device-page.device-surfaces .device-controls-region > .device-card-stack:last-child { padding-bottom:0; }
+.device-page.device-surfaces .device-card-stack .device-card-stack { padding:0; }
+.device-page.device-surfaces .device-card-stack:not(:has(> :not([hidden]))) { display:none; }
+.device-page.device-surfaces .device-control-unit { min-width:0; max-width:100%; margin-block:0; flex-shrink:0; }
+.device-page.device-surfaces .device-control-unit.control-off::after { border-radius:inherit; }
+.device-page.device-surfaces .device-card-stack > .device-control-unit { width:100%; margin:0; border-radius:var(--device-card-radius); }
+.device-page.device-surfaces .detail-power-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--device-gap); align-items:stretch; }
+.device-page.device-surfaces .detail-power-row:has(> :only-child) { grid-template-columns:minmax(0,1fr); }
+.device-page.device-surfaces .detail-power-row > * { width:100%; height:auto; margin:0; }
+.device-page.device-surfaces .daily-actions { gap:var(--device-gap); }
+.device-page.device-surfaces .device-row-card { display:flex; align-items:center; gap:var(--device-row-gap); min-height:var(--device-row-height); height:auto; padding:16px var(--device-control-inset); font-size:var(--device-label-size); line-height:24px; font-weight:400; text-align:left; }
+.device-page.device-surfaces [data-surface-row="text"] { min-height:var(--device-text-row-height); }
+.device-page.device-surfaces :is([data-surface-row="icon"],[data-surface-row="two-line"]) { min-height:var(--device-row-height); }
+.device-page.device-surfaces .device-list-row { display:flex; align-items:center; gap:var(--device-row-gap); height:auto; padding-block:14px; font-size:var(--device-label-size); line-height:24px; }
+.device-page.device-surfaces .device-row-inset { padding-inline:var(--device-control-inset); }
+.device-page.device-surfaces .device-row-copy { min-width:0; flex:1; overflow-wrap:anywhere; }
+.device-page.device-surfaces .device-row-copy > strong { display:block; font-size:var(--device-label-size); line-height:24px; font-weight:400; }
+.device-page.device-surfaces .device-row-copy > span { display:block; margin-top:2px; font-size:var(--device-description-size); line-height:20px; }
+.device-page.device-surfaces .device-row-card > :where(span,div,strong) { min-width:0; overflow-wrap:anywhere; }
+.device-page.device-surfaces .device-row-card > .icon { flex-shrink:0; }
+.device-page.device-surfaces .device-function-disc { flex:none; width:var(--device-function-disc); height:var(--device-function-disc); padding:0; margin:0; display:grid; place-items:center; }
+.device-page.device-surfaces .device-function-disc :is(.icon,svg) { width:var(--device-function-icon); height:var(--device-function-icon); stroke-width:2; }
+.device-page.device-surfaces .device-row-card > .icon:last-child:not(:first-child) { width:var(--device-arrow); height:var(--device-arrow); padding:0; margin-left:auto; }
+.native-card:is(.air-temperature-card,.device-slider-card,.light-color-card) { min-height:128px; padding:var(--adjustment-card-padding); }
+.device-page.device-surfaces .native-slider-heading { min-height:19px; margin:0; }
+.device-page.device-surfaces .native-slider { margin:var(--device-slider-gap) 0 0; }
+.device-page.device-surfaces .native-slider:not(.round-thumb-slider) { height:var(--device-track-height); border-radius:50px; }
+.device-page.device-surfaces .brightness-track { height:var(--device-track-height); margin-top:var(--device-slider-gap); }
+.device-page.device-surfaces :is(.brightness-track,.illumination-track) .native-slider { margin:0; }
+.device-page.device-surfaces .native-slider:not(.brightness-slider,.round-thumb-slider)::-webkit-slider-thumb { box-sizing:border-box; width:7px; height:24px; margin:0 10px; border:0; border-radius:5px; }
+.device-page.device-surfaces .native-slider:not(.brightness-slider,.round-thumb-slider)::-moz-range-thumb { box-sizing:border-box; width:7px; height:24px; border:0; border-radius:5px; }
+.device-page.device-surfaces .device-option { gap:var(--device-option-gap); min-width:0; font-size:var(--device-description-size); }
+.device-page.device-surfaces .device-setting-row { min-height:var(--device-setting-height); height:auto; padding-block:14px; gap:var(--device-row-gap); font-size:var(--device-label-size); line-height:24px; }
+.device-page.device-surfaces .device-toggle { position:relative; display:block; flex:none; box-sizing:border-box; width:44px; height:24px; padding:0; border:0; border-radius:24px; }
+.device-page.device-surfaces .device-toggle::before { content:''; position:absolute; left:4px; top:4px; width:16px; height:16px; margin:0; border-radius:50%; background:var(--control-thumb,#fff); transform:none; }
+.device-page.device-surfaces .device-toggle::after { display:none; }
+.device-page.device-surfaces .device-toggle:is(.checked,.selected,.enabled,[aria-checked=true])::before,
+.device-page.device-surfaces [aria-checked=true] > .device-toggle::before { left:24px; transform:none; }
+.device-page.device-surfaces button.device-toggle::after { display:block; content:''; position:absolute; inset:-10px 0; background:transparent; }
+.device-page.device-surfaces .device-inline-switch { background:var(--surface-disabled,#e5e5e5); }
+.device-page.device-surfaces .device-inline-switch[aria-checked=true] { background:var(--adjustment-accent); }
+.device-page.device-surfaces .device-inline-switch:disabled { opacity:.45; }
+.device-page.device-surfaces .device-setting-row[role=switch] { min-height:var(--device-setting-height); }
+.device-page.device-surfaces :is(.device-setting-row,.device-list-row)[data-surface-row="two-line"] { min-height:var(--device-row-height); }
+.device-page.device-surfaces .device-row-card[data-surface-row="text"] { min-height:var(--device-text-row-height); }
+.device-page.device-surfaces :is([role=dialog] footer,.confirm-actions,.washer-runtime-confirm-actions) button { min-height:var(--device-action-height); height:auto; font-size:var(--device-label-size); }
+.device-page.device-surfaces [hidden] { display:none!important; }
+.device-page.device-surfaces .router-menu { display:block; }
+.device-page.device-surfaces .router-menu-row > .icon,
+.device-page.device-surfaces .purifier-other-functions > .icon { flex:none; width:var(--device-arrow); height:var(--device-arrow); }
+.device-page.device-surfaces .device-action { min-height:var(--device-action-height); height:auto; font-size:var(--device-label-size); line-height:24px; }
+/* The scroll region owns the final inset; terminal actions must not add a
+   second bottom margin after their visible content. */
+.device-page.device-surfaces :is(.purifier-pipeline-control,.purifier-settings-list,.router-wifi-save):last-child { margin-bottom:0; }
+/* These original plugin families keep their artwork and accent, while their
+   content surfaces use the same desktop spacing and text hierarchy. */
+.device-page.device-surfaces :is(.bath-cards,.ceiling-cards) { padding:0 var(--device-edge) var(--device-edge); }

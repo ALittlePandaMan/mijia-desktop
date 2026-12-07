@@ -1,3 +1,4 @@
+import {segmentedTabs} from '../ui-kit/controls/segmented-tabs';
 import { coercePropertyInput } from '../logic';
 import { validRange } from '../device-capabilities';
 import {
@@ -7,7 +8,7 @@ import {
 import { controlReason, numericValue } from '../panel-layout';
 import type { Property } from '../types';
 import type { ControlEnvironment } from './controls';
-import { button, element } from './dom';
+import { element } from './dom';
 import { controlHeading } from './control-heading';
 import { setRangeReadout } from './adjustment-surfaces';
 
@@ -69,8 +70,6 @@ export function renderLightColor(props: LightColorProps, env: Environment): HTML
     card.replaceChildren(...(props.heading==='temperature-only'&&tab==='color'?[]:[heading.root]));
 
     if (hasColor && hasTemperature) {
-      const tabs = element('div', 'light-color-tabs');
-      tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '灯光颜色');
       const select=(choice:LightColorTab,focus:boolean)=>{
         if(tab===choice||!card.isConnected)return;
         tab=choice;props.selectTab?.(choice);
@@ -78,21 +77,10 @@ export function renderLightColor(props: LightColorProps, env: Environment): HTML
         draw();
         if(focus)card.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({preventScroll:true});
       };
-      for (const [choice, label] of [['temperature', '色温'], ['color', '颜色']] as const) {
-        const control = button(label, `light-color-tab${tab === choice ? ' selected' : ''}`, () => {
-          if(!control.disabled)select(choice,document.activeElement===control);
-        });
-        control.setAttribute('role', 'tab'); control.setAttribute('aria-selected', String(tab === choice));
-        control.tabIndex=tab===choice?0:-1;
-        control.disabled = !!props.disabledReason || !env.device.online || env.busy;
-        control.addEventListener('keydown',event=>{
-          if(control.disabled||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-          event.preventDefault();
-          select(event.key==='Home'?'temperature':event.key==='End'?'color':choice==='color'?'temperature':'color',true);
-        });
-        tabs.append(control);
-      }
-      card.append(tabs);
+      const tabs=segmentedTabs<LightColorTab>([['temperature','色温'],['color','颜色']],'灯光颜色','light-color-tabs','light-color-tab',{
+        value:tab,disabled:!!props.disabledReason||!env.device.online||env.busy,select,
+      });
+      card.append(tabs.root);
     }
 
     if (tab === 'temperature') {

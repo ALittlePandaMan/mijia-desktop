@@ -183,7 +183,7 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
       const tile=button('','fryer-mode',()=>p.select({mode:mode.value}));
       tile.append(glyph(mode,index,'icon'),element('span','',mode.label));grid.append(tile);
     }
-    if(grid.childElementCount)body.append(element('section','fryer-modes',element('p','fryer-section-title','设备上的模式'),grid));
+    if(grid.childElementCount)body.append(element('section','fryer-modes ui-card',element('p','fryer-section-title','设备上的模式'),grid));
     if(oven&&(state.power||!grid.childElementCount)){
       const cards=element('div','device-card-stack fryer-overview-controls');
       if(state.power)cards.append(p.control({name:'Power',props:{...state.power,locked:p.busy,label:'电源',openLabel:'开启',closeLabel:'关闭'}}));
@@ -209,12 +209,12 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
       :selected?.label??(state.phase?phaseLabels[state.phase]:undefined);
     body.append(fryerDetailHero(art,headline,running?remaining:undefined));
     if(running&&state.temperature!=null&&Number.isFinite(state.temperature)){
-      body.append(element('section','fryer-fields',element('div','fryer-field',element('span','','当前温度'),
+      body.append(element('section','fryer-fields ui-card',element('div','fryer-field',element('span','','当前温度'),
         element('span','fryer-field-value',`${state.temperature}℃`))));
     }
     const disabled=p.busy||!p.device.online||!!p.device.sharedReadOnly;
     if(standard&&(selected||running)){
-      const settings=element('section','fryer-fields');
+      const settings=element('section','fryer-fields ui-card');
       const locked=disabled||state.phase!=='ready';
       const unavailable=(property:Property)=>locked||!!controlReason(property,p.device.online,p.busy);
       if(state.warm){

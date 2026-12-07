@@ -32,6 +32,8 @@ import {listen} from '@tauri-apps/api/event';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import {deviceSurfaces} from './ui/device-surfaces';
+import {destroyComponents,retainComponents} from './ui-kit/component-tree';
+import {pluginDigest} from './plugin-extensions';
 import type {CameraPlayer} from './camera-page';
 import {cameraPageEligible} from './camera-eligibility';
 import {loginPage} from './ui/login-page';
@@ -595,6 +597,7 @@ export class App {
   private energyEpoch=0;
   private energyReadAt=0;
   private renderedContext: DeviceContext | undefined;
+  private renderedComponentScope?:string;
   private renderedHomeId='';
   private panelNotice: Notice | undefined;
   private panelEpoch = 0;
@@ -1138,11 +1141,18 @@ export class App {
       this.root.querySelector('.app-shell > .device-stage .device-page-opening'))return;
     // Keep the native pointer owner mounted while reads or metadata resolve.
     // A close, account/home change or action dialog must still replace it.
-    const previousPeripheral=this.root.querySelector<HTMLElement>('.app-shell > .peripheral-stage');
-    const keepPeripheral=!!this.pluginDeviceId&&previousPeripheral?.dataset.peripheralEndpoint===this.pluginDeviceId&&
-      this.plugins.endpoints.some(endpoint=>endpoint.id===this.pluginDeviceId);
-    if(!this.settingsOpen&&!this.accountOpen&&
-      (keepPeripheral||this.context&&sameContext(this.renderedContext,this.context))&&this.root.querySelector('.device-page [data-interacting="true"]'))return;
+    const previousStage=this.root.querySelector<HTMLElement>('.app-shell > .device-stage');
+    const peripheral=this.pluginDeviceId&&!this.settingsOpen&&!this.accountOpen?
+      this.plugins.endpoints.find(endpoint=>endpoint.id===this.pluginDeviceId):undefined;
+    const owner=peripheral&&this.plugins.enabledPlugins.find(plugin=>plugin.manifest.id===peripheral.pluginId);
+    const peripheralView=owner&&peripheral?peripheralModel(owner,peripheral):undefined;
+    const identity=[this.session?.region,this.session?.userId,this.selectedHomeId];
+    const deviceScope=this.settingsOpen||this.accountOpen||this.starting?undefined:
+      owner&&peripheral&&peripheralView?JSON.stringify([...identity,owner.manifest.id,pluginDigest(owner),peripheral.id]):
+      this.session?.loggedIn&&this.context?JSON.stringify([...identity,this.context.homeId,this.context.generation,this.context.did]):undefined;
+    const keepDevice=!!deviceScope&&this.renderedComponentScope===deviceScope;
+    const keepPeripheral=keepDevice&&!!peripheralView;
+    if(keepDevice&&previousStage?.querySelector('.device-page [data-interacting="true"]'))return;
     if(this.scenePicker?.open){this.deferredRender=true;return;}
     const arranging=this.arrangement;
     if(arranging&&this.arrangementIsCurrent(arranging)&&!this.context&&!this.settingsOpen&&!this.accountOpen){
@@ -1174,29 +1184,34 @@ export class App {
     this.roomsScrollLeft=roomsScroll;
     if(this.renderedHomeId!==this.selectedHomeId)this.cardPress.clear();
     this.renderedHomeId=this.selectedHomeId;
+    const previousHistoryKey=this.renderedHistoryKey;
     this.renderedHistoryKey = historyKey;
     setCurveMotionScope(`${this.context?.homeId??''}/${this.context?.did??''}/${historyKey}`);
     this.renderedContext = this.context ? { ...this.context } : undefined;
     disposeHistoryCharts();
-    const previousStage=this.root.querySelector('.app-shell > .device-stage');
     const devicesOpen=this.deviceRoomOpen&&!this.settingsOpen&&!this.accountOpen;
-    const peripheral=this.pluginDeviceId&&!this.settingsOpen&&!this.accountOpen?
-      this.plugins.endpoints.find(endpoint=>endpoint.id===this.pluginDeviceId):undefined;
-    const owner=peripheral&&this.plugins.enabledPlugins.find(plugin=>plugin.manifest.id===peripheral.pluginId);
-    const peripheralView=owner&&peripheral?peripheralModel(owner,peripheral):undefined;
+    const reuseControls=keepDevice&&previousHistoryKey===historyKey;
+    this.renderedComponentScope=deviceScope;
+    const updateComponents=(next?:HTMLElement)=>{
+      if(!previousStage)return;
+      if(reuseControls&&next)retainComponents(previousStage,next);
+      else destroyComponents(previousStage);
+    };
     const createDeviceStage=()=>{const next=this.renderDrawer(keepFocus&&deviceOnly?previousStage as HTMLElement|null:undefined);if(keepFocus&&previousStage&&next!==previousStage)preserveDeviceArtwork(previousStage,next);return next;};
     if((deviceOnly||!!this.currentDevice()&&cameraPageEligible(this.currentDevice()!))&&previousStage&&this.context&&this.session?.loggedIn&&!this.accountOpen){
-      const nextStage=createDeviceStage();if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
+      const nextStage=createDeviceStage();updateComponents(nextStage);if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
      }else{
      this.resourceInventoryPending=undefined;
      this.root.replaceChildren();
-    if (this.starting) { this.root.append(deviceLoading('米家',true)); return; }
-    if (!this.session?.loggedIn&&!devicesOpen) {this.root.append(this.settingsOpen?this.renderWorkspace():this.renderLogin());if(this.settingsOpen)restoreSettingsView(this.root,this.settingsView); return; }
+    if (this.starting) { updateComponents(); this.root.append(deviceLoading('米家',true)); return; }
+    if (!this.session?.loggedIn&&!devicesOpen) {updateComponents();this.root.append(this.settingsOpen?this.renderWorkspace():this.renderLogin());if(this.settingsOpen)restoreSettingsView(this.root,this.settingsView); return; }
     const showDevice=!!this.context||!!peripheralView;
     const shell = element('div', `app-shell${showDevice ? ' has-device-page' : ''}`, this.renderWorkspace());
-    if(owner&&peripheral&&peripheralView){
-      shell.append(peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render()));
-    }else if(this.context)shell.append(createDeviceStage());
+    const nextStage=owner&&peripheral&&peripheralView
+      ?peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render())
+      :this.context?createDeviceStage():undefined;
+    updateComponents(nextStage);
+    if(nextStage)shell.append(nextStage);
     this.root.append(shell);
     // Resolve connected grid tracks before restoring scroll. A later change
     // from the initial single column makes browser scroll anchoring move home.

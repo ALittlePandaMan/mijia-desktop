@@ -1,6 +1,6 @@
 /* The television and learned IPTV remote share the original MIOT geometry. */
 .page-ir-remote .ir-remote-content{display:flex;flex-direction:column;gap:14px;padding:0 var(--device-edge,14px) var(--device-edge,14px)}
-.page-ir-remote .ir-console{display:grid;grid-template-rows:54px auto 54px;gap:24px;flex:1 0 auto;min-height:420px;padding:28px 22px 22px;border-radius:var(--device-card-radius,14px);background:var(--surface-card,#fff)}
+.page-ir-remote .ir-console{display:grid;grid-template-rows:54px auto 54px;gap:24px;flex:1 0 auto;min-height:420px;--ui-card-padding:28px 22px 22px;--ui-card-ink:currentColor}
 .page-ir-remote .ir-top-row,.page-ir-remote .ir-bottom-row{display:grid;grid-template-columns:54px minmax(54px,1fr) 54px;align-items:center;gap:12px}
 .page-ir-remote .ir-top-row>.ir-key:nth-child(2){justify-self:center}
 .page-ir-remote .ir-key{position:relative;display:flex;align-items:center;justify-content:center;width:54px;height:54px;min-width:0;min-height:0;padding:0;gap:0;border:0;border-radius:50%;background:var(--surface-page,#f7f7f7);color:var(--text-secondary,#898989);font-size:var(--device-description-size,14px);font-weight:400;touch-action:manipulation;-webkit-user-select:none;user-select:none}

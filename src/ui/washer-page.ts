@@ -28,7 +28,7 @@ export function washerGlyph(name:string):HTMLElement {
  return span;
 }
 export function washerStatusCard(title:string,description:string,state:string,open?:()=>void):HTMLElement{
- const card=open?button('','washer-home-status',open):element('div','washer-home-status');
+ const card=open?button('','washer-home-status ui-card',open):element('div','washer-home-status ui-card');
  if(open)card.dataset.focusKey='washer-runtime-entry';
  const glyph=state==='paused'?'WashStatusCardPause':state==='completed'?'WashCompleted':state==='delay'?'WashDelayTimeBlue':'WashStatusCardDoing';
  card.append(element('span','washer-home-status-icon',officialIcon('std:'+glyph)),
@@ -43,7 +43,7 @@ function washerProgramTile(tile:WasherProgramTile,list=false):HTMLButtonElement{
  return item;
 }
 export function washerProgramGrid(tiles:WasherProgramTile[],more:()=>void,locked:boolean):HTMLElement{
- const grid=element('section','native-card washer-program-grid'),hasMore=tiles.length>6;
+ const grid=element('section','native-card washer-program-grid ui-card'),hasMore=tiles.length>6;
  for(const tile of hasMore?tiles.slice(0,5):tiles)grid.append(washerProgramTile(tile));
  if(hasMore){
   const item=washerProgramTile({name:'more',title:'更多',glyph:'more',select:more,disabled:locked});
