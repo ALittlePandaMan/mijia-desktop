@@ -34,8 +34,7 @@
 
 ## 离线验证
 
-使用 `scripts/check-ui-kit-geometry.mjs capture` 从基线采集数据，再使用 `compare` 比对。两个指令都需要指定工作树外的 JSON 路径。数据来自相同的离线夹具，覆盖浅色、深色以及 1280×900、480×780 两种窗口尺寸。基线 `src/style.css` 为 121,756 字节，提取共享规则后为 113,433 字节，按 Git 的 LF 格式计量。
-
+使用 `scripts/check-ui-kit-geometry.mjs capture` 从基线采集数据，再使用 `compare` 比对。两个指令都需要指定工作树外的 JSON 路径。数据来自相同的离线夹具，覆盖浅色、深色以及 1280×900、480×780 两种窗口尺寸。第一阶段将 `src/style.css` 从 121,756 字节缩减到 113,433 字节，按 Git 的 LF 格式计量。
 
 ## 设置和设备交互控件
 
@@ -56,4 +55,4 @@
 | `--ui-checkbox-size`、`--ui-checkbox-radius`、`--ui-checkbox-accent`、`--ui-checkbox-glyph` | 复选框尺寸、圆角、勾选颜色和图标资源 |
 | `--ui-status-dot-size` | 状态圆点尺寸，默认 5 px |
 
-旧页面的 `src/ui/dropdown.ts` 继续传入原版米家箭头。`dialog-dismiss`、`dialog-focus` 和 `purifier-wheel` 的原有导入路径继续可用。页面代码负责保存和确认，弹窗与选择器负责交互和焦点。运行几何检查时设 `MIJIA_UI_KIT_V2=1` 可包含空气炸锅、洗衣机和设置控件夹具，并生成有意的尺寸变化清单。
+旧页面的 `src/ui/dropdown.ts` 继续传入原版米家箭头。`dialog-dismiss`、`dialog-focus` 和 `purifier-wheel` 的原有导入路径继续可用。页面代码负责保存和确认，弹窗与选择器负责交互和焦点。要比较第二阶段的控件，请将当前的 `check-ui-kit-geometry.mjs` 和 `ui-kit-v2-fixture.html`、`ui-kit-v2-fixture.ts` 复制到独立基线工作树的 `scripts/`，在采集和比对时均设置 `MIJIA_UI_KIT_V2=1`。这会覆盖空气炸锅开关、温度滚轮、洗衣机参数弹窗和设置开关。报告单列已确认的空气炸锅开关尺寸变化，并记录 Tab 循环及 Esc 逐层关闭的结果。

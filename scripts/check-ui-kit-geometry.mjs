@@ -121,10 +121,13 @@ try {
         const delta = Math.max(...actual.rect.map((value, i) => Math.abs(value - expected.rect[i])));
         const styleChanges = styles.flatMap((property, i) => actual.styles[i] === expected.styles[i] ? [] :
           [{ property, before: expected.styles[i], after: actual.styles[i] }]);
-        if (actual.id === 'phase2-fryer-track' && expected.id === actual.id &&
+        if (actual.id === 'phase2-fryer-track' && expected.id === actual.id && actual.tag === expected.tag &&
           Math.abs(parseFloat(expected.styles[styles.indexOf('height')])-22)<.1 &&
           Math.abs(parseFloat(actual.styles[styles.indexOf('height')])-24)<.1 &&
-          styleChanges.every(change=>change.property==='borderRadius'||change.property==='height')) {
+          Math.abs(actual.rect[2] / actual.rect[3] - 44 / 24) < .01 &&
+          Math.abs((actual.rect[0] + actual.rect[2]) - (expected.rect[0] + expected.rect[2])) < .5 &&
+          Math.abs((actual.rect[1] + actual.rect[3] / 2) - (expected.rect[1] + expected.rect[3] / 2)) < .5 &&
+          styleChanges.every(({property}) => ['borderRadius', 'height', 'padding'].includes(property))) {
           intentional.push({key,id:actual.id,before:expected.rect,after:actual.rect,styleChanges});
           continue;
         }
