@@ -3,7 +3,7 @@ import type {Device,DevicePanel} from '../types';
 import {isDryerPanel,type WasherProgram} from '../washer';
 import type {WasherRuntimeCommands,WasherRuntimeControl,WasherRuntimeSnapshot} from '../washer-runtime';
 import {washerHomeStatus,washerRuntimeControls,washerRuntimeFinish,washerRuntimeMode,washerStageLabel} from '../washer-runtime';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import {button,element} from './dom';
 import {icon,officialIcon} from '../icons';
 import {actionFooter,footerButton} from './action-footer';
@@ -57,21 +57,14 @@ export function washerRuntimePage(p:Props):HTMLElement{
  if(buttons.childElementCount)page.append(buttons);
  if(p.confirmation){
   const confirmation=p.confirmation;
-  const overlay=element('div','washer-runtime-confirm-backdrop');
   const dialog=element('section','washer-runtime-confirm',element('p','',confirmation.confirmation??''));
   const dismiss=()=>{
    buttons.querySelector<HTMLButtonElement>(`[data-runtime-control="${confirmation.key}"]`)?.focus({preventScroll:true});
    p.cancel();
   };
-  dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',confirmation.label);
   const cancel=button('取消','',dismiss),submit=button(confirmation.label,confirmation.key==='stop'?'destructive':'',p.submit);
-  dialog.append(element('div','washer-runtime-confirm-actions',cancel,submit));
-  dialog.addEventListener('keydown',event=>{
-   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();dismiss();}
-   else if(event.key==='Tab'){event.preventDefault();(document.activeElement===cancel?submit:cancel).focus();}
-  });
-  overlay.append(dialog);dismissOnBackdrop(overlay,dismiss);page.append(overlay);
-  queueMicrotask(()=>{if(cancel.isConnected)cancel.focus({preventScroll:true});});
+  dialog.append(dialogActions([cancel,submit],'washer-runtime-confirm-actions','div'));
+  page.append(mountModal({dialog,label:confirmation.label,backdropClass:'washer-runtime-confirm-backdrop',close:dismiss,initial:()=>cancel}).root);
  }
  return deviceSurfaces(stage);
 }

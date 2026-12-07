@@ -1,3 +1,4 @@
+import {checkbox,statusBadge} from '../ui-kit/controls/form';
 import {dropdownSelect} from './dropdown';
 import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
@@ -113,7 +114,7 @@ export class ApplicationSettingsController{
    let label='立即更新';
    if(status.canInstall||status.state==='downloading')label='更新中…';
    if(status.canInstall&&status.state==='error')label='重试更新';
-   const action=button(label,'settings-action settings-about-button settings-update-primary',()=>{void this.updateAction(()=>api.startAppUpdate());});
+   const action=button(label,'settings-action settings-about-button settings-update-primary ui-panel-primary',()=>{void this.updateAction(()=>api.startAppUpdate());});
    action.dataset.focusKey=status.canInstall?'app-update-install':'app-update-download';
    action.disabled=busy;
    updateRow.append(action);
@@ -201,12 +202,12 @@ export class ApplicationSettingsController{
   connection.setAttribute('aria-label','MCP 连接设置');
   const selectedCount=homes.filter(h=>mcpHomeSelected(settings.mcp,data.scope,h.id)).length;
   const state=!settings.mcp.enabled?'stopped':!selectedCount?'waiting':data.mcpStatus.state;
-  const status=element('span','settings-mcp-status',state==='running'?'运行中':state==='waiting'?'请勾选家庭':state==='error'?'未启动':'已关闭');status.dataset.state=state;status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+  const status=statusBadge(state==='running'?'运行中':state==='waiting'?'请勾选家庭':state==='error'?'未启动':'已关闭','settings-mcp-status',state,true);
   const service=this.toggle('mcp-enabled','MCP 服务',settings.mcp.enabled,value=>this.save(d=>{d.settings.mcp.enabled=value;}),'允许此电脑上的 MCP 客户端连接。');service.classList.add('settings-mcp-service');service.insertBefore(status,service.lastElementChild);connection.append(service);
   const portField=this.number('mcp-local-port','本机端口',settings.mcp.localPort,value=>this.save(d=>{d.settings.mcp.localPort=value;}));
   portField.classList.add('settings-mcp-field');
   const address=element('div','settings-mcp-endpoint'),url=element('code','settings-mcp-url',`http://127.0.0.1:${settings.mcp.localPort}/mcp`),actions=element('div','settings-mcp-connection-actions');
-  const action=(key:string,label:string,run:()=>Promise<unknown>,primary=false)=>{const node=button(label,`settings-action settings-mcp-button${primary?' settings-mcp-button-primary':''}`,()=>{void this.action(run);});node.prepend(settingsContentIcon(primary?'copy':'reset'));node.dataset.focusKey=key;actions.append(node);};
+  const action=(key:string,label:string,run:()=>Promise<unknown>,primary=false)=>{const node=button(label,`settings-action settings-mcp-button${primary?' settings-mcp-button-primary ui-panel-primary':''}`,()=>{void this.action(run);});node.prepend(settingsContentIcon(primary?'copy':'reset'));node.dataset.focusKey=key;actions.append(node);};
   action('mcp-copy-local','复制本机配置',()=>this.copy(),true);
   action('mcp-key-reset','重置访问密钥',async()=>{this.data=await api.mcpRotateKey();});
   address.append(element('span','settings-mcp-address-label','连接地址'),element('div','settings-mcp-address-value',url));connection.append(element('div','settings-mcp-fields',address,portField),actions);
@@ -217,8 +218,8 @@ export class ApplicationSettingsController{
   families.append(element('header','settings-mcp-family-heading',element('h2','settings-group-title','控制的家庭'),element('span','settings-list-count',`已选择 ${selectedCount} / ${homes.length}`)));
   const list=element('div','settings-card settings-mcp-family-list');
   for(const home of homes){
-   const check=element('input');check.type='checkbox';check.checked=mcpHomeSelected(settings.mcp,data.scope,home.id);check.disabled=!data.scope;check.dataset.focusKey=`mcp-family-${home.id}`;check.setAttribute('aria-label',`控制 ${home.name}`);
-   check.addEventListener('change',()=>this.save(d=>{if(d.scope)selectMcpHome(d.settings.mcp,d.scope,home.id,check.checked);}));
+   const check=checkbox(`控制 ${home.name}`,mcpHomeSelected(settings.mcp,data.scope,home.id),`mcp-family-${home.id}`,
+    checked=>this.save(d=>{if(d.scope)selectMcpHome(d.settings.mcp,d.scope,home.id,checked);}),!data.scope);
    const copy=element('span','settings-mcp-family-copy',element('strong','',home.name),element('small','',`${home.rooms.length} 个房间 · ID: ${home.id}`));
    list.append(element('label','settings-mcp-family',copy,check));
   }

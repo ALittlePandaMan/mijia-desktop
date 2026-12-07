@@ -1,3 +1,4 @@
+import {inlineSwitch} from '../ui-kit/controls/inline-switch';
 import {deviceSurfaces} from './device-surfaces';
 import {deviceChannelPicker} from './device-channel-picker';
 import type { Device, DevicePanel, Json } from '../types';
@@ -6,7 +7,8 @@ import { icon,officialIcon } from '../icons';
 import { isDryerPanel, washerFields, washerFieldText, washerMinutes, type WasherConfigReport, type WasherDraft, type WasherProgram } from '../washer';
 import type {WasherCommands} from '../washer-commands';
 import {deviceLoading} from './device-loading';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal} from '../ui-kit/overlays/modal';
+import {choiceList} from '../ui-kit/overlays/choice-list';
 import {washerHomeStatus,washerProgramsLocked,washerRuntimeFinish,washerRuntimeMode,type WasherRuntimeSnapshot} from '../washer-runtime';
 import {reservationPicker} from './reservation-picker';
 import {actionFooter,footerButton} from './action-footer';
@@ -61,32 +63,29 @@ export function washerHomeHero():HTMLElement{
 export function washerParameterRow({id,label,value,disabled,chevron=true,press}:{
  id:string;label:string;value?:string|boolean;disabled:boolean;chevron?:boolean;press:()=>void;
 }):HTMLButtonElement {
+ if(typeof value==='boolean'){
+  const toggle=inlineSwitch({label,checked:value,blocked:disabled,change:press},
+   {className:'washer-parameter',trackClass:'device-toggle washer-parameter-toggle',content:element('span','',label)}).root;
+  toggle.dataset.parameter=id;
+  return toggle;
+ }
  const row=button('','washer-parameter',()=>{if(!row.disabled)press();});
  row.disabled=disabled;
  row.dataset.parameter=id;
  row.append(element('span','',label));
- if(typeof value==='boolean'){
-  row.setAttribute('role','switch');row.setAttribute('aria-checked',String(value));row.setAttribute('aria-label',label);
-  row.append(element('span','washer-parameter-toggle'));
- }else{
-  if(value!==undefined)row.append(element('span','washer-parameter-value',value));
-  if(chevron)row.append(icon('chevron'));
- }
+ if(value!==undefined)row.append(element('span','washer-parameter-value',value));
+ if(chevron)row.append(icon('chevron'));
  return row;
 }
 export function washerParameterChoices<T extends Json>(label:string,options:readonly {value:T;label:string}[],current:T,
  choose:(value:T)=>void,cancel:()=>void):HTMLElement {
  const dialog=element('section','washer-choice-dialog',element('h3','',label));
- dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',label);
- for(const option of options){
-  const choice=button(option.label,`washer-choice${option.value===current?' selected':''}`,()=>choose(option.value));
-  choice.dataset.value=String(option.value);
-  dialog.append(choice);
+ const list=choiceList(label,'washer-choice-list','washer-choice',options,{checked:value=>value===current,choose});
+ for(const [index,choice] of Array.from(list.root.children).entries()){
+  if(choice instanceof HTMLButtonElement)choice.dataset.value=String(options[index].value);
  }
- dialog.append(button('取消','washer-choice-cancel',cancel));
- const backdrop=element('div','washer-choice-backdrop',dialog);
- dismissOnBackdrop(backdrop,cancel);
- return backdrop;
+ dialog.append(list.root,button('取消','washer-choice-cancel',cancel));
+ return mountModal({dialog,label,backdropClass:'washer-choice-backdrop',close:cancel}).root;
 }
 export function washerPage(props:Props):HTMLElement {
  const dryer=isDryerPanel(props.panel);

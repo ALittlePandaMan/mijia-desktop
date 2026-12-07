@@ -208,10 +208,7 @@ body :is(.device-card,.home-monitor-card).device-drag-ghost { position:fixed; z-
 .reminder-row small,.reminder-open small { display:block; margin-top:2px; font-size:var(--device-aux-size); line-height:18px; color:var(--text-secondary,#999); }
 .reminder-row-value { flex-shrink:0; font-size:14px; color:var(--text-secondary,#999); }
 .reminder-row > .icon { flex:0 0 16px; width:16px; height:16px; color:var(--text-muted,#aaa); stroke-width:1.4; }
-.reminder-switch { flex:0 0 44px; position:relative; width:44px; height:24px; padding:0; border:0; border-radius:12px; background:var(--surface-disabled,#ddd); }
-.reminder-switch::after { content:''; position:absolute; left:3px; top:3px; width:18px; height:18px; border-radius:50%; background:var(--control-thumb,white); transition:transform var(--motion-medium) ease; }
-.reminder-switch.enabled { background:#15bff0; }
-.reminder-switch.enabled::after { transform:translateX(20px); }
+.reminder-switch { --ui-switch-accent:#15bff0; --ui-switch-motion:var(--motion-medium); }
 .reminder-note { margin:12px 0 0; font-size:12px; line-height:18px; color:var(--text-secondary,#888); overflow-wrap:anywhere; }
 .reminder-empty { position:absolute; bottom:22px; left:0; right:0; margin:0; text-align:center; color:var(--text-secondary,#999); }
 .reminder-empty-icon { display:block; width:60px; height:60px; margin:auto; }
@@ -314,10 +311,7 @@ button.washer-home-status:hover { background:#0085df; }
 .washer-parameter > .icon { width:14px; height:14px; transform:rotate(-90deg); color:var(--text-muted,#ccc); }
 .washer-parameter:disabled { opacity:.45; }
 .washer-program-footer { background:var(--surface-page,#f7f7f7); }
-.washer-parameter-toggle { width:38px; height:22px; margin-left:auto; padding:3px; border-radius:20px; background:var(--surface-disabled,#e5e5e5); transition:background-color var(--motion-fast); }
-.washer-parameter-toggle::before { content:''; display:block; width:16px; height:16px; border-radius:50%; background:var(--control-thumb,#fff); transition:transform var(--motion-fast); }
-.washer-parameter[aria-checked=true] .washer-parameter-toggle { background:#0091ff; }
-.washer-parameter[aria-checked=true] .washer-parameter-toggle::before { transform:translateX(16px); }
+.washer-parameter-toggle { margin-left:auto; --ui-switch-accent:#0091ff; }
 .washer-choice-backdrop { position:absolute; inset:0; z-index:12; display:flex; align-items:flex-end; background:#0006; }
 .washer-choice-dialog { width:100%; max-height:80%; overflow:auto; padding:24px 18px 18px; border-radius:var(--device-card-radius) var(--device-card-radius) 0 0; background:var(--surface-raised,#fff); }
 .washer-choice-dialog h3 { margin-bottom:15px; text-align:center; font-size:var(--device-label-size); font-weight:400; }
@@ -693,7 +687,6 @@ button.washer-home-status:hover { background:#0085df; }
 .purifier-error { margin:12px 18px; padding:12px; border-radius:var(--device-option-radius); color:var(--status-error,#9b4233); background:var(--surface-tint,#fff0e9); font-size:var(--device-description-size); line-height:1.5; }
 .purifier-read { display:flex; align-items:center; justify-content:center; gap:6px; margin:18px auto; border:0; border-radius:var(--device-option-radius); background:var(--surface-card,#fff); padding:10px 18px; font-size:var(--device-description-size); }
 .purifier-read .icon { width:16px; height:16px; }
-.purifier-modal-backdrop { position:absolute; inset:0; z-index:12; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; background:#0005; }
 .purifier-picker { width:100%; padding:20px; border-radius:var(--device-dialog-radius) var(--device-dialog-radius) 0 0; background:var(--surface-raised,white); }
 .purifier-picker h3 { text-align:center; font-size:18px; font-weight:500; }
 .purifier-picker-columns { display:flex; justify-content:space-around; align-items:center; gap:16px; padding:20px 0 0; }
@@ -706,10 +699,10 @@ button.washer-home-status:hover { background:#0085df; }
 .purifier-wheel-option { display:block; width:100%; height:42px; padding:0; border:0; background:transparent; color:var(--text-muted,#aaa); font-size:24px; line-height:42px; scroll-snap-align:center; }
 .purifier-wheel-option.selected { color:#10bde5; font-size:28px; }
 .purifier-wheel-unit { position:absolute; top:50%; right:8%; transform:translateY(-60%); color:#10bde5; font-size:var(--device-aux-size); pointer-events:none; }
-.purifier-picker footer,.purifier-confirm footer { display:flex; gap:12px; margin-top:18px; }
-.purifier-picker footer button,.purifier-confirm footer button { flex:1; height:44px; border:0; border-radius:22px; background:var(--surface-raised,#f0f0f0); font-size:var(--device-label-size); }
-.purifier-picker footer button:last-child,.purifier-confirm footer button:last-child { color:var(--on-color,#fff); background:#12bde4; }
-.purifier-confirm { width:80%; margin:auto; padding:24px 16px 12px; border-radius:var(--device-dialog-radius); background:var(--surface-card,white); font-size:var(--device-description-size); text-align:center; }
+.purifier-picker footer,.airer-time-picker footer { display:flex; gap:12px; margin-top:18px; }
+.purifier-picker footer button,.airer-time-picker footer button { flex:1; height:44px; border:0; border-radius:22px; background:var(--surface-raised,#f0f0f0); font-size:var(--device-label-size); }
+.purifier-picker footer button:last-child,.airer-time-picker footer button:last-child { color:var(--on-color,#fff); background:var(--ui-dialog-accent,#12bde4); }
+.airer-time-picker { width:80%; margin:auto; padding:24px 16px 12px; border-radius:var(--device-dialog-radius); background:var(--surface-card,white); font-size:var(--device-description-size); text-align:center; }
 .page-purifier-settings { color:var(--text-primary,#111); background:var(--surface-card,#fff); }
 .purifier-settings-content { padding-bottom:25px; }
 .purifier-settings-title { margin:6px 26px 24px; font-size:32px; line-height:42px; font-weight:400; color:var(--text-primary,#333); }
@@ -765,10 +758,6 @@ button.washer-home-status:hover { background:#0085df; }
 .airer-light-switch { margin-inline-start:auto; }
 .airer-night-brightness .native-slider-heading { gap:9px; }
 .airer-night-brightness { --adjustment-fill:var(--adjustment-accent); --brightness-height:46px; }
-.airer-toggle { display:block; width:36px; height:20px; padding:2px; border-radius:20px; background:var(--surface-disabled,#e5e5e5); flex-shrink:0; }
-.airer-toggle::before { content:''; display:block; height:16px; width:16px; border-radius:50%; background:var(--control-thumb,#fff); transition:transform 180ms ease; }
-.airer-toggle.checked { background:var(--adjustment-accent); }
-.airer-toggle.checked::before { transform:translateX(16px); }
 .airer-night-link { display:flex; align-items:center; border:0; text-align:left; }
 .airer-night-link strong { flex:1; font-size:var(--device-label-size); font-weight:400; }
 .airer-clock { display:grid; place-items:center; color:var(--on-color,#fff); background:var(--adjustment-accent); border-radius:50%; }
@@ -785,7 +774,7 @@ button.washer-home-status:hover { background:#0085df; }
 .airer-night-help { border-top:1px solid var(--border-subtle,#e5e5e5); margin:24px 24px 0; padding:28px 0 10px; font-size:var(--device-description-size); line-height:22px; color:var(--text-secondary,#999); }
 .airer-time-picker { max-height:95%; overflow:auto; }
 .airer-pending { position:absolute; inset:56px 0 0; z-index:3; background:var(--surface-card,white); }
-@media(prefers-reduced-motion:reduce){.airer-rack,.airer-toggle::before{transition:none;}}
+@media(prefers-reduced-motion:reduce){.airer-rack{transition:none;}}
 .purifier-default-cup-choice { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:48px; padding:10px; border:0; background:transparent; text-align:left; font-size:var(--device-label-size); }
 .purifier-default-cup-choice[aria-checked=true] { color:#13bde4; }
 .purifier-default-cup-choice .icon { width:23px; height:23px; }

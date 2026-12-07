@@ -8,7 +8,7 @@ export interface MediaStorageView{directory:string;screenshotDirectory:string;re
 class MediaStorageSettings{
  readonly root=element('section','settings-card settings-media-storage');
  private path=element('p','settings-media-path','正在读取…');private notice=element('p','settings-caption');
- private change=button('更改位置','settings-action settings-media-change',()=>{void this.write(()=>api.chooseMediaStorage());});
+ private change=button('更改位置','settings-action settings-media-change ui-panel-primary',()=>{void this.write(()=>api.chooseMediaStorage());});
  private reset=button('恢复默认','settings-action settings-media-reset',()=>{void this.write(()=>api.resetMediaStorage());});
  private open=button('打开目录','settings-action',()=>{void this.write(async()=>{await api.openMediaStorage();return null;});});
  private retry=button('重试','settings-action',()=>this.load());

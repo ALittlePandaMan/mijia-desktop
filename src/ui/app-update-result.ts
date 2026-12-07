@@ -1,3 +1,4 @@
+import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
 import {button,element} from './dom';
@@ -12,7 +13,6 @@ export async function showAppUpdateResult():Promise<void>{
  const root=document.getElementById('app'),wasInert=root?.inert??false,previous=document.activeElement;
  if(root)root.inert=true;
  const overlay=element('div','app-update-backdrop'),dialog=element('section','app-update-dialog');
- dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','app-update-result-title');dialog.tabIndex=-1;
  const title=element('h2','',`已更新到 v${result.version}`);title.id='app-update-result-title';
  dialog.append(element('header','app-update-result-heading',title,element('p','',`从 v${result.previousVersion} 更新至 v${result.version}`)));
  const content=element('div','app-update-result-content');
@@ -37,15 +37,7 @@ export async function showAppUpdateResult():Promise<void>{
  };
  const details=button('查看完整更新内容','app-update-result-button',()=>{void api.openAppReleaseNotes().catch(()=>{error.textContent='无法打开更新日志，请稍后重试。';error.hidden=false;});});
  const ack=button('知道了','app-update-result-button app-update-result-primary',()=>{void dismiss();});
- dialog.append(element('footer','app-update-result-footer',error,element('div','app-update-result-actions',details,ack)));
- dialog.addEventListener('keydown',event=>{
-  event.stopPropagation();
-  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();void dismiss();}
-  if(event.key==='Tab'){
-   const controls=[...dialog.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')],first=controls[0],last=controls.at(-1);
-   if(event.shiftKey&&(document.activeElement===first||document.activeElement===dialog)){event.preventDefault();last?.focus();}
-   else if(!event.shiftKey&&(document.activeElement===last||document.activeElement===dialog)){event.preventDefault();first?.focus();}
-  }
- });
- overlay.append(dialog);document.body.append(overlay);queueMicrotask(()=>dialog.focus({preventScroll:true}));
+ dialog.append(element('footer','app-update-result-footer',error,dialogActions([details,ack],'app-update-result-actions','div')));
+ mountModal({dialog,backdrop:overlay,close:()=>{void dismiss();},labelledBy:title.id,dismissBackdrop:false,dismissible:()=>!pending});
+ document.body.append(overlay);
 }

@@ -1,4 +1,5 @@
-import {button,element} from './dom';
+import {element} from './dom';
+import {inlineSwitch} from '../ui-kit/controls/inline-switch';
 import {icon,officialIcon,type IconName} from '../icons';
 
 /** Shared right-panel structure; sidebar layout and navigation stay independent. */
@@ -12,11 +13,7 @@ export function settingsGroup(title:string,content:HTMLElement):HTMLElement{
  group.setAttribute('aria-label',title);return group;
 }
 export function settingsSwitch(label:string,checked:boolean,change:(checked:boolean)=>void):HTMLButtonElement{
- const control=button('',`settings-toggle${checked?' checked':''}`,()=>change(!checked));
- control.setAttribute('role','switch');
- control.setAttribute('aria-label',label);
- control.setAttribute('aria-checked',String(checked));
- return control;
+ return inlineSwitch({label,checked,change},{className:'settings-toggle'}).root;
 }
 /** Original Mi Home MiSymbol resources; no hand-authored icon geometry. */
 export function settingsContentIcon(name:'copy'|'reset'|'folder'|'folder-open'):SVGSVGElement{

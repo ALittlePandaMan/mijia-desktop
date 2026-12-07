@@ -35,3 +35,25 @@
 ## 离线验证
 
 使用 `scripts/check-ui-kit-geometry.mjs capture` 从基线采集数据，再使用 `compare` 比对。两个指令都需要指定工作树外的 JSON 路径。数据来自相同的离线夹具，覆盖浅色、深色以及 1280×900、480×780 两种窗口尺寸。基线 `src/style.css` 为 121,756 字节，提取共享规则后为 113,433 字节，按 Git 的 LF 格式计量。
+
+
+## 设置和设备交互控件
+
+| 入口 | 用途 |
+| --- | --- |
+| `controls/inline-switch.ts` | 单按钮轨道和整行开关，更新时保留焦点键和无障碍状态 |
+| `controls/segmented-tabs.ts` | 带数量、图文或状态的分段页签，支持页签和按钮组两种语义 |
+| `controls/dropdown.ts` | 下拉选择和动作菜单，保留键盘导航与按钮值 |
+| `controls/form.*` | 原生复选框、面板按钮与带状态圆点的徽章 |
+| `overlays/modal.ts`、`overlays/dialog-focus.ts` | 通用弹窗、确认框、遮罩关闭和焦点恢复 |
+| `overlays/choice-list.ts`、`overlays/wheel.ts` | 单选、多选和有界滚轮草稿 |
+
+| 样式变量 | 用途 |
+| --- | --- |
+| `--ui-switch-width`、`--ui-switch-height`、`--ui-switch-thumb-size` | 轨道和滑块尺寸。设备默认 44×24 px，设置 40×24 px，「关于」34×20 px |
+| `--ui-switch-track`、`--ui-switch-track-hover`、`--ui-switch-accent` | 关态、关态悬停和开启颜色 |
+| `--ui-dialog-accent`、`--ui-dialog-backdrop`、`--ui-dialog-layer` | 模态动作颜色、遮罩颜色和局部层级 |
+| `--ui-checkbox-size`、`--ui-checkbox-radius`、`--ui-checkbox-accent`、`--ui-checkbox-glyph` | 复选框尺寸、圆角、勾选颜色和图标资源 |
+| `--ui-status-dot-size` | 状态圆点尺寸，默认 5 px |
+
+旧页面的 `src/ui/dropdown.ts` 继续传入原版米家箭头。`dialog-dismiss`、`dialog-focus` 和 `purifier-wheel` 的原有导入路径继续可用。页面代码负责保存和确认，弹窗与选择器负责交互和焦点。运行几何检查时设 `MIJIA_UI_KIT_V2=1` 可包含空气炸锅、洗衣机和设置控件夹具，并生成有意的尺寸变化清单。

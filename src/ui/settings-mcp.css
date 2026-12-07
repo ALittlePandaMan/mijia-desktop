@@ -4,7 +4,6 @@
 .settings-page .settings-mcp-service{min-height:78px;gap:14px;padding:16px 22px}
 .settings-page .settings-mcp-service .settings-row-label,.settings-page .settings-assistant-heading .settings-row-label{font-size:15px}
 .settings-page .settings-mcp-status{display:inline-flex;align-items:center;flex:none;gap:5px;padding:4px 8px;border-radius:5px;background:var(--settings-subtle);color:var(--settings-secondary);font-size:11px;line-height:16px}
-.settings-page .settings-mcp-status::before{content:'';flex:none;width:5px;height:5px;border-radius:50%;background:currentColor}
 .settings-page .settings-mcp-status[data-state=running]{background:#e9f4ed;color:#277247}
 .settings-page .settings-mcp-status[data-state=error]{background:#fcecec;color:#af3f3f}
 :root[data-theme=dark] .settings-page .settings-mcp-status[data-state=running]{background:#203a2c;color:#91c7a5}
@@ -17,8 +16,6 @@
 .settings-page .settings-mcp-address-value{display:flex;align-items:center;min-width:0;min-height:36px;padding:7px 12px;border-radius:7px;background:var(--settings-subtle)}
 .settings-page .settings-mcp-url{min-width:0;margin:0;color:var(--settings-text);font:13px/20px var(--app-font);overflow-wrap:anywhere;user-select:text}
 .settings-page .settings-mcp-connection-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:0 22px 20px}
-.settings-page .settings-mcp-layout .settings-mcp-button-primary{border-color:transparent;background:var(--settings-control);color:#fff}
-.settings-page .settings-mcp-layout .settings-mcp-button-primary:hover:not(:disabled){border-color:transparent;background:var(--settings-control-hover);color:#fff}
 .settings-page .settings-assistant-heading{display:flex;align-items:center;gap:14px;min-height:89px;padding:18px 22px}
 .settings-page .settings-assistant-brand{display:block;flex:none;width:38px;height:38px}
 .settings-page .settings-assistant-brand>.icon{display:block;width:100%;height:100%}
@@ -33,8 +30,7 @@
 .settings-page .settings-mcp-family{display:flex;align-items:center;gap:13px;padding:12px 22px;min-height:65px;cursor:pointer}
 .settings-page .settings-mcp-family:hover{background:var(--settings-hover)}
 .settings-page .settings-mcp-family+.settings-mcp-family{border-top:1px solid var(--settings-border)}
-.settings-page .settings-mcp-family input{appearance:none;-webkit-appearance:none;flex:none;width:18px;height:18px;margin:0;border:1px solid var(--settings-track-hover);border-radius:5px;background:var(--settings-card-bg) center/14px 14px no-repeat;cursor:pointer}
-.settings-page .settings-mcp-family input:checked{border-color:var(--settings-control);background-color:var(--settings-control);background-image:url('../assets/rounded-check.svg')}
+ .settings-page .settings-mcp-family .ui-checkbox{--ui-checkbox-size:18px;--ui-checkbox-radius:5px}
 .settings-page .settings-mcp-family input:disabled{opacity:.55;cursor:default}
 .settings-page .settings-mcp-family-copy{display:flex;flex:1;flex-direction:column;gap:5px;min-width:0;color:var(--settings-text);overflow-wrap:anywhere}
 .settings-page .settings-mcp-family-copy strong{font-size:14px;line-height:21px;font-weight:500}

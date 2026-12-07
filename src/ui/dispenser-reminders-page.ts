@@ -1,3 +1,6 @@
+import {dialogPanel} from '../ui-kit/overlays/modal';
+import {choiceList} from '../ui-kit/overlays/choice-list';
+import {inlineSwitch} from '../ui-kit/controls/inline-switch';
 import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import {DispenserReminders,repeatLabel,weekdayLabel,reminderTitle,reminderSubtitle,reminderDraftError,type ReminderView,type ReminderUpdate,type ReminderDraft,type DrinkRepeat} from '../dispenser-reminders';import {element,button} from './dom';import {icon,officialIcon} from '../icons';import {deviceLoading} from './device-loading';import {purifierWheel} from './purifier-wheel';
@@ -12,12 +15,14 @@ export function dispenserRemindersPage(p:Props):HTMLElement{
  if(v.page==='settings'){
   body.append(element('h1','reminder-title','提醒设置'),row('喝水提醒','','开启后推送通知提醒喝水',()=>p.navigate({page:'list'})));
   body.append(row('管路高温杀菌定时提醒',r.cycle===null?'':r.cycle===0?'关闭':`${r.cycle}天`,'开启后定时提醒进行管路杀菌',()=>show({kind:'cycle',value:r.cycle??0}),blocked||!r.cycleCanEdit));
-  for(const[field,title,subtitle]of [['cleanFinish','管路高温杀菌完成提醒','杀菌完成后推送手机通知'],['lackWater','缺水提醒','缺水时推送缺水提醒通知']]as const){const state=r[field],n=element('div','reminder-row reminder-switch-row',element('span','reminder-row-label',element('strong','',title),element('small','',subtitle))),toggle=button('','reminder-switch',()=>{void p.save({operation:'push',field,enabled:state.value!==true});});toggle.setAttribute('role','switch');toggle.setAttribute('aria-label',title);toggle.setAttribute('aria-checked',String(state.value===true));toggle.classList.toggle('enabled',state.value===true);toggle.disabled=blocked||!state.canEdit;n.append(toggle);body.append(n);if(state.value===null||state.source==='vendorDefault')body.append(element('p','reminder-note',state.source==='unset'?'尚未保存此通知偏好，可明确选择开启或关闭。':state.source==='vendorDefault'?'此项尚未单独保存，按原版缺省关闭显示。':state.reason??'通知状态未能读取。'));}
+  for(const[field,title,subtitle]of [['cleanFinish','管路高温杀菌完成提醒','杀菌完成后推送手机通知'],['lackWater','缺水提醒','缺水时推送缺水提醒通知']]as const){const state=r[field],n=element('div','reminder-row reminder-switch-row',element('span','reminder-row-label',element('strong','',title),element('small','',subtitle))),toggle=inlineSwitch({label:title,checked:state.value===true,blocked:blocked||!state.canEdit,
+   change:enabled=>{void p.save({operation:'push',field,enabled});}},{className:'device-toggle reminder-switch'}).root;n.append(toggle);body.append(n);if(state.value===null||state.source==='vendorDefault')body.append(element('p','reminder-note',state.source==='unset'?'尚未保存此通知偏好，可明确选择开启或关闭。':state.source==='vendorDefault'?'此项尚未单独保存，按原版缺省关闭显示。':state.reason??'通知状态未能读取。'));}
   if(r.cycleReason)body.append(element('p','reminder-note',r.cycleReason));
  }else if(v.page==='list'){
   body.append(element('h1','reminder-title','喝水提醒'));
   if(!r.reminders.length&&r.canEditSchedules){const empty=element('div','reminder-empty'),art=element('span','reminder-empty-icon');art.append(officialIcon('dispenser:reminder-empty'));empty.append(art,element('p','','暂无提醒，点击“+”添加'));body.append(empty);}
-  for(const reminder of r.reminders){const n=element('div','reminder-row reminder-switch-row'),open=button('','reminder-open',()=>openDraft(reminder.draft,reminder.key));open.append(element('strong','',reminderTitle(reminder.draft)),element('small','',reminderSubtitle(reminder.draft)));open.disabled=blocked||!r.canEditSchedules;const toggle=button('','reminder-switch',()=>{void p.save({operation:'toggle',key:reminder.key,enabled:!reminder.enabled});});toggle.setAttribute('role','switch');toggle.setAttribute('aria-label',`${reminderTitle(reminder.draft)}提醒`);toggle.setAttribute('aria-checked',String(reminder.enabled));toggle.classList.toggle('enabled',reminder.enabled);toggle.disabled=blocked||!r.canEditSchedules;n.append(open,toggle);body.append(n);}
+  for(const reminder of r.reminders){const n=element('div','reminder-row reminder-switch-row'),open=button('','reminder-open',()=>openDraft(reminder.draft,reminder.key));open.append(element('strong','',reminderTitle(reminder.draft)),element('small','',reminderSubtitle(reminder.draft)));open.disabled=blocked||!r.canEditSchedules;const toggle=inlineSwitch({label:`${reminderTitle(reminder.draft)}提醒`,checked:reminder.enabled,blocked:blocked||!r.canEditSchedules,
+  change:enabled=>{void p.save({operation:'toggle',key:reminder.key,enabled});}},{className:'device-toggle reminder-switch'}).root;n.append(open,toggle);body.append(n);}
   if(r.scheduleReason)body.append(element('p','reminder-note',r.scheduleReason));if(r.active.orphaned){body.append(element('p','reminder-note','设备仍在运行一条未匹配云定时的时段提醒，请核对米家中的记录。'));if(r.active.canStop){const stop=button('停止当前设备提醒','purifier-read',()=>{v.confirmation='stopActive';p.changed();});stop.disabled=blocked;body.append(stop);}}
   if(r.reminders.length<5){const add=button('','reminder-add',()=>show({kind:'type',value:'point'}),'plus');add.setAttribute('aria-label','新增喝水提醒');add.disabled=blocked||!r.canEditSchedules;page.append(add);}
  }else if(v.draft){
@@ -29,7 +34,23 @@ export function dispenserRemindersPage(p:Props):HTMLElement{
  }
  describeOperation(page,s.message||s.error?.message);
  if(v.picker){const picker=v.picker,close=()=>{v.picker=undefined;p.changed();},content:HTMLElement[]=[],title=picker.kind==='type'?'提醒类型':picker.kind==='cycle'?'管路高温杀菌定时提醒':picker.kind==='repeat'||picker.kind==='weekdays'?'重复':picker.kind==='interval'?'提醒间隔':picker.field==='startTime'?'开始时间':picker.field==='endTime'?'结束时间':'提醒时间';
-  const choose=(items:{label:string;value:string|number}[],selected:string|number,multiple=false)=>{const list=element('div','reminder-choices');list.setAttribute('role',multiple?'group':'radiogroup');list.setAttribute('aria-label',title);for(const item of items){const checked=multiple?(picker.kind==='weekdays'&&picker.value.includes(Number(item.value))):selected===item.value,n=button(item.label,checked?'selected':'',()=>{if(picker.kind==='cycle')picker.value=Number(item.value);else if(picker.kind==='type')picker.value=item.value as'point'|'period';else if(picker.kind==='repeat'){picker.value=item.value as DrinkRepeat;if(picker.value==='custom')v.picker={kind:'weekdays',value:[...(v.draft?.kind==='point'?v.draft.weekdays:[])]};}else if(picker.kind==='weekdays')picker.value=picker.value.includes(Number(item.value))?picker.value.filter(d=>d!==Number(item.value)):[...picker.value,Number(item.value)];p.changed();});n.setAttribute('role',multiple?'checkbox':'radio');n.setAttribute('aria-checked',String(checked));n.append(icon('check'));list.append(n);}content.push(list);};
+  const choose=(items:{label:string;value:string|number}[],selected:string|number,multiple=false)=>{
+   content.push(choiceList(title,'reminder-choices','',items.map(item=>({...item,graphic:icon('check')})),{
+    checked:value=>multiple?picker.kind==='weekdays'&&picker.value.includes(Number(value)):selected===value,
+    choose:value=>{
+     if(picker.kind==='cycle')picker.value=Number(value);
+     else if(picker.kind==='type')picker.value=value as 'point'|'period';
+     else if(picker.kind==='repeat'){
+      picker.value=value as DrinkRepeat;
+      if(picker.value==='custom')v.picker={kind:'weekdays',value:[...(v.draft?.kind==='point'?v.draft.weekdays:[])]};
+     }else if(picker.kind==='weekdays'){
+      const day=Number(value);
+      picker.value=picker.value.includes(day)?picker.value.filter(d=>d!==day):[...picker.value,day];
+     }
+     p.changed();
+    },
+   },multiple).root);
+  };
   if(picker.kind==='cycle')choose([0,15,30,60].map(n=>({label:n?`${n}天`:'关闭',value:n})),picker.value);
   else if(picker.kind==='type')choose([{label:'定时提醒',value:'point'},{label:'时间段提醒',value:'period'}],picker.value);
   else if(picker.kind==='repeat')choose(Object.entries(repeatLabel).filter(([value])=>value!=='notSelected').map(([value,label])=>({value,label})),picker.value);
@@ -42,4 +63,6 @@ export function dispenserRemindersPage(p:Props):HTMLElement{
  
  if(s.pending&&s.opening.showing)page.append(element('div','dispenser-pending',deviceLoading('提醒设置')));return deviceSurfaces(stage);
 }
-function dialog(label:string,content:HTMLElement[],actions:HTMLButtonElement[],close:()=>void,hideTitle=false):HTMLElement{const overlay=element('div','reminder-dialog-backdrop'),box=element('section','reminder-dialog',hideTitle?null:element('h3','',label),...content,element('footer','',...actions));box.tabIndex=-1;box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-label',label);overlay.append(box);overlay.addEventListener('click',e=>{if(e.target===overlay)close();});box.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}if(e.key==='Tab'){const nodes=[...box.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),[tabindex="0"]')],first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&(document.activeElement===first||document.activeElement===box)){e.preventDefault();last?.focus();}else if(!e.shiftKey&&(document.activeElement===last||document.activeElement===box)){e.preventDefault();first?.focus();}}});queueMicrotask(()=>{if(box.isConnected)box.focus();});return overlay;}
+function dialog(label:string,content:HTMLElement[],actions:HTMLButtonElement[],close:()=>void,hideTitle=false):HTMLElement {
+ return dialogPanel({backdropClass:'reminder-dialog-backdrop',className:'reminder-dialog',label,content,actions,close,hideTitle});
+}

@@ -1,3 +1,4 @@
+import {settingsSwitch} from './settings-content';
 import {desktopWidgets,type DesktopGridSettings,type DesktopGridPreset,type DesktopDisplayPatch,type DesktopPadding} from '../desktop-widgets';
 import {icon} from '../icons';
 import {element,button} from './dom';
@@ -46,8 +47,8 @@ export function desktopGridSettings(drafts=new Map<string,DesktopPadding>(),sele
     if(patch?.padding){drafts.delete(screen.id);rawDrafts.delete(screen.id);}settings=next;
    }).catch(e=>{errors.set(screen.id,(e as {message?:string})?.message??'桌面卡片设置未能保存');}).finally(()=>{pending=false;render();});
   };
-  const toggle=button('',`settings-toggle${screen.enabled?' checked':''}`,()=>save(undefined,{enabled:!screen.enabled}));
-  toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(screen.enabled));toggle.setAttribute('aria-label',`${screen.name}桌面卡片`);toggle.dataset.focusKey=`desktop-enabled-${screen.id}`;toggle.disabled=pending;
+  const toggle=settingsSwitch(`${screen.name}桌面卡片`,screen.enabled,enabled=>save(undefined,{enabled}));
+  toggle.dataset.focusKey=`desktop-enabled-${screen.id}`;toggle.disabled=pending;
   section.append(element('header','settings-desktop-enable',settingsSymbol('grid'),settingsCopy('在此屏幕显示桌面卡片','关闭后保留卡片与位置，下次开启时继续使用。'),toggle));
   const preview=element('div','settings-desktop-preview'),work=element('div','settings-desktop-preview-work',gridThumbnail(screen.preset,'settings-desktop-preview-grid'));
   preview.style.aspectRatio=`${screen.width} / ${screen.height}`;preview.style.maxWidth=`${298*screen.width/screen.height}px`;preview.append(work);preview.setAttribute('role','img');

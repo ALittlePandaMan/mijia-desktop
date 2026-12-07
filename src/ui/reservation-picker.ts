@@ -1,5 +1,5 @@
 import './fryer-page.css';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import {button,element} from './dom';
 import {purifierWheel} from './purifier-wheel';
 
@@ -12,25 +12,8 @@ interface Props {
  close:()=>void;
 }
 
-export function trapWheelDialog(dialog:HTMLElement,close:()=>void):void {
- dialog.tabIndex=-1;
- dialog.addEventListener('keydown',event=>{
-  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}
-  if(event.key!=='Tab')return;
-  const items=[...dialog.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled),[role="listbox"]')];
-  if(event.shiftKey&&(document.activeElement===dialog||document.activeElement===items[0])){
-   event.preventDefault();items.at(-1)?.focus();
-  }else if(!event.shiftKey&&document.activeElement===items.at(-1)){
-   event.preventDefault();items[0]?.focus();
-  }
- });
- queueMicrotask(()=>{if(dialog.isConnected)dialog.focus();});
-}
-
 export function reservationPicker(props:Props):HTMLElement {
- const overlay=element('div','fryer-backdrop');
  const dialog=element('section','fryer-dialog');
- dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label','预约完成时间');
  const title=element('h3'),subtitle=element('p','fryer-reservation-start');
  dialog.append(title,subtitle);
  const today=new Date(),initial=new Date(Math.ceil(props.earliestAt/60)*60_000);
@@ -58,7 +41,7 @@ export function reservationPicker(props:Props):HTMLElement {
  const hours=purifierWheel('时',Array.from({length:24},(_,i)=>i),hour,value=>{hour=value;update();},value=>`${pad(value)}时`);
  const minutes=purifierWheel('分',Array.from({length:60},(_,i)=>i),minute,value=>{minute=value;update();},value=>`${pad(value)}分`);
  dialog.append(element('div','fryer-wheels fryer-reservation-wheels',days.node,hours.node,minutes.node),
-  element('footer','',button('取消','',props.close),confirm));
- update();dismissOnBackdrop(overlay,props.close);overlay.append(dialog);trapWheelDialog(dialog,props.close);
- return overlay;
+  dialogActions([button('取消','',props.close),confirm]));
+ update();
+ return mountModal({dialog,label:'预约完成时间',backdropClass:'fryer-backdrop',close:props.close}).root;
 }

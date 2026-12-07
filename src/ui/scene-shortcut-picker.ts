@@ -3,7 +3,7 @@ import {sceneShortcutGroups} from '../home-scenes';
 import type {Room} from '../types';
 import {button,element} from './dom';
 import {icon,officialIcon} from '../icons';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import {deviceLoading} from './device-loading';
 const updates=new WeakMap<HTMLDialogElement,(scenes:readonly HomeScene[],rooms:readonly Room[],loading:boolean)=>void>();
 export function updateSceneShortcutPicker(dialog:HTMLDialogElement,scenes:readonly HomeScene[],rooms:readonly Room[],loading=false):void{
@@ -35,8 +35,8 @@ export function sceneShortcutPicker(scenes:readonly HomeScene[],rooms:readonly R
   list.scrollTop=scroll;count();
  };
  updates.set(dialog,render);render(scenes,rooms,loading);
- dialog.append(heading,list,element('footer','scene-picker-footer',button('取消','scene-picker-cancel',close),done));
+ dialog.append(heading,list,dialogActions([button('取消','scene-picker-cancel',close),done],'scene-picker-footer'));
  dialog.addEventListener('close',()=>{updates.delete(dialog);dialog.remove();closed();},{once:true});
- dismissOnBackdrop(dialog,close);
+ mountModal({dialog,label:'添加自动化',close,initial:()=>cancel});
  return dialog;
 }

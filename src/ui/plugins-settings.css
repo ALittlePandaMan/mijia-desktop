@@ -119,14 +119,7 @@
  line-height:18px;
  white-space:nowrap;
 }
-.plugins-panel .plugin-status::before {
- content:'';
- flex:none;
- width:6px;
- height:6px;
- border-radius:50%;
- background:currentColor;
-}
+.plugins-panel .plugin-status { --ui-status-dot-size:6px; }
 .plugins-panel .plugin-status.is-enabled {color:var(--status-success,#087c60)}
 .plugins-panel .plugin-meta-separator {flex:none;color:var(--settings-secondary)}
 .plugins-panel .plugin-summary {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

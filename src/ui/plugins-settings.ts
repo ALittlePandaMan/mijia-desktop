@@ -1,16 +1,18 @@
+import {statusBadge} from '../ui-kit/controls/form';
+import {segmentedButtons} from '../ui-kit/controls/segmented-tabs';
 import {icon} from '../icons';
 import {assetRef,pluginImage,type PluginAction,type Setting} from '../plugin-extensions';
 import type {InstalledPlugin,PluginDirectoryEntry,PluginsController} from '../plugins';
 import type {Room} from '../types';
 import {button,element} from './dom';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal} from '../ui-kit/overlays/modal';
 import {dropdownSelect} from './dropdown';
 import {settingsContentIcon,settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import {settingsNavigationIcon} from './settings-navigation-icons';
 import './plugins-settings.css';
 
 function command(label:string,key:string,run:()=>void,disabled=false,primary=false){
- const control=button(label,'settings-action'+(primary?' settings-update-primary':''),run);
+ const control=button(label,'settings-action'+(primary?' settings-update-primary ui-panel-primary':''),run);
  control.dataset.focusKey=key;
  control.disabled=disabled;
  return control;
@@ -50,7 +52,7 @@ function pluginTitle(name:string,version:string,detail=false){
 }
 
 function pluginStatus(enabled:boolean){
- return element('span','plugin-status'+(enabled?' is-enabled':''),enabled?'已启用':'已停用');
+ return statusBadge(enabled?'已启用':'已停用','plugin-status'+(enabled?' is-enabled':''));
 }
 
 function pluginSwitch(controller:PluginsController,{manifest,enabled}:InstalledPlugin){
@@ -232,20 +234,13 @@ const githubInstallLink=/^https:\/\/github\.com\/[a-z0-9-]+\/[a-z0-9._+-]+(?:\/r
 function listView(controller:PluginsController){
  const {tab}=controller,store=tab==='discover'?storeList(controller):undefined;
  const {content,rows,empty}=store??installedList(controller);
- const tabs=element('div','plugin-tabs');
- tabs.setAttribute('role','group');
- tabs.setAttribute('aria-label','插件列表');
- for(const [key,label,count] of [
-  ['installed','已安装',controller.installed.installed.length+controller.installed.broken.length],
-  ['discover','商店',controller.directory.length||(controller.directoryLoading||controller.discoveryError?'—':0)],
- ] as const){
-  const control=button(label,'plugin-tab',()=>controller.choose(key));
-  control.dataset.focusKey='plugins-tab-'+key;
-  control.setAttribute('aria-pressed',String(tab===key));
-  control.disabled=controller.busy;
-  control.append(element('span','plugin-tab-count',String(count)));
-  tabs.append(control);
- }
+ const tabs=segmentedButtons([
+  {value:'installed' as const,label:'已安装',focusKey:'plugins-tab-installed',
+   suffix:element('span','plugin-tab-count',String(controller.installed.installed.length+controller.installed.broken.length))},
+  {value:'discover' as const,label:'商店',focusKey:'plugins-tab-discover',
+   suffix:element('span','plugin-tab-count',String(controller.directory.length||(controller.directoryLoading||controller.discoveryError?'—':0)))},
+ ],{label:'插件列表',className:'plugin-tabs',buttonClass:'plugin-tab',role:'group'},
+ {value:tab,disabled:controller.busy,select:key=>controller.choose(key)}).root;
  const search=element('input');
  search.type='search';
  search.className='plugin-search-input';
@@ -292,14 +287,8 @@ function pluginDialog(title:string,close:()=>void,busy:boolean,body:HTMLElement,
  dialog.setAttribute('aria-labelledby',heading.id);
  const summary=body.querySelector('.plugin-dialog-summary');
  if(summary){summary.id='plugin-dialog-summary';dialog.setAttribute('aria-describedby',summary.id);}
- dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation();});
- dialog.addEventListener('cancel',event=>{event.preventDefault();if(!busy)close();});
- if(!busy)dismissOnBackdrop(dialog,close);
- queueMicrotask(()=>{
-  if(!dialog.isConnected||dialog.open)return;
-  dialog.showModal();
-  dialog.querySelector<HTMLInputElement>('.plugin-install-input:not(:disabled)')?.focus();
- });
+ mountModal({dialog,close,dismissible:()=>!busy,
+  initial:()=>dialog.querySelector<HTMLInputElement>('.plugin-install-input:not(:disabled)')??(!busy?cancel:null)});
  return dialog;
 }
 

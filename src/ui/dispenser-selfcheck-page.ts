@@ -1,3 +1,4 @@
+import {dialogPanel} from '../ui-kit/overlays/modal';
 import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import type {Device,DevicePanel} from '../types';
@@ -38,6 +39,12 @@ export function dispenserSelfCheckPage(p:Props):HTMLElement{
  if(phase==='idle'){const agree=button('','selfcheck-agree',()=>{c.checked=!c.checked;p.changed();});agree.setAttribute('role','checkbox');agree.setAttribute('aria-checked',String(c.checked));agree.append(element('span',c.checked?'checked':''),document.createTextNode('我已知晓以上风险及注意事项'));footer.append(agree);}
  if(next){const action=button(phase==='idle'?'开始检测':'下一步','selfcheck-action',()=>p.run(next,values));action.disabled=disabled||phase==='idle'&&!c.checked;footer.append(action);}
  describeOperation(page,c.message);page.append(footer);
- if(c.confirming){const close=()=>{c.confirming=false;p.changed();},overlay=element('div','sterilization-confirm-backdrop'),dialog=element('section','sterilization-confirm',element('h3','','检测未结束，仍要结束设备检测？'));dialog.tabIndex=-1;dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');const cancel=button('取消','',close),confirm=button('确定','',()=>{c.confirming=false;p.run('stop',values);});confirm.disabled=disabled;dialog.append(element('footer','',cancel,confirm));overlay.append(dialog);overlay.addEventListener('click',e=>{if(e.target===overlay)close();});dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}if(e.key==='Tab'){e.preventDefault();(document.activeElement===cancel&&!confirm.disabled?confirm:cancel).focus();}});page.append(overlay);queueMicrotask(()=>{if(dialog.isConnected)dialog.focus();});}
+ if(c.confirming){
+  const close=()=>{c.confirming=false;p.changed();};
+  const confirm=button('确定','',()=>{c.confirming=false;p.run('stop',values);});
+  confirm.disabled=disabled;
+  page.append(dialogPanel({backdropClass:'sterilization-confirm-backdrop',className:'sterilization-confirm',
+   label:'检测未结束，仍要结束设备检测？',actions:[button('取消','',close),confirm],close}));
+ }
  return deviceSurfaces(stage);
 }

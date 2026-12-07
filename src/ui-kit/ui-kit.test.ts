@@ -34,11 +34,12 @@ describe('shared device components',()=>{
         expect(new URL(reference,base).pathname,path).toMatch(/^\/ui-kit\//);
       };
       if(path.endsWith('.css')){
-        for(const match of source.matchAll(/@import\s+['"]([^'"]+)['"]/g))check(match[1]);
+        for(const match of source.matchAll(/@import\s+(?:url\(\s*)?['"]([^'"]+)['"]/g))check(match[1]);
         continue;
       }
       const visit=(node:ts.Node)=>{
         if((ts.isImportDeclaration(node)||ts.isExportDeclaration(node))&&node.moduleSpecifier&&ts.isStringLiteral(node.moduleSpecifier))check(node.moduleSpecifier.text);
+        if(ts.isImportTypeNode(node)&&ts.isLiteralTypeNode(node.argument)&&ts.isStringLiteral(node.argument.literal))check(node.argument.literal.text);
         if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){
           expect(node.arguments[0]&&ts.isStringLiteral(node.arguments[0]),path).toBe(true);
           check((node.arguments[0] as ts.StringLiteral).text);

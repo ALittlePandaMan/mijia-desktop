@@ -39,11 +39,14 @@ const scenarios = [
     'flydigi-product': '.product-status-bar', 'flydigi-grouped': '.product-status-bar',
   }).map(([name, selector]) => [name, `ui-kit-fixture.html?case=${name}`, selector]),
 ];
+if (process.env.MIJIA_UI_KIT_V2 === '1') {
+  for(const name of ['switches','temperature','parameter'])scenarios.push([name,`ui-kit-v2-fixture.html?case=${name}`,'[data-measure]']);
+}
 const selectors = '.device-card,.device-card-open,.device-card-content,.device-shortcut,.card-control,.device-page,.device-page-header,.device-page-scroll,' +
   '.device-control-unit,.native-card,.control-heading,.native-slider,.air-temperature-track,.air-temperature-step,.air-choice,.device-toggle,' +
   '.device-list-row,.device-action-footer,.device-action-footer button,.reading-summary-value,.fryer-modes,.fryer-fields,.washer-program-grid,' +
   '.washer-home-status,.washer-runtime-hero,.purifier-hero,.purifier-filter-card,.dispenser-backdrop,.dispenser-sort-card,.scale-metric,' +
-  '.router-hero,.vacuum-settings,.doorbell-live-entry,.doorbell-event,.ir-console,.product-temperatures,.product-status-bar,.plugin-curve,.plugin-color-swatch';
+  '.router-hero,.vacuum-settings,.doorbell-live-entry,.doorbell-event,.ir-console,.product-temperatures,.product-status-bar,.plugin-curve,.plugin-color-swatch,[data-measure]';
 const styles = ['backgroundColor', 'backgroundImage', 'borderRadius', 'padding', 'height', 'color', 'fontFamily', 'fontSize'];
 const snapshots = {};
 let client;
@@ -92,7 +95,7 @@ try {
           const root=document.querySelector('#template-detail') ?? document;
           return [...root.querySelectorAll(${JSON.stringify(selectors)})].map(node=>{
             const rect=node.getBoundingClientRect(), css=getComputedStyle(node);
-            return {tag:node.localName, id:node.getAttribute('data-focus-key')??node.getAttribute('data-control-id')??node.getAttribute('data-device-id'),
+            return {tag:node.localName, id:node.getAttribute('data-measure')??node.getAttribute('data-focus-key')??node.getAttribute('data-control-id')??node.getAttribute('data-device-id'),
               rect:[rect.x,rect.y,rect.width,rect.height], styles:${JSON.stringify(styles)}.map(name=>css[name])};
           });
         })()`);
@@ -109,16 +112,23 @@ try {
     assert.deepEqual(styles, baseline.styles);
     assert.deepEqual(Object.keys(snapshots), Object.keys(baseline.snapshots));
     let maxError = 0;
-    const differences = [];
+    const differences = [], intentional = [];
     for (const [key, points] of Object.entries(snapshots)) {
       const before = baseline.snapshots[key];
       if (points.length !== before.length) differences.push({ key, counts: [before.length, points.length] });
       for (let index = 0; index < Math.min(points.length, before.length); index++) {
         const actual = points[index], expected = before[index];
         const delta = Math.max(...actual.rect.map((value, i) => Math.abs(value - expected.rect[i])));
-        maxError = Math.max(maxError, delta);
         const styleChanges = styles.flatMap((property, i) => actual.styles[i] === expected.styles[i] ? [] :
           [{ property, before: expected.styles[i], after: actual.styles[i] }]);
+        if (actual.id === 'phase2-fryer-track' && expected.id === actual.id &&
+          Math.abs(parseFloat(expected.styles[styles.indexOf('height')])-22)<.1 &&
+          Math.abs(parseFloat(actual.styles[styles.indexOf('height')])-24)<.1 &&
+          styleChanges.every(change=>change.property==='borderRadius'||change.property==='height')) {
+          intentional.push({key,id:actual.id,before:expected.rect,after:actual.rect,styleChanges});
+          continue;
+        }
+        maxError = Math.max(maxError, delta);
         if (actual.tag !== expected.tag || actual.id !== expected.id || delta > .5 || styleChanges.length) {
           differences.push({ key, index, tag: actual.tag, id: actual.id, delta, styleChanges });
         }
@@ -186,8 +196,52 @@ try {
       const swatch=palette.root.querySelector('.plugin-color-swatch'), style=getComputedStyle(swatch);
       return {retained,nested,draftKept,restored,releasedTarget,disabled,disposed,swatch:style.width==='24px'&&style.height==='24px'&&style.borderRadius==='6px'};
     })()`);
+    if(process.env.MIJIA_UI_KIT_V2==='1'){
+      const overlayChecks=await client.evaluate(`(async()=>{
+        const {mountModal}=await import('/src/ui-kit/overlays/modal.ts');
+        const {dropdownSelect,hasOpenDropdown}=await import('/src/ui/dropdown.ts');
+        const {inlineSwitch}=await import('/src/ui-kit/controls/inline-switch.ts');
+        const demo=inlineSwitch({label:'样式变量',checked:true,change:()=>{}});
+        for(const [name,value] of Object.entries({width:'52px',height:'28px','thumb-size':'20px',accent:'#13579b',track:'#456789','track-hover':'#6789ab'})){
+          demo.root.style.setProperty('--ui-switch-'+name,value);
+        }
+        document.body.append(demo.root);
+        const switchCss=getComputedStyle(demo.root);
+        const switchSlots=switchCss.width==='52px'&&switchCss.height==='28px'&&switchCss.backgroundColor==='rgb(19, 87, 155)'&&getComputedStyle(demo.root,'::before').width==='20px';
+        demo.update({label:'样式变量',checked:false,blocked:true,change:()=>{}});
+        const disabledTrack=demo.root.disabled&&getComputedStyle(demo.root).backgroundColor==='rgb(69, 103, 137)';
+        demo.root.remove();
+        const trigger=document.createElement('button'),panel=document.createElement('section');
+        trigger.textContent='触发器';document.body.append(trigger);trigger.focus();
+        const first=document.createElement('button'),disabled=document.createElement('button'),last=document.createElement('button');
+        first.textContent='第一项';disabled.disabled=true;last.textContent='最后一项';
+        let selected='';
+        const select=dropdownSelect({label:'测试下拉',options:[{value:'1',label:'原来'},{value:'2',label:'更换'}],value:'1',change:value=>{selected=value;}});
+        panel.append(first,disabled,select,last);
+        let closed=0;
+        const modal=mountModal({label:'测试确认',dialog:panel,close:()=>{closed++;modal.root.remove();}});
+        document.body.append(modal.root);
+        await Promise.resolve();
+        const initial=document.activeElement===panel;
+        const send=(node,key,shiftKey=false)=>node.dispatchEvent(new KeyboardEvent('keydown',{key,shiftKey,bubbles:true,cancelable:true}));
+        send(panel,'Tab',true);
+        const backward=document.activeElement===last;
+        send(last,'Tab');
+        const forward=document.activeElement===first;
+        select.focus();send(select,'Enter');send(select,'ArrowDown');send(select,'Enter');
+        const chosen=selected==='2'&&!hasOpenDropdown()&&select.value==='2';
+        send(select,'Enter');send(select,'Escape');
+        const escapedDropdown=closed===0&&!hasOpenDropdown()&&document.activeElement===select;
+        send(select,'Escape');
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const escapedModal=closed===1&&document.activeElement===trigger;
+        trigger.remove();
+        return {switchSlots,disabledTrack,initial,backward,forward,chosen,escapedDropdown,escapedModal};
+      })()`);
+      Object.assign(componentChecks,overlayChecks);
+    }
     assert(Object.values(componentChecks).every(Boolean),JSON.stringify(componentChecks));
-    const report = { scenarios: Object.keys(snapshots).length, elements: Object.values(snapshots).flat().length, maxError, differences, componentChecks };
+    const report = { scenarios: Object.keys(snapshots).length, elements: Object.values(snapshots).flat().length, maxError, differences, intentional, componentChecks };
     await writeFile(outputPath, JSON.stringify(report, null, 2));
     console.log(JSON.stringify({ ...report, differences: differences.length }));
     if (differences.length) process.exitCode = 1;

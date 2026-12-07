@@ -1,3 +1,4 @@
+import {rememberDialogTrigger} from './ui-kit/overlays/dialog-focus';
 import {dropdownMenu,hasOpenDropdown} from './ui/dropdown';
 import {propertyEditorInput} from './ui/property-editor';
 import {backgroundWork,monitorInBackground,ResourceRevisions,setVisualWorkPaused,type ResourceState} from './background-work';
@@ -1161,6 +1162,7 @@ export class App {
     if((this.drag.active||this.sceneDrag.active)&&this.renderedHomeId===this.selectedHomeId&&!this.settingsOpen&&!this.accountOpen){this.deferredRender=true;return;}
     this.drag.cancel(); this.deferredRender=false;
     const active=(document.activeElement instanceof HTMLElement||document.activeElement instanceof SVGElement)&&this.root.contains(document.activeElement)?document.activeElement:undefined;
+    rememberDialogTrigger(active);
     const localFocusKey = active?.dataset.focusKey;
     const focusedControl=active?.closest<HTMLElement>('[data-control]');
     const focusKey=focusedControl?{kind:focusedControl.dataset.control,siid:focusedControl.dataset.siid,piid:focusedControl.dataset.piid,index:[...this.root.querySelectorAll<HTMLElement>('[data-control]')].filter(node=>node.dataset.control===focusedControl.dataset.control&&node.dataset.siid===focusedControl.dataset.siid&&node.dataset.piid===focusedControl.dataset.piid).indexOf(focusedControl),child:active===focusedControl?-1:[...focusedControl.querySelectorAll('button,input,select,[tabindex]')].indexOf(active!)}:undefined;

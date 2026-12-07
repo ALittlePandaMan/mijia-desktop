@@ -5,7 +5,7 @@ import {vacuumIcon, vacuumModeIcon} from '../vacuum-icons';
 import {icon} from '../icons';
 import {button, element} from './dom';
 import {deviceLoading} from './device-loading';
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {mountModal} from '../ui-kit/overlays/modal';
 import {vacuumMap} from './vacuum-map';
 import {renderControl} from './controls';
 import {modeCard} from './mode-card';
@@ -216,12 +216,7 @@ export function vacuumPage(o: {device: Device; state: NativeVacuumViewState | Sp
 
   const dialog = (label: string, dismiss: () => void, children: HTMLElement[]) => {
     const section = element('section','vacuum-dialog ui-card',...children);
-    section.setAttribute('role','dialog');
-    section.setAttribute('aria-modal','true');
-    section.setAttribute('aria-label',label);
-    const overlay = element('div','vacuum-dialog-overlay',section);
-    dismissOnBackdrop(overlay,dismiss);
-    page.append(overlay);
+    page.append(mountModal({dialog:section,label,backdropClass:'vacuum-dialog-overlay',close:dismiss}).root);
     return section;
   };
   if (state.stationOpen && view.station) {

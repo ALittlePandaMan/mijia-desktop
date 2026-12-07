@@ -1,3 +1,4 @@
+import {checkbox} from '../ui-kit/controls/form';
 import type {AppError,Device,Room} from '../types';
 import type {DesktopPadding} from '../desktop-widgets';
 import type {LocalPreferences,PreferenceChange} from '../local-preferences';
@@ -155,7 +156,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   ['hide-offline','自动隐藏离线设备','设备离线时自动隐藏，恢复在线后重新显示',preferences.hideOffline,'setHideOffline',display],
   ['split-switches','单键开关独立显示','将单键开关显示为独立的设备卡片',!!preferences.splitSwitches,'setSplitSwitches',display],
   ['drag-locked','锁定设备位置','锁定后无法拖动设备，可避免误操作',preferences.dragLocked,'setDragLocked',order],
- ]as const){const toggle=button('',`settings-toggle${checked?' checked':''}`,()=>props.change({operation,value:!checked}));toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(checked));toggle.setAttribute('aria-label',label);toggle.dataset.focusKey=key;destination.append(element('div','settings-row',settingsCopy(label,description),toggle));}
+ ]as const){const toggle=settingsSwitch(label,checked,value=>props.change({operation,value}));toggle.dataset.focusKey=key;destination.append(element('div','settings-row',settingsCopy(label,description),toggle));}
  const reset=button('恢复米家排序','settings-action',()=>props.change({operation:'resetOrder'}));reset.disabled=!Object.keys(preferences.roomOrders).length;reset.dataset.focusKey='reset-order';
  order.append(element('div','settings-row',settingsCopy('设备排序','清除自定义排序，使用米家中的排列顺序'),reset));options.append(settingsGroup('设备显示',display),settingsGroup('设备排列',order));section('display','显示与排列',options);
  return page;}
@@ -164,8 +165,8 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  const cameras=all?(view?.homes.flatMap(h=>h.devices)??[]):props.devices.filter(monitorEligible),selected=all?(view?selectedMonitorMembers(view).length:0):cameras.filter(device=>!monitor.excludedDeviceIds.includes(device.did)).length;
  const cameraCount=all?new Set(cameras.map(d=>d.did)).size:cameras.length;
  if(!panelView.listContext){panelView.listContext='monitor';panelView.expanded='monitor';}
- const monitorContent=element('div','settings-groups'),monitorCard=element('div','settings-card'),monitorToggle=button('',`settings-toggle${monitor.enabled?' checked':''}`,()=>props.change({operation:'setMonitorEnabled',value:!monitor.enabled}));
- monitorToggle.setAttribute('role','switch');monitorToggle.setAttribute('aria-checked',String(monitor.enabled));monitorToggle.setAttribute('aria-label','监控模式');monitorToggle.dataset.focusKey='monitor-mode';
+ const monitorContent=element('div','settings-groups'),monitorCard=element('div','settings-card'),monitorToggle=settingsSwitch('监控模式',monitor.enabled,value=>props.change({operation:'setMonitorEnabled',value}));
+ monitorToggle.dataset.focusKey='monitor-mode';
  monitorToggle.disabled=!!(props.monitorWindow?.opening||props.monitorWindow?.saving)||!monitor.enabled&&(selected===0||props.pending||!!(all&&(catalog?.loading||catalog?.pending)));
  const scope=button('全屋监控',`settings-action settings-monitor-scope${all?' checked':''}`,()=>props.change({operation:'setMonitorAllHomes',value:!all}));scope.dataset.focusKey='monitor-all-homes';scope.setAttribute('aria-pressed',String(all));scope.disabled=props.pending||!!catalog?.pending;
  monitorCard.append(element('div','settings-row',settingsCopy('监控范围',all?'所有家庭':'当前家庭'),scope));
@@ -180,7 +181,10 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  monitorContent.append(monitorCard,disclosure('monitor','参与监控的设备',cameraCount,`已选择 ${selected} / ${cameraCount} 台`,()=>{
   const list=element('div','settings-monitor-devices');
   const knownDevices=new Map(props.devices.map(device=>[device.did,device]));
-  const appendDevice=(device:Device,homeId?:string,excluded=monitor.excludedDeviceIds,homeName?:string)=>{const check=element('input');check.type='checkbox';check.checked=!excluded.includes(device.did);check.setAttribute('aria-label',`监控${[homeName,device.name].filter(Boolean).join(' ')}`);check.dataset.focusKey=`monitor-device-${homeId??''}-${device.did}`;check.addEventListener('change',()=>{if(homeId)catalog?.select(homeId,device.did,!check.checked);else props.change({operation:'setMonitorExcluded',did:device.did,excluded:!check.checked});});
+  const appendDevice=(device:Device,homeId?:string,excluded=monitor.excludedDeviceIds,homeName?:string)=>{const check=checkbox(`监控${[homeName,device.name].filter(Boolean).join(' ')}`,!excluded.includes(device.did),`monitor-device-${homeId??''}-${device.did}`,checked=>{
+   if(homeId)catalog?.select(homeId,device.did,!checked);
+   else props.change({operation:'setMonitorExcluded',did:device.did,excluded:!checked});
+  });
    // Reuse artwork already loaded for this device without fetching full home cards.
    const known=knownDevices.get(device.did),artwork={...device,customIcon:device.customIcon??known?.customIcon,icon:device.icon??known?.icon,productIcon:device.productIcon??known?.productIcon};
    const description=homeName?`${homeName} ${device.roomName||'未分配房间'} ${device.online?'在线':'离线'}`:`${device.roomName||'未分配房间'} · ${device.online?'在线':'离线'}`;

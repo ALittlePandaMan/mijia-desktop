@@ -37,7 +37,6 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
  mark(listRows,'device-list-row');mark(rowCopies,'device-row-copy');
  mark('.airer-clock,.purifier-filter-icon,.washer-more-row > .washer-glyph','device-function-disc');
  mark('.air-choice','device-option');
- mark('.airer-toggle,.purifier-settings-switch,.dispenser-switch,.settings-toggle,.reminder-switch,.washer-parameter-toggle','device-toggle');
  mark(groups,'device-control-unit');
  mark(cards,'device-control-unit');
  mark('.schema-panel > *','device-control-unit');

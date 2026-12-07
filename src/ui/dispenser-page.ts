@@ -1,4 +1,5 @@
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {dialogPanel} from '../ui-kit/overlays/modal';
+import {choiceList} from '../ui-kit/overlays/choice-list';
 import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import {numericValue} from '../panel-layout';
@@ -82,7 +83,13 @@ export function dispenserPage(p:Props):HTMLElement {
  if(v.picker){const picker=v.picker,closePicker=()=>{v.picker=undefined;p.changed();},content:HTMLElement[]=[],label=picker.kind==='setting'?settingLabels[picker.field]:picker.kind==='name'?'模式名称':picker.kind==='temperature'?'温度设置':'出水杯量';
   const ok=button('确定','',()=>{if(blocked)return;v.picker=undefined;if(picker.kind==='setting')void p.change({operation:'setting',field:picker.field,expected:picker.expected,value:picker.value});else if(picker.kind==='name')patchMode({name:picker.value});else if(picker.kind==='temperature')patchMode({temperature:picker.value});else if(editing){const volumes=[...editing.volumes];if(picker.add)volumes.push(picker.value);else volumes[picker.index??0]=picker.value;patchMode({volumes});}p.changed();});ok.disabled=blocked;
   if(picker.kind==='setting'){
-   const choices=picker.field==='defaultMode'?[{value:0,title:'记忆上次'},...modes.map(m=>({value:m.id,title:m.name}))]:settingChoices[picker.field].map((title,value)=>({title,value}));ok.disabled=blocked||!choices.some(c=>c.value===picker.value);const list=element('div','dispenser-choices');for(const c of choices){const b=button(c.title,'dispenser-choice',()=>{picker.value=c.value;ok.disabled=blocked;for(const item of list.querySelectorAll('button')){item.classList.toggle('selected',item===b);item.setAttribute('aria-checked',String(item===b));}});b.setAttribute('role','radio');b.setAttribute('aria-checked',String(picker.value===c.value));b.classList.toggle('selected',picker.value===c.value);b.append(icon('check'));list.append(b);}list.setAttribute('role','radiogroup');list.setAttribute('aria-label',label);content.push(list);
+   const choices=picker.field==='defaultMode'?[{value:0,title:'记忆上次'},...modes.map(m=>({value:m.id,title:m.name}))]:settingChoices[picker.field].map((title,value)=>({title,value}));ok.disabled=blocked||!choices.some(c=>c.value===picker.value);const selection={
+    checked:(value:number)=>picker.value===value,
+    choose:(value:number)=>{picker.value=value;ok.disabled=blocked;list.update(selection);},
+   };
+   const list=choiceList(label,'dispenser-choices','dispenser-choice',
+    choices.map(c=>({value:c.value,label:c.title,graphic:icon('check')})),selection);
+   content.push(list.root);
   }else if(picker.kind==='name'){
    const input=element('input','dispenser-mode-name');input.value=picker.value;input.setAttribute('aria-label','模式名称');const error=element('p','dispenser-name-error',modeNameError(picker.value,modes,editing?.id)??'');ok.disabled=blocked||!!error.textContent;input.addEventListener('input',()=>{picker.value=input.value;error.textContent=modeNameError(picker.value,modes,editing?.id)??'';ok.disabled=blocked||!!error.textContent;});content.push(input,error);
   }else{
@@ -94,7 +101,7 @@ export function dispenserPage(p:Props):HTMLElement {
  return deviceSurfaces(stage);
 }
 function dialog(label:string,content:HTMLElement[],buttons:HTMLButtonElement[],close:()=>void):HTMLElement{
- const backdrop=element('div','dispenser-dialog-backdrop'),d=element('section','dispenser-dialog',element('h3','',label),...content,element('footer','',...buttons));d.tabIndex=-1;d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-label',label);dismissOnBackdrop(backdrop,close);backdrop.append(d);d.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}if(e.key==='Tab'){const focus=[...d.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),[tabindex="0"]')];const first=focus[0],last=focus.at(-1);if(e.shiftKey&&(document.activeElement===first||document.activeElement===d)){e.preventDefault();last?.focus();}else if(!e.shiftKey&&(document.activeElement===last||document.activeElement===d)){e.preventDefault();first?.focus();}}});queueMicrotask(()=>{if(d.isConnected)d.focus();});return backdrop;
+ return dialogPanel({backdropClass:'dispenser-dialog-backdrop',className:'dispenser-dialog',label,content,actions:buttons,close});
 }
 function modeArt(m:DispenserMode,hero:boolean):HTMLElement{const node=element('span',hero?'dispenser-hero-symbol':'dispenser-mode-symbol');node.setAttribute('aria-hidden','true');const modes:Record<number,string>={1:'normal_temp',2:'mix_milk',3:'make_tea',4:'boiling_water'};node.append(officialIcon('dispenser:'+(hero?'image':'icon')+':'+(modes[m.id]??'custom')));return node;}
 function waveGraphic():string {

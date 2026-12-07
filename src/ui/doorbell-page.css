@@ -27,3 +27,4 @@
 .doorbell-status{font-size:13px;line-height:20px;color:var(--text-secondary,#999);text-align:center;padding:24px 12px;margin:0}
 .doorbell-retry{min-height:44px;border:0;background:var(--surface-card,#fff);border-radius:10px;padding:0 24px;color:var(--text-primary,#111);font:inherit}
 @media(max-width:380px){.doorbell-event{padding-left:12px;gap:8px}.doorbell-event-preview{width:88px;height:54px}.doorbell-event-copy{margin-right:0}.doorbell-event-copy strong{font-size:14px}}
+.doorbell-filter .dropdown-select,.doorbell-filter .dropdown-select:hover:not(:disabled),.doorbell-filter .dropdown-select.is-open{background:transparent}

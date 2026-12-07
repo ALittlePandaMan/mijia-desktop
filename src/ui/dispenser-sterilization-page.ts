@@ -1,3 +1,4 @@
+import {dialogPanel} from '../ui-kit/overlays/modal';
 import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import {missingReadingText} from '../logic';
@@ -11,7 +12,13 @@ export function dispenserSterilizationPage(p:Props):HTMLElement{
  else{const art=element('div','sterilization-artwork');art.innerHTML=illustration();body.append(art,element('p','sterilization-title','冲洗设备管路，有效保障出水水质'),element('p','sterilization-tip','出水口下方放置大于2L的接水容器后，点击开始'));}
  if(reason&&!finished&&!stopped){const note=element('p','sterilization-reason',reason);note.setAttribute('role','status');body.append(note);}describeOperation(page,c.message||p.error);
  const footer=element('footer','sterilization-footer'),action=button(finished||stopped?'好的':working?'终止':'开始',`sterilization-action${working?' stop':''}`,()=>{if(finished||stopped){p.back();return;}if(blocked)return;if(working){c.confirming=true;p.changed();}else p.start();});action.disabled=!(finished||stopped)&&blocked;footer.append(action);page.append(footer);
- if(c.confirming){const close=()=>{c.confirming=false;p.changed();},overlay=element('div','sterilization-confirm-backdrop'),dialog=element('section','sterilization-confirm',element('h3','','终止冲洗？'));dialog.tabIndex=-1;dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label','终止冲洗？');const cancel=button('取消','',close),confirm=button('确定','',()=>{c.confirming=false;p.stop();});confirm.disabled=blocked||!working;dialog.append(element('footer','',cancel,confirm));overlay.append(dialog);overlay.addEventListener('click',e=>{if(e.target===overlay)close();});dialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}if(e.key==='Tab'){if(e.shiftKey&&(document.activeElement===cancel||document.activeElement===dialog)){e.preventDefault();(confirm.disabled?cancel:confirm).focus();}else if(!e.shiftKey&&(document.activeElement===confirm||document.activeElement===dialog)){e.preventDefault();cancel.focus();}}});page.append(overlay);queueMicrotask(()=>{if(dialog.isConnected)dialog.focus();});}
+ if(c.confirming){
+  const close=()=>{c.confirming=false;p.changed();};
+  const confirm=button('确定','',()=>{c.confirming=false;p.stop();});
+  confirm.disabled=blocked||!working;
+  page.append(dialogPanel({backdropClass:'sterilization-confirm-backdrop',className:'sterilization-confirm',
+   label:'终止冲洗？',actions:[button('取消','',close),confirm],close}));
+ }
  if(c.opening.showing)page.append(element('div','dispenser-pending',deviceLoading(p.device.name)));return deviceSurfaces(stage);
 }
 // Independently drawn preparation graphic; no vendor image is distributed.

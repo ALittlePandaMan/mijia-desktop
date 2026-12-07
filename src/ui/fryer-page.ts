@@ -1,11 +1,12 @@
-import {dismissOnBackdrop} from './dialog-dismiss';
+import {inlineSwitch} from '../ui-kit/controls/inline-switch';
+import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import './fryer-page.css';
 import {fryerModes,fryerMode,fryerDraft,fryerActive,fryerCooking,fryerRange,fryerSettingsProblem,fryerRemaining,fryerFinish,fryerClock,fryerReservationProblem,fryerStatus,type FryerState,type FryerView,type FryerDraft} from '../fryer';
 import type {Device} from '../types';
 import {element,button} from './dom';
 import {icon} from '../icons';
 import {purifierWheel} from './purifier-wheel';
-import {reservationPicker,trapWheelDialog} from './reservation-picker';
+import {reservationPicker} from './reservation-picker';
 import {actionFooter,footerButton} from './action-footer';
 import cookingAnimation from '../assets/mijia/fryer/cooking-bubbles.svg?raw';
 const images=import.meta.glob('../assets/mijia/fryer/*.png',{eager:true,query:'?url',import:'default'}) as Record<string,string>;
@@ -30,12 +31,9 @@ export function fryerSettingRow(kind:FryerSetting,value:string|undefined,open:()
  return row;
 }
 export function fryerWarmRow(value:boolean|undefined,change:()=>void,disabled:boolean):HTMLButtonElement{
- const row=button('','fryer-field fryer-warm',change);
- row.setAttribute('role','switch');row.setAttribute('aria-label','自动保温');row.setAttribute('aria-checked',String(value===true));
- row.disabled=disabled;row.dataset.focusKey='fryer-keep-warm';
- row.append(element('span','fryer-field-copy',element('span','','自动保温'),element('small','','烹饪完成后将开启自动保温')),
-  element('span',`fryer-switch${value===true?' checked':''}`,element('i')));
- return row;
+ return inlineSwitch({label:'自动保温',checked:value===true,blocked:disabled,change,focusKey:'fryer-keep-warm'},
+  {className:'fryer-field fryer-warm',trackClass:'fryer-switch',
+   content:element('span','fryer-field-copy',element('span','','自动保温'),element('small','','烹饪完成后将开启自动保温'))}).root;
 }
 function fryerDurationWheels(range:readonly [number,number,number],value:number,select:(seconds:number)=>void):HTMLElement[]|undefined {
  const [min,max,step]=range,start=Math.floor(min/60),end=Math.floor(max/60);
@@ -60,8 +58,7 @@ function fryerDurationWheels(range:readonly [number,number,number],value:number,
 }
 export function fryerValuePicker(p:{kind:FryerSetting;value:number;range?:readonly [number,number,number];values?:number[];seconds?:boolean;
  format:(value:number)=>string;blocked?:boolean;problem?:(value:number)=>string|undefined;apply:(value:number)=>void;close:()=>void}):HTMLElement{
- const label=settingNames[p.kind],overlay=element('div','fryer-backdrop'),dialog=element('section','fryer-dialog',element('h3','',label));
- dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',label);
+ const label=settingNames[p.kind],dialog=element('section','fryer-dialog',element('h3','',label));
  const legal=(n:number)=>{
   if(!Number.isFinite(n))return false;
   if(p.values)return p.values.includes(n);
@@ -87,15 +84,14 @@ export function fryerValuePicker(p:{kind:FryerSetting;value:number;range?:readon
    dialog.append(element('div','fryer-wheels',input));
   }
  }
- select(value);dialog.append(element('footer','',button('取消','',p.close),confirm));
- dismissOnBackdrop(overlay,p.close);overlay.append(dialog);trapWheelDialog(dialog,p.close);return overlay;
+ select(value);dialog.append(dialogActions([button('取消','',p.close),confirm]));
+ return mountModal({dialog,label,backdropClass:'fryer-backdrop',close:p.close}).root;
 }
 export function fryerStopDialog(reserved:boolean,close:()=>void,stop:()=>void,disabled=false):HTMLElement{
  const confirm=button('确定','primary',stop);confirm.disabled=disabled;
  const dialog=element('section','fryer-dialog fryer-stop-dialog',element('h3','',reserved?'取消本次预约？':'终止本次烹饪？'),
-  element('footer','',button('取消','',close),confirm));
- dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',reserved?'取消预约':'终止烹饪');
- const overlay=element('div','fryer-backdrop',dialog);dismissOnBackdrop(overlay,close);trapWheelDialog(dialog,close);return overlay;
+  dialogActions([button('取消','',close),confirm]));
+ return mountModal({dialog,label:reserved?'取消预约':'终止烹饪',backdropClass:'fryer-backdrop',close}).root;
 }
 interface Props {device:Device;state:FryerState;view:FryerView;changed:()=>void;back:()=>void}
 export function fryerPage(p:Props):HTMLElement {

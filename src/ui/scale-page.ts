@@ -8,8 +8,8 @@ import {
 import type {AccountProfile,Device} from '../types';
 import {cameraDatePicker} from './camera-date-picker';
 import {deviceLoading} from './device-loading';
-import {bindDialogFocus} from './dialog-focus';
-import {dismissOnBackdrop} from './dialog-dismiss';
+
+import {mountModal} from '../ui-kit/overlays/modal';
 import {button,element} from './dom';
 import {actionFooter,footerButton} from './action-footer';
 import {dropdownSelect} from './dropdown';
@@ -200,13 +200,8 @@ function scaleDialog(anchor:HTMLButtonElement,title:string,content:HTMLElement,c
     dialog.remove();
     if(anchor.isConnected)anchor.focus({preventScroll:true});
   },{once:true});
-  dismissOnBackdrop(dialog,close);
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Tab')event.stopPropagation();
-  });
+  mountModal({dialog,label:title,close});
   page.append(dialog);
-  dialog.showModal();
-  bindDialogFocus(dialog,close);
   return dialog;
 }
 
@@ -406,19 +401,13 @@ function claimPicker(anchor:HTMLButtonElement,state:ScaleHistoryState,account?:S
 function confirmSelection(anchor:HTMLElement,state:ScaleHistoryState):void {
   const host=anchor.closest('.device-page');
   if(!host||!state.editable||!state.selectedKeys.size)return;
-  const close=()=>{overlay.remove();if(anchor.isConnected)anchor.focus();};
+  const close=()=>{dialog.parentElement?.remove();if(anchor.isConnected)anchor.focus();};
   const selected=state.selectedKeys.size;
   const title='删除选中的 '+selected+' 条记录？';
   const cancel=footerButton('取消',close);
   const confirm=footerButton('确定',()=>{close();void state.mutateSelection('remove');},'primary');
   const dialog=element('section','scale-confirm-card',element('h3','',title),actionFooter('',cancel,confirm));
-  const overlay=element('div','scale-confirm-overlay',dialog);
-  dialog.setAttribute('role','dialog');
-  dialog.setAttribute('aria-modal','true');
-  dialog.setAttribute('aria-label',title);
-  dismissOnBackdrop(overlay,close);
-  host.append(overlay);
-  bindDialogFocus(dialog,close);
+  host.append(mountModal({dialog,label:title,close,backdropClass:'scale-confirm-overlay'}).root);
 }
 
 export function scalePage(device:Device,state:ScaleHistoryState,artwork:()=>HTMLElement,close:()=>void,account?:ScaleAccount):HTMLElement {
