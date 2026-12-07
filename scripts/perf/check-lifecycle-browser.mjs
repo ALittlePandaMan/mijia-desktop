@@ -243,7 +243,9 @@ async function homeSelection(checks){
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   return !document.querySelector('.device-page')&&document.activeElement?.classList.contains('device-card-open');
  })()`);
- await c.evaluate(`emitFixtureEvent('desktop-action','settings');document.querySelector('[data-focus-key=settings-nav-mcp]').click()`);
+ await c.evaluate("emitFixtureEvent('desktop-action','settings')");
+ await until(c,"!!document.querySelector('[data-focus-key=settings-nav-mcp]')");
+ await c.evaluate("document.querySelector('[data-focus-key=settings-nav-mcp]').click()");
  await until(c,"!!document.querySelector('[data-focus-key=mcp-local-port]')");
  await c.evaluate(`window.settingsDraft=document.querySelector('[data-focus-key=mcp-local-port]');
   settingsDraft.focus();settingsDraft.value='9555';settingsDraft.dispatchEvent(new InputEvent('input',{bubbles:true}));

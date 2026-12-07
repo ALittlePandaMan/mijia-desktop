@@ -16,6 +16,29 @@ try{
  await client.call('Page.addScriptToEvaluateOnNewDocument',{source:"window.settingsPageErrors=[];addEventListener('error',e=>settingsPageErrors.push(e.message));addEventListener('unhandledrejection',e=>settingsPageErrors.push(String(e.reason)));"});
  await client.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/settings-style-fixture.html'});
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");await viewport(1360,1080);
+ await client.evaluate(`(async()=>{
+  const {inlineSwitch}=await import('/src/ui-kit/controls/inline-switch.ts');
+  const caption=document.createElement('span');caption.textContent='保温';
+  const build=(checked,blocked)=>inlineSwitch({label:'保温',checked,blocked,change(){}},{content:caption}).root;
+  const row=build(true,false);
+  row.id='settings-row-switch-test';
+  row.style.cssText='position:fixed;top:8px;left:8px;z-index:10000;display:flex;align-items:center;justify-content:space-between;width:240px;height:42px;--ui-switch-accent:#112233;--ui-switch-accent-hover:#234567;--ui-switch-track:#445566;--ui-switch-track-hover:#56789a';
+  document.body.append(row);
+ })()`);
+ const rowTrackColor=color=>`getComputedStyle(document.querySelector('#settings-row-switch-test .ui-switch-track')).backgroundColor==='${color}'`;
+ await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:28,y:29});
+ await until(client,rowTrackColor('rgb(35, 69, 103)'),12);
+ await check('hovering the row text uses the checked hover color',rowTrackColor('rgb(35, 69, 103)'));
+ await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:226,y:29});
+ await check('hovering the checked track uses the same color',rowTrackColor('rgb(35, 69, 103)'));
+ await client.evaluate("document.querySelector('#settings-row-switch-test').disabled=true");
+ await until(client,rowTrackColor('rgb(17, 34, 51)'),12);
+ await check('a disabled row keeps its checked color on hover',rowTrackColor('rgb(17, 34, 51)'));
+ await client.evaluate("const switchRow=document.querySelector('#settings-row-switch-test');switchRow.disabled=false;switchRow.setAttribute('aria-checked','false')");
+ await until(client,rowTrackColor('rgb(86, 120, 154)'),12);
+ await check('an unchecked row uses the off hover color',rowTrackColor('rgb(86, 120, 154)'));
+ await client.evaluate("document.querySelector('#settings-row-switch-test').remove()");
+ await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
  await client.evaluate("settingsFixture.select('application')");
  await check('silent launch is only configurable while startup is enabled',
   'document.querySelector("[data-focus-key=app-silent-autostart]").disabled');

@@ -30,6 +30,7 @@ export function segmentedButtons<T>(options:readonly Segment<T>[],presentation:S
  const root=element('div',className);
  root.setAttribute('role',tabs?'tablist':'group');
  root.setAttribute('aria-label',label);
+ let keyboardTarget:HTMLButtonElement|undefined;
  const buttons=options.map((option,index)=>{
   const tab=button(option.label,buttonClass,()=>{
    if(!tab.disabled)state.select(option.value,document.activeElement===tab);
@@ -45,8 +46,9 @@ export function segmentedButtons<T>(options:readonly Segment<T>[],presentation:S
     const last=options.length-1;
     const next=event.key==='Home'?0:event.key==='End'?last:event.key==='ArrowLeft'?(index+last)%options.length:
      event.key==='ArrowRight'?(index+1)%options.length:undefined;
-    if(next===undefined)return;
+    if(next===undefined||buttons[next].disabled)return;
     event.preventDefault();
+    keyboardTarget=buttons[next];
     state.select(options[next].value,true);
    });
   }
@@ -60,6 +62,15 @@ export function segmentedButtons<T>(options:readonly Segment<T>[],presentation:S
    if(tabs){tab.classList.toggle('selected',selected);tab.tabIndex=selected?0:-1;}
    tab.setAttribute(tabs?'aria-selected':'aria-pressed',String(selected));
    tab.disabled=next.disabled;
+  }
+  if(!keyboardTarget)return;
+  if(next.disabled||!buttons.some(tab=>tab===root.ownerDocument.activeElement)){
+   keyboardTarget=undefined;
+   return;
+  }
+  if(keyboardTarget.getAttribute('aria-selected')==='true'){
+   if(keyboardTarget.isConnected)keyboardTarget.focus({preventScroll:true});
+   keyboardTarget=undefined;
   }
  };
  update(state);

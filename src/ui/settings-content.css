@@ -1,4 +1,3 @@
-@import '../ui-kit/controls/form.css';
 /* Pencil A palette lives on the right pane; the existing sidebar is independent. */
 .settings-page .settings-scroll{
  --settings-page-bg:#f7f8fa;--settings-card-bg:#fff;--settings-subtle:#f0f3f7;--settings-card-radius:11px;

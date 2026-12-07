@@ -1,4 +1,5 @@
 import {element} from '../dom';
+import './form.css';
 
 export function checkbox(label:string,checked:boolean,focusKey:string,change:(value:boolean)=>void,disabled=false):HTMLInputElement {
  const control=element('input','ui-checkbox');

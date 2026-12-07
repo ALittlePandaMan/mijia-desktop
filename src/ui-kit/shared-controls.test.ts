@@ -76,15 +76,31 @@ describe('shared control contracts',()=>{
   expect(key(dialog,'Escape').defaultPrevented).toBe(true);
   expect(dismiss).toHaveBeenCalledTimes(1);
  });
- it('selects the correct tab by arrow and uses roving tabindex',()=>{
+ it('moves keyboard focus after in-place tab selection without moving unrelated focus',()=>{
   const select=vi.fn();
   const mounted=segmentedTabs([[0,'第一项'],[1,'第二项']],'选项','group','tab',{value:0,disabled:false,select});
   const root=mounted.root as unknown as FixtureNode;
-  key(root.children[0],'ArrowLeft');
+  const [first,last]=root.children;
+  first.focus();
+  key(first,'ArrowLeft');
   expect(select).toHaveBeenCalledWith(1,true);
   mounted.update({value:1,disabled:false,select});
   expect(root.children.map(tab=>tab.tabIndex)).toEqual([-1,0]);
-  expect(root.children[1].getAttribute('aria-selected')).toBe('true');
+  expect(last.getAttribute('aria-selected')).toBe('true');
+  expect(fixtureDoc.activeElement).toBe(last);
+
+  key(last,'Home');
+  expect(select).toHaveBeenLastCalledWith(0,true);
+  const outside=new FixtureNode();
+  outside.focus();
+  mounted.update({value:0,disabled:false,select});
+  expect(fixtureDoc.activeElement).toBe(outside);
+
+  first.focus();
+  key(first,'End');
+  expect(select).toHaveBeenLastCalledWith(1,true);
+  mounted.update({value:1,disabled:true,select});
+  expect(fixtureDoc.activeElement).toBe(first);
  });
  it('keeps the dropdown value contract and bubbles Escape when closed',()=>{
   const trigger=dropdownSelect({label:'房间',options:[{value:'one',label:'书房'}],value:'one'},new FixtureNode() as unknown as Node);

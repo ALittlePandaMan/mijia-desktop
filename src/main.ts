@@ -66,7 +66,7 @@ import type {HomeCardEntry,HomeCardIntent,HomeCardReport} from './types';
 import { icon, officialIcon } from './icons';
 import { orderedRooms, projectDeviceOrder, visibleHomeDevices } from './home-order';
 import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, PreferenceOperations, type PreferenceChange } from './local-preferences';
-import {settingsPage,createSettingsViewState,captureSettingsView,restoreSettingsView} from './ui/settings-page';
+import {createSettingsViewState,captureSettingsView,restoreSettingsView} from './ui/settings-view-state';
 import {isPeripheralCardId,PluginsController} from './plugins';
 import {peripheralRoomCards,peripheralModel,peripheralStage} from './ui/peripheral-room';
 import {canHideRoomTab,deviceTabId,deviceTabName,roomTabOrderKey,RoomTabOrder,sceneTabId} from './room-tab-order';
@@ -146,6 +146,15 @@ interface CardPresentationState {scope:string;sessions:Map<string,CardControlSes
 function remainingRefreshDelay(lastReadAt:number,interval:number):number{
   return Math.max(0,Math.min(interval,lastReadAt+interval-Date.now()));
 }
+let settingsRenderer: typeof import('./ui/settings-page') | undefined;
+let settingsModule: Promise<typeof import('./ui/settings-page')> | undefined;
+function loadSettingsModule() {
+  return settingsModule ??= import('./ui/settings-page').then(
+    module => settingsRenderer=module,
+    error => { settingsModule=undefined; throw error; },
+  );
+}
+
 type DetailViews = typeof import('./ui/detail-views');
 let cachedDetailViews: DetailViews | undefined;
 let detailViewsPromise: Promise<DetailViews> | undefined;
@@ -717,6 +726,8 @@ export class App {
   private inBackground=false;
   private settingsOpen = false;
   private settingsView=createSettingsViewState();
+  private renderingSettings?:Promise<void>;
+  private failedSettingsView?:typeof this.settingsView;
   private readonly plugins=new PluginsController(()=>this.pluginStateChanged());
   private readonly pluginRooms=new Map<string,string>();
   private readonly peripheralOrders=new Map<string,string[]>();
@@ -1878,16 +1889,41 @@ export class App {
     const box=notice({tone:'warning',title:message});box.classList.add('home-order-notice');return box;
   }
 
+  private pendingSettingsPage(): HTMLElement {
+    const view=this.settingsView;
+    const failed=this.failedSettingsView===view;
+    if(!failed&&!this.renderingSettings){
+      this.renderingSettings=loadSettingsModule().then(
+        ()=>{},
+        ()=>{this.failedSettingsView=view;},
+      ).finally(()=>{
+        this.renderingSettings=undefined;
+        if(this.settingsOpen&&!this.disposed)this.render();
+      });
+    }
+    const back=button('返回','settings-back',()=>{this.settingsOpen=false;this.render();},'back');
+    back.setAttribute('aria-label','返回家庭');
+    const content=failed
+      ?element('div','settings-content',element('p','settings-empty','设置暂不可用'),
+        button('重试','settings-action',()=>{this.failedSettingsView=undefined;this.render();}))
+      :deviceLoading('设置',true);
+    return element('main','settings-page',element('div','settings-layout',
+      element('nav','settings-sidebar',back),element('div','settings-scroll',content)));
+  }
+
   private renderWorkspace(): HTMLElement {
     this.scenesView.dispose();
     const orderKey=roomTabOrderKey(this.session,this.selectedHomeId);
-    if(this.settingsOpen)return settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable:!!this.session?.loggedIn&&!!this.selectedHomeId,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,preferences:this.preferences.view?{...this.preferences.view,monitor:{enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading:this.preferencesLoading,pending:this.preferences.pendingCount>0,error:this.preferencesError??this.preferences.error,
+    if(this.settingsOpen){
+      if(!settingsRenderer)return this.pendingSettingsPage();
+      return settingsRenderer.settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable:!!this.session?.loggedIn&&!!this.selectedHomeId,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,preferences:this.preferences.view?{...this.preferences.view,monitor:{enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading:this.preferencesLoading,pending:this.preferences.pendingCount>0,error:this.preferencesError??this.preferences.error,
       hiddenRooms:this.settingsView.category==='hidden'?this.hiddenRooms(orderKey):undefined,restoreRoom:id=>this.setRoomHidden(orderKey,id,false),
       monitorWindow:this.application.data?{separate:this.application.data.desktopOptions.monitorSeparateWindow,
         splitLenses:this.application.data.desktopOptions.monitorSplitLenses,opening:this.detachedMonitorBusy,saving:this.application.saving,
         change:value=>this.application.changeDesktopOption('monitorSeparateWindow',value),
         changeSplitLenses:value=>this.application.changeDesktopOption('monitorSplitLenses',value)}:undefined,
       back:()=>leave(this.root.querySelector('.settings-page'),()=>{++this.monitorStartEpoch;this.settingsOpen=false;this.render();}),retry:()=>{void this.loadPreferences();},change:change=>this.changePreferences(change),artwork:device=>this.deviceArtwork(device)});
+    }
     const main = element('main', 'home-screen');
     let afterScroll:ReturnType<typeof setTimeout>|undefined;
     main.addEventListener('scroll',()=>{

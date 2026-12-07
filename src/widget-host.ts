@@ -53,7 +53,8 @@ const syncViewport=()=>{
   });
  },70);
 };
-window.addEventListener('resize',syncViewport);
+const lifetime=new AbortController(),signal=lifetime.signal;
+window.addEventListener('resize',syncViewport,{signal});
 const report=(error:unknown)=>{root.setAttribute('aria-description',(error as {message?:string})?.message??'操作暂不可用');};
 const closeMenu=()=>{if(!menu)return;menu.remove();menu=undefined;void desktopWidgets.menu(null).catch(()=>{});};
 
@@ -129,7 +130,7 @@ class LiveCard {
      {translate:`${next.x}px ${next.y}px`,width:`${next.width}px`,height:`${next.height}px`}
     ],cardResizeTiming);
     this.resizeAnimation=animation;
-    const regions=()=>{if(this.resizeAnimation!==animation)return;this.scheduleRegions();requestAnimationFrame(regions);};requestAnimationFrame(regions);
+    const regions=()=>{if(this.resizeAnimation!==animation||animation.playState!=='running')return;this.scheduleRegions();requestAnimationFrame(regions);};requestAnimationFrame(regions);
     void animation.finished.then(()=>{if(this.resizeAnimation===animation){this.resizeAnimation=undefined;this.invalidateRegions();}}).catch(()=>{});
    }
   }
@@ -275,8 +276,8 @@ function apply(next:HostFrame){
  if(next.reset&&!next.cards.length)closeMenu();
  for(const card of next.cards){let live=cards.get(card.view.id);if(!live){live=new LiveCard(card.view.id);cards.set(card.view.id,live);}live.setShown(!!card.gesture||!!card.preview||(resource.visible&&(resource.visibleCards?.includes(card.view.id)??true)));live.update(card);if(next.reset)live.invalidateRegions();}
 }
-function accept(next:HostFrame){if(!queue.push(next)||frame)return;frame=requestAnimationFrame(()=>{frame=0;const pending=queue.drain();if(pending)apply(pending);});}
-function acceptResources(state:ResourceState){if(!resourceRevisions.accept(state))return;resource=state;backgroundWork.setPaused(!state.visible);const visible=state.visibleCards&&new Set(state.visibleCards);for(const[id,card]of cards)card.setShown(card.gesturing||(state.visible&&(!visible||visible.has(id))));}
+function accept(next:HostFrame){if(disposed||!queue.push(next)||frame)return;frame=requestAnimationFrame(()=>{frame=0;const pending=queue.drain();if(pending)apply(pending);});}
+function acceptResources(state:ResourceState){if(disposed||!resourceRevisions.accept(state))return;resource=state;backgroundWork.setPaused(!state.visible);const visible=state.visibleCards&&new Set(state.visibleCards);for(const[id,card]of cards)card.setShown(card.gesturing||(state.visible&&(!visible||visible.has(id))));}
 function placeMenu(x:number,y:number){
  if(!menu)return;const rect=menu.getBoundingClientRect();menu.style.left=`${Math.max(4,Math.min(x,innerWidth-rect.width-4))}px`;menu.style.top=`${Math.max(4,Math.min(y,innerHeight-rect.height-4))}px`;
  const box=menu.getBoundingClientRect();void desktopWidgets.menu({x:box.x,y:box.y,width:box.width,height:box.height}).catch(report);
@@ -298,23 +299,35 @@ root.addEventListener('contextmenu',event=>{
   if(menu!==active||cards.get(id)!==live||live.geometry?.size!==frame.size)return;
   showLargeCardChoice(active,available);placeMenu(event.clientX,event.clientY);
  }).catch(()=>{});
-});
-root.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement)return;event.preventDefault();const box=placement.getBoundingClientRect();placement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:box.x+box.width/2,clientY:box.y+box.height/2}));}});
-document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target as Node))closeMenu();},{capture:true});
-const motion=matchMedia('(prefers-reduced-motion: reduce)'),motionChanged=()=>{if(motion.matches)for(const card of cards.values())card.reduceMotion();syncViewport();};motion.addEventListener('change',motionChanged);
-const unlisten=await listen<HostFrame>('desktop-widget-host-state',event=>accept(event.payload));
-const unmenu=await listen('desktop-widget-menu-dismiss',closeMenu);
-const unsubmit=await listen<UiSubmission>('ui-control-submitted',event=>{for(const card of cards.values())card.submission(event.payload);});
-const unreadback=await listen<UiReadbackFailure>('ui-control-readback-failed',event=>{for(const card of cards.values())card.readbackFailure(event.payload);});
-const ungesture=await listen<{widgetId:string;phase:string;kind?:'move';sequence?:number}>('desktop-widget-gesture',event=>cards.get(event.payload.widgetId)?.gesture(event.payload.phase,event.payload.kind,event.payload.sequence));
-const unhover=await listen<WidgetHover>('desktop-widget-hover',event=>{
+},{signal});
+root.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement)return;event.preventDefault();const box=placement.getBoundingClientRect();placement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:box.x+box.width/2,clientY:box.y+box.height/2}));}},{signal});
+document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target as Node))closeMenu();},{capture:true,signal});
+const motion=matchMedia('(prefers-reduced-motion: reduce)'),motionChanged=()=>{if(motion.matches)for(const card of cards.values())card.reduceMotion();syncViewport();};motion.addEventListener('change',motionChanged,{signal});
+window.addEventListener('pagehide',()=>{
+ disposed=true;lifetime.abort();cancelAnimationFrame(frame);clearTimeout(viewportTimer);menu?.remove();menu=undefined;
+ for(const card of cards.values())card.dispose();
+ cards.clear();
+},{once:true});
+
+async function subscribe(register:()=>Promise<()=>void>):Promise<void> {
+ if(signal.aborted)return;
+ const unlisten=await register();
+ if(signal.aborted)unlisten();
+ else signal.addEventListener('abort',unlisten,{once:true});
+}
+
+await subscribe(()=>listen<HostFrame>('desktop-widget-host-state',event=>accept(event.payload)));
+await subscribe(()=>listen('desktop-widget-menu-dismiss',closeMenu));
+await subscribe(()=>listen<UiSubmission>('ui-control-submitted',event=>{for(const card of cards.values())card.submission(event.payload);}));
+await subscribe(()=>listen<UiReadbackFailure>('ui-control-readback-failed',event=>{for(const card of cards.values())card.readbackFailure(event.payload);}));
+await subscribe(()=>listen<{widgetId:string;phase:string;kind?:'move';sequence?:number}>('desktop-widget-gesture',event=>cards.get(event.payload.widgetId)?.gesture(event.payload.phase,event.payload.kind,event.payload.sequence)));
+await subscribe(()=>listen<WidgetHover>('desktop-widget-hover',event=>{
  const previous=hover.widgetId;
  hover=event.payload;
  if(previous&&previous!==hover.widgetId)cards.get(previous)?.syncHover();
  if(hover.widgetId)cards.get(hover.widgetId)?.syncHover();
-});
+}));
 
-const unresources=await listenResourceState(hostLabel,acceptResources);
-void invoke<ResourceState>('desktop_resource_snapshot').then(acceptResources).catch(()=>{});
+await subscribe(()=>listenResourceState(hostLabel,acceptResources));
+if(!signal.aborted)void invoke<ResourceState>('desktop_resource_snapshot').then(acceptResources).catch(()=>{});
 for(let attempt=0;attempt<40&&!disposed;attempt++){try{accept(await desktopWidgets.snapshot());syncViewport();break;}catch{await new Promise(resolve=>setTimeout(resolve,200));}}
-window.addEventListener('pagehide',()=>{disposed=true;motion.removeEventListener('change',motionChanged);cancelAnimationFrame(frame);clearTimeout(viewportTimer);window.removeEventListener('resize',syncViewport);unlisten();unmenu();unsubmit();unreadback();ungesture();unhover();unresources();for(const card of cards.values())card.dispose();cards.clear();},{once:true});

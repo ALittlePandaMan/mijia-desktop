@@ -165,9 +165,9 @@ impl Resources {
             .as_ref()
             .map(|w| w.resource_targets())
             .unwrap_or_default();
-        if let Some(main) = app.get_webview_window("main") {
+        let mut main = app.get_webview_window("main");
+        if main.is_some() {
             targets.push(("main".into(), vec![], false));
-            drop(main);
         }
         let runtime = app.state::<crate::app_runtime::Runtime>();
         if let Some(label) = runtime.detached_monitor.label() {
@@ -178,37 +178,38 @@ impl Resources {
             .lock()
             .unwrap()
             .retain(|l, _| labels.contains(l));
-        let any_on_screen = targets.iter().any(|(label, _, _)| {
-            app.get_webview_window(label).is_some_and(|w| {
-                w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
+        let windows: Vec<_> = targets
+            .into_iter()
+            .filter_map(|(label, rects, busy)| {
+                let window = if label == "main" {
+                    main.take()
+                } else {
+                    app.get_webview_window(&label)
+                }?;
+                Some((label, rects, busy, window))
             })
+            .collect();
+        let any_on_screen = windows.iter().any(|(_, _, _, window)| {
+            window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
         });
         #[cfg(windows)]
         native::set_watch_active(any_on_screen);
         #[cfg(windows)]
         let scene = if any_on_screen {
-            let regions: Vec<_> = targets
-                .iter()
-                .flat_map(|(label, rects, _)| {
-                    if rects.is_empty() {
-                        app.get_webview_window(label)
-                            .and_then(|w| native::Scene::target(&w))
-                            .into_iter()
-                            .collect::<Vec<_>>()
-                    } else {
-                        rects.iter().map(|(_, r)| *r).collect()
-                    }
-                })
-                .collect();
+            let mut regions = Vec::new();
+            for (_, rects, _, window) in &windows {
+                if rects.is_empty() {
+                    regions.extend(native::Scene::target(window));
+                } else {
+                    regions.extend(rects.iter().map(|(_, rect)| *rect));
+                }
+            }
             native::Scene::capture_for(&regions)
         } else {
             native::Scene::unknown()
         };
         let desktop_hover = widgets.as_ref().and_then(|w| w.desktop_hover_target());
-        for (label, rects, busy) in targets {
-            let Some(window) = app.get_webview_window(&label) else {
-                continue;
-            };
+        for (label, rects, busy, window) in windows {
             let regions: Vec<_> = rects.iter().map(|(_, r)| *r).collect();
             #[cfg(windows)]
             let hovered = desktop_hover

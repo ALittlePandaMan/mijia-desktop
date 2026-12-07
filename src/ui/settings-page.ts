@@ -1,6 +1,5 @@
 import {checkbox} from '../ui-kit/controls/form';
 import type {AppError,Device,Room} from '../types';
-import type {DesktopPadding} from '../desktop-widgets';
 import type {LocalPreferences,PreferenceChange} from '../local-preferences';
 import {button,element} from './dom';
 import {icon,officialIcon} from '../icons';
@@ -16,55 +15,9 @@ import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
 import type {PluginsController} from '../plugins';
 import {selectedMonitorMembers,type MonitorCatalogController} from '../monitor-catalog';
 
-type SettingsList='monitor'|'homeHidden'|'hidden'|'hiddenRooms';
-const categories=[
- {id:'application',title:'应用与启动',home:false},
- {id:'display',title:'显示与排列',home:false},
- {id:'desktop',title:'桌面卡片',home:false},
- {id:'monitor',title:'监控设置',home:false},
- {id:'mcp',title:'MCP',home:false},
- {id:'plugins',title:'插件',home:false},
- {id:'hidden',title:'隐藏页面',home:true},
- {id:'about',title:'关于',home:false},
-]as const;
-export type SettingsCategory=typeof categories[number]['id'];
-/** Transient UI only: never serialize with home or media preferences. */
-export interface SettingsPanelState{desktopPaddingDrafts?:Map<string,DesktopPadding>;selectedDesktopDisplayId?:string;expanded?:SettingsList;listContext?:string;scrollTop:number;focusKey:string;focusFallback?:string;focusAlternatives?:string[];inputDrafts?:Record<string,{value:string;baseline:string}>}
-export interface SettingsViewState{category:SettingsCategory;panels:Record<SettingsCategory,SettingsPanelState>;sidebarScrollTop:number;focusKey:string}
-export function createSettingsViewState(category:SettingsCategory='application'):SettingsViewState{
- const panels=Object.fromEntries(categories.map(({id})=>[id,{scrollTop:0,focusKey:`settings-section-${id}`}]))as Record<SettingsCategory,SettingsPanelState>;
- return{category,panels,sidebarScrollTop:0,focusKey:`settings-nav-${category}`};
-}
-interface SettingsOwner{view:SettingsViewState;category:SettingsCategory;panel:SettingsPanelState}
-const owners=new WeakMap<HTMLElement,SettingsOwner>();
-function rememberSettingsFocus(page:HTMLElement,owner:SettingsOwner):void{
- const active=document.activeElement;if(!(active instanceof HTMLElement)||!page.contains(active)||!active.dataset.focusKey)return;
- owner.view.focusKey=active.dataset.focusKey;if(!active.closest('.settings-scroll'))return;
- const view=owner.panel;view.focusKey=active.dataset.focusKey;view.focusFallback=active.closest<HTMLElement>('[data-settings-focus-group]')?.dataset.settingsFocusGroup;
- const panel=active.closest('.settings-list-panel'),controls=panel?[...panel.querySelectorAll<HTMLElement>('[data-focus-key]')]:[],index=controls.indexOf(active);
- view.focusAlternatives=index<0?[]:[...controls.slice(index+1),...controls.slice(0,index).reverse()].map(node=>node.dataset.focusKey!);
-}
-export function captureSettingsView(root:ParentNode,view:SettingsViewState):void{
- const page=root.querySelector<HTMLElement>('.settings-page'),owner=page&&owners.get(page);if(!page||owner?.view!==view)return;
- owner.panel.scrollTop=page.querySelector('.settings-scroll')?.scrollTop??owner.panel.scrollTop;
- // Desktop padding owns per-screen drafts; a second generic copy could revive a reset value.
- for(const input of page.querySelectorAll<HTMLInputElement>('input.settings-number[data-focus-key]')){if(input.closest('.settings-desktop-layout'))continue;const key=input.dataset.focusKey!;if(input.value!==input.defaultValue)(owner.panel.inputDrafts??={})[key]={value:input.value,baseline:input.defaultValue};else if(owner.panel.inputDrafts)delete owner.panel.inputDrafts[key];}
- view.sidebarScrollTop=page.querySelector('.settings-sidebar')?.scrollTop??view.sidebarScrollTop;
- rememberSettingsFocus(page,owner);
-}
-export function restoreSettingsView(root:ParentNode,view:SettingsViewState):void{
- const page=root.querySelector<HTMLElement>('.settings-page'),owner=page&&owners.get(page);if(!page||owner?.view!==view)return;
- const panel=owner.panel,scroll=page.querySelector<HTMLElement>('.settings-scroll'),sidebar=page.querySelector<HTMLElement>('.settings-sidebar');if(scroll)scroll.scrollTop=panel.scrollTop;if(sidebar)sidebar.scrollTop=view.sidebarScrollTop;
- for(const input of page.querySelectorAll<HTMLInputElement>('input.settings-number[data-focus-key]')){if(input.closest('.settings-desktop-layout'))continue;const key=input.dataset.focusKey!,draft=panel.inputDrafts?.[key];if(draft){if(draft.baseline===input.defaultValue)input.value=draft.value;else delete panel.inputDrafts![key];}}
- // Screen settings arrive asynchronously; wait for their controls before resolving saved focus.
- if(page.querySelector('.settings-desktop-layout[data-loading=true]'))return;
- const controls=[...page.querySelectorAll<HTMLElement>('[data-focus-key]')],available=(node:HTMLElement)=>!node.closest('[hidden]')&&!node.matches(':disabled');
- const byKey=(key?:string)=>controls.find(node=>node.dataset.focusKey===key&&available(node)),saved=byKey(view.focusKey);
- const neighbor=panel.focusAlternatives?.map(key=>byKey(key)).find(node=>!!node);
- const target=saved??neighbor??byKey(panel.focusFallback)??byKey(`settings-section-${owner.category}`)??byKey(`settings-nav-${owner.category}`);
- target?.focus({preventScroll:true});if(!saved&&target)target.scrollIntoView({block:'nearest',inline:'nearest'});
- if(scroll)panel.scrollTop=scroll.scrollTop;if(sidebar)view.sidebarScrollTop=sidebar.scrollTop;
-}
+import {bindSettingsView,captureSettingsView,restoreSettingsView,settingsCategories as categories,type SettingsViewState,type SettingsPanelState,type SettingsList} from './settings-view-state';
+export {createSettingsViewState,captureSettingsView,restoreSettingsView,type SettingsCategory,type SettingsViewState,type SettingsPanelState} from './settings-view-state';
+
 interface SettingsProps{
  plugins?:PluginsController;
  pluginDeviceRooms?:PluginDeviceRooms;
@@ -78,7 +31,7 @@ interface SettingsProps{
 }
 export function settingsPage(props:SettingsProps):HTMLElement{
  const {view}=props;if(!props.homeAvailable&&categories.find(c=>c.id===view.category)?.home){view.category='application';view.focusKey='settings-nav-application';}
- const category=view.category,panelView=view.panels[category],page=element('main','settings-page'),owner={view,category,panel:panelView};owners.set(page,owner);
+ const category=view.category,panelView=view.panels[category],page=element('main','settings-page');bindSettingsView(page,view);
  const back=button('返回','settings-back',props.back);back.prepend(settingsNavigationIcon('back'));back.setAttribute('aria-label','返回家庭');back.dataset.focusKey='settings-back';
  const sidebar=element('nav','settings-sidebar'),tabs=element('div','settings-navigation'),scroll=element('div','settings-scroll'),content=element('div','settings-content');scroll.append(content);sidebar.append(back,tabs);sidebar.setAttribute('aria-label','设置分类');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-orientation','vertical');tabs.setAttribute('aria-label','设置分类');
  const navButtons:HTMLButtonElement[]=[];
@@ -99,7 +52,6 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  page.append(element('div','settings-layout',sidebar,scroll));
  scroll.addEventListener('scroll',()=>{if(page.isConnected)panelView.scrollTop=scroll.scrollTop;},{passive:true});
  sidebar.addEventListener('scroll',()=>{if(page.isConnected)view.sidebarScrollTop=sidebar.scrollTop;},{passive:true});
- page.addEventListener('focusin',()=>rememberSettingsFocus(page,owner));
  const section=(id:string,title:string,card:HTMLElement,context='',subsection=false)=>{
   const heading=element(subsection?'h2':'h1','',element('span','',title));heading.tabIndex=-1;heading.dataset.focusKey=`settings-section-${id}`;
   const label=element('header','settings-section-heading',heading);if(context){const name=element('span','settings-section-context',context);name.setAttribute('aria-description',context);label.append(name);}
