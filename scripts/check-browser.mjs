@@ -32,24 +32,27 @@ const entries=[
  ['scripts/perf/check-lifecycle-browser.mjs',path.join(out,'lifecycle-browser.json'),'9444','http://127.0.0.1:1421',path.join(out,'lifecycle-browser.json')],
 ].filter(([script])=>!filters.size||filters.has(script));
 const results=[];
+let browserConnection;
 try{
 for(let n=0;n<100;n++){try{if((await pages(9444)).length&&(await fetch('http://127.0.0.1:1421/scripts/compat-media-fixture.ts',{signal:AbortSignal.timeout(5000)})).ok)break;}catch{}if(n===99)throw Error('Browser fixture startup timed out');await new Promise(r=>setTimeout(r,200));}
+const version=await fetch('http://127.0.0.1:9444/json/version',{signal:AbortSignal.timeout(5000)});
+browserConnection=await connect(await version.json());
 for(const [script,resultPath,...args]of entries){
  await fs.mkdir(path.dirname(resultPath),{recursive:true});
- const targets=await pages(9444);const c=await connect(targets[0]);
- let targetId;
- try{
-   if(!results.length)console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await c.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));
-   const fresh=await c.call('Target.createTarget',{url:'about:blank'});
-   targetId=fresh.targetId;
-   const newPage=(await pages(9444)).find(target=>target.id===fresh.targetId);
-   if(!newPage)throw Error('New browser fixture target is missing');
+ const targets=await pages(9444);
+ const {targetId}=await browserConnection.call('Target.createTarget',{url:'about:blank'});
+ await browserConnection.call('Target.activateTarget',{targetId});
+ for(const target of targets){
+   try{await browserConnection.call('Target.closeTarget',{targetId:target.id});}
+   catch(error){if((await pages(9444)).some(page=>page.id===target.id))throw error;}
+ }
+ const newPage=(await pages(9444)).find(target=>target.id===targetId);
+ if(!newPage)throw Error('New browser fixture target is missing');
+ if(!results.length){
    const active=await connect(newPage);
-   try{
-     await active.call('Target.activateTarget',{targetId:fresh.targetId});
-     for(const target of targets)await active.call('Target.closeTarget',{targetId:target.id});
-   }finally{active.close();}
- }finally{c.close();}
+   try{console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await active.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));}
+   finally{active.close();}
+ }
  const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,MIJIA_FIXTURE_TARGET:targetId}});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
  const name=script.split('/').at(-1).replace('.mjs','');await fs.writeFile(path.join(out,`${name}.log`),run.output);
  const pluginCheck=name==='check-plugins-ui'||name==='check-plugin-updates-ui';
@@ -71,4 +74,8 @@ for(const [script,resultPath,...args]of entries){
 }
 if(results.some(r=>!r.complete))process.exitCode=1;
 
-}finally{try{const c=await connect((await pages(9444))[0]);await c.call('Browser.close');c.close();}catch{}for(const child of[browser,vite])if(child.exitCode===null)child.kill();}
+}finally{
+ try{await browserConnection?.call('Browser.close');}catch{}
+ browserConnection?.close();
+ for(const child of[browser,vite])if(child.exitCode===null)child.kill();
+}

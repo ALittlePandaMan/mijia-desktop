@@ -65,6 +65,8 @@ const secondPlugin=params.has('secondPlugin'),demoId='mock-peripheral';
 const widgetPins:{id:string;homeId:string;did:string}[]=[];
 const pluginReaders=new Set<string>(),gpuAuthorized=new Set<string>(),mockValues:Record<string,Json>={};
 let activePluginPage='';
+let releaseHomeList:(()=>void)|undefined;
+const homeListGate=params.has('holdHomes')?new Promise<void>(resolve=>{releaseHomeList=resolve;}):undefined;
 let pluggedIn=!params.has('unplugged'),keyboardId='mock-keyboard',callbackId=0,hidRevision=0,resourceRevision=1;
 let keyboardSleeping=params.has('keyboardSleeping');
 let completedOfflineProbes=0;
@@ -82,7 +84,7 @@ const invoke=async(command:string,args:any={})=>{
   case'plugin:event|listen':listeners.set(args.event,args.handler);return args.handler;
   case'plugin:event|unlisten':return null;
   case'session':return {loggedIn:!params.has('loggedOut'),region:'cn',userId:'mock-account'};
-  case'list_homes':return homes;
+  case'list_homes':await homeListGate;return homes;
   case'open_app_project':if(args.page==='github')return;throw Error('Unknown project link');
   case'select_home':case'refresh_devices':return {homeId:args.homeId,generation:1,
    devices:params.has('ordinaryDevice')&&args.homeId==='mock-one'?[ordinaryDevice]:[]};
@@ -308,6 +310,17 @@ if(pluginApp){
   homePreferencesChanged(){(app as unknown as {preferenceChanged():void}).preferenceChanged();},
   settingsChanged(){signal('application-settings-changed',null);},
   reloadPluginInventory(){return (app as unknown as {plugins:PluginsController}).plugins.loadInstalled();},
+  releaseHomeList(){releaseHomeList?.();releaseHomeList=undefined;},
+  pluginDiscoveryState(){
+   const {plugins,workPaused,peripheralChangesPending,homeContentLoading,deviceRoomOpen}=app as unknown as {
+    plugins:PluginsController;workPaused:boolean;peripheralChangesPending:boolean;homeContentLoading:boolean;deviceRoomOpen:boolean
+   };
+   return {ready:plugins.ready,scanned:plugins.scanned,error:plugins.error,scanError:plugins.scanError,
+    visibility:document.visibilityState,workPaused,peripheralChangesPending,homeContentLoading,deviceRoomOpen,
+    activeRoom:document.querySelector<HTMLElement>('.room-tab.active')?.dataset.roomId,
+    plugins:plugins.enabledPlugins.map(plugin=>plugin.manifest.id),endpoints:plugins.endpoints.map(device=>device.id),
+    requests:calls.filter(call=>call.command==='plugins_action').map(call=>call.args.action.type)};
+  },
 
   openPluginPin(){const pin=widgetPins[0];if(pin)signal('desktop-widget-open',{...pin,pluginId:manifest.id});},
   failPluginUpdate(){failPluginUpdate=true;},

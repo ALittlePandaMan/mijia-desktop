@@ -735,11 +735,17 @@ try{
  assert.equal(await assess('!!'+on('example.greeting-room')),false);
  assert.equal(await assess(pluginCalls('scan')+'.length'),0);
  checks+=4;
- await client.call('Page.navigate',{url:fixture+'&gpu&preinstalled'});
- await until(client,`new URLSearchParams(location.search).has('gpu')&&!!window.settingsFixture?.mockValues&&!!${on('room-tab-@devices')}`);
+ const gpuFixture=fixture+'&gpu&preinstalled&holdHomes';
+ await client.call('Page.navigate',{url:gpuFixture});
+ await until(client,`location.href===${JSON.stringify(gpuFixture)}&&!!window.settingsFixture?.releaseHomeList&&!!${on('room-tab-@devices')}`);
  await click('room-tab-@devices');
  await wait(on('room-tab-@devices')+'?.classList.contains("active")');
- await until(client,on('peripheral-card-gpu-nvidia'));
+ await assess('settingsFixture.releaseHomeList()');
+ await until(client,'document.querySelector(".home-screen")?.dataset.localPreferencesReady==="true"');
+ assert(await assess(on('room-tab-@devices')+'?.classList.contains("active")'),'Initial household loading preserves the selected local device tab');
+ checks++;
+ try{await until(client,on('peripheral-card-gpu-nvidia'));}
+ catch(error){throw Error(`${error.message}: ${JSON.stringify(await assess('settingsFixture.pluginDiscoveryState()'))}`);}
  await click('peripheral-card-gpu-nvidia');
  await wait(on('peripheral-authorize-hardware'));
  assert.equal(await assess(pluginCalls('authorizeSystem')+'.length'),0);

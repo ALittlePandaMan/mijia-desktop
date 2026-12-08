@@ -1534,8 +1534,11 @@ export class App {
     if(userChoice)this.pendingHomeChoice={session,homeId};
     else if(this.pendingHomeChoice?.session!==session||this.pendingHomeChoice?.homeId!==homeId)this.pendingHomeChoice=undefined;
     const preserveSettings=!userChoice&&this.settingsOpen&&(!this.selectedHomeId||this.selectedHomeId===homeId);
+    // Local devices can already be open while the first household is still being discovered.
+    const preserveDeviceRoom=!userChoice&&!this.selectedHomeId&&this.deviceRoomOpen;
     this.widgetIntents.clear();this.selectedHomeId = homeId; this.snapshot = undefined; this.homeBusy = true;
     this.resetLocalView(preserveSettings); this.homeContentLoading = true; this.homeScrollTop=0;
+    this.deviceRoomOpen=preserveDeviceRoom;
     this.homeError = undefined; this.roomId = '*'; this.clearPanel(); this.render();
     try {
       const snapshot = await readHomeInventory(() => this.transport.selectHome(homeId), signal);
