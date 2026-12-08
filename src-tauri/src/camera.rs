@@ -57,7 +57,49 @@ pub fn category_supported(device: &Device) -> bool {
         || device.model.contains(".cateye.")
 }
 fn err(kind: &str, message: &str) -> AppError {
-    AppError::new(kind, message, true)
+    let retryable = !matches!(
+        kind,
+        "videoUnsupported"
+            | "videoProtocolUnsupported"
+            | "videoNegotiationInvalid"
+            | "videoCodecUnsupported"
+            | "videoAuthRejected"
+    );
+    AppError::new(kind, message, retryable)
+}
+
+fn invalid_negotiation() -> AppError {
+    err("videoNegotiationInvalid", "小米服务返回的视频连接信息无效。")
+}
+
+fn require_cs2(response: &serde_json::Value) -> Result<()> {
+    match response.pointer("/vendor/vendor").and_then(|value| value.as_u64()) {
+        Some(4) => Ok(()),
+        Some(1..=255) => Err(err(
+            "videoProtocolUnsupported",
+            "此设备协商的视频传输协议尚未接入。",
+        )),
+        _ => Err(invalid_negotiation()),
+    }
+}
+
+fn live_negotiation_error(error: AppError) -> AppError {
+    match error.kind.as_str() {
+        "network" => err("videoCloudNetwork", "无法从小米服务取得视频连接信息。"),
+        "cloud" if error.retryable => err("videoCloudService", "小米视频服务暂时不可用。"),
+        "cloud" => AppError::new("videoCloudRejected", "小米服务拒绝了视频请求。", false),
+        "protocol" => invalid_negotiation(),
+        _ => error,
+    }
+}
+
+fn unrecognized_video_codec(codec: u32) -> bool {
+    // The MISS media header uses distinct video and audio codec ranges.
+    (1..1024).contains(&codec) && !matches!(codec, 4 | 5)
+}
+
+fn video_codec_unsupported() -> AppError {
+    err("videoCodecUnsupported", "此镜头的视频编码暂不支持。")
 }
 pub struct Config {
     model: String,
@@ -102,9 +144,6 @@ impl Config {
     pub fn select_quality(&mut self, quality: &str) -> Result<()> {
         self.quality = media_control::quality_value_for(&self.model, self.firmware.as_deref(), quality)?;
         Ok(())
-    }
-    pub fn transport_summary(&self) -> serde_json::Value {
-        json!({"localAddress":self.host.is_some(),"uidPresent":self.uid.is_some(),"uidParts":self.uid.as_ref().map(|s|s.split('-').map(|p|p.len()).collect::<Vec<_>>())})
     }
 }
 pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Config> {
@@ -179,8 +218,11 @@ pub(crate) async fn negotiate_with_host(
     device: &Device,
     host: Option<Ipv4Addr>,
 ) -> Result<Config> {
-    if !category_supported(device) || !device.online {
-        return Err(err("videoUnsupported", "摄像机当前不可用。"));
+    if !category_supported(device) {
+        return Err(err("videoUnsupported", "此设备没有已接入的实时视频协议。"));
+    }
+    if !device.online {
+        return Err(err("offline", "摄像机离线。"));
     }
     let private =
         agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
@@ -198,22 +240,16 @@ pub(crate) async fn negotiate_with_host(
             "/v2/device/miss_get_vendor",
             json!({"app_pubkey":public,"did":device.did,"support_vendors":"TUTK_CS2_MTP"}),
         )
-        .await?;
-    if response["vendor"]["vendor"] != 4 {
-        return Err(err(
-            "videoProtocolUnsupported",
-            "此设备协商的视频传输协议尚未接入。",
-        ));
-    }
+        .await
+        .map_err(live_negotiation_error)?;
+    require_cs2(&response)?;
     let raw = response["public_key"]
         .as_str()
-        .ok_or_else(AppError::protocol)?;
-    if raw.len() != 64 || !raw.is_ascii() {
-        return Err(AppError::protocol());
-    }
+        .filter(|key| key.len() == 64 && key.is_ascii())
+        .ok_or_else(invalid_negotiation)?;
     let mut peer = [0u8; 32];
     for (i, b) in peer.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).map_err(|_| AppError::protocol())?;
+        *b = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).map_err(|_| invalid_negotiation())?;
     }
     let shared = agreement::agree_ephemeral(
         private,
@@ -224,11 +260,11 @@ pub(crate) async fn negotiate_with_host(
             Zeroizing::new(<[u8; 32]>::from(key))
         },
     )
-    .map_err(|_| AppError::protocol())?;
+    .map_err(|_| invalid_negotiation())?;
     let sign = response["sign"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() < 4096)
-        .ok_or_else(AppError::protocol)?;
+        .ok_or_else(invalid_negotiation)?;
     let uid = response["vendor"]["vendor_params"]["p2p_id"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() < 64)
@@ -365,6 +401,7 @@ struct LensStream {
     revision: u64,
     unavailable_since: Option<Instant>,
     received_live_frame: bool,
+    codec_unsupported: bool,
     quality: Option<u8>,
     quality_keyframes: u8,
 }
@@ -379,6 +416,7 @@ impl LensStream {
             revision: 0,
             unavailable_since: None,
             received_live_frame: false,
+            codec_unsupported: false,
             quality: None,
             quality_keyframes: 0,
         }
@@ -399,12 +437,13 @@ impl LensStream {
         true
     }
     fn recovery_due(&self, now: Instant) -> bool {
-        self.received_live_frame && self.unavailable_since
+        !self.codec_unsupported && self.received_live_frame && self.unavailable_since
             .is_some_and(|start| now.duration_since(start) >= LIVE_LENS_RECOVERY_GRACE)
     }
     fn received_frame(&mut self, now: Instant, live_preview: bool) {
         self.last_frame = now;
         self.unavailable_since = None;
+        self.codec_unsupported = false;
         self.received_live_frame |= live_preview;
     }
 }
@@ -819,6 +858,9 @@ impl Sessions {
                             let now = Instant::now();
                             let mut available = false;
                             for (lens_id, stream) in &mut streams {
+                                if stream.codec_unsupported {
+                                    continue;
+                                }
                                 if now.duration_since(stream.last_frame) <= LIVE_FRAME_TIMEOUT {
                                     available = true;
                                 } else if dual && stream.mark_unavailable(now) {
@@ -872,6 +914,29 @@ impl Sessions {
                         let flags = u32::from_le_bytes(data[12..16].try_into().unwrap());
                         controls.media(codec, timestamp, flags, &payload, &tx)?;
                         if !controls.media_ready() {
+                            continue;
+                        }
+                        if unrecognized_video_codec(codec) {
+                            if !dual || controls.playback_active() {
+                                return Err(video_codec_unsupported());
+                            }
+                            if let Some(lens_id) = controls.video_lens(flags) {
+                                let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
+                                if !stream.codec_unsupported {
+                                    stream.codec_unsupported = true;
+                                    stream.mark_unavailable(Instant::now());
+                                    tx.discard_live_lens(lens_id);
+                                    let mut event = Event::state("lens-unavailable");
+                                    event.lens_id = Some(lens_id);
+                                    event.media_generation = controls.stream_revision();
+                                    event.stream_revision = stream.revision;
+                                    event.error = Some(video_codec_unsupported());
+                                    let _ = tx.try_send(event);
+                                }
+                                if streams.values().all(|stream| stream.codec_unsupported) {
+                                    return Err(video_codec_unsupported());
+                                }
+                            }
                             continue;
                         }
                         if playback_preview_limited || !matches!(codec, 4 | 5) {
@@ -1116,6 +1181,44 @@ impl Drop for Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiation_separates_valid_cs2_from_unsupported_and_malformed_vendor_responses() {
+        assert!(require_cs2(&json!({"vendor":{"vendor":4}})).is_ok());
+        for vendor in [1, 3, 6, 27] {
+            let error = require_cs2(&json!({"vendor":{"vendor":vendor}})).unwrap_err();
+            assert_eq!(error.kind, "videoProtocolUnsupported");
+            assert!(!error.retryable);
+        }
+        for response in [json!({}), json!({"vendor":{"vendor":"4"}}), json!({"vendor":{"vendor":0}})] {
+            let error = require_cs2(&response).unwrap_err();
+            assert_eq!(error.kind, "videoNegotiationInvalid");
+            assert!(!error.retryable);
+        }
+    }
+
+    #[test]
+    fn errors_stay_scoped_and_do_not_forward_negotiation_data() {
+        let error = live_negotiation_error(AppError::new("network", "secret test marker", true));
+        assert_eq!(error.kind, "videoCloudNetwork");
+        assert!(error.retryable);
+        assert!(!serde_json::to_string(&error).unwrap().contains("secret test marker"));
+        for kind in ["videoUnsupported", "videoAuthRejected", "videoCodecUnsupported"] {
+            assert!(!err(kind, "fixture").retryable);
+        }
+        assert!(unrecognized_video_codec(6));
+        for codec in [0, 4, 5, 1024, 1026, 1027, 1032, 1033] {
+            assert!(!unrecognized_video_codec(codec), "{codec}");
+        }
+        let mut stream = LensStream::new();
+        let now = Instant::now();
+        stream.received_frame(now, true);
+        stream.mark_unavailable(now);
+        stream.codec_unsupported = true;
+        assert!(!stream.recovery_due(now + LIVE_FRAME_TIMEOUT));
+        stream.received_frame(now, true);
+        assert!(!stream.codec_unsupported);
+    }
 
     #[test]
     fn dropped_lens_gets_a_keyframe_grace_before_reopening_a_live_session() {

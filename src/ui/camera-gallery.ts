@@ -115,7 +115,7 @@ export class CameraGallery {
   }
   private suspendCards(except?:GalleryCard){
     for(const item of this.items.values()){
-      for(const entry of item.cards)entry.card.setSuspended(this.paused||!!this.detail||!!except&&entry!==except);
+      for(const entry of item.cards)entry.card.setSuspended(this.paused||!!this.detail||!!except&&entry!==except,!this.detail&&!except);
     }
   }
 
@@ -155,7 +155,7 @@ export class CameraGallery {
       const room=home.rooms.find(room=>room.id===device.roomId)?.name;
       for(const {card} of item.cards){
         card.setDevice(device,room);
-        card.setSuspended(this.paused||!!this.detail);
+        card.setSuspended(this.paused||!!this.detail,!this.detail);
       }
     }
     for(const [key,item] of this.items){

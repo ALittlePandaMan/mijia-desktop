@@ -591,16 +591,24 @@ async function checkWindows(checks){
   await replay();
   await check('resuming the preview replaces the paused poster with live video',client,
    '!document.querySelector(".camera-card-video>canvas")&&!document.querySelector(".camera-card-tools").hidden');
-  await client.evaluate('monitorFixture.emit("desktop-action","background")');
+  await client.evaluate('window.preBackgroundPreview=monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length;monitorFixture.emit("desktop-action","background")');
   await until(client,'document.querySelector(".camera-card-preview").inert');
-  await client.evaluate('monitorFixture.emit("desktop-action","show")');
-  await until(client,'!document.querySelector(".camera-card-preview").inert');
-  await check('returning to the foreground also shows the blurred cover',client,blurredCover);
+  await check('the background preview releases the renderer and keeps its cover',client,blurredCover);
+  await client.evaluate('monitorFixture.previewPackets=[];monitorFixture.emit("desktop-action","show")');
+  await until(client,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===preBackgroundPreview+1');
+  await client.evaluate('monitorFixture.previewPackets='+JSON.stringify([{...packets[0],keyframe:false}]));
+  await until(client,'monitorFixture.previewPackets.length===0');
+  await check('foreground preview waits for the resumed stream keyframe',client,
+   'document.querySelector(".camera-card-preview").dataset.previewState==="loading"&&!document.querySelector(".camera-secondary-viewport[data-video-state=playing]")');
+  await client.evaluate('monitorFixture.previewPackets='+JSON.stringify(packets));
+  await until(client,'!!document.querySelector(".camera-card-preview[data-preview-state=playing] video")',70);
  }else{
   await client.evaluate('monitorFixture.emit("desktop-action","background")');
   await until(client,'monitorFixture.calls.some(c=>c.command==="camera_card_preview_close")&&!!document.querySelector(".camera-card-preview[data-preview-state=idle]:not([hidden])")');
   await client.evaluate('monitorFixture.emit("desktop-action","show")');
-  await until(client,'!!document.querySelector(".camera-card-play:enabled")');
+  await until(client,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===2');
+  await check('the foreground preview is waiting for new media on one replacement session',client,
+   'document.querySelector(".camera-card-preview").dataset.previewState==="loading"');
  }
  await client.evaluate('window.beforeWakeCard=document.querySelector(".camera-card-preview");window.beforeWakeShell=beforeWakeCard.closest(".device-card");monitorFixture.emit("desktop-action","background");monitorFixture.emit("desktop-card-result",{homeId:"a",did:"camera-a",revision:1,result:null});');
  await until(client,'document.querySelector(".camera-card-preview").inert');
@@ -877,22 +885,22 @@ async function checkWindows(checks){
   await check('main household changes leave the original detached stream running',child,
    'monitorFixture.calls.filter(c=>c.command==="create_monitor_all").length===1&&!monitorFixture.calls.some(c=>c.command==="stop_monitor_all")');
   await child.evaluate('monitorFixture.connectionFailed=true');
-  await until(child,'document.querySelector(".monitor-state>span")?.textContent==="无法连接"');
+  await until(child,'document.querySelector(".monitor-state>span")?.textContent==="无法连接摄像机。"');
   const wallPrompts=await child.evaluate(`(() => {
    const tile=document.querySelector('.monitor-tile');
    return [...tile.querySelectorAll('.monitor-state>span,.monitor-retry,.camera-state,.camera-retry,.camera-secondary-state')]
     .filter(node=>node.checkVisibility()&&node.textContent.trim()).map(node=>node.textContent);
   })()`);
-  if(wallPrompts.join(',')!=='无法连接,重新连接')console.error('Visible connection failure prompts:',wallPrompts);
+  if(wallPrompts.join(',')!=='无法连接摄像机。,重新连接')console.error('Visible connection failure prompts:',wallPrompts);
   await check('a camera connection failure shows one message and one retry action on the wall',child,
-   String(wallPrompts.join(',')==='无法连接,重新连接'));
+   String(wallPrompts.join(',')==='无法连接摄像机。,重新连接'));
   await child.evaluate(`document.querySelector('.monitor-tile').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
   await until(child,'!!document.querySelector(".monitor-detail[open] .page-camera")');
   await check('the camera detail still shows its own connection error and retry action',child,
    `(() => {
     const detail=document.querySelector('.monitor-detail');
     const state=detail.querySelector('.camera-video-overlay .camera-state'),retry=detail.querySelector('.camera-video-overlay .camera-retry');
-    return state.textContent==='无法连接'&&state.checkVisibility()&&retry.textContent==='重新连接'&&retry.checkVisibility();
+    return state.textContent==='无法连接摄像机。'&&state.checkVisibility()&&retry.textContent==='重新连接'&&retry.checkVisibility();
    })()`);
   await child.evaluate('document.querySelector(".monitor-detail .page-icon-button").click()');
   await until(child,'!document.querySelector(".monitor-detail[open]")');
@@ -1140,6 +1148,9 @@ async function checkWindows(checks){
     'document.querySelector(".camera-card-preview[data-preview-state=paused] .camera-card-play").disabled&&monitorFixture.calls.filter(c=>c.command==="desktop_widget_open").length===1&&monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===1');
    await widget.evaluate('monitorFixture.finishWidgetOpen()');
    await until(widget,'!!document.querySelector(".camera-card-preview .camera-card-play:enabled")');
+  }else{
+   await widget.evaluate('document.querySelector(".camera-card-entry").click()');
+   await until(widget,'monitorFixture.calls.some(c=>c.command==="desktop_widget_open"&&c.args.widgetId==="camera-pin")');
   }
   await widget.evaluate('monitorFixture.emit("desktop-resource-state",{version:1,revision:2,visible:true,visibleCards:[]})');
   await until(widget,'monitorFixture.calls.some(c=>c.command==="camera_card_preview_close")');
@@ -1148,13 +1159,28 @@ async function checkWindows(checks){
   await check('the restored desktop cover also respects the rounded clip',widget,clippedCorners);
   await check('pausing releases the live canvas and its decoder viewport',widget,
    '!document.querySelector(".camera-card-frame,.camera-card-source")');
-  if(!packets.length)await widget.evaluate('document.querySelector(".camera-card-entry").click()');
   await until(widget,'monitorFixture.calls.some(c=>c.command==="desktop_widget_open"&&c.args.widgetId==="camera-pin")');
   await check('returning to the desktop card does not restart playback',widget,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===1');
   await widget.evaluate('monitorFixture.previewReleased=true;document.querySelector(".camera-card-play").click()');
   await until(widget,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===2&&!!document.querySelector(".camera-card-play:enabled")');
   await check('the detail reservation leaves the pin ready to play without a stale account error',widget,
    '!document.querySelector(".camera-card-preview[data-preview-state=error],.camera-card-status:not([hidden]),.camera-card-source")');
+  await widget.evaluate('monitorFixture.previewReleased=false;monitorFixture.previewPackets=[];document.querySelector(".camera-card-play").click()');
+  await until(widget,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===3');
+  if(packets.length){
+   await widget.evaluate('monitorFixture.previewPackets='+JSON.stringify(packets));
+   await until(widget,'!!document.querySelector(".camera-card-preview[data-preview-state=playing] .camera-card-frame")',70);
+  }
+  await widget.evaluate('window.resumingPin=document.querySelector(".camera-card-preview");monitorFixture.emit("desktop-resource-state",{version:1,revision:9,visible:false})');
+  await until(widget,'!document.querySelector(".camera-card-source")');
+  await widget.evaluate('monitorFixture.previewPackets=[];monitorFixture.emit("desktop-resource-state",{version:1,revision:10,visible:true,visibleCards:["camera-pin"]})');
+  await until(widget,'monitorFixture.calls.filter(c=>c.command==="camera_card_preview_open").length===4');
+  await check('the visible desktop pin restores an active preview only once',widget,
+   'document.querySelector(".camera-card-preview")===resumingPin&&resumingPin.dataset.previewState==="loading"&&!resumingPin.querySelector(".camera-card-frame")');
+  if(packets.length){
+   await widget.evaluate('monitorFixture.previewPackets='+JSON.stringify(packets));
+   await until(widget,'!!document.querySelector(".camera-card-preview[data-preview-state=playing] .camera-card-frame")',70);
+  }
  }finally{
   widget.close();await client.call('Target.closeTarget',{targetId:widgetTab});await client.call('Page.bringToFront');
  }

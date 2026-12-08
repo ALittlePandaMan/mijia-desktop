@@ -5,6 +5,7 @@ import {CameraQualityReadings} from './camera-quality-readings';
 import {loadVideoEngine} from './native-video';
 import {mediaSource,mediaView,setMediaContext} from './media-surface';
 import {normalizeError} from './logic';
+import {cameraViewMessage,playbackIssue} from './playback-error';
 import {CAMERA_READ_BATCH,type CameraEvent,type CameraFeatures,type CameraReply} from './camera-types';
 import type {AppError,DeviceContext} from './types';
 import type {CameraCardSource,CameraPreview,CameraPreviewDriver,CameraPreviewView} from './ui/camera-card';
@@ -122,7 +123,9 @@ class CameraPreviewSession {
    const lensId=view.lensId??result.lensIds[0];
    if(lensId===undefined||!result.lensIds.includes(lensId))throw Error('此设备暂时没有该镜头的画面。');
    const player=new CameraLensPlayer(lensId,()=>{
-    if(viewer.desktop&&!viewer.desktop.draw())return;
+    if(viewer.desktop&&!viewer.desktop.draw()){
+     viewer.deadline??=setTimeout(()=>view.fail(playbackIssue('render')),5000);return;
+    }
     clearTimeout(viewer.deadline);viewer.deadline=undefined;
     const size=mediaView(player.video);
     const qualityChanged=this.qualityReadings.observe(lensId,{width:size.videoWidth,height:size.videoHeight},String(player.streamRevision),player.liveQuality);
@@ -130,12 +133,7 @@ class CameraPreviewSession {
     if(!this.qualityTask&&this.qualityReadings.takeLowQualityRetry(lensId,result.qualities??[])){
      this.finishViews({kind:'videoQualityRestore',message:'未收到所选画质的画面。',retryable:true});
     }
-   },(message,stalled)=>{
-    if(stalled){
-     view.waiting();
-     viewer.deadline??=setTimeout(()=>view.fail({kind:'videoFrameTimeout',message,retryable:true}),5000);
-    }else view.fail({kind:'videoDecode',message,retryable:false});
-   },true);
+   },issue=>view.fail(issue),true);
    player.setStatusVisible(false);
    viewer.player=player;
    setMediaContext(player.video,()=>({...result.context,previewLeaseId:this.id}));
@@ -144,7 +142,7 @@ class CameraPreviewSession {
     viewer.desktop=desktopFrames(view.surface,player.video);
    }
    view.surface.append(player.viewport);
-   viewer.deadline=setTimeout(()=>view.fail({kind:'videoFrameTimeout',message:'暂未收到画面，请重试。',retryable:true}),18000);
+   viewer.deadline=setTimeout(()=>view.fail({kind:'videoInputTimeout',message:'等待摄像机首帧超时。',retryable:true}),18000);
    if(!this.started){this.started=true;void this.read();}
    const target='target' in this.source?this.source.target:undefined;
    return {lensId,close:()=>this.unsubscribe(viewer),capture:()=>captureFrame(player.video),
@@ -173,12 +171,18 @@ class CameraPreviewSession {
      continue;
     }
     const lensId=event.lensId??0;
-    for(const {view,player} of this.viewers){
+    for(const viewer of this.viewers){
+     const {view,player}=viewer;
      if(!player||player.lensId!==lensId||(event.streamRevision??0)<player.streamRevision)continue;
      if(event.state==='lens-unavailable'){
-      player.unavailable(event.error?.message??'此镜头暂时没有画面');view.waiting();
+      if(event.error?.retryable===false)view.fail(event.error);
+      else{player.unavailable(cameraViewMessage(event.error,'此镜头暂时没有画面'));view.waiting();}
      }else if(event.error||event.state==='stopped')view.fail(event.error??{kind:'videoDisconnected',message:'此镜头已停止。',retryable:true});
-     else if(event.state==='media'||event.state==='waiting-frame')player.feed(event);
+     else if(event.state==='media'||event.state==='waiting-frame'){
+      const firstInput=!player.hasMediaInput;
+      player.feed(event);
+      if(firstInput&&player.hasMediaInput){clearTimeout(viewer.deadline);viewer.deadline=undefined;}
+     }
     }
    }
    if(!this.retired)this.timer=setTimeout(()=>{void this.read();},events.length>=CAMERA_READ_BATCH?0:70);

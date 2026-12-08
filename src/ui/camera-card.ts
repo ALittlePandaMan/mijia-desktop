@@ -5,6 +5,7 @@ import {cameraOutlineIcon} from './camera-outline-icons';
 import {cameraSoundIcon} from './camera-sound-icons';
 import {CameraFullscreenZoom} from './camera-fullscreen-zoom';
 import {normalizeError} from '../logic';
+import {cameraViewMessage} from '../playback-error';
 import {CameraStreamRetry,isCameraInterruption} from '../camera-stream-retry';
 import {cameraQualityButtonLabel,type CameraQualitySizes} from '../camera-quality';
 import type {CameraFeatures} from '../camera-types';
@@ -94,6 +95,7 @@ export class CameraCard {
  private opening?:Promise<CameraPreview>;
  private online=false;
  private resumeWhenOnline=false;
+ private resumeInForeground=false;
  private enabled=true;
  private suspended=false;
  private visible=false;
@@ -130,14 +132,18 @@ export class CameraCard {
   this.root.addEventListener('focusin',()=>this.options.regions?.());
   this.root.addEventListener('focusout',()=>this.options.regions?.());
   const signal=this.lifetime.signal;
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)void this.stop('paused');},{signal});
+  document.addEventListener('visibilitychange',()=>{
+   if(document.hidden)this.pauseForBackground();else this.resumeVisible();
+  },{signal});
   document.addEventListener('fullscreenchange',()=>this.update(),{signal});
   window.addEventListener('pagehide',()=>{void this.stop();},{signal});
   if(options.observeVisibility===false||typeof IntersectionObserver==='undefined')this.visible=true;
   else {
    this.observer=new IntersectionObserver(([entry])=>{
     this.visible=entry.isIntersecting;
-    if(!this.visible&&this.root.isConnected)void this.stop('paused');
+    if(!this.visible&&this.root.isConnected){
+     if(document.hidden||this.suspended)this.pauseForBackground();else void this.stop('paused');
+    }else this.resumeVisible();
     this.update();
    });
    this.observer.observe(this.root);
@@ -156,11 +162,9 @@ export class CameraCard {
   this.name.textContent=device.name;this.root.setAttribute('aria-label',`${device.name}${lens?' '+lens.label:''}实时预览`);
   this.online=device.online;
   if(!this.online&&(this.controller||this.state!=='idle')){
-   const resume=this.state==='loading'||this.state==='playing';
+   const resume=this.state==='loading'||this.state==='playing'||this.resumeInForeground||this.resumeWhenOnline;
    void this.stop();this.resumeWhenOnline=resume;
-  }else if(this.online&&this.resumeWhenOnline){
-   this.resumeWhenOnline=false;void this.start();
-  }else this.update();
+  }else{this.resumeVisible();this.update();}
  }
 
  setHovered(hovered:boolean):void{
@@ -175,11 +179,25 @@ export class CameraCard {
   if(!enabled)void this.stop();else this.update();
  }
 
- setSuspended(suspended:boolean):void{
-  if(this.suspended===suspended)return;
+ setSuspended(suspended:boolean,resumeOnShow=true):void{
+  if(this.suspended===suspended){
+   if(suspended&&!resumeOnShow)this.resumeInForeground=this.resumeWhenOnline=false;
+   return;
+  }
   this.suspended=suspended;
-  if(suspended)void this.stop('paused');
+  if(suspended){
+   if(resumeOnShow)this.pauseForBackground();else void this.stop('paused');
+  }else this.resumeVisible();
   this.update();
+ }
+
+ private pauseForBackground():void{
+  if(this.state!=='loading'&&this.state!=='playing')return;
+  void this.stop('paused');this.resumeInForeground=true;
+ }
+
+ private resumeVisible():void{
+  if(this.resumeInForeground||this.resumeWhenOnline)void this.start();
  }
 
  private canStart():boolean{
@@ -187,6 +205,7 @@ export class CameraCard {
  }
  async start():Promise<void>{
   if(!this.canStart())return;
+  this.resumeInForeground=this.resumeWhenOnline=false;
   this.state='loading';this.status.textContent='';this.update();
   const controller=new AbortController();this.controller=controller;
   const current=()=>this.controller===controller&&!controller.signal.aborted;
@@ -239,7 +258,7 @@ export class CameraCard {
 
  private stop(next:RestingState='idle',message?:string):Promise<void>{
   const frame=next==='paused'?this.session?.capture?.():undefined;
-  this.streamRetry.reset();this.resumeWhenOnline=false;this.releasePreview();
+  this.streamRetry.reset();this.resumeWhenOnline=this.resumeInForeground=false;this.releasePreview();
   if(next==='paused')this.showPausedCover(frame);
   else {this.surface.replaceChildren();this.state=message?'error':'idle';}
   this.status.textContent=message??'';
@@ -249,7 +268,7 @@ export class CameraCard {
  private streamFailed(failure:AppError):void{
   if(isCameraInterruption(failure)&&this.streamRetry.schedule(()=>{void this.start();})){
    this.releasePreview();this.surface.replaceChildren();this.state='loading';this.status.textContent='';this.update();
-  }else void this.stop('idle',failure.message);
+  }else void this.stop('idle',cameraViewMessage(failure,'摄像机视频连接失败。'));
  }
 
  private updateQuality():void{

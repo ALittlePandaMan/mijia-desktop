@@ -1,6 +1,6 @@
 import type mpegts from 'mpegts.js';
 import {isTauri} from '@tauri-apps/api/core';
-import {detachSurface,mediaView} from './media-surface';
+import {cancelMediaFrame,detachSurface,mediaView,requestMediaFrame} from './media-surface';
 import {canUseSoftware,decoderRuntimeMissing,playFailure,systemPlaybackFailure,type PlaybackFailure} from './playback-error';
 import {REPLAY_FORWARD_BYTES} from './camera-replay-buffer';
 let engine:typeof mpegts|undefined;
@@ -13,6 +13,9 @@ export function nativeVideoSupported():boolean{return isTauri()||!!engine?.isSup
 
 export interface NativeVideoPlayer {
  readonly waitingForDecoder:boolean;
+ readonly canPresent:boolean;
+ readonly awaitingFirstFrame:boolean;
+ setPresentationHidden(hidden:boolean):void;
  feed(data:ArrayBuffer,keyframe?:boolean):void;
  play():Promise<void>;
  pause():void;
@@ -35,75 +38,167 @@ function systemVideoPlayer(video:HTMLVideoElement,attach:(feed:(buffer:ArrayBuff
  player.on(mpegts.Events.ERROR,error);player.attachMediaElement(video);player.load();return player;
 }
 
-/** A decoder switch never opens or replays a device session. */
-export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFailure)=>void,live=true,capacityChanged?:(waiting:boolean)=>void,preview=false):NativeVideoPlayer{
+export const SYSTEM_FIRST_FRAME_MS=12000;
+export const SOFTWARE_FIRST_FRAME_MS=15000;
+const LIVE_GOP_LIMIT=4*1024*1024;
+
+export class LiveGop {
+ private packets:ArrayBuffer[]=[];
+ private size=0;
+ private gap=true;
+ private initial=true;
+ constructor(private limit=LIVE_GOP_LIMIT){}
+ push(data:ArrayBuffer,keyframe?:boolean):void{
+  if(keyframe===true){this.clear();this.gap=false;}
+  else if(keyframe===undefined&&this.initial)this.gap=false;
+  this.initial=false;
+  if(this.gap)return;
+  if(this.size+data.byteLength>this.limit){this.gap=true;return;}
+  this.packets.push(data);this.size+=data.byteLength;
+ }
+ take():{packets:ArrayBuffer[];needsKeyframe:boolean}{
+  const result={packets:this.packets,needsKeyframe:this.gap||!this.packets.length};
+  this.clear();return result;
+ }
+ clear():void{this.packets=[];this.size=0;this.gap=true;this.initial=true;}
+}
+
+/** A decoder switch only consumes packets already delivered to this lens. */
+export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFailure)=>void,live=true,capacityChanged?:(waiting:boolean)=>void,preview=false,preference={software:false}):NativeVideoPlayer{
  let system:mpegts.Player|undefined,soft:import('./software-video').CompatVideo|undefined,push:((data:ArrayBuffer)=>void)|undefined;
- const cacheLimit=live?4*1024*1024:REPLAY_FORWARD_BYTES;
- let closed=false,switching=false,wantsPlayback=video.autoplay,cache:ArrayBuffer[]=[],bytes=0,timer:ReturnType<typeof setTimeout>|undefined,started=false;
+ let mode:'system'|'opening'|'software'|'failed'='system';
+ let closed=false,hidden=false,wantsPlayback=video.autoplay,presented=false,received=false;
+ let timer:ReturnType<typeof setTimeout>|undefined,frame:number|undefined;
  let waitingForDecoder=false,needsKeyframe=false;
+ const gop=new LiveGop();
+ let replayCache:ArrayBuffer[]=[],replayBytes=0;
  const lifetime=new AbortController();
  const setDecoderWaiting=(waiting:boolean)=>{
   if(waitingForDecoder===waiting)return;
   waitingForDecoder=waiting;
   if(!closed)capacityChanged?.(waiting);
  };
- const ready=()=>{if(switching)return;started=true;cache=[];bytes=0;clearTimeout(timer);timer=undefined;};
+ const clearInput=()=>{gop.clear();replayCache=[];replayBytes=0;};
+ const stopWatching=()=>{
+  clearTimeout(timer);timer=undefined;
+  if(frame!==undefined)cancelMediaFrame(video,frame);
+  frame=undefined;
+ };
+ const arm=()=>{
+  if(closed||hidden||presented||timer!==undefined)return;
+  const current=mode;
+  if(current!=='software'&&(current!=='system'||!received))return;
+  timer=setTimeout(()=>{
+   timer=undefined;
+   if(closed||hidden||presented||mode!==current)return;
+   if(current==='system')void fallback('timeout');
+   else fail('timeout');
+  },current==='system'?SYSTEM_FIRST_FRAME_MS:SOFTWARE_FIRST_FRAME_MS);
+ };
+ const watch=()=>{
+  if(closed||hidden||presented||frame!==undefined)return;
+  frame=requestMediaFrame(video,(_now,metadata)=>{
+   frame=undefined;
+   if(closed||hidden||mode==='opening'||mode==='failed')return;
+   if(metadata.width<=0||metadata.height<=0||metadata.presentedFrames<=0){watch();return;}
+   presented=true;clearInput();stopWatching();
+  });
+ };
+ const cache=(data:ArrayBuffer,keyframe?:boolean)=>{
+  if(live){gop.push(data,keyframe);return;}
+  if(data.byteLength>REPLAY_FORWARD_BYTES)return;
+  while(replayBytes+data.byteLength>REPLAY_FORWARD_BYTES&&replayCache.length)replayBytes-=replayCache.shift()!.byteLength;
+  replayCache.push(data);replayBytes+=data.byteLength;
+ };
  const feed=(data:ArrayBuffer,keyframe?:boolean)=>{
-  if(closed)return;
+  if(closed||mode==='failed'||!data.byteLength)return;
   if(soft){
    if(needsKeyframe&&keyframe===false)return;
    needsKeyframe=false;void soft.feed(data,keyframe).catch(()=>{});return;
   }
-  if(live&&keyframe===true){cache=[];bytes=0;}
-  if(!live||keyframe!==false||cache.length){
-   cache.push(data);bytes+=data.byteLength;
-   if(live&&keyframe!==undefined&&bytes>cacheLimit){cache=[];bytes=0;}
-   else while(bytes>cacheLimit&&cache.length>1)bytes-=cache.shift()!.byteLength;
-  }
-  if(!timer&&!switching&&!started)timer=setTimeout(()=>{
-   timer=undefined;
-   if(!closed&&!started&&bytes)void fallback('timeout');
-  },12000);
-  push?.(data);
+  if(!presented)cache(data,keyframe);
+  received=true;arm();push?.(data);
  };
- const clearSystem=()=>{push=undefined;const p=system;system=undefined;if(p)for(const command of [()=>p.pause(),()=>p.unload(),()=>p.detachMediaElement(),()=>p.destroy()]){try{command();}catch{/* Failed MSE paths may already be detached. */}}};
- const fallback=async(reason:PlaybackFailure='unsupported')=>{
-  if(closed||switching||soft)return;if(!isTauri()){error(reason);return;}
-  switching=true;if(timer)clearTimeout(timer);timer=undefined;const rate=video.playbackRate;wantsPlayback||=!video.paused;clearSystem();video.removeAttribute('src');video.load();video.playbackRate=rate;
+ const clearSystem=()=>{
+  push=undefined;const player=system;system=undefined;
+  if(player)for(const command of [()=>player.pause(),()=>player.unload(),()=>player.detachMediaElement(),()=>player.destroy()]){
+   try{command();}catch{/* Failed MSE paths may already be detached. */}
+  }
+ };
+ const fail=(kind:PlaybackFailure)=>{
+  if(closed||mode==='failed')return;
+  mode='failed';stopWatching();clearInput();setDecoderWaiting(false);error(kind);
+ };
+ const openSoftware=async()=>{
+  mode='opening';presented=false;stopWatching();
   try{
    const {CompatVideo}=await import('./software-video');if(closed)return;
    const next=await CompatVideo.open(video,{
     format:'mpegts',preserveSource:live&&!preview,replay:!live,signal:lifetime.signal,
-    error:()=>{if(!closed)error('decode');},capacity:setDecoderWaiting,
+    error:(_message,kind)=>fail(kind==='decodeRender'?'render':'decode'),
+    capacity:waiting=>{if(waiting)setDecoderWaiting(true);},
     yielded:live?()=>{
-     if(closed)return;
-     soft=undefined;switching=false;
-     setDecoderWaiting(true);
-     void fallback();
+     if(closed||mode!=='software')return;
+     soft=undefined;setDecoderWaiting(true);void openSoftware();
     }:undefined,
    });
    if(closed){detachSurface(video,next);return;}
-   soft=next;
-   setDecoderWaiting(false);
-   const pending=cache;cache=[];bytes=0;
-   needsKeyframe=live&&!pending.length;
-   for(const data of pending)void soft.feed(data).catch(()=>{});
-   if(wantsPlayback)await soft.play();else soft.pause();
-  }
-  catch(reason){if(!closed){setDecoderWaiting(false);error(decoderRuntimeMissing(reason)?'runtime':'start');}}
+   soft=next;mode='software';setDecoderWaiting(false);
+   const pending=live?gop.take():{packets:replayCache,needsKeyframe:false};
+   clearInput();needsKeyframe=pending.needsKeyframe;
+   watch();arm();
+   for(const data of pending.packets)void next.feed(data).catch(()=>{});
+   if(wantsPlayback)await next.play();else next.pause();
+  }catch(reason){if(!closed)fail(decoderRuntimeMissing(reason)?'runtime':'start');}
  };
- const failed=()=>{if(closed||soft||switching)return;const kind=systemPlaybackFailure(video.error?.code);if(kind==='unsupported'||kind==='decode')void fallback();else if(kind)error(kind);};
+ const fallback=async(reason:PlaybackFailure='unsupported')=>{
+  if(closed||mode!=='system')return;
+  if(!isTauri()){fail(reason);return;}
+  preference.software=true;mode='opening';
+  const rate=video.playbackRate;wantsPlayback||=!video.paused;
+  stopWatching();clearSystem();video.removeAttribute('src');video.load();video.playbackRate=rate;
+  await openSoftware();
+ };
+ const failed=()=>{
+  if(closed||mode!=='system')return;
+  const kind=systemPlaybackFailure(video.error?.code);
+  if(kind&&canUseSoftware(kind))void fallback(kind);else if(kind)fail(kind);
+ };
  video.addEventListener('error',failed);
- video.addEventListener('loadeddata',ready,{once:true});
- try{if(!engine?.isSupported())void fallback();else{system=systemVideoPlayer(video,feed=>{push=feed;for(const data of cache)feed(data);return()=>{push=undefined;};},(type,detail)=>{
-  if(closed||switching)return;
-  if(type===engine?.ErrorTypes.NETWORK_ERROR)error('network');
-  else if(detail===engine?.ErrorDetails.MEDIA_CODEC_UNSUPPORTED)void fallback();
-  else if(detail===engine?.ErrorDetails.MEDIA_MSE_ERROR){if(systemPlaybackFailure(video.error?.code)==='network')error('network');else void fallback();}
-  else error('format');
- },live);
- }}catch{void fallback();}
- const destroy=()=>{if(closed)return;closed=true;lifetime.abort();clearTimeout(timer);video.removeEventListener('loadeddata',ready);video.removeEventListener('error',failed);clearSystem();detachSurface(video);cache=[];};
- const play=async()=>{wantsPlayback=true;if(closed||switching&&!soft)return;try{await mediaView(video).play();}catch(issue){if(closed)return;const kind=playFailure(issue,video.error?.code);if(!kind||kind==='policy')throw issue;if(!soft&&canUseSoftware(kind)){await fallback();return;}error(kind);}};
- return {get waitingForDecoder(){return waitingForDecoder;},feed,play,pause:()=>{wantsPlayback=false;mediaView(video).pause();},destroy};
+ try{
+  if(preference.software||!engine?.isSupported()||!video.requestVideoFrameCallback)void fallback();
+  else{
+   system=systemVideoPlayer(video,next=>{push=next;return()=>{push=undefined;};},(type,detail)=>{
+    if(closed||mode!=='system')return;
+    const kind=systemPlaybackFailure(video.error?.code);
+    if(type===engine?.ErrorTypes.NETWORK_ERROR||kind==='network')fail('network');
+    else if(detail===engine?.ErrorDetails.MEDIA_CODEC_UNSUPPORTED||detail===engine?.ErrorDetails.MEDIA_MSE_ERROR||live)void fallback('format');
+    else fail('format');
+   },live);
+   if(mode!=='system')clearSystem();else watch();
+  }
+ }catch{void fallback();}
+ const destroy=()=>{
+  if(closed)return;
+  closed=true;lifetime.abort();stopWatching();video.removeEventListener('error',failed);
+  clearSystem();detachSurface(video);soft=undefined;clearInput();
+ };
+ const play=async()=>{
+  wantsPlayback=true;
+  if(closed||mode==='opening'||mode==='failed')return;
+  try{await mediaView(video).play();}
+  catch(issue){
+   if(closed)return;
+   const kind=playFailure(issue,video.error?.code);
+   if(!kind||kind==='policy')throw issue;
+   if(mode==='system'&&canUseSoftware(kind)){await fallback(kind);return;}
+   fail(kind);
+  }
+ };
+ const setPresentationHidden=(value:boolean)=>{
+  if(hidden===value)return;
+  hidden=value;
+  if(hidden)stopWatching();else{watch();arm();}
+ };
+ return {get waitingForDecoder(){return waitingForDecoder;},get canPresent(){return mode==='system'||mode==='software';},get awaitingFirstFrame(){return !presented&&mode!=='failed';},setPresentationHidden,feed,play,pause:()=>{wantsPlayback=false;mediaView(video).pause();},destroy};
 }

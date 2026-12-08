@@ -349,7 +349,7 @@ export class MonitorWall {
   this.scopeTileFocus();fullscreen.tile.setWallFullscreen(fullscreen.view,false);this.updatePagination();return true;
  }
  private addTile(device:Device):void {
-  const tile:Tile=new Tile(device,()=>this.connection.retry(device.did),()=>this.connection.decoderFailed(device.did),{
+  const tile:Tile=new Tile(device,()=>this.connection.retry(device.did),issue=>this.connection.decoderFailed(device.did,issue),{
    fullscreenInWall:view=>this.toggleFullscreenInWall(tile,view),
    command:(revision,operation)=>this.connection.command(device.did,revision,operation),
    screenshot:(revision,png)=>this.connection.screenshot(device.did,revision,png),

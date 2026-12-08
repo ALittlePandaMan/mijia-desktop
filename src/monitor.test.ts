@@ -92,5 +92,11 @@ describe('monitor decoder recovery',()=>{
  function setup(error?:{kind:string;message:string;retryable:boolean}){vi.useFakeTimers();let attempts=0,revision=1;const transport:MonitorTransport={create:async()=>'viewer',read:async()=>[{did:'a',revision,state:'live',events:[]}],stop:async()=>{},retry:async()=>{if(++attempts===1&&error)throw error;revision++;}};const client=new MonitorConnection(transport,()=>{},()=>{});client.open(context,['a']);return{client,get attempts(){return attempts;}};}
  it('keeps failed decoder recovery after a transient retry IPC error',async()=>{const s=setup({kind:'network',message:'temporary',retryable:true});await tick();s.client.decoderFailed('a');await vi.advanceTimersByTimeAsync(2000);expect(s.attempts).toBe(1);await vi.advanceTimersByTimeAsync(5000);expect(s.attempts).toBe(2);await vi.advanceTimersByTimeAsync(30000);expect(s.attempts).toBe(2);s.client.close();});
  it('does not retry a permanent permission failure',async()=>{const s=setup({kind:'permissionDenied',message:'denied',retryable:false});await tick();s.client.decoderFailed('a');await vi.advanceTimersByTimeAsync(60000);expect(s.attempts).toBe(1);s.client.close();});
+ it('does not reopen a route after a permanent codec or rendering error',async()=>{
+  const s=setup();await tick();
+  s.client.decoderFailed('a',{kind:'videoCodecUnsupported',message:'Unsupported codec',retryable:false});
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(s.attempts).toBe(0);s.client.close();
+ });
  it('does not let waiting-frame polling cancel an already failed decoder retry',async()=>{vi.useFakeTimers();let retries=0;const client=new MonitorConnection({create:async()=>'viewer',read:async()=>[{did:'a',revision:1,state:'waiting-frame',events:[]}],retry:async()=>{retries++;},stop:async()=>{}},()=>{},()=>{});client.open(context,['a']);await tick();client.decoderFailed('a');await vi.advanceTimersByTimeAsync(2000);expect(retries).toBe(1);client.close();});
 });

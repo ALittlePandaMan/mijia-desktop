@@ -105,6 +105,7 @@ try{
   await client.evaluate('compatFixture.stale()');await until(client,'compatFixture.state.leases===0');await check(`${render} stale context releases the failed surface and its last frame`,'compatFixture.errors.length===1&&!compatFixture.state.canvas&&compatFixture.state.ready===0');
   await check(`${render} cloud playback falls back when play rejects after metadata and produces a software frame`,'compatFixture.cloudFallback()');
   if(!render){
+   await check('monitor errors preserve their stage without showing raw backend data', 'compatFixture.cameraFailureStages()');
    await check('decoder capacity preserves the monitor route and resumes its original input', 'compatFixture.decoderCapacity()');
    await check('saturated software preview resumes at the next keyframe in the existing worker', 'compatFixture.keyframeAfterSaturation()');
    await check('at capacity monitor main lenses and recordings take priority over insets', 'compatFixture.decoderMainLensPriority()');

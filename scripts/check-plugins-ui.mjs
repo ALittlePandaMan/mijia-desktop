@@ -611,13 +611,13 @@ try{
  await tabKey('Escape');
  await tabPointer('mouseReleased',cancelPoint);
  assert.deepEqual(await assess(tabOrder),keyboardTabs);
- const switchHome=async label=>{
+ const switchHome=async (label,choice=label)=>{
   await assess('document.querySelector(".home-title").click()');
   await wait('!!document.querySelector(".home-menu")');
-  await assess(`Array.from(document.querySelectorAll('.home-menu button')).find(button=>button.textContent===${JSON.stringify(label)}).click()`);
+  await assess(`Array.from(document.querySelectorAll('.home-menu button')).find(button=>button.textContent===${JSON.stringify(choice)}).click()`);
   await wait(`document.querySelector('.home-title').textContent===${JSON.stringify(label)}&&!document.querySelector('.home-menu')`);
  };
- await switchHome('父母家');
+ await switchHome('父母家','父母家 · 共享');
  assert.deepEqual(await assess(tabOrder),['@scenes','@devices','*','r3']);
  await switchHome('我的家');
  assert.deepEqual(await assess(tabOrder),keyboardTabs);
@@ -675,7 +675,7 @@ try{
  await client.call('Page.reload');
  await wait('!window.beforeTabReload&&!!'+on('room-tab-r2'));
  assert.deepEqual(await assess(tabOrder),hiddenOrder);
- await switchHome('父母家');
+ await switchHome('父母家','父母家 · 共享');
  await wait('!!'+on('room-tab-@devices'));
  await switchHome('我的家');
  assert.deepEqual(await assess(tabOrder),hiddenOrder);

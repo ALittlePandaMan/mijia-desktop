@@ -291,7 +291,8 @@ export class App {
         preview.setDevice(device,this.currentHome()?.rooms.find(r=>r.id===device.roomId)?.name);
         preview.setEnabled(!this.arrangement&&!this.drag.active);
         const preparing=this.prepareOpeningCameraHandoff&&this.context?.did===device.did;
-        preview.setSuspended(this.workPaused||!!this.context&&!preparing||!!this.cameraGallery||this.accountOpen);
+        const obscured=!!this.context&&!preparing||!!this.cameraGallery||this.accountOpen;
+        preview.setSuspended(this.workPaused||obscured,!obscured);
         if(preview.root.parentElement!==card)card.append(preview.root);
       }
     }
@@ -1662,7 +1663,7 @@ export class App {
     const paused=this.backgroundPaused();
     if(paused!==this.workPaused){
       this.workPaused=paused;setVisualWorkPaused(this.root,paused);backgroundWork.setPaused(paused);
-      this.scheduleCardPresentations();
+      this.scheduleCardPresentations();this.scheduleCameraCards();
       this.cameraGallery?.setPaused(paused);
       this.scenes.setResourcePaused(paused);this._fryer?.setResourcePaused(paused);
       if(paused){

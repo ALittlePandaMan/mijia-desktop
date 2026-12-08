@@ -58,7 +58,7 @@ function waitForCapacity(revision:number,signal?:AbortSignal):Promise<void>{
  });
 }
 function base64(bytes:Uint8Array):string{let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(text);}
-interface Options{format:'mpegts'|'mp4';preserveSource?:boolean;replay?:boolean;size?:number;offset?:number;duration?:number;seek?:(time:number)=>void;signal?:AbortSignal;capacity?:(waiting:boolean)=>void;yielded?:()=>void;error:(message:string)=>void}
+interface Options{format:'mpegts'|'mp4';preserveSource?:boolean;replay?:boolean;size?:number;offset?:number;duration?:number;seek?:(time:number)=>void;signal?:AbortSignal;capacity?:(waiting:boolean)=>void;yielded?:()=>void;error:(message:string,kind:string)=>void}
 
 function previewViewport(width:number,height:number,dpr:number,focused:boolean):{width:number;height:number} {
  const pixels={width:Math.max(1,width*dpr),height:Math.max(1,height*dpr)};
@@ -299,7 +299,7 @@ export class CompatVideo implements SoftwareSurface{
   source.start(this.context.currentTime+Math.max(0,Math.min(.5,frame.pts-this.currentTime)));
  }
  private stopAudio():void{for(const source of this.audio){try{source.stop();}catch{/* Already ended. */}source.disconnect();}this.audio.clear();}
- fail(kind:string):void{if(this.disposed||this.failed)return;this.failed=true;try{this.options.error(kind==='staleContext'?'视频会话已关闭。':'视频暂时无法解码，请重试。');}finally{detachSurface(this.video,this);}}
+ fail(kind:string):void{if(this.disposed||this.failed)return;this.failed=true;try{this.options.error(kind==='staleContext'?'视频会话已关闭。':'视频暂时无法解码，请重试。',kind);}finally{detachSurface(this.video,this);}}
  dispose():void{if(this.disposed)return;this.disposed=true;this.viewportObserver?.disconnect();this.dpi?.removeEventListener('change',this.dpiChanged);document.removeEventListener('fullscreenchange',this.queueViewport);window.removeEventListener('resize',this.queueViewport);clearTimeout(this.viewportTimer);clearTimeout(this.renderTimer);
   if(this.animation!==undefined)cancelAnimationFrame(this.animation);if(this.pending){bridge()?.releaseBuffer(this.pending.buffer);this.pending=undefined;}this.stopAudio();void this.context?.close();this.context=undefined;this.renderer.dispose();this.video.style.visibility='';delete this.video.dataset.decoder;active.delete(this.id);this.closing=closeDecoder(this.id);
  }

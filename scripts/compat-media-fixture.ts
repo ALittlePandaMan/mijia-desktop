@@ -113,6 +113,28 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
     !calls.slice(before).some(call=>call.command==='camera_decode_feed'&&call.args.data==='RwI=');
   }finally{window.setTimeout=originalTimeout;tile.dispose();abandoned.destroy();detachSurface(first,started);first.remove();cancelled.remove();decoderLimit=Infinity;engine.isSupported=supports;}
  },
+ cameraFailureStages(){
+  const context={homeId:'mock-home',generation:7,did:'mock-camera'};
+  const tile=new Tile({did:context.did,name:'离线模拟镜头',model:'example.camera.mock',online:true,roomId:'',roomName:''},()=>{},()=>{},{
+   fullscreenInWall:()=>false,open:()=>{},context,command:async()=>{throw Error('Device commands denied');},screenshot:async()=>null,
+  });
+  viewport.append(tile.root);
+  try{
+   return [
+    ['videoProtocolUnsupported','尚未接入',false],
+    ['videoNegotiationInvalid','连接信息无效',false],
+    ['videoCloudNetwork','无法连接小米服务',true],
+    ['videoCodecUnsupported','编码暂不支持',false],
+    ['videoRender','无法显示画面',false],
+   ].every(([kind,label,retryable],index)=>{
+    tile.update({did:context.did,revision:index+1,state:'error',events:[],
+     error:{kind:String(kind),message:'private test marker',retryable:Boolean(retryable)}});
+    const status=tile.root.querySelector('.monitor-state')!;
+    return status.textContent?.includes(String(label))&&!tile.root.textContent?.includes('private test marker')&&
+     status.querySelector<HTMLButtonElement>('.monitor-retry')?.hidden===!retryable;
+   });
+  }finally{tile.dispose();}
+ },
  async keyframeAfterSaturation(){
   const probe=document.createElement('video');viewport.append(probe);
   setMediaContext(probe,()=>({homeId:'mock-home',generation:7,did:'mock-camera'}));

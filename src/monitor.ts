@@ -26,7 +26,7 @@ export function monitorEligible(device:Device):boolean {
 }
 export function monitorRetryDelay(error:AppError|undefined,state:string,attempt:number):number|undefined {
  if(state==='closed')return 30000;
- if(state!=='error'||error&&(!error.retryable||['unsupported','videoUnsupported','videoProtocolUnsupported','videoAuthRejected','forbidden','permission','permissionDenied','readOnly','authExpired'].includes(error.kind)))return undefined;
+ if(state!=='error'||error&&(!error.retryable||['unsupported','videoUnsupported','videoProtocolUnsupported','videoCodecUnsupported','videoAuthRejected','forbidden','permission','permissionDenied','readOnly','authExpired'].includes(error.kind)))return undefined;
  return [2000,5000,10000,30000][Math.min(Math.max(0,attempt),3)];
 }
 
@@ -35,7 +35,7 @@ export function monitorRetryDelay(error:AppError|undefined,state:string,attempt:
 export class MonitorConnection {
  private epoch=0;private context?:MonitorContext;private id?:string;private timer?:ReturnType<typeof setTimeout>;
  private starting?:Promise<string>;private retries=new Map<string,ReturnType<typeof setTimeout>>();private attempts=new Map<string,number>();private retrying=new Set<string>();private revisions=new Map<string,number>();
- private stopped:Promise<unknown>=Promise.resolve();private decoderFailures=new Set<string>();private readFailures=0;
+ private stopped:Promise<unknown>=Promise.resolve();private decoderFailures=new Map<string,AppError|undefined>();private readFailures=0;
  private pollTimer?:ReturnType<typeof setTimeout>;private pollingPaused=false;private pollVersion=0;private readingEpoch?:number;
  constructor(private transport:MonitorTransport,private rows:(rows:MonitorRow[])=>void,private error:(error:unknown)=>void,
   private isAcceleratedReplay?:(row:MonitorRow)=>boolean){}
@@ -73,7 +73,7 @@ export class MonitorConnection {
    for(const row of fresh){
     if(row.state==='live'&&!this.decoderFailures.has(row.did)){this.attempts.delete(row.did);this.cancelRetry(row.did);}
     else if(row.state==='offline'||['connecting','waiting-frame'].includes(row.state)&&!this.decoderFailures.has(row.did)){this.cancelRetry(row.did);}
-    else {const delay=monitorRetryDelay(row.error??undefined,row.state,this.attempts.get(row.did)??0);if(delay!==undefined&&!this.retries.has(row.did)&&!this.retrying.has(row.did))this.retries.set(row.did,setTimeout(()=>{this.retries.delete(row.did);this.retry(row.did);},delay));}
+    else {const delay=monitorRetryDelay(row.error??this.decoderFailures.get(row.did),row.state,this.attempts.get(row.did)??0);if(delay!==undefined&&!this.retries.has(row.did)&&!this.retrying.has(row.did))this.retries.set(row.did,setTimeout(()=>{this.retries.delete(row.did);this.retry(row.did);},delay));}
    }
    if(current()){
     const backlog=fresh.some(row=>row.events.length>=CAMERA_READ_BATCH&&this.isAcceleratedReplay?.(row));
@@ -87,10 +87,11 @@ export class MonitorConnection {
   this.cancelRetry(did);const context=this.context,id=this.id,epoch=this.epoch;this.retrying.add(did);this.attempts.set(did,(this.attempts.get(did)??0)+1);
   void this.transport.retry(context,id,did).catch(error=>{if(epoch===this.epoch){this.error(error);const delay=monitorRetryDelay(normalizeError(error),'error',this.attempts.get(did)??0);if(delay!==undefined&&!this.retries.has(did))this.retries.set(did,setTimeout(()=>{this.retries.delete(did);this.retry(did);},delay));}}).finally(()=>{if(epoch===this.epoch)this.retrying.delete(did);});
  }
- decoderFailed(did:string):void {
+ decoderFailed(did:string,issue?:AppError):void {
   if(!this.context||!this.id||this.decoderFailures.has(did))return;
-  this.decoderFailures.add(did);this.cancelRetry(did);
-  this.retries.set(did,setTimeout(()=>{this.retries.delete(did);this.retry(did);},monitorRetryDelay(undefined,'error',this.attempts.get(did)??0)!));
+  this.decoderFailures.set(did,issue);this.cancelRetry(did);
+  const delay=monitorRetryDelay(issue,'error',this.attempts.get(did)??0);
+  if(delay!==undefined)this.retries.set(did,setTimeout(()=>{this.retries.delete(did);this.retry(did);},delay));
  }
  private cancelRetry(did:string):void{const timer=this.retries.get(did);if(timer!==undefined)clearTimeout(timer);this.retries.delete(did);}
  private async action<T>(did:string,revision:number,run:(c:MonitorContext,id:string)=>Promise<T>):Promise<T>{

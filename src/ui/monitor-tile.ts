@@ -6,14 +6,14 @@ import {captureCameraLens} from '../camera-lens-player';
 import {api} from '../api';
 import {cameraQualityOptions} from '../camera-quality';
 import {deviceSurfaces} from './device-surfaces';
-import type {DeviceContext} from '../types';
+import type {AppError,DeviceContext} from '../types';
 import type {CameraEvent,CameraOperation} from '../camera-types';
 import type {MonitorRow,MonitorOperation} from '../monitor';
 import {isMonitorWidescreen} from '../monitor-layout';
 import {monitorLensKey,monitorLenses} from '../monitor-panes';
 import type {CameraFeatures,CameraReply,SavedCameraMedia} from '../camera-types';
 import {normalizeError} from '../logic';
-import {DECODER_WAITING} from '../playback-error';
+import {cameraViewMessage,DECODER_WAITING} from '../playback-error';
 import {cameraOutlineIcon,type CameraOutlineIcon} from './camera-outline-icons';
 import {cameraSoundIcon} from './camera-sound-icons';
 import {showCameraMediaSaved,clearCameraMediaToast} from './camera-media-toast';
@@ -60,8 +60,6 @@ export class Tile {
   this.page.setMonitorHidden(this.presentationHidden||!this.hasVisiblePane());
   if(!visible)this.hideQuality();
   if((visible||secondaryVisible)&&!this.resourcePaused&&!this.failed){
-   // A hidden native video can already have data before its next paint callback.
-   if(visible&&hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
    this.updateSecondaryFrame();
   }
  }
@@ -91,7 +89,7 @@ export class Tile {
  private talkButton=this.tool('开始通话','microphone',()=>{void this.page.toggleTalk();});
  private talkGlyph=element('span','camera-talk-glyph');
  private qualityButton=button('流畅','monitor-tile-button monitor-quality-button',()=>{if(!this.qualityMenu.hidden){this.hideQuality();return;}this.qualityMenu.hidden=false;this.renderQuality();this.closeQualityListeners=dismissOutsideMenu(this.tools,this.qualityMenu,()=>this.hideQuality());this.qualityMenu.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus();});
- constructor(public device:Device,private reconnect:()=>void,private decoderFailed:()=>void,private actions:MonitorTileActions){
+ constructor(public device:Device,private reconnect:()=>void,private decoderFailed:(issue?:AppError)=>void,private actions:MonitorTileActions){
   this.page=new CameraPlayer(()=>this.actions.open(),{
    monitor:true,reopenQuality:()=>{if(!this.isBorrowed&&!this.protectedWork)this.reconnect();},
    cameraPower:api.cameraPower,changeCameraPower:api.changeCameraPower,
@@ -129,7 +127,7 @@ export class Tile {
     await this.actions.microphone(revision,packet);
    },
    cameraScreenshot:(_c,_id,png)=>this.actions.screenshot(this.revision,png),
-  },()=>this.fail());
+  },issue=>this.fail(issue));
   this.root.dataset.did=device.did;this.label.textContent=actions.label??device.name;this.page.video.setAttribute('aria-label',device.name+'实时画面');
   this.spinner.setAttribute('aria-hidden','true');this.text.setAttribute('role','status');
   this.retry=button('重新连接','monitor-retry',()=>{void this.retryConnection();});this.state.append(this.spinner,this.text,this.retry);
@@ -337,7 +335,7 @@ export class Tile {
   if(row.timings)this.root.dataset.startupTimings=JSON.stringify(row.timings);
   const unavailable=['offline','closed','error'].includes(row.state),context=this.actions.context??{homeId:'monitor',generation:1,did:this.device.did};
   const viewKey=JSON.stringify([this.revision,this.device.name,this.device.online,unavailable]);if(this.viewKey!==viewKey){this.viewKey=viewKey;this.page.update(context,this.device,{loading:unavailable});}this.page.syncControls(this.quality,this.recording);
-  if(unavailable){this.disposePlayer();this.page.unavailable(row.state);this.status(row.state,row.error?.kind==='cameraInUse');return;}
+  if(unavailable){this.disposePlayer();const issue=row.error??undefined;this.page.unavailable(row.state,issue);this.status(row.state,issue);return;}
   if(this.failed)return;
   const cloud=this.page.controls.mode==='cloud';
   if(cloud)this.events.length=0;
@@ -380,18 +378,19 @@ export class Tile {
   }
   this.reconnect();
  }
- private status(state:string,playingElsewhere=false):void {
+ private status(state:string,issue?:AppError):void {
+  const playingElsewhere=issue?.kind==='cameraInUse';
   const unavailable=['offline','closed','error'].includes(state);
   this.playingElsewhere=playingElsewhere;
-  const message=playingElsewhere?'摄像机正在另一个窗口播放':state==='offline'?'摄像机离线':state==='closed'?'摄像机休眠中':state==='error'?'无法连接':this.page.waitingForDecoder?DECODER_WAITING:'';
+  const message=playingElsewhere?'摄像机正在另一个窗口播放':state==='offline'?'摄像机离线':state==='closed'?'摄像机休眠中':state==='error'?cameraViewMessage(issue,'无法连接摄像机。'):this.page.waitingForDecoder?DECODER_WAITING:'';
   if(this.text.textContent!==message)this.text.textContent=message;
-  this.text.hidden=!message;this.spinner.hidden=state!=='connecting';this.retry.hidden=!['error','closed'].includes(state);
+  this.text.hidden=!message;this.spinner.hidden=state!=='connecting';this.retry.hidden=!['error','closed'].includes(state)||(issue?.retryable===false&&!playingElsewhere);
   this.state.hidden=false;this.page.setMonitorDeviceUnavailable(unavailable);
   this.retry.textContent=playingElsewhere?'查看播放窗口':state==='closed'?'唤醒摄像机':'重新连接';
   this.root.dataset.state=state;
   if(unavailable){++this.actionEpoch;this.busy=false;this.qualityWriting=false;this.pendingQuality=undefined;this.recording=false;this.hideQuality();}this.updateButtons();
  }
- private fail():void {if(this.disposed||this.failed)return;this.failed=true;this.disposePlayer();this.status('error');this.root.dataset.decoderFailed='true';this.decoderFailed();}
+ private fail(issue?:AppError):void {if(this.disposed||this.failed)return;this.failed=true;this.disposePlayer();this.status('error',issue);this.root.dataset.decoderFailed='true';this.decoderFailed(issue);}
  private disposePlayer():void{this.viewKey='';this.events=[];this.page.stop();delete this.root.dataset.playing;this.root.removeAttribute('data-monitor-widescreen');}
 
  dispose():void{this.disposed=true;++this.actionEpoch;this.toolsActivity.dispose();this.hideQuality();clearCameraMediaToast(this.root);document.removeEventListener('fullscreenchange',this.fullscreenChanged);if(document.fullscreenElement===this.root)void document.exitFullscreen().catch(()=>{});this.setSplitLenses(false);this.zoom.close();this.disposePlayer();this.page.dispose();this.poster?.remove();this.root.remove();}
