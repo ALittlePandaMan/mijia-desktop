@@ -309,6 +309,7 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
   pointer(secondary,'pointerdown',secondary);await hold();
   pointer(document,'pointermove',c);
   check('holding the fixed lens moves it independently of the primary',a.dataset.monitorDragItem!=='source'&&secondary.dataset.monitorDragItem==='source');
+  check('dragging a monitor tile does not cast a shadow',getComputedStyle(secondary).boxShadow==='none');
   pointer(document,'pointerup',c);await wait();
   const ordered=()=>[...grid.querySelectorAll<HTMLElement>('.monitor-tile')].sort((first,last)=>Number(first.style.order)-Number(last.style.order));
   check('fallback grid positions follow independent lens order without pairing',order.join()===['drag-a','drag-b','drag-c',fixed,'drag-d'].join()&&
@@ -346,7 +347,8 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  const first=row('drag-a'),last=row('drag-c');
  pointer(first,'pointerdown',first);await hold();
  pointer(document,'pointermove',last);
- check('settings drag does not draw the blue source or target boxes',getComputedStyle(first).outlineStyle==='none'&&!root.querySelector('.monitor-order-slot'));
+ const draggingStyle=getComputedStyle(first);
+ check('settings drag does not draw outlines or shadows',draggingStyle.outlineStyle==='none'&&draggingStyle.boxShadow==='none'&&!root.querySelector('.monitor-order-slot'));
  pointer(document,'pointerup',last);
  first.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
  await wait();
