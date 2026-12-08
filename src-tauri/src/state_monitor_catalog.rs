@@ -267,10 +267,10 @@ impl AppState {
         )?;
         self.monitor_catalog_view(false).await
     }
-    pub async fn create_monitor_all(&self, generation: u64, dids: Vec<String>) -> Result<String> {
-        self.create_monitor_for(generation, dids, None).await
+    pub async fn create_monitor_all(&self, generation: u64, dids: Vec<String>, split_lenses: bool) -> Result<String> {
+        self.create_monitor_for(generation, dids, None, split_lenses).await
     }
-    pub(crate) async fn create_monitor_for(&self, generation: u64, dids: Vec<String>, home_id: Option<&str>) -> Result<String> {
+    pub(crate) async fn create_monitor_for(&self, generation: u64, dids: Vec<String>, home_id: Option<&str>, split_lenses: bool) -> Result<String> {
         if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
         }
@@ -279,7 +279,7 @@ impl AppState {
         if view.generation != generation {
             return Err(AppError::stale());
         }
-        let members = monitor_catalog::selected_devices(&view.homes, &dids)?;
+        let members = monitor_catalog::selected_devices(&view.homes, &dids, split_lenses)?;
         if members.iter().any(|(_, device)| device.is_individually_shared()) {
             let (cloud, current, _) = self.monitor_account().await?;
             if current != generation { return Err(AppError::stale()); }
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(view.available_homes.len(), 2);
         assert!(!view.all_homes);
         assert_eq!(state.monitor_catalog_for(false, Some("300")).await.err().unwrap().kind, "permissionDenied");
-        assert_eq!(state.create_monitor_for(view.generation, vec!["foreign".into()], Some("200")).await.unwrap_err().kind, "staleContext");
+        assert_eq!(state.create_monitor_for(view.generation, vec!["foreign".into()], Some("200"), false).await.unwrap_err().kind, "staleContext");
         assert_eq!(*calls.lock().unwrap(), vec![200]);
         assert!(state.inner.lock().await.selected.is_none());
     }
@@ -464,10 +464,12 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let revoked = Arc::new(AtomicBool::new(false));
         let flag = revoked.clone();
+        let inventory_reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reads = inventory_reads.clone();
         let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap()
             .with_test_request(move |path, request| match path {
                 "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({
-                    "homelist":[{"id":100,"uid":1,"name":"家庭一","dids":[],"roomlist":[]},
+                    "homelist":[{"id":100,"uid":1,"name":"家庭一","dids":null,"roomlist":null},
                         {"id":200,"uid":3,"name":"共享家庭","dids":[],"roomlist":[]}]
                 })),
                 "/v2/home/device_list_page" => {
@@ -478,10 +480,11 @@ mod tests {
                     Ok(serde_json::json!({"list":list,"has_more":false}))
                 }
                 "/v2/home/home_device_list" => {
-                    assert!(matches!(request.unwrap()["home_id"].as_u64(), Some(100 | 200)));
-                    Ok(serde_json::json!({"device_info":[]}))
+                    let id = request.unwrap()["home_id"].as_u64().unwrap();
+                    assert!(matches!(id, 100 | 200));
+                    reads.lock().unwrap().push(id);
+                    Ok(serde_json::json!({"device_info":null}))
                 }
-                "/v2/home/get_union_order" => Ok(serde_json::json!({})),
                 "/v2/productconfig/single_pull" => Ok(serde_json::json!([])),
                 _ => panic!("Unexpected mocked endpoint: {path}"),
             });
@@ -490,10 +493,13 @@ mod tests {
         assert_eq!(homes.iter().map(|home| home.id.as_str()).collect::<Vec<_>>(), ["100","200"]);
         assert!(homes[1].shared);
         let snapshot = state.select_home("100".into()).await.unwrap();
+        assert_eq!(*inventory_reads.lock().unwrap(), [100]);
         assert_eq!(snapshot.devices.len(), 1);
+        assert!(snapshot.order.is_none() && snapshot.order_notice.is_none());
         assert_eq!(snapshot.devices[0].room_id, crate::models::SHARED_DEVICES_ROOM_ID);
         assert!(snapshot.devices[0].shared_read_only);
         let all = state.monitor_catalog_for(false, None).await.unwrap();
+        assert!(!all.incomplete && !all.shared_incomplete);
         assert_eq!(monitor_catalog::selected(&all.homes).len(), 1);
         for home in ["100", "200"] {
             let view = state.monitor_catalog_for(false, Some(home)).await.unwrap();
@@ -515,6 +521,43 @@ mod tests {
         assert!(state.device("100", snapshot.generation, "fixture-camera").await.is_err());
     }
 
+    #[tokio::test]
+    async fn only_individually_shared_devices_get_a_virtual_home_when_no_real_home_exists() {
+        let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap()
+            .with_test_request(|path, _| match path {
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":null})),
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[
+                    {"did":"share-only","model":"fixture.camera.v1","owner":{"userid":2},"permitLevel":32}
+                ]})),
+                "/v2/productconfig/single_pull" => Ok(serde_json::json!([])),
+                _ => panic!("Unexpected mocked endpoint: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        let homes = state.list_homes().await.unwrap();
+        assert_eq!(homes.len(),1);
+        assert!(homes[0].is_shared_devices());
+        let snapshot = state.select_home(homes[0].id.clone()).await.unwrap();
+        assert_eq!(snapshot.devices[0].did,"share-only");
+        let catalog = state.monitor_catalog_for(false, Some(&homes[0].id)).await.unwrap();
+        assert!(!catalog.incomplete && !catalog.shared_incomplete);
+        assert!(catalog.homes[0].home.is_shared_devices());
+        assert_eq!(catalog.homes[0].devices[0].did,"share-only");
+    }
+
+    #[tokio::test]
+    async fn a_null_individual_share_list_leaves_zero_homes_without_directory_errors() {
+        let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap()
+            .with_test_request(|path, _| match path {
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({})),
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":null})),
+                _ => panic!("Unexpected mocked endpoint: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        assert!(state.list_homes().await.unwrap().is_empty());
+        let catalog=state.monitor_catalog_for(false,None).await.unwrap();
+        assert!(catalog.homes.is_empty() && !catalog.incomplete && !catalog.shared_incomplete);
+    }
+
     #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn order_uses_only_cached_members_and_serializes_conflicting_revisions() {
@@ -526,10 +569,11 @@ mod tests {
         let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap().with_test_request(move |path, request| {
             count.fetch_add(1, Ordering::Relaxed);
             match path {
-                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":[
-                    {"id":100,"uid":1,"name":"可用家庭","dids":["a","b"],"roomlist":[]},
-                    {"id":200,"uid":1,"name":"暂不可用家庭","dids":[],"roomlist":[]}
-                ]})),
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":
+                    std::iter::once(serde_json::json!({"id":100,"uid":1,"name":"可用家庭","dids":["a","b"],"roomlist":[]}))
+                        .chain((200..210).map(|id|serde_json::json!({"id":id,"uid":1,"dids":null,"roomlist":null})))
+                        .collect::<Vec<_>>()
+                })),
                 "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[
                     {"did":"shared-camera","model":"fixture.camera.v1","isOnline":true,"owner":{"userid":2},"permitLevel":32}
                 ],"has_more":false})),
@@ -576,7 +620,12 @@ mod tests {
         assert!(state.change_monitor_order_in(stale, store()).await.is_err());
         assert_eq!(calls.load(Ordering::Relaxed), before);
         offline.store(false, Ordering::Release);
-        assert!(!state.monitor_catalog_for(true, None).await.unwrap().incomplete);
+        let catalog_after_recovery = state.monitor_catalog_for(true, None).await.unwrap();
+        assert!(!catalog_after_recovery.incomplete && !catalog_after_recovery.shared_incomplete);
+        for home_id in 200..210 {
+            let home = state.monitor_catalog_for(false, Some(&home_id.to_string())).await.unwrap();
+            assert!(!home.incomplete && !home.shared_incomplete);
+        }
         let before = calls.load(Ordering::Relaxed);
         let all = state.change_monitor_order_in(make(None, &["shared-camera", "a", "b"]), store()).await.unwrap();
         assert!(all.saved);
@@ -617,7 +666,7 @@ mod tests {
                 runtime.block_on(async {
                     for _ in 0..20 {
                         let catalog = state.monitor_catalog_view(false);
-                        let create = state.create_monitor_all(1, vec!["mock".into()]);
+                        let create = state.create_monitor_all(1, vec!["mock".into()], false);
                         assert!(std::mem::size_of_val(&catalog) < 128 * 1024);
                         assert!(std::mem::size_of_val(&create) < 128 * 1024);
                         assert!(catalog.await.is_err());

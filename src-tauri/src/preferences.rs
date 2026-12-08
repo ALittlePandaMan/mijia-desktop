@@ -488,6 +488,17 @@ impl PreferenceStore {
         devices: &[Device],
         rooms: &[String],
     ) -> Result<PreferenceView> {
+        self.change_with_monitor_mode(scope, home_id, change, devices, rooms, false)
+    }
+    pub(crate) fn change_with_monitor_mode(
+        &self,
+        scope: &str,
+        home_id: &str,
+        change: PreferenceChange,
+        devices: &[Device],
+        rooms: &[String],
+        split_lenses: bool,
+    ) -> Result<PreferenceView> {
         if !valid_id(home_id) {
             return Err(AppError::stale());
         }
@@ -611,8 +622,9 @@ impl PreferenceStore {
             PreferenceChange::SetMonitorEnabled { value } => {
                 let monitor = &mut document.homes.entry(home_id.into()).or_default().monitor;
                 if value
-                    && !devices.iter().any(|d| {
-                        crate::monitor::eligible(d) && !monitor.excluded_device_ids.contains(&d.did)
+                    && !document.monitor_all_homes
+                    && !devices.iter().any(|device| {
+                        crate::monitor_catalog::camera_selected(device, &monitor.excluded_device_ids, split_lenses)
                     })
                 {
                     return Err(AppError::invalid("请至少选择一台摄像头。"));
@@ -814,6 +826,12 @@ mod tests {
         assert_eq!(change(&fixed, false).unwrap().monitor.excluded_device_ids, [primary]);
         assert!(change("@lens:20:camera", true).is_err());
         assert!(change("@lens:10:unknown", true).is_err());
+        assert!(change(&fixed, true).is_ok());
+        let enable = PreferenceChange::SetMonitorEnabled { value: true };
+        assert!(f.0.change_with_monitor_mode(&scope, "home", enable.clone(), &devices, &[], true).is_err());
+        assert!(f.0.change(&scope, "home", enable.clone(), &devices, &[]).unwrap().monitor.enabled);
+        f.0.change(&scope, "empty", PreferenceChange::SetMonitorAllHomes { value: true }, &[], &[]).unwrap();
+        assert!(f.0.change(&scope, "empty", enable, &[], &[]).unwrap().monitor.enabled);
     }
 
     #[test]

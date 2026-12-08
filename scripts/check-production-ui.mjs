@@ -12,12 +12,13 @@ const check = (name, passed) => {
 try {
   await browser.call('Page.enable');
   await browser.call('Page.addScriptToEvaluateOnNewDocument', { source: `
-    const loggedIn = new URLSearchParams(location.search).has('signed-in');
+    const params = new URLSearchParams(location.search);
+    const loggedIn = params.has('signed-in'), noHomes = params.has('no-homes');
     const listeners = new Map(), callbacks = new Map();
     const snapshot = { homeId: 'fixture-home', generation: 1, devices: [] };
     const mocks = {
       session: { loggedIn, region: 'cn', userId: loggedIn ? 'fixture-account' : null },
-      list_homes: [{ id: snapshot.homeId, name: '回归家庭', rooms: [{ id: 'empty-room', name: '客厅' }] }],
+      list_homes: noHomes ? [] : [{ id: snapshot.homeId, name: '回归家庭', rooms: [{ id: 'empty-room', name: '客厅' }] }],
       select_home: snapshot, refresh_devices: snapshot,
       home_preferences: { cardSizes: {}, roomOrders: {}, hiddenDeviceIds: [], homeHiddenDeviceIds: [], monitor: { enabled: false, excludedDeviceIds: [] } },
       home_scenes: { ...snapshot, scenes: [] }, home_cards: { ...snapshot, cards: [], statuses: [] },
@@ -41,6 +42,13 @@ try {
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+        if (command === 'select_home' && params.has('recover-home')) {
+          const attempts = checkReleaseCalls.filter(call => call === 'select_home').length;
+          if (attempts <= 2) await new Promise((resolve,reject) => {
+            window.rejectHome = () => reject({ kind: 'protocol', message: '模拟家庭读取失败', retryable: false });
+            window.finishHome = resolve;
+          });
+        }
         if (command === 'plugins_action') {
           if (args.action.type === 'inventory' || args.action.type === 'open') return { installed: [], broken: [] };
           if (args.action.type === 'catalog' || args.action.type === 'checkUpdates') return [];
@@ -87,6 +95,29 @@ try {
     check(loggedIn ? 'Signed-in settings have no development UI' : 'Signed-out settings have no development UI', !await browser.evaluate(developerUi));
     check('No development IPC is invoked by the production entry points', await browser.evaluate('checkReleaseCalls.every(command=>!command.startsWith("developer_"))'));
   }
+  await browser.call('Page.navigate', { url: 'http://127.0.0.1:1421/?signed-in&recover-home' });
+  await until(browser, 'typeof rejectHome==="function"');
+  await browser.evaluate('openReleaseSettings()');
+  await until(browser, '!!document.querySelector("#settings-nav-display")');
+  await browser.evaluate('document.querySelector("#settings-nav-display").click()');
+  check('Family settings show a loading state while household selection is pending', await browser.evaluate(
+    '!!document.querySelector("#settings-panel-display .device-loading")&&!document.querySelector("#settings-panel-display .settings-empty")'));
+  await browser.evaluate('rejectHome()');
+  await until(browser, '!!document.querySelector("#settings-panel-display .settings-error button")');
+  check('A failed household selection can be retried before preferences exist', await browser.evaluate(
+    'document.querySelector("#settings-panel-display .settings-error").textContent.includes("模拟家庭读取失败")&&!checkReleaseCalls.includes("home_preferences")'));
+  await browser.evaluate('document.querySelector("#settings-panel-display .settings-error button").click()');
+  await until(browser, 'checkReleaseCalls.filter(call=>call==="select_home").length===2&&!!document.querySelector("#settings-panel-display .device-loading")');
+  await browser.evaluate('finishHome()');
+  await until(browser, '!!document.querySelector("#settings-panel-display [data-focus-key=hide-offline]")');
+  check('Retry restores the same settings category after selecting the home again', await browser.evaluate(
+    'checkReleaseCalls.filter(call=>call==="select_home").length===2&&checkReleaseCalls.includes("home_preferences")&&!document.querySelector(".settings-error")'));
+  await browser.call('Page.navigate', { url: 'http://127.0.0.1:1421/?signed-in&no-homes' });
+  await until(browser, 'document.querySelector(".home-content .empty-state h3")?.textContent==="暂无可访问的家庭"');
+  await browser.evaluate('openReleaseSettings()');
+  await until(browser, '!!document.querySelector("[data-focus-key=app-autostart]")');
+  check('Zero homes hide household categories and retain application settings', await browser.evaluate(
+    '!document.querySelector("#settings-nav-display,#settings-nav-hidden")&&["application","desktop","monitor","plugins","mcp","about"].every(id=>document.querySelector("#settings-nav-"+id)?.matches(":enabled"))'));
 } finally {
   browser.close();
   await writeFile(process.argv[2], JSON.stringify({ checks, mockOnly: true }, null, 2));

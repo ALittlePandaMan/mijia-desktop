@@ -518,12 +518,8 @@ mod desktop {
         if DetachedMonitor::is_label(window.label()) {
             let runtime = app.state::<crate::app_runtime::Runtime>();
             let viewer = runtime.detached_monitor.viewer(window.label())?;
-            let mut order_home = viewer.order_home.lock().await;
             let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
-            let mut view = Box::pin(state.monitor_catalog_for(force, home)).await?;
-            if home.is_none_or(|id| view.homes.iter().any(|member| member.home.id == id && member.error.is_none())) {
-                *order_home = Some(home.map(str::to_owned));
-            }
+            let mut view = Box::pin(viewer.read_order_catalog(force, home)).await?;
             view.all_homes = home.is_none();
             view.split_lenses = Some(runtime.settings.desktop_options().monitor_split_lenses);
             return Ok(view);
@@ -562,19 +558,20 @@ mod desktop {
     #[tauri::command]
     async fn change_monitor_selection(state:tauri::State<'_,AppState>,scope:String,home_id:String,did:String,excluded:bool)->Result<crate::monitor_catalog::View>{state.change_monitor_selection(scope,home_id,did,excluded).await}
     #[tauri::command]
-    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>, all_homes: Option<bool>) -> Result<String> {
+    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>, all_homes: Option<bool>, split_lenses: Option<bool>) -> Result<String> {
         let app = window.app_handle();
         let state = media_state(app, window.label()).await?;
         let rt = app.state::<crate::app_runtime::Runtime>();
+        let split_lenses = split_lenses.unwrap_or_else(|| rt.settings.desktop_options().monitor_split_lenses);
         if DetachedMonitor::is_label(window.label()) {
             let viewer = rt.detached_monitor.viewer(window.label())?;
             let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
-            return Box::pin(state.create_monitor_for(generation, dids, home)).await;
+            return Box::pin(state.create_monitor_for(generation, dids, home, split_lenses)).await;
         }
         rt.detached_monitor.check_inline(&rt)?;
         match home_id.as_deref() {
-            Some(home) => Box::pin(state.create_monitor_for(generation, dids, Some(home))).await,
-            None => Box::pin(state.create_monitor_all(generation, dids)).await,
+            Some(home) => Box::pin(state.create_monitor_for(generation, dids, Some(home), split_lenses)).await,
+            None => Box::pin(state.create_monitor_all(generation, dids, split_lenses)).await,
         }
     }
     #[tauri::command]
@@ -596,10 +593,12 @@ mod desktop {
         home_id: String,
         generation: u64,
         dids: Vec<String>,
+        split_lenses: Option<bool>,
     ) -> Result<String> {
         let runtime = window.state::<crate::app_runtime::Runtime>();
         runtime.detached_monitor.check_inline(&runtime)?;
-        state.create_monitor(home_id, generation, dids).await
+        let split_lenses = split_lenses.unwrap_or_else(|| runtime.settings.desktop_options().monitor_split_lenses);
+        state.create_monitor(home_id, generation, dids, split_lenses).await
     }
     #[tauri::command]
     async fn monitor_command(

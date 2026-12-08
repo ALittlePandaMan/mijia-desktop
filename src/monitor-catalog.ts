@@ -3,7 +3,7 @@ import {api} from './api';
 import {normalizeError} from './logic';
 import {mergeVisibleOrder,type LocalPreferences} from './local-preferences';
 import {monitorEligible} from './monitor';
-import {monitorPaneExcluded,monitorPanes,orderMonitorPanes,projectMonitorSelection} from './monitor-panes';
+import {monitorCameraSelected,monitorPanes,orderMonitorPanes,projectMonitorSelection} from './monitor-panes';
 export interface MonitorHousehold{home:Home;devices:Device[];excludedDeviceIds:string[];deviceOrder?:string[];orderRevision?:number;error?:{message:string}|null}
 export interface MonitorCatalog{scope:string;generation:number;allHomes:boolean;deviceOrder?:string[];orderRevision?:number;splitLenses?:boolean;homes:MonitorHousehold[];availableHomes?:MonitorHome[];incomplete:boolean;sharedIncomplete?:boolean}
 /** Manual browsing includes cameras that were deselected for automatic wall playback. */
@@ -32,13 +32,13 @@ export function orderMonitorIds(availableIds:readonly string[],savedOrder:readon
  return [...savedOrder.filter(id=>remaining.delete(id)),...remaining];
 }
 
-export function monitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:readonly string[]):MonitorMember[]{
+export function monitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:readonly string[],split=false):MonitorMember[]{
  const homes=view.homes.filter(h=>!h.error&&(homeId===undefined||h.home.id===homeId));
  const members=new Map<string,MonitorMember>();
  for(const {home,devices,excludedDeviceIds} of homes){
   for(const device of devices){
    const previous=members.get(device.did);
-   const hidden=excludedDeviceIds.includes(device.did);
+   const hidden=!monitorCameraSelected(device,excludedDeviceIds,split);
    // Use the same first selected route as the backend, even with duplicate membership.
    if(!previous||previous.excluded&&!hidden)members.set(device.did,{home,device,excluded:hidden,excludedIds:excludedDeviceIds});
   }
@@ -47,8 +47,7 @@ export function monitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:re
  return orderMonitorIds([...members.keys()],saved).map(id=>members.get(id)!);
 }
 export function selectedMonitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:readonly string[],split=false):MonitorMember[]{
- return monitorMembers(view,homeId,savedOrder).filter(({device,excludedIds})=>
-  monitorPanes(device,split).some(pane=>!monitorPaneExcluded(device,pane.selection,excludedIds)));
+ return monitorMembers(view,homeId,savedOrder,split).filter(member=>!member.excluded);
 }
 export function catalogOrderContext(view:MonitorCatalog,homeId:string|null):MonitorOrderContext|undefined{
  const home=homeId===null?undefined:view.homes.find(row=>row.home.id===homeId);

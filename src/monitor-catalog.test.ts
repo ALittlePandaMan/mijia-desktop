@@ -25,6 +25,18 @@ describe('whole-household monitor selection',()=>{
   const pending=deferred<MonitorCatalog>(),load=vi.fn(()=>pending.promise),changed=vi.fn();
   const state=new MonitorCatalogController(changed,{load,change:vi.fn()});state.setAccount('account');const a=state.load(),b=state.load();expect(a).toBe(b);expect(load).toHaveBeenCalledTimes(1);expect(state.loading).toBe(true);pending.resolve(fixture());await a;expect(state.data?.homes).toHaveLength(2);expect(state.loading).toBe(false);
  });
+ it('uses the next household when both lenses of a duplicate are deselected in split mode',()=>{
+  const view=fixture();
+  for(const row of view.homes)row.devices[0].model='chuangmi.camera.068ac1';
+  const first=view.homes[0];
+  first.excludedDeviceIds.push(monitorLensKey('1',0));
+  expect(selectedMonitorMembers(view,undefined,undefined,true)[0].home.id).toBe('a');
+  first.excludedDeviceIds.push(monitorLensKey('1',10));
+  expect(monitorMembers(view,undefined,undefined,true)[0].home.id).toBe('b');
+  expect(selectedMonitorMembers(view,undefined,undefined,true)[0].device.sharedReadOnly).toBe(false);
+  expect(selectedMonitorMembers(view,undefined,undefined,false)[0].home.id).toBe('a');
+  expect(selectedMonitorMembers(view,'a',undefined,true)).toEqual([]);
+ });
  it('rejects a late old-account directory',async()=>{
   const pending=deferred<MonitorCatalog>();const state=new MonitorCatalogController(()=>{},{load:()=>pending.promise,change:vi.fn()});state.setAccount('account');const loading=state.load();state.setAccount('next');pending.resolve(fixture());await loading;expect(state.data).toBeUndefined();expect(state.loading).toBe(false);
  });

@@ -2,7 +2,7 @@
 use crate::{
     cloud::Cloud,
     error::{AppError, Result},
-    models::{id, Home},
+    models::{id, optional_list, Home},
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -37,10 +37,7 @@ pub fn parse(value: &Value, home: &Home) -> Result<Vec<Scene>> {
     if value.is_null() {
         return Ok(vec![]);
     }
-    let rows = value
-        .get("scene_info_list")
-        .and_then(Value::as_array)
-        .ok_or_else(AppError::protocol)?;
+    let rows = optional_list(value, "scene_info_list")?;
     if rows.len() > 10000 {
         return Err(AppError::protocol());
     }
@@ -189,8 +186,12 @@ mod tests {
     }
     #[test]
     fn absent_and_malformed_lists_differ() {
-        assert!(parse(&Value::Null, &home()).unwrap().is_empty());
-        assert!(parse(&json!({}), &home()).is_err());
+        for empty in [Value::Null, json!({}), json!({"scene_info_list":null}), json!({"scene_info_list":[]})] {
+            assert!(parse(&empty, &home()).unwrap().is_empty());
+        }
+        for invalid in [json!([]), json!({"scene_info_list":"bad"}), json!({"scene_info_list":vec![Value::Null; 10001]})] {
+            assert!(parse(&invalid, &home()).is_err());
+        }
     }
     #[test]
     fn request_is_consumed_before_dispatch() {

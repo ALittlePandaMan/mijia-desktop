@@ -91,9 +91,18 @@ pub(crate) struct Directory {
 }
 #[derive(Default)]
 pub struct Catalog {
-    cache: Mutex<VecDeque<(String, Instant, Directory)>>,
+    cache: Mutex<VecDeque<CachedDirectory>>,
     flight: Mutex<()>,
 }
+
+struct CachedDirectory {
+    key: String,
+    stored_at: Instant,
+    directory: Directory,
+    all_homes: bool,
+}
+
+const CACHE_CAPACITY: usize = 8;
 impl Catalog {
     pub(crate) async fn load(
         &self,
@@ -102,35 +111,40 @@ impl Catalog {
         cloud: Arc<Cloud>,
         home_id: Option<&str>,
     ) -> Result<Directory> {
-        self.cached(key, force, || fetch(cloud, home_id)).await
+        self.cached(key, force, home_id.is_none(), || fetch(cloud, home_id)).await
     }
     pub(crate) async fn order_ids(&self, key: &str, home_id: Option<&str>) -> Result<HashSet<String>> {
         let cache = self.cache.lock().await;
-        let directory = cache.iter().find(|(stored, _, _)| stored == key)
-            .map(|(_, _, directory)| directory).ok_or_else(AppError::stale)?;
+        let directory = &cache.iter().find(|entry| entry.key == key)
+            .ok_or_else(AppError::stale)?.directory;
         if directory.shared_incomplete {
             return Err(AppError::stale());
         }
         order_ids(&directory.homes, home_id)
     }
 
-    async fn cached<F, Fut>(&self, key: String, force: bool, fetch: F) -> Result<Directory>
+    async fn cached<F, Fut>(&self, key: String, force: bool, all_homes: bool, fetch: F) -> Result<Directory>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Directory>>,
     {
         let requested = Instant::now();
         let _flight = self.flight.lock().await;
-        if let Some((_, _, homes)) = self.cache.lock().await.iter().find(|(stored, at, _)| {
-            stored == &key && at.elapsed() < Duration::from_secs(300) && (!force || *at >= requested)
+        if let Some(entry) = self.cache.lock().await.iter().find(|entry| {
+            entry.key == key && entry.stored_at.elapsed() < Duration::from_secs(300)
+                && (!force || entry.stored_at >= requested)
         }) {
-            return Ok(homes.clone());
+            return Ok(entry.directory.clone());
         }
         let homes = fetch().await?;
         let mut cache = self.cache.lock().await;
-        cache.retain(|(stored, _, _)| stored != &key);
-        cache.push_front((key, Instant::now(), homes.clone()));
-        cache.truncate(4);
+        cache.retain(|entry| entry.key != key);
+        cache.push_front(CachedDirectory { key, stored_at: Instant::now(), directory: homes.clone(), all_homes });
+        if cache.len() > CACHE_CAPACITY {
+            let latest_all = cache.iter().position(|entry| entry.all_homes);
+            let oldest = cache.len() - 1;
+            cache.remove(if latest_all == Some(oldest) { oldest - 1 } else { oldest });
+        }
         Ok(homes)
     }
 }
@@ -150,6 +164,13 @@ pub(crate) fn selection_lens(device: &Device, key: &str) -> Option<u8> {
         .find(|lens| lens_key(&device.did, lens.id) == key).map(|lens| lens.id)
 }
 
+pub(crate) fn camera_selected(device: &Device, excluded: &[String], split_lenses: bool) -> bool {
+    let lenses = crate::camera::profiles::lenses(&device.model);
+    crate::monitor::eligible(device) && !excluded.contains(&device.did)
+        && (!split_lenses || lenses.len() < 2
+            || lenses.iter().any(|lens| !excluded.contains(&lens_key(&device.did, lens.id))))
+}
+
 fn order_ids(homes: &[Household], home_id: Option<&str>) -> Result<HashSet<String>> {
     if let Some(id) = home_id {
         let home = homes.iter().find(|home| home.home.id == id && home.error.is_none()).ok_or_else(AppError::stale)?;
@@ -162,13 +183,16 @@ fn order_ids(homes: &[Household], home_id: Option<&str>) -> Result<HashSet<Strin
 }
 
 async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
-    let mut homes = cloud.homes().await?;
+    let mut homes = cloud.real_homes().await?;
     // Classify shared membership once against the complete directory.
     let (shared, shared_incomplete) = match cloud.shared_monitor_devices(&homes).await {
         Ok(devices) => (devices, false),
         Err(error) if error.kind == "authExpired" => return Err(error),
         Err(_) => (vec![], true),
     };
+    if homes.is_empty() && !shared.is_empty() {
+        homes.push(Home::shared_devices());
+    }
     let choices = homes.iter().map(|home| HomeChoice {
         id: home.id.clone(),
         name: home.name.clone(),
@@ -184,7 +208,9 @@ async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
     let metadata_cloud = cloud.clone();
     let mut homes = collect(homes, move |home| {
         let cloud = metadata_cloud.clone();
-        async move { cloud.monitor_devices(&home).await }
+        async move {
+            if home.is_shared_devices() { Ok(vec![]) } else { cloud.monitor_devices(&home).await }
+        }
     })
     .await?;
     // One model batch across all homes, using the same account-scoped image
@@ -252,28 +278,28 @@ where
 }
 /// A repeated DID uses the first selected real household, including its permissions.
 pub fn selected(homes: &[Household]) -> Vec<(Home, Device)> {
-    selected_members(homes)
+    selected_members(homes, false)
         .map(|(home, device)| ((*home).clone(), (*device).clone()))
         .collect()
 }
 
-fn selected_members(homes: &[Household]) -> impl Iterator<Item = (&Home, &Device)> {
+fn selected_members(homes: &[Household], split_lenses: bool) -> impl Iterator<Item = (&Home, &Device)> {
     let mut seen = std::collections::HashSet::new();
     homes
         .iter()
         .filter(|h| h.error.is_none())
-        .flat_map(|h| {
+        .flat_map(move |h| {
             h.devices
                 .iter()
-                .filter(move |d| !h.excluded_device_ids.contains(&d.did))
+                .filter(move |d| camera_selected(d, &h.excluded_device_ids, split_lenses))
                 .map(move |d| (&h.home, d))
         })
         .filter(move |&(_, d)| seen.insert(d.did.as_str()))
 }
 
-pub(crate) fn selected_devices(homes: &[Household], dids: &[String]) -> Result<Vec<(Home, Device)>> {
+pub(crate) fn selected_devices(homes: &[Household], dids: &[String], split_lenses: bool) -> Result<Vec<(Home, Device)>> {
     let requested: std::collections::HashSet<_> = dids.iter().map(String::as_str).collect();
-    let mut members: std::collections::HashMap<_, _> = selected_members(homes)
+    let mut members: std::collections::HashMap<_, _> = selected_members(homes, split_lenses)
         .filter(|(_, device)| requested.contains(device.did.as_str()))
         .map(|(home, device)| (device.did.as_str(), (home, device)))
         .collect();
@@ -334,12 +360,12 @@ mod tests {
                 excluded_device_ids: vec![], device_order: vec![], order_revision: 0, error: Some(AppError::stale()),
             },
         ];
-        let members = selected_devices(&homes, &["other".into(), "shared".into()]).unwrap();
+        let members = selected_devices(&homes, &["other".into(), "shared".into()], false).unwrap();
         let routes: Vec<_> = members.iter().map(|(h, d)| (h.id.as_str(), d.did.as_str())).collect();
         assert_eq!(routes, vec![("other-home", "other"), ("shared-home", "shared")]);
         assert!(members[1].1.shared_read_only);
         for invalid in ["excluded", "unavailable", "unknown"] {
-            assert!(selected_devices(&homes, &["other".into(), invalid.into()]).is_err());
+            assert!(selected_devices(&homes, &["other".into(), invalid.into()], false).is_err());
         }
     }
 
@@ -353,10 +379,30 @@ mod tests {
             error: None,
         }];
         assert!(crate::monitor::valid_selection(&ids));
-        let devices = selected_devices(&homes, &ids).unwrap();
+        let devices = selected_devices(&homes, &ids, false).unwrap();
         assert_eq!(devices.into_iter().map(|(_, d)| d.did).collect::<Vec<_>>(), ids);
         assert!(!crate::monitor::valid_selection(&[]));
         assert!(!crate::monitor::valid_selection(&["one".into(), "one".into()]));
+    }
+
+    #[test]
+    fn split_selection_uses_the_next_household_only_when_both_lenses_are_excluded() {
+        let mut camera = device("dual");
+        camera.model = "chuangmi.camera.068ac1".into();
+        let mut first = Household {
+            home: home("first"), devices: vec![camera.clone()],
+            excluded_device_ids: vec![lens_key("dual", 0)],
+            device_order: vec![], order_revision: 0, error: None,
+        };
+        let second = Household {
+            home: home("second"), devices: vec![camera], excluded_device_ids: vec![],
+            device_order: vec![], order_revision: 0, error: None,
+        };
+        assert_eq!(selected_devices(&[first.clone(), second.clone()], &["dual".into()], true).unwrap()[0].0.id, "first");
+        first.excluded_device_ids.push(lens_key("dual", 10));
+        let homes = [first, second];
+        assert_eq!(selected_devices(&homes, &["dual".into()], true).unwrap()[0].0.id, "second");
+        assert_eq!(selected_devices(&homes, &["dual".into()], false).unwrap()[0].0.id, "first");
     }
 
     #[tokio::test]
@@ -431,19 +477,19 @@ mod tests {
             Ok(Directory::default())
         };
         let (a, b) = tokio::join!(
-            cache.cached("a".into(), false, fetch),
-            cache.cached("a".into(), false, fetch)
+            cache.cached("a".into(), false, true, fetch),
+            cache.cached("a".into(), false, true, fetch)
         );
         a.unwrap();
         b.unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        cache.cached("b".into(), false, fetch).await.unwrap();
+        cache.cached("b".into(), false, false, fetch).await.unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(cache
-            .cached("c".into(), false, || async { Err(AppError::stale()) })
+            .cached("c".into(), false, false, || async { Err(AppError::stale()) })
             .await
             .is_err());
-        cache.cached("c".into(), false, fetch).await.unwrap();
+        cache.cached("c".into(), false, false, fetch).await.unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }

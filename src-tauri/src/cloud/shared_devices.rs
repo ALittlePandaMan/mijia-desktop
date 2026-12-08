@@ -2,7 +2,7 @@
 use super::{parse_device, Cloud, DeviceInventory};
 use crate::{
     error::{AppError, Result},
-    models::{id, Device, Home},
+    models::{id, optional_page, Device, Home},
 };
 use serde_json::{json, Value};
 use std::{
@@ -158,15 +158,11 @@ async fn read_pages(cloud: &Cloud) -> Result<Vec<Value>> {
         if !cursor.is_empty() {
             query["start_did"] = json!(cursor);
         }
-        let mut page = cloud.request(PATH, query).await?;
-        match page.get_mut("list") {
-            Some(Value::Array(rows)) if rows.len() <= 200 => result.append(rows),
-            _ => return Err(AppError::protocol()),
-        }
-        match page.get("has_more") {
-            Some(Value::Bool(false)) => return Ok(result),
-            Some(Value::Bool(true)) => {}
-            _ => return Err(AppError::protocol()),
+        let page = cloud.request(PATH, query).await?;
+        let (rows, more) = optional_page(&page, "list", 200)?;
+        result.extend_from_slice(rows);
+        if !more {
+            return Ok(result);
         }
         cursor = id(&page["next_start_did"]);
         if cursor.is_empty() || cursor.len() > 256 || !seen.insert(cursor.clone()) {

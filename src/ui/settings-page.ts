@@ -45,9 +45,10 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  const sidebar=element('nav','settings-sidebar'),tabs=element('div','settings-navigation'),scroll=element('div','settings-scroll'),content=element('div','settings-content');scroll.append(content);sidebar.append(back,tabs);sidebar.setAttribute('aria-label','设置分类');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-orientation','vertical');tabs.setAttribute('aria-label','设置分类');
  const navButtons:HTMLButtonElement[]=[];
  for(const item of categories){
+  if(item.home&&!props.homeAvailable)continue;
   const selected=category===item.id,nav=button(item.title,'settings-nav-item',()=>{if(view.category===item.id)return;captureSettingsView(page.parentNode??page,view);view.category=item.id;view.focusKey=`settings-nav-${item.id}`;props.changed();});nav.prepend(settingsNavigationIcon(item.id));
   nav.setAttribute('aria-label',item.title);
-  nav.id=`settings-nav-${item.id}`;nav.dataset.focusKey=nav.id;nav.setAttribute('role','tab');nav.setAttribute('aria-selected',String(selected));if(selected)nav.setAttribute('aria-controls',`settings-panel-${item.id}`);nav.disabled=item.home&&!props.homeAvailable;nav.tabIndex=-1;navButtons.push(nav);tabs.append(nav);
+  nav.id=`settings-nav-${item.id}`;nav.dataset.focusKey=nav.id;nav.setAttribute('role','tab');nav.setAttribute('aria-selected',String(selected));if(selected)nav.setAttribute('aria-controls',`settings-panel-${item.id}`);nav.tabIndex=-1;navButtons.push(nav);tabs.append(nav);
  }
  const focusableNav=navButtons.filter(node=>!node.disabled),navFocus=focusableNav.find(node=>node.id===view.focusKey)??focusableNav.find(node=>node.id===`settings-nav-${category}`);if(navFocus)navFocus.tabIndex=0;
  tabs.addEventListener('focusin',event=>{for(const nav of navButtons)nav.tabIndex=nav===event.target?0:-1;});
@@ -74,7 +75,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   toggle.dataset.focusKey='monitor-split-lenses';
   return element('div','settings-row',settingsCopy('双路分屏'),toggle);
  };
- if(props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
+ if(!props.loading&&props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
  if(category==='plugins'){
   section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));
@@ -89,7 +90,9 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  }
  const preferences=props.preferences;
  if(!preferences){
-  const groups=element('div','settings-groups',element('div','settings-card',props.loading?deviceLoading('设置',true):element('p','settings-empty','设置暂不可用')));
+  const groups=element('div','settings-groups');
+  if(props.loading)groups.append(element('div','settings-card',deviceLoading('设置',true)));
+  else if(props.homeAvailable&&!props.error)groups.append(element('div','settings-card',element('p','settings-empty','设置暂不可用')));
   if(category==='monitor'){
    const split=splitLensesRow();
    if(split)groups.append(element('div','settings-card',split));
@@ -124,7 +127,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  if(category==='monitor'){
  const all=!!preferences.monitorAllHomes,catalog=props.monitorCatalog,view=catalog?.data,monitor=preferences.monitor??{enabled:false,excludedDeviceIds:[]};
  const split=props.monitorWindow?.splitLenses===true;
- const members=all?(view?monitorMembers(view):[]):
+ const members=all?(view?monitorMembers(view,undefined,undefined,split):[]):
   props.devices.filter(monitorEligible).map(device=>({home:undefined,device,excludedIds:monitor.excludedDeviceIds}));
  const entries=members.flatMap(member=>monitorPanes(member.device,split).map(pane=>({
   ...member,pane,excluded:monitorPaneExcluded(member.device,pane.selection,member.excludedIds),

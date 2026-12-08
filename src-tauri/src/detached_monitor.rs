@@ -17,15 +17,50 @@ pub(crate) struct Viewer {
     label: String,
     home_id: Option<String>,
     account_epoch: u64,
-    pub(crate) order_home: tokio::sync::Mutex<Option<Option<String>>>,
+    pub(crate) order_home: tokio::sync::Mutex<OrderHome>,
     alive: Arc<AtomicBool>,
     state: Arc<AppState>,
 }
 
+#[derive(Default)]
+pub(crate) struct OrderHome {
+    request: u64,
+    confirmed: Option<Option<String>>,
+}
+
+async fn read_order_catalog(
+    order_home: &tokio::sync::Mutex<OrderHome>,
+    home: Option<&str>,
+    load: impl std::future::Future<Output = Result<crate::monitor_catalog::View>>,
+    current: impl FnOnce(u64) -> bool,
+) -> Result<crate::monitor_catalog::View> {
+    let request = {
+        let mut order = order_home.lock().await;
+        order.request += 1;
+        order.request
+    };
+    let view = load.await?;
+    let mut order = order_home.lock().await;
+    if !current(view.generation) {
+        return Err(AppError::stale());
+    }
+    if order.request == request
+        && home.is_none_or(|id| view.homes.iter().any(|member| member.home.id == id && member.error.is_none()))
+    {
+        order.confirmed = Some(home.map(str::to_owned));
+    }
+    Ok(view)
+}
+
 impl Viewer {
-    pub(crate) fn allows_order_home(&self, generation: u64, confirmed: &Option<Option<String>>, requested: Option<&str>) -> bool {
+    pub(crate) fn allows_order_home(&self, generation: u64, order: &OrderHome, requested: Option<&str>) -> bool {
         self.account_epoch == generation && self.alive.load(Ordering::Acquire)
-            && order_scope_allowed(self.home_id.as_deref(), confirmed.as_ref().map(|id| id.as_deref()), requested)
+            && order_scope_allowed(self.home_id.as_deref(), order.confirmed.as_ref().map(|id| id.as_deref()), requested)
+    }
+
+    pub(crate) async fn read_order_catalog(&self, force: bool, home: Option<&str>) -> Result<crate::monitor_catalog::View> {
+        read_order_catalog(&self.order_home, home, Box::pin(self.state.monitor_catalog_for(force, home)),
+            |generation| self.account_epoch == generation && self.alive.load(Ordering::Acquire)).await
     }
 
     pub(crate) fn catalog_home<'a>(&'a self, requested: Option<&'a str>, all_homes: bool) -> Option<&'a str> {
@@ -157,7 +192,7 @@ impl DetachedMonitor {
             label: label.clone(),
             home_id,
             account_epoch,
-            order_home: tokio::sync::Mutex::new(None),
+            order_home: Default::default(),
             alive,
             state: Arc::new(state),
         });
@@ -371,6 +406,44 @@ pub(crate) fn guard(
 #[cfg(test)]
 mod tests {
     use super::{allows, order_scope_allowed};
+    #[tokio::test]
+    async fn slow_catalog_read_does_not_block_order_notifications_or_replace_newer_scope() {
+        use super::{read_order_catalog, OrderHome};
+        use crate::monitor_catalog::{Household, View};
+        use tokio::sync::{oneshot, Mutex};
+        fn view(home: &str) -> View {
+            View {
+                scope: "mock".into(), generation: 7, all_homes: false, device_order: vec![],
+                order_revision: 0, split_lenses: None, available_homes: vec![], incomplete: false,
+                shared_incomplete: false,
+                homes: vec![Household {
+                    home: serde_json::from_value(serde_json::json!({
+                        "id":home,"name":"test","ownerId":"1","rooms":[],"shared":false
+                    })).unwrap(),
+                    devices: vec![], excluded_device_ids: vec![], device_order: vec![],
+                    order_revision: 0, error: None,
+                }],
+            }
+        }
+        let state = Mutex::new(OrderHome { request: 0, confirmed: Some(Some("previous".into())) });
+        let (waiting, started) = oneshot::channel();
+        let (resume, paused) = oneshot::channel();
+        let slow = read_order_catalog(&state, Some("slow"), async {
+            waiting.send(()).unwrap();
+            paused.await.unwrap();
+            Ok(view("slow"))
+        }, |generation| generation == 7);
+        let during = async {
+            started.await.unwrap();
+            assert_eq!(state.try_lock().unwrap().confirmed.as_ref().unwrap().as_deref(),Some("previous"));
+            read_order_catalog(&state, Some("fast"), async { Ok(view("fast")) }, |generation| generation == 7).await.unwrap();
+            resume.send(()).unwrap();
+        };
+        assert!(tokio::join!(slow, during).0.is_ok());
+        assert_eq!(state.lock().await.confirmed,Some(Some("fast".into())));
+        assert!(read_order_catalog(&state, Some("slow"), async { Ok(view("slow")) }, |_| false).await.is_err());
+        assert_eq!(state.lock().await.confirmed,Some(Some("fast".into())));
+    }
     #[test]
     fn order_permission_tracks_the_confirmed_view_without_expanding_a_single_home_launch() {
         assert!(!order_scope_allowed(Some("a"), None, Some("a")));

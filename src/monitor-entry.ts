@@ -20,7 +20,7 @@ const {signal}=lifetime;
 const revisions=new ResourceRevisions();
 let opening=false, lastRead=0, minimized=false, nativeBackground:boolean|undefined, covered=false;
 let catalog:MonitorCatalog|undefined,selectedHome:string|null|undefined,allowAll=false;
-let splitSettingsRevision=0;
+let splitSettingsRevision=0,splitLenses=false;
 const exit=()=>{if(isTauri())void getCurrentWindow().close().catch(()=>{});};
 const status=element('main','monitor-empty monitor-window-status');
 status.setAttribute('role','status');
@@ -60,14 +60,17 @@ async function load(force=false,homeId=selectedHome):Promise<void>{
   const view=await readMonitorCatalog(force,homeId);
   if(signal.aborted||switching&&!wall.canSwitchHome)return;
   if(catalog&&view.scope!==catalog.scope){exit();return;}
-  if(splitRevision===splitSettingsRevision)wall.setSplitLenses(view.splitLenses===true);
+  if(splitRevision===splitSettingsRevision){
+   splitLenses=view.splitLenses===true;
+   wall.setSplitLenses(splitLenses);
+  }
   allowAll ||= view.allHomes;
   ordering.account(view.scope);
   if(!ordering.reconcile(view))return;
   catalog=view;
   selectedHome=homeId===undefined?(view.allHomes?null:view.homes[0]?.home.id??null):homeId;
   lastRead=Date.now();
-  if(view.incomplete&&!selectedMonitorMembers(view,selectedHome??undefined).length){
+  if(view.incomplete&&!selectedMonitorMembers(view,selectedHome??undefined,undefined,splitLenses).length){
    wall.close();
    showStatus('摄像头列表读取失败',true);
    return;
@@ -134,7 +137,7 @@ if(isTauri()){
  subscribe(listen<MonitorOrderUpdate>('desktop-monitor-order-changed',({payload})=>ordering.receive(payload),{target:label}));
  subscribe(listen<string>('desktop-monitor-focus-camera',({payload})=>wall.focusDevice(payload),{target:label}));
  subscribe(listen<boolean>('desktop-monitor-split-lenses',({payload})=>{
-  ++splitSettingsRevision;wall.setSplitLenses(payload===true);
+  ++splitSettingsRevision;splitLenses=payload===true;wall.setSplitLenses(splitLenses);
  },{target:label}));
  void invoke<ResourceState>('desktop_resource_snapshot').then(acceptResources).catch(()=>{});
  showStatus('正在读取摄像头…');

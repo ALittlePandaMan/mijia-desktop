@@ -3,7 +3,7 @@ import type {DesktopPadding} from '../desktop-widgets';
 export type SettingsList='monitor'|'homeHidden'|'hidden'|'hiddenRooms';
 export const settingsCategories=[
  {id:'application',title:'应用与启动',home:false},
- {id:'display',title:'显示与排列',home:false},
+ {id:'display',title:'显示与排列',home:true},
  {id:'desktop',title:'桌面卡片',home:false},
  {id:'monitor',title:'监控设置',home:false},
  {id:'mcp',title:'MCP',home:false},

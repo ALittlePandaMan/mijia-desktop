@@ -11,7 +11,7 @@ import {deviceOpeningStage} from './device-loading';
 import {dismissOnBackdrop,dismissOutsideMenu} from './dialog-dismiss';
 import {enter} from './motion';
 import './monitor-wall.css';
-import {monitorMembers,selectedMonitorMembers,type MonitorCatalog} from '../monitor-catalog';
+import {monitorMembers,type MonitorCatalog} from '../monitor-catalog';
 import {monitorPaneExcluded,monitorPanes,orderMonitorPanes} from '../monitor-panes';
 import {moveDeviceIds} from '../local-preferences';
 import {MonitorReorder} from './monitor-reorder';
@@ -21,7 +21,8 @@ export interface WallOrdering {
  ids:readonly string[];
  commit?:(before:readonly string[],after:readonly string[])=>void;
 }
-type WallSelection={snapshot:HomeSnapshot;excluded:readonly string[];scope?:WallScope;account?:string;ordering?:WallOrdering};
+type WallSelection={snapshot:HomeSnapshot;excluded:readonly string[];scope?:WallScope;account?:string;ordering?:WallOrdering;
+ catalog?:{view:MonitorCatalog;displayHomeId?:string}};
 type MonitorDetailView={tile:Tile;revision:number;root:HTMLDialogElement;returnTo:HTMLElement};
 
 let windowTransition=Promise.resolve();
@@ -130,7 +131,8 @@ export class MonitorWall {
   this.homePicker.setBlocked(switching||!this.canSwitchHome);
  }
  updateAll(view:MonitorCatalog,displayHomeId?:string,account=view.scope,ordering?:WallOrdering):void {
-  const members=monitorMembers(view,displayHomeId);
+  const split=this.enabled?this.splitLenses:this.preferSplitLenses;
+  const members=monitorMembers(view,displayHomeId,undefined,split);
   const excluded=members.flatMap(({device,excludedIds})=>
    monitorPanes(device,true).filter(pane=>monitorPaneExcluded(device,pane.selection,excludedIds)).map(pane=>pane.selection)
     .concat(excludedIds.includes(device.did)?[device.did]:[]));
@@ -138,8 +140,12 @@ export class MonitorWall {
   const homeNames=displayHomeId?undefined:Object.fromEntries(members.map(({home})=>[home.id,home.name]));
   const homeId=displayHomeId??view.homes[0]?.home.id??'';
   const savedOrder=displayHomeId===undefined?view.deviceOrder:view.homes.find(row=>row.home.id===displayHomeId)?.deviceOrder;
-  this.empty.textContent=view.incomplete&&!selectedMonitorMembers(view,displayHomeId,undefined,this.preferSplitLenses).length?'摄像头列表读取失败':'当前家庭暂无可显示的摄像头';
-  this.update({homeId,generation:view.generation,devices:members.map(m=>m.device)},excluded,{allHomes:true,memberHomes,homeNames,displayHomeId},account,ordering??{ids:savedOrder??[]});
+  this.empty.textContent=view.incomplete&&!members.some(member=>!member.excluded)?'摄像头列表读取失败':'当前家庭暂无可显示的摄像头';
+  this.updateSelection({
+   snapshot:{homeId,generation:view.generation,devices:members.map(m=>m.device)},excluded,
+   scope:{allHomes:true,memberHomes,homeNames,displayHomeId},account,ordering:ordering??{ids:savedOrder??[]},
+   catalog:{view,displayHomeId},
+  });
  }
  private selectedPanes(selection:WallSelection){
   const {snapshot,excluded}=selection;
@@ -147,7 +153,11 @@ export class MonitorWall {
    .filter(pane=>!monitorPaneExcluded(device,pane.selection,excluded)).map(pane=>({id:pane.id,device})));
  }
  update(snapshot:HomeSnapshot,excluded:readonly string[],scope?:WallScope,account?:string,ordering?:WallOrdering):void {
-  this.selection={snapshot,excluded,scope,account,ordering};
+  this.updateSelection({snapshot,excluded,scope,account,ordering});
+ }
+ private updateSelection(selection:WallSelection):void {
+  const {snapshot,scope,account,ordering}=selection;
+  this.selection=selection;
   if(!this.enabled)this.splitLenses=this.preferSplitLenses;
   const panes=this.selectedPanes(this.selection);
   const byId=new Map(panes.map(({device})=>[device.did,device]));
@@ -192,7 +202,7 @@ export class MonitorWall {
   this.observer.observe(this.root);
   const rosterChanged=this.key!==key;
   if(rosterChanged){
-   this.leaveTileFullscreen();this.closeDetail(true);this.connection.close();for(const tile of this.tiles.values())tile.dispose();this.tiles.clear();this.grid.replaceChildren();this.key=key;this.context={homeId:snapshot.homeId,generation:snapshot.generation,...scope};
+   this.leaveTileFullscreen();this.closeDetail(true);this.connection.close();for(const tile of this.tiles.values())tile.dispose();this.tiles.clear();this.grid.replaceChildren();this.key=key;this.context={homeId:snapshot.homeId,generation:snapshot.generation,splitLenses:this.splitLenses,...scope};
    for(const device of devices)this.addTile(device);
    for(const tile of this.tiles.values())tile.setResourcePaused(this.paused,this.presentationHidden);
   }else for(const device of devices){const tile=this.tiles.get(device.did);if(tile)tile.device=device;}
@@ -204,7 +214,9 @@ export class MonitorWall {
  }
  private pageBusy():boolean{return !!this.detailOpening||!!this.detail||[...this.tiles.values()].some(tile=>tile.protectedWork);}
  private refreshSelection():void{
-  const plan=this.selection;if(plan)this.update(plan.snapshot,plan.excluded,plan.scope,plan.account,plan.ordering);
+  const plan=this.selection;if(!plan)return;
+  if(plan.catalog)this.updateAll(plan.catalog.view,plan.catalog.displayHomeId,plan.account,plan.ordering);
+  else this.updateSelection(plan);
  }
  private connectionError(error:unknown):void{
   if(normalizeError(error).kind!=='monitorSessionRenewed'){this.error(error);return;}

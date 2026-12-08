@@ -1,7 +1,7 @@
 //! APK union-order read schema. Saving/reordering is deliberately not exposed.
 use crate::{
     error::{AppError, Result},
-    models::{id, Home, HomeOrder},
+    models::{id, optional_list, Home, HomeOrder},
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -56,11 +56,13 @@ fn rooms(value: &Value) -> Vec<(String, Vec<String>)> {
 }
 
 pub fn parse_order(result: &Value, home: &Home, device_ids: &HashSet<&str>) -> Result<HomeOrder> {
-    let info = result["info"].as_array().ok_or_else(AppError::protocol)?;
-    let record = info
-        .iter()
-        .find(|row| id(&row["home_id"]) == home.id)
-        .ok_or_else(AppError::protocol)?;
+    let info = optional_list(result, "info")?;
+    let Some(record) = info.iter().find(|row| id(&row["home_id"]) == home.id) else {
+        if (info.is_empty() && result.get("info").is_some()) || (home.rooms.is_empty() && device_ids.is_empty()) {
+            return Ok(HomeOrder { room_ids: vec![], room_devices: HashMap::new(), front_devices: vec![] });
+        }
+        return Err(AppError::protocol());
+    };
     let legacy = rooms(&record["room_order"]);
     let mut current = rooms(&record["room_order_v2"]);
     // APK migration copies only room order when v2 has never held device order.
@@ -152,7 +154,18 @@ mod tests {
         assert_eq!(order.room_devices["r2"], vec!["b"]);
         assert_eq!(order.front_devices, vec!["b", "a"]);
         assert!(!order.room_devices.contains_key("alien"));
-        assert!(parse_order(&json!({"info":[]}), &home(), &HashSet::new()).is_err());
+        assert!(parse_order(&json!({"info":[{"home_id":99}]}), &home(), &HashSet::new()).is_err());
+    }
+    #[test]
+    fn empty_order_is_benign_but_another_homes_order_is_not_reused() {
+        let mut empty = home();
+        empty.rooms.clear();
+        for result in [json!({"info":null}), json!({"info":[]}), json!({"info":[{"home_id":99}]}), json!({})] {
+            let order = parse_order(&result, &empty, &HashSet::new()).unwrap();
+            assert!(order.room_ids.is_empty() && order.room_devices.is_empty() && order.front_devices.is_empty());
+        }
+        assert!(parse_order(&json!({"info":null}), &home(), &HashSet::from(["a"])).is_ok());
+        assert!(parse_order(&json!({"info":"bad"}), &empty, &HashSet::new()).is_err());
     }
     #[test]
     fn unset_v2_migrates_room_ids_and_consumer_uses_legacy_device_order() {

@@ -15,6 +15,10 @@ export function monitorPaneExcluded(device:Device,selection:string,excluded:read
  return excluded.includes(device.did)||excluded.includes(selection);
 }
 
+export function monitorCameraSelected(device:Device,excluded:readonly string[],split:boolean):boolean{
+ return monitorPanes(device,split).some(pane=>!monitorPaneExcluded(device,pane.selection,excluded));
+}
+
 export function projectMonitorSelection(excluded:readonly string[],selection:string,hide:boolean,devices:readonly Device[]):string[]{
  const next=new Set(excluded);
  if(hide){next.add(selection);return [...next];}

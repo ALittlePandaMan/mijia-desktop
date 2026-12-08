@@ -1,5 +1,5 @@
 //! Read-only MiClaw inventory. No artwork, Spec, property reads or device writes.
-use crate::{auth::Credentials, cloud_assistant::transport::{Endpoint, Wire}, error::{AppError, Result}, models::{Home, Room}};
+use crate::{auth::Credentials, cloud_assistant::transport::{Endpoint, Wire}, error::{AppError, Result}, models::{optional_list, optional_page, Home, Room}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap, HashSet}, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
@@ -103,13 +103,13 @@ impl Directory {
             let mut body = json!({"limit":200,"get_split_device":true,"get_third_device":true,"dids":dids});
             if !cursor.is_empty() { body["start_did"] = json!(cursor); }
             let page = self.post(c, Endpoint::DeviceListPage, body,epoch).await?;
-            let rows = page["list"].as_array().ok_or_else(protocol)?;
+            let (rows, more) = optional_page(&page, "list", 200).map_err(|_| protocol())?;
             for row in rows {
                 let did = id(&row["did"]);
                 if did.is_empty() { continue; }
                 values.insert(did.clone(), Device { name: label(&row["name"],100), model: label(&row["model"],100), did, online: row["isOnline"] == true, owner: id(&row["owner"]["userid"]), owner_name: label(&row["owner"]["nickname"],100) });
             }
-            if page["has_more"] != true { return Ok(values.into_values().collect()); }
+            if !more { return Ok(values.into_values().collect()); }
             cursor = id(&page["next_start_did"]);
             if cursor.is_empty() || !seen.insert(cursor.clone()) { return Err(pagination()); }
         }
@@ -186,15 +186,19 @@ fn id(v: &Value) -> String {
     if s.len()<=256 && !s.chars().any(char::is_control) { s } else { String::new() }
 }
 fn label(v: &Value, max: usize) -> String { v.as_str().unwrap_or("").chars().filter(|c|!c.is_control()).take(max).collect() }
-fn ids(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().map(id).filter(|s|!s.is_empty()).collect() }
+fn list<'a>(row: &'a Value, field: &str) -> Result<&'a [Value]> {
+    optional_list(row, field).map_err(|_| protocol())
+}
+fn ids(row: &Value) -> Result<Vec<String>> {
+    Ok(list(row, "dids")?.iter().map(id).filter(|s|!s.is_empty()).collect())
+}
 fn parse_homes(value: &Value) -> Result<Vec<CatalogHome>> {
     let mut result = BTreeMap::new();
-    let own = value["homelist"].as_array().ok_or_else(protocol)?;
-    for (shared, list) in [(false,own.as_slice()),(true,value["share_home_list"].as_array().map(Vec::as_slice).unwrap_or(&[]))] {
+    for (shared, list) in [(false,list(value, "homelist")?),(true,list(value, "share_home_list")?)] {
         for h in list {
             let home_id = id(&h["id"]); let owner_id = id(&h["uid"]);
             if home_id.is_empty() || owner_id.is_empty() || !home_id.bytes().all(|c|c.is_ascii_digit()) || !owner_id.bytes().all(|c|c.is_ascii_digit()) { return Err(protocol()); }
-            let mut item = CatalogHome { home: Home { id: home_id.clone(), name: label(&h["name"],100), owner_id, shared:shared || h["shareflag"]==1, rooms:vec![], virtual_shared:false, dids:None, room_devices:HashMap::new() }, dids: ids(&h["dids"]) };
+            let mut item = CatalogHome { home: Home { id: home_id.clone(), name: label(&h["name"],100), owner_id, shared:shared || h["shareflag"]==1, rooms:vec![], virtual_shared:false, dids:None, room_devices:HashMap::new() }, dids: ids(h)? };
             merge_home_rooms(&mut item,h)?;
             result.insert(home_id,item);
         }
@@ -202,18 +206,19 @@ fn parse_homes(value: &Value) -> Result<Vec<CatalogHome>> {
     Ok(result.into_values().collect())
 }
 fn merge_home_rooms(home: &mut CatalogHome, row: &Value) -> Result<()> {
-    for room in row["roomlist"].as_array().into_iter().flatten() {
+    for room in list(row, "roomlist")? {
         let room_id = id(&room["id"]);
         if room_id.is_empty() { return Err(protocol()); }
         if !home.home.rooms.iter().any(|r|r.id==room_id) { home.home.rooms.push(Room { id:room_id.clone(), name:label(&room["name"],100) }); }
-        for did in ids(&room["dids"]) { home.home.room_devices.insert(did,room_id.clone()); }
+        for did in ids(room)? { home.home.room_devices.insert(did,room_id.clone()); }
     }
     Ok(())
 }
 fn merge_rooms(homes: &mut [CatalogHome], page: &Value) -> Result<()> {
-    for row in page["info"].as_array().ok_or_else(protocol)? {
+    let (rows, _) = optional_page(page, "info", 150).map_err(|_| protocol())?;
+    for row in rows {
         if let Some(home) = homes.iter_mut().find(|h|h.home.id==id(&row["id"])) {
-            home.dids.extend(ids(&row["dids"])); home.dids.sort(); home.dids.dedup();
+            home.dids.extend(ids(row)?); home.dids.sort(); home.dids.dedup();
             merge_home_rooms(home,row)?;
         }
     }
@@ -258,6 +263,7 @@ mod tests {
                     self.devices.fetch_add(1,Ordering::SeqCst);let current=self.active.fetch_add(1,Ordering::SeqCst)+1;self.peak.fetch_max(current,Ordering::SeqCst);
                     tokio::select!{_=cancel.cancelled()=>{self.active.fetch_sub(1,Ordering::SeqCst);return Err(AppError::stale())},_=tokio::time::sleep(Duration::from_millis(10))=>{}}
                     self.active.fetch_sub(1,Ordering::SeqCst);
+                    if self.fail=="empty-page" { return Ok(json!({"code":0,"result":{"list":null}})); }
                     if body["dids"].as_array().unwrap().iter().any(|v|v==&self.fail){return Err(AppError::new("mockFailure","mock",true));}
                     let list=if body["dids"]==json!([]){json!([{"did":"d1","name":"已有","model":"mock.light","owner":{"userid":"99","nickname":"别人"},"isOnline":true},{"did":"separate","name":"共享插座","model":"mock.plug","owner":{"userid":"99","nickname":"别人"},"isOnline":false}])}
                     else{json!(body["dids"].as_array().unwrap().iter().map(|d|json!({"did":d,"name":"模拟灯","model":"mock.light","isOnline":true})).collect::<Vec<_>>())};
@@ -301,6 +307,27 @@ mod tests {
         merge_rooms(&mut homes,&json!({"info":[{"id":1,"dids":["b"],"roomlist":[{"id":3,"dids":["b"]}]}]})).unwrap();
         assert_eq!(homes[0].dids,["a","b"]);assert_eq!(homes[0].home.room_devices["b"],"3");
         assert!(homes[1].home.shared);assert_eq!(homes[1].home.owner_id,"5");
+    }
+    #[tokio::test]
+    async fn empty_and_shared_only_directories_are_complete() {
+        let mock=Arc::new(Mock::new("empty-page"));
+        let directory=Directory::new(mock.clone());
+        let credentials=credentials("1");
+        let mut shared=parse_homes(&json!({"homelist":null,"share_home_list":[
+            {"id":10,"uid":2,"dids":null,"roomlist":[{"id":23,"dids":null}]}
+        ]})).unwrap();
+        merge_rooms(&mut shared,&json!({"info":null})).unwrap();
+        assert!(shared[0].home.shared);
+        assert!(shared[0].dids.is_empty() && shared[0].home.room_devices.is_empty());
+        assert!(parse_homes(&json!({})).unwrap().is_empty());
+        assert!(parse_homes(&json!({"share_home_list":123})).is_err());
+        assert!(merge_rooms(&mut shared,&json!({"info":null,"has_more":true})).is_err());
+        for homes in [&shared[..], &[]] {
+            let result=directory.list(&credentials,homes,true).await;
+            assert_eq!(result.summary["partial"],false);
+            assert!(result.rows.is_empty());
+        }
+        assert_eq!(mock.devices.load(Ordering::SeqCst),1);
     }
     #[test]
     fn context_budget_and_untrusted_data_are_explicit() {

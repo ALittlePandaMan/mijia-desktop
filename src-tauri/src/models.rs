@@ -1,6 +1,30 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Directory endpoints encode an empty list as an array, null, or an omitted field.
+pub(crate) fn optional_list<'a>(object: &'a Value, field: &str) -> crate::error::Result<&'a [Value]> {
+    use crate::error::AppError;
+    match object.as_object().ok_or_else(AppError::protocol)?.get(field) {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Array(rows)) => Ok(rows),
+        _ => Err(AppError::protocol()),
+    }
+}
+
+pub(crate) fn optional_page<'a>(object: &'a Value, field: &str, limit: usize) -> crate::error::Result<(&'a [Value], bool)> {
+    use crate::error::AppError;
+    let rows = optional_list(object, field)?;
+    let more = match object.get("has_more") {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        _ => return Err(AppError::protocol()),
+    };
+    if rows.len() > limit || more && rows.is_empty() {
+        return Err(AppError::protocol());
+    }
+    Ok((rows, more))
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {

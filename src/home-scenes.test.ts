@@ -61,7 +61,31 @@ describe('environment hourly display',()=>{
  });
 });
 describe('home scene request lifecycle',()=>{
+ afterEach(()=>vi.useRealTimers());
  it('deduplicates concurrent reads and ignores a previous household reply',async()=>{const read=deferred<HomeSceneReport>(),{s,transport}=state({list:vi.fn(()=>read.promise)});const a=s.load(),b=s.load();expect(transport.list).toHaveBeenCalledTimes(1);s.connect({homeId:'other',generation:2});read.resolve(report);await Promise.all([a,b]);expect(s.scenes).toEqual([]);});
+ it('backs off a failed list for 60 seconds, with immediate manual retry and a fresh household context',async()=>{
+  vi.useFakeTimers();
+  const list=vi.fn<SceneTransport['list']>().mockRejectedValue({kind:'network',message:'offline',retryable:true});
+  const {s}=state({list});
+  await s.load();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await s.load();await s.load();
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(s.error?.kind).toBe('network');
+  await s.load(true);
+  expect(list).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(59_999);
+  await s.load();
+  expect(list).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await s.load();
+  expect(list).toHaveBeenCalledTimes(3);
+  s.connect({homeId:'other',generation:2});
+  list.mockResolvedValueOnce({homeId:'other',generation:2,scenes:[]});
+  await s.load();
+  expect(list).toHaveBeenLastCalledWith('other',2);
+  expect(s.error).toBeUndefined();
+ });
  it('accepts every explicit task click while cloud replies are delayed, without retries',async()=>{
   const first=deferred<void>(),second=deferred<void>();let n=0;const{s,transport}=state({run:vi.fn(()=>++n===1?first.promise:second.promise)});await s.load();
   const a=s.run(report.scenes[0]),b=s.run(report.scenes[0]);expect(transport.run).toHaveBeenCalledTimes(2);expect((transport.run as ReturnType<typeof vi.fn>).mock.calls[0][3]).not.toEqual((transport.run as ReturnType<typeof vi.fn>).mock.calls[1][3]);

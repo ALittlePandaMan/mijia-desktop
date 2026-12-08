@@ -823,10 +823,18 @@ impl AppState {
             }
         }
         let selected = home_id.clone();
+        #[cfg(feature = "desktop")]
+        let split_lenses = {
+            use tauri::Manager;
+            self.desktop_app.get().and_then(|app| app.try_state::<crate::app_runtime::Runtime>())
+                .is_some_and(|runtime| runtime.settings.desktop_options().monitor_split_lenses)
+        };
+        #[cfg(not(feature = "desktop"))]
+        let split_lenses = false;
         let result = tokio::task::spawn_blocking(move || {
             let store = PreferenceStore::new()?;
             match change {
-                Some(change) => store.change(&scope, &selected, change, &devices, &rooms),
+                Some(change) => store.change_with_monitor_mode(&scope, &selected, change, &devices, &rooms, split_lenses),
                 None => store.view(&scope, &selected),
             }
         })
@@ -1523,7 +1531,9 @@ impl AppState {
     ) -> Result<HomeSnapshot> {
         let devices = self.handle(cloud, cloud.devices(home, require_shared).await).await?;
         self.inner.lock().await.check(&home.id, generation)?;
-        let (order, order_notice) = if home.is_shared_devices() {
+        let (order, order_notice) = if home.is_shared_devices()
+            || (home.rooms.is_empty() && devices.iter().all(Device::is_individually_shared))
+        {
             (None, None)
         } else {
             match tokio::time::timeout(Duration::from_secs(5), cloud.home_order(home, &devices))

@@ -74,19 +74,33 @@ export interface SceneTransport {
  refresh:()=>Promise<void>;
 }
 export class HomeScenesState {
- private epoch=0;private context?:Pick<HomeSnapshot,'homeId'|'generation'>;private listRead?:Promise<void>;private listAt=0;private environmentHour=-1;private environmentRead?:Promise<void>;private environmentTimer?:ReturnType<typeof setTimeout>;private environmentDevices:readonly Device[]=[];
+ private epoch=0;private context?:Pick<HomeSnapshot,'homeId'|'generation'>;private listRead?:Promise<void>;private listSettledAt?:number;private environmentHour=-1;private environmentRead?:Promise<void>;private environmentTimer?:ReturnType<typeof setTimeout>;private environmentDevices:readonly Device[]=[];
  scenes:HomeScene[]=[];loading=false;error?:AppError;environmentLoading=false;environment=new Map<string,EnvironmentReading>();environmentRevision=0;
  taskStates=new Map<string,{pending:boolean;sent?:boolean;error?:AppError}>();private taskTickets=new Map<string,Set<string>>();roomMessage?:string;
  constructor(private transport:SceneTransport,private changed:()=>void,private sessionError:(error:AppError)=>void){}
  get pending(){return [...this.taskStates.values()].some(s=>s.pending);}
  private resourcePaused=false;
  setResourcePaused(paused:boolean):void{if(this.resourcePaused===paused)return;this.resourcePaused=paused;clearTimeout(this.environmentTimer);this.environmentTimer=undefined;if(!paused&&this.environmentDevices.length)void this.loadEnvironment(this.environmentDevices);}
- reset(){++this.epoch;clearTimeout(this.environmentTimer);this.environmentTimer=undefined;this.environmentDevices=[];this.context=undefined;this.listRead=undefined;this.environmentRead=undefined;this.listAt=0;this.environmentHour=-1;this.scenes=[];this.loading=false;this.error=undefined;this.environmentLoading=false;this.environment.clear();++this.environmentRevision;this.taskStates.clear();this.taskTickets.clear();this.roomMessage=undefined;}
+ reset(){++this.epoch;clearTimeout(this.environmentTimer);this.environmentTimer=undefined;this.environmentDevices=[];this.context=undefined;this.listRead=undefined;this.environmentRead=undefined;this.listSettledAt=undefined;this.environmentHour=-1;this.scenes=[];this.loading=false;this.error=undefined;this.environmentLoading=false;this.environment.clear();++this.environmentRevision;this.taskStates.clear();this.taskTickets.clear();this.roomMessage=undefined;}
  connect(snapshot:Pick<HomeSnapshot,'homeId'|'generation'>){if(this.context?.homeId===snapshot.homeId&&this.context.generation===snapshot.generation)return;this.reset();this.context={homeId:snapshot.homeId,generation:snapshot.generation};}
  async load(force=false):Promise<void>{
-  if(!this.context||this.resourcePaused&&!force)return;if(this.listRead)return this.listRead;if(!force&&Date.now()-this.listAt<60000)return;
+  if(!this.context||this.resourcePaused&&!force)return;
+  if(this.listRead)return this.listRead;
+  if(!force&&this.listSettledAt!==undefined&&Date.now()-this.listSettledAt<60_000)return;
   const context={...this.context},epoch=this.epoch;this.loading=true;this.error=undefined;this.changed();
-  const run=async()=>{try{const report=await this.transport.list(context.homeId,context.generation);if(epoch!==this.epoch)return;if(report.homeId!==context.homeId||report.generation!==context.generation)throw {kind:'staleContext',message:'家庭已切换，请刷新后重试。',retryable:false};this.scenes=report.scenes;this.listAt=Date.now();}catch(error){if(epoch===this.epoch){this.error=normalizeError(error);this.sessionError(this.error);}}finally{if(epoch===this.epoch){this.loading=false;this.listRead=undefined;this.changed();}}};
+  const run=async()=>{
+   try{
+    const report=await this.transport.list(context.homeId,context.generation);
+    if(epoch!==this.epoch)return;
+    if(report.homeId!==context.homeId||report.generation!==context.generation)
+     throw {kind:'staleContext',message:'家庭已切换，请刷新后重试。',retryable:false};
+    this.scenes=report.scenes;
+   }catch(error){
+    if(epoch===this.epoch){this.error=normalizeError(error);this.sessionError(this.error);}
+   }finally{
+    if(epoch===this.epoch){this.listSettledAt=Date.now();this.loading=false;this.listRead=undefined;this.changed();}
+   }
+  };
   return this.listRead=run();
  }
  async run(scene:HomeScene):Promise<void>{

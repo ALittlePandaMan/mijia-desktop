@@ -216,6 +216,7 @@ impl AppState {
         home_id: String,
         generation: u64,
         dids: Vec<String>,
+        split_lenses: bool,
     ) -> Result<String> {
         if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
@@ -241,9 +242,6 @@ impl AppState {
         })
         .await
         .map_err(|_| AppError::new("localPreferences", "本地设置无法读取，请重试。", true))??;
-        if dids.iter().any(|did| excluded.contains(did)) {
-            return Err(AppError::stale());
-        }
         self.inner.lock().await.check(&home_id, generation)?;
         #[cfg(feature = "desktop")]
         for did in &dids { crate::camera_card_preview::release_camera(&home_id, did).await; }
@@ -263,7 +261,7 @@ impl AppState {
                 inner
                     .devices
                     .iter()
-                    .find(|d| &d.did == did && crate::monitor::eligible(d))
+                    .find(|d| &d.did == did && crate::monitor_catalog::camera_selected(d, &excluded, split_lenses))
                     .cloned()
                     .ok_or_else(AppError::stale)
             })
