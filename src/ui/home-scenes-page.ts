@@ -61,7 +61,7 @@ export class HomeScenesView {
   if(lighting.length)root.append(this.controlSection('照明',lighting,'light'));
   if(curtains.length)root.append(this.controlSection('遮阳',curtains,'curtain'));
   if(devices.some(thermometer))root.append(this.environment());
-  if(!lighting.length&&!curtains.length&&!devices.some(thermometer)){root.classList.add('is-empty');root.append(element('div','scene-empty','暂无灯光、窗帘或温湿度计'));}
+  if(!lighting.length&&!curtains.length&&!devices.some(thermometer)){root.classList.add('is-empty');root.append(element('div','scene-empty','暂无相关场景'));}
   if(state.roomMessage){const message=element('p','scene-control-status',state.roomMessage);message.setAttribute('role','status');root.append(message);}
   for(const update of this.updates)update();this.updateEnvironment();window.addEventListener('appearance-change',this.appearance);
   const version=this.version;

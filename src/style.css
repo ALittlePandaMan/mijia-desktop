@@ -128,9 +128,12 @@ body :is(.device-card,.home-monitor-card).device-drag-ghost { position:fixed; z-
 .home-content .empty-state { color:var(--on-color,#fff); }
 .home-content .empty-state p { color:#e3f3ff; }
 .home-content .loading-state { color:var(--on-color,#fff); }
-.home-screen:has(> .home-content > .device-loading-compact) { display:flex; flex-direction:column; }
-.home-screen:has(> .home-content > .device-loading-compact) > :is(.home-topbar,.room-tabs) { flex-shrink:0; }
-.home-content:has(> .device-loading-compact) { display:flex; flex-direction:column; flex:1; min-height:0; padding:0; }
+.home-screen:has(> .home-content > :is(.device-loading-compact,.home-devices-empty)) { display:flex; flex-direction:column; }
+.home-screen:has(> .home-content > :is(.device-loading-compact,.home-devices-empty)) > :is(.home-topbar,.room-tabs) { flex-shrink:0; }
+.home-content:has(> :is(.device-loading-compact,.home-devices-empty)) { display:flex; flex-direction:column; flex:1; min-height:0; }
+.home-content:has(> .device-loading-compact) { padding:0; }
+.home-content:has(> .home-devices-empty) { padding-block:16px; }
+.home-content > .home-devices-empty { flex:1; min-height:min-content; padding-block:0; }
 .home-content > .device-loading-compact { position:absolute; inset:0; display:grid; place-items:center; min-height:0; height:auto; opacity:1; animation:none; pointer-events:none; }
 .home-content > .device-loading-compact .device-loading-dots { position:static; transform:none; gap:9px; }
 .home-content > .device-loading-compact .device-loading-dots i { width:8px; height:8px; background:var(--on-color,#fff); animation-name:home-loading-dot; }
