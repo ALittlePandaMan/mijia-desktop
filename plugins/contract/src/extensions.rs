@@ -328,14 +328,14 @@ impl Extensions {
                 return Err(invalid_view());
             }
             if let Some(header) = &view.header_layout {
-                let minimum = Version::new(0, 1, 6);
+                let minimum = Version::new(0, 1, 5);
                 let requires_minimum = VersionReq::parse(&m.host).is_ok_and(|requirement|
                     requirement.comparators.iter().any(|bound|
                         matches!(bound.op, Op::Greater | Op::GreaterEq | Op::Exact | Op::Caret | Op::Tilde)
                         && bound.pre.is_empty()
                         && Version::new(bound.major, bound.minor.unwrap_or(0), bound.patch.unwrap_or(0)) >= minimum));
                 if !requires_minimum {
-                    return Err(invalid("分组读数页头要求客户端 0.1.6 或更高版本。"));
+                    return Err(invalid("分组读数页头要求客户端 0.1.5 或更高版本。"));
                 }
                 let unique: BTreeSet<_> = header.metrics.iter().chain(&header.status).collect();
                 if view.product_header.is_some() || unique.is_empty()

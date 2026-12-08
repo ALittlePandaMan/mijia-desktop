@@ -1,9 +1,10 @@
-import type {Device,Home,MonitorHome} from './types';
+import type {Device,Home,MonitorHome,MonitorOrderUpdate} from './types';
 import {api} from './api';
 import {normalizeError} from './logic';
 import {mergeVisibleOrder,type LocalPreferences} from './local-preferences';
 import {monitorEligible} from './monitor';
 import {monitorCameraSelected,monitorPanes,orderMonitorPanes,projectMonitorSelection} from './monitor-panes';
+export type {MonitorOrderUpdate} from './types';
 export interface MonitorHousehold{home:Home;devices:Device[];excludedDeviceIds:string[];deviceOrder?:string[];orderRevision?:number;error?:{message:string}|null}
 export interface MonitorCatalog{scope:string;generation:number;allHomes:boolean;deviceOrder?:string[];orderRevision?:number;splitLenses?:boolean;homes:MonitorHousehold[];availableHomes?:MonitorHome[];incomplete:boolean;sharedIncomplete?:boolean}
 /** Manual browsing includes cameras that were deselected for automatic wall playback. */
@@ -23,10 +24,6 @@ export interface MonitorOrderRequest {
  scope:string;generation:number;homeId:string|null;homeGeneration?:number;
  deviceIds:string[];baseRevision:number;
 }
-export interface MonitorOrderUpdate {
- scope:string;generation:number;homeId:string|null;deviceIds:string[];revision:number;saved:boolean;
-}
-
 export function orderMonitorIds(availableIds:readonly string[],savedOrder:readonly string[]):string[]{
  const remaining=new Set(availableIds);
  return [...savedOrder.filter(id=>remaining.delete(id)),...remaining];

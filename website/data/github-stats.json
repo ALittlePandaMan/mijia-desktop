@@ -1,11 +1,11 @@
 {
   "repository": "ALittlePandaMan/mijia-desktop",
-  "stars": 18,
-  "downloads": 100,
+  "stars": 157,
+  "downloads": 1970,
   "latestRelease": {
-    "tag": "v0.1.1",
-    "installer": "https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.1/mijia-desktop-v0.1.1-windows-x64-setup.exe",
-    "portable": "https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.1/mijia-desktop-v0.1.1-windows-x64-portable.zip"
+    "tag": "v0.1.4",
+    "installer": "https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.4/mijia-desktop-v0.1.4-windows-x64-setup.exe",
+    "portable": "https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.4/mijia-desktop-v0.1.4-windows-x64-portable.zip"
   },
-  "updatedAt": "2026-11-30T04:06:40.593Z"
+  "updatedAt": "2026-12-08T14:59:34.614Z"
 }

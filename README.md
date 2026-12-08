@@ -51,6 +51,8 @@
 1. 打开 **设置 → 插件 → 商店**，按名称搜索插件并安装。也可以粘贴 GitHub 仓库或 Release 链接后点击 **查看插件**，或点击 **本地上传**，选择发行附件中的 `mijia-plugin.zip`。
 2. 未收录的版本会先展示所需权限，并提示输入仓库名或插件 ID。完成安装后，在 **已安装** 启用插件，点击齿轮配置插件或管理版本。
 
+从 v0.1.5 起，客户端使用 API v2 插件。如果已安装的插件提示使用旧版接口，请先卸载，再从商店或本地 ZIP 安装 API v2 版本。
+
 例如，在商店搜索 **MCHOSE HUB**，可管理通过 USB 有线或 2.4G 接收器连接的兼容迈从鼠标和键盘。米家 Desktop 从 v0.1.4 起支持插件 API v2，当前源码使用 API v2。MCHOSE HUB v0.1.1 使用 API v2，旧客户端的商店仍提供 v0.1.0。 [MCHOSE HUB v0.1.1](https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB/releases/tag/v0.1.1) · [插件商店收录目录](https://github.com/ALittlePandaMan/mijia-desktop-plugin-registry)
 
 开发者可以从 SDK 和示例开始，编写、打包并独立发布插件。插件通过目录审核收录后，用户可在商店按名称搜索。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)

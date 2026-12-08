@@ -3,7 +3,6 @@ pub mod account_sso;
 pub mod airer;
 #[cfg(feature = "desktop")]
 mod app_runtime;
-#[cfg(feature = "desktop")]
 pub mod app_settings;
 #[cfg(feature = "desktop")]
 pub mod app_update;

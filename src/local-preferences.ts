@@ -1,10 +1,9 @@
 import { orderedDevices, projectDeviceOrder, visibleHomeDevices } from './home-order';
 import { normalizeError } from './logic';
-import type { AppError, Device, HomeCardEntry, HomeSnapshot, Room } from './types';
+import type { AppError, Device, HomeCardEntry, HomeSnapshot, MonitorOrderUpdate, Room } from './types';
 import type {SceneShortcutLayout} from './scene-shortcut-preferences';
 import {cardSize,type CardSize} from './card-size';
 import {projectMonitorSelection} from './monitor-panes';
-import type {MonitorOrderUpdate} from './monitor-catalog';
 
 export interface LocalPreferences {
   monitorAllHomes?:boolean;

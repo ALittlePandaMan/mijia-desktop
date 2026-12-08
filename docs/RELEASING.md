@@ -4,17 +4,18 @@
 
 正式包面向 Windows x64。使用 `npm run version:set -- <SemVer>` 同步桌面和官网的清单、锁文件、Tauri 配置与 MCP 参考中的应用版本，再运行 `npm run version:check`。
 
-`main` 和 `development` 的 CI 运行前端、Rust、浏览器模拟、MCP 参考及分发检查。正式版额外检查发布产物的边界，`development` 额外验证设备目录和组件库。自动化使用模拟账号和设备传输。
+Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运行，也可手动启动。它检查前端、Rust、离线浏览器、MCP 参考及分发文件。正式版额外检查签名包与原生启动。`development` 保留在本地，并在本地验证组件库。自动化使用模拟账号和设备传输。
 
 将通过本地验证的提交推送至 `main`，等待 CI 通过后在该提交创建 `v<版本>` 标签。标签必须与项目版本完全一致。后续正式版本使用新标签。
 
 ## 分发内容
 
-正式 Release 包含七个附件：
+正式 Release 包含八个附件：
 
 - `mijia-desktop-v<版本>-windows-x64-setup.exe`
 - `mijia-desktop-v<版本>-windows-x64-portable.zip`
 - 上述两份包各自的 `.sig`
+- `mijia-desktop-v<版本>-windows-x64-telemetry-sources.zip`
 - `latest.json`
 - `SHA256SUMS`
 - `SHA256.json`

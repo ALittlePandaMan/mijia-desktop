@@ -23,6 +23,6 @@
 
 Website 工作流在 PR 中执行检查，合并到 main 后发布到 GitHub Pages。正式版发布工作流完成后自动刷新网站，手动发布或编辑 GitHub Release 也会排队刷新。站点每日重建，采集 GitHub 星标和正式版 Windows 安装包、便携包的累计下载次数。
 
-下载区在静态页面中提供发布构建时的版本与下载链接，浏览器加载后向 GitHub 查询当前最新正式版。可用 `npm run stats:sync` 更新源码中的回退快照。网盘入口位于 `app/promo.tsx` 的下载区，各网盘文件由维护者更新。
+静态首页先显示构建快照中的星标数、累计下载量和下载链接。浏览器加载后读取 GitHub 的仓库统计、正式版 Windows 安装包与便携版的累计下载量及最新正式版链接。遇到限流、离线或超时时保留快照。使用 `npm run stats:sync` 更新源码快照，也可用 `npm run stats:sync -- --use-gh` 走本地 GitHub CLI。网盘入口位于 `app/promo.tsx` 的下载区，各网盘文件由维护者更新。
 
 原创代码采用项目的 [MIT 许可证](../LICENSE)。图片、字体和依赖的权利说明见[第三方声明](public/licenses/THIRD_PARTY_NOTICES.md)及[监控素材声明](public/licenses/demo-media-NOTICE.md)。

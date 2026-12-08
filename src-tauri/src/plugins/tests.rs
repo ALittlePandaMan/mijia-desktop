@@ -101,13 +101,16 @@ fn grouped_header_requires_bound_readings_and_a_compatible_client() {
     let check = |manifest: &Value, version: &str| Package::read_manifest(
         &serde_json::to_vec(manifest).unwrap(), Some(&semver::Version::parse(version).unwrap()),
     );
-    manifest["host"] = json!(">=0.1.6");
     manifest["extensions"]["views"] = json!({"demo":view});
-    assert!(check(&manifest, "0.1.6").unwrap().extensions.views["demo"].header_layout.is_some());
-    assert_eq!(check(&manifest, "0.1.5").unwrap_err().kind, "pluginHostVersion");
     manifest["host"] = json!(">=0.1.5");
-    assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("0.1.6"));
-    manifest["host"] = json!(">=0.1.6");
+    assert!(check(&manifest, "0.1.5").unwrap().extensions.views["demo"].header_layout.is_some());
+    assert_eq!(check(&manifest, "0.1.4").unwrap_err().kind, "pluginHostVersion");
+    manifest["host"] = json!(">=0.1.4");
+    assert!(check(&manifest, "0.1.5").unwrap_err().message.contains("0.1.5"));
+    manifest["host"] = json!(">=0.2.0");
+    assert_eq!(check(&manifest, "0.1.5").unwrap_err().kind, "pluginHostVersion");
+    assert!(check(&manifest, "0.2.0").unwrap().extensions.views["demo"].header_layout.is_some());
+    manifest["host"] = json!(">=0.1.5");
     let valid = manifest["extensions"]["views"]["demo"].clone();
     for invalid_view in [
         json!({"summary":["temperature","speed"],"headerLayout":{"metrics":["speed"],"status":["speed"],"icons":{}}}),
@@ -116,14 +119,14 @@ fn grouped_header_requires_bound_readings_and_a_compatible_client() {
         json!({"summary":[],"headerLayout":{"metrics":[],"status":[],"icons":{}}}),
     ] {
         manifest["extensions"]["views"]["demo"] = invalid_view;
-        assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("headerLayout"));
+        assert!(check(&manifest, "0.1.5").unwrap_err().message.contains("headerLayout"));
     }
     manifest["extensions"]["views"]["demo"] = valid.clone();
     manifest["extensions"]["views"]["demo"]["productHeader"] = valid["headerLayout"].clone();
-    assert!(check(&manifest, "0.1.6").unwrap_err().message.contains("headerLayout"));
+    assert!(check(&manifest, "0.1.5").unwrap_err().message.contains("headerLayout"));
     manifest["extensions"]["views"]["demo"].as_object_mut().unwrap().remove("headerLayout");
     manifest["host"] = json!(">=0.1.4");
-    assert!(check(&manifest, "0.1.5").unwrap().extensions.views["demo"].product_header.is_some());
+    assert!(check(&manifest, "0.1.4").unwrap().extensions.views["demo"].product_header.is_some());
 }
 
 #[test]

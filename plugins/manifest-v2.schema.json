@@ -1662,7 +1662,7 @@
         },
         "headerLayout": {
           "$ref": "#/$defs/view/properties/productHeader",
-          "description": "Grouped header readings for client 0.1.6 or later. Control cards keep the shared component preset.",
+          "description": "Grouped header readings for client 0.1.5 or later. Control cards keep the shared component preset.",
           "properties": {
             "metrics": { "uniqueItems": true },
             "status": { "uniqueItems": true }

@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
-import { latestReleasePage, releasesPage, repository, windowsRelease } from '../app/windows-release.ts';
+import {
+ countWindowsDownloads, fetchPublicReleases, latestReleasePage, project, releasesEndpoint,
+ releasesPage, repository, repositoryStars, windowsRelease,
+} from '../app/windows-release.ts';
 const files=[];
 function walk(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const name=path.join(dir,entry.name);if(entry.isDirectory())walk(name);else files.push(name);}}
 walk('demo');
@@ -108,7 +111,14 @@ for (const provider of ['https://pan.baidu.com/s/', 'https://pan.quark.cn/s/', '
 }
 assert.ok(downloadSection.includes('提取码') && downloadSection.includes('4w96'), 'Baidu extraction code is visible');
 
-const snapshot = JSON.parse(fs.readFileSync('data/github-stats.json', 'utf8')).latestRelease;
+const statsSnapshot = JSON.parse(fs.readFileSync('data/github-stats.json', 'utf8'));
+const snapshot = statsSnapshot.latestRelease;
+const exactCount = new Intl.NumberFormat('en-US');
+assert.equal(statsSnapshot.repository, project);
+assert.ok(Number.isSafeInteger(statsSnapshot.stars) && statsSnapshot.stars >= 0);
+assert.ok(Number.isSafeInteger(statsSnapshot.downloads) && statsSnapshot.downloads >= 0);
+assert.ok(page.includes(`aria-label="GitHub 星标数 ${exactCount.format(statsSnapshot.stars)}"`), 'Initial HTML includes snapshot stars');
+assert.ok(page.includes(`aria-label="GitHub 正式版安装包和便携版累计下载 ${exactCount.format(statsSnapshot.downloads)} 次"`), 'Initial HTML includes snapshot downloads');
 const releasePage = snapshot ? `${releasesPage}/tag/${snapshot.tag}` : latestReleasePage;
 assert.ok(downloadSection.includes(`href="${snapshot?.installer ?? releasePage}"`), 'Initial installer link uses the release snapshot');
 if (snapshot?.portable) assert.ok(downloadSection.includes(`href="${snapshot.portable}"`), 'Portable download is available before hydration');
@@ -127,6 +137,32 @@ assert.deepEqual(windowsRelease({ ...release, assets: [
  { ...installer, browser_download_url: installer.browser_download_url.replace('/download/v0.2.0/', '/download/v0.1.0/') },
  { ...portable, state: 'open' },
 ] }), { tag, installer: null, portable: null });
+assert.equal(repositoryStars({ full_name: project, stargazers_count: 0 }), 0);
+assert.equal(repositoryStars({ full_name: 'wrong/repository', stargazers_count: 40 }), null);
+assert.equal(repositoryStars({ full_name: project, stargazers_count: '40' }), null);
+const countable = { ...release, assets: [
+ { ...installer, id: 1, download_count: 10 },
+ { ...portable, id: 2, download_count: 3 },
+] };
+const ignored = { ...release, assets: [
+ { ...installer, name: 'setup.exe.sig', id: 3, download_count: 200 },
+ { ...portable, state: 'open', id: 4, download_count: 200 },
+ { ...installer, browser_download_url: 'https://example.invalid/setup.exe', id: 5, download_count: 200 },
+] };
+const withoutPackages = { ...release, assets: [] };
+const requests = [];
+const releases = await fetchPublicReleases(async endpoint => {
+ requests.push(endpoint);
+ return requests.length === 1 ? [countable, ...Array(99).fill(withoutPackages)] : [
+  countable, ignored, { ...countable, draft: true }, { ...countable, prerelease: true },
+ ];
+});
+assert.deepEqual(requests, [releasesEndpoint + '&page=1', releasesEndpoint + '&page=2']);
+assert.equal(countWindowsDownloads(releases), 13);
+assert.equal(countWindowsDownloads([{ ...countable, assets: [{ ...installer, id: 1, download_count: -1 }] }]), null);
+assert.equal(countWindowsDownloads([{ tag_name: tag }]), null);
+let pages = 0;
+await assert.rejects(() => fetchPublicReleases(async () => ++pages === 1 ? Array(100).fill(countable) : {}), /Invalid release response/);
 for(const asset of ['demo/index.html','demo/fonts/MiSansVF.ttf','app-icon-blue.svg','licenses/THIRD_PARTY_NOTICES.md','_next/static/']){
  if(!page.includes(base+'/'+asset))throw Error('Missing Pages asset URL: '+asset);
 }
