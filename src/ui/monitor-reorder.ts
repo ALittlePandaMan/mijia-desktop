@@ -97,13 +97,21 @@ export class MonitorReorder {
   // Hit test against camera slots only. Blank cells and gaps have no item.
   return press.items?.find(({boxes})=>boxes.some(box=>containsPoint(box,{x:point.x,y:point.y+scrollOffset})))?.id;
  }
+ private previewTarget(press:Press,visible:Bounds,scrollOffset:number):string|undefined{
+  if(!this.options.scroll)return this.hit(press,press.point,visible,scrollOffset);
+  if(visible.top>=visible.bottom||visible.left>=visible.right)return;
+  // The raised row stops at the list edge, so the other rows must keep previewing that slot.
+  const bottom=visible.bottom+scrollOffset;
+  const y=clamp(press.point.y+scrollOffset,visible.top+scrollOffset,bottom);
+  return press.items?.find(({boxes})=>boxes.some(box=>y===bottom?box.top<y&&y<=box.bottom:box.top<=y&&y<box.bottom))?.id;
+ }
  private paint(press:Press):void{
   const items=press.items;
   if(!items)return;
   const scroll=this.options.scroll,dy=(scroll?.scrollTop??0)-press.scrollTop;
   const {host,viewport,visible}=this.dragBounds();
-  const hit=this.hit(press,press.point,visible,dy),base=items.map(item=>item.id);
-  const order=hit?moveDeviceIds(base,press.id,hit)??base:base;
+  const target=this.previewTarget(press,visible,dy),base=items.map(item=>item.id);
+  const order=target?moveDeviceIds(base,press.id,target)??base:base;
   for(const [index,item] of items.entries()){
    const grabbed=item.id===press.id,slot=items[order.indexOf(item.id)].boxes[0],origin=items[index].boxes[0];
    // Clamp the whole source row or tile. Keep pointer hit testing independent of its visual position.

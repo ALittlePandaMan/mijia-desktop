@@ -358,17 +358,23 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  settings();await wait();
  const row=(id:string)=>root.querySelector<HTMLElement>('.settings-monitor-device[data-monitor-order-id="'+id+'"]')!;
  const first=row('drag-a'),last=row('drag-c');
+ const second=row('drag-b'),firstSlotOffset=first.getBoundingClientRect().top-second.getBoundingClientRect().top;
  const list=first.parentElement!,listBounds=list.getBoundingClientRect(),{clientX}=center(first);
  const aboveList={clientX,clientY:listBounds.top-80},belowList={clientX,clientY:listBounds.bottom+80};
  pointer(first,'pointerdown',first);await hold();
  pointer(document,'pointermove',aboveList);
  check('a settings row stays fully visible at the top of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5);
+ pointer(document,'pointermove',last);
  pointer(document,'pointermove',belowList);
  check('a settings row stays fully visible at the bottom of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().bottom-listBounds.bottom)<.5);
+ pointer(document,'pointermove',{clientX,clientY:belowList.clientY+100});
+ check('continuing past the last row keeps the neighboring row in the vacated first slot',
+   parseFloat(second.style.getPropertyValue('--monitor-drag-y'))===firstSlotOffset&&savedCount===0);
  check('only the dragged settings row gets the light gray background',getComputedStyle(first).backgroundColor===dragColor&&getComputedStyle(last).backgroundColor!==dragColor);
  pointer(document,'pointerup',belowList);
  check('dropping outside the settings list restores the original row without saving',savedCount===0&&
-   Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5&&getComputedStyle(first).backgroundColor!==dragColor);
+   Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5&&
+   second.style.getPropertyValue('--monitor-drag-y')===''&&getComputedStyle(first).backgroundColor!==dragColor);
 
  pointer(first,'pointerdown',first);await hold();
  pointer(document,'pointermove',last);
