@@ -736,9 +736,10 @@ try{
  assert.equal(await assess(pluginCalls('scan')+'.length'),0);
  checks+=4;
  await client.call('Page.navigate',{url:fixture+'&gpu&preinstalled'});
- await wait('document.querySelector(".room-tabs")?.textContent.includes("设备")');
+ await until(client,`new URLSearchParams(location.search).has('gpu')&&!!window.settingsFixture?.mockValues&&!!${on('room-tab-@devices')}`);
  await click('room-tab-@devices');
- await wait(on('peripheral-card-gpu-nvidia'));
+ await wait(on('room-tab-@devices')+'?.classList.contains("active")');
+ await until(client,on('peripheral-card-gpu-nvidia'));
  await click('peripheral-card-gpu-nvidia');
  await wait(on('peripheral-authorize-hardware'));
  assert.equal(await assess(pluginCalls('authorizeSystem')+'.length'),0);

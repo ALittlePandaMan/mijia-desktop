@@ -126,9 +126,10 @@ async function homeSelection(checks){
   }};
  })();`});
  const open=async(query,expected)=>{
-  await c.call('Page.navigate',{url:base+'/?'+query});
-  try{await until(c,`window.selectedHomes?.[0]===${JSON.stringify(expected)}&&document.querySelector('.home-title')?.textContent===${JSON.stringify(expected)}&&document.querySelector('.home-screen')?.dataset.localPreferencesReady==='true'`,50);}
-  catch(error){throw Error(`${error.message}: ${JSON.stringify(await c.evaluate("({selectedHomes,mockCommands,startupErrors,title:document.querySelector('.home-title')?.textContent,body:document.body.textContent.slice(0,300)})"))}`);}
+  const url=base+'/?'+query;
+  await c.call('Page.navigate',{url});
+  try{await until(c,`location.href===${JSON.stringify(url)}&&window.selectedHomes?.[0]===${JSON.stringify(expected)}&&document.querySelector('.home-title')?.textContent===${JSON.stringify(expected)}&&document.querySelector('.home-screen')?.dataset.localPreferencesReady==='true'`,50);}
+  catch(error){throw Error(`${error.message}: ${JSON.stringify(await c.evaluate("({selectedHomes:window.selectedHomes,mockCommands:window.mockCommands,startupErrors:window.startupErrors,title:document.querySelector('.home-title')?.textContent,body:document.body.textContent.slice(0,300)})"))}`);}
  };
  const choose=id=>c.evaluate(`(()=>{document.querySelector('.home-title').click();document.querySelector('[data-focus-key=home-choice-${id}]').click();})()`);
  const saved=id=>`localStorage.getItem('mijia.last-home.v1:'+JSON.stringify(['cn','simulated-a']))===${JSON.stringify(id)}`;
@@ -372,7 +373,7 @@ async function homeSelection(checks){
   }
   document.body.append(charts);
  })()`);
- await until(c,"document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg] svg').length===3",20);
+ await until(c,"document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg] svg').length===3");
  await record('temperature, humidity and weight charts mount with the shared line engine',
   `[...document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg]')].every(chart=>!!chart.querySelector('svg path'))`);
 

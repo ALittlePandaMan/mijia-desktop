@@ -325,10 +325,12 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
   pointer(document,'pointermove',blank);pointer(document,'pointerup',blank);
   check('a blank grid slot is ignored without saving',saves===0);
   pointer(secondary,'pointerdown',secondary);await hold();
-  pointer(document,'pointermove',c);
+  // The preview moves the target tile. A stationary pointer releases in its original slot.
+  const dropPoint=center(c);
+  pointer(document,'pointermove',dropPoint);
   check('holding the fixed lens moves it independently of the primary',a.dataset.monitorDragItem!=='source'&&secondary.dataset.monitorDragItem==='source');
   check('dragging a monitor tile does not cast a shadow',getComputedStyle(secondary).boxShadow==='none');
-  pointer(document,'pointerup',c);
+  pointer(document,'pointerup',dropPoint);
   await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
   const ordered=()=>[...grid.querySelectorAll<HTMLElement>('.monitor-tile')].sort((first,last)=>Number(first.style.order)-Number(last.style.order));
   check('fallback grid positions follow independent lens order without pairing',order.join()===['drag-a','drag-b','drag-c',fixed,'drag-d'].join()&&
@@ -366,11 +368,12 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  const first=row('drag-a'),last=row('drag-c');
  const second=row('drag-b'),firstSlotOffset=first.getBoundingClientRect().top-second.getBoundingClientRect().top;
  const list=first.parentElement!,listBounds=list.getBoundingClientRect(),{clientX}=center(first);
+ const lastSlot=center(last);
  const aboveList={clientX,clientY:listBounds.top-80},belowList={clientX,clientY:listBounds.bottom+80};
  pointer(first,'pointerdown',first);await hold();
  pointer(document,'pointermove',aboveList);
  check('a settings row stays fully visible at the top of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5);
- pointer(document,'pointermove',last);
+ pointer(document,'pointermove',lastSlot);
  pointer(document,'pointermove',belowList);
  check('a settings row stays fully visible at the bottom of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().bottom-listBounds.bottom)<.5);
  pointer(document,'pointermove',{clientX,clientY:belowList.clientY+100});
@@ -383,10 +386,10 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
    second.style.getPropertyValue('--monitor-drag-y')===''&&getComputedStyle(first).backgroundColor!==dragColor);
 
  pointer(first,'pointerdown',first);await hold();
- pointer(document,'pointermove',last);
+ pointer(document,'pointermove',lastSlot);
  const draggingStyle=getComputedStyle(first);
  check('settings drag does not draw outlines or shadows',draggingStyle.outlineStyle==='none'&&draggingStyle.boxShadow==='none'&&!root.querySelector('.monitor-order-slot'));
- pointer(document,'pointerup',last);
+ pointer(document,'pointerup',lastSlot);
  first.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
  await wait();
  check('settings drop changes position without activating the enclosing label',settingOrder.join()==='drag-b,drag-c,drag-a'&&savedCount===1&&toggles===0&&
