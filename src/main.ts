@@ -1210,7 +1210,8 @@ export class App {
       this.cameraGallery.dispose();this.cameraGallery=undefined;
     }
     const monitor=this.preferences.view?.monitor;
-    if(this.settingsOpen&&this.settingsView.category==='monitor'&&this.preferences.view?.monitorAllHomes&&!this.monitorCatalog.data&&!this.monitorCatalog.loading&&!this.monitorCatalog.error)void this.monitorCatalog.load();
+    if(this.settingsOpen&&this.settingsView.category==='monitor'&&this.preferences.view?.monitorAllHomes&&!this.monitorCatalog.pending)
+      this.monitorCatalog.loadIfDue();
     if(!this.settingsOpen&&this.session?.loggedIn&&this.snapshot&&this.monitorWall&&this.monitorRunning&&!this.monitorExitLatch&&!this.context){
       if(!this.root.contains(this.monitorWall.root))this.root.replaceChildren(this.monitorWall.root);
       const catalog=this.monitorHome?.catalog??(this.monitorAllActive?this.monitorCatalog.data:undefined);

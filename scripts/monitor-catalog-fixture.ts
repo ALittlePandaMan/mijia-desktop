@@ -297,8 +297,16 @@ async function run(packets:CameraEvent[]){
  click('monitor-all-homes');check('single-home scope does not replace exclusions',root.querySelectorAll('.settings-monitor-device input:checked').length===1);
  click('monitor-all-homes');await wait();await wait();check('all-home scope restores saved remote exclusions',!root.querySelector<HTMLInputElement>('[data-focus-key=monitor-device-b-three]')!.checked);
  failSave=true;click('monitor-device-a-one');await wait();await wait();await wait();check('failed selection restores persisted state',root.querySelector<HTMLInputElement>('[data-focus-key=monitor-device-a-one]')!.checked&&catalog.error.includes('保存失败'));
- saved.incomplete=true;saved.homes[1].error={message:'模拟家庭读取失败'};await catalog.load(true);check('partial failure is marked while available homes remain usable',root.textContent!.includes('列表不完整')&&!root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled);
- saved.incomplete=false;delete saved.homes[1].error;await catalog.load(true);
+ const remoteDevices=saved.homes[1].devices;
+ saved.incomplete=true;saved.homes[1].error={message:'模拟家庭读取失败'};saved.homes[1].devices=[];
+ const refresh=catalog.load(true),monitorGroups=()=>root.querySelector('#settings-panel-monitor .settings-groups')!;
+ check('monitor catalog loading adds no empty settings card',monitorGroups().children.length===3);
+ await refresh;
+ check('partial catalog keeps available devices without adding a retry card',
+  catalog.data?.incomplete&&root.querySelectorAll('.settings-monitor-device').length===2&&
+  !root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled&&
+  monitorGroups().children.length===3&&![...monitorGroups().children[1].querySelectorAll('button')].some(button=>button.textContent==='重试'));
+ saved.incomplete=false;delete saved.homes[1].error;saved.homes[1].devices=remoteDevices;await catalog.load(true);
  const {MonitorWall}=await import('../src/ui/monitor-wall');
  const viewer=new MonitorWall(()=>{},()=>{}, {create:async(c,dids)=>{calls.push({command:'create',args:{c,dids}});return'mock-viewer';},read:async()=>selectedMonitorMembers(catalog.data!).map(({device})=>({did:device.did,revision:1,state:'offline',events:[]})),retry:async()=>{},stop:async()=>{calls.push({command:'stop'});}});
  root.replaceChildren(viewer.root);viewer.updateAll(catalog.data!);await wait();await wait();

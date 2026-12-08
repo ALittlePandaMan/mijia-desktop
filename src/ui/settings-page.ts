@@ -145,7 +145,6 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   else for(const device of cameras)appendDevice(device);
   return list;
  },'',true),mediaControls());
- if(all&&(catalog?.loading||catalog?.error||view?.incomplete)){const status=element('div','settings-card settings-row',element('p','settings-caption',catalog?.loading?'正在读取摄像头列表':catalog?.error||'部分家庭读取失败，当前列表不完整'));if(!catalog?.loading)status.append(button('重试','settings-action',()=>{void catalog?.load(true);}));monitorContent.insertBefore(status,monitorContent.lastChild);}
  section('monitor','监控设置',monitorContent);
  }else{
  if(!panelView.listContext){panelView.listContext='hidden';panelView.expanded='hidden';}
