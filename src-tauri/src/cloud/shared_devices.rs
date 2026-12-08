@@ -192,8 +192,6 @@ fn candidates(rows: Vec<Value>, user_id: &str) -> Vec<(Value, Device)> {
     rows.into_iter()
         .filter_map(|raw| {
             let mut device = parse_device(&raw, &home).ok()?;
-            device.room_id.clear();
-            device.room_name.clear();
             if is_foreign(&device, user_id) && raw["permitLevel"].as_u64().is_none() {
                 device.shared_read_only = true;
             }
@@ -340,11 +338,12 @@ mod tests {
         let homes = cloud.homes().await.unwrap();
         assert_eq!(
             homes.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
-            ["10", "20", "@shared"]
+            ["10", "20"]
         );
         assert!(homes[1].shared && !homes[1].is_shared_devices());
-        let shared = &homes[2];
-        let visible = cloud.monitor_devices(shared).await.unwrap();
+        let shared = &Home::shared_devices();
+        let visible = cloud.shared_monitor_devices(&homes).await.unwrap();
+        assert!(visible.iter().all(Device::is_individually_shared));
         assert_eq!(
             visible
                 .iter()
@@ -404,11 +403,13 @@ mod tests {
                 },
                 _ => panic!("Unexpected mocked endpoint: {path}"),
             });
-            let result = cloud.homes().await;
-            if failure == Some("authExpired") {
-                assert_eq!(result.unwrap_err().kind, "authExpired");
+            let homes = cloud.homes().await.unwrap();
+            assert_eq!(homes.len(), 2);
+            let result = cloud.shared_monitor_devices(&homes).await;
+            if let Some(kind) = failure {
+                assert_eq!(result.unwrap_err().kind, kind);
             } else {
-                assert_eq!(result.unwrap().len(), 2);
+                assert!(result.unwrap().is_empty());
             }
         }
     }
@@ -468,10 +469,9 @@ mod tests {
                 _ => panic!("Unexpected mocked endpoint: {path}"),
             }
         });
-        let virtual_home = cloud.homes().await.unwrap().pop().unwrap();
-        assert!(virtual_home.is_shared_devices());
-        cloud.shared_directory.0.lock().await.inventory = None;
-        assert_eq!(cloud.monitor_devices(&virtual_home).await.unwrap().len(), 1);
+        let homes = cloud.homes().await.unwrap();
+        let virtual_home = Home::shared_devices();
+        assert_eq!(cloud.shared_monitor_devices(&homes).await.unwrap().len(), 1);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         {
             let mut directory = cloud.shared_directory.0.lock().await;

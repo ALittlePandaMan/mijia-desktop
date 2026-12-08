@@ -50,7 +50,7 @@ impl AppState {
     /// Widgets refresh only their bound home, never an all-home catalog or panels.
     pub(crate) async fn refresh_widget_inventory(&self) -> Result<()> {
         let (home, generation) = self.context_identity().await?;
-        let (cloud, descriptor) = {
+        let (cloud, descriptor, had_shared) = {
             let inner = self.inner.lock().await;
             inner.check(&home, generation)?;
             (
@@ -61,10 +61,11 @@ impl AppState {
                     .find(|h| h.id == home)
                     .cloned()
                     .ok_or_else(AppError::stale)?,
+                inner.devices.iter().any(Device::is_individually_shared),
             )
         };
         let devices = self
-            .handle(&cloud, cloud.devices(&descriptor).await)
+            .handle(&cloud, cloud.devices(&descriptor, had_shared).await)
             .await?;
         self.sync_widget_inventory(&home, devices).await?;
         self.mark_inventory(&home).await;
@@ -87,7 +88,7 @@ impl AppState {
                 inner.generation,
             )
         };
-        let devices = self.handle(&cloud, cloud.devices(&home).await).await?;
+        let devices = self.handle(&cloud, cloud.devices(&home, false).await).await?;
         let mut inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
         inner.devices = devices;

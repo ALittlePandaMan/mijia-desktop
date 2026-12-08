@@ -828,13 +828,7 @@ impl Cloud {
         .await
     }
     pub async fn homes(&self) -> Result<Vec<Home>> {
-        let mut homes = self.real_homes().await?;
-        match self.shared_directory.read(self, Some(&homes)).await {
-            Ok(inventory) if !inventory.devices.devices.is_empty() => homes.push(Home::shared_devices()),
-            Err(error) if error.kind == "authExpired" => return Err(error),
-            _ => {}
-        }
-        Ok(homes)
+        self.real_homes().await
     }
 
     pub(crate) async fn real_homes(&self) -> Result<Vec<Home>> {
@@ -892,8 +886,19 @@ impl Cloud {
         )
     }
 
-    pub async fn devices(&self, home: &Home) -> Result<Vec<Device>> {
-        self.devices_for_view(home, false).await
+    pub async fn devices(&self, home: &Home, require_shared: bool) -> Result<Vec<Device>> {
+        let mut devices = self.devices_for_view(home, false).await?;
+        if !home.is_shared_devices() {
+            match self.shared_directory.read(self, None).await {
+                Ok(shared) => {
+                    let shared = self.finish_inventory(shared.devices.clone(), false).await?;
+                    append_shared_room_devices(&mut devices, &shared);
+                }
+                Err(error) if require_shared || error.kind == "authExpired" => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Ok(devices)
     }
     /// Camera-only selection metadata and per-device covers. Product images are
     /// batched across households by monitor_catalog; no Spec or properties load.
@@ -921,6 +926,11 @@ impl Cloud {
         Ok(inventory.hosts.get(&device.did).copied())
     }
 
+    pub(crate) async fn shared_monitor_devices(&self, homes: &[Home]) -> Result<Vec<Device>> {
+        let shared = self.shared_directory.read(self, Some(homes)).await?;
+        self.finish_inventory(shared.devices.clone(), true).await
+    }
+
     pub(crate) async fn shared_monitor_members(&self) -> Result<Vec<Device>> {
         let inventory = self.shared_directory.read(self, None).await?;
         Ok(inventory.devices.devices.iter().filter(|device| crate::monitor::eligible(device)).cloned().collect())
@@ -941,9 +951,15 @@ impl Cloud {
                 data["start_did"] = json!(cursor);
             }
             let result = self.request("/v2/home/home_device_list", data).await?;
-            let list = result["device_info"]
-                .as_array()
-                .ok_or_else(AppError::protocol)?;
+            // Mi Home can return an explicit null list for a verified empty home.
+            // Require both the authenticated home directory and the final first page.
+            if cursor.is_empty() && result.get("device_info") == Some(&Value::Null)
+                && result["has_more"].as_bool() == Some(false)
+                && home.dids.as_ref().is_some_and(Vec::is_empty) && home.room_devices.is_empty()
+            {
+                return Ok(inventory);
+            }
+            let list = result["device_info"].as_array().ok_or_else(AppError::protocol)?;
             let mut room_by_did = std::collections::HashMap::new();
             // Room assignment belongs to this page's home_info, not necessarily device_info.
             for room in result["home_info"]["roomlist"]
@@ -1458,6 +1474,11 @@ fn append_dids(target: &mut Value, source: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn append_shared_room_devices(devices: &mut Vec<Device>, shared: &[Device]) {
+    let mut seen: HashSet<_> = devices.iter().map(|device| device.did.clone()).collect();
+    devices.extend(shared.iter().filter(|device| seen.insert(device.did.clone())).cloned());
+}
+
 pub fn parse_homes(result: &Value, user_id: &str) -> Result<Vec<Home>> {
     let mut homes = Vec::new();
     let mut seen = HashSet::new();
@@ -1602,12 +1623,24 @@ fn parse_device(raw: &Value, home: &Home) -> Result<Device> {
         .get(&did)
         .cloned()
         .unwrap_or_else(|| id(&raw["room_id"]));
+    let room_id = if home.is_shared_devices() {
+        crate::models::SHARED_DEVICES_ROOM_ID.to_owned()
+    } else if room_id == crate::models::SHARED_DEVICES_ROOM_ID {
+        String::new()
+    } else {
+        room_id
+    };
     let room_name = home
         .rooms
         .iter()
         .find(|r| r.id == room_id)
         .map(|r| r.name.clone())
         .unwrap_or_else(|| "未分配房间".into());
+    let room_name = if home.is_shared_devices() {
+        crate::models::SHARED_DEVICES_ROOM_NAME.to_owned()
+    } else {
+        room_name
+    };
     let model = raw["model"].as_str().unwrap_or("").to_owned();
     let (split_route, split_error) = parse_split_route(raw);
     let unsupported_reason = if model.is_empty() {
@@ -1916,6 +1949,40 @@ fn parse_split_route(raw: &Value) -> (Option<SplitRoute>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn an_explicit_null_final_device_list_requires_verified_empty_membership() {
+        let cloud = Cloud::new(Credentials {
+            user_id: "1".into(), security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+            service_token: "mock-only".into(), region: "cn".into(), device_id: "fixture".into(),
+            service_id: "mijia".into(), c_user_id: "fixture".into(),
+        }).unwrap().with_test_request(|path, request| {
+            assert_eq!(path, "/v2/home/home_device_list");
+            match request.unwrap()["home_id"].as_u64().unwrap() {
+                10 => Ok(json!({"device_info":null,"has_more":false})),
+                20 => Ok(json!({"has_more":false})),
+                30 => Ok(json!({"device_info":null,"has_more":true,"max_did":"next"})),
+                40 => Ok(json!({"device_info":null})),
+                _ => panic!("unexpected fixture home"),
+            }
+        });
+        let mut home = parse_homes(&json!({"homelist":[{
+            "id":10,"uid":1,"dids":[],"roomlist":[{"id":100,"dids":[]}]
+        }]}), "1").unwrap().remove(0);
+        assert!(cloud.monitor_devices(&home).await.unwrap().is_empty());
+        home.dids = None;
+        assert_eq!(cloud.monitor_devices(&home).await.unwrap_err().kind,"protocol");
+        home.dids = Some(vec!["unread".into()]);
+        assert_eq!(cloud.monitor_devices(&home).await.unwrap_err().kind,"protocol");
+        home.dids = Some(vec![]);
+        home.room_devices.insert("unread".into(),"100".into());
+        assert_eq!(cloud.monitor_devices(&home).await.unwrap_err().kind,"protocol");
+        home.room_devices.clear();
+        for id in ["20","30","40"] {
+            home.id = id.into();
+            assert_eq!(cloud.monitor_devices(&home).await.unwrap_err().kind,"protocol");
+        }
+    }
+
     #[test]
     fn expired_service_token_426_requires_reauthentication_even_with_code_zero() {
         let error =

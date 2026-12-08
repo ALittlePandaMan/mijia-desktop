@@ -41,7 +41,10 @@ pub struct Room {
     pub name: String,
 }
 
+// Keep the retired home route for already pinned desktop cards.
 pub const SHARED_DEVICES_HOME_ID: &str = "@shared";
+pub const SHARED_DEVICES_ROOM_ID: &str = "@shared-devices";
+pub const SHARED_DEVICES_ROOM_NAME: &str = "共享设备";
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +145,10 @@ pub struct SplitRoute {
 }
 
 impl Device {
+    pub(crate) fn is_individually_shared(&self) -> bool {
+        self.room_id == SHARED_DEVICES_ROOM_ID
+    }
+
     pub(crate) fn history_owner<'a>(&'a self, home_owner: Option<&'a str>) -> Option<&'a str> {
         self.owner_id.as_deref().filter(|owner| !owner.is_empty())
             .or_else(|| home_owner.filter(|owner| !owner.is_empty()))
@@ -162,7 +169,6 @@ pub struct HomeSnapshot {
     pub generation: u64,
     pub devices: Vec<Device>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub shared_devices_available: Option<bool>,
     pub order: Option<HomeOrder>,
     pub order_notice: Option<String>,
 }

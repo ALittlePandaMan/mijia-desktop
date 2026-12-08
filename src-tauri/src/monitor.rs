@@ -77,6 +77,7 @@ struct Group {
     retry_slots: Arc<Semaphore>,
     initial: Arc<InitialGate>,
     hosts: BTreeMap<String, OnceCell<BTreeMap<String, Ipv4Addr>>>,
+    has_shared_members: bool,
     hints: Hints,
     background: Arc<AtomicBool>,
     shared_watch: Mutex<Option<tokio::task::AbortHandle>>,
@@ -120,7 +121,7 @@ impl InitialGate {
 
 impl Group {
     fn watch_shared_members(self: &Arc<Self>) {
-        if !self.hosts.contains_key(crate::models::SHARED_DEVICES_HOME_ID) {
+        if !self.has_shared_members {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -129,7 +130,7 @@ impl Group {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 let Some(group) = weak.upgrade().filter(|g| g.alive.load(Ordering::Acquire)) else { break; };
                 if !group.entries.lock().is_ok_and(|entries| entries.values().any(|entry| {
-                    entry.home.is_shared_devices() && entry.membership.load(Ordering::Acquire)
+                    entry.device.is_individually_shared() && entry.membership.load(Ordering::Acquire)
                 })) {
                     break;
                 }
@@ -154,7 +155,7 @@ impl Group {
             return;
         }
         for entry in entries.values_mut().filter(|entry| {
-            entry.home.is_shared_devices() && entry.membership.load(Ordering::Acquire)
+            entry.device.is_individually_shared() && entry.membership.load(Ordering::Acquire)
         }) {
             match &current {
                 Ok(devices) if devices.iter().any(|device| same_shared_member(&entry.device, device)) => continue,
@@ -281,7 +282,7 @@ impl Group {
                 if !group.current(&device.did, revision) {
                     return Err(AppError::stale());
                 }
-                let shared = home.is_shared_devices();
+                let shared = device.is_individually_shared() || home.is_shared_devices();
                 let local = if shared { group.cloud.shared_camera_host_for(&device).await? } else { None };
                 let panel = group.specs.panel(&device).await?;
                 if let Some(reason) = panel.unsupported_reason.as_ref() {
@@ -462,8 +463,8 @@ impl Registry {
 
     pub(crate) fn refresh_shared_members(&self, devices: &[Device]) {
         let group = self.active.lock().ok().and_then(|active| active.clone());
-        if let Some(group) = group.filter(|g| g.hosts.contains_key(crate::models::SHARED_DEVICES_HOME_ID)) {
-            group.update_shared_members(Ok(devices.to_vec()));
+        if let Some(group) = group.filter(|g| g.has_shared_members) {
+            group.update_shared_members(Ok(devices.iter().filter(|device| device.is_individually_shared()).cloned().collect()));
         }
     }
     pub fn require_member(&self,target:&actions::Target)->Result<()> {
@@ -500,6 +501,7 @@ impl Registry {
             return Err(AppError::invalid("请至少选择一台普通摄像头。"));
         }
         let mut entries = BTreeMap::new();
+        let has_shared_members = members.iter().any(|(_, device)| device.is_individually_shared());
         let hosts=members.iter().map(|(home,_)|(home.id.clone(),OnceCell::new())).collect();
         for (source,device) in members {
             if entries.contains_key(&device.did) {
@@ -564,6 +566,7 @@ impl Registry {
                 closed: AtomicBool::new(false),
             }),
             hosts,
+            has_shared_members,
             hints,
             background: self.background.clone(),
             shared_watch: Mutex::new(None),
@@ -838,7 +841,7 @@ mod tests {
         group.aggregate=true;
         let mut entries=group.entries.lock().unwrap();
         let shared=entries.get_mut("b").unwrap();
-        shared.home=Home::shared_devices();
+        shared.device.room_id = crate::models::SHARED_DEVICES_ROOM_ID.into();
         shared.device.owner_id=Some("2".into());
         let mut reassigned=shared.device.clone();
         reassigned.owner_id=Some("3".into());
@@ -902,6 +905,7 @@ mod tests {
             retry_slots: Arc::new(Semaphore::new(1)),
             initial: Arc::new(InitialGate::default()),
             hosts: [("h".into(),OnceCell::new())].into(),
+            has_shared_members: false,
             hints: Arc::new(Mutex::new(BTreeMap::new())),
             background: r.background.clone(),
             shared_watch: Mutex::new(None),

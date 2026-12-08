@@ -9,13 +9,13 @@ interface ReorderOptions {
  nodes:(id:string)=>HTMLElement[];
  canStart:()=>boolean;
  commit:(before:readonly string[],after:readonly string[],from:string,to:string)=>void;
- ended:()=>void;
+ ended:(dragged:boolean)=>void;
  ignore:string;
  scroll?:HTMLElement;
  keyboardTarget?:(id:string,key:string,node:HTMLElement)=>string|undefined;
 }
 interface Press {
- id:string;pointer:number;start:Point;point:Point;capture:HTMLElement;
+ id:string;pointer:number;start:Point;point:Point;capture:Element;
  events:AbortController;timer:ReturnType<typeof setTimeout>;items?:Item[];
  scrollTop:number;frame?:number;slots?:HTMLElement[];target?:HTMLElement;
 }
@@ -23,9 +23,12 @@ interface Press {
 /** Reorders mounted rows or video tiles using transforms while a pointer is held. */
 export class MonitorReorder {
  private press?:Press;
- get active():boolean{return !!this.press?.items;}
+ get engaged():boolean{return this.press!==undefined;}
  constructor(private host:HTMLElement,private options:ReorderOptions){
   host.addEventListener('pointerdown',this.down);
+  host.addEventListener('dragstart',event=>{
+   if(this.id(event.target))event.preventDefault();
+  });
   host.addEventListener('keydown',this.key);
  }
  private id(target:EventTarget|null):string|undefined{
@@ -37,17 +40,19 @@ export class MonitorReorder {
      (event.target instanceof Element&&event.target.closest(this.options.ignore)))return;
   const id=this.id(event.target);
   if(!id||!this.options.ids().includes(id)||this.options.ids().length<2)return;
-  const start={x:event.clientX,y:event.clientY},events=new AbortController(),capture=event.target as HTMLElement;
+  const start={x:event.clientX,y:event.clientY},events=new AbortController(),capture=event.target as Element;
   const press:Press={id,pointer:event.pointerId,start,point:start,capture,events,
    scrollTop:this.options.scroll?.scrollTop??0,timer:setTimeout(()=>this.hold(press),CARD_HOLD_MS)};
   this.press=press;
+  this.host.dataset.monitorPressing='true';
   const scope={signal:events.signal,capture:true};
   document.addEventListener('pointermove',e=>this.move(press,e),scope);
   document.addEventListener('pointerup',e=>{if(e.pointerId===press.pointer)this.finish(true,{x:e.clientX,y:e.clientY});},scope);
   document.addEventListener('pointercancel',e=>{if(e.pointerId===press.pointer)this.finish(false);},scope);
-  capture.addEventListener('lostpointercapture',e=>{if(e.pointerId===press.pointer)this.finish(false);},{signal:events.signal});
+  capture.addEventListener('lostpointercapture',e=>{if((e as PointerEvent).pointerId===press.pointer)this.finish(false);},{signal:events.signal});
+  if(event.pointerType==='mouse')this.capturePointer(press);
   if(event.pointerType==='touch')document.addEventListener('touchmove',move=>{
-   if(this.active)move.preventDefault();
+   if(this.press?.items)move.preventDefault();
   },{...scope,passive:false});
   window.addEventListener('blur',()=>this.finish(false),{signal:events.signal});
  };
@@ -64,8 +69,11 @@ export class MonitorReorder {
   });
   press.target=this.slot();press.target.classList.add('monitor-order-target');press.target.hidden=true;
   this.host.dataset.monitorDragging='true';
-  try{press.capture.setPointerCapture(press.pointer);}catch{/* Document listeners still own the gesture. */}
+  if(!press.capture.hasPointerCapture(press.pointer))this.capturePointer(press);
   this.paint(press);
+ }
+ private capturePointer(press:Press):void{
+  try{press.capture.setPointerCapture(press.pointer);}catch{/* Document listeners still own the gesture. */}
  }
  private slot():HTMLElement{
   const slot=document.createElement('span');
@@ -148,9 +156,9 @@ export class MonitorReorder {
   if(next)this.options.commit(ids,next,id,target);
  };
  cancel():boolean{
-  const active=this.active;
+  const engaged=this.engaged;
   this.finish(false);
-  return active;
+  return engaged;
  }
  private finish(drop:boolean,point?:Point):void{
   const press=this.press;
@@ -158,7 +166,9 @@ export class MonitorReorder {
   this.press=undefined;
   press.events.abort();clearTimeout(press.timer);
   if(press.frame!==undefined)cancelAnimationFrame(press.frame);
-  if(!press.items)return;
+  delete this.host.dataset.monitorPressing;
+  if(press.capture.hasPointerCapture(press.pointer))press.capture.releasePointerCapture(press.pointer);
+  if(!press.items){this.options.ended(false);return;}
   const before=press.items.map(item=>item.id),hit=point&&this.hit(press,point);
   for(const {nodes} of press.items)for(const node of nodes){
    delete node.dataset.monitorDragItem;
@@ -168,10 +178,9 @@ export class MonitorReorder {
   press.target?.remove();
   delete this.host.dataset.monitorDragging;
   this.suppressRelease();
-  if(press.capture.hasPointerCapture?.(press.pointer))press.capture.releasePointerCapture(press.pointer);
   const after=drop&&hit?moveDeviceIds(before,press.id,hit):undefined;
   if(after&&hit&&this.options.canStart())this.options.commit(before,after,press.id,hit);
-  this.options.ended();
+  this.options.ended(true);
  }
  private suppressRelease():void{
   // In particular, cancel the label click before it activates the checkbox.

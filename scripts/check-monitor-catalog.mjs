@@ -31,7 +31,8 @@ function monitorFixture(label) {
  const bootKey='fixture-monitor-boot:'+ (search.get('process')??'default');
  let startupTicket=null;
  const homes=['a','b','empty'].map(id=>({id,name:'测试家庭 '+id,rooms:[],ownerId:'mock',shared:false}));
- const device=homeId=>({did:'camera-'+homeId,name:'测试摄像机 '+homeId,online:true,model:widget||homeId==='b'?'chuangmi.camera.068ac1':'xiaomi.camera.069a03',roomId:'',roomName:''});
+ const device=homeId=>({did:'camera-'+homeId,name:'测试摄像机 '+homeId,online:true,model:widget||homeId==='b'?'chuangmi.camera.068ac1':'xiaomi.camera.069a03',roomId:'',roomName:'',
+  productIcon:orderTest?'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=':undefined});
  const airer={did:'airer-a',name:'晾衣机',online:true,model:'fixture.airer.test',roomId:'',roomName:''};
  const devices=homeId=>homeId==='empty'?[]:homeId==='a'?[device(homeId),airer]:[device(homeId)];
  const desk={autoCheckUpdates:false,monitorSeparateWindow:false,monitorSplitLenses:false};
@@ -1474,6 +1475,30 @@ async function checkWindows(checks){
  await until(client,settingsOrder+'==="camera-a,camera-b"');
  const {targetId:orderTab}=await client.call('Target.createTarget',{url:'about:blank'});
  const orderWindow=await connect((await pages(9444)).find(page=>page.id===orderTab));
+ const holdAndDrag=async(peer,source,target,refresh=false)=>{
+  await peer.call('Page.bringToFront');
+  const points=await peer.evaluate(`(()=> {
+   const source=document.querySelector(${JSON.stringify(source)}),target=document.querySelector(${JSON.stringify(target)});
+   target.scrollIntoView({block:'nearest'});
+   const center=node=>{const {x,y,width,height}=node.getBoundingClientRect();return {x:x+width*.5,y:y+height*.45};};
+   return [center(source),center(target)];
+  })()`);
+  const [start,end]=points;
+  const mouse=(type,point,extra={})=>peer.call('Input.dispatchMouseEvent',{type,...point,...extra});
+  await mouse('mouseMoved',start);
+  await mouse('mousePressed',start,{button:'left',buttons:1,clickCount:1});
+  try{
+   if(refresh)await peer.evaluate('monitorFixture.emit("application-settings-changed",null)');
+   await delay(350);
+   await check(refresh?'settings retains a mouse hold through an application refresh':'the Windows-style mouse hold lifts a monitor tile',peer,
+    '!!document.querySelector("[data-monitor-dragging=true]")');
+   await mouse('mouseMoved',end,{button:'left',buttons:1});
+   await check(refresh?'dragging from camera artwork keeps the settings gesture':'moving over a monitor tile keeps the mouse captured',peer,
+    '!!document.querySelector("[data-monitor-dragging=true]")');
+  }finally{
+   await mouse('mouseReleased',end,{button:'left',buttons:0,clickCount:1});
+  }
+ };
  const alt=(peer,selector,key)=>peer.evaluate(`(() => {
   const node=document.querySelector(${JSON.stringify(selector)});node.focus();
   node.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,key:${JSON.stringify(key)},bubbles:true,cancelable:true}));
@@ -1484,18 +1509,24 @@ async function checkWindows(checks){
   await orderWindow.call('Page.navigate',{url:address+'/monitor.html?order-test'});
   await until(orderWindow,wallOrder+'==="camera-a,camera-b"');
   await orderWindow.evaluate('window.orderedVideo=document.querySelector("[data-did=camera-a] video")');
-  await alt(client,'[data-monitor-order-id=camera-a] input','ArrowDown');
+  await holdAndDrag(client,'[data-monitor-order-id=camera-a] img','[data-monitor-order-id=camera-b]',true);
+  await check('releasing after a mouse drag submits the settings order',client,
+   'monitorFixture.calls.some(c=>c.command==="change_monitor_order"&&c.args.request.deviceIds.join()==="camera-b,camera-a")');
+  await orderWindow.call('Page.bringToFront');
   await until(orderWindow,wallOrder+'==="camera-b,camera-a"');
   await check('a settings reorder updates the independent monitor without replacing its video',orderWindow,
    'orderedVideo===document.querySelector("[data-did=camera-a] video")&&monitorFixture.calls.filter(c=>c.command==="create_monitor_all").length===1&&!monitorFixture.calls.some(c=>c.command==="stop_monitor_all")');
-  await alt(orderWindow,'[data-did=camera-b]','ArrowRight');
+  await holdAndDrag(orderWindow,'[data-did=camera-b] video','[data-did=camera-a]');
+  await client.call('Page.bringToFront');
   await until(client,settingsOrder+'==="camera-a,camera-b"');
   await check('the independent monitor uses the settings confirmation revision',orderWindow,
    'monitorFixture.calls.find(c=>c.command==="change_monitor_order").args.request.baseRevision===1');
   await alt(client,'[data-monitor-order-id=camera-a] input','ArrowDown');
+  await orderWindow.call('Page.bringToFront');
   await until(orderWindow,wallOrder+'==="camera-b,camera-a"');
   await check('settings uses the revision broadcast in the other direction',client,
    'monitorFixture.calls.filter(c=>c.command==="change_monitor_order").map(c=>c.args.request.baseRevision).join()==="0,2"');
+  await client.call('Page.bringToFront');
   await client.evaluate('monitorFixture.orderWriteFails=true');
   await alt(client,'[data-monitor-order-id=camera-b] input','ArrowDown');
   await until(client,settingsOrder+'==="camera-b,camera-a"&&monitorFixture.calls.filter(c=>c.command==="change_monitor_order").length===3');

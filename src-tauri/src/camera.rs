@@ -114,7 +114,7 @@ pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Co
     if !device.online {
         return Err(err("offline", "摄像机离线。"));
     }
-    let shared = home.is_shared_devices();
+    let shared = device.is_individually_shared() || home.is_shared_devices();
     let host = if shared {
         cloud.shared_camera_host_for(device).await?
     } else {

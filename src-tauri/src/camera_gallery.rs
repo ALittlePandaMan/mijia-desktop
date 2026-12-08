@@ -132,7 +132,7 @@ pub(crate) async fn camera_gallery_open(
             if state.sync_detached_monitor_login().await.is_err() {
                 break;
             }
-            if home_id == crate::models::SHARED_DEVICES_HOME_ID {
+            if original.is_individually_shared() {
                 if last_check.elapsed() >= Duration::from_secs(30) {
                     match app.state::<AppState>().check_shared_gallery_member(generation, &original).await {
                         Ok(()) => {}

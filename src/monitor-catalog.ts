@@ -4,7 +4,7 @@ import {normalizeError} from './logic';
 import {mergeVisibleOrder,type LocalPreferences} from './local-preferences';
 import {monitorEligible} from './monitor';
 export interface MonitorHousehold{home:Home;devices:Device[];excludedDeviceIds:string[];deviceOrder?:string[];orderRevision?:number;error?:{message:string}|null}
-export interface MonitorCatalog{scope:string;generation:number;allHomes:boolean;deviceOrder?:string[];orderRevision?:number;splitLenses?:boolean;homes:MonitorHousehold[];availableHomes?:MonitorHome[];incomplete:boolean}
+export interface MonitorCatalog{scope:string;generation:number;allHomes:boolean;deviceOrder?:string[];orderRevision?:number;splitLenses?:boolean;homes:MonitorHousehold[];availableHomes?:MonitorHome[];incomplete:boolean;sharedIncomplete?:boolean}
 /** Manual browsing includes cameras that were deselected for automatic wall playback. */
 export function cameraGroupMembers(view:MonitorCatalog):{home:Home;device:Device}[]{
  const seen=new Set<string>();
@@ -50,7 +50,7 @@ export function selectedMonitorMembers(view:MonitorCatalog,homeId?:string,savedO
 }
 export function catalogOrderContext(view:MonitorCatalog,homeId:string|null):MonitorOrderContext|undefined{
  const home=homeId===null?undefined:view.homes.find(row=>row.home.id===homeId);
- if(homeId===null?view.incomplete:!home||home.error)return;
+ if(view.sharedIncomplete||(homeId===null?view.incomplete:!home||home.error))return;
  return {scope:view.scope,generation:view.generation,homeId,
   deviceIds:monitorMembers(view,homeId??undefined,[]).map(member=>member.device.did),
   savedOrder:(homeId===null?view.deviceOrder:home?.deviceOrder)??[],

@@ -100,7 +100,7 @@ impl AppState {
     ) -> Result<Self> {
         let view = self.monitor_catalog_view(false).await?;
         let (household, device) = view.camera_member(scope, generation, home, did)?;
-        if household.is_shared_devices() {
+        if device.is_individually_shared() {
             self.check_shared_gallery_member(generation, device).await?;
         }
         let mut state = self.shared_context(false, None).await?;
@@ -149,7 +149,7 @@ impl AppState {
                 _=check.tick()=>if epoch.load(std::sync::atomic::Ordering::Acquire)!=generation{return Err(AppError::stale());}
             }
         };
-        let monitor_catalog::Directory { mut homes, choices } =
+        let monitor_catalog::Directory { mut homes, choices, shared_incomplete } =
             self.handle_monitor_transport(&cloud, generation, result).await?;
         let (all_homes, device_order, order_revision, preferences) = PreferenceStore::new()?
             .monitor_preferences(&scope, homes.iter().map(|home| home.home.id.clone()))?;
@@ -162,7 +162,7 @@ impl AppState {
         if current != generation || current_scope != scope {
             return Err(AppError::stale());
         }
-        let incomplete = homes.iter().any(|home| home.error.is_some());
+        let incomplete = shared_incomplete || homes.iter().any(|home| home.error.is_some());
         Ok(View {
             scope,
             generation,
@@ -173,6 +173,7 @@ impl AppState {
             homes,
             available_homes: choices,
             incomplete,
+            shared_incomplete,
         })
     }
     #[cfg(feature = "desktop")]
@@ -278,11 +279,11 @@ impl AppState {
             return Err(AppError::stale());
         }
         let members = monitor_catalog::selected_devices(&view.homes, &dids)?;
-        if members.iter().any(|(home, _)| home.is_shared_devices()) {
+        if members.iter().any(|(_, device)| device.is_individually_shared()) {
             let (cloud, current, _) = self.monitor_account().await?;
             if current != generation { return Err(AppError::stale()); }
             let shared = self.handle_monitor_transport(&cloud, generation, cloud.shared_monitor_members().await).await?;
-            if members.iter().any(|(home, device)| home.is_shared_devices()
+            if members.iter().any(|(_, device)| device.is_individually_shared()
                 && !shared.iter().any(|current| crate::monitor::same_shared_member(device, current))) {
                 return Err(AppError::stale());
             }
@@ -458,14 +459,15 @@ mod tests {
         assert!(state.inner.lock().await.selected.is_none());
     }
     #[tokio::test]
-    async fn shared_home_supports_monitor_and_widget_scopes_and_reports_confirmed_removal() {
+    async fn shared_room_appears_under_real_homes_and_revocation_removes_the_member() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let revoked = Arc::new(AtomicBool::new(false));
         let flag = revoked.clone();
         let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap()
             .with_test_request(move |path, request| match path {
                 "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({
-                    "homelist":[{"id":100,"uid":1,"name":"家庭一","dids":[],"roomlist":[]}]
+                    "homelist":[{"id":100,"uid":1,"name":"家庭一","dids":[],"roomlist":[]},
+                        {"id":200,"uid":3,"name":"共享家庭","dids":[],"roomlist":[]}]
                 })),
                 "/v2/home/device_list_page" => {
                     let list = if flag.load(Ordering::Acquire) {vec![]} else {vec![serde_json::json!({
@@ -475,37 +477,43 @@ mod tests {
                     Ok(serde_json::json!({"list":list,"has_more":false}))
                 }
                 "/v2/home/home_device_list" => {
-                    assert_eq!(request.unwrap()["home_id"],100);
+                    assert!(matches!(request.unwrap()["home_id"].as_u64(), Some(100 | 200)));
                     Ok(serde_json::json!({"device_info":[]}))
                 }
+                "/v2/home/get_union_order" => Ok(serde_json::json!({})),
                 "/v2/productconfig/single_pull" => Ok(serde_json::json!([])),
                 _ => panic!("Unexpected mocked endpoint: {path}"),
             });
         let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
-        let shared = crate::models::SHARED_DEVICES_HOME_ID;
-        assert_eq!(state.list_homes().await.unwrap().len(), 2);
-        let snapshot = state.select_home(shared.into()).await.unwrap();
-        assert_eq!(snapshot.shared_devices_available, Some(true));
-        assert!(snapshot.order.is_none() && snapshot.order_notice.is_none());
-        assert!(state.home_scenes(shared.into(), snapshot.generation).await.unwrap().scenes.is_empty());
-        assert!(state.run_home_scene(shared.into(), snapshot.generation, "fixture".into(), "fixture".into()).await.is_err());
-        let view = state.monitor_catalog_for(false, Some(shared)).await.unwrap();
-        let (_, camera) = view.camera_member(&view.scope, view.generation, shared, "fixture-camera").unwrap();
-        assert!(camera.shared_read_only);
+        let homes = state.list_homes().await.unwrap();
+        assert_eq!(homes.iter().map(|home| home.id.as_str()).collect::<Vec<_>>(), ["100","200"]);
+        assert!(homes[1].shared);
+        let snapshot = state.select_home("100".into()).await.unwrap();
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].room_id, crate::models::SHARED_DEVICES_ROOM_ID);
+        assert!(snapshot.devices[0].shared_read_only);
         let all = state.monitor_catalog_for(false, None).await.unwrap();
-        assert!(all.camera_member(&all.scope, all.generation, shared, "fixture-camera").is_ok());
-        let widget = state.fork_home(shared.into()).await.unwrap();
+        assert_eq!(monitor_catalog::selected(&all.homes).len(), 1);
+        for home in ["100", "200"] {
+            let view = state.monitor_catalog_for(false, Some(home)).await.unwrap();
+            let (_, camera) = view.camera_member(&view.scope, view.generation, home, "fixture-camera").unwrap();
+            assert!(camera.shared_read_only && camera.is_individually_shared());
+        }
+        let widget = state.fork_home("200".into()).await.unwrap();
         assert!(widget.context_devices().await.unwrap()[0].shared_read_only);
+        let legacy = state.fork_home(crate::models::SHARED_DEVICES_HOME_ID.into()).await.unwrap();
+        assert!(legacy.context_devices().await.unwrap()[0].is_individually_shared());
 
         revoked.store(true, Ordering::Release);
         tokio::time::sleep(Duration::from_millis(2010)).await;
         widget.refresh_widget_inventory().await.unwrap();
         assert!(widget.context_devices().await.unwrap().is_empty());
-        let refreshed = state.refresh_devices(shared.into(), snapshot.generation).await.unwrap();
-        assert_eq!(refreshed.shared_devices_available, Some(false));
-        assert!(!state.inner.lock().await.homes.iter().any(Home::is_shared_devices));
-        assert!(state.device(shared, snapshot.generation, "fixture-camera").await.is_err());
+        let refreshed = state.refresh_devices("100".into(), snapshot.generation).await.unwrap();
+        assert!(refreshed.devices.is_empty());
+        assert_eq!(state.inner.lock().await.homes.len(), 2);
+        assert!(state.device("100", snapshot.generation, "fixture-camera").await.is_err());
     }
+
     #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn order_uses_only_cached_members_and_serializes_conflicting_revisions() {
@@ -531,18 +539,16 @@ mod tests {
                     ]
                 })),
                 "/v2/home/home_device_list" if unavailable.load(Ordering::Acquire) => Err(AppError::protocol()),
-                "/v2/home/home_device_list" => Ok(serde_json::json!({"device_info":[]})),
+                "/v2/home/home_device_list" => Ok(serde_json::json!({"device_info":null,"has_more":false})),
                 "/v2/productconfig/single_pull" => Ok(serde_json::json!([])),
                 _ => panic!("unexpected monitor request {path}"),
             }
         });
         let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
-        let shared = crate::models::SHARED_DEVICES_HOME_ID;
         let catalog = state.monitor_catalog_for(false, None).await.unwrap();
         assert!(catalog.incomplete);
         let home = state.monitor_catalog_for(false, Some("100")).await.unwrap();
-        assert_eq!(home.homes[0].devices.len(), 2);
-        state.monitor_catalog_for(false, Some(shared)).await.unwrap();
+        assert_eq!(home.homes[0].devices.len(), 3);
         let before = calls.load(Ordering::Relaxed);
         let directory = std::env::temp_dir().join(format!("mijia-monitor-order-{}",uuid::Uuid::new_v4()));
         let store = || { let path = directory.clone(); move || Ok(PreferenceStore::test_directory(path)) };
@@ -555,17 +561,16 @@ mod tests {
             base_revision: 0,
         };
         let (first, second) = tokio::join!(
-            state.change_monitor_order_in(make(Some("100"), &["b","a"]), store()),
-            state.change_monitor_order_in(make(Some("100"), &["a","b"]), store()),
+            state.change_monitor_order_in(make(Some("100"), &["b","a","shared-camera"]), store()),
+            state.change_monitor_order_in(make(Some("100"), &["a","b","shared-camera"]), store()),
         );
         let (first, second) = (first.unwrap(), second.unwrap());
         assert_ne!(first.saved, second.saved);
         assert_eq!(first.revision, 1);
         assert_eq!(first.device_ids, second.device_ids);
-        assert!(state.change_monitor_order_in(make(Some(shared), &["shared-camera"]), store()).await.unwrap().saved);
         assert!(state.change_monitor_order_in(make(Some("100"), &["a","shared-camera"]), store()).await.is_err());
         assert!(state.change_monitor_order_in(make(None, &["a","b","shared-camera"]), store()).await.is_err());
-        let mut stale = make(Some("100"), &["a","b"]);
+        let mut stale = make(Some("100"), &["a","b","shared-camera"]);
         stale.generation += 1;
         assert!(state.change_monitor_order_in(stale, store()).await.is_err());
         assert_eq!(calls.load(Ordering::Relaxed), before);
@@ -577,11 +582,11 @@ mod tests {
         assert_eq!(all.device_ids, ["shared-camera", "a", "b"]);
         let preferences = PreferenceStore::test_directory(directory.clone());
         let (_, saved, generation, homes) = preferences.monitor_preferences(
-            &catalog.scope, ["100".to_owned(), shared.to_owned()].into_iter(),
+            &catalog.scope, ["100".to_owned(), "200".to_owned()].into_iter(),
         ).unwrap();
         assert_eq!((saved, generation), (all.device_ids, 1));
         assert_eq!(homes[0].device_order, first.device_ids);
-        assert_eq!(homes[1].device_order, ["shared-camera"]);
+        assert!(homes[1].device_order.is_empty());
         assert_eq!(calls.load(Ordering::Relaxed), before);
         let _ = std::fs::remove_dir_all(directory);
     }

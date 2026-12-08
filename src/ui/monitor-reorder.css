@@ -1,5 +1,6 @@
 [data-monitor-order-id] { touch-action: pan-y; }
 .monitor-grid [data-monitor-order-id] { touch-action: none; }
+[data-monitor-pressing] { user-select: none; }
 
 .monitor-order-slot {
   position: fixed;

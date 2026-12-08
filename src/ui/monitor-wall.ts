@@ -44,9 +44,9 @@ export class MonitorWall {
   canStart:()=>this.canReorder(),
   commit:(before,_after,from,to)=>this.reorderPage(before,from,to),
   keyboardTarget:(id,key,node)=>this.orderNeighbor(id,key,node),
-  ended:()=>{
+  ended:dragged=>{
    if(this.reorderDeferred){this.reorderDeferred=false;this.refreshSelection();}
-   else {this.updateLensViews();this.layout();}
+   else if(dragged){this.updateLensViews();this.layout();}
   },
   ignore:'button,.monitor-tile-tools,.monitor-quality-menu,.monitor-retry,.camera-lens-swap,.monitor-pagination,.monitor-split-menu',
  });
@@ -83,7 +83,7 @@ export class MonitorWall {
  }
  get active():boolean{return this.enabled;}
  setStartupTicket(ticket?:string):void{this.startupTicket=ticket;}
- get canSwitchHome():boolean{return !this.paused&&!this.reorder.active&&!this.pageBusy();}
+ get canSwitchHome():boolean{return !this.paused&&!this.reorder.engaged&&!this.pageBusy();}
  cancelOrderGesture():boolean{return this.reorder.cancel();}
  private canReorder():boolean {
   return !!this.selection?.ordering?.commit&&this.enabled&&!this.paused&&!this.switchingHome&&
@@ -147,7 +147,7 @@ export class MonitorWall {
    return [did,device.model,!!device.sharedReadOnly,scope?.memberHomes?.[did]];
   });
   const key=JSON.stringify([groupKey,members]);
-  if(this.reorder.active){
+  if(this.reorder.engaged){
    if(this.key===key){this.reorderDeferred=true;return;}
    this.reorderDeferred=false;this.reorder.cancel();
   }
@@ -212,7 +212,7 @@ export class MonitorWall {
   return start!==current||Math.min(start+preset,this.order.length)!==Math.min(current+this.preset,this.order.length);
  }
  private openSplitMenu(x:number,y:number,target:HTMLElement):void{
-  if(!this.enabled||!this.order.length||this.paused||this.reorder.active||this.detail||this.detailOpening||this.fullscreenTile||
+  if(!this.enabled||!this.order.length||this.paused||this.reorder.engaged||this.detail||this.detailOpening||this.fullscreenTile||
    document.fullscreenElement&&!document.fullscreenElement.contains(this.root))return;
   const returnTo=target.closest<HTMLElement>('.monitor-tile')??this.root;
   this.dismissPopup();
@@ -255,7 +255,7 @@ export class MonitorWall {
   return true;
  }
  private showPage(page:number):void{
-  if(!this.enabled||this.paused||this.reorder.active||this.fullscreenTile||this.pageBusy()||page<0||page>=this.pageCount||page===this.page)return;
+  if(!this.enabled||this.paused||this.reorder.engaged||this.fullscreenTile||this.pageBusy()||page<0||page>=this.pageCount||page===this.page)return;
   const focus=this.root.contains(document.activeElement);
   this.setPageLayout(this.preset,page);
   if(focus)(this.pager.next.disabled?this.pager.previous:this.pager.next).focus({preventScroll:true});
@@ -276,7 +276,7 @@ export class MonitorWall {
   if(this.enabled)this.updateLensViews();
  }
  private updateLensViews():void{
-  if(this.reorder.active)return;
+  if(this.reorder.engaged)return;
   if(!this.paused&&!this.fullscreenTile&&!this.pageBusy()&&
     (!document.fullscreenElement||document.fullscreenElement.contains(this.root)))this.splitLenses=this.preferSplitLenses;
   let changed=false;
@@ -344,7 +344,7 @@ export class MonitorWall {
   if(this.layoutFrame!==undefined)return;
   this.layoutFrame=requestAnimationFrame(()=>{
    this.layoutFrame=undefined;if(!this.enabled)return;
-   if(this.reorder.active)return;
+   if(this.reorder.engaged)return;
    this.placeTiles();
    sizeMonitorGrid(this.root,this.grid,this.preset);
    this.positionSplitMenu();

@@ -21,6 +21,8 @@ export interface LoginPoll {
 
 export interface Room { id: string; name: string }
 export const SHARED_DEVICES_HOME_ID = '@shared';
+export const SHARED_DEVICES_ROOM_ID = '@shared-devices';
+export const SHARED_DEVICES_ROOM_NAME = '共享设备';
 export type MonitorHome=Pick<Home,'id'|'name'|'shared'|'virtualShared'>;
 export interface Home {
   id: string;
@@ -56,7 +58,6 @@ export interface HomeSnapshot {
   homeId: string;
   generation: number;
   devices: Device[];
-  sharedDevicesAvailable?: boolean;
   order?: { roomIds: string[]; roomDevices: Record<string, string[]>; frontDevices: string[] } | null;
   orderNotice?: string | null;
 }

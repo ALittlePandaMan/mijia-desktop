@@ -37,6 +37,8 @@ pub struct View {
     pub homes: Vec<Household>,
     pub available_homes: Vec<HomeChoice>,
     pub incomplete: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared_incomplete: bool,
 }
 impl View {
     pub(crate) fn camera_member(&self, scope: &str, generation: u64, home: &str, did: &str) -> Result<(&Home, &Device)> {
@@ -85,6 +87,7 @@ pub struct HomeChoice {
 pub(crate) struct Directory {
     pub homes: Vec<Household>,
     pub choices: Vec<HomeChoice>,
+    pub shared_incomplete: bool,
 }
 #[derive(Default)]
 pub struct Catalog {
@@ -105,6 +108,9 @@ impl Catalog {
         let cache = self.cache.lock().await;
         let directory = cache.iter().find(|(stored, _, _)| stored == key)
             .map(|(_, _, directory)| directory).ok_or_else(AppError::stale)?;
+        if directory.shared_incomplete {
+            return Err(AppError::stale());
+        }
         order_ids(&directory.homes, home_id)
     }
 
@@ -141,6 +147,12 @@ fn order_ids(homes: &[Household], home_id: Option<&str>) -> Result<HashSet<Strin
 
 async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
     let mut homes = cloud.homes().await?;
+    // Classify shared membership once against the complete directory.
+    let (shared, shared_incomplete) = match cloud.shared_monitor_devices(&homes).await {
+        Ok(devices) => (devices, false),
+        Err(error) if error.kind == "authExpired" => return Err(error),
+        Err(_) => (vec![], true),
+    };
     let choices = homes.iter().map(|home| HomeChoice {
         id: home.id.clone(),
         name: home.name.clone(),
@@ -165,7 +177,10 @@ async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
         .iter()
         .flat_map(|home| home.devices.iter().cloned())
         .collect();
+    let ordinary_count = cameras.len();
+    cameras.extend(shared);
     cloud.attach_artwork(&mut cameras).await?;
+    let shared = cameras.split_off(ordinary_count);
     for (device, artwork) in homes
         .iter_mut()
         .flat_map(|home| &mut home.devices)
@@ -173,7 +188,10 @@ async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
     {
         *device = artwork;
     }
-    Ok(Directory { homes, choices })
+    for home in homes.iter_mut().filter(|home| home.error.is_none()) {
+        crate::cloud::append_shared_room_devices(&mut home.devices, &shared);
+    }
+    Ok(Directory { homes, choices, shared_incomplete })
 }
 async fn collect<F, Fut>(homes: Vec<Home>, load: F) -> Result<Vec<Household>>
 where
@@ -270,7 +288,7 @@ mod tests {
         let mut shared = device("c");
         shared.shared_read_only = true;
         let view = View {
-            scope: "account".into(), generation: 7, all_homes: false, device_order: vec![], order_revision: 0, split_lenses: None, incomplete: true,
+            scope: "account".into(), generation: 7, all_homes: false, device_order: vec![], order_revision: 0, split_lenses: None, incomplete: true, shared_incomplete: false,
             available_homes: vec![], homes: vec![
                 Household { home: home("one"), devices: vec![shared], excluded_device_ids: vec!["c".into()], device_order: vec![], order_revision: 0, error: None },
                 Household { home: home("two"), devices: vec![device("other")], excluded_device_ids: vec![], device_order: vec![], order_revision: 0, error: Some(AppError::stale()) },

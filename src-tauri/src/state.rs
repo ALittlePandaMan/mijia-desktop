@@ -413,13 +413,11 @@ impl AppState {
     /// Desktop widgets have an independent home selection and share the account and write queue.
     pub(crate) async fn fork_home(&self, home_id: String) -> Result<Self> {
         let fork = self.shared_context(false, None).await?;
-        let missing = {
-            let inner = fork.inner.lock().await;
-            inner.homes.is_empty() || (home_id == crate::models::SHARED_DEVICES_HOME_ID
-                && !inner.homes.iter().any(Home::is_shared_devices))
-        };
-        if missing {
+        if fork.inner.lock().await.homes.is_empty() {
             fork.list_homes().await?;
+        }
+        if home_id == crate::models::SHARED_DEVICES_HOME_ID {
+            fork.inner.lock().await.homes.push(Home::shared_devices());
         }
         fork.select_inventory(home_id).await?;
         Ok(fork)
@@ -792,7 +790,10 @@ impl AppState {
                 cloud,
                 scope,
                 inner.devices.clone(),
-                home.rooms.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                home.rooms.iter().map(|r| r.id.clone()).chain(
+                    inner.devices.iter().any(Device::is_individually_shared)
+                        .then(|| crate::models::SHARED_DEVICES_ROOM_ID.to_owned())
+                ).collect::<Vec<_>>(),
             )
         };
         use crate::preferences::CardSize;
@@ -870,19 +871,16 @@ impl AppState {
             inner.selected = Some(home_id.clone());
             (cloud, home, inner.generation)
         };
-        let snapshot = self.read_home_snapshot(&cloud, &home, generation).await?;
+        let snapshot = self.read_home_snapshot(&cloud, &home, generation, false).await?;
         let mut inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
         inner.devices = snapshot.devices.clone();
-        if snapshot.shared_devices_available == Some(false) {
-            inner.homes.retain(|home| !home.is_shared_devices());
-        }
         drop(inner);
         self.mark_inventory(&home_id).await;
         Ok(snapshot)
     }
     pub async fn refresh_devices(&self, home_id: String, generation: u64) -> Result<HomeSnapshot> {
-        let (cloud, home) = {
+        let (cloud, home, had_shared) = {
             let inner = self.inner.lock().await;
             inner.check(&home_id, generation)?;
             (
@@ -893,27 +891,23 @@ impl AppState {
                     .find(|h| h.id == home_id)
                     .cloned()
                     .ok_or_else(AppError::stale)?,
+                inner.devices.iter().any(Device::is_individually_shared),
             )
         };
-        let snapshot = self.read_home_snapshot(&cloud, &home, generation).await?;
+        let snapshot = self.read_home_snapshot(&cloud, &home, generation, had_shared).await?;
         let mut inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
-        let revoked = home.is_shared_devices() && inner.devices.iter().any(|old| {
-            !snapshot.devices.iter().any(|device| device.did == old.did && device.owner_id == old.owner_id)
+        let revoked = inner.devices.iter().filter(|device| device.is_individually_shared()).any(|old| {
+            !snapshot.devices.iter().any(|device| device.is_individually_shared() && crate::monitor::same_shared_member(old, device))
         });
         inventory_state::retain_matching_panels(&mut inner, &snapshot.devices);
         inner.devices = snapshot.devices.clone();
-        if snapshot.shared_devices_available == Some(false) {
-            inner.homes.retain(|home| !home.is_shared_devices());
-        }
         // Refreshing inventory invalidates in-flight context-sensitive reads,
         // while unchanged endpoints retain observed panels and write versions.
         inner.state_revision += 1;
         drop(inner);
-        if home.is_shared_devices() {
-            self.monitors.refresh_shared_members(&snapshot.devices);
-        }
         if revoked {
+            self.monitors.refresh_shared_members(&snapshot.devices);
             cloud.invalidate_observed(Some(&home_id), None);
             self.cameras.stop_all();
             self.cloud_playbacks.clear();
@@ -1525,8 +1519,9 @@ impl AppState {
         cloud: &Arc<Cloud>,
         home: &Home,
         generation: u64,
+        require_shared: bool,
     ) -> Result<HomeSnapshot> {
-        let devices = self.handle(cloud, cloud.devices(home).await).await?;
+        let devices = self.handle(cloud, cloud.devices(home, require_shared).await).await?;
         self.inner.lock().await.check(&home.id, generation)?;
         let (order, order_notice) = if home.is_shared_devices() {
             (None, None)
@@ -1548,7 +1543,6 @@ impl AppState {
         Ok(HomeSnapshot {
             home_id: home.id.clone(),
             generation,
-            shared_devices_available: home.is_shared_devices().then_some(!devices.is_empty()),
             devices,
             order,
             order_notice,
