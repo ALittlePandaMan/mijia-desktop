@@ -280,8 +280,13 @@ async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wa
 }
 async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-wall').MonitorWall){
  const center=(node:Element)=>{const {x,y,width,height}=node.getBoundingClientRect();return {clientX:x+width/2,clientY:y+height/2};};
- const pointer=(node:EventTarget,type:string,point:Element)=>node.dispatchEvent(new PointerEvent(type,
-  {pointerId:42,pointerType:'mouse',isPrimary:true,button:0,bubbles:true,cancelable:true,...center(point)}));
+ const pointer=(node:EventTarget,type:string,point:Element|ReturnType<typeof center>)=>node.dispatchEvent(new PointerEvent(type,
+  {pointerId:42,pointerType:'mouse',isPrimary:true,button:0,bubbles:true,cancelable:true,...(point instanceof Element?center(point):point)}));
+ const within=(node:Element,host:Element)=>{
+  const row=node.getBoundingClientRect(),bounds=host.getBoundingClientRect();
+  return row.left>=bounds.left-.5&&row.right<=bounds.right+.5&&row.top>=bounds.top-.5&&row.bottom<=bounds.bottom+.5;
+ };
+ const dragColor='rgb(245, 245, 247)';
  const hold=()=>new Promise(resolve=>setTimeout(resolve,305));
  const cameras=['drag-a','drag-b','drag-c','drag-d'].map(id=>({...device(id),online:true,model:id==='drag-a'?'chuangmi.camera.068ac1':device(id).model}));
  const fixed='@lens:10:drag-a';
@@ -302,6 +307,14 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  try{
   check('reorder fixture has live mounted video nodes and the secondary lens',!!video&&!!secondary?.querySelector('video')&&created===1);
   const secondaryVideo=secondary.querySelector('video')!;
+  const gridBounds=grid.getBoundingClientRect(),outsideGrid={clientX:gridBounds.right+100,clientY:gridBounds.bottom+100};
+  pointer(secondary,'pointerdown',secondary);await hold();
+  pointer(document,'pointermove',outsideGrid);
+  check('the dragged lens stays within the monitoring grid in both directions',within(secondary,grid)&&secondary.dataset.monitorDragItem==='source');
+  check('only the dragged lens gets the light gray background',getComputedStyle(secondary).backgroundColor===dragColor&&getComputedStyle(a).backgroundColor!==dragColor);
+  pointer(document,'pointerup',outsideGrid);
+  check('dropping outside the grid clears drag feedback without saving',saves===0&&getComputedStyle(secondary).backgroundColor!==dragColor);
+
   pointer(secondary,'pointerdown',secondary);await hold();
   const blank=grid.querySelector('.monitor-blank')!;
   pointer(document,'pointermove',blank);pointer(document,'pointerup',blank);
@@ -345,6 +358,18 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  settings();await wait();
  const row=(id:string)=>root.querySelector<HTMLElement>('.settings-monitor-device[data-monitor-order-id="'+id+'"]')!;
  const first=row('drag-a'),last=row('drag-c');
+ const list=first.parentElement!,listBounds=list.getBoundingClientRect(),{clientX}=center(first);
+ const aboveList={clientX,clientY:listBounds.top-80},belowList={clientX,clientY:listBounds.bottom+80};
+ pointer(first,'pointerdown',first);await hold();
+ pointer(document,'pointermove',aboveList);
+ check('a settings row stays fully visible at the top of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5);
+ pointer(document,'pointermove',belowList);
+ check('a settings row stays fully visible at the bottom of the list',within(first,list)&&Math.abs(first.getBoundingClientRect().bottom-listBounds.bottom)<.5);
+ check('only the dragged settings row gets the light gray background',getComputedStyle(first).backgroundColor===dragColor&&getComputedStyle(last).backgroundColor!==dragColor);
+ pointer(document,'pointerup',belowList);
+ check('dropping outside the settings list restores the original row without saving',savedCount===0&&
+   Math.abs(first.getBoundingClientRect().top-listBounds.top)<.5&&getComputedStyle(first).backgroundColor!==dragColor);
+
  pointer(first,'pointerdown',first);await hold();
  pointer(document,'pointermove',last);
  const draggingStyle=getComputedStyle(first);

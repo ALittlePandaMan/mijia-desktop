@@ -3,7 +3,10 @@ import {CARD_HOLD_MS,CARD_MOVE_TOLERANCE} from './card-hold';
 import './monitor-reorder.css';
 
 type Point={x:number;y:number};
+type Bounds=Pick<DOMRect,'left'|'top'|'right'|'bottom'>;
 type Item={id:string;nodes:HTMLElement[];boxes:DOMRect[]};
+const containsPoint=(box:Bounds,{x,y}:Point)=>x>=box.left&&x<box.right&&y>=box.top&&y<box.bottom;
+const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(value,max));
 interface ReorderOptions {
  ids:()=>readonly string[];
  nodes:(id:string)=>HTMLElement[];
@@ -81,37 +84,44 @@ export class MonitorReorder {
   event.preventDefault();
   this.paint(press);
  }
- private hit(press:Press,point:Point):string|undefined{
-  const scroll=this.options.scroll,dy=(scroll?.scrollTop??0)-press.scrollTop;
-  if(scroll){
-   const box=scroll.getBoundingClientRect();
-   if(point.y<box.top||point.y>=box.bottom||point.x<box.left||point.x>=box.right)return;
-  }
+ private dragBounds(){
+  const host=this.host.getBoundingClientRect(),viewport=this.options.scroll?.getBoundingClientRect();
+  const visible=viewport?{
+   left:Math.max(host.left,viewport.left),right:Math.min(host.right,viewport.right),
+   top:Math.max(host.top,viewport.top),bottom:Math.min(host.bottom,viewport.bottom),
+  }:host;
+  return {host,viewport,visible};
+ }
+ private hit(press:Press,point:Point,visible:Bounds,scrollOffset:number):string|undefined{
+  if(!containsPoint(visible,point))return;
   // Hit test against camera slots only. Blank cells and gaps have no item.
-  return press.items?.find(({boxes})=>boxes.some(box=>
-   point.x>=box.left&&point.x<box.right&&point.y+dy>=box.top&&point.y+dy<box.bottom))?.id;
+  return press.items?.find(({boxes})=>boxes.some(box=>containsPoint(box,{x:point.x,y:point.y+scrollOffset})))?.id;
  }
  private paint(press:Press):void{
   const items=press.items;
   if(!items)return;
   const scroll=this.options.scroll,dy=(scroll?.scrollTop??0)-press.scrollTop;
-  const hit=this.hit(press,press.point),base=items.map(item=>item.id);
+  const {host,viewport,visible}=this.dragBounds();
+  const hit=this.hit(press,press.point,visible,dy),base=items.map(item=>item.id);
   const order=hit?moveDeviceIds(base,press.id,hit)??base:base;
   for(const [index,item] of items.entries()){
    const grabbed=item.id===press.id,slot=items[order.indexOf(item.id)].boxes[0],origin=items[index].boxes[0];
-   const x=grabbed?(scroll?0:press.point.x-press.start.x):slot.left-origin.left;
-   const y=grabbed?press.point.y-press.start.y+dy:slot.top-origin.top;
+   // Clamp the whole source row or tile. Keep pointer hit testing independent of its visual position.
+   const vertical=visible.bottom-visible.top>=origin.height?visible:host;
+   const x=grabbed?(scroll?0:clamp(press.point.x-press.start.x,host.left-origin.left,host.right-origin.right)):slot.left-origin.left;
+   const y=grabbed?clamp(press.point.y-press.start.y+dy,vertical.top-origin.top+dy,vertical.bottom-origin.bottom+dy):slot.top-origin.top;
    for(const node of item.nodes){
     node.dataset.monitorDragItem=grabbed?'source':'shift';
     node.style.setProperty('--monitor-drag-x',x+'px');node.style.setProperty('--monitor-drag-y',y+'px');
    }
   }
-  if(scroll&&press.frame===undefined){
-   const bounds=scroll.getBoundingClientRect(),distance=32;
-   const speed=press.point.y<bounds.top+distance?-10:press.point.y>bounds.bottom-distance?10:0;
+  if(scroll&&viewport&&containsPoint(visible,press.point)&&press.frame===undefined){
+   const distance=32;
+   const speed=host.top<viewport.top&&press.point.y<viewport.top+distance?-10:
+    host.bottom>viewport.bottom&&press.point.y>viewport.bottom-distance?10:0;
    if(speed)press.frame=requestAnimationFrame(()=>{
     press.frame=undefined;
-    if(this.press!==press)return;
+    if(this.press!==press||!containsPoint(visible,press.point))return;
     const before=scroll.scrollTop;scroll.scrollTop+=speed;
     if(before!==scroll.scrollTop)this.paint(press);
    });
@@ -149,7 +159,8 @@ export class MonitorReorder {
   delete this.host.dataset.monitorPressing;
   if(press.capture.hasPointerCapture(press.pointer))press.capture.releasePointerCapture(press.pointer);
   if(!press.items){this.options.ended(false);return;}
-  const before=press.items.map(item=>item.id),hit=point&&this.hit(press,point);
+  const before=press.items.map(item=>item.id);
+  const hit=point&&this.hit(press,point,this.dragBounds().visible,(this.options.scroll?.scrollTop??0)-press.scrollTop);
   for(const {nodes} of press.items)for(const node of nodes){
    delete node.dataset.monitorDragItem;
    node.style.removeProperty('--monitor-drag-x');node.style.removeProperty('--monitor-drag-y');

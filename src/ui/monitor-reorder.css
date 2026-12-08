@@ -12,6 +12,7 @@
   position: relative;
   z-index: 30;
   pointer-events: none;
+  background-color: rgb(245 245 247);
   transition: none;
 }
 
