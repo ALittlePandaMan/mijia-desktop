@@ -26,6 +26,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   refresh-after-release:
     name: Queue Pages refresh on main
@@ -77,9 +81,22 @@ jobs:
       - run: npm run build
       - run: npm run demo:check
       - run: npm run demo:cards:check
+      - name: Verify the VPS website updater
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s deploy/vps -p '*_test.py'
       - name: Check repository source boundaries
         working-directory: .
         run: node scripts/check-source.mjs
+      - name: Package the custom-domain website
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          NEXT_PUBLIC_SITE_BASE_PATH: ''
+        run: |
+          mv out "$RUNNER_TEMP/mijia-pages-out"
+          npm run build
+          npm run demo:check
+          node scripts/package-vps-site.mjs "$RUNNER_TEMP/mijia-pages-out/vps-sync"
+          mv out "$RUNNER_TEMP/mijia-vps-out"
+          mv "$RUNNER_TEMP/mijia-pages-out" out
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
