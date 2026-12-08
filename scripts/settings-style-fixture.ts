@@ -83,6 +83,7 @@ const invoke=async(command:string,args:any={})=>{
   case'plugin:event|unlisten':return null;
   case'session':return {loggedIn:!params.has('loggedOut'),region:'cn',userId:'mock-account'};
   case'list_homes':return homes;
+  case'open_app_project':if(args.page==='github')return;throw Error('Unknown project link');
   case'select_home':case'refresh_devices':return {homeId:args.homeId,generation:1,
    devices:params.has('ordinaryDevice')&&args.homeId==='mock-one'?[ordinaryDevice]:[]};
   case'device_panel':case'read_properties':
@@ -288,7 +289,7 @@ const invoke=async(command:string,args:any={})=>{
  unregisterCallback(id:number){callbacks.delete(id);}};
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text:string)=>{clipboard=text;}}});
 const controller=new ApplicationSettingsController(()=>render());
-controller.data={settings:{version:1,startupMonitor:false,startupHome:null,closeToTray:true,keepAwake:false,mcp:{enabled:true,localPort:8765,excludedHomes:[{scope:'mock-account',homeId:'mock-three'}]}},desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},autostart:false,scope:params.has('loggedOut')?null:'mock-account',mcpStatus:{state:'running'},update:{revision:1,state:'idle',currentVersion:'mock',latestVersion:null,notes:null,checkedAt:null,downloadedBytes:0,totalBytes:null,message:'',packageKind:'portable',supported:false,canInstall:false,canDownload:false}};
+controller.data={settings:{version:1,startupMonitor:false,startupHome:null,closeToTray:true,keepAwake:false,mcp:{enabled:true,localPort:8765,excludedHomes:[{scope:'mock-account',homeId:'mock-three'}]}},desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},autostart:false,scope:params.has('loggedOut')?null:'mock-account',mcpStatus:{state:'running'},update:{revision:1,state:'idle',currentVersion:'1.0.0',latestVersion:null,notes:null,checkedAt:null,downloadedBytes:0,totalBytes:null,message:'',packageKind:'portable',supported:false,canInstall:false,canDownload:false}};
 const storedData=structuredClone(controller.data);
 const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
 const plugins=new PluginsController(()=>render());

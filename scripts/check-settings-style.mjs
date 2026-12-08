@@ -267,6 +267,14 @@ try{
    return links.length===3&&links.every(link=>Math.abs(link.top-links[0].top)<1)
     &&Math.abs((label.top+label.bottom-toggle.top-toggle.bottom)/2)<1&&label.right<toggle.left&&${overflow};
   })()`);
+  await check(`the About Star banner fits ${width}px/${scale}x`,`(()=>{
+   const banner=document.querySelector('.settings-about-promotion');
+   const {left,right}=banner.getBoundingClientRect();
+   return !!banner.querySelector('[data-focus-key=app-project-star-dismiss][aria-label]')&&
+    banner===banner.parentElement.lastElementChild&&[...banner.querySelectorAll('button')].every(button=>{
+     const box=button.getBoundingClientRect();return box.left>=left&&box.right<=right;
+    })&&${overflow};
+  })()`);
   if(width===465)await image('about-minimum-width');
  }
  await click('app-update-download');
@@ -286,6 +294,26 @@ try{
   return row.childElementCount===1&&action.textContent==='立即更新'&&!action.disabled
     &&Math.abs(row.getBoundingClientRect().right-action.getBoundingClientRect().right)<1;
  })()`);
+ await viewport(1000,650);
+ await client.evaluate("document.documentElement.dataset.theme='light';settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:5,state:'idle',latestVersion:null,notes:null,canDownload:false});document.activeElement.blur()");
+ await image('about-star');
+ await click('app-project-star');
+ await check('the About Star action opens only the existing GitHub project target',
+  "settingsFixture.calls.some(c=>c.command==='open_app_project'&&c.args.page==='github')");
+ await click('app-project-star-dismiss');
+ await check('dismissing the Star banner removes it and restores focus to the project link',
+  "!document.querySelector('.settings-about-promotion')&&document.activeElement.textContent==='GitHub'");
+ await client.evaluate("settingsFixture.select('application');settingsFixture.select('about')");
+ await check('the same version stays dismissed after returning to About',"!document.querySelector('.settings-about-promotion')");
+ await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:6,state:'available',latestVersion:'1.0.2'})");
+ await check('finding an update does not restore the dismissed Star banner',"!document.querySelector('.settings-about-promotion')");
+ await client.evaluate('window.beforeAboutReload=true');
+ await client.call('Page.reload');
+ await until(client,'!!window.settingsFixture&&!window.beforeAboutReload');
+ await client.evaluate("settingsFixture.select('about')");
+ await check('the same version stays dismissed after the application page reloads',"!document.querySelector('.settings-about-promotion')");
+ await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:2,currentVersion:'1.0.1'})");
+ await check('an installed version change shows the Star banner again',"!!document.querySelector('.settings-about-promotion')");
  await check('no browser exceptions or unhandled promises',"settingsPageErrors.length===0");
  console.log(JSON.stringify({passed:checks.filter(c=>c.passed).length,total:checks.length,output,mockOnly:true}));
 }catch(error){errors.push(String(error));throw error;}finally{await writeFile(`${output}/results.json`,JSON.stringify({checks,errors,mockOnly:true,realDeviceWrites:0,nativeWindowsAcceptance:false},null,2));client.close();}

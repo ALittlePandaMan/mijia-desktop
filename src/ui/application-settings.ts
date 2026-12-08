@@ -17,6 +17,7 @@ import {AssistantAuthorizationController} from '../assistant-authorization';
 import {assistantAuthorization} from './assistant-authorization';
 
 const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const STAR_DISMISSAL_KEY = 'mijia.about.star-dismissed.';
 
 export class ApplicationSettingsController{
  data?:ApplicationSettingsView;private queue=Promise.resolve();private version=0;private pending=0;private error='';
@@ -26,6 +27,7 @@ export class ApplicationSettingsController{
  private disposed=false;
  private automaticCheck?:ReturnType<typeof setInterval>;
  private notifiedVersion?:string;
+ private dismissedStarVersions=new Set<string>();
  get saving():boolean{return this.pending>0;}
 
  dispose():void{
@@ -130,7 +132,29 @@ export class ApplicationSettingsController{
   autoCheck.disabled=!status.supported;
   card.append(element('footer','settings-about-description',links,
    element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck)));
+  const promotion=this.aboutStar(status.currentVersion,links.querySelector('button'));
+  if(promotion)card.append(promotion);
   return card;
+ }
+ private aboutStar(version:string,focusAfterClose:HTMLButtonElement|null):HTMLElement|undefined{
+  if(!version)return;
+  const key=STAR_DISMISSAL_KEY+version;
+  if(this.dismissedStarVersions.has(version))return;
+  try{if(localStorage.getItem(key)==='1')return;}catch{/* Remember the dismissal in this window if storage is unavailable. */}
+  const star=element('span','settings-about-star','★');
+  star.setAttribute('aria-hidden','true');
+  const message=element('p','settings-about-star-text',star,element('span','','如果米家 Desktop 帮到了你，欢迎在 GitHub 点个 Star。'));
+  const open=button('去点 Star','settings-action settings-about-star-link',()=>{void this.updateAction(()=>api.openAppProject('github'));},'github');
+  open.dataset.focusKey='app-project-star';
+  const dismiss=button('','settings-about-star-close',()=>{
+   this.dismissedStarVersions.add(version);
+   try{localStorage.setItem(key,'1');}catch{/* The current window still keeps the choice. */}
+   promotion.remove();focusAfterClose?.focus({preventScroll:true});
+  },'close');
+  dismiss.setAttribute('aria-label','关闭 GitHub Star 提示');
+  dismiss.dataset.focusKey='app-project-star-dismiss';
+  const promotion=element('div','settings-about-promotion',message,element('div','settings-about-star-actions',open,dismiss));
+  return promotion;
  }
  private read?:{version:number;promise:Promise<void>};
  load(force=false):Promise<void>{
