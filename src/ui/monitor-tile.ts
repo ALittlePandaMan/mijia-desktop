@@ -162,12 +162,14 @@ export class Tile {
  };
  setWallFullscreen(view:HTMLElement,value:boolean):void{view.toggleAttribute('data-wall-fullscreen',value);this.fullscreenChanged();}
  private async fullscreen(view=this.root):Promise<void>{try{if(document.fullscreenElement===view)await document.exitFullscreen();else if(!this.actions.fullscreenInWall(view))await view.requestFullscreen();}catch(error){if(!this.disposed)this.showNotice(normalizeError(error).message);}}
+ get orderedViews():HTMLElement[]{return this.secondView?[this.root,this.secondView.root]:[this.root];}
  private get secondaryLens(){return this.features?.lenses?.find(lens=>lens.id!==0);}
  setSplitLenses(enabled:boolean):boolean{
   const lens=this.secondaryLens;
   if(enabled&&lens){
    if(this.secondView)return false;
    const root=element('section','monitor-tile monitor-secondary-tile');
+   root.dataset.monitorOrderId=this.device.did;
    const label=element('span','monitor-name');
    const fullscreen=this.tool('画面全屏','fullscreen',()=>{void this.fullscreen(root);});
    const shot=this.tool('截图','snapshot',()=>{

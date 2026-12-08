@@ -4,7 +4,7 @@ import {getCurrentWindow} from '@tauri-apps/api/window';
 import {monitorInBackground, ResourceRevisions, type ResourceState} from './background-work';
 import {adoptFullscreen, nativeFullscreen, setNativeFullscreen} from './desktop-fullscreen';
 import {normalizeError} from './logic';
-import {readMonitorCatalog, selectedMonitorMembers,type MonitorCatalog} from './monitor-catalog';
+import {MonitorOrdering,adoptCatalogOrder,catalogOrderContext,readMonitorCatalog,selectedMonitorMembers,type MonitorCatalog,type MonitorOrderUpdate} from './monitor-catalog';
 import {listenResourceState} from './resource-events';
 import {setupDesktopFrame} from './ui/desktop-frame';
 import {button, element} from './ui/dom';
@@ -27,6 +27,15 @@ status.setAttribute('role','status');
 const wall=new MonitorWall(exit,error=>{
  if(normalizeError(error).kind==='authExpired')exit();
 },undefined,'window');
+
+const ordering=new MonitorOrdering(updateWall,update=>adoptCatalogOrder(catalog,update));
+function updateWall():void{
+ if(signal.aborted||!catalog||!root.contains(wall.root))return;
+ const context=catalogOrderContext(catalog,selectedHome??null);
+ const sort=context?{ids:ordering.order(context),commit:ordering.busy(context)?undefined:
+  (before:readonly string[],after:readonly string[])=>{void ordering.reorder(context,before,after);}}:undefined;
+ wall.updateAll(catalog,selectedHome??undefined,catalog.scope,sort);
+}
 
 function showStatus(message:string,retry=false):void{
  document.body.classList.add('monitor-mode');
@@ -53,6 +62,8 @@ async function load(force=false,homeId=selectedHome):Promise<void>{
   if(catalog&&view.scope!==catalog.scope){exit();return;}
   if(splitRevision===splitSettingsRevision)wall.setSplitLenses(view.splitLenses===true);
   allowAll ||= view.allHomes;
+  ordering.account(view.scope);
+  if(!ordering.reconcile(view))return;
   catalog=view;
   selectedHome=homeId===undefined?(view.allHomes?null:view.homes[0]?.home.id??null):homeId;
   lastRead=Date.now();
@@ -62,7 +73,7 @@ async function load(force=false,homeId=selectedHome):Promise<void>{
    return;
   }
   if(!root.contains(wall.root))root.replaceChildren(wall.root);
-  wall.updateAll(view,selectedHome??undefined);
+  updateWall();
  }catch(error){
   if(signal.aborted)return;
   const failure=normalizeError(error);
@@ -106,7 +117,7 @@ document.addEventListener('visibilitychange',syncVisibility,{signal});
 document.addEventListener('keydown',event=>{
  if(event.key!=='Escape')return;
  event.preventDefault();event.stopImmediatePropagation();
- if(wall.dismissPopup()||wall.leaveTileFullscreen())return;
+ if(wall.cancelOrderGesture()||wall.dismissPopup()||wall.leaveTileFullscreen())return;
  if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false).catch(()=>{});
  else wall.handleEscape();
 },{signal,capture:true});
@@ -120,6 +131,7 @@ if(isTauri()){
   syncVisibility();
  },{target:label}));
  subscribe(listen<string|null>('desktop-monitor-select-home',({payload})=>{void load(false,payload);},{target:label}));
+ subscribe(listen<MonitorOrderUpdate>('desktop-monitor-order-changed',({payload})=>ordering.receive(payload),{target:label}));
  subscribe(listen<string>('desktop-monitor-focus-camera',({payload})=>wall.focusDevice(payload),{target:label}));
  subscribe(listen<boolean>('desktop-monitor-split-lenses',({payload})=>{
   ++splitSettingsRevision;wall.setSplitLenses(payload===true);

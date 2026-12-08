@@ -13,7 +13,8 @@ import {desktopGridSettings} from './settings-desktop-grid';
 import './settings-page.css';
 import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
 import type {PluginsController} from '../plugins';
-import {selectedMonitorMembers,type MonitorCatalogController} from '../monitor-catalog';
+import {monitorMembers,orderMonitorIds,type MonitorCatalogController} from '../monitor-catalog';
+import {MonitorReorder} from './monitor-reorder';
 
 import {bindSettingsView,captureSettingsView,restoreSettingsView,settingsCategories as categories,type SettingsViewState,type SettingsPanelState,type SettingsList} from './settings-view-state';
 export {createSettingsViewState,captureSettingsView,restoreSettingsView,type SettingsCategory,type SettingsViewState,type SettingsPanelState} from './settings-view-state';
@@ -23,6 +24,13 @@ interface SettingsProps{
  pluginDeviceRooms?:PluginDeviceRooms;
  application?:{card:(category:'application'|'mcp'|'about',view:SettingsPanelState)=>HTMLElement};
  monitorCatalog?:MonitorCatalogController;
+ monitorOrder?:{
+  ids:readonly string[];
+  enabled:boolean;
+  commit:(before:readonly string[],from:string,to:string)=>void;
+  mounted:(gesture:MonitorReorder)=>void;
+  ended:()=>void;
+ };
  monitorWindow?:{separate:boolean;splitLenses?:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void;changeSplitLenses?:(enabled:boolean)=>void};
  homeAvailable:boolean;changed:()=>void;
  homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;
@@ -114,8 +122,11 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  return page;}
  if(category==='monitor'){
  const all=!!preferences.monitorAllHomes,catalog=props.monitorCatalog,view=catalog?.data,monitor=preferences.monitor??{enabled:false,excludedDeviceIds:[]};
- const cameras=all?(view?.homes.flatMap(h=>h.devices)??[]):props.devices.filter(monitorEligible),selected=all?(view?selectedMonitorMembers(view).length:0):cameras.filter(device=>!monitor.excludedDeviceIds.includes(device.did)).length;
- const cameraCount=all?new Set(cameras.map(d=>d.did)).size:cameras.length;
+ const localDevices=new Map(props.devices.filter(monitorEligible).map(device=>[device.did,device]));
+ const localOrder=orderMonitorIds([...localDevices.keys()],props.monitorOrder?.ids??monitor.deviceOrder??[]);
+ const rows=all?(view?monitorMembers(view,undefined,props.monitorOrder?.ids).map(({home,device,excluded})=>({home,device,excluded})):[]):
+  localOrder.map(id=>({home:undefined,device:localDevices.get(id)!,excluded:monitor.excludedDeviceIds.includes(id)}));
+ const cameraCount=rows.length,selected=rows.filter(row=>!row.excluded).length;
  if(!panelView.listContext){panelView.listContext='monitor';panelView.expanded='monitor';}
  const monitorContent=element('div','settings-groups'),monitorCard=element('div','settings-card'),monitorToggle=settingsSwitch('监控模式',monitor.enabled,value=>props.change({operation:'setMonitorEnabled',value}));
  monitorToggle.dataset.focusKey='monitor-mode';
@@ -133,16 +144,26 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  monitorContent.append(monitorCard,disclosure('monitor','参与监控的设备',cameraCount,`已选择 ${selected} / ${cameraCount} 台`,()=>{
   const list=element('div','settings-monitor-devices');
   const knownDevices=new Map(props.devices.map(device=>[device.did,device]));
-  const appendDevice=(device:Device,homeId?:string,excluded=monitor.excludedDeviceIds,homeName?:string)=>{const check=checkbox(`监控${[homeName,device.name].filter(Boolean).join(' ')}`,!excluded.includes(device.did),`monitor-device-${homeId??''}-${device.did}`,checked=>{
+  const items=new Map<string,HTMLElement>();
+  const appendDevice=(device:Device,excluded:boolean,homeId?:string,homeName?:string)=>{const check=checkbox(`监控${[homeName,device.name].filter(Boolean).join(' ')}`,!excluded,`monitor-device-${homeId??''}-${device.did}`,checked=>{
    if(homeId)catalog?.select(homeId,device.did,!checked);
    else props.change({operation:'setMonitorExcluded',did:device.did,excluded:!checked});
   });
    // Reuse artwork already loaded for this device without fetching full home cards.
    const known=knownDevices.get(device.did),artwork={...device,customIcon:device.customIcon??known?.customIcon,icon:device.icon??known?.icon,productIcon:device.productIcon??known?.productIcon};
    const description=homeName?`${homeName} ${device.roomName||'未分配房间'} ${device.online?'在线':'离线'}`:`${device.roomName||'未分配房间'} · ${device.online?'在线':'离线'}`;
-   const name=element('strong','',device.name);name.setAttribute('aria-description',device.name);const copy=element('span','settings-device-name',name,element('small','',description));list.append(element('label','settings-monitor-device',deviceArtwork(artwork,'settings-device-artwork'),copy,check));};
-  if(all){for(const home of view?.homes??[])for(const device of home.devices)appendDevice(device,home.home.id,home.excludedDeviceIds,home.home.name);}
-  else for(const device of cameras)appendDevice(device);
+   const name=element('strong','',device.name);name.setAttribute('aria-description',device.name);const copy=element('span','settings-device-name',name,element('small','',description));
+   const row=element('label','settings-monitor-device',deviceArtwork(artwork,'settings-device-artwork'),copy,check);
+   row.dataset.monitorOrderId=device.did;items.set(device.did,row);list.append(row);
+  };
+  for(const {home,device,excluded} of rows)appendDevice(device,excluded,home?.id,home?.name);
+  const sorting=props.monitorOrder;
+  if(sorting){
+   const gesture=new MonitorReorder(list,{ids:()=>[...items.keys()],nodes:id=>items.has(id)?[items.get(id)!]:[],
+    canStart:()=>sorting.enabled,ignore:'input,.ui-checkbox,button',scroll,
+    commit:(before,_after,from,to)=>sorting.commit(before,from,to),ended:sorting.ended});
+   sorting.mounted(gesture);
+  }
   return list;
  },'',true),mediaControls());
  section('monitor','监控设置',monitorContent);

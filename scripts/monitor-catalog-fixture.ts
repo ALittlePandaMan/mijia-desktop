@@ -170,7 +170,10 @@ async function checkPresets(MonitorWall:typeof import('../src/ui/monitor-wall').
  viewer.updateAll(catalog(6));await wait();await wait();right();check('the previous choice returns when the roster grows',checked()==='4');
  value(6).click();await wait();await wait();const preserved=tiles(),before=opened.length;
  const reordered=catalog(6);reordered.homes[0].devices=[...reordered.homes[0].devices].reverse().map((d,i)=>({...d,online:i%2===0}));
- viewer.updateAll(reordered);await wait();await wait();check('directory reordering and status changes preserve tile order and connections',tiles().every((tile,i)=>tile===preserved[i])&&opened.length===before&&tileNames()[0]===cameras[0].name);
+ reordered.deviceOrder=names.slice(0,6).reverse();
+ viewer.updateAll(reordered);await wait();await wait();
+ const positioned=tiles().sort((a,b)=>Number(a.style.order)-Number(b.style.order));
+ check('saved directory order moves the original tiles without reconnecting',positioned.every((tile,i)=>tile===preserved[5-i])&&opened.length===before);
  viewer.updateAll(catalog(5));await wait();await wait();
  // The current page contains the sole tail camera under both presets; only its grid size changes.
  right();value(4).click();await wait();await wait();next().click();await wait();await wait();
@@ -275,6 +278,83 @@ async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wa
   viewer.close();localStorage.removeItem(key);
  }
 }
+async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-wall').MonitorWall){
+ const center=(node:Element)=>{const {x,y,width,height}=node.getBoundingClientRect();return {clientX:x+width/2,clientY:y+height/2};};
+ const pointer=(node:EventTarget,type:string,point:Element)=>node.dispatchEvent(new PointerEvent(type,
+  {pointerId:42,pointerType:'mouse',isPrimary:true,button:0,bubbles:true,cancelable:true,...center(point)}));
+ const hold=()=>new Promise(resolve=>setTimeout(resolve,305));
+ const cameras=['drag-a','drag-b','drag-c','drag-d'].map(id=>({...device(id),online:true}));
+ const snapshot={homeId:'reorder-home',generation:22,devices:cameras};
+ let created=0,stopped=0,saves=0,order=cameras.map(camera=>camera.did);
+ const viewer=new MonitorWall(()=>{},()=>{},{create:async()=>{created++;return 'fixture-order';},
+  read:async()=>cameras.map(({did})=>({did,revision:1,state:'connecting',events:[],
+   features:{qualities:[{id:'sd',label:'流畅',wireValue:1}],listen:false,talk:false,playback:false,lenses:did==='drag-a'?[{id:0,label:'主镜头'},{id:10,label:'副镜头'}]:[{id:0,label:'主镜头'}]}})),
+  retry:async()=>{},stop:async()=>{stopped++;}},'window');
+ const show=()=>viewer.update(snapshot,[],undefined,'mock-order-account',{ids:order,commit:(_before,after)=>{saves++;order=[...after];show();}});
+ root.replaceChildren(viewer.root);const grid=viewer.root.querySelector('.monitor-grid')!;
+ Object.defineProperty(grid,'moveBefore',{value:undefined});
+ viewer.setSplitLenses(true);show();
+ const tile=(id:string)=>grid.querySelector<HTMLElement>('.monitor-tile[data-did="'+id+'"]')!;
+ for(let i=0;i<50&&!grid.querySelector('.monitor-secondary-tile');i++)await wait();
+ await wait();
+ const a=tile('drag-a'),b=tile('drag-b'),c=tile('drag-c'),video=a.querySelector('video')!,secondary=grid.querySelector<HTMLElement>('.monitor-secondary-tile')!;
+ try{
+  check('reorder fixture has live mounted video nodes and the secondary lens',!!video&&!!secondary?.querySelector('video')&&created===1);
+  const secondaryVideo=secondary.querySelector('video')!;
+  pointer(secondary,'pointerdown',secondary);await hold();
+  const blank=grid.querySelector('.monitor-blank')!;
+  pointer(document,'pointermove',blank);pointer(document,'pointerup',blank);
+  check('a blank grid slot is ignored without saving',saves===0);
+  pointer(secondary,'pointerdown',secondary);await hold();
+  pointer(document,'pointermove',c);
+  check('holding the secondary lens lifts the pair together',a.dataset.monitorDragItem==='source'&&secondary.dataset.monitorDragItem==='source');
+  pointer(document,'pointerup',c);await wait();
+  const ordered=()=>[...grid.querySelectorAll<HTMLElement>('.monitor-tile')].sort((first,last)=>Number(first.style.order)-Number(last.style.order));
+  check('fallback sorts split coordinates by camera order with both halves adjacent',order.join()==='drag-b,drag-c,drag-a,drag-d'&&
+    ordered().map(node=>node.dataset.monitorOrderId).join()==='drag-b,drag-c,drag-a,drag-a,drag-d'&&
+    a.style.gridRowStart===secondary.style.gridRowStart&&Number(secondary.style.gridColumnStart)===Number(a.style.gridColumnStart)+1&&
+    b.style.gridRowStart==='1'&&b.style.gridColumnStart==='1');
+  check('drop preserves both videos and their aggregate connection',created===1&&stopped===0&&a.querySelector('video')===video&&
+    secondary.querySelector('video')===secondaryVideo&&tile('drag-b')===b&&saves===1);
+  pointer(b,'pointerdown',b);await hold();viewer.handleEscape();pointer(document,'pointerup',a);
+  check('Escape cancels the drag without saving',saves===1&&!grid.hasAttribute('data-monitor-dragging'));
+  pointer(a,'pointerdown',a);await hold();pointer(a,'lostpointercapture',a);
+  check('losing pointer capture restores the grid without saving',saves===1&&!grid.hasAttribute('data-monitor-dragging'));
+  const tool=a.querySelector('.monitor-tile-tools button')!;
+  pointer(tool,'pointerdown',a);await hold();pointer(document,'pointerup',b);
+  check('holding the camera toolbar does not start a tile drag',saves===1&&!grid.hasAttribute('data-monitor-dragging'));
+
+  b.focus();b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',altKey:true,bubbles:true,cancelable:true}));await wait();
+  check('keyboard order keeps focus and updates the existing grid',saves===2&&order[0]==='drag-c'&&document.activeElement===b&&created===1);
+  order=['drag-a','drag-b','drag-c','drag-d'];show();await wait();
+  check('external order reuses the same split nodes and connection',ordered()[0]===a&&ordered()[1]===secondary&&video.isConnected&&secondaryVideo.isConnected&&created===1&&stopped===0);
+ }finally{viewer.close();}
+
+ const orderedView=createSettingsViewState('monitor');
+ const local={...prefs,monitorAllHomes:false,monitor:{enabled:false,excludedDeviceIds:['drag-b']}};
+ const settingsCameras=cameras.slice(0,3);
+ let settingOrder=settingsCameras.map(camera=>camera.did),savedCount=0,toggles=0;
+ const settings=()=>root.replaceChildren(settingsPage({view:orderedView,homeAvailable:true,homeName:'排序夹具',
+  devices:settingsCameras,preferences:local,loading:false,pending:false,changed:settings,
+  back(){},retry(){},change(change){if(change.operation==='setMonitorExcluded')toggles++;},
+  artwork(){return document.createElement('span');},monitorOrder:{ids:settingOrder,enabled:true,mounted(){},ended(){},
+   commit(before,from,to){const after=[...before],first=after.indexOf(from),last=after.indexOf(to);after.splice(first,1);after.splice(last,0,from);
+    settingOrder=after;savedCount++;queueMicrotask(settings);}}}));
+ settings();await wait();
+ const row=(id:string)=>root.querySelector<HTMLElement>('.settings-monitor-device[data-monitor-order-id="'+id+'"]')!;
+ const first=row('drag-a'),last=row('drag-c');
+ pointer(first,'pointerdown',first);await hold();
+ pointer(document,'pointermove',last);pointer(document,'pointerup',last);
+ first.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
+ await wait();
+ check('settings drop changes position without activating the enclosing label',settingOrder.join()==='drag-b,drag-c,drag-a'&&savedCount===1&&toggles===0&&
+    row('drag-a').querySelector('input')!.checked&&!row('drag-b').querySelector('input')!.checked);
+ const checkbox=row('drag-a').querySelector('input')!;
+ pointer(checkbox,'pointerdown',checkbox);await hold();pointer(document,'pointerup',checkbox);checkbox.click();
+ check('holding and clicking the checkbox remains its normal action',toggles===1&&savedCount===1);
+ checkbox.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',altKey:true,cancelable:true,bubbles:true}));await wait();
+ check('settings supports keyboard reordering from a row checkbox',settingOrder.join()==='drag-b,drag-a,drag-c'&&savedCount===2);
+}
 async function run(packets:CameraEvent[]){
  render();check('scope defaults to current household',root.querySelector('[data-focus-key=monitor-all-homes]')?.getAttribute('aria-pressed')==='false');
  check('old household exclusions remain selected',root.querySelectorAll('.settings-monitor-device input:checked').length===1);
@@ -285,13 +365,13 @@ async function run(packets:CameraEvent[]){
  check('monitor title buttons are hidden on cold startup before loading the monitor wall',getComputedStyle(actions).display==='none'&&titlebar.querySelectorAll('.desktop-window-button').length===3);
  click('monitor-all-homes');await wait();await wait();
  check('selecting all homes loads metadata but never starts a stream',calls.every(c=>c.command==='catalog')&&!prefs.monitor!.enabled);
- check('all homes use continuous device rows without empty household headings',root.querySelectorAll('.settings-monitor-device').length===4&&!root.querySelector('.settings-monitor-home-title')&&!root.textContent!.includes('家庭 empty'));
- check('each subtitle includes its real home, room and online state',Array.from(root.querySelectorAll('.settings-monitor-device small')).map(n=>n.textContent).join('|')==='家庭 a 客厅 离线|家庭 a 客厅 离线|家庭 b 客厅 离线|家庭 b 客厅 离线');
+ check('all homes use continuous device rows without empty household headings',root.querySelectorAll('.settings-monitor-device').length===3&&!root.querySelector('.settings-monitor-home-title')&&!root.textContent!.includes('家庭 empty'));
+ check('each subtitle includes its real home, room and online state',Array.from(root.querySelectorAll('.settings-monitor-device small')).map(n=>n.textContent).join('|')==='家庭 a 客厅 离线|家庭 a 客厅 离线|家庭 b 客厅 离线');
  const separator=getComputedStyle(root.querySelectorAll('.settings-monitor-device')[1]),separatorWidth=parseFloat(separator.borderTopWidth);
  check('continuous rows retain the existing row separator',separator.borderTopStyle==='solid'&&separatorWidth>0&&separatorWidth<=1);
  check('existing device images are reused without mutating current-home metadata',root.querySelector<HTMLImageElement>('.settings-monitor-device img')?.src===existingArtwork&&catalog.data!.homes[0].devices.every(d=>!d.productIcon));
  check('another household uses its own camera model image without visiting its home',root.querySelector('[data-focus-key=monitor-device-b-three]')?.closest('label')?.querySelector<HTMLImageElement>('img')?.src===remoteArtwork);
- check('old home exclusions and duplicate memberships remain editable',root.querySelectorAll('.settings-monitor-device input').length===4&&root.querySelectorAll('.settings-monitor-device input:checked').length===3);
+ check('whole-home selections keep household exclusions and show each DID once',root.querySelectorAll('.settings-monitor-device input').length===3&&root.querySelectorAll('.settings-monitor-device input:checked').length===2);
  check('duplicate DID counted once, first selected permission retained',selectedMonitorMembers(catalog.data!).length===2&&selectedMonitorMembers(catalog.data!)[0].device.sharedReadOnly);
  click('monitor-device-b-three');await wait();await wait();check('cross-household selection saves to its actual home',saved.homes[1].excludedDeviceIds.includes('three'));
  click('monitor-all-homes');check('single-home scope does not replace exclusions',root.querySelectorAll('.settings-monitor-device input:checked').length===1);
@@ -356,12 +436,12 @@ async function run(packets:CameraEvent[]){
  check('page changes keep active recording sessions',pageButton(1).disabled&&pageOpens.length===1);
  recording=false;await new Promise(resolve=>setTimeout(resolve,180));pageButton(1).click();await wait();await wait();
  check('the last page reveals the already-connected camera without stopping the group',stopCount===0&&pageOpens.length===1&&lastPageTile.isConnected&&!lastPageTile.inert&&pageButton(1).disabled&&selectedMonitorMembers(many).length===5);
- current.close();await wait();localStorage.removeItem(presetKey);await checkPresets(MonitorWall);
+ current.close();await wait();localStorage.removeItem(presetKey);await checkPresets(MonitorWall);await checkMonitorReorder(MonitorWall);
  if(packets.length)await checkWarmPlayback(MonitorWall,packets);
  await checkAudio(MonitorWall);render();
  for(const h of catalog.data!.homes)h.excludedDeviceIds=h.devices.map(d=>d.did);render();check('all unselected disables monitor',root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled);
  view.category='application';render();click('app-start-home');const all=[...document.querySelectorAll<HTMLElement>('[role=option]')].find(n=>n.textContent==='全屋');check('startup includes all-household option',!!all);all!.click();await wait();await wait();check('startup target is explicit, without a virtual household ID',JSON.stringify(app.data!.settings.startupHome)===JSON.stringify({scope:'mock-account',allHomes:true}));
- document.documentElement.dataset.theme='dark';view.category='monitor';render();check('dark theme keeps flat all-home settings',root.querySelectorAll('.settings-monitor-device').length===4&&!root.querySelector('.settings-monitor-home-title'));
+ document.documentElement.dataset.theme='dark';view.category='monitor';render();check('dark theme keeps flat all-home settings',root.querySelectorAll('.settings-monitor-device').length===3&&!root.querySelector('.settings-monitor-home-title'));
  catalog.setAccount('other-account');render();check('account change removes old metadata',!catalog.data&&root.querySelector<HTMLButtonElement>('[data-focus-key=monitor-mode]')!.disabled);
  return{complete:true,mockOnly:true,physicalDeviceWrites:0,checks};
 }

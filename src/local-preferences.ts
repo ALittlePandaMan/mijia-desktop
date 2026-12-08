@@ -3,9 +3,13 @@ import { normalizeError } from './logic';
 import type { AppError, Device, HomeCardEntry, HomeSnapshot, Room } from './types';
 import type {SceneShortcutLayout} from './scene-shortcut-preferences';
 import {cardSize,type CardSize} from './card-size';
+import type {MonitorOrderUpdate} from './monitor-catalog';
 
 export interface LocalPreferences {
   monitorAllHomes?:boolean;
+  monitorDeviceOrder?:string[];
+  monitorOrderRevision?:number;
+  monitorOrderGeneration?:number;
   cameraGroupAllHomes?:boolean;
   homeMonitorHidden?:boolean;
   homeMonitorPosition?:number;
@@ -18,7 +22,7 @@ export interface LocalPreferences {
   homeHiddenDeviceIds: string[];
   roomOrders: Record<string, string[]>;
   routerCommonDevices?: Record<string, string[]>;
-  monitor?: {enabled:boolean;excludedDeviceIds:string[]};
+  monitor?: {enabled:boolean;excludedDeviceIds:string[];deviceOrder?:string[];orderRevision?:number};
   cameraPrimaryLenses?:Record<string,number>;
   sceneShortcuts?:Record<string,SceneShortcutLayout>;
 }
@@ -142,6 +146,15 @@ export class PreferenceOperations {
   constructor(private persist: (change: PreferenceChange) => Promise<LocalPreferences>, private changed: (change?:PreferenceChange) => void) {}
   get view(): LocalPreferences | undefined { return this.confirmed ? this.changes.reduce(projectPreferences, this.confirmed) : undefined; }
   get pendingCount(): number { return this.changes.length; }
+  adoptMonitorOrder(update:MonitorOrderUpdate,homeId:string|undefined):void {
+    const view=this.confirmed;
+    if(!view||view.monitorOrderGeneration!==update.generation)return;
+    if(update.homeId===null&&(view.monitorOrderRevision??0)<update.revision){
+      this.confirmed={...view,monitorDeviceOrder:update.deviceIds,monitorOrderRevision:update.revision};
+    }else if(update.homeId!==null&&update.homeId===homeId&&(view.monitor?.orderRevision??0)<update.revision){
+      this.confirmed={...view,monitor:{enabled:false,excludedDeviceIds:[],...view.monitor,deviceOrder:update.deviceIds,orderRevision:update.revision}};
+    }
+  }
   reset(view?: LocalPreferences): void { ++this.epoch; this.confirmed = view; this.changes = []; this.error = undefined; this.flushing = false; }
   change(change: PreferenceChange): void {
     if (!this.confirmed) return;
@@ -154,6 +167,16 @@ export class PreferenceOperations {
       try {
         const view = await this.persist(change);
         if (epoch !== this.epoch) return;
+        const current=this.confirmed;
+        if(current&&current.monitorOrderGeneration===view.monitorOrderGeneration){
+          if((current.monitorOrderRevision??0)>(view.monitorOrderRevision??0)){
+            view.monitorOrderRevision=current.monitorOrderRevision;view.monitorDeviceOrder=current.monitorDeviceOrder;
+          }
+          if(current.monitor&&(current.monitor.orderRevision??0)>(view.monitor?.orderRevision??0)){
+            view.monitor={enabled:false,excludedDeviceIds:[],...view.monitor,
+              deviceOrder:current.monitor.deviceOrder,orderRevision:current.monitor.orderRevision};
+          }
+        }
         this.confirmed = view;
       } catch (error) {
         if (epoch !== this.epoch) return;

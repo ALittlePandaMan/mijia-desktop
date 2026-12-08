@@ -92,7 +92,8 @@ export function monitorToolsActivity(tile:HTMLElement){
 }
 
 export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset):void {
- const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile:not([data-off-page])')];
+ const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile:not([data-off-page])')]
+  .sort((a,b)=>Number(a.style.order)-Number(b.style.order));
  const {columns,rows,cells}=monitorGridLayout(preset,tiles.map(tile=>tile.classList.contains('monitor-secondary-tile')));
  const bounds=wall.getBoundingClientRect(),horizontalGap=columns-1,verticalGap=rows-1;
  // A nearly 16:9 window can use the entire single cell, including frame rounding.

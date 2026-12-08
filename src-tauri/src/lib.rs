@@ -518,13 +518,46 @@ mod desktop {
         if DetachedMonitor::is_label(window.label()) {
             let runtime = app.state::<crate::app_runtime::Runtime>();
             let viewer = runtime.detached_monitor.viewer(window.label())?;
+            let mut order_home = viewer.order_home.lock().await;
             let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
             let mut view = Box::pin(state.monitor_catalog_for(force, home)).await?;
+            if home.is_none_or(|id| view.homes.iter().any(|member| member.home.id == id && member.error.is_none())) {
+                *order_home = Some(home.map(str::to_owned));
+            }
             view.all_homes = home.is_none();
             view.split_lenses = Some(runtime.settings.desktop_options().monitor_split_lenses);
             return Ok(view);
         }
         Box::pin(state.monitor_catalog_for(force, home_id.as_deref())).await
+    }
+    #[tauri::command]
+    async fn change_monitor_order(window: tauri::WebviewWindow, request: crate::monitor_catalog::OrderRequest) -> Result<crate::monitor_catalog::OrderUpdate> {
+        use tauri::Emitter;
+        let app = window.app_handle();
+        let state = media_state(app, window.label()).await?;
+        let runtime = app.state::<crate::app_runtime::Runtime>();
+        let update = if DetachedMonitor::is_label(window.label()) {
+            let viewer = runtime.detached_monitor.viewer(window.label())?;
+            let confirmed = viewer.order_home.lock().await;
+            if request.home_generation.is_some() || !viewer.allows_order_home(request.generation, &confirmed, request.home_id.as_deref()) {
+                return Err(crate::error::AppError::stale());
+            }
+            state.change_monitor_order(request).await?
+        } else {
+            state.change_monitor_order(request).await?
+        };
+        if update.saved {
+            let _ = app.emit_to("main", "desktop-monitor-order-changed", &update);
+            if let Some(label) = runtime.detached_monitor.label() {
+                if let Ok(viewer) = runtime.detached_monitor.viewer(&label) {
+                    let confirmed = viewer.order_home.lock().await;
+                    if viewer.allows_order_home(update.generation, &confirmed, update.home_id.as_deref()) {
+                        let _ = app.emit_to(&label, "desktop-monitor-order-changed", &update);
+                    }
+                }
+            }
+        }
+        Ok(update)
     }
     #[tauri::command]
     async fn change_monitor_selection(state:tauri::State<'_,AppState>,scope:String,home_id:String,did:String,excluded:bool)->Result<crate::monitor_catalog::View>{state.change_monitor_selection(scope,home_id,did,excluded).await}
@@ -1397,7 +1430,7 @@ mod desktop {
                 monitor_detail_command,
                 monitor_detail_microphone,
                 monitor_detail_close,
-                monitor_catalog, change_monitor_selection, create_monitor_all, read_monitor_all, retry_monitor_all, stop_monitor_all,
+                monitor_catalog, change_monitor_selection, change_monitor_order, create_monitor_all, read_monitor_all, retry_monitor_all, stop_monitor_all,
                 create_monitor,
                 read_monitor,
                 retry_monitor,

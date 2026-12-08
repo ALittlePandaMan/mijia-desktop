@@ -1,5 +1,6 @@
 import {describe,it,expect,vi} from 'vitest';
-import {cameraGroupMembers,MonitorCatalogController,selectedMonitorMembers,type MonitorCatalog} from './monitor-catalog';
+import {adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,MonitorCatalogController,monitorMembers,MonitorOrdering,orderMonitorIds,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderRequest,type MonitorOrderUpdate} from './monitor-catalog';
+import {PreferenceOperations} from './local-preferences';
 import type {Device,Home} from './types';
 const home=(id:string):Home=>({id,name:id,ownerId:'owner',rooms:[],shared:false});
 const device=(did:string,readOnly=false)=>({did,name:'同名摄像头',model:'test.camera.a',online:true,roomName:'客厅',sharedReadOnly:readOnly})as Device;
@@ -39,5 +40,81 @@ describe('whole-household monitor selection',()=>{
  });
  it('restores the saved selection after a failed save, and keeps partial-home errors',async()=>{
   const saved=fixture();saved.incomplete=true;saved.homes[1].error={message:'读取失败'};const state=new MonitorCatalogController(()=>{},{load:async()=>structuredClone(saved),change:async()=>{throw Error('disk');}});state.setAccount('account');await state.load();state.select('a','1',true);expect(selectedMonitorMembers(state.data!)).toEqual([]);await vi.waitFor(()=>expect(state.pending).toBe(0));expect(state.data?.homes[0].excludedDeviceIds).toEqual(['2']);expect(state.error).toContain('保存失败');expect(state.data?.incomplete).toBe(true);
+ });
+});
+
+describe('monitor order persistence',()=>{
+ it('mixes shared and ordinary cameras while preserving the selected route and single-home defaults',()=>{
+  const view=fixture();
+  view.homes.push({home:home('@shared'),devices:[device('shared',true)],excludedDeviceIds:[]});
+  view.deviceOrder=['shared','missing','3','1','3'];
+  expect(orderMonitorIds(['a','b','a','new'],['missing','b','b'])).toEqual(['b','a','new']);
+  expect(monitorMembers(view).map(member=>member.device.did)).toEqual(['shared','3','1','2']);
+  expect(monitorMembers(view,'a').map(member=>member.device.did)).toEqual(['1','2']);
+  view.homes[0].deviceOrder=['2','1'];
+  expect(monitorMembers(view,'a').map(member=>member.device.did)).toEqual(['2','1']);
+  view.homes[0].excludedDeviceIds.push('1');
+  expect(monitorMembers(view).find(member=>member.device.did==='1')?.home.id).toBe('b');
+ });
+
+ it('accepts a complete single household in a partial directory',()=>{
+  const view=fixture();view.incomplete=true;view.homes[1].error={message:'offline'};
+  expect(catalogOrderContext(view,null)).toBeUndefined();
+  expect(catalogOrderContext(view,'b')).toBeUndefined();
+  expect(catalogOrderContext(view,'a')?.deviceIds).toEqual(['1','2']);
+ });
+
+ it('preserves off-page and excluded slots and rolls back a write silently',async()=>{
+  const view=fixture();
+  view.homes.push({home:home('@shared'),devices:[device('4')],excludedDeviceIds:[]});
+  const write=deferred<MonitorOrderUpdate>(),save=vi.fn(()=>write.promise);
+  const controller=new MonitorOrdering(()=>{},()=>{},save);controller.account(view.scope);
+  const context=catalogOrderContext(view,null)!;
+  const pending=controller.reorder(context,['1','3'],['3','1']);
+  expect(controller.order(context)).toEqual(['3','2','1','4']);
+  expect(save.mock.calls).toHaveLength(1);
+  write.resolve({scope:view.scope,generation:view.generation,homeId:null,revision:1,deviceIds:['1','2','4','3'],saved:false});
+  await pending;
+  expect(controller.order(context)).toEqual(['1','2','4','3']);
+  const failed=new MonitorOrdering(()=>{},()=>{},async()=>{throw Error('disk');});
+  failed.account(view.scope);
+  await failed.reorder(context,['1','3'],['3','1']);
+  expect(failed.order(context)).toEqual(['1','2','3','4']);
+ });
+
+ it('advances preferences and catalog together across entries and ignores delayed replies',async()=>{
+  const view=fixture(),generation=view.generation,scope=view.scope;
+  const preferences=new PreferenceOperations(async()=>{throw Error('unused');},()=>{});
+  preferences.reset({monitorOrderGeneration:generation,hideOffline:false,dragLocked:false,splitSwitches:false,
+   hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}});
+  const reply=deferred<MonitorOrderUpdate>(),writes:MonitorOrderRequest[]=[];
+  const controller=new MonitorOrdering(()=>{},update=>{
+   adoptCatalogOrder(view,update);preferences.adoptMonitorOrder(update,'a');
+  },request=>{
+   writes.push(request);
+   return writes.length===1?reply.promise:Promise.resolve({...request,saved:true,revision:request.baseRevision+1});
+  });
+  controller.account(scope);
+  const first=controller.reorder(catalogOrderContext(view,'a')!,['1','2'],['2','1']);
+  controller.receive({scope,generation,homeId:'a',deviceIds:['2','1'],revision:2,saved:true});
+  reply.resolve({scope,generation,homeId:'a',deviceIds:['2','1'],revision:1,saved:true});
+  await first;
+  const p=preferences.view!.monitor!;
+  expect(p.orderRevision).toBe(2);expect(view.homes[0].orderRevision).toBe(2);
+  const fromPreferences=snapshotOrderContext(scope,generation,'a',4,view.homes[0].devices,p.deviceOrder,p.orderRevision)!;
+  await controller.reorder(fromPreferences,['2','1'],['1','2']);
+  await controller.reorder(catalogOrderContext(view,'a')!,['1','2'],['2','1']);
+  expect(writes.map(write=>write.baseRevision)).toEqual([0,2,3]);
+  expect(preferences.view!.monitor!.orderRevision).toBe(4);
+  const delayed=fixture();controller.reconcile(delayed);
+  expect(delayed.homes[0].deviceOrder).toEqual(['2','1']);
+  controller.reconcilePreferences(scope,{...preferences.view!,monitorDeviceOrder:['3','1','2'],monitorOrderRevision:8},'a',
+   update=>adoptCatalogOrder(view,update));
+  expect(catalogOrderContext(view,null)?.revision).toBe(8);
+  controller.receive({scope,generation,homeId:null,deviceIds:['1','2','3'],revision:7,saved:true});
+  expect(view.deviceOrder).toEqual(['3','1','2']);
+  controller.account('new-account');
+  controller.receive({scope,generation,homeId:'a',deviceIds:['1','2'],revision:9,saved:true});
+  expect(view.homes[0].orderRevision).toBe(4);
  });
 });

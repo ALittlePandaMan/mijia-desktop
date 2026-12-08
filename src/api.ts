@@ -85,6 +85,7 @@ export const api = {
   closeGalleryCamera:(galleryId:string)=>call<void>('camera_gallery_close',{galleryId}),
   galleryCameraLens:(context:DeviceContext,lensId?:number)=>call<number|null>('camera_gallery_lens',{...context,lensId}),
   monitorCatalog:(force=false,homeId?:string|null)=>call<import('./monitor-catalog').MonitorCatalog>('monitor_catalog',{force,homeId,allHomes:homeId===null}),
+  changeMonitorOrder:(request:import('./monitor-catalog').MonitorOrderRequest)=>call<import('./monitor-catalog').MonitorOrderUpdate>('change_monitor_order',{request}),
   changeMonitorSelection:(scope:string,homeId:string,did:string,excluded:boolean)=>call<import('./monitor-catalog').MonitorCatalog>('change_monitor_selection',{scope,homeId,did,excluded}),
   createMonitor:(c:import('./monitor').MonitorContext,dids:string[])=>c.allHomes
     ?call<string>('create_monitor_all',{generation:c.generation,dids,homeId:c.displayHomeId,allHomes:c.displayHomeId===undefined})

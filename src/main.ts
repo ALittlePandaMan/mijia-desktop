@@ -23,7 +23,8 @@ import {deviceArtwork as renderDeviceArtwork} from './ui/device-artwork';
 import {deviceUnavailableContent,deviceUnavailablePage} from './ui/device-unavailable';
 import type { DevicePresenterHost } from './ui/device-presenters';
 import {monitorEligible} from './monitor';
-import {MonitorCatalogController,cameraGroupMembers,readMonitorCatalog,selectedMonitorMembers,type MonitorCatalog} from './monitor-catalog';
+import {MonitorCatalogController,MonitorOrdering,adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,readMonitorCatalog,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderContext,type MonitorOrderUpdate} from './monitor-catalog';
+import type {MonitorReorder} from './ui/monitor-reorder';
 import {ApplicationSettingsController} from './ui/application-settings';
 import type {StartupMonitorTarget} from './application-settings';
 import {showAppUpdateResult} from './ui/app-update-result';
@@ -65,7 +66,7 @@ import {updateHomeShortcut} from './ui/home-shortcut';
 import type {HomeCardEntry,HomeCardIntent,HomeCardReport} from './types';
 import { icon, officialIcon } from './icons';
 import { orderedRooms, projectDeviceOrder, visibleHomeDevices } from './home-order';
-import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, PreferenceOperations, type PreferenceChange } from './local-preferences';
+import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, moveDeviceIds, PreferenceOperations, type PreferenceChange } from './local-preferences';
 import {createSettingsViewState,captureSettingsView,restoreSettingsView} from './ui/settings-view-state';
 import {isPeripheralCardId,PluginsController} from './plugins';
 import {peripheralRoomCards,peripheralModel,peripheralStage} from './ui/peripheral-room';
@@ -742,7 +743,9 @@ export class App {
   private detachedMonitor:string|null=null;
   private detachedMonitorRequest=0;
   private detachedMonitorBusy=false;
-  private monitorCatalog=new MonitorCatalogController(()=>this.monitorCatalogChanged());
+  private monitorOrdering=new MonitorOrdering(()=>this.monitorCatalogChanged(),update=>this.adoptMonitorOrder(update));
+  private monitorCatalog=new MonitorCatalogController(()=>this.monitorCatalogChanged(),undefined,view=>this.monitorOrdering.reconcile(view));
+  private monitorSettingsReorder?:MonitorReorder;
   private monitorExitLatch=false;
   private monitorMinimized=false;
   private monitorWall?:MonitorWall;
@@ -823,6 +826,7 @@ export class App {
         listen('application-settings-changed',()=>{void this.application.load();}),
         listen('desktop-session-expired',()=>{void this.verifySessionExpiry();}),
         listen('desktop-monitor-window-changed',()=>{void this.refreshDetachedMonitor();}),
+        listen<MonitorOrderUpdate>('desktop-monitor-order-changed',({payload})=>this.monitorOrdering.receive(payload)),
         listenResourceState('main',state=>this.acceptResourceState(state)),
         listen<import('./application-settings').AppUpdateStatus>('desktop-update-state',event=>{this.application.acceptUpdate(event.payload,this.settingsOpen);}),
       ]);
@@ -842,7 +846,7 @@ export class App {
     const applyDeferredUpdates=()=>{if(this.resourceInventoryPending||this.settingsRefreshPending||this.resourceRenderPending||this.peripheralChangesPending)queueMicrotask(()=>this.applyDeferredUpdates());};
     for(const event of ['focusout','pointerup','pointercancel','click','keyup'])
       this.root.addEventListener(event,applyDeferredUpdates,{signal:this.lifetime.signal});
-    document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
+    document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorSettingsReorder?.cancel()){event.preventDefault();event.stopImmediatePropagation();return;}if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.cancelOrderGesture()||this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
     window.addEventListener('resize',()=>{this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);},{signal:this.lifetime.signal});
     document.addEventListener('click',event=>{
       const target=event.target;if(!(target instanceof Element))return;
@@ -1185,6 +1189,11 @@ export class App {
 
   private render(deviceOnly=false): void {
     if(this.disposed)return;
+    if(this.monitorSettingsReorder?.active&&this.settingsOpen&&this.settingsView.category==='monitor'){
+      this.settingsRefreshPending=true;return;
+    }
+    this.monitorSettingsReorder?.cancel();
+    this.monitorSettingsReorder=undefined;
     if(this.settingsOpen&&this.settingsView.category==='plugins'&&this.root.querySelector('.plugin-room-select[aria-expanded="true"]')){
       this.settingsRefreshPending=true;return;
     }
@@ -1197,7 +1206,7 @@ export class App {
     captureSettingsView(this.root,this.settingsView);
     this.syncPluginView();
     if(this.settingsOpen)this.settingsRefreshPending=false;
-    this.monitorCatalog.setAccount(this.session?.loggedIn?this.application.data?.scope??null:null);
+    this.syncMonitorOrderAccount();
     this.refreshGalleryDirectory();
     if(this.cameraGallery){
       if(this.session?.loggedIn&&this.snapshot&&!this.context&&!this.settingsOpen&&!this.accountOpen&&!this.monitorRunning){
@@ -1218,8 +1227,9 @@ export class App {
       const homeId=this.monitorHome?this.monitorHome.id:catalog?null:this.snapshot.homeId;
       const localAccount=this.session.userId?JSON.stringify([this.session.region,this.session.userId]):undefined;
       this.monitorWall.setSplitLenses(this.application.data?.desktopOptions.monitorSplitLenses===true);
-      if(catalog)this.monitorWall.updateAll(catalog,homeId??undefined,homeId===null?catalog.scope:localAccount);
-      else this.monitorWall.update(this.snapshot,monitor?.excludedDeviceIds??[],undefined,localAccount);
+      const ordering=this.wallOrdering(catalog?catalogOrderContext(catalog,homeId):this.currentMonitorOrder());
+      if(catalog)this.monitorWall.updateAll(catalog,homeId??undefined,homeId===null?catalog.scope:localAccount,ordering);
+      else this.monitorWall.update(this.snapshot,monitor?.excludedDeviceIds??[],undefined,localAccount,ordering);
       this.monitorWall.setHomeChoices(this.homes,homeId,this.monitorAllActive,
         id=>{void this.switchMonitorHome(id);},this.monitorHomeSwitching);
       return;
@@ -1690,18 +1700,62 @@ export class App {
   }
 
   private settingsEditing():boolean{
-    return hasOpenDropdown()||!!document.activeElement?.closest('.settings-page input:not([type=checkbox])');
+    return !!this.monitorSettingsReorder?.active||hasOpenDropdown()||!!document.activeElement?.closest('.settings-page input:not([type=checkbox])');
   }
 
   private applicationChanged():void{
     if(this.disposed)return;
-    this.monitorCatalog.setAccount(this.session?.loggedIn?this.application.data?.scope??null:null);
+    this.syncMonitorOrderAccount();
     if(this.monitorWall?.active)this.monitorWall.setSplitLenses(this.application.data?.desktopOptions.monitorSplitLenses===true);
     if(!this.settingsOpen)return;
     this.settingsRefreshPending=true;
     this.applyDeferredUpdates();
   }
 
+  private syncMonitorOrderAccount():void{
+    const scope=this.session?.loggedIn?this.application.data?.scope??undefined:undefined;
+    this.monitorOrdering.account(scope);this.monitorCatalog.setAccount(scope??null);
+    const preferences=this.preferences.view;
+    if(scope&&preferences)this.monitorOrdering.reconcilePreferences(scope,preferences,this.snapshot?.homeId,
+      update=>this.adoptMonitorOrder(update));
+  }
+  private adoptMonitorOrder(update:MonitorOrderUpdate):void{
+    this.preferences.adoptMonitorOrder(update,this.snapshot?.homeId);
+    adoptCatalogOrder(this.monitorCatalog.data,update);
+    adoptCatalogOrder(this.monitorHome?.catalog,update);
+  }
+  private currentMonitorOrder():MonitorOrderContext|undefined{
+    const snapshot=this.snapshot,preferences=this.preferences.view;
+    if(!snapshot||!preferences)return;
+    return snapshotOrderContext(this.application.data?.scope??undefined,preferences.monitorOrderGeneration,snapshot.homeId,
+      snapshot.generation,snapshot.devices,preferences.monitor?.deviceOrder,preferences.monitor?.orderRevision);
+  }
+  private settingsMonitorOrder():MonitorOrderContext|undefined{
+    if(!this.preferences.view?.monitorAllHomes)return this.currentMonitorOrder();
+    const catalog=this.monitorCatalog.data;
+    return catalog?catalogOrderContext(catalog,null):undefined;
+  }
+  private wallOrdering(context:MonitorOrderContext|undefined){
+    if(!context)return;
+    return {ids:this.monitorOrdering.order(context),commit:this.monitorOrdering.busy(context)?undefined:
+      (before:readonly string[],after:readonly string[])=>{void this.monitorOrdering.reorder(context,before,after);}};
+  }
+  private monitorSettingsSorting(){
+    const current=this.settingsMonitorOrder();
+    if(!current)return;
+    return {ids:this.monitorOrdering.order(current),enabled:!this.monitorOrdering.busy(current),
+      mounted:(gesture:MonitorReorder)=>{this.monitorSettingsReorder=gesture;},
+      ended:()=>{if(this.settingsRefreshPending)queueMicrotask(()=>this.applyDeferredUpdates());},
+      commit:(before:readonly string[],from:string,to:string)=>{
+        const latest=this.settingsMonitorOrder();
+        if(!latest||latest.scope!==current.scope||latest.generation!==current.generation||
+          latest.homeId!==current.homeId||latest.homeGeneration!==current.homeGeneration)return;
+        const ids=this.monitorOrdering.order(latest),original=new Set(before);
+        if(ids.length!==original.size||ids.some(id=>!original.has(id)))return;
+        const next=moveDeviceIds(ids,from,to);
+        if(next)void this.monitorOrdering.reorder(latest,ids,next);
+      }};
+  }
   private monitorCatalogChanged():void{
     if(this.cameraGallery||this.monitorWall?.active){this.render();return;}
     if(this.settingsOpen&&this.settingsView.category==='monitor'){
@@ -2020,7 +2074,7 @@ export class App {
     const orderKey=roomTabOrderKey(this.session,this.selectedHomeId);
     if(this.settingsOpen){
       if(!settingsRenderer)return this.pendingSettingsPage();
-      return settingsRenderer.settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable:!!this.session?.loggedIn&&!!this.selectedHomeId,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,preferences:this.preferences.view?{...this.preferences.view,monitor:{enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading:this.preferencesLoading,pending:this.preferences.pendingCount>0,error:this.preferencesError??this.preferences.error,
+      return settingsRenderer.settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable:!!this.session?.loggedIn&&!!this.selectedHomeId,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,monitorOrder:this.settingsView.category==='monitor'?this.monitorSettingsSorting():undefined,preferences:this.preferences.view?{...this.preferences.view,monitor:{...this.preferences.view.monitor,enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading:this.preferencesLoading,pending:this.preferences.pendingCount>0,error:this.preferencesError??this.preferences.error,
       hiddenRooms:this.settingsView.category==='hidden'?this.hiddenRooms(orderKey):undefined,restoreRoom:id=>this.setRoomHidden(orderKey,id,false),
       monitorWindow:this.application.data?{separate:this.application.data.desktopOptions.monitorSeparateWindow,
         splitLenses:this.application.data.desktopOptions.monitorSplitLenses,opening:this.detachedMonitorBusy,saving:this.application.saving,
@@ -2140,6 +2194,7 @@ export class App {
     return backdrop;
   }
   private resetLocalView(preserveSettings=false):void{
+    this.monitorSettingsReorder?.cancel();this.monitorSettingsReorder=undefined;
     this.closeDeviceMenu();
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
     this.cameraGallery?.dispose();this.cameraGallery=undefined;
@@ -2336,7 +2391,7 @@ export class App {
       if(target&&(await this.launchDetachedMonitor(target,explicitTarget))!=='unavailable')return;
       if(!current())return;
     }
-    if(allHomes){this.monitorCatalog.setAccount(this.application.data?.scope??null);await this.monitorCatalog.load();if(epoch!==this.monitorStartEpoch)return;if(!this.monitorCatalog.data||!selectedMonitorMembers(this.monitorCatalog.data).length)return;}
+    if(allHomes){this.syncMonitorOrderAccount();await this.monitorCatalog.load();if(epoch!==this.monitorStartEpoch)return;if(!this.monitorCatalog.data||!selectedMonitorMembers(this.monitorCatalog.data).length)return;}
     else if(!this.preferences.view||!this.snapshot?.devices.some(d=>monitorEligible(d)&&!this.preferences.view?.monitor?.excludedDeviceIds.includes(d.did)))return;
     if(!current())return;
     try{this.monitorModule??=await import('./ui/monitor-wall');}catch{if(epoch===this.monitorStartEpoch){this.uiNotice={tone:'error',title:'监控暂时无法加载，请重试。'};this.render();}return;}
@@ -2367,7 +2422,7 @@ export class App {
     this.monitorHomeSwitching=true;this.render();
     try{
       const catalog=await readMonitorCatalog(false,homeId??undefined);
-      if(current()&&wall.canSwitchHome&&catalog.scope===account)this.monitorHome={id:homeId,catalog};
+      if(current()&&wall.canSwitchHome&&catalog.scope===account&&this.monitorOrdering.reconcile(catalog))this.monitorHome={id:homeId,catalog};
     }catch(error){
       if(!current())return;
       const failure=normalizeError(error);

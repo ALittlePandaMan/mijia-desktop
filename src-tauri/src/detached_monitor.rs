@@ -17,14 +17,24 @@ pub(crate) struct Viewer {
     label: String,
     home_id: Option<String>,
     account_epoch: u64,
+    pub(crate) order_home: tokio::sync::Mutex<Option<Option<String>>>,
     alive: Arc<AtomicBool>,
     state: Arc<AppState>,
 }
 
 impl Viewer {
+    pub(crate) fn allows_order_home(&self, generation: u64, confirmed: &Option<Option<String>>, requested: Option<&str>) -> bool {
+        self.account_epoch == generation && self.alive.load(Ordering::Acquire)
+            && order_scope_allowed(self.home_id.as_deref(), confirmed.as_ref().map(|id| id.as_deref()), requested)
+    }
+
     pub(crate) fn catalog_home<'a>(&'a self, requested: Option<&'a str>, all_homes: bool) -> Option<&'a str> {
         if all_homes { requested } else { requested.or(self.home_id.as_deref()) }
     }
+}
+
+fn order_scope_allowed(started_home: Option<&str>, confirmed: Option<Option<&str>>, requested: Option<&str>) -> bool {
+    confirmed == Some(requested) && (started_home.is_none() || requested.is_some())
 }
 
 #[derive(Default)]
@@ -147,6 +157,7 @@ impl DetachedMonitor {
             label: label.clone(),
             home_id,
             account_epoch,
+            order_home: tokio::sync::Mutex::new(None),
             alive,
             state: Arc::new(state),
         });
@@ -334,7 +345,7 @@ pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generatio
 // The separate page has no ordinary account, device, desktop-card or update IPC.
 fn allows(command: &str) -> bool {
     matches!(command,
-        "desktop_resource_snapshot" | "monitor_catalog" | "create_monitor_all" |
+        "desktop_resource_snapshot" | "monitor_catalog" | "change_monitor_order" | "create_monitor_all" |
         "read_monitor_all" | "retry_monitor_all" | "stop_monitor_all" |
         "monitor_detail_open" | "monitor_detail_command" | "monitor_detail_microphone" |
         "monitor_detail_close" | "monitor_command" | "monitor_screenshot" |
@@ -359,10 +370,19 @@ pub(crate) fn guard(
 
 #[cfg(test)]
 mod tests {
-    use super::allows;
+    use super::{allows, order_scope_allowed};
+    #[test]
+    fn order_permission_tracks_the_confirmed_view_without_expanding_a_single_home_launch() {
+        assert!(!order_scope_allowed(Some("a"), None, Some("a")));
+        assert!(order_scope_allowed(Some("a"), Some(Some("b")), Some("b")));
+        assert!(!order_scope_allowed(Some("a"), Some(Some("b")), Some("a")));
+        assert!(!order_scope_allowed(Some("a"), Some(None), None));
+        assert!(order_scope_allowed(None, Some(None), None));
+        assert!(!order_scope_allowed(None, Some(Some("b")), None));
+    }
     #[test]
     fn only_scoped_monitor_and_media_commands_are_admitted() {
-        for command in ["monitor_catalog", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
+        for command in ["monitor_catalog", "change_monitor_order", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
             assert!(allows(command));
         }
         for command in ["select_home", "logout", "set_property", "start_camera", "application_settings",

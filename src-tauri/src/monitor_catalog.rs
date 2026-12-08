@@ -5,6 +5,9 @@ use crate::{
     models::{Device, Home},
 };
 use serde::Serialize;
+#[cfg(feature = "desktop")]
+use serde::Deserialize;
+use std::collections::{HashSet, VecDeque};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -17,6 +20,8 @@ pub struct Household {
     pub home: Home,
     pub devices: Vec<Device>,
     pub excluded_device_ids: Vec<String>,
+    pub device_order: Vec<String>,
+    pub order_revision: u64,
     pub error: Option<AppError>,
 }
 #[derive(Serialize)]
@@ -25,6 +30,8 @@ pub struct View {
     pub scope: String,
     pub generation: u64,
     pub all_homes: bool,
+    pub device_order: Vec<String>,
+    pub order_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_lenses: Option<bool>,
     pub homes: Vec<Household>,
@@ -42,6 +49,29 @@ impl View {
             .ok_or_else(AppError::stale)
     }
 }
+#[cfg(feature = "desktop")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrderRequest {
+    pub scope: String,
+    pub generation: u64,
+    pub home_id: Option<String>,
+    pub home_generation: Option<u64>,
+    pub device_ids: Vec<String>,
+    pub base_revision: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderUpdate {
+    pub scope: String,
+    pub generation: u64,
+    pub home_id: Option<String>,
+    pub device_ids: Vec<String>,
+    pub revision: u64,
+    pub saved: bool,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HomeChoice {
@@ -58,7 +88,7 @@ pub(crate) struct Directory {
 }
 #[derive(Default)]
 pub struct Catalog {
-    cache: Mutex<Option<(String, Instant, Directory)>>,
+    cache: Mutex<VecDeque<(String, Instant, Directory)>>,
     flight: Mutex<()>,
 }
 impl Catalog {
@@ -71,6 +101,13 @@ impl Catalog {
     ) -> Result<Directory> {
         self.cached(key, force, || fetch(cloud, home_id)).await
     }
+    pub(crate) async fn order_ids(&self, key: &str, home_id: Option<&str>) -> Result<HashSet<String>> {
+        let cache = self.cache.lock().await;
+        let directory = cache.iter().find(|(stored, _, _)| stored == key)
+            .map(|(_, _, directory)| directory).ok_or_else(AppError::stale)?;
+        order_ids(&directory.homes, home_id)
+    }
+
     async fn cached<F, Fut>(&self, key: String, force: bool, fetch: F) -> Result<Directory>
     where
         F: FnOnce() -> Fut,
@@ -78,19 +115,30 @@ impl Catalog {
     {
         let requested = Instant::now();
         let _flight = self.flight.lock().await;
-        if let Some((stored, at, homes)) = self.cache.lock().await.as_ref() {
-            if stored == &key
-                && at.elapsed() < Duration::from_secs(300)
-                && (!force || *at >= requested)
-            {
-                return Ok(homes.clone());
-            }
+        if let Some((_, _, homes)) = self.cache.lock().await.iter().find(|(stored, at, _)| {
+            stored == &key && at.elapsed() < Duration::from_secs(300) && (!force || *at >= requested)
+        }) {
+            return Ok(homes.clone());
         }
         let homes = fetch().await?;
-        *self.cache.lock().await = Some((key, Instant::now(), homes.clone()));
+        let mut cache = self.cache.lock().await;
+        cache.retain(|(stored, _, _)| stored != &key);
+        cache.push_front((key, Instant::now(), homes.clone()));
+        cache.truncate(4);
         Ok(homes)
     }
 }
+fn order_ids(homes: &[Household], home_id: Option<&str>) -> Result<HashSet<String>> {
+    if let Some(id) = home_id {
+        let home = homes.iter().find(|home| home.home.id == id && home.error.is_none()).ok_or_else(AppError::stale)?;
+        return Ok(home.devices.iter().filter(|d| crate::monitor::eligible(d)).map(|d| d.did.clone()).collect());
+    }
+    if homes.iter().any(|home| home.error.is_some()) {
+        return Err(AppError::stale());
+    }
+    Ok(homes.iter().flat_map(|home| &home.devices).filter(|d| crate::monitor::eligible(d)).map(|d| d.did.clone()).collect())
+}
+
 async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
     let mut homes = cloud.homes().await?;
     let choices = homes.iter().map(|home| HomeChoice {
@@ -159,7 +207,7 @@ where
                     home,
                     devices,
                     error,
-                    excluded_device_ids: vec![],
+                    excluded_device_ids: vec![], device_order: vec![], order_revision: 0,
                 },
             ));
         }
@@ -222,10 +270,10 @@ mod tests {
         let mut shared = device("c");
         shared.shared_read_only = true;
         let view = View {
-            scope: "account".into(), generation: 7, all_homes: false, split_lenses: None, incomplete: true,
+            scope: "account".into(), generation: 7, all_homes: false, device_order: vec![], order_revision: 0, split_lenses: None, incomplete: true,
             available_homes: vec![], homes: vec![
-                Household { home: home("one"), devices: vec![shared], excluded_device_ids: vec!["c".into()], error: None },
-                Household { home: home("two"), devices: vec![device("other")], excluded_device_ids: vec![], error: Some(AppError::stale()) },
+                Household { home: home("one"), devices: vec![shared], excluded_device_ids: vec!["c".into()], device_order: vec![], order_revision: 0, error: None },
+                Household { home: home("two"), devices: vec![device("other")], excluded_device_ids: vec![], device_order: vec![], order_revision: 0, error: Some(AppError::stale()) },
             ],
         };
         assert!(view.camera_member("account", 7, "one", "c").unwrap().1.shared_read_only);
@@ -241,15 +289,15 @@ mod tests {
         let homes = vec![
             Household {
                 home: home("shared-home"), devices: vec![shared, device("excluded")],
-                excluded_device_ids: vec!["excluded".into()], error: None,
+                excluded_device_ids: vec!["excluded".into()], device_order: vec![], order_revision: 0, error: None,
             },
             Household {
                 home: home("other-home"), devices: vec![device("shared"), device("other"), device("unselected")],
-                excluded_device_ids: vec![], error: None,
+                excluded_device_ids: vec![], device_order: vec![], order_revision: 0, error: None,
             },
             Household {
                 home: home("missing-home"), devices: vec![device("unavailable")],
-                excluded_device_ids: vec![], error: Some(AppError::stale()),
+                excluded_device_ids: vec![], device_order: vec![], order_revision: 0, error: Some(AppError::stale()),
             },
         ];
         let members = selected_devices(&homes, &["other".into(), "shared".into()]).unwrap();
@@ -267,7 +315,7 @@ mod tests {
         let homes = [Household {
             home: home("test"),
             devices: ids.iter().map(|id| device(id)).collect(),
-            excluded_device_ids: vec![],
+            excluded_device_ids: vec![], device_order: vec![], order_revision: 0,
             error: None,
         }];
         assert!(crate::monitor::valid_selection(&ids));
@@ -322,13 +370,13 @@ mod tests {
             Household {
                 home: home("a"),
                 devices: vec![first],
-                excluded_device_ids: vec![],
+                excluded_device_ids: vec![], device_order: vec![], order_revision: 0,
                 error: None,
             },
             Household {
                 home: home("b"),
                 devices: vec![device("same")],
-                excluded_device_ids: vec![],
+                excluded_device_ids: vec![], device_order: vec![], order_revision: 0,
                 error: None,
             },
         ];

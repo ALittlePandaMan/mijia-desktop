@@ -23,6 +23,11 @@ const secondaryPackets=secondaryPath?cameraPackets(await fs.readFile(secondaryPa
 function monitorFixture(label) {
  const main=label==='main',widget=label.startsWith('widget-'),scope='monitor-fixture-account';
  const search=new URLSearchParams(location.search);
+ const orderTest=search.has('order-test'),orderKey='mijia-monitor-order-browser-fixture';
+ const orderChannel=orderTest?new BroadcastChannel(orderKey):undefined;
+ // The two pages model two visible native windows, even when Chrome backgrounds a tab.
+ if(orderTest)Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+ const readOrder=()=>JSON.parse(localStorage.getItem(orderKey)??'{"deviceIds":[],"revision":0}');
  const bootKey='fixture-monitor-boot:'+ (search.get('process')??'default');
  let startupTicket=null;
  const homes=['a','b','empty'].map(id=>({id,name:'测试家庭 '+id,rooms:[],ownerId:'mock',shared:false}));
@@ -39,6 +44,7 @@ function monitorFixture(label) {
   for(const id of listeners.get(event)??[])callbacks.get(id)?.({event,id,payload});
  }};
  const callbacks=new Map(),listeners=new Map(),gallery=new Map();
+ if(orderChannel)orderChannel.onmessage=({data})=>fixture.emit('desktop-monitor-order-changed',data);
  let cameraGroupAllHomes=false;
  let nextCallback=0,generation=0,home='a',group=0;
  let roster=[];
@@ -60,10 +66,23 @@ function monitorFixture(label) {
    if(command==='plugin:event|unlisten'||command.startsWith('plugin:window|'))return false;
    if(command==='desktop_resource_snapshot')return {version:1,revision:1,visible:true,monitorBackground:false};
    if(command==='monitor_catalog'){
-    const target=args.homeId??(main||args.allHomes?null:'a');
+    const target=args.homeId??(main||args.allHomes||orderTest?null:'a');
     const missingB=!!(main&&target===null&&fixture.missingB);
-    return {scope,generation:55,allHomes:target===null,splitLenses:desk.monitorSplitLenses,incomplete:missingB,availableHomes:homes,
+    const {deviceIds,revision}=orderTest?readOrder():{deviceIds:[],revision:0};
+    return {scope,generation:55,allHomes:target===null,deviceOrder:deviceIds,orderRevision:revision,splitLenses:desk.monitorSplitLenses,incomplete:missingB,availableHomes:homes,
      homes:homes.filter(h=>target===null||h.id===target).map(home=>({home,devices:home.id==='empty'?[]:[device(home.id)],excludedDeviceIds:fixture.excludeB&&home.id==='b'?['camera-b']:[],error:missingB&&home.id==='b'?{message:'offline fixture'}:null}))};
+   }
+   if(command==='change_monitor_order'&&orderChannel){
+    const intent=args.request,stored=readOrder();
+    if(intent.scope!==scope||intent.generation!==55||intent.homeId!==null||
+       [...intent.deviceIds].sort().join()!=='camera-a,camera-b')throw Error('Wrong monitor order scope');
+    const update={scope,generation:55,homeId:null,...stored,saved:false};
+    if(intent.baseRevision!==stored.revision)return update;
+    if(fixture.orderWriteFails)throw Error('Mock disk write failure');
+    Object.assign(update,{deviceIds:intent.deviceIds,revision:stored.revision+1,saved:true});
+    localStorage.setItem(orderKey,JSON.stringify(update));
+    fixture.emit('desktop-monitor-order-changed',update);orderChannel.postMessage(update);
+    return update;
    }
    if(command==='create_monitor_all'||command==='create_monitor'){
     const target=args.homeId??(main||args.allHomes?null:'a');
@@ -153,6 +172,11 @@ function monitorFixture(label) {
       if(args.change?.operation==='setCardLayout'){
        view.roomOrders[args.change.roomId]=args.change.deviceIds;
        if(args.change.homeMonitorPosition!==undefined)view.homeMonitorPosition=args.change.homeMonitorPosition;
+      }
+      if(orderTest){
+       const {deviceIds,revision}=readOrder();
+       return structuredClone({...view,cameraGroupAllHomes,monitorAllHomes:true,monitorOrderGeneration:55,
+        monitorDeviceOrder:deviceIds,monitorOrderRevision:revision});
       }
       return structuredClone({...view,cameraGroupAllHomes});
      }
@@ -1441,6 +1465,47 @@ async function checkWindows(checks){
    &&!document.querySelector('.camera-gallery,.device-context-menu')
    &&!calls.some(c=>c.args.change?.operation==='setMonitorAllHomes');
  })()`);
+ await client.evaluate('localStorage.removeItem("mijia-monitor-order-browser-fixture")');
+ await client.call('Page.navigate',{url:address+'/?order-test'});
+ await until(client,'!!document.querySelector(".home-account")');
+ await openSettings();
+ const settingsOrder='[...document.querySelectorAll(".settings-monitor-device")].map(row=>row.dataset.monitorOrderId).join()';
+ const wallOrder='[...document.querySelectorAll(".monitor-tile:not(.monitor-secondary-tile)")].sort((a,b)=>Number(a.style.order)-Number(b.style.order)).map(tile=>tile.dataset.did).join()';
+ await until(client,settingsOrder+'==="camera-a,camera-b"');
+ const {targetId:orderTab}=await client.call('Target.createTarget',{url:'about:blank'});
+ const orderWindow=await connect((await pages(9444)).find(page=>page.id===orderTab));
+ const alt=(peer,selector,key)=>peer.evaluate(`(() => {
+  const node=document.querySelector(${JSON.stringify(selector)});node.focus();
+  node.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,key:${JSON.stringify(key)},bubbles:true,cancelable:true}));
+ })()`);
+ try{
+  await orderWindow.call('Page.enable');
+  await prepare(orderWindow,'monitor-order-fixture');
+  await orderWindow.call('Page.navigate',{url:address+'/monitor.html?order-test'});
+  await until(orderWindow,wallOrder+'==="camera-a,camera-b"');
+  await orderWindow.evaluate('window.orderedVideo=document.querySelector("[data-did=camera-a] video")');
+  await alt(client,'[data-monitor-order-id=camera-a] input','ArrowDown');
+  await until(orderWindow,wallOrder+'==="camera-b,camera-a"');
+  await check('a settings reorder updates the independent monitor without replacing its video',orderWindow,
+   'orderedVideo===document.querySelector("[data-did=camera-a] video")&&monitorFixture.calls.filter(c=>c.command==="create_monitor_all").length===1&&!monitorFixture.calls.some(c=>c.command==="stop_monitor_all")');
+  await alt(orderWindow,'[data-did=camera-b]','ArrowRight');
+  await until(client,settingsOrder+'==="camera-a,camera-b"');
+  await check('the independent monitor uses the settings confirmation revision',orderWindow,
+   'monitorFixture.calls.find(c=>c.command==="change_monitor_order").args.request.baseRevision===1');
+  await alt(client,'[data-monitor-order-id=camera-a] input','ArrowDown');
+  await until(orderWindow,wallOrder+'==="camera-b,camera-a"');
+  await check('settings uses the revision broadcast in the other direction',client,
+   'monitorFixture.calls.filter(c=>c.command==="change_monitor_order").map(c=>c.args.request.baseRevision).join()==="0,2"');
+  await client.evaluate('monitorFixture.orderWriteFails=true');
+  await alt(client,'[data-monitor-order-id=camera-b] input','ArrowDown');
+  await until(client,settingsOrder+'==="camera-b,camera-a"&&monitorFixture.calls.filter(c=>c.command==="change_monitor_order").length===3');
+  await check('a failed order save silently returns to the cross-window committed order',client,
+   '!document.querySelector(".settings-error,.toast")&&'+settingsOrder+'==="camera-b,camera-a"');
+ }finally{
+  orderWindow.close();await client.call('Target.closeTarget',{targetId:orderTab});
+  await client.evaluate('localStorage.removeItem("mijia-monitor-order-browser-fixture")');
+ }
+
 }
 
 function cameraOverlayFades(setHover) {

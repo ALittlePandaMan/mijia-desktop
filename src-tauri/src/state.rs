@@ -840,7 +840,10 @@ impl AppState {
         {
             return Err(AppError::stale());
         }
-        result
+        result.map(|mut view| {
+            view.monitor_order_generation = inner.auth_version;
+            view
+        })
     }
     pub async fn list_homes(&self) -> Result<Vec<Home>> {
         let cloud = self.cloud().await?;

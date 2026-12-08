@@ -12,6 +12,7 @@ use std::{
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IDS: usize = 10000;
+const MAX_MONITOR_ORDER_REVISION: u64 = (1u64 << 53) - 1;
 
 #[derive(
     Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
@@ -29,6 +30,10 @@ pub enum CardSize {
 pub struct MonitorPreferences {
     pub enabled: bool,
     pub excluded_device_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub order_revision: u64,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,6 +47,12 @@ pub struct SceneShortcutLayout {
 pub struct PreferenceView {
     #[serde(default)]
     pub monitor_all_homes: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monitor_device_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub monitor_order_revision: u64,
+    #[serde(default)]
+    pub monitor_order_generation: u64,
     #[serde(default)]
     pub camera_group_all_homes: bool,
     #[serde(default)]
@@ -208,6 +219,10 @@ impl HomePreferences {
 struct Document {
     #[serde(default)]
     monitor_all_homes: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    monitor_device_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    monitor_order_revision: u64,
     #[serde(default)]
     camera_group_all_homes: bool,
     // Read old settings without retaining the retired mode on the next save.
@@ -235,6 +250,8 @@ impl PreferenceStore {
             .join("preferences-v1"),
         })
     }
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn test_directory(directory: PathBuf) -> Self { Self { directory } }
     pub fn scope(user: &str, region: &str) -> String {
         let mut digest = Sha256::new();
         digest.update(b"mijia-desktop-presentation-v1\0");
@@ -256,6 +273,8 @@ impl PreferenceStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Document {
                     monitor_all_homes: false,
+                    monitor_device_order: vec![],
+                    monitor_order_revision: 0,
                     camera_group_all_homes: false,
                     _legacy_monitor_low_power: false,
                     version: 1,
@@ -276,6 +295,8 @@ impl PreferenceStore {
                 .map_err(|_| storage_error())?;
         if document.version != 1
             || document.scope != scope
+            || document.monitor_order_revision > MAX_MONITOR_ORDER_REVISION
+            || !valid_ids(&document.monitor_device_order)
             || document.homes.len() > 256
             || document.homes.iter().any(|(id, home)| {
                 !valid_id(id)
@@ -301,6 +322,8 @@ impl PreferenceStore {
                         !valid_id(did) || !valid_id(&saved.model) || !valid_camera_quality(&saved.quality)
                     })
                     || !valid_ids(&home.monitor.excluded_device_ids)
+                    || home.monitor.order_revision > MAX_MONITOR_ORDER_REVISION
+                    || !valid_ids(&home.monitor.device_order)
                     || home.hidden_device_ids.len() > MAX_IDS
                     || home.hidden_device_ids.iter().any(|id| !valid_id(id))
                     || home.home_hidden_device_ids.len() > MAX_IDS
@@ -357,6 +380,38 @@ impl PreferenceStore {
     pub fn view(&self, scope: &str, home_id: &str) -> Result<PreferenceView> {
         Ok(Self::project(&self.load(scope)?, home_id))
     }
+    pub(crate) fn save_monitor_order(
+        &self, scope: &str, home_id: Option<&str>, device_ids: Vec<String>, base_revision: u64,
+    ) -> Result<(Vec<String>, u64, bool)> {
+        if !valid_ids(&device_ids) || home_id.is_some_and(|id| !valid_id(id)) {
+            return Err(AppError::invalid("监控设备顺序无效。"));
+        }
+        let mut document = self.load(scope)?;
+        let (saved, revision) = if let Some(id) = home_id {
+            let monitor = &mut document.homes.entry(id.into()).or_default().monitor;
+            (&mut monitor.device_order, &mut monitor.order_revision)
+        } else {
+            (&mut document.monitor_device_order, &mut document.monitor_order_revision)
+        };
+        if *revision != base_revision {
+            return Ok((saved.clone(), *revision, false));
+        }
+        *revision = revision.checked_add(1).filter(|n| *n <= MAX_MONITOR_ORDER_REVISION).ok_or_else(storage_error)?;
+        *saved = device_ids;
+        let result = (saved.clone(), *revision, true);
+        if document.homes.len() > 256 {
+            return Err(storage_error());
+        }
+        self.save(&document)?;
+        Ok(result)
+    }
+    pub(crate) fn monitor_preferences(
+        &self, scope: &str, home_ids: impl Iterator<Item = String>,
+    ) -> Result<(bool, Vec<String>, u64, Vec<MonitorPreferences>)> {
+        let document = self.load(scope)?;
+        let homes = home_ids.map(|id| document.homes.get(&id).map(|home| home.monitor.clone()).unwrap_or_default()).collect();
+        Ok((document.monitor_all_homes, document.monitor_device_order, document.monitor_order_revision, homes))
+    }
     pub(crate) fn camera_qualities(&self, scope: &str) -> Result<CameraQualities> {
         Ok(self.load(scope)?.homes.into_iter().flat_map(|(home, saved)| {
             saved.camera_qualities.into_iter().map(move |(did, preference)| {
@@ -397,6 +452,9 @@ impl PreferenceStore {
         let home = document.homes.get(home_id);
         PreferenceView {
             monitor_all_homes: document.monitor_all_homes,
+            monitor_device_order: document.monitor_device_order.clone(),
+            monitor_order_revision: document.monitor_order_revision,
+            monitor_order_generation: 0,
             camera_group_all_homes: document.camera_group_all_homes,
             card_sizes: home.map(|h| h.card_sizes.clone()).unwrap_or_default(),
             room_card_sizes: home.map(|h| h.room_card_sizes.clone()).unwrap_or_default(),
@@ -693,7 +751,8 @@ fn valid_common(macs: &[String]) -> bool {
         })
         && macs.iter().collect::<BTreeSet<_>>().len() == macs.len()
 }
-fn valid_ids(ids: &[String]) -> bool {
+fn is_zero(value: &u64) -> bool { *value == 0 }
+pub(crate) fn valid_ids(ids: &[String]) -> bool {
     ids.len() <= MAX_IDS
         && ids.iter().all(|id| valid_id(id))
         && ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
@@ -705,6 +764,28 @@ fn storage_error() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_order_is_versioned_per_scope_and_survives_reset() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("owner", "cn");
+        let other = PreferenceStore::scope("other", "cn");
+        let ids = |values: &[&str]| values.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let initial = f.0.view(&scope, "home").unwrap();
+        assert!(initial.monitor.device_order.is_empty());
+        assert_eq!(serde_json::to_value(initial).unwrap()["monitorOrderGeneration"], 0);
+        assert_eq!(f.0.save_monitor_order(&scope, None, ids(&["b", "a"]), 0).unwrap(), (ids(&["b", "a"]), 1, true));
+        assert_eq!(f.0.save_monitor_order(&scope, Some("home"), ids(&["a", "b"]), 0).unwrap(), (ids(&["a", "b"]), 1, true));
+        assert_eq!(f.0.save_monitor_order(&scope, None, ids(&["a", "b"]), 0).unwrap(), (ids(&["b", "a"]), 1, false));
+        assert!(f.0.save_monitor_order(&scope, None, ids(&["a", "a"]), 1).is_err());
+        assert!(f.0.save_monitor_order(&scope, Some("home"), ids(&["bad\n"]), 1).is_err());
+        let view = f.0.change(&scope, "home", PreferenceChange::ResetOrder, &[], &[]).unwrap();
+        assert_eq!(view.monitor.device_order, ids(&["a", "b"]));
+        assert_eq!(view.monitor_device_order, ids(&["b", "a"]));
+        assert_eq!(view.monitor_order_revision, 1);
+        assert_eq!(view.monitor.order_revision, 1);
+        assert!(f.0.view(&scope, "@shared").unwrap().monitor.device_order.is_empty());
+        assert!(f.0.view(&other, "home").unwrap().monitor_device_order.is_empty());
+    }
     #[test]
     fn camera_quality_round_trips_without_sharing_account_home_or_model() {
         let f = Fixture::new();
