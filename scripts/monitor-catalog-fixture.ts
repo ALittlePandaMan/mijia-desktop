@@ -328,7 +328,8 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
   pointer(document,'pointermove',c);
   check('holding the fixed lens moves it independently of the primary',a.dataset.monitorDragItem!=='source'&&secondary.dataset.monitorDragItem==='source');
   check('dragging a monitor tile does not cast a shadow',getComputedStyle(secondary).boxShadow==='none');
-  pointer(document,'pointerup',c);await wait();
+  pointer(document,'pointerup',c);
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
   const ordered=()=>[...grid.querySelectorAll<HTMLElement>('.monitor-tile')].sort((first,last)=>Number(first.style.order)-Number(last.style.order));
   check('fallback grid positions follow independent lens order without pairing',order.join()===['drag-a','drag-b','drag-c',fixed,'drag-d'].join()&&
     ordered().map(node=>node.dataset.monitorOrderId).join()===order.join()&&
