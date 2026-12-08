@@ -41,6 +41,8 @@ pub struct Room {
     pub name: String,
 }
 
+pub const SHARED_DEVICES_HOME_ID: &str = "@shared";
+
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Home {
@@ -49,8 +51,32 @@ pub struct Home {
     pub owner_id: String,
     pub rooms: Vec<Room>,
     pub shared: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub virtual_shared: bool,
+    /// Missing means that the directory did not provide complete membership.
+    #[serde(skip)]
+    pub dids: Option<Vec<String>>,
     #[serde(skip)]
     pub room_devices: std::collections::HashMap<String, String>,
+}
+
+impl Home {
+    pub(crate) fn shared_devices() -> Self {
+        Self {
+            id: SHARED_DEVICES_HOME_ID.into(),
+            name: "共享设备".into(),
+            owner_id: String::new(),
+            rooms: vec![],
+            shared: true,
+            virtual_shared: true,
+            dids: None,
+            room_devices: Default::default(),
+        }
+    }
+
+    pub fn is_shared_devices(&self) -> bool {
+        self.virtual_shared && self.id == SHARED_DEVICES_HOME_ID
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -60,6 +86,9 @@ pub struct Device {
     pub name: String,
     pub model: String,
     pub online: bool,
+    /// History scope from authenticated inventory. Never used as a home ID.
+    #[serde(skip)]
+    pub(crate) owner_id: Option<String>,
     /// APK Device.partnerId from authenticated inventory, never exposed to IPC.
     #[serde(skip)]
     pub partner_id: Option<String>,
@@ -113,6 +142,11 @@ pub struct SplitRoute {
 }
 
 impl Device {
+    pub(crate) fn history_owner<'a>(&'a self, home_owner: Option<&'a str>) -> Option<&'a str> {
+        self.owner_id.as_deref().filter(|owner| !owner.is_empty())
+            .or_else(|| home_owner.filter(|owner| !owner.is_empty()))
+    }
+
     pub fn control_did(&self) -> &str {
         self.split_route
             .as_ref()
@@ -127,6 +161,8 @@ pub struct HomeSnapshot {
     pub home_id: String,
     pub generation: u64,
     pub devices: Vec<Device>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_devices_available: Option<bool>,
     pub order: Option<HomeOrder>,
     pub order_notice: Option<String>,
 }

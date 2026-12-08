@@ -6,6 +6,7 @@ import {cameraQualityOptions,type CameraQualitySizes} from '../camera-quality';
 import type {CameraFeatures} from '../camera-types';
 import {isMonitorWidescreen,monitorAspectRatio,monitorGridLayout,monitorPresets,type MonitorPreset} from '../monitor-layout';
 import type {MonitorHome} from '../types';
+import {homeChoiceLabel} from '../home-selection';
 import {dropdownMenu,type DropdownOption} from './dropdown';
 import {dismissOutsideMenu} from './dialog-dismiss';
 import './camera-quality.css';
@@ -178,7 +179,7 @@ export function monitorHomePicker(){
   if(trigger.disabled)dismiss();
  },update(homes:readonly MonitorHome[],current:string|null,allowAll:boolean,select:(homeId:string|null)=>void){
   choose=select;
-  const choices=homes.map(home=>({value:home.id,label:home.name+(home.shared?' · 共享':''),selected:home.id===current}));
+  const choices=homes.map(home=>({value:home.id,label:homeChoiceLabel(home),selected:home.id===current}));
   if(allowAll)choices.unshift({value:'',label:'全部家庭',selected:current===null});
   if(choices.length===options.length&&choices.every((option,i)=>
    option.value===options[i].value&&option.label===options[i].label&&option.selected===options[i].selected))return;

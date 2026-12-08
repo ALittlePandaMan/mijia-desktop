@@ -7,6 +7,7 @@ pub(super) fn retain_matching_panels(inner: &mut Inner, devices: &[Device]) {
             crate::widget_layout::device_fingerprint(d),
             &d.firmware_version,
             &d.plugin_version,
+            &d.owner_id,
             d.shared_read_only,
             &d.unsupported_reason,
         ))

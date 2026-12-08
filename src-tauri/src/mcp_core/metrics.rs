@@ -76,7 +76,8 @@ pub fn cloud(path: &str) {
         "/v2/homeroom/gethome_merged" | "/v2/homeroom/gethome" | "/homeroom/gethome" => {
             "allHomeEnumerations"
         }
-        "/v2/home/home_device_list" | "/v2/homeroom/gethome_device_list" | "/home/device_list" => {
+        "/v2/home/home_device_list" | "/v2/homeroom/gethome_device_list" | "/home/device_list"
+        | "/v2/home/device_list_page" => {
             "inventoryRequests"
         }
         "/v2/home/get_union_order"

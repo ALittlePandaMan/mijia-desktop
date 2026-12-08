@@ -35,6 +35,14 @@ async function homeSelection(checks){
   const device=params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
   const detailPanel=()=>device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
+  if(params.has('shared')){
+   if(params.get('shared')==='only')homes.length=0;
+   homes.unshift({id:'@shared',name:'共享设备',ownerId:'',rooms:[],shared:true,virtualShared:true});
+  }
+  const sharedDevices=[
+   {...outlet,did:'mock-shared-write',name:'共享插座',roomId:'',roomName:''},
+   {...outlet,did:'mock-shared-read',name:'只读插座',roomId:'',roomName:'',sharedReadOnly:true},
+  ];
   window.selectedHomes=[];window.heldHome=null;window.finishHeldHome=null;
   window.holdDetailReads=new Set();window.releaseDetailReads=new Map();
   window.startupErrors=[];window.mockCommands=[];
@@ -88,7 +96,8 @@ async function homeSelection(checks){
      return homes;
     case 'account_profile':return {displayName:'Fixture'};
     case 'select_home':{
-     const value={homeId:args.homeId,generation:++sequence,devices:device?[device]:[]};selectedHomes.push(value.homeId);
+     const shared=args.homeId==='@shared';
+     const value={homeId:args.homeId,generation:++sequence,devices:shared?sharedDevices:device?[device]:[],...(shared?{sharedDevicesAvailable:true}:{})};selectedHomes.push(value.homeId);
      inventory=value.devices;
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
@@ -102,8 +111,15 @@ async function homeSelection(checks){
     case 'outlet_energy':return {did:outlet.did,model:outlet.model,selection:args.selection,fetchedAt:1,start:0,end:0,points:[],complete:true,error:null,warnings:[],summary:{today:window.fixtureWatts?2:1,yesterday:0,month:7,switches:null,switchesMore:false,complete:true}};
     case 'refresh_devices':
      if(window.failFixtureInventory)throw {kind:'network',message:'offline test',retryable:true};
+     if(args.homeId==='@shared'&&window.revokeFixtureShared)return {...args,devices:[],sharedDevicesAvailable:false};
      return {...args,devices:window.extraFixtureDevice?[...inventory,window.extraFixtureDevice]:inventory};
-    case 'home_cards':return {...args,cards:[],statuses:window.fixtureCaption?[{did:washer.did,text:window.fixtureCaption}]:[]};
+    case 'home_cards':return {...args,cards:args.homeId==='@shared'?sharedDevices.map(device=>({
+     did:device.did,kind:'power',selected:false,enabled:true,visible:true,highlight:false,binding:{siid:2,piid:1},
+     action:'on',cardType:1,reason:null})):[],statuses:window.fixtureCaption?[{did:washer.did,text:window.fixtureCaption}]:[]};
+    case 'desktop_widget_control':
+     if(args.homeId!=='@shared'||args.did!=='mock-shared-write'||args.confirm)throw Error('Unexpected mocked shared control');
+     await new Promise(resolve=>window.rejectSharedWrite=resolve);
+     throw {kind:'permissionDenied',message:'mock shared write rejection',retryable:false};
     case 'desktop_resource_snapshot':return {version:1,revision:1,visible:true,refreshMs:10000,monitorBackground:false};
     case 'plugin:window|is_minimized':case 'plugin:window|is_maximized':return false;
     case 'plugin:window|show':case 'plugin:window|set_theme':case 'plugin:window|set_background_color':case 'desktop_frontend_idle':return;
@@ -141,6 +157,40 @@ async function homeSelection(checks){
  checks.push({name:'a late home switch response does not persist or redraw the stale home',passed:!!preserved});if(!preserved)throw Error('stale home selection won');
  await open('account=simulated-b','first');await open('limited','first');await open('case=access-restored','second');
  checks.push({name:'another account or missing home falls back without replacing the original choice',passed:true});
+ await open('account=mock-shares&shared&restore','first');
+ await c.evaluate("document.querySelector('.home-title').click()");
+ await until(c,`document.querySelector('[data-focus-key="home-choice-@shared"]')?.textContent==='共享设备'`);
+ const sceneReads=await c.evaluate("mockCommands.filter(cmd=>cmd==='home_scenes').length");
+ await c.evaluate(`document.querySelector('[data-focus-key="home-choice-@shared"]').click()`);
+ await until(c,`document.querySelector('.home-title')?.textContent==='共享设备'&&!!document.querySelector('[data-device-id=mock-shared-write]')`);
+ const sharedView=await c.evaluate(`[...document.querySelectorAll('.room-tab')].map(tab=>tab.dataset.roomId).join(',')==='*'&&
+   !document.querySelector('.scene-shortcuts,.scene-dashboard')&&mockCommands.filter(cmd=>cmd==='home_scenes').length===${sceneReads}`);
+ if(!sharedView)throw Error('virtual home must omit all scene and unassigned controls and requests');
+ checks.push({name:'virtual home shows a single shared label and never asks for scenes',passed:true});
+ const sharedShortcut='[data-device-id=mock-shared-write] button.device-shortcut';
+ await until(c,`document.querySelector('${sharedShortcut}')?.getAttribute('aria-pressed')==='false'`);
+ if(await c.evaluate("!!document.querySelector('[data-device-id=mock-shared-read] button.device-shortcut')"))throw Error('read-only share received a live shortcut');
+ await c.evaluate(`document.querySelector('${sharedShortcut}').click()`);
+ await until(c,`typeof rejectSharedWrite==='function'&&document.querySelector('${sharedShortcut}')?.getAttribute('aria-pressed')==='true'`);
+ await c.evaluate('rejectSharedWrite();document.activeElement.blur()');
+ await until(c,`document.querySelector('${sharedShortcut}')?.getAttribute('aria-pressed')==='false'`);
+ if(await c.evaluate("document.body.textContent.includes('mock shared write rejection')||mockCommands.filter(cmd=>cmd==='desktop_widget_control').length!==1"))
+  throw Error('shared write rejection did not roll back silently');
+ checks.push({name:'only the writable share has a shortcut and a rejected write rolls back silently',passed:true});
+ await until(c,"document.querySelector('.home-screen')?.dataset.homeCardsReady==='true'&&typeof pollFixtureInventory==='function'");
+ await c.evaluate("window.failFixtureInventory=true;window.previousInventoryPoll=pollFixtureInventory;pollFixtureInventory()");
+ await until(c,"mockCommands.includes('refresh_devices')&&pollFixtureInventory!==previousInventoryPoll");
+ if(await c.evaluate("document.querySelector('.home-title')?.textContent!=='共享设备'"))throw Error('temporary failure removed the shared home');
+ await c.evaluate("window.failFixtureInventory=false;window.revokeFixtureShared=true;pollFixtureInventory()");
+ await until(c,"window.selectedHomes?.at(-1)==='first'&&document.querySelector('.home-title')?.textContent==='first'");
+ await c.evaluate("document.querySelector('.home-title').click()");
+ if(await c.evaluate(`!!document.querySelector('[data-focus-key="home-choice-@shared"]')`))throw Error('revoked shared home is still selectable');
+ checks.push({name:'a successful empty shared refresh removes its entry and reselects a real home',passed:true});
+ await c.call('Page.navigate',{url:base+'/?account=mock-only-shares&shared=only&restore'});
+ await until(c,"window.selectedHomes?.[0]==='@shared'&&document.querySelector('.home-screen')?.dataset.homeCardsReady==='true'&&typeof pollFixtureInventory==='function'",60);
+ await c.evaluate("window.revokeFixtureShared=true;pollFixtureInventory()");
+ await until(c,"!!document.querySelector('.home-content')&&document.querySelector('.home-content').textContent.includes('暂无可访问的家庭')");
+ checks.push({name:'a shared-only account falls back to the empty workspace after revocation',passed:true});
  await open('washer&restore','second');
  await until(c,"!!document.querySelector('.device-card-open')",40);
  const onlyLoader="!!document.querySelector('.device-page-opening .device-loading-dots')&&!document.querySelector('.washer-home-status,.native-card')";

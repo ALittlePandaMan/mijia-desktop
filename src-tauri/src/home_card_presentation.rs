@@ -1012,7 +1012,9 @@ impl HomeCardRepository {
         let mut plans = vec![];
         let config = self.configuration().await?;
         for device in devices {
-            let cache_key = reading_key(&cloud, home, device);
+            let history_owner = device.history_owner(owner);
+            let cache_key = format!("{}\n{}", reading_key(&cloud, home, device),
+                crate::mcp_core::fingerprint(&(device.owner_id.as_deref(), history_owner)));
             if let Some(cached) = self
                 .presentation_cache
                 .lock()
@@ -1087,7 +1089,7 @@ impl HomeCardRepository {
             }));
             let mut presentation = compiled.as_ref().map(|(plan, _)|
                 observed_presentation(plan, values, &blocked, device, revision));
-            if let (Some(owner), Some((_, Some(panel))), Some(shown)) = (owner, compiled.as_ref(), presentation.as_mut()) {
+            if let (Some(owner), Some((_, Some(panel))), Some(shown)) = (device.history_owner(owner), compiled.as_ref(), presentation.as_mut()) {
                 if shown.controls.iter().any(|c| c.appearance == Some("sensor-reading") && c.state.is_none()) {
                     let readings = self.read_sensor_hours(
                         &cloud, owner, device, panel, &cache_key, history_deadline,

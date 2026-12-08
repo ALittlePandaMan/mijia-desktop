@@ -1,6 +1,6 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {preferredHome,rememberHome} from './home-selection';
-import type {SessionView} from './types';
+import {homeChoiceLabel,preferredHome,rememberHome} from './home-selection';
+import {SHARED_DEVICES_HOME_ID,type SessionView} from './types';
 
 const session:SessionView={loggedIn:true,userId:'account-a',region:'cn'};
 const homes=[{id:'first'},{id:'last'},{id:'monitor'}];
@@ -34,5 +34,18 @@ describe('home selection across openings',()=>{
     vi.stubGlobal('localStorage',{getItem:()=>{throw Error('denied');},setItem:()=>{throw Error('denied');}});
     expect(()=>rememberHome(session,'last')).not.toThrow();
     expect(preferredHome(homes,session)).toBe('first');
+  });
+
+  it('uses a real home by default, remembers shared devices, and falls back when access is removed',()=>{
+    storage();
+    const virtualHome={id:SHARED_DEVICES_HOME_ID,name:'共享设备',shared:true,virtualShared:true};
+    const sharedFamily={id:'shared-family',name:'父母家',shared:true};
+    expect(preferredHome([virtualHome,sharedFamily],session)).toBe(sharedFamily.id);
+    expect(preferredHome([virtualHome],session)).toBe(virtualHome.id);
+    rememberHome(session,virtualHome.id);
+    expect(preferredHome([sharedFamily,virtualHome],session)).toBe(virtualHome.id);
+    expect(preferredHome([sharedFamily],session,virtualHome.id)).toBe(sharedFamily.id);
+    expect(homeChoiceLabel(virtualHome)).toBe('共享设备');
+    expect(homeChoiceLabel(sharedFamily)).toBe('父母家 · 共享');
   });
 });

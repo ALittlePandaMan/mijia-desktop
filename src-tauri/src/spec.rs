@@ -799,6 +799,7 @@ mod tests {
             model: "test.switch.v1".into(),
             online: true,
             partner_id: None,
+            owner_id: None,
             firmware_version: None,
             plugin_version: None,
             hidden_on_home: false,

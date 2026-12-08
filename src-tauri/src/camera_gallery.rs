@@ -132,7 +132,16 @@ pub(crate) async fn camera_gallery_open(
             if state.sync_detached_monitor_login().await.is_err() {
                 break;
             }
-            if last_check.elapsed() >= Duration::from_secs(300) {
+            if home_id == crate::models::SHARED_DEVICES_HOME_ID {
+                if last_check.elapsed() >= Duration::from_secs(30) {
+                    match app.state::<AppState>().check_shared_gallery_member(generation, &original).await {
+                        Ok(()) => {}
+                        Err(error) if error.retryable && error.kind != "authExpired" => {}
+                        Err(_) => break,
+                    }
+                    last_check = std::time::Instant::now();
+                }
+            } else if last_check.elapsed() >= Duration::from_secs(300) {
                 let catalog = app.state::<AppState>().monitor_catalog_view(false).await;
                 if !catalog.as_ref().is_ok_and(|view| {
                     view.camera_member(&scope, generation, &home_id, &did)

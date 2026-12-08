@@ -52,6 +52,7 @@ try{
  await client.evaluate("settingsFixture.select('mcp')");
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");
  await check('MCP has three groups and actual selected household count',"document.querySelectorAll('.settings-mcp-layout>.settings-group,.settings-mcp-layout>.settings-mcp-families').length===3&&document.querySelector('.settings-mcp-family-heading').textContent.includes('已选择 2 / 3')");
+ await check('shared devices are not an MCP household',"[...document.querySelectorAll('.settings-mcp-family')].length===3&&!document.querySelector('.settings-mcp-families').textContent.includes('@shared')");
  await check('address and port share one row; actions are in the footer',"document.querySelector('.settings-mcp-fields').children.length===2&&document.querySelector('.settings-mcp-connection').lastElementChild.classList.contains('settings-mcp-connection-actions')");
  await check('household checkbox is last, and metadata remains real',"[...document.querySelectorAll('.settings-mcp-family')].every(n=>n.lastElementChild.matches('input[type=checkbox]')&&n.querySelector('small').textContent.includes('ID: mock-'))");
  await check('right-panel symbols all use existing Mi Home assets',"[...document.querySelectorAll('.settings-scroll .icon')].every(n=>['mijia-original','mijia-original-capture','shared-rounded-check'].includes(n.dataset.iconSource))");

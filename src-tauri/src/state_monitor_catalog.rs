@@ -100,6 +100,9 @@ impl AppState {
     ) -> Result<Self> {
         let view = self.monitor_catalog_view(false).await?;
         let (household, device) = view.camera_member(scope, generation, home, did)?;
+        if household.is_shared_devices() {
+            self.check_shared_gallery_member(generation, device).await?;
+        }
         let mut state = self.shared_context(false, None).await?;
         state.camera_lifecycle = Arc::new(Mutex::new(()));
         state.cloud_playbacks = Arc::new(Default::default());
@@ -114,6 +117,20 @@ impl AppState {
         inner.monitor_alive = Some(alive);
         drop(inner);
         Ok(state)
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn check_shared_gallery_member(&self, generation: u64, device: &Device) -> Result<()> {
+        let (cloud, current, _) = self.monitor_account().await?;
+        if current != generation {
+            return Err(AppError::stale());
+        }
+        let members = self.handle_monitor_transport(&cloud, generation, cloud.shared_monitor_members().await).await?;
+        if self.monitor_account().await?.1 != generation
+            || !members.iter().any(|current| crate::monitor::same_shared_member(device, current))
+        {
+            return Err(AppError::stale());
+        }
+        Ok(())
     }
     pub(crate) async fn monitor_catalog_for(&self, force: bool, home_id: Option<&str>) -> Result<View> {
         if home_id.is_some_and(|id| id.is_empty() || id.len() > 256) {
@@ -205,6 +222,15 @@ impl AppState {
             return Err(AppError::stale());
         }
         let members = monitor_catalog::selected_devices(&view.homes, &dids)?;
+        if members.iter().any(|(home, _)| home.is_shared_devices()) {
+            let (cloud, current, _) = self.monitor_account().await?;
+            if current != generation { return Err(AppError::stale()); }
+            let shared = self.handle_monitor_transport(&cloud, generation, cloud.shared_monitor_members().await).await?;
+            if members.iter().any(|(home, device)| home.is_shared_devices()
+                && !shared.iter().any(|current| crate::monitor::same_shared_member(device, current))) {
+                return Err(AppError::stale());
+            }
+        }
         #[cfg(feature = "desktop")]
         for home in &view.homes {
             for did in &dids { crate::camera_card_preview::release_camera(&home.home.id, did).await; }
@@ -358,6 +384,7 @@ mod tests {
                 "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":[
                     {"id":100,"uid":1,"name":"家庭一"},{"id":200,"uid":1,"name":"家庭二"}
                 ]})),
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[],"has_more":false})),
                 "/v2/home/home_device_list" => {
                     reads.lock().unwrap().push(payload.unwrap()["home_id"].as_u64().unwrap());
                     Ok(serde_json::json!({"device_info":[]}))
@@ -373,6 +400,55 @@ mod tests {
         assert_eq!(state.create_monitor_for(view.generation, vec!["foreign".into()], Some("200")).await.unwrap_err().kind, "staleContext");
         assert_eq!(*calls.lock().unwrap(), vec![200]);
         assert!(state.inner.lock().await.selected.is_none());
+    }
+    #[tokio::test]
+    async fn shared_home_supports_monitor_and_widget_scopes_and_reports_confirmed_removal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let revoked = Arc::new(AtomicBool::new(false));
+        let flag = revoked.clone();
+        let cloud = Arc::try_unwrap(fixture_cloud()).ok().unwrap()
+            .with_test_request(move |path, request| match path {
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({
+                    "homelist":[{"id":100,"uid":1,"name":"家庭一","dids":[],"roomlist":[]}]
+                })),
+                "/v2/home/device_list_page" => {
+                    let list = if flag.load(Ordering::Acquire) {vec![]} else {vec![serde_json::json!({
+                        "did":"fixture-camera","model":"fixture.camera.v1","isOnline":true,
+                        "owner":{"userid":2},"permitLevel":32
+                    })]};
+                    Ok(serde_json::json!({"list":list,"has_more":false}))
+                }
+                "/v2/home/home_device_list" => {
+                    assert_eq!(request.unwrap()["home_id"],100);
+                    Ok(serde_json::json!({"device_info":[]}))
+                }
+                "/v2/productconfig/single_pull" => Ok(serde_json::json!([])),
+                _ => panic!("Unexpected mocked endpoint: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        let shared = crate::models::SHARED_DEVICES_HOME_ID;
+        assert_eq!(state.list_homes().await.unwrap().len(), 2);
+        let snapshot = state.select_home(shared.into()).await.unwrap();
+        assert_eq!(snapshot.shared_devices_available, Some(true));
+        assert!(snapshot.order.is_none() && snapshot.order_notice.is_none());
+        assert!(state.home_scenes(shared.into(), snapshot.generation).await.unwrap().scenes.is_empty());
+        assert!(state.run_home_scene(shared.into(), snapshot.generation, "fixture".into(), "fixture".into()).await.is_err());
+        let view = state.monitor_catalog_for(false, Some(shared)).await.unwrap();
+        let (_, camera) = view.camera_member(&view.scope, view.generation, shared, "fixture-camera").unwrap();
+        assert!(camera.shared_read_only);
+        let all = state.monitor_catalog_for(false, None).await.unwrap();
+        assert!(all.camera_member(&all.scope, all.generation, shared, "fixture-camera").is_ok());
+        let widget = state.fork_home(shared.into()).await.unwrap();
+        assert!(widget.context_devices().await.unwrap()[0].shared_read_only);
+
+        revoked.store(true, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(2010)).await;
+        widget.refresh_widget_inventory().await.unwrap();
+        assert!(widget.context_devices().await.unwrap().is_empty());
+        let refreshed = state.refresh_devices(shared.into(), snapshot.generation).await.unwrap();
+        assert_eq!(refreshed.shared_devices_available, Some(false));
+        assert!(!state.inner.lock().await.homes.iter().any(Home::is_shared_devices));
+        assert!(state.device(shared, snapshot.generation, "fixture-camera").await.is_err());
     }
     #[test]
     fn two_surfaces_can_open_different_cameras_and_share_the_same_connection_limit() {

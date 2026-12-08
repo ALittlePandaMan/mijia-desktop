@@ -125,6 +125,8 @@ mod tests {
                     name: "two".into(),
                 },
             ],
+            virtual_shared: false,
+            dids: None,
             room_devices: HashMap::new(),
         }
     }

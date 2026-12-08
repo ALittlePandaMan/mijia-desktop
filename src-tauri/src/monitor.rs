@@ -48,6 +48,7 @@ pub struct Row {
 struct Entry {
     home: Home,
     device: Device,
+    membership: Arc<AtomicBool>,
     revision: u64,
     state: String,
     error: Option<AppError>,
@@ -78,6 +79,7 @@ struct Group {
     hosts: BTreeMap<String, OnceCell<BTreeMap<String, Ipv4Addr>>>,
     hints: Hints,
     background: Arc<AtomicBool>,
+    shared_watch: Mutex<Option<tokio::task::AbortHandle>>,
 }
 #[derive(Default)]
 pub struct Registry {
@@ -117,6 +119,64 @@ impl InitialGate {
 }
 
 impl Group {
+    fn watch_shared_members(self: &Arc<Self>) {
+        if !self.hosts.contains_key(crate::models::SHARED_DEVICES_HOME_ID) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let Some(group) = weak.upgrade().filter(|g| g.alive.load(Ordering::Acquire)) else { break; };
+                if !group.entries.lock().is_ok_and(|entries| entries.values().any(|entry| {
+                    entry.home.is_shared_devices() && entry.membership.load(Ordering::Acquire)
+                })) {
+                    break;
+                }
+                if !group.background.load(Ordering::Acquire) {
+                    let current = group.cloud.shared_monitor_members().await;
+                    group.update_shared_members(current);
+                }
+            }
+        });
+        if let Ok(mut watch) = self.shared_watch.lock() {
+            if self.alive.load(Ordering::Acquire) {
+                *watch = Some(task.abort_handle());
+                return;
+            }
+        }
+        task.abort();
+    }
+
+    fn update_shared_members(&self, current: Result<Vec<Device>>) {
+        let Ok(mut entries) = self.entries.lock() else { return; };
+        if !self.alive.load(Ordering::Acquire) {
+            return;
+        }
+        for entry in entries.values_mut().filter(|entry| {
+            entry.home.is_shared_devices() && entry.membership.load(Ordering::Acquire)
+        }) {
+            match &current {
+                Ok(devices) if devices.iter().any(|device| same_shared_member(&entry.device, device)) => continue,
+                Err(error) if error.kind != "authExpired" => continue,
+                _ => {}
+            }
+            entry.membership.store(false, Ordering::Release);
+            entry.revision += 1;
+            entry.device.online = false;
+            entry.device.shared_read_only = true;
+            entry.detail = None;
+            entry.session = None;
+            entry.permit = None;
+            if let Some(task) = entry.task.take() {
+                task.abort();
+            }
+            entry.stream.stop_all_request();
+            entry.state = "offline".into();
+            entry.error = current.as_ref().err().cloned();
+        }
+    }
+
     fn current(&self, did: &str, revision: u64) -> bool {
         self.alive.load(Ordering::Acquire)
             && self
@@ -133,7 +193,8 @@ impl Group {
         let origin = Instant::now();
         let (device, home, revision, stream, ticket, closing, timings, preferred_quality, lowest_quality) = {
             let mut entries = self.entries.lock().map_err(|_| AppError::stale())?;
-            let e = entries.get_mut(did).ok_or_else(AppError::stale)?;
+            let e = entries.get_mut(did).filter(|entry| entry.membership.load(Ordering::Acquire))
+                .ok_or_else(AppError::stale)?;
             e.detail = None;
             e.revision += 1;
             if let Some(task) = e.task.take() {
@@ -220,6 +281,8 @@ impl Group {
                 if !group.current(&device.did, revision) {
                     return Err(AppError::stale());
                 }
+                let shared = home.is_shared_devices();
+                let local = if shared { group.cloud.shared_camera_host_for(&device).await? } else { None };
                 let panel = group.specs.panel(&device).await?;
                 if let Some(reason) = panel.unsupported_reason.as_ref() {
                     return Err(AppError::new("unsupported", reason, false));
@@ -236,17 +299,20 @@ impl Group {
                         return Err(AppError::new("cameraOff", "摄像机休眠中", false));
                     }
                 }
-                let hosts = group
-                    .hosts.get(&home.id).ok_or_else(AppError::stale)?
-                    .get_or_try_init(|| camera::inventory_hosts(&group.cloud, &home))
-                    .await?;
+                let host = if shared {
+                    local
+                } else {
+                    group.hosts.get(&home.id).ok_or_else(AppError::stale)?
+                        .get_or_try_init(|| camera::inventory_hosts(&group.cloud, &home)).await?
+                        .get(&device.did).copied()
+                };
                 if !group.current(&device.did, revision) {
                     return Err(AppError::stale());
                 }
                 let mut config = camera::negotiate_with_host(
                     &group.cloud,
                     &device,
-                    hosts.get(&device.did).copied(),
+                    host,
                 )
                 .await?;
                 mark(|t, ms| t.cloud_ready_ms = Some(ms));
@@ -337,6 +403,9 @@ impl Group {
     }
     fn close(&self) -> Vec<Arc<AtomicBool>> {
         self.alive.store(false, Ordering::Release);
+        if let Ok(mut watch) = self.shared_watch.lock() {
+            if let Some(task) = watch.take() { task.abort(); }
+        }
         self.slots.close();
         self.cloud_slots.close();
         self.retry_slots.close();
@@ -348,6 +417,7 @@ impl Group {
                 entries
                     .values_mut()
                     .flat_map(|e| {
+                        e.membership.store(false, Ordering::Release);
                         e.detail = None;
                         e.revision += 1;
                         e.permit = None;
@@ -362,6 +432,14 @@ impl Group {
             .unwrap_or_default()
     }
 }
+
+pub(crate) fn same_shared_member(original: &Device, candidate: &Device) -> bool {
+    original.did == candidate.did && original.owner_id == candidate.owner_id
+        && original.model == candidate.model && original.control_did() == candidate.control_did()
+        && original.control_service_id == candidate.control_service_id
+        && original.shared_read_only == candidate.shared_read_only
+}
+
 impl Registry {
     pub(crate) fn with_owner(connections: Arc<camera::Connections>, owner: String, window_alive: Option<Arc<AtomicBool>>) -> Self {
         Self {
@@ -381,10 +459,17 @@ impl Registry {
     pub(crate) fn set_background(&self, background: bool) {
         self.background.store(background, Ordering::Release);
     }
+
+    pub(crate) fn refresh_shared_members(&self, devices: &[Device]) {
+        let group = self.active.lock().ok().and_then(|active| active.clone());
+        if let Some(group) = group.filter(|g| g.hosts.contains_key(crate::models::SHARED_DEVICES_HOME_ID)) {
+            group.update_shared_members(Ok(devices.to_vec()));
+        }
+    }
     pub fn require_member(&self,target:&actions::Target)->Result<()> {
         let group=self.group(&target.home_id,target.generation,&target.viewer_id)?;
         let entries=group.entries.lock().map_err(|_|AppError::stale())?;
-        if entries.get(&target.did).is_some_and(|e|e.home.id==target.home_id&&e.revision==target.revision){Ok(())}else{Err(AppError::stale())}
+        if entries.get(&target.did).is_some_and(|e|e.home.id==target.home_id&&e.revision==target.revision&&e.membership.load(Ordering::Acquire)){Ok(())}else{Err(AppError::stale())}
     }
     /// Root context is a real household; aggregate IPC never invents a household ID.
     pub fn aggregate(&self, id:&str, generation:u64)->Result<(Arc<Cloud>,String,Vec<Device>)> {
@@ -396,8 +481,8 @@ impl Registry {
     pub fn context(&self,home:&str,generation:u64,did:&str)->Option<(Arc<Cloud>,Home,Device,Arc<AtomicBool>)> {
         let active=self.active.lock().ok()?;
         let g=active.as_ref().filter(|g|g.aggregate&&g.generation==generation&&g.alive.load(Ordering::Acquire))?;
-        let entries=g.entries.lock().ok()?;let e=entries.get(did).filter(|e|e.home.id==home)?;
-        Some((g.cloud.clone(),e.home.clone(),e.device.clone(),g.alive.clone()))
+        let entries=g.entries.lock().ok()?;let e=entries.get(did).filter(|e|e.home.id==home&&e.membership.load(Ordering::Acquire))?;
+        Some((g.cloud.clone(),e.home.clone(),e.device.clone(),e.membership.clone()))
     }
     pub fn create(
         &self,
@@ -429,6 +514,7 @@ impl Registry {
                 Entry {
                     home: source,
                     device,
+                    membership: Arc::new(AtomicBool::new(true)),
                     revision: 0,
                     state: "connecting".into(),
                     error: None,
@@ -480,6 +566,7 @@ impl Registry {
             hosts,
             hints,
             background: self.background.clone(),
+            shared_watch: Mutex::new(None),
         });
         let mut active = self.active.lock().map_err(|_| AppError::stale())?;
         if self.window_alive.as_ref().is_some_and(|alive| !alive.load(Ordering::Acquire)) {
@@ -500,6 +587,7 @@ impl Registry {
         for did in dids {
             group.launch(&did, true)?;
         }
+        group.watch_shared_members();
         Ok(group.id.clone())
     }
     fn group(&self, home: &str, generation: u64, id: &str) -> Result<Arc<Group>> {
@@ -530,7 +618,8 @@ impl Registry {
             let mut entries = group.entries.lock().map_err(|_| AppError::stale())?;
             for (did, e) in entries.iter_mut() {
                 let device = devices.iter().find(|d| {
-                    &d.did == did
+                    e.membership.load(Ordering::Acquire)
+                        && &d.did == did
                         && d.model == e.device.model
                         && d.control_did() == e.device.control_did()
                 });
@@ -663,7 +752,8 @@ impl Registry {
         let group = self.group(home, generation, id)?;
         {
             let mut entries = group.entries.lock().map_err(|_| AppError::stale())?;
-            let e = entries.get_mut(did).ok_or_else(AppError::stale)?;
+            let e = entries.get_mut(did).filter(|entry| entry.membership.load(Ordering::Acquire))
+                .ok_or_else(AppError::stale)?;
             if e.device.model != device.model || e.device.control_did() != device.control_did() {
                 return Err(AppError::stale());
             }
@@ -740,6 +830,24 @@ mod tests {
         let target=actions::Target{home_id:"other".into(),generation:1,viewer_id:"opaque".into(),did:"b".into(),revision:1};r.require_member(&target).unwrap();assert!(r.require_member(&actions::Target{home_id:"h".into(),..target.clone()}).is_err());
         r.stop("h",1,"opaque");assert!(!alive.load(Ordering::Acquire));assert!(r.context("other",1,"b").is_none());assert!(stops.iter().all(|stop|stop.load(Ordering::Acquire)));
     }
+    #[test]
+    fn shared_membership_change_closes_only_the_affected_session() {
+        let (r,mut g,_,stops)=group();
+        r.active.lock().unwrap().take();
+        let group=Arc::get_mut(&mut g).unwrap();
+        group.aggregate=true;
+        let mut entries=group.entries.lock().unwrap();
+        let shared=entries.get_mut("b").unwrap();
+        shared.home=Home::shared_devices();
+        shared.device.owner_id=Some("2".into());
+        let mut reassigned=shared.device.clone();
+        reassigned.owner_id=Some("3".into());
+        let token=shared.membership.clone();
+        drop(entries);
+        group.update_shared_members(Ok(vec![reassigned]));
+        assert!(stops[1].load(Ordering::Acquire) && !token.load(Ordering::Acquire));
+        assert!(!stops[0].load(Ordering::Acquire));
+    }
     fn device(did: &str) -> Device {
         serde_json::from_value(json!({"did":did,"name":"same","model":"fixture.camera.v1","online":true,"roomId":"r","roomName":"r"})).unwrap()
     }
@@ -759,6 +867,7 @@ mod tests {
                 Entry {
                     home: serde_json::from_value(serde_json::json!({"id":"h","name":"test","ownerId":"1","rooms":[],"shared":false})).unwrap(),
                     device: device(did),
+                    membership: Arc::new(AtomicBool::new(true)),
                     revision: 1,
                     state: "waiting-frame".into(),
                     error: None,
@@ -795,6 +904,7 @@ mod tests {
             hosts: [("h".into(),OnceCell::new())].into(),
             hints: Arc::new(Mutex::new(BTreeMap::new())),
             background: r.background.clone(),
+            shared_watch: Mutex::new(None),
         });
         *r.active.lock().unwrap() = Some(g.clone());
         (r, g, senders, stops)

@@ -8,7 +8,7 @@ import gpuManifest from '../plugins/gpu-example/manifest.json';
 import mchoseManifest from '../plugins/mchose-hub/manifest.json';
 import pluginRegistry from '../plugins/compat/registry-v1.json';
 import {mchoseSample} from '../src/fixtures/mchose-detail';
-import type {Device,DevicePanel,Json} from '../src/types';
+import type {Device,DevicePanel,Home,Json} from '../src/types';
 import {ApplicationSettingsController} from '../src/ui/application-settings';
 import {settingsPage,createSettingsViewState,captureSettingsView,restoreSettingsView,type SettingsCategory} from '../src/ui/settings-page';
 import type {DesktopGridSettings} from '../src/desktop-widgets';
@@ -32,7 +32,10 @@ const mockModels=(params.has('expandedModels')?['m7','g87-v2-24g']:['a5-pro-max-
 const mockMouse=mchoseManifest.devices.find(model=>model.id==='a5-pro-max-24g')!;
 const view=createSettingsViewState((params.get('category')??'mcp')as SettingsCategory),calls:{command:string;args:any}[]=[];
 let auth=params.get('auth')??'authorized',failSave=false,qrCount=0,clipboard='',delay=30;
-const homes=[{id:'mock-one',name:'我的家',rooms:[{id:'r1',name:'客厅'},{id:'r2',name:'卧室'}]},{id:'mock-two',name:'父母家',rooms:[{id:'r3',name:'客厅'}]},{id:'mock-three',name:'办公室',rooms:[]}];
+const homes:Home[]=[{id:'mock-one',name:'我的家',ownerId:'mock-account',shared:false,rooms:[{id:'r1',name:'客厅'},{id:'r2',name:'卧室'}]},
+ {id:'mock-two',name:'父母家',ownerId:'mock-owner',shared:true,rooms:[{id:'r3',name:'客厅'}]},
+ {id:'mock-three',name:'办公室',ownerId:'mock-account',shared:false,rooms:[]},
+ {id:'@shared',name:'共享设备',ownerId:'',shared:true,rooms:[],virtualShared:true}];
 if(params.has('manyRooms'))homes[0].rooms.push(...Array.from({length:16},(_,n)=>({id:`room-${n}`,name:`房间 ${n+1}`})));
 const ordinaryDevice:Device={did:'mock-light',name:'客厅灯',online:true,model:'fixture.light.mock',roomId:'r1',roomName:'客厅',
  icon:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
@@ -79,7 +82,7 @@ const invoke=async(command:string,args:any={})=>{
   case'plugin:event|listen':listeners.set(args.event,args.handler);return args.handler;
   case'plugin:event|unlisten':return null;
   case'session':return {loggedIn:!params.has('loggedOut'),region:'cn',userId:'mock-account'};
-  case'list_homes':return homes.map(home=>({...home,ownerId:'mock-account',shared:false}));
+  case'list_homes':return homes;
   case'select_home':case'refresh_devices':return {homeId:args.homeId,generation:1,
    devices:params.has('ordinaryDevice')&&args.homeId==='mock-one'?[ordinaryDevice]:[]};
   case'device_panel':case'read_properties':

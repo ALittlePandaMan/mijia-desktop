@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+mod shared_devices;
+
 pub struct Cloud {
     pub credentials: Credentials,
     client: Client,
@@ -20,6 +22,7 @@ pub struct Cloud {
     device_artwork: tokio::sync::Mutex<crate::device_artwork::Catalog>,
     profile: tokio::sync::Mutex<Option<AccountProfile>>,
     observed: crate::observed_properties::ObservedProperties,
+    shared_directory: shared_devices::Directory,
     pub(crate) camera_event_cache: tokio::sync::Mutex<crate::camera::events::EventCache>,
     #[cfg(test)]
     test_request: Option<Box<TestRequest>>,
@@ -186,6 +189,7 @@ impl Cloud {
             device_artwork: tokio::sync::Mutex::new(Default::default()),
             profile: tokio::sync::Mutex::new(None),
             observed: Default::default(),
+            shared_directory: Default::default(),
             camera_event_cache: tokio::sync::Mutex::new(Default::default()),
             #[cfg(test)]
             test_request: None,
@@ -315,6 +319,7 @@ impl Cloud {
         } else {
             "business"
         };
+        // The GUI device_list_page uses the ordinary core host. MiClaw uses a separate SID and path.
         let host = if self.credentials.service_id == "mijia" {
             format!("app.{role}.smartcamera.api.mijia.tech")
         } else if self.credentials.region == "cn" {
@@ -823,6 +828,16 @@ impl Cloud {
         .await
     }
     pub async fn homes(&self) -> Result<Vec<Home>> {
+        let mut homes = self.real_homes().await?;
+        match self.shared_directory.read(self, Some(&homes)).await {
+            Ok(inventory) if !inventory.devices.devices.is_empty() => homes.push(Home::shared_devices()),
+            Err(error) if error.kind == "authExpired" => return Err(error),
+            _ => {}
+        }
+        Ok(homes)
+    }
+
+    pub(crate) async fn real_homes(&self) -> Result<Vec<Home>> {
         let mut result = if self.credentials.service_id == "mijia" {
             self.request("/v2/homeroom/gethome_merged",json!({"fg":true,"fetch_share":true,"fetch_share_dev":true,"limit":300,"app_ver":12,"fetch_cariot":true,"plat_form":0})).await?
         } else {
@@ -886,11 +901,35 @@ impl Cloud {
         self.devices_for_view(home, true).await
     }
     async fn devices_for_view(&self, home: &Home, cameras_only: bool) -> Result<Vec<Device>> {
-        let mut devices = Vec::new();
-        let mut selected_icons = HashMap::new();
+        let inventory = if home.is_shared_devices() {
+            self.shared_directory.read(self, None).await?.devices.clone()
+        } else {
+            self.real_device_inventory(home).await?
+        };
+        self.finish_inventory(inventory, cameras_only).await
+    }
+
+    pub(crate) async fn shared_camera_hosts(&self) -> Result<std::collections::BTreeMap<String, std::net::Ipv4Addr>> {
+        Ok(self.shared_directory.read(self, None).await?.hosts.clone())
+    }
+
+    pub(crate) async fn shared_camera_host_for(&self, device: &Device) -> Result<Option<std::net::Ipv4Addr>> {
+        let inventory = self.shared_directory.read(self, None).await?;
+        if !inventory.devices.devices.iter().any(|current| crate::monitor::same_shared_member(device, current)) {
+            return Err(AppError::stale());
+        }
+        Ok(inventory.hosts.get(&device.did).copied())
+    }
+
+    pub(crate) async fn shared_monitor_members(&self) -> Result<Vec<Device>> {
+        let inventory = self.shared_directory.read(self, None).await?;
+        Ok(inventory.devices.devices.iter().filter(|device| crate::monitor::eligible(device)).cloned().collect())
+    }
+
+    async fn real_device_inventory(&self, home: &Home) -> Result<DeviceInventory> {
+        let mut inventory = DeviceInventory::default();
         let mut seen = HashSet::new();
         let mut cursor = String::new();
-        let mut visibility = HomeVisibility::default();
         for _ in 0..100 {
             let mut data = json!({"home_owner":home.owner_id.parse::<u64>().map_err(|_| AppError::protocol())?, "home_id":home.id.parse::<u64>().map_err(|_| AppError::protocol())?, "limit":300, "get_split_device":true,"support_smart_home":true});
             if self.credentials.service_id == "mijia" {
@@ -918,7 +957,6 @@ impl Cloud {
                 }
             }
             for raw in list {
-                visibility.observe(raw);
                 let mut device = parse_device(raw, home)?;
                 if let Some(room_id) = room_by_did.get(&device.did) {
                     device.room_id = room_id.clone();
@@ -929,31 +967,10 @@ impl Cloud {
                         .map(|r| r.name.clone())
                         .unwrap_or_else(|| "未分配房间".into());
                 }
-                if seen.insert(device.did.clone()) {
-                    if let Some(icon_id) = crate::device_artwork::selected_id(&raw["subclass_id"]) {
-                        selected_icons.insert(device.did.clone(), icon_id);
-                    }
-                    devices.push(device);
-                }
+                inventory.observe(raw, device, &mut seen);
             }
             if !result["has_more"].as_bool().unwrap_or(false) {
-                if cameras_only {
-                    devices.retain(crate::monitor::eligible);
-                    selected_icons.retain(|did, _| devices.iter().any(|device| &device.did == did));
-                }
-                self.attach_selected_artwork(&mut devices, &selected_icons).await?;
-                if !cameras_only {
-                    self.attach_artwork(&mut devices).await?;
-                }
-                assign_control_groups(&mut devices);
-                for device in &mut devices {
-                    let grouped = visibility.hides(&device.did);
-                    device.hidden_on_home |= grouped;
-                    if grouped {
-                        device.split_display_available = false;
-                    }
-                }
-                return Ok(devices);
+                return Ok(inventory);
             }
             let next = id(&result["max_did"]);
             if next.is_empty() || next == cursor {
@@ -970,6 +987,26 @@ impl Cloud {
             "设备列表超过当前分页限制，无法保证完整性。",
             false,
         ))
+    }
+
+    async fn finish_inventory(&self, inventory: DeviceInventory, cameras_only: bool) -> Result<Vec<Device>> {
+        let DeviceInventory { mut devices, mut selected_icons, visibility } = inventory;
+        if cameras_only {
+            devices.retain(crate::monitor::eligible);
+            selected_icons.retain(|did, _| devices.iter().any(|device| &device.did == did));
+        }
+        self.attach_selected_artwork(&mut devices, &selected_icons).await?;
+        if !cameras_only {
+            self.attach_artwork(&mut devices).await?;
+        }
+        assign_control_groups(&mut devices);
+        for device in &mut devices {
+            if visibility.hides(&device.did) {
+                device.hidden_on_home = true;
+                device.split_display_available = false;
+            }
+        }
+        Ok(devices)
     }
 
     async fn attach_selected_artwork(
@@ -1374,15 +1411,17 @@ fn response_code(path: &str, body: &Value) -> Result<i64> {
 /// APK get_dev_room_page adds device IDs to already inventoried home/room objects.
 fn merge_home_page(result: &mut Value, page: &Value) -> Result<()> {
     let info = page["info"].as_array().ok_or_else(AppError::protocol)?;
-    let homes = result["homelist"]
-        .as_array_mut()
-        .ok_or_else(AppError::protocol)?;
     for h in info {
         let home_id = id(&h["id"]);
-        let home = homes
-            .iter_mut()
-            .find(|v| id(&v["id"]) == home_id)
-            .ok_or_else(AppError::protocol)?;
+        let own_index = result["homelist"].as_array().ok_or_else(AppError::protocol)?
+            .iter().position(|home| id(&home["id"]) == home_id);
+        let home = if let Some(index) = own_index {
+            &mut result["homelist"][index]
+        } else {
+            result["share_home_list"].as_array_mut()
+                .and_then(|homes| homes.iter_mut().find(|home| id(&home["id"]) == home_id))
+                .ok_or_else(AppError::protocol)?
+        };
         append_dids(home, h)?;
         for room in h["roomlist"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
             let room_id = id(&room["id"]);
@@ -1432,7 +1471,7 @@ pub fn parse_homes(result: &Value, user_id: &str) -> Result<Vec<Home>> {
     for h in list.iter().chain(shared) {
         let home_id = id(&h["id"]);
         let owner = id(&h["uid"]);
-        if home_id.is_empty() || owner.is_empty() {
+        if home_id.is_empty() || home_id == crate::models::SHARED_DEVICES_HOME_ID || owner.is_empty() {
             return Err(AppError::protocol());
         }
         if !seen.insert(home_id.clone()) {
@@ -1462,10 +1501,23 @@ pub fn parse_homes(result: &Value, user_id: &str) -> Result<Vec<Home>> {
             owner_id: owner.clone(),
             rooms,
             shared: owner != user_id,
+            virtual_shared: false,
+            dids: h.get("dids").and_then(complete_device_ids).filter(|_| {
+                h["roomlist"].as_array().is_some_and(|rooms| {
+                    rooms.iter().all(|room| complete_device_ids(&room["dids"]).is_some())
+                })
+            }),
             room_devices,
         });
     }
     Ok(homes)
+}
+
+fn complete_device_ids(value: &Value) -> Option<Vec<String>> {
+    value.as_array()?.iter().map(|raw| {
+        let did = id(raw);
+        (!did.is_empty()).then_some(did)
+    }).collect()
 }
 
 /// Core relay reads are independent of optional metering/settings. In the real
@@ -1569,6 +1621,7 @@ fn parse_device(raw: &Value, home: &Home) -> Result<Device> {
         did,
         name: raw["name"].as_str().unwrap_or("未命名设备").into(),
         model,
+        owner_id: Some(id(&raw["owner"]["userid"])).filter(|uid| !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit())),
         partner_id: raw["partner_id"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
@@ -1692,7 +1745,26 @@ fn device_hidden_on_home(raw: &Value) -> bool {
     device_flag(raw, "hide_mode") != 0 || (device_flag(raw, "comFlag") & (4096 | 16)) != 0
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+struct DeviceInventory {
+    devices: Vec<Device>,
+    selected_icons: HashMap<String, u32>,
+    visibility: HomeVisibility,
+}
+
+impl DeviceInventory {
+    fn observe(&mut self, raw: &Value, device: Device, seen: &mut HashSet<String>) {
+        self.visibility.observe(raw);
+        if seen.insert(device.did.clone()) {
+            if let Some(icon_id) = crate::device_artwork::selected_id(&raw["subclass_id"]) {
+                self.selected_icons.insert(device.did.clone(), icon_id);
+            }
+            self.devices.push(device);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 struct HomeVisibility {
     groups: HashSet<String>,
     hidden: HashSet<String>,
@@ -2118,6 +2190,8 @@ mod tests {
             name: "A".into(),
             rooms: vec![],
             shared: false,
+            virtual_shared: false,
+            dids: None,
             room_devices: Default::default(),
         };
         let d = parse_device(&json!({"did":"3","model":"test.test.a","token":"SECRET","localip":"192.168.1.2","isOnline":true}), &home).unwrap();
@@ -2133,6 +2207,8 @@ mod tests {
             name: "home".into(),
             rooms: vec![],
             shared: false,
+            virtual_shared: false,
+            dids: None,
             room_devices: Default::default(),
         };
         let d = parse_device(
@@ -2184,6 +2260,8 @@ mod tests {
             name: "h".into(),
             rooms: vec![],
             shared: true,
+            virtual_shared: false,
+            dids: None,
             room_devices: Default::default(),
         };
         for (permission, owner, expected) in [
@@ -2352,6 +2430,8 @@ mod tests {
             owner_id: "owner".into(),
             rooms: vec![],
             shared: false,
+            virtual_shared: false,
+            dids: None,
             room_devices: Default::default(),
         };
         let raws = [

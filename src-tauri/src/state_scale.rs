@@ -564,6 +564,8 @@ mod tests {
                 owner_id: "10".into(),
                 rooms: vec![],
                 shared: false,
+                virtual_shared: false,
+                dids: None,
                 room_devices: Default::default(),
             });
             inner.devices.push(
@@ -1110,6 +1112,8 @@ mod tests {
                 owner_id: "10".into(),
                 shared: false,
                 rooms: vec![],
+                virtual_shared: false,
+                dids: None,
                 room_devices: Default::default(),
             }];
             inner.devices = vec![device];

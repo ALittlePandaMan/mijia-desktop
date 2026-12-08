@@ -184,7 +184,8 @@ impl AppState {
         let result = result.map(|mut updates| {
             updates.retain(|update| devices.iter().find(|d| d.did == update.did).is_some_and(|old|
                 inner.devices.iter().any(|d| d.did == old.did && d.control_did() == old.control_did()
-                    && d.spec_type == old.spec_type && d.online == old.online && d.shared_read_only == old.shared_read_only)));
+                    && d.spec_type == old.spec_type && d.online == old.online
+                    && d.shared_read_only == old.shared_read_only && d.owner_id == old.owner_id)));
             updates
         });
         drop(inner);
@@ -231,8 +232,8 @@ impl AppState {
         };
         let read = async {
             self.inner.lock().await.check(&home, generation)?;
-            let current = self.device(&home, generation, &did).await?.0;
-            if !Arc::ptr_eq(&cloud, &current) {
+            let (current, latest) = self.device(&home, generation, &did).await?;
+            if !Arc::ptr_eq(&cloud, &current) || latest.owner_id != device.owner_id {
                 return Err(AppError::stale());
             }
             if !change.confirm_only {
@@ -311,7 +312,8 @@ impl AppState {
             };
             let (current, latest) = self.device(&home, generation, &did).await?;
             if !Arc::ptr_eq(&cloud, &current)
-                || latest.control_did() != device.control_did() || latest.spec_type != device.spec_type {
+                || latest.control_did() != device.control_did() || latest.spec_type != device.spec_type
+                || latest.owner_id != device.owner_id {
                 return Err(AppError::stale());
             }
             if !latest.online || latest.shared_read_only {

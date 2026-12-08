@@ -410,10 +410,15 @@ impl AppState {
         self.shared_context(false, Some((&home, generation))).await
     }
 
-    /// MCP owns a separate family selection while account and write coordination are shared.
+    /// Desktop widgets have an independent home selection and share the account and write queue.
     pub(crate) async fn fork_home(&self, home_id: String) -> Result<Self> {
         let fork = self.shared_context(false, None).await?;
-        if fork.inner.lock().await.homes.is_empty() {
+        let missing = {
+            let inner = fork.inner.lock().await;
+            inner.homes.is_empty() || (home_id == crate::models::SHARED_DEVICES_HOME_ID
+                && !inner.homes.iter().any(Home::is_shared_devices))
+        };
+        if missing {
             fork.list_homes().await?;
         }
         fork.select_inventory(home_id).await?;
@@ -558,7 +563,7 @@ impl AppState {
             Err(error) if error.kind == "authExpired" => {
                 // The optional profile route can reject an otherwise valid
                 // session. Confirm expiry against the home API before clearing it.
-                self.handle(&cloud, Box::pin(cloud.homes()).await).await?;
+                self.handle(&cloud, Box::pin(cloud.real_homes()).await).await?;
                 return Err(AppError::new("profileUnavailable", "暂时无法读取账号信息。", true));
             }
             result => result?,
@@ -866,6 +871,9 @@ impl AppState {
         let mut inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
         inner.devices = snapshot.devices.clone();
+        if snapshot.shared_devices_available == Some(false) {
+            inner.homes.retain(|home| !home.is_shared_devices());
+        }
         drop(inner);
         self.mark_inventory(&home_id).await;
         Ok(snapshot)
@@ -887,12 +895,27 @@ impl AppState {
         let snapshot = self.read_home_snapshot(&cloud, &home, generation).await?;
         let mut inner = self.inner.lock().await;
         inner.check(&home_id, generation)?;
+        let revoked = home.is_shared_devices() && inner.devices.iter().any(|old| {
+            !snapshot.devices.iter().any(|device| device.did == old.did && device.owner_id == old.owner_id)
+        });
         inventory_state::retain_matching_panels(&mut inner, &snapshot.devices);
         inner.devices = snapshot.devices.clone();
+        if snapshot.shared_devices_available == Some(false) {
+            inner.homes.retain(|home| !home.is_shared_devices());
+        }
         // Refreshing inventory invalidates in-flight context-sensitive reads,
         // while unchanged endpoints retain observed panels and write versions.
         inner.state_revision += 1;
         drop(inner);
+        if home.is_shared_devices() {
+            self.monitors.refresh_shared_members(&snapshot.devices);
+        }
+        if revoked {
+            cloud.invalidate_observed(Some(&home_id), None);
+            self.cameras.stop_all();
+            self.cloud_playbacks.clear();
+            let _ = self.card_changes.send((home_id.clone(), String::new()));
+        }
         self.mark_inventory(&home_id).await;
         Ok(snapshot)
     }
@@ -1502,7 +1525,9 @@ impl AppState {
     ) -> Result<HomeSnapshot> {
         let devices = self.handle(cloud, cloud.devices(home).await).await?;
         self.inner.lock().await.check(&home.id, generation)?;
-        let (order, order_notice) =
+        let (order, order_notice) = if home.is_shared_devices() {
+            (None, None)
+        } else {
             match tokio::time::timeout(Duration::from_secs(5), cloud.home_order(home, &devices))
                 .await
             {
@@ -1515,10 +1540,12 @@ impl AppState {
                     ),
                 },
                 Err(_) => (None, Some("设备已加载，排列顺序同步超时。".into())),
-            };
+            }
+        };
         Ok(HomeSnapshot {
             home_id: home.id.clone(),
             generation,
+            shared_devices_available: home.is_shared_devices().then_some(!devices.is_empty()),
             devices,
             order,
             order_notice,
@@ -1708,16 +1735,7 @@ impl AppState {
         did: String,
     ) -> Result<crate::dispenser_selfcheck_history::Records> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
-        let owner = {
-            let inner = self.inner.lock().await;
-            inner.check(&home_id, generation)?;
-            inner
-                .homes
-                .iter()
-                .find(|h| h.id == home_id)
-                .map(|h| h.owner_id.clone())
-                .ok_or_else(AppError::stale)?
-        };
+        let owner = self.device_history_owner(&home_id, generation, &device).await?;
         let panel = self.specs.panel(&device).await?;
         self.inner
             .lock()
@@ -1739,15 +1757,7 @@ impl AppState {
         did: String,
     ) -> Result<SensorHistory> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
-        let owner = self
-            .inner
-            .lock()
-            .await
-            .homes
-            .iter()
-            .find(|h| h.id == home_id)
-            .map(|h| h.owner_id.clone())
-            .ok_or_else(AppError::stale)?;
+        let owner = self.device_history_owner(&home_id, generation, &device).await?;
         let panel = self.specs.panel(&device).await?;
         self.inner
             .lock()
@@ -1773,15 +1783,7 @@ impl AppState {
     ) -> Result<EnergyReport> {
         crate::energy::validate(&selection)?;
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
-        let owner = self
-            .inner
-            .lock()
-            .await
-            .homes
-            .iter()
-            .find(|h| h.id == home_id)
-            .map(|h| h.owner_id.clone())
-            .ok_or_else(AppError::stale)?;
+        let owner = self.device_history_owner(&home_id, generation, &device).await?;
         let panel = self.specs.panel(&device).await?;
         self.inner
             .lock()
@@ -1799,6 +1801,17 @@ impl AppState {
             .await
             .check_panel(&home_id, generation, &panel)?;
         Ok(report)
+    }
+    async fn device_history_owner(&self, home_id: &str, generation: u64, device: &Device) -> Result<String> {
+        let inner = self.inner.lock().await;
+        inner.check(home_id, generation)?;
+        let home = inner.homes.iter().find(|home| home.id == home_id).ok_or_else(AppError::stale)?;
+        let current = inner.devices.iter().find(|current| {
+            current.did == device.did && current.control_did() == device.control_did()
+                && current.owner_id == device.owner_id
+        }).ok_or_else(AppError::stale)?;
+        current.history_owner(Some(&home.owner_id)).map(str::to_owned)
+            .ok_or_else(|| AppError::new("unavailable", "暂时无法读取设备历史。", false))
     }
     pub async fn change_dispenser(
         &self,

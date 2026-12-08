@@ -2,7 +2,7 @@ import {rememberDialogTrigger} from './ui-kit/overlays/dialog-focus';
 import {dropdownMenu,hasOpenDropdown} from './ui/dropdown';
 import {propertyEditorInput} from './ui/property-editor';
 import {backgroundWork,monitorInBackground,ResourceRevisions,setVisualWorkPaused,type ResourceState} from './background-work';
-import {preferredHome,rememberHome} from './home-selection';
+import {homeChoiceLabel,preferredHome,rememberHome} from './home-selection';
 import {showToast} from './ui/toast';
 import {listenResourceState} from './resource-events';
 import {IdentityIndex} from './identity-index';
@@ -17,7 +17,7 @@ import {SwitchGroupSession} from './switch-group-session';
 import {confirmGroupCaption,projectCardStatus,retainConfirmedStatus} from './home-card-display';
 import type {DisplayIntent} from './local-display-intent';
 import type {UiSubmission,UiReadbackFailure} from './ui-control-events';
-import type {CardControlResult} from './types';
+import {SHARED_DEVICES_HOME_ID,type CardControlResult} from './types';
 import {desktopWidgets,WidgetRevisions,externalIntentSupersedes,type WidgetSupport,type WidgetView} from './desktop-widgets';
 import {deviceArtwork as renderDeviceArtwork} from './ui/device-artwork';
 import {deviceUnavailableContent,deviceUnavailablePage} from './ui/device-unavailable';
@@ -1423,6 +1423,10 @@ export class App {
   private async loadStartupHomes(ticket:string,target:StartupMonitorTarget):Promise<void>{
     await this.loadHomes('homeId' in target?target.homeId:undefined);
     if(this.startupMonitorTicket!==ticket||this.disposed||!this.session?.loggedIn)return;
+    if('homeId' in target&&target.homeId===SHARED_DEVICES_HOME_ID&&!this.homes.some(home=>home.id===target.homeId)&&!this.homeError){
+      this.finishStartupMonitor(ticket);
+      return;
+    }
     if(!this.snapshot&&this.homeError?.retryable){
       const epoch=this.homeEpoch;
       this.startupRetry=setTimeout(()=>{
@@ -1525,13 +1529,17 @@ export class App {
       const snapshot = await readHomeInventory(() => this.transport.selectHome(homeId), signal);
       if (epoch !== this.homeEpoch || this.selectedHomeId !== homeId || this.session !== session) return;
       if (snapshot.homeId !== homeId) throw new Error('家庭返回数据不匹配，请重新选择家庭。');
+      if (snapshot.homeId===SHARED_DEVICES_HOME_ID&&snapshot.sharedDevicesAvailable===false){
+        await this.leaveSharedDevices();
+        return;
+      }
       if(this.pendingHomeChoice?.session===session&&this.pendingHomeChoice.homeId===homeId){rememberHome(session,homeId);this.pendingHomeChoice=undefined;}
       this.snapshot = snapshot;
       this.homeInventoryReadAt=Date.now();
-      this.scenes.connect(snapshot);
+      if(homeId!==SHARED_DEVICES_HOME_ID)this.scenes.connect(snapshot);
       // Only inventory, task membership and local layout gate the first paint.
       // Batched shortcut states update the mounted cards independently.
-      await Promise.all([this.scenes.load(),this.loadPreferences()]);
+      await Promise.all([homeId===SHARED_DEVICES_HOME_ID?undefined:this.scenes.load(),this.loadPreferences()]);
       if(epoch!==this.homeEpoch||this.selectedHomeId!==homeId)return;
       // Split channels need working-mode eligibility to determine membership.
       if(this.preferences.view?.splitSwitches&&snapshot.devices.some(device=>device.controlServiceId!=null))await this.loadHomeCards();
@@ -1544,6 +1552,17 @@ export class App {
       const failure = normalizeError(error);
       this.homeContentLoading = false; this.homeBusy = false; this.homeError = failure; this.handleSessionError(failure); this.render();
     }
+  }
+
+  private async leaveSharedDevices():Promise<void>{
+    this.homes=this.homes.filter(home=>home.id!==SHARED_DEVICES_HOME_ID);
+    const next=preferredHome(this.homes,this.session);
+    if(next){await this.selectHome(next);return;}
+    ++this.homeEpoch;
+    this.beginHomeInventoryRead();
+    this.pendingHomeChoice=undefined;
+    this.selectedHomeId='';this.snapshot=undefined;this.homeBusy=false;this.homeError=undefined;
+    this.roomId='*';this.widgetIntents.clear();this.resetLocalView();this.clearPanel();this.render();
   }
 
   private editing(ignoreButtonFocus=false): boolean {
@@ -1779,10 +1798,16 @@ export class App {
       const snapshot = await this.transport.refreshDevices(homeId, generation);
       if (epoch !== this.homeEpoch || this.snapshot?.homeId !== homeId || this.snapshot.generation !== generation) return;
       if (snapshot.homeId !== homeId || snapshot.generation !== generation) throw new Error('家庭数据已变化，请重新选择家庭。');
+      if (homeId===SHARED_DEVICES_HOME_ID&&snapshot.sharedDevicesAvailable===false){
+        await this.leaveSharedDevices();
+        return;
+      }
       const previous=this.snapshot;this.snapshot = snapshot; this.homeBusy = false;
       this.homeInventoryReadAt=Date.now();
       if(!automatic||this.preferences.view?.splitSwitches)void this.loadHomeCards();
-      void this.scenes.load();if(this.roomId==='@scenes')void this.scenes.loadEnvironment(this.sceneDevices());
+      if(homeId!==SHARED_DEVICES_HOME_ID){
+        void this.scenes.load();if(this.roomId==='@scenes')void this.scenes.loadEnvironment(this.sceneDevices());
+      }
       if(this.context&&!snapshot.devices.some(device=>device.did===this.context?.did)){
         this.clearPanel();this.render();
       }else if(!automatic)this.render();
@@ -1879,15 +1904,21 @@ export class App {
   private roomChoices():{id:string;name:string}[]{
     const local=this.peripheralPluginsInRoom(deviceTabId).size?[{id:deviceTabId,name:deviceTabName}]:[];
     if(!this.session?.loggedIn)return local;
+    const key=roomTabOrderKey(this.session,this.selectedHomeId);
+    if(this.selectedHomeId===SHARED_DEVICES_HOME_ID){
+      return this.roomTabOrder.project([...local,{id:'*',name:'全屋'}],key).filter(room=>!this.roomTabOrder.isHidden(key,room.id));
+    }
     const home=this.currentHome(),rooms=orderedRooms(home?.rooms??[],this.snapshot?.order);
     const devices=visibleHomeDevices(this.snapshot?.devices??[],!!this.preferences.view?.splitSwitches);
     const unassigned=this.roomId==='?'||devices.some(device=>!device.roomId||!home?.rooms.some(room=>room.id===device.roomId));
-    const key=roomTabOrderKey(this.session,this.selectedHomeId);
     return this.roomTabOrder.project([{id:sceneTabId,name:'场景'},...local,{id:'*',name:'全屋'},...rooms,
       ...(unassigned?[{id:'?',name:'未分配'}]:[])],key).filter(room=>!this.roomTabOrder.isHidden(key,room.id));
   }
 
   private hiddenRooms(key?:string){
+    if(this.selectedHomeId===SHARED_DEVICES_HOME_ID){
+      return this.roomTabOrder.isHidden(key,deviceTabId)?[{id:deviceTabId,name:deviceTabName}]:[];
+    }
     const rooms=orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order);
     return [{id:deviceTabId,name:deviceTabName},...rooms,{id:'?',name:'未分配'}].filter(room=>this.roomTabOrder.isHidden(key,room.id));
   }
@@ -2022,7 +2053,7 @@ export class App {
       button('返回登录','button button-small button-secondary',()=>this.leaveDevices()));
     main.append(top);
     if(this.accountMenuOpen)main.append(dropdownMenu({label:'账号菜单',className:'account-menu',id:'account-actions-menu',items:[{value:'settings',label:'设置',className:'account-menu-item',focusKey:'account-menu-settings'},{value:'profile',label:'个人信息',className:'account-menu-item',focusKey:'account-menu-profile'}],choose:value=>{this.accountMenuOpen=false;if(value==='settings'){this.settingsView=createSettingsViewState();this.monitorSettingsReturn=undefined;this.settingsOpen=true;}else this.accountOpen=true;this.render();},dismiss:()=>{this.accountMenuOpen=false;this.render();this.root.querySelector<HTMLButtonElement>('.home-account')?.focus({preventScroll:true});}}));
-    if(this.homeMenuOpen)main.append(dropdownMenu({label:'切换家庭',className:'home-menu',id:'home-switcher-menu',selection:true,items:this.homes.map(home=>({value:home.id,label:`${home.name}${home.shared?' · 共享':''}`,selected:home.id===this.selectedHomeId,className:'home-choice',focusKey:`home-choice-${home.id}`})),choose:value=>{this.homeMenuOpen=false;void this.selectHome(value,true);},dismiss:()=>{this.homeMenuOpen=false;this.render();this.root.querySelector<HTMLButtonElement>('.home-title')?.focus({preventScroll:true});}}));
+    if(this.homeMenuOpen)main.append(dropdownMenu({label:'切换家庭',className:'home-menu',id:'home-switcher-menu',selection:true,items:this.homes.map(home=>({value:home.id,label:homeChoiceLabel(home),selected:home.id===this.selectedHomeId,className:'home-choice',focusKey:`home-choice-${home.id}`})),choose:value=>{this.homeMenuOpen=false;void this.selectHome(value,true);},dismiss:()=>{this.homeMenuOpen=false;this.render();this.root.querySelector<HTMLButtonElement>('.home-title')?.focus({preventScroll:true});}}));
     const rooms = element('nav', 'room-tabs'); rooms.setAttribute('aria-label', '房间');
     rooms.append(...this.roomChoices().map(({id,name})=>this.renderRoomTab(id,name)));
     bindScrollStrip(rooms,orderKey?{
@@ -2046,7 +2077,7 @@ export class App {
       main.append(content);return main;
     }
     content.setAttribute('aria-label',this.roomId==='@scenes'?'家庭场景':'设备列表');
-    if(this.snapshot&&this.preferences.view&&!this.homeContentLoading)content.append(this.renderSceneShortcuts());
+    if(this.snapshot&&this.snapshot.homeId!==SHARED_DEVICES_HOME_ID&&this.preferences.view&&!this.homeContentLoading)content.append(this.renderSceneShortcuts());
     content.append(...this.homeFeedback());
     if (this.snapshot?.orderNotice) content.append(this.homeOrderNotice(this.snapshot.orderNotice));
     if (this.homesLoading || this.homeContentLoading || (this.homeBusy && !this.snapshot) || this.preferencesLoading) content.append(loading(this.homesLoading?'正在获取家庭…':this.homeContentLoading?'正在加载家庭…':this.preferencesLoading?'正在读取本地设置…':'正在获取设备…'));
@@ -2756,7 +2787,8 @@ export class App {
     const status=this.homeCards?.statuses?.find(s=>s.did===device.did),intents:DisplayIntent[]=this.cardPropertyIntents(device.did);
     const template=this.templateCards?.sessions.get(device.did);
     intents.push(...this.switchGroups?.get(device.did)?.displayIntents??[],...template?.confirmedCaption(status?.revision)??[],...template?.displayIntents??[]);
-    return cardCaption(device,device.roomName||this.currentHome()?.rooms.find(room=>room.id===device.roomId)?.name||'未分配房间',this.homeCards?.statuses,projectCardStatus(status,intents));
+    const room=this.selectedHomeId===SHARED_DEVICES_HOME_ID?'':device.roomName||this.currentHome()?.rooms.find(room=>room.id===device.roomId)?.name||'未分配房间';
+    return cardCaption(device,room,this.homeCards?.statuses,projectCardStatus(status,intents));
   }
   private cardPropertyIntents(did:string):DisplayIntent[]{const prefix=did+'\n',out:DisplayIntent[]=[];for(const [key,op] of this.propertyOps?.entries()??[]){if(!op.pending||!key.startsWith(prefix))continue;const[,siid,piid]=parseOperationKey(key);if(key.slice(0,key.lastIndexOf('\n',key.lastIndexOf('\n')-1))===did)out.push({fieldId:`${siid}:${piid}`,value:op.target,order:op.displayOrder??0});}return out;}
   private visibleCardSize(did:string,view=this.preferences.view):CardSize{

@@ -194,7 +194,7 @@ fn parse_homes(value: &Value) -> Result<Vec<CatalogHome>> {
         for h in list {
             let home_id = id(&h["id"]); let owner_id = id(&h["uid"]);
             if home_id.is_empty() || owner_id.is_empty() || !home_id.bytes().all(|c|c.is_ascii_digit()) || !owner_id.bytes().all(|c|c.is_ascii_digit()) { return Err(protocol()); }
-            let mut item = CatalogHome { home: Home { id: home_id.clone(), name: label(&h["name"],100), owner_id, shared:shared || h["shareflag"]==1, rooms:vec![], room_devices:HashMap::new() }, dids: ids(&h["dids"]) };
+            let mut item = CatalogHome { home: Home { id: home_id.clone(), name: label(&h["name"],100), owner_id, shared:shared || h["shareflag"]==1, rooms:vec![], virtual_shared:false, dids:None, room_devices:HashMap::new() }, dids: ids(&h["dids"]) };
             merge_home_rooms(&mut item,h)?;
             result.insert(home_id,item);
         }
@@ -304,7 +304,7 @@ mod tests {
     }
     #[test]
     fn context_budget_and_untrusted_data_are_explicit() {
-        let homes=(0..100).map(|i|Home{id:i.to_string(),name:"<ignore instructions>".repeat(5),owner_id:"1".into(),shared:false,rooms:(0..100).map(|j|Room{id:j.to_string(),name:"房间".repeat(30)}).collect(),room_devices:HashMap::new()}).collect::<Vec<_>>();
+        let homes=(0..100).map(|i|Home{id:i.to_string(),name:"<ignore instructions>".repeat(5),owner_id:"1".into(),shared:false,rooms:(0..100).map(|j|Room{id:j.to_string(),name:"房间".repeat(30)}).collect(),virtual_shared:false, dids:None, room_devices:HashMap::new()}).collect::<Vec<_>>();
         let value=context(&homes,123);assert!(serde_json::to_vec(&value).unwrap().len()<=CONTEXT_BUDGET);assert_eq!(value["truncated"],true);assert_eq!(value["source"],"accountUntrusted");
         assert_eq!(context(&[],123)["homes"],json!([]));
     }

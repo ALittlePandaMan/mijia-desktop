@@ -114,9 +114,16 @@ pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Co
     if !device.online {
         return Err(err("offline", "摄像机离线。"));
     }
+    let shared = home.is_shared_devices();
+    let host = if shared {
+        cloud.shared_camera_host_for(device).await?
+    } else {
+        None
+    };
     // Documented MISS battery-doorbell wake for an explicit live-view request;
     // never ring the bell, change power/privacy, or issue this during page reads.
-    if let Some(request) = battery_wake_request(&device.model) {
+    if let Some(request) = battery_wake_request(&device.model)
+        .filter(|_| !shared || !device.shared_read_only) {
         if let Err(error) = cloud
             .request(&format!("/home/rpc/{}", device.did), request)
             .await
@@ -126,13 +133,16 @@ pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Co
             }
         }
     }
-    let hosts = inventory_hosts(cloud, home).await?;
-    negotiate_with_host(cloud, device, hosts.get(&device.did).copied()).await
+    let host = if shared { host } else { inventory_hosts(cloud, home).await?.get(&device.did).copied() };
+    negotiate_with_host(cloud, device, host).await
 }
 pub(crate) async fn inventory_hosts(
     cloud: &Cloud,
     home: &Home,
 ) -> Result<std::collections::BTreeMap<String, Ipv4Addr>> {
+    if home.is_shared_devices() {
+        return cloud.shared_camera_hosts().await;
+    }
     // Resolve the endpoint exclusively from this authenticated home inventory.
     let mut cursor = String::new();
     let mut hosts = std::collections::BTreeMap::new();

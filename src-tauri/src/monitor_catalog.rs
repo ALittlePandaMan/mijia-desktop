@@ -48,6 +48,8 @@ pub struct HomeChoice {
     pub id: String,
     pub name: String,
     pub shared: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub virtual_shared: bool,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Directory {
@@ -95,6 +97,7 @@ async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {
         id: home.id.clone(),
         name: home.name.clone(),
         shared: home.shared,
+        virtual_shared: home.virtual_shared,
     }).collect();
     if let Some(home_id) = home_id {
         homes.retain(|home| home.id == home_id);

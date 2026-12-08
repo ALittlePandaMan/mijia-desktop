@@ -110,6 +110,9 @@ pub fn parse(value: &Value, home: &Home) -> Result<Vec<Scene>> {
     Ok(scenes)
 }
 pub async fn load(cloud: &Cloud, home: &Home) -> Result<Vec<Scene>> {
+    if home.is_shared_devices() {
+        return Ok(vec![]);
+    }
     let home_id = home
         .id
         .parse::<u64>()
@@ -120,7 +123,7 @@ pub async fn load(cloud: &Cloud, home: &Home) -> Result<Vec<Scene>> {
     )
 }
 pub fn run_params(home: &Home, scenes: &[Scene], scene_id: &str) -> Result<Value> {
-    if !scenes.iter().any(|scene| scene.id == scene_id) {
+    if home.is_shared_devices() || !scenes.iter().any(|scene| scene.id == scene_id) {
         return Err(AppError::new(
             "sceneUnavailable",
             "此任务已被移除或不可执行，请刷新后重试。",

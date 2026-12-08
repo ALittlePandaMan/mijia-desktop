@@ -4,7 +4,7 @@ import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
 import type {ApplicationSettingsView,AppUpdateStatus,DesktopOptions} from '../application-settings';
 import {mcpHomeSelected,selectMcpHome} from '../application-settings';
-import type {Home} from '../types';
+import {SHARED_DEVICES_HOME_ID,type Home} from '../types';
 import type {SettingsPanelState} from './settings-page';
 import {button,element} from './dom';
 import {icon} from '../icons';
@@ -200,7 +200,8 @@ export class ApplicationSettingsController{
   }
   const mcp=element('div','settings-mcp-layout'),connection=element('section','settings-card settings-mcp-connection');
   connection.setAttribute('aria-label','MCP 连接设置');
-  const selectedCount=homes.filter(h=>mcpHomeSelected(settings.mcp,data.scope,h.id)).length;
+  const realHomes=homes.filter(home=>!home.virtualShared&&home.id!==SHARED_DEVICES_HOME_ID);
+  const selectedCount=realHomes.filter(h=>mcpHomeSelected(settings.mcp,data.scope,h.id)).length;
   const state=!settings.mcp.enabled?'stopped':!selectedCount?'waiting':data.mcpStatus.state;
   const status=statusBadge(state==='running'?'运行中':state==='waiting'?'请勾选家庭':state==='error'?'未启动':'已关闭','settings-mcp-status',state,true);
   const service=this.toggle('mcp-enabled','MCP 服务',settings.mcp.enabled,value=>this.save(d=>{d.settings.mcp.enabled=value;}),'允许此电脑上的 MCP 客户端连接。');service.classList.add('settings-mcp-service');service.insertBefore(status,service.lastElementChild);connection.append(service);
@@ -215,15 +216,15 @@ export class ApplicationSettingsController{
   this.assistant.setAccount(data.scope);
   mcp.append(settingsGroup('本机服务',connection),settingsGroup('智能家居助手',assistantAuthorization(this.assistant,!!data.scope)));
   const families=element('section','settings-mcp-families');families.setAttribute('aria-label','控制的家庭');
-  families.append(element('header','settings-mcp-family-heading',element('h2','settings-group-title','控制的家庭'),element('span','settings-list-count',`已选择 ${selectedCount} / ${homes.length}`)));
+  families.append(element('header','settings-mcp-family-heading',element('h2','settings-group-title','控制的家庭'),element('span','settings-list-count',`已选择 ${selectedCount} / ${realHomes.length}`)));
   const list=element('div','settings-card settings-mcp-family-list');
-  for(const home of homes){
+  for(const home of realHomes){
    const check=checkbox(`控制 ${home.name}`,mcpHomeSelected(settings.mcp,data.scope,home.id),`mcp-family-${home.id}`,
     checked=>this.save(d=>{if(d.scope)selectMcpHome(d.settings.mcp,d.scope,home.id,checked);}),!data.scope);
    const copy=element('span','settings-mcp-family-copy',element('strong','',home.name),element('small','',`${home.rooms.length} 个房间 · ID: ${home.id}`));
    list.append(element('label','settings-mcp-family',copy,check));
   }
-  if(!homes.length)list.append(element('p','settings-assistant-caption',data.scope?'暂未读取到家庭，请刷新家庭列表。':'登录后可选择控制的家庭。'));
+  if(!realHomes.length)list.append(element('p','settings-assistant-caption',data.scope?'暂未读取到家庭，请刷新家庭列表。':'登录后可选择控制的家庭。'));
   families.append(list);mcp.append(families);
   if(this.error)mcp.append(element('p','settings-caption',this.error));return mcp;
  }
