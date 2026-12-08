@@ -5,9 +5,40 @@ try{
  await c.call('Page.enable');await c.call('Page.navigate',{url:`${base}/scripts/resource-lifecycle-fixture.html`});
  await until(c,'typeof window.runResourceChecks==="function"');
  const report=await c.evaluate('window.runResourceChecks()');
- if(report.complete)try{await homeSelection(report.checks);}catch(error){report.complete=false;report.error=String(error);}
+ if(report.complete)try{
+  await checkSharedLineCharts(report.checks);
+  await homeSelection(report.checks);
+ }catch(error){report.complete=false;report.error=String(error);}
  await fs.mkdir(path.dirname(path.resolve(output)),{recursive:true});await fs.writeFile(output,JSON.stringify(report,null,2));console.log(JSON.stringify(report));if(!report.complete)process.exitCode=1;
 }finally{c.close();}
+
+async function checkSharedLineCharts(checks){
+ // App rerenders intentionally dispose chart instances. Mount these standalone
+ // charts in the resource fixture before opening the simulated household.
+ await c.evaluate(`(async()=>{
+  const {historyChart,scaleWeightChart}=await import('/src/ui/history-chart.ts');
+  const now=Date.now(),second=now/1000;
+  const slots=value=>[value-1,value].map((reading,index)=>({
+   time:second-(1-index)*3600,low:reading,high:reading,origin:'measured'
+  }));
+  const records=[72.5,72.1].map((weight,index)=>({
+   key:String(index),timeMs:now-index*86400000,weight,metrics:{}
+  }));
+  const charts=document.createElement('section');charts.id='retained-line-charts';
+  charts.style.cssText='position:absolute;inset:0 auto auto 0;width:420px';
+  for(const chart of [historyChart(slots(24),'℃',1),historyChart(slots(55),'%',0),
+   scaleWeightChart(records,'weight',records[0],()=>{})]){
+   chart.style.height='200px';
+   charts.append(chart);
+  }
+  document.body.append(charts);
+ })()`);
+ await until(c,`(() => {
+  const charts=[...document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg]')];
+  return charts.length===3&&charts.every(chart=>!!chart.querySelector('svg path'));
+ })()`);
+ checks.push({name:'temperature, humidity and weight charts mount with the shared line engine',passed:true});
+}
 
 async function homeSelection(checks){
  const washerPanel=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-panel.json','utf8')),washerConfig=JSON.parse(await fs.readFile('src-tauri/src/fixtures/washer-config.json','utf8'));
@@ -355,28 +386,6 @@ async function homeSelection(checks){
  await record('changed device permissions update detail without replacing the home behind it',
   "retainedOutletHome===document.querySelector('.home-screen')");
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
- await c.evaluate(`(async()=>{
-  const {historyChart,scaleWeightChart}=await import('/src/ui/history-chart.ts');
-  const now=Date.now(),second=now/1000;
-  const slots=value=>[value-1,value].map((reading,index)=>({
-   time:second-(1-index)*3600,low:reading,high:reading,origin:'measured'
-  }));
-  const records=[72.5,72.1].map((weight,index)=>({
-   key:String(index),timeMs:now-index*86400000,weight,metrics:{}
-  }));
-  const charts=document.createElement('section');charts.id='retained-line-charts';
-  charts.style.cssText='position:absolute;inset:0 auto auto 0;width:420px';
-  for(const chart of [historyChart(slots(24),'℃',1),historyChart(slots(55),'%',0),
-   scaleWeightChart(records,'weight',records[0],()=>{})]){
-   chart.style.height='200px';
-   charts.append(chart);
-  }
-  document.body.append(charts);
- })()`);
- await until(c,"document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg] svg').length===3");
- await record('temperature, humidity and weight charts mount with the shared line engine',
-  `[...document.querySelectorAll('#retained-line-charts [data-chart-renderer=svg]')].every(chart=>!!chart.querySelector('svg path'))`);
-
  await c.call('Page.navigate',{url:base+'/scripts/settings-style-fixture.html?pluginApp&ordinaryDevice&preinstalled'});
  await until(c,`(() => {
   const image=document.querySelector('[data-device-id=mock-light] img.device-product-image');
