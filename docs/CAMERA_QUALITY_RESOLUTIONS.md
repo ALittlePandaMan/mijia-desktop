@@ -31,3 +31,5 @@ REA 静态 Evidence：`ev_f4921cbdfa811692398cf5096b5d7c023020ac5fe94d63ffca4b0c
 六个已登记双镜头型号记录了不同的镜头默认值 1、2，包括 `chuangmi.camera.068ac1`、`chuangmi.camera.111ae1`、`chuangmi.camera.111ac1`、`chuangmi.camera.075ae1`、`isa.camera.500dh` 和 `xiaomi.camera.082ac1`。档案中的默认值用于核对原版配置。仓库历史及现有插件证据尚未给出这些默认值与自动、流畅档位之间的分路映射，开流和切画质继续沿用现有请求值。
 
 测试使用合成视频、模拟会话及本机回环传输。型号档案的验证结论来自静态证据和离线测试，真实设备各固件的码流、画质与执行结果需实机核验。
+
+播放失败的阶段诊断、反馈机型和待取证型号见[摄像机兼容性核对与待取证清单](CAMERA_COMPATIBILITY_AUDIT.md)。

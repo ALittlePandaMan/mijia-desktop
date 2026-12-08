@@ -801,6 +801,7 @@ mod tests {
             partner_id: None,
             owner_id: None,
             firmware_version: None,
+            camera_profile_eligible: None,
             plugin_version: None,
             hidden_on_home: false,
             split_display_available: false,

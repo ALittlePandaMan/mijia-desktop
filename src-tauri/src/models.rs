@@ -122,6 +122,9 @@ pub struct Device {
     /// Authenticated inventory metadata for firmware-specific configuration.
     #[serde(skip)]
     pub firmware_version: Option<String>,
+    /// Resolved only for camera profiles with a firmware gate.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub camera_profile_eligible: Option<bool>,
     /// Android SDK10923 Device.lastVersion: fw_version plus mcu_version,
     /// falling back to the native version. Kept inside the business layer.
     #[serde(skip)]

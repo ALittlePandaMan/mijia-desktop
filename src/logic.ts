@@ -1,4 +1,5 @@
 import type { AppError, DeviceContext, Json, Property } from './types';
+import {parseCameraDiagnostic} from './camera-diagnostic';
 import {deviceChoiceLabel,deviceModeLabel,deviceUnit,modeProperty} from './device-labels';
 
 export const missingReadingText = '—';
@@ -112,10 +113,12 @@ export function normalizeError(error: unknown): AppError {
   }
   if (error && typeof error === 'object' && 'message' in error) {
     const item = error as Record<string, unknown>;
+    const cameraDiagnostic=parseCameraDiagnostic(item.cameraDiagnostic);
     return {
       kind: typeof item.kind === 'string' ? item.kind : 'unknown',
       message: String(item.message),
       retryable: typeof item.retryable === 'boolean' ? item.retryable : true,
+      ...(cameraDiagnostic?{cameraDiagnostic}:{}),
     };
   }
   return { kind: 'unknown', message: '操作未完成，请稍后重试。', retryable: true };

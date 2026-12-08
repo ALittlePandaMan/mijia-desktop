@@ -4,7 +4,7 @@ use crate::camera::startup::{Hints, Startup, Timings};
 use crate::{
     camera::{self, Event, Sessions},
     cloud::Cloud,
-    error::{AppError, Result},
+    error::{AppError, CameraStage, Result},
     models::{Device, Home},
     spec::SpecRepository,
 };
@@ -283,8 +283,9 @@ impl Group {
                     return Err(AppError::stale());
                 }
                 let shared = device.is_individually_shared() || home.is_shared_devices();
-                let local = if shared { group.cloud.shared_camera_host_for(&device).await? } else { None };
-                let panel = group.specs.panel(&device).await?;
+                let local = if shared { camera::shared_camera_host(&group.cloud, &device).await? } else { None };
+                let panel = group.specs.panel(&device).await
+                    .map_err(|error| camera::at_stage(error, CameraStage::Spec))?;
                 if let Some(reason) = panel.unsupported_reason.as_ref() {
                     return Err(AppError::new("unsupported", reason, false));
                 }

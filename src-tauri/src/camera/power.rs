@@ -1,7 +1,7 @@
 //! Camera privacy sleep is a descriptor-bound device property, never VideoStop.
 use crate::{
     cloud::Cloud,
-    error::{AppError, Result},
+    error::{AppError, CameraStage, Result},
     models::{DevicePanel, Property, Service},
     spec,
 };
@@ -103,22 +103,24 @@ pub async fn read(
         return Ok(snapshot(panel, read_only, false));
     }
     let mut actual = panel.clone();
-    let rows = cloud.read_panel_property(panel, p.siid, p.piid).await?;
+    let rows = cloud.read_panel_property(panel, p.siid, p.piid).await
+        .map_err(|error| super::at_stage(error, CameraStage::Power))?;
     spec::apply_property_read(&mut actual, &rows, p.siid, p.piid);
     let mut state = snapshot(&actual, read_only, true);
     // A stale negative cloud read must not turn a working picture into sleep.
     // Confirm a negative result independently; neither read writes the device.
     if state.awake == Some(false) {
-        let rows = cloud.read_panel_property(panel, p.siid, p.piid).await?;
+        let rows = cloud.read_panel_property(panel, p.siid, p.piid).await
+            .map_err(|error| super::at_stage(error, CameraStage::Power))?;
         spec::apply_property_read(&mut actual, &rows, p.siid, p.piid);
         state = snapshot(&actual, read_only, true);
     }
     if state.awake.is_none() {
-        return Err(AppError::new(
+        return Err(super::at_stage(AppError::new(
             "cameraStateUnknown",
             "暂时无法读取摄像机休眠状态。",
             true,
-        ));
+        ), CameraStage::Power));
     }
     Ok(state)
 }

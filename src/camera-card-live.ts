@@ -80,6 +80,7 @@ interface PreviewViewer {
  player?:CameraLensPlayer;
  desktop?:ReturnType<typeof desktopFrames>;
  deadline?:ReturnType<typeof setTimeout>;
+ recoveryDeadline?:ReturnType<typeof setTimeout>;
 }
 
 /** One scoped device stream feeds whichever of its lens cards are playing. */
@@ -127,7 +128,7 @@ class CameraPreviewSession {
    const shared=result.lensIds.length>1;
    const recovery=this.lenses.get(lensId)??new CameraLensRecovery();
    this.lenses.set(lensId,recovery);
-   if(view.manualRetry)recovery.newCycle();
+   if(view.manualRetry)recovery.retry();
    const player=new CameraLensPlayer(lensId,()=>{
     if(viewer.desktop&&!viewer.desktop.draw()){
      viewer.deadline??=setTimeout(()=>view.fail(playbackIssue('render')),5000);return;
@@ -140,8 +141,17 @@ class CameraPreviewSession {
      this.finishViews({kind:'videoQualityRestore',message:'未收到所选画质的画面。',retryable:true});
     }
    },issue=>{
-    if(shared&&recovery.canRecover)view.waiting(issue);
-    else view.fail(shared?{...issue,retryable:false}:issue);
+    if(shared&&recovery.canRecover){
+     if(viewer.recoveryDeadline!==undefined)return;
+     view.waiting(issue);
+     viewer.recoveryDeadline=setTimeout(()=>{
+      viewer.recoveryDeadline=undefined;
+      if(!view.signal.aborted&&!player.hasMediaInput&&!player.playing){
+       recovery.interrupted(false);
+       view.fail({...issue,retryable:false});
+      }
+     },18000);
+    }else view.fail(shared?{...issue,retryable:false}:issue);
    },true,recovery);
    player.setStatusVisible(false);
    viewer.player=player;
@@ -196,7 +206,10 @@ class CameraPreviewSession {
      else if(event.state==='media'||event.state==='waiting-frame'){
       const firstInput=!player.hasMediaInput;
       player.feed(event);
-      if(firstInput&&player.hasMediaInput){clearTimeout(viewer.deadline);viewer.deadline=undefined;}
+      if(firstInput&&player.hasMediaInput){
+       clearTimeout(viewer.deadline);viewer.deadline=undefined;
+       clearTimeout(viewer.recoveryDeadline);viewer.recoveryDeadline=undefined;
+      }
      }
     }
    }
@@ -214,8 +227,9 @@ class CameraPreviewSession {
   for(const {view} of [...this.viewers])failure?view.fail(failure):view.ended();
  }
 
- private detach({view,player,desktop,deadline,abort}:PreviewViewer):void{
+ private detach({view,player,desktop,deadline,recoveryDeadline,abort}:PreviewViewer):void{
   clearTimeout(deadline);
+  clearTimeout(recoveryDeadline);
   view.signal.removeEventListener('abort',abort);
   player?.dispose();player?.viewport.remove();desktop?.dispose();
  }

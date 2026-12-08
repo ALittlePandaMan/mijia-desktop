@@ -1,6 +1,13 @@
 //! Race transport acquisition only. Exactly one returned socket performs MISS auth/video start.
 use super::{startup::Route, transport::Connection, *};
 use std::sync::mpsc;
+
+pub(super) fn transport_failure(error: AppError) -> AppError {
+    if matches!(error.kind.as_str(), "network" | "protocol") {
+        return at_stage(error, CameraStage::Transport);
+    }
+    error
+}
 pub(super) fn race(
     config: &Config,
     stop: &AtomicBool,
@@ -103,7 +110,7 @@ fn race_candidates<T: Send>(
         }
         drop(tx);
         let mut remaining = routes.len();
-        let mut last = AppError::protocol();
+        let mut last = None;
         let result = loop {
             if stop.load(Ordering::Acquire) {
                 break Err(AppError::stale());
@@ -111,14 +118,16 @@ fn race_candidates<T: Send>(
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok((route, Ok(value))) => break Ok((value, route)),
                 Ok((_, Err(error))) => {
-                    last = error;
                     remaining -= 1;
                     if remaining == 0 {
-                        break Err(last);
+                        break Err(transport_failure(error));
                     }
+                    last = Some(error);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(last),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(last.take().map(transport_failure).unwrap_or_else(|| {
+                    at_stage(err("videoTransportUnavailable", "视频连接路径未返回结果。"), CameraStage::Transport)
+                })),
             }
         };
         for cancel in &cancels {

@@ -23,7 +23,7 @@ mod transport;
 mod ts;
 use crate::{
     cloud::Cloud,
-    error::{AppError, Result},
+    error::{AppError, CameraDiagnostic, CameraStage, Result},
     models::{Device, Home},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -68,29 +68,72 @@ fn err(kind: &str, message: &str) -> AppError {
     AppError::new(kind, message, retryable)
 }
 
+pub(crate) fn at_stage(mut error: AppError, stage: CameraStage) -> AppError {
+    if error.camera_diagnostic.is_some()
+        || matches!(error.kind.as_str(), "authExpired" | "staleContext" | "permissionDenied" | "forbidden" | "offline")
+    {
+        return error;
+    }
+    let summary = match stage {
+        CameraStage::Spec => "摄像机描述读取失败",
+        CameraStage::Power => "摄像机休眠状态读取失败",
+        CameraStage::HomeInventory => "家庭摄像机目录读取失败",
+        CameraStage::SharedInventory => "共享摄像机目录读取失败",
+        CameraStage::Negotiation => "小米视频协商失败",
+        CameraStage::Transport => "摄像机视频传输连接失败",
+        CameraStage::MediaPacket => "摄像机视频包格式无效",
+    };
+    let business_code = error.cloud_business_code.filter(|code| (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(code));
+    error.message = if let Some(code) = business_code {
+        format!("{summary}（代码 {code}）。")
+    } else {
+        format!("{summary}。")
+    };
+    if matches!(error.kind.as_str(), "protocol" | "videoProtocol" | "videoMediaPacketInvalid") {
+        error.retryable = false;
+    }
+    error.camera_diagnostic = Some(CameraDiagnostic { stage, business_code, protocol_id: None });
+    error
+}
+
 fn invalid_negotiation() -> AppError {
-    err("videoNegotiationInvalid", "小米服务返回的视频连接信息无效。")
+    at_stage(err("videoNegotiationInvalid", "小米服务返回的视频连接信息无效。"), CameraStage::Negotiation)
+}
+
+fn media_packet_error(mut error: AppError) -> AppError {
+    if matches!(error.kind.as_str(), "protocol" | "videoProtocol") {
+        error.kind = "videoMediaPacketInvalid".into();
+        return at_stage(error, CameraStage::MediaPacket);
+    }
+    error
 }
 
 fn require_cs2(response: &serde_json::Value) -> Result<()> {
     match response.pointer("/vendor/vendor").and_then(|value| value.as_u64()) {
         Some(4) => Ok(()),
-        Some(1..=255) => Err(err(
-            "videoProtocolUnsupported",
-            "此设备协商的视频传输协议尚未接入。",
-        )),
+        Some(protocol @ 1..=255) => {
+            let mut error = err("videoProtocolUnsupported", "此设备协商的视频传输协议尚未接入。");
+            error.camera_diagnostic = Some(CameraDiagnostic {
+                stage: CameraStage::Negotiation,
+                business_code: None,
+                protocol_id: Some(protocol as u8),
+            });
+            Err(error)
+        }
         _ => Err(invalid_negotiation()),
     }
 }
 
 fn live_negotiation_error(error: AppError) -> AppError {
-    match error.kind.as_str() {
-        "network" => err("videoCloudNetwork", "无法从小米服务取得视频连接信息。"),
-        "cloud" if error.retryable => err("videoCloudService", "小米视频服务暂时不可用。"),
-        "cloud" => AppError::new("videoCloudRejected", "小米服务拒绝了视频请求。", false),
-        "protocol" => invalid_negotiation(),
-        _ => error,
-    }
+    let mut error = error;
+    error.kind = match error.kind.as_str() {
+        "network" => "videoCloudNetwork",
+        "cloud" if error.retryable => "videoCloudService",
+        "cloud" => "videoCloudRejected",
+        "protocol" => return invalid_negotiation(),
+        _ => return error,
+    }.into();
+    at_stage(error, CameraStage::Negotiation)
 }
 
 fn unrecognized_video_codec(codec: u32) -> bool {
@@ -155,7 +198,7 @@ pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Co
     }
     let shared = device.is_individually_shared() || home.is_shared_devices();
     let host = if shared {
-        cloud.shared_camera_host_for(device).await?
+        shared_camera_host(cloud, device).await?
     } else {
         None
     };
@@ -175,43 +218,51 @@ pub async fn negotiate(cloud: &Cloud, home: &Home, device: &Device) -> Result<Co
     let host = if shared { host } else { inventory_hosts(cloud, home).await?.get(&device.did).copied() };
     negotiate_with_host(cloud, device, host).await
 }
+pub(crate) async fn shared_camera_host(cloud: &Cloud, device: &Device) -> Result<Option<Ipv4Addr>> {
+    cloud.shared_camera_host_for(device).await.map_err(|error| at_stage(error, CameraStage::SharedInventory))
+}
+
 pub(crate) async fn inventory_hosts(
     cloud: &Cloud,
     home: &Home,
 ) -> Result<std::collections::BTreeMap<String, Ipv4Addr>> {
     if home.is_shared_devices() {
-        return cloud.shared_camera_hosts().await;
+        return cloud.shared_camera_hosts().await.map_err(|error| at_stage(error, CameraStage::SharedInventory));
     }
+    read_home_camera_hosts(cloud, home).await.map_err(|error| at_stage(error, CameraStage::HomeInventory))
+}
+
+async fn read_home_camera_hosts(cloud: &Cloud, home: &Home) -> Result<std::collections::BTreeMap<String, Ipv4Addr>> {
     // Resolve the endpoint exclusively from this authenticated home inventory.
     let mut cursor = String::new();
     let mut hosts = std::collections::BTreeMap::new();
+    let mut cursors = std::collections::HashSet::new();
     for _ in 0..100 {
         let mut query = json!({"home_owner":home.owner_id.parse::<u64>().map_err(|_|AppError::protocol())?,"home_id":home.id.parse::<u64>().map_err(|_|AppError::protocol())?,"limit":200,"get_split_device":true,"support_smart_home":true});
         if !cursor.is_empty() {
             query["start_did"] = json!(cursor);
         }
         let page = cloud.request("/v2/home/home_device_list", query).await?;
-        if let Some(rows) = page["device_info"].as_array() {
-            for row in rows {
-                if let Some(ip) = row["localip"]
-                    .as_str()
-                    .and_then(|s| s.parse::<Ipv4Addr>().ok())
-                    .filter(|ip| ip.is_private() && !ip.is_broadcast())
-                {
-                    hosts.insert(crate::models::id(&row["did"]), ip);
-                }
+        let (rows, more) = crate::models::optional_page(&page, "device_info", 200)?;
+        for row in rows {
+            if let Some(ip) = row["localip"]
+                .as_str()
+                .and_then(|s| s.parse::<Ipv4Addr>().ok())
+                .filter(|ip| ip.is_private() && !ip.is_broadcast())
+            {
+                hosts.insert(crate::models::id(&row["did"]), ip);
             }
         }
-        if page["has_more"] != true {
-            break;
+        if !more {
+            return Ok(hosts);
         }
         let next = crate::models::id(&page["max_did"]);
-        if next.is_empty() || next == cursor {
+        if next.is_empty() || next.len() > 256 || !cursors.insert(next.clone()) {
             return Err(AppError::protocol());
         }
         cursor = next;
     }
-    Ok(hosts)
+    Err(AppError::protocol())
 }
 pub(crate) async fn negotiate_with_host(
     cloud: &Cloud,
@@ -226,10 +277,10 @@ pub(crate) async fn negotiate_with_host(
     }
     let private =
         agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
-            .map_err(|_| AppError::protocol())?;
+            .map_err(|_| invalid_negotiation())?;
     let public = private
         .compute_public_key()
-        .map_err(|_| AppError::protocol())?;
+        .map_err(|_| invalid_negotiation())?;
     let public = public
         .as_ref()
         .iter()
@@ -706,7 +757,7 @@ impl Sessions {
             let result = (|| -> Result<()> {
                 let remote = || -> Result<transport::Connection> {
                     let uid = config.uid.as_deref().map(|s| s.as_str()).ok_or_else(|| {
-                        err("videoTransportUnavailable", "云端未提供远程视频标识。")
+                            err("videoTransportUnavailable", "云端未提供远程视频标识。")
                     })?;
                     let peer = relay_list::connect(uid, &config.servers, &worker_stop)
                         .or_else(|error| relay::connect(uid, &worker_stop).map_err(|_| error))?;
@@ -741,9 +792,9 @@ impl Sessions {
                     (connection, Some(route))
                 } else {
                     let mut connection = if config.servers.is_empty() {
-                        local().or_else(|_| remote())?
+                        local().or_else(|_| remote()).map_err(connect::transport_failure)?
                     } else {
-                        remote().or_else(|error| local().map_err(|_| error))?
+                        remote().or_else(|error| local().map_err(|_| error)).map_err(connect::transport_failure)?
                     };
                     authenticate(&mut connection, &config, &worker_stop)?;
                     (connection, None)
@@ -881,14 +932,14 @@ impl Sessions {
                                 ));
                             }
                         }
-                        let Some((channel, data)) = connection.next()? else {
+                        let Some((channel, data)) = connection.next().map_err(media_packet_error)? else {
                             continue;
                         };
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
                         if channel == 0 {
-                            controls.command_reply(&data, &config.key)?;
+                            controls.command_reply(&data, &config.key).map_err(media_packet_error)?;
                             continue;
                         }
                         if channel == 1 {
@@ -899,7 +950,7 @@ impl Sessions {
                             continue;
                         }
                         if data.len() < 40 || data.len() > 2 * 1024 * 1024 {
-                            return Err(AppError::protocol());
+                            return Err(media_packet_error(AppError::protocol()));
                         }
                         let codec = u32::from_le_bytes(data[4..8].try_into().unwrap());
                         let timestamp = u64::from_le_bytes(data[16..24].try_into().unwrap());
@@ -1191,12 +1242,79 @@ mod tests {
             let error = require_cs2(&json!({"vendor":{"vendor":vendor}})).unwrap_err();
             assert_eq!(error.kind, "videoProtocolUnsupported");
             assert!(!error.retryable);
+            let view = serde_json::to_value(error).unwrap();
+            assert_eq!(view["cameraDiagnostic"]["protocolId"], vendor);
         }
         for response in [json!({}), json!({"vendor":{"vendor":"4"}}), json!({"vendor":{"vendor":0}})] {
             let error = require_cs2(&response).unwrap_err();
             assert_eq!(error.kind, "videoNegotiationInvalid");
             assert!(!error.retryable);
         }
+    }
+
+    fn fixture_cloud(request: impl Fn(&str, Option<serde_json::Value>) -> Result<serde_json::Value> + Send + Sync + 'static) -> Cloud {
+        Cloud::new(crate::auth::Credentials {
+            user_id: "1".into(), security: "Zml4dHVyZQ==".into(),
+            service_token: "fixture".into(), region: "cn".into(),
+            device_id: "fixture".into(), service_id: "mijia".into(), c_user_id: "fixture".into(),
+        }).unwrap().with_test_request(request)
+    }
+
+    #[tokio::test]
+    async fn cloud_rejections_keep_the_numeric_code_at_each_camera_boundary() {
+        let home = Home {
+            id: "10".into(), owner_id: "1".into(), virtual_shared: false, ..Home::shared_devices()
+        };
+        let device: Device = serde_json::from_value(json!({"did":"fixture-did","model":"chuangmi.camera.ipc019","name":"fixture",
+           "roomId":"fixture","roomName":"fixture","online":true})).unwrap();
+        let spec = serde_json::from_str(include_str!("fixtures/compatibility/camera--chuangmi.camera.019e04.json")).unwrap();
+        let panel = crate::spec::parse_panel(&device, &spec).unwrap();
+        let cloud = fixture_cloud(|path, body| {
+            match path {
+                "/v2/home/home_device_list" => assert_eq!(body.unwrap()["home_id"], 10),
+                "/v2/home/device_list_page" => assert!(body.unwrap()["dids"].is_array()),
+                "/miotspec/prop/get" => assert!(body.unwrap()["params"].is_array()),
+                "/v2/device/miss_get_vendor" => assert_eq!(body.unwrap()["support_vendors"], "TUTK_CS2_MTP"),
+                _ => panic!("unexpected fixture endpoint"),
+            }
+            let mut error = AppError::cloud_rejected(-6);
+            error.message = "fixture-secret: token, IP, uid, sign and key".into();
+            Err(error)
+        });
+        let errors = [
+            ("spec", at_stage(AppError::cloud_rejected(-6), CameraStage::Spec)),
+            ("homeInventory", inventory_hosts(&cloud, &home).await.unwrap_err()),
+            ("sharedInventory", shared_camera_host(&cloud, &device).await.unwrap_err()),
+            ("power", power::read(&cloud, &panel, true, true).await.unwrap_err()),
+            ("negotiation", negotiate_with_host(&cloud, &device, None).await.err().unwrap()),
+        ];
+        for (stage, error) in errors {
+            assert!(!error.retryable);
+            let serialized = serde_json::to_string(&error).unwrap();
+            assert!(!serialized.contains("fixture-secret"));
+            let view: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(view["cameraDiagnostic"]["stage"], stage);
+            assert_eq!(view["cameraDiagnostic"]["businessCode"], -6);
+        }
+        let auth = at_stage(AppError::auth(), CameraStage::Power);
+        assert_eq!(auth.kind, "authExpired");
+        assert!(auth.camera_diagnostic.is_none());
+    }
+
+    #[tokio::test]
+    async fn malformed_inventory_and_media_are_distinguishable() {
+        let home = Home {
+            id: "10".into(), owner_id: "1".into(), virtual_shared: false, ..Home::shared_devices()
+        };
+        let cloud = fixture_cloud(|path, _| {
+            assert_eq!(path, "/v2/home/home_device_list");
+            Ok(json!({"device_info":"fixture-invalid"}))
+        });
+        let inventory = inventory_hosts(&cloud, &home).await.unwrap_err();
+        let packet = media_packet_error(AppError::protocol());
+        assert!(!inventory.retryable && !packet.retryable);
+        assert_eq!(serde_json::to_value(inventory).unwrap()["cameraDiagnostic"]["stage"], "homeInventory");
+        assert_eq!(serde_json::to_value(packet).unwrap()["cameraDiagnostic"]["stage"], "mediaPacket");
     }
 
     #[test]

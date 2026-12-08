@@ -154,18 +154,18 @@ pub(crate) fn lens_key(did: &str, lens: u8) -> String {
 
 pub(crate) fn order_device_ids<'a>(devices: impl Iterator<Item = &'a Device>) -> HashSet<String> {
     devices.filter(|device| crate::monitor::eligible(device)).flat_map(|device| {
-        std::iter::once(device.did.clone()).chain(crate::camera::profiles::lenses(&device.model)
+        std::iter::once(device.did.clone()).chain(crate::camera::profiles::device_lenses(device)
             .iter().filter(|lens| lens.id != 0).map(|lens| lens_key(&device.did, lens.id)))
     }).collect()
 }
 
 pub(crate) fn selection_lens(device: &Device, key: &str) -> Option<u8> {
-    crate::camera::profiles::lenses(&device.model).iter()
+    crate::camera::profiles::device_lenses(device).iter()
         .find(|lens| lens_key(&device.did, lens.id) == key).map(|lens| lens.id)
 }
 
 pub(crate) fn camera_selected(device: &Device, excluded: &[String], split_lenses: bool) -> bool {
-    let lenses = crate::camera::profiles::lenses(&device.model);
+    let lenses = crate::camera::profiles::device_lenses(device);
     crate::monitor::eligible(device) && !excluded.contains(&device.did)
         && (!split_lenses || lenses.len() < 2
             || lenses.iter().any(|lens| !excluded.contains(&lens_key(&device.did, lens.id))))

@@ -123,7 +123,7 @@ export class CameraGallery {
     const seen=new Set<string>(),usedHomes=new Set<string>();
     for(const member of members){
       const {home,device,context,catalogScope}=member;
-      const key=JSON.stringify([home.id,device.did,device.model,device.sharedReadOnly===true,context.generation,catalogScope]);
+      const key=JSON.stringify([home.id,device.did,device.model,device.cameraProfileEligible===true,device.sharedReadOnly===true,context.generation,catalogScope]);
       seen.add(key);usedHomes.add(home.id);
       let grid=this.sections.get(home.id);
       if(!grid){
@@ -134,7 +134,7 @@ export class CameraGallery {
       }else if(this.allHomes)grid.previousElementSibling!.textContent=home.name;
       let item=this.items.get(key);
       if(!item){
-        const lenses=cameraMediaProfile(device.model)?.lenses??[];
+        const lenses=cameraMediaProfile(device.model,device.cameraProfileEligible)?.lenses??[];
         const dual=lenses.length>1;
         const access=new CameraAccess(member,dual);
         const cards=(dual?lenses.slice(0,2):[undefined]).map((lens,index)=>{

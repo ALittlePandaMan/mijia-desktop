@@ -295,7 +295,7 @@ pub(crate) async fn camera_card_preview_open(
         }
         previews.insert(id.clone(), preview.clone());
     }
-    let lenses = camera::profiles::lenses_for(&device.model, device.firmware_version.as_deref());
+    let lenses = camera::profiles::device_lenses(&device);
     let main = lenses
         .iter()
         .find(|lens| lens.ptz)

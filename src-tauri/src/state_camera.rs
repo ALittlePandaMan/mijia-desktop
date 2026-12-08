@@ -636,7 +636,9 @@ impl AppState {
         let account_epoch = self.inner.lock().await.auth_version;
         self.close_camera_sessions().await?;
         let claim = self.camera_connections.claim(&did, &self.media_window, cloud.clone())?;
-        let panel = self.specs.panel(&device).await?;
+        let panel = self.specs.panel(&device).await.map_err(|error| {
+            crate::camera::at_stage(error, crate::error::CameraStage::Spec)
+        })?;
         if crate::camera::power::binding(&panel).is_some()
             && self.handle_monitor_transport(
                 &cloud,

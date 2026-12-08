@@ -2,7 +2,7 @@ import {cameraMediaProfile} from './camera-profiles';
 import type {Device} from './types';
 
 export const monitorLensKey=(did:string,lens:number):string=>'@lens:'+lens+':'+did;
-export const monitorLenses=(device:Device)=>cameraMediaProfile(device.model)?.lenses??[];
+export const monitorLenses=(device:Device)=>cameraMediaProfile(device.model,device.cameraProfileEligible)?.lenses??[];
 
 export function monitorPanes(device:Device,split:boolean){
  const lenses=split?monitorLenses(device):[];

@@ -1297,9 +1297,11 @@ async function checkWindows(checks){
   await check('a recovered lens returns from its own keyframe without reopening the shared camera',client,
    'monitorFixture.calls.slice(monitorFixture.groupStart).filter(c=>c.command==="camera_card_preview_open").length===1&&remoteCard.querySelector("video")===fixedVideo');
   const failedLens={state:'error',lensId:0,streamRevision:1,
-   error:{kind:'videoDecode',message:'此镜头的视频无法解码，请重新播放。',retryable:false}};
+   error:{kind:'videoProtocolUnsupported',message:'fixture-secret',retryable:false,cameraDiagnostic:{stage:'negotiation',protocolId:6}}};
   await client.evaluate('monitorFixture.previewPackets='+JSON.stringify([failedLens]));
   await until(client,'remoteMain.dataset.previewState==="error"');
+  await check('gallery card displays the protocol number in the video status',client,
+   'remoteMain.querySelector(".camera-card-status").textContent==="视频传输协议尚未接入（协议 6）。"');
   await check('connection failure text and the play button fit below the header at both regular and compact card sizes',client,`(() => {
    const slot=remoteMain.closest('.camera-gallery-slot'),status=remoteMain.querySelector('.camera-card-status');
    const fit=()=>{
@@ -1317,6 +1319,27 @@ async function checkWindows(checks){
   await client.evaluate('remoteMain.querySelector(".camera-card-play").click()');
   await until(client,'!!remoteMain.querySelector("video")');
   await client.evaluate('monitorFixture.previewPackets='+JSON.stringify(tagged(packets,'sd',2)));
+  await until(client,dualReady,70);
+  try{
+   await client.evaluate(`window.originalGalleryTimeout=window.setTimeout;
+    window.galleryDeadlines=0;
+    window.setTimeout=(callback,delay,...args)=>{
+     if(delay===18000){galleryDeadlines++;return originalGalleryTimeout(callback,700,...args);}
+     return originalGalleryTimeout(callback,delay,...args);
+    };
+    monitorFixture.previewPackets=${JSON.stringify([{...unavailable,streamRevision:2}])};`);
+   await until(client,'remoteMain.dataset.previewState==="loading"&&galleryDeadlines===1');
+   await client.evaluate('monitorFixture.previewPackets='+JSON.stringify([{...unavailable,streamRevision:2}]));
+   await until(client,'monitorFixture.previewPackets.length===0');
+   await until(client,'remoteMain.dataset.previewState==="error"');
+   await check('a shared gallery preview ends one bounded wait and preserves its sibling and manual play',client,
+    'galleryDeadlines===1&&remoteCard.dataset.previewState==="playing"&&remoteCard.querySelector("video")===fixedVideo&&!remoteMain.querySelector(".camera-card-play").disabled&&monitorFixture.calls.slice(monitorFixture.groupStart).filter(c=>c.command==="camera_card_preview_open").length===1');
+  }finally{
+   await client.evaluate('window.setTimeout=originalGalleryTimeout');
+  }
+  await client.evaluate('remoteMain.querySelector(".camera-card-play").click()');
+  await until(client,'!!remoteMain.querySelector("video")');
+  await client.evaluate('monitorFixture.previewPackets='+JSON.stringify(tagged(packets,'sd',3)));
   await until(client,dualReady,70);
   const scroll='.camera-gallery .device-page-scroll';
   await client.evaluate(`(() => {

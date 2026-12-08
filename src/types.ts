@@ -34,6 +34,7 @@ export interface Home {
 }
 
 export interface Device {
+  cameraProfileEligible?: boolean;
   splitDisplayAvailable?:boolean;
   did: string;
   name: string;
@@ -162,6 +163,13 @@ export interface AppError {
   kind: string;
   message: string;
   retryable: boolean;
+  cameraDiagnostic?: CameraDiagnostic;
+}
+
+export interface CameraDiagnostic {
+  stage: 'spec' | 'power' | 'homeInventory' | 'sharedInventory' | 'negotiation' | 'transport' | 'mediaPacket';
+  businessCode?: number;
+  protocolId?: number;
 }
 
 export interface DeviceContext {

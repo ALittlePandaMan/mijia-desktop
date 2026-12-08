@@ -507,8 +507,9 @@ async function runDualCameraChecks(main:CameraEvent[],fixed:CameraEvent[]){
  const account='dual-fixture-account',homeId='dual-fixture-home',key=monitorPresetKey(account,homeId)!;
  const pending:CameraEvent[]=[];
  let opens=0,stops=0,retries=0;
+ let wallError:CameraEvent['error'];
  const wall=new MonitorWall(()=>{},()=>{},{create:async()=>{opens++;return 'dual-device-fixture';},
-  read:async()=>[{did:camera.did,revision:1,state:'live',events:pending.splice(0,8),features:caps}],
+  read:async()=>[{did:camera.did,revision:1,state:wallError?'error':'live',error:wallError,events:pending.splice(0,8),features:caps}],
   retry:async()=>{retries++;},stop:async()=>{stops++;}});
  const resolve=async(test:()=>unknown,message:string)=>{
   for(let attempt=0;attempt<500;attempt++){if(test())return;await wait();}
@@ -575,6 +576,54 @@ async function runDualCameraChecks(main:CameraEvent[],fixed:CameraEvent[]){
   await resolve(()=>legacyMoves===2&&view.parentElement?.matches('.camera-lens-deck'),'Fixed lens did not return to PiP');
   await advancing('System video stayed paused after the legacy move into PiP');
   check('legacy DOM moves resume the original video in PiP',sameConnection()&&view.querySelector('video')===fixedVideo);
+
+  const retryWithShortDeadline=(button:HTMLButtonElement,deadline:number)=>{
+   const setTimeout=window.setTimeout;
+   let armed=false;
+   try{
+    window.setTimeout=(callback,delay,...args)=>{
+     if(!armed&&delay===deadline){armed=true;return setTimeout(callback,180,...args);}
+     return setTimeout(callback,delay,...args);
+    };
+    button.click();
+   }finally{window.setTimeout=setTimeout;}
+   return armed;
+  };
+  unavailable(3);
+  await resolve(()=>view.dataset.videoState==='error','Fixed lens did not expose its manual retry');
+  const fixedRetry=view.querySelector<HTMLButtonElement>('.camera-retry')!;
+  const secondaryArmed=retryWithShortDeadline(fixedRetry,15000);
+  await resolve(()=>view.dataset.videoState==='error'&&!fixedRetry.hidden,'Fixed lens retry did not time out into a retryable error');
+  feed(fixed.slice(0,2),4);
+  await resolve(()=>!pending.length,'Late fixed frame was not delivered');
+  check('secondary retry deadline keeps the button and locks late frames without stopping the primary',
+   secondaryArmed&&view.dataset.videoState==='error'&&!fixedRetry.hidden&&!mainVideo.paused&&sameConnection());
+  fixedRetry.click();
+  feed(fixed,5);
+  await resolve(()=>view.dataset.videoState==='playing'&&fixedVideo.currentTime>.1,'Fixed lens could not be retried again');
+
+  pending.push({state:'lens-unavailable',lensId:0,streamRevision:0,
+   error:{kind:'cloud',message:'fixture-secret',retryable:true,cameraDiagnostic:{stage:'power',businessCode:-6}}});
+  const primaryStage=mainVideo.closest<HTMLElement>('.device-stage')!;
+  const primaryOverlay=primaryStage.querySelector('.camera-video-overlay')!;
+  const primaryRetry=primaryOverlay.querySelector<HTMLButtonElement>('.camera-retry')!;
+  await resolve(()=>primaryStage.dataset.videoState==='error','Primary lens did not expose its manual retry');
+  check('detail displays the numeric diagnostic in the primary video status',
+   primaryOverlay.querySelector('.camera-state')?.textContent==='摄像机休眠状态读取失败（代码 -6）。'&&!primaryRetry.hidden);
+  const primaryArmed=retryWithShortDeadline(primaryRetry,25000);
+  await resolve(()=>primaryStage.dataset.videoState==='error'&&!primaryRetry.hidden,'Primary lens retry did not time out into a retryable error');
+  feed(main.slice(0,2),1);
+  await resolve(()=>!pending.length,'Late primary frame was not delivered');
+  check('primary retry deadline keeps the button and locks late frames without stopping the fixed lens',
+   primaryArmed&&primaryStage.dataset.videoState==='error'&&!primaryRetry.hidden&&!fixedVideo.paused&&sameConnection());
+  primaryRetry.click();
+  feed(main,2);
+  await resolve(()=>primaryStage.dataset.videoState==='playing'&&mainVideo.currentTime>.1,'Primary lens could not be retried again');
+  check('both timed-out detail lenses can retry again in their existing session',sameConnection());
+
+  wallError={kind:'videoCloudRejected',message:'fixture-secret',retryable:false,cameraDiagnostic:{stage:'negotiation',businessCode:-6}};
+  await resolve(()=>wall.root.textContent?.includes('视频协商被拒绝（代码 -6）。'),'Monitor tile did not show the negotiation code');
+  check('monitor status shows the negotiation code without raw error text',!wall.root.textContent?.includes('fixture-secret'));
   return {complete:true,mockOnly:true,physicalDeviceWrites:0,checks};
  }finally{
   Element.prototype.append=append;

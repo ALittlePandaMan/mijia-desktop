@@ -54,7 +54,10 @@ type CameraView='live'|'playback'|'care';
 /** One owner keeps video, overlays and audio alive across state polling. */
 export class CameraPlayer{
  private frames=new CameraFrameWatchdog(()=>{
-  if(this.browserView==='live'&&!this.clip&&!this.cloudEvent&&!this.player?.awaitingFirstFrame)this.liveFrameLost('此镜头暂未返回画面');
+  if(this.browserView==='live'&&!this.clip&&!this.cloudEvent&&!this.player?.awaitingFirstFrame&&!this.primaryPresentationHidden){
+   const message='此镜头暂未返回画面';
+   this.failPrimary(message,{kind:'videoFrameTimeout',message,retryable:true},!this.primaryRecovery.waitingForManualFrame);
+  }
  });
  private streamRetry=new CameraStreamRetry();
  private model='';private lastPower?:boolean;private externalError?:string;
@@ -278,7 +281,7 @@ export class CameraPlayer{
   }
  }
  private swapLens():void{if(!this.monitorPresentation||!this.secondary||this.recording||this.operation||this.recordingPending||this.browserView!=='live')return;this.selectedLens=this.selectedLens===0?this.secondary.lensId:0;++this.lensChoiceVersion;this.renderLenses();if(this.context)void rememberCameraLens({...this.context},this.selectedLens).catch(e=>this.showError(e));}
- private failPrimary(message:string,issue?:AppError):void{
+ private failPrimary(message:string,issue?:AppError,allowRecovery=issue?.retryable===true):void{
   if(this.clip){
    if(this.replayResult)return;
    const offset=this.replayPosition();
@@ -287,7 +290,7 @@ export class CameraPlayer{
    return;
   }
   if(!this.secondary||this.cloudEvent){this.fail(message,issue);return;}
-  this.primaryRecovery.interrupted(issue?.retryable===true);
+  this.primaryRecovery.interrupted(allowRecovery);
   this.primaryMediaKey=undefined;this.releaseDecoder();this.clearHandoffFrame(0);
   this.frames.reset();this.setState('error',message);
   this.primaryRetryable=issue?.retryable===true;
@@ -333,7 +336,7 @@ export class CameraPlayer{
    if(current()&&version===this.auxiliaryVersion&&!this.auxiliaryBusy){
     this.auxiliary=auxiliary;this.auxiliaryReadVersion=readVersion;this.auxiliarySettling=false;this.updateAuxiliary();
    }
-  }catch(error){if(current()&&!this.powerSnapshot)this.setMessage(normalizeError(error).message);}
+  }catch(error){if(current()&&!this.powerSnapshot){const issue=normalizeError(error);this.setMessage(cameraViewMessage(issue,issue.message));}}
   finally{
    if(epoch===this.powerEpoch){
     this.powerReading=false;
@@ -523,7 +526,7 @@ export class CameraPlayer{
   this.retry.hidden=this.cloudEvent?state!=='error':!['error','stopped'].includes(state)||this.powerValue()===false||!this.online;
  }
  private setMessage(message:string):void{this.diagnostic=message;this.stage.setAttribute('aria-description',message);}
- private showError(error:unknown):void{const issue=normalizeError(error);if(issue.kind==='cameraOperationRejected')return;this.setMessage(issue.message);}
+ private showError(error:unknown):void{const issue=normalizeError(error);if(issue.kind==='cameraOperationRejected')return;this.setMessage(cameraViewMessage(issue,issue.message));}
  private cancelPlaybackSelection():void{
   this.albumAbort?.abort();this.albumRestore=this.pendingClip=undefined;this.albumRate=undefined;++this.clipSelection;
   this.replayResult=undefined;this.replayRecoveryOffset=undefined;
@@ -594,6 +597,7 @@ export class CameraPlayer{
    if(this.frameRequest!==undefined)cancelMediaFrame(this.video,this.frameRequest);
    this.frameRequest=undefined;
   }else if(this.player){this.player.resumeAfterMove();this.watchFrames(this.epoch);}
+  else if(this.primaryRecovery.waitingForManualFrame)this.frames.data();
  }
  private monitorPreviewPaused=false;
  private monitorPreviewVersion=0;
@@ -680,7 +684,9 @@ export class CameraPlayer{
   if(this.browserView==='care'&&this.cloudEvent){await this.playCare(this.cloudEvent,true);return;}
   if(this.browserView==='playback'){await this.retryPlayback();return;}
   if(this.dualLive()&&this.session&&this.primaryRetryable&&this.stage.dataset.videoState==='error'){
-   this.primaryRecovery.newCycle();this.primaryRetryable=false;this.setState('waiting-frame','等待画面…');return;
+   this.primaryRecovery.retry();this.primaryRetryable=false;this.setState('waiting-frame','等待画面…');
+   if(!this.primaryPresentationHidden)this.frames.data();
+   return;
   }
   const context=this.context,epoch=this.epoch;
   if(this.playingElsewhere&&context&&this.source.focusCameraView){
@@ -832,7 +838,7 @@ export class CameraPlayer{
      const message=cameraViewMessage(event.error,'此镜头暂时没有画面');
      this.clearHandoffFrame(lens);
      if(other&&this.dualLive())secondary.unavailable(message,event.error);
-     else if(lens===0)this.liveFrameLost(message,event.error);
+     else if(lens===0&&!(this.primaryRecovery.waitingForManualFrame&&event.error?.retryable!==false))this.liveFrameLost(message,event.error);
      this.updateQualityLabels();
     }
     continue;
@@ -840,7 +846,7 @@ export class CameraPlayer{
    if(event.state==='recording'){this.setRecording(true);continue;}if(event.state==='recording-stopped'){this.setRecording(false,event.file);continue;}
    if(event.error){if(event.state==='operation-error'){if(event.file||['recordingCodecChanged','recordingLimit','recordingBackpressure','mediaSaveFailed','recordingEmpty'].includes(event.error.kind)){this.setRecording(false,event.file);this.showRecordingNotice(event.error.message,event.file);}this.showError(event.error);this.updateButtons();continue;}this.streamFailure(event.error,this.browserView==='live');return;}
    if(event.state==='stopped'){this.stop();return;}
-   if(event.state==='waiting-frame'&&!this.replayEmpty&&!this.player?.waitingForDecoder)this.setState('waiting-frame','等待首帧…');
+   if(event.state==='waiting-frame'&&!this.replayEmpty&&!this.player?.waitingForDecoder&&(!this.dualLive()||this.stage.dataset.videoState!=='error'))this.setState('waiting-frame','等待首帧…');
    if(event.file)this.setRecording(false,event.file);
    if(!event.data||this.cloudEvent)continue;
    if(event.state==='audio'){

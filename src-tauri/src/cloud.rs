@@ -606,11 +606,7 @@ impl Cloud {
                 }
             }),
             3 => Err(AppError::auth()),
-            _ => Err(AppError::new(
-                "cloud",
-                format!("小米云请求失败（代码 {code}）。"),
-                false,
-            )),
+            _ => Err(AppError::cloud_rejected(code)),
         }
     }
 
@@ -1644,6 +1640,11 @@ fn parse_device(raw: &Value, home: &Home) -> Result<Device> {
     };
     let group_members = parse_group_members(raw, &did);
     let custom_icon = custom_device_artwork(raw);
+    let firmware_version = raw["extra"]["fw_version"]
+        .as_str()
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .map(str::to_owned);
+    let camera_profile_eligible = crate::camera::profiles::firmware_eligibility(&model, firmware_version.as_deref());
     Ok(Device {
         did,
         name: raw["name"].as_str().unwrap_or("未命名设备").into(),
@@ -1654,10 +1655,8 @@ fn parse_device(raw: &Value, home: &Home) -> Result<Device> {
             .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
             .map(str::to_owned),
         plugin_version: android_plugin_version(raw),
-        firmware_version: raw["extra"]["fw_version"]
-            .as_str()
-            .filter(|v| !v.is_empty() && v.len() <= 64)
-            .map(str::to_owned),
+        firmware_version,
+        camera_profile_eligible,
         online: raw["isOnline"]
             .as_bool()
             .or_else(|| raw["isOnline"].as_u64().map(|v| v != 0))
@@ -1943,6 +1942,32 @@ fn parse_split_route(raw: &Value) -> (Option<SplitRoute>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_inventory_exports_resolved_firmware_eligibility_only() {
+        for (firmware, expected) in [
+            (None, false),
+            (Some("3.5.5_0398"), false),
+            (Some("3.5.5_0399"), true),
+            (Some("4.3.9_0448"), true),
+            (Some("4.3.9_0448-beta"), false),
+        ] {
+            let raw = json!({"did":"fixture","model":"chuangmi.camera.ipc019","extra":{"fw_version":firmware}});
+            let device = parse_device(&raw, &Home::shared_devices()).unwrap();
+            assert_eq!(device.firmware_version.as_deref(), firmware);
+            let qualified = crate::camera::profiles::media_for(&device.model, firmware).is_some();
+            assert_eq!(qualified, expected);
+            let json = serde_json::to_value(device).unwrap();
+            assert_eq!(json["cameraProfileEligible"], expected);
+            assert!(json.get("firmwareVersion").is_none());
+            let from_frontend = serde_json::from_value::<Device>(json).unwrap();
+            assert!(from_frontend.camera_profile_eligible.is_none());
+        }
+        let raw = json!({"did":"fixture","model":"chuangmi.camera.068ac1"});
+        let device = parse_device(&raw, &Home::shared_devices()).unwrap();
+        assert_eq!(crate::camera::profiles::device_lenses(&device).len(), 2);
+        assert!(serde_json::to_value(device).unwrap().get("cameraProfileEligible").is_none());
+    }
     #[tokio::test]
     async fn final_empty_device_pages_do_not_depend_on_previous_home_membership() {
         let cloud = Cloud::new(Credentials {

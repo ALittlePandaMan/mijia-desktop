@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import profiles from './camera-profiles.json';
-import {cameraCardProfile,cloudDoorbellProfile} from './camera-profiles';
+import {cameraCardProfile,cameraMediaProfile,cloudDoorbellProfile} from './camera-profiles';
 import {isCloudDoorbell} from './doorbell';
 import {dedicatedPage} from './device-presentation-route';
 describe('shared camera storage profiles',()=>{
@@ -15,4 +15,15 @@ describe('shared camera storage profiles',()=>{
   expect(cloudDoorbellProfile('loock.cateye.v01')?.endpoint).toBe('/common/app/get/cloudlist');
   expect(cloudDoorbellProfile('midr.cateye.sd400')?.freeRetentionDays).toBeNull();
  });
+});
+
+it('requires backend approval for gated camera profiles while retaining model-only mocks',()=>{
+ for(const profile of profiles.media){
+  for(const model of profile.models){
+   expect(cameraMediaProfile(model,true)).toBe(profile);
+   expect(cameraMediaProfile(model,false)).toBe(profile.minimumFirmware?undefined:profile);
+   expect(cameraMediaProfile(model)).toBe(profile.minimumFirmware?undefined:profile);
+  }
+ }
+ expect(cameraMediaProfile('chuangmi.camera.068ac1')?.lenses?.map(lens=>lens.id)).toEqual([0,10]);
 });

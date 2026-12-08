@@ -1,4 +1,5 @@
 import type {AppError} from './types';
+import {cameraDiagnosticMessage} from './camera-diagnostic';
 
 export type PlaybackFailure='network'|'format'|'decode'|'unsupported'|'timeout'|'start'|'policy'|'runtime'|'render';
 export const DECODER_WAITING='等待视频解码资源…';
@@ -22,6 +23,8 @@ export function playbackIssue(kind:PlaybackFailure):AppError{
 
 export function cameraViewMessage(issue:AppError|undefined,fallback:string):string{
  if(!issue)return fallback;
+ const diagnostic=cameraDiagnosticMessage(issue.kind,issue.cameraDiagnostic);
+ if(diagnostic)return diagnostic;
  switch(issue.kind){
   case 'videoUnsupported':return '此设备暂无可用的实时视频协议。';
   case 'videoProtocolUnsupported':return '此摄像机使用的视频传输协议尚未接入。';

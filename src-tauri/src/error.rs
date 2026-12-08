@@ -1,11 +1,37 @@
 use serde::Serialize;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CameraStage {
+    Spec,
+    Power,
+    HomeInventory,
+    SharedInventory,
+    Negotiation,
+    Transport,
+    MediaPacket,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CameraDiagnostic {
+    pub stage: CameraStage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_id: Option<u8>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub kind: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(skip)]
+    pub(crate) cloud_business_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) camera_diagnostic: Option<CameraDiagnostic>,
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -16,6 +42,8 @@ impl AppError {
             kind: kind.into(),
             message: message.into(),
             retryable,
+            cloud_business_code: None,
+            camera_diagnostic: None,
         }
     }
     pub fn invalid(message: &str) -> Self {
@@ -30,6 +58,11 @@ impl AppError {
     }
     pub fn auth() -> Self {
         Self::new("authExpired", "登录已失效，请重新扫码登录。", false)
+    }
+    pub(crate) fn cloud_rejected(code: i64) -> Self {
+        let mut error = Self::new("cloud", format!("小米云请求失败（代码 {code}）。"), false);
+        error.cloud_business_code = Some(code);
+        error
     }
     pub fn stale() -> Self {
         Self::new(

@@ -643,7 +643,7 @@ impl PreferenceStore {
                 if let Some((device, Some(selected))) = camera {
                     if !excluded && monitor.excluded_device_ids.contains(&device.did) {
                         monitor.excluded_device_ids.retain(|id| id != &device.did);
-                        for lens in crate::camera::profiles::lenses(&device.model).iter().filter(|lens| lens.id != selected) {
+                        for lens in crate::camera::profiles::device_lenses(device).iter().filter(|lens| lens.id != selected) {
                             let key = crate::monitor_catalog::lens_key(&device.did, lens.id);
                             if !monitor.excluded_device_ids.contains(&key) {
                                 monitor.excluded_device_ids.push(key);

@@ -98,21 +98,32 @@ fn firmware_key(version: &str) -> Option<[u32; 4]> {
     ];
     segments.next().is_none().then_some(key)
 }
-pub fn media_for(model: &str, firmware: Option<&str>) -> Option<&'static Media> {
-    registry().media.iter().find(|p| {
-        p.family == "miss"
-            && p.models.iter().any(|m| m == model)
-            && p.minimum_firmware.as_deref().is_none_or(|minimum| {
-                firmware.and_then(firmware_key).zip(firmware_key(minimum))
-                    .is_some_and(|(actual, required)| actual >= required)
-            })
-    })
+fn media_profiles(model: &str) -> impl Iterator<Item = &'static Media> + '_ {
+    registry().media.iter().filter(move |p| p.family == "miss" && p.models.iter().any(|m| m == model))
 }
+
+fn meets_firmware(firmware: Option<&str>, minimum: &str) -> bool {
+    firmware.and_then(firmware_key).zip(firmware_key(minimum))
+        .is_some_and(|(actual, required)| actual >= required)
+}
+
+pub fn media_for(model: &str, firmware: Option<&str>) -> Option<&'static Media> {
+    media_profiles(model).find(|p| p.minimum_firmware.as_deref().is_none_or(|minimum| meets_firmware(firmware, minimum)))
+}
+
+pub(crate) fn firmware_eligibility(model: &str, firmware: Option<&str>) -> Option<bool> {
+    media_profiles(model).find_map(|p| p.minimum_firmware.as_deref().map(|minimum| meets_firmware(firmware, minimum)))
+}
+#[cfg(test)]
 pub fn lenses(model: &str) -> &'static [MediaLens] {
     lenses_for(model, None)
 }
 pub fn lenses_for(model: &str, firmware: Option<&str>) -> &'static [MediaLens] {
     media_for(model, firmware).map_or(&[], |p| p.lenses.as_slice())
+}
+
+pub(crate) fn device_lenses(device: &crate::models::Device) -> &'static [MediaLens] {
+    lenses_for(&device.model, device.firmware_version.as_deref())
 }
 #[cfg(test)]
 pub fn dual_media_profiles() -> impl Iterator<Item = &'static Media> {
