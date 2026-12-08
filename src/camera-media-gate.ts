@@ -36,9 +36,10 @@ export class CameraMediaGate {
    if(this.generation===undefined||!this.strictGeneration&&event.mediaGeneration>this.generation){this.generation=event.mediaGeneration;this.revisions.clear();}
    else if(event.mediaGeneration!==this.generation)return false;
   }
-  if(event.state!=='media')return true;
+  if(event.state!=='media'&&event.state!=='lens-unavailable'&&!(event.state==='error'&&event.lensId!==undefined))return true;
   const lens=event.lensId??0,revision=event.streamRevision??0,previous=this.revisions.get(lens);
   if(previous!==undefined&&revision<previous)return false;
+  if(event.state!=='media')return true;
   if(this.needsKeyframe.has(lens)){
    if(!event.keyframe)return false;
    this.needsKeyframe.delete(lens);

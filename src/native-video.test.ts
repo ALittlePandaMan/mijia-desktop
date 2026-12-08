@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {LiveGop,loadVideoEngine,nativeVideoPlayer,SOFTWARE_FIRST_FRAME_MS,SYSTEM_FIRST_FRAME_MS} from './native-video';
+import {CameraLensRecovery} from './camera-lens-recovery';
 
 const mock=vi.hoisted(()=>({
  frames:new Map<number,VideoFrameRequestCallback>(),
@@ -103,6 +104,73 @@ describe('live video first-frame fallback',()=>{
   const second=nativeVideoPlayer(video(),vi.fn(),true,undefined,false,preference);
   try{second.feed(frame(2),true);await tasks();expect(mock.open).toHaveBeenCalledTimes(2);}
   finally{second.destroy();}
+ });
+ it('presents one lens in the system player while the other takes the software route',async()=>{
+  const primary=video(),secondary=video();
+  const mainRecovery=new CameraLensRecovery(),fixedRecovery=new CameraLensRecovery();
+  const main=nativeVideoPlayer(primary,vi.fn(),true,undefined,false,mainRecovery.preference);
+  main.feed(frame(1),true);present();
+  const fixed=nativeVideoPlayer(secondary,vi.fn(),true,undefined,false,fixedRecovery.preference);
+  try{
+   fixed.feed(frame(2),true);
+   await vi.advanceTimersByTimeAsync(SYSTEM_FIRST_FRAME_MS);await tasks();
+   expect(mock.open).toHaveBeenCalledOnce();
+   expect(mock.open.mock.calls[0][0]).toBe(secondary);
+   expect([mainRecovery.preference.software,fixedRecovery.preference.software]).toEqual([false,true]);
+  }finally{main.destroy();fixed.destroy();}
+ });
+ it('opens two independent software decoders when neither system lens presents',async()=>{
+  const primary=video(),secondary=video();
+  const mainFeed=vi.fn(),fixedFeed=vi.fn();
+  mock.open.mockImplementation(source=>Promise.resolve({...decoder,feed:source===primary?mainFeed:fixedFeed}));
+  const main=nativeVideoPlayer(primary,vi.fn()),fixed=nativeVideoPlayer(secondary,vi.fn());
+  try{
+   main.feed(frame(1),true);fixed.feed(frame(2),true);
+   await vi.advanceTimersByTimeAsync(SYSTEM_FIRST_FRAME_MS);await tasks();
+   expect(mock.open.mock.calls.map(([source])=>source)).toEqual([primary,secondary]);
+   expect(mainFeed).toHaveBeenCalledExactlyOnceWith(frame(1));
+   expect(fixedFeed).toHaveBeenCalledExactlyOnceWith(frame(2));
+  }finally{main.destroy();fixed.destroy();}
+ });
+ it('resumes a browser-paused system video after a move and respects a later manual pause',async()=>{
+  const play=vi.fn().mockResolvedValue(undefined);
+  const source=Object.assign(video(),{isConnected:true,paused:true,play});
+  let afterMove:FrameRequestCallback|undefined;
+  vi.stubGlobal('requestAnimationFrame',(callback:FrameRequestCallback)=>{afterMove=callback;return 1;});
+  const player=nativeVideoPlayer(source,vi.fn());
+  try{
+   player.resumeAfterMove();afterMove?.(0);await tasks();
+   expect(play).toHaveBeenCalledOnce();
+   player.resumeAfterMove();player.pause();afterMove?.(0);await tasks();
+   expect(play).toHaveBeenCalledOnce();
+  }finally{player.destroy();vi.unstubAllGlobals();}
+ });
+});
+
+describe('live lens recovery budget',()=>{
+ it('waits for a keyframe and uses only one repair until the cycle is renewed',()=>{
+  const lens=new CameraLensRecovery();
+  lens.interrupted(true);
+  expect(lens.accept(false)).toBe(false);
+  expect(lens.accept(undefined)).toBe(false);
+  expect(lens.accept(true)).toBe(true);
+  expect(lens.accept(false)).toBe(true);
+  lens.interrupted(true);
+  expect(lens.accept(true)).toBe(false);
+  lens.interrupted(true);
+  expect(lens.accept(true)).toBe(false);
+  lens.newCycle();lens.interrupted(true);
+  expect(lens.accept(true)).toBe(true);
+ });
+ it('keeps permanent errors and decoder preference scoped to their lens',()=>{
+  const primary=new CameraLensRecovery(),secondary=new CameraLensRecovery();
+  secondary.preference.software=true;secondary.interrupted(false);secondary.interrupted(true);
+  expect(secondary.accept(true)).toBe(false);
+  expect(primary.accept(true)).toBe(true);
+  secondary.newCycle();
+  expect([primary.preference.software,secondary.preference.software]).toEqual([false,true]);
+  secondary.newCycle(true);
+  expect(secondary.preference.software).toBe(false);
  });
 });
 

@@ -1,6 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {CameraAudio} from './camera-audio';
 import {CameraLensPlayer} from './camera-lens-player';
+import {CameraLensRecovery} from './camera-lens-recovery';
 import {CameraQualityReadings} from './camera-quality-readings';
 import {loadVideoEngine} from './native-video';
 import {mediaSource,mediaView,setMediaContext} from './media-surface';
@@ -86,6 +87,7 @@ class CameraPreviewSession {
  private readonly id=crypto.randomUUID();
  private readonly audio=new CameraAudio();
  private readonly viewers=new Set<PreviewViewer>();
+ private readonly lenses=new Map<number,CameraLensRecovery>();
  private readonly opening:Promise<OpenedPreview>;
  private reading?:Promise<CameraEvent[]>;
  private timer?:ReturnType<typeof setTimeout>;
@@ -122,6 +124,10 @@ class CameraPreviewSession {
    if(this.retired)throw new DOMException('Preview closed','AbortError');
    const lensId=view.lensId??result.lensIds[0];
    if(lensId===undefined||!result.lensIds.includes(lensId))throw Error('此设备暂时没有该镜头的画面。');
+   const shared=result.lensIds.length>1;
+   const recovery=this.lenses.get(lensId)??new CameraLensRecovery();
+   this.lenses.set(lensId,recovery);
+   if(view.manualRetry)recovery.newCycle();
    const player=new CameraLensPlayer(lensId,()=>{
     if(viewer.desktop&&!viewer.desktop.draw()){
      viewer.deadline??=setTimeout(()=>view.fail(playbackIssue('render')),5000);return;
@@ -133,7 +139,10 @@ class CameraPreviewSession {
     if(!this.qualityTask&&this.qualityReadings.takeLowQualityRetry(lensId,result.qualities??[])){
      this.finishViews({kind:'videoQualityRestore',message:'未收到所选画质的画面。',retryable:true});
     }
-   },issue=>view.fail(issue),true);
+   },issue=>{
+    if(shared&&recovery.canRecover)view.waiting(issue);
+    else view.fail(shared?{...issue,retryable:false}:issue);
+   },true,recovery);
    player.setStatusVisible(false);
    viewer.player=player;
    setMediaContext(player.video,()=>({...result.context,previewLeaseId:this.id}));
@@ -142,7 +151,12 @@ class CameraPreviewSession {
     viewer.desktop=desktopFrames(view.surface,player.video);
    }
    view.surface.append(player.viewport);
-   viewer.deadline=setTimeout(()=>view.fail({kind:'videoInputTimeout',message:'等待摄像机首帧超时。',retryable:true}),18000);
+   viewer.deadline=setTimeout(()=>{
+    viewer.deadline=undefined;
+    const issue={kind:'videoInputTimeout',message:'等待摄像机首帧超时。',retryable:true};
+    if(shared)player.unavailable(issue.message,issue);
+    else view.fail(issue);
+   },shared?26000:18000);
    if(!this.started){this.started=true;void this.read();}
    const target='target' in this.source?this.source.target:undefined;
    return {lensId,close:()=>this.unsubscribe(viewer),capture:()=>captureFrame(player.video),
@@ -174,9 +188,10 @@ class CameraPreviewSession {
     for(const viewer of this.viewers){
      const {view,player}=viewer;
      if(!player||player.lensId!==lensId||(event.streamRevision??0)<player.streamRevision)continue;
-     if(event.state==='lens-unavailable'){
-      if(event.error?.retryable===false)view.fail(event.error);
-      else{player.unavailable(cameraViewMessage(event.error,'此镜头暂时没有画面'));view.waiting();}
+     if(event.state==='lens-unavailable'||event.state==='error'&&event.lensId!==undefined){
+      clearTimeout(viewer.deadline);viewer.deadline=undefined;
+      const issue=event.error??{kind:'videoFrameTimeout',message:'此镜头暂时没有画面。',retryable:true};
+      player.unavailable(cameraViewMessage(issue,'此镜头暂时没有画面。'),issue);
      }else if(event.error||event.state==='stopped')view.fail(event.error??{kind:'videoDisconnected',message:'此镜头已停止。',retryable:true});
      else if(event.state==='media'||event.state==='waiting-frame'){
       const firstInput=!player.hasMediaInput;
@@ -234,7 +249,7 @@ class CameraPreviewSession {
    try{
     if(this.listening)await invoke('camera_card_preview_listen',{id:this.id,enabled:false});
     const id=await invoke<string>('camera_card_preview_adopt',{id:this.id,target});
-    return {id,quality:this.quality};
+    return {id,quality:this.quality,recoveries:this.lenses};
    }catch{await this.release();return;}
   })();
   this.closing=transfer.then(()=>{});
@@ -245,7 +260,10 @@ class CameraPreviewSession {
   if(this.retired||this.qualityTask||!profiles?.some(profile=>profile.id===quality))return;
   this.qualityReadings.begin(quality);
   const task=invoke<CameraReply>('camera_card_preview_quality',{id:this.id,quality}).then(reply=>{
-   if(reply.state==='confirmed'){this.quality=quality;this.qualityReadings.confirm(quality);}
+   if(reply.state==='confirmed'){
+    if(this.quality!==quality)for(const recovery of this.lenses.values())recovery.newCycle();
+    this.quality=quality;this.qualityReadings.confirm(quality);
+   }
    else this.qualityReadings.cancel();
   },error=>{this.qualityReadings.cancel();throw error;});
   this.qualityTask=task;

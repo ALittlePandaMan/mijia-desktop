@@ -53,6 +53,7 @@ export class Tile {
  get protectedWork():boolean{return this.recording||this.busy||this.qualityWriting||this.page.controls.mode!=='live'||this.page.protectedWork;}
  setPageVisible(visible:boolean,secondaryVisible:boolean):void {
   const secondary=this.secondView?.root;
+  this.page.setMonitorPanes(visible,secondaryVisible);
   if(this.root.hasAttribute('data-off-page')===!visible&&
      (!secondary||secondary.hasAttribute('data-off-page')===!secondaryVisible))return;
   this.markOffPage(this.root,!visible);
@@ -147,7 +148,11 @@ export class Tile {
   this.page.stage.addEventListener('camera-recording-saved',event=>this.mediaSaved((event as CustomEvent<SavedCameraMedia>).detail));
   this.page.stage.addEventListener('camera-audio-state',()=>this.updateAudioButtons());
   this.page.stage.addEventListener('camera-frame',event=>this.onFrame((event as CustomEvent<CameraFrameNotice>).detail));
-  this.page.stage.addEventListener('camera-lens-unavailable',()=>this.updateButtons());
+  this.page.stage.addEventListener('camera-lens-unavailable',()=>{
+   if(!this.page.primaryFramePresented)delete this.root.dataset.playing;
+   if(this.page.primaryLensFailed)this.state.hidden=true;
+   this.updateSecondaryFrame();this.updateButtons();
+  });
   this.status(device.online?'connecting':'offline');
   this.updateButtons();
  }
@@ -211,10 +216,10 @@ export class Tile {
    this.secondView=undefined;delete this.root.dataset.lensId;
    if(restoreFocus)this.root.focus({preventScroll:true});
   }
-  if(hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
+  if(this.page.primaryFramePresented)this.paintPrimaryFrame();
   else if(this.root.dataset.playing==='true'){
    delete this.root.dataset.playing;
-   this.status('connecting');
+   if(!this.page.primaryLensFailed)this.status('connecting');
   }
   this.updateSecondaryFrame();
   this.updateLabels();this.updateButtons();this.fullscreenChanged();
@@ -346,12 +351,18 @@ export class Tile {
    if(event.state==='operation-error'&&event.error)this.showNotice(event.error.message);
    if(!cloud)this.events.push(event);
   }
-  if(this.root.dataset.playing!=='true')this.status('connecting');this.updateButtons();
+  if(this.root.dataset.playing!=='true'&&!this.page.primaryLensFailed&&
+     (this.secondView||!this.page.liveFramePresented))this.status('connecting');
+  this.updateButtons();
  }
  private onFrame({lensId,count}:CameraFrameNotice):void{
   if(this.disposed||this.failed||this.resourcePaused)return;
-  if(this.secondView&&lensId!==this.page.primaryLensId){this.updateSecondaryFrame();return;}
-  if(lensId===this.page.primaryLensId)this.root.dataset.decodedFrames=String(count);
+  if(lensId!==this.page.primaryLensId){
+   if(this.secondView){this.secondView.root.dataset.decodedFrames=String(count);this.updateSecondaryFrame();}
+   else if(!this.page.primaryFramePresented)this.state.hidden=true;
+   return;
+  }
+  this.root.dataset.decodedFrames=String(count);
   this.paintPrimaryFrame();
  }
  private updateSecondaryFrame():void{

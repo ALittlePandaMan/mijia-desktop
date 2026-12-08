@@ -32,6 +32,7 @@ export function cameraViewMessage(issue:AppError|undefined,fallback:string):stri
   case 'videoAuthRejected':return '摄像机拒绝了本次视频会话。';
   case 'videoAuthTimeout':return '摄像机视频鉴权超时。';
   case 'videoCodecUnsupported':return '此镜头的视频编码暂不支持。';
+  case 'videoLensChannelUnsupported':return '此镜头的视频通道尚未接入。';
   case 'videoProtocol':case 'videoPacketLoss':return '摄像机视频数据不完整。';
   case 'videoReadTimeout':return '读取摄像机视频超时。';
   case 'cameraInUse':return '摄像机正在另一个窗口播放。';

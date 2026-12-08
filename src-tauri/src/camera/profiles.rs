@@ -78,6 +78,7 @@ pub fn doorbell(model: &str) -> Option<&'static Doorbell> {
         .iter()
         .find(|p| p.models.iter().any(|m| m == model))
 }
+#[cfg(test)]
 pub fn media(model: &str) -> Option<&'static Media> {
     media_for(model, None)
 }
@@ -108,11 +109,18 @@ pub fn media_for(model: &str, firmware: Option<&str>) -> Option<&'static Media> 
     })
 }
 pub fn lenses(model: &str) -> &'static [MediaLens] {
-    media(model).map_or(&[], |p| p.lenses.as_slice())
+    lenses_for(model, None)
 }
-pub fn quality_body(model: &str, quality: u8) -> serde_json::Value {
+pub fn lenses_for(model: &str, firmware: Option<&str>) -> &'static [MediaLens] {
+    media_for(model, firmware).map_or(&[], |p| p.lenses.as_slice())
+}
+#[cfg(test)]
+pub fn dual_media_profiles() -> impl Iterator<Item = &'static Media> {
+    registry().media.iter().filter(|profile| profile.family == "miss" && profile.lenses.len() > 1)
+}
+pub fn quality_body(lenses: &[MediaLens], quality: u8) -> serde_json::Value {
     let mut body = serde_json::json!({"videoquality":quality});
-    for lens in lenses(model) {
+    for lens in lenses {
         // Only fields recovered from the original dual layout are accepted.
         if matches!(
             lens.quality_field.as_str(),

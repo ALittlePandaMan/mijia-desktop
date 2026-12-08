@@ -756,7 +756,15 @@ async function checkWindows(checks){
    const secondaryRecord='.monitor-secondary-tile button[data-recording]';
    await until(child,`!!document.querySelector('${secondaryRecord}:enabled')`);
    await child.evaluate(`document.querySelector('${secondaryRecord}').click()`);
-   await until(child,`document.querySelector('${secondaryRecord}')?.dataset.recording==='true'`);
+   await until(child,`document.querySelector('${secondaryRecord}')?.dataset.recording==='true'`).catch(async error=>{
+    const recordState=await child.evaluate(`(() => {
+     const tile=document.querySelector('.monitor-secondary-tile'),video=tile?.querySelector('video');
+     return {requests:monitorFixture.calls.filter(c=>c.command==='monitor_command'&&c.args.operation.kind==='record').length,
+      videoReady:video?.readyState,recording:tile?.querySelector('[data-recording]')?.dataset.recording,
+      onPage:!tile?.hasAttribute('data-off-page'),stage:document.querySelector('.device-stage')?.dataset.videoState};
+    })()`);
+    throw Error(String(error)+' '+JSON.stringify(recordState));
+   });
    await check('secondary recording selects its own lens, frame dimensions and existing session',child,`(() => {
     const {secondary}=monitorFixture.splitVideos;
     const {args}=monitorFixture.calls.find(c=>c.command==='monitor_command'&&c.args.operation.kind==='record');
@@ -1607,11 +1615,16 @@ function cameraOverlayFades(setHover) {
 
 try{
  await client.call('Page.enable');
+ await client.call('Page.bringToFront');
  await client.call('Emulation.setFocusEmulationEnabled',{enabled:true});
  await client.call('Page.navigate',{url:address+'/scripts/monitor-catalog-fixture.html'});
  await until(client,'typeof runMonitorChecks==="function"',600);
- const report=await client.evaluate(`runMonitorChecks(${JSON.stringify(secondaryPackets.map(packet=>({...packet,lensId:0})))})`);
- if(report.complete)try{await checkWindows(report.checks);}catch(error){report.complete=false;report.error=String(error);}
+ const focused=process.env.MIJIA_DUAL_CAMERA_ONLY==='1';
+ if(focused&&(!fixturePath||!secondaryPath))throw Error('Two offline video fixtures are required');
+ const report=focused
+  ?await client.evaluate(`runDualCameraChecks(${JSON.stringify(packets)},${JSON.stringify(secondaryPackets)})`)
+  :await client.evaluate(`runMonitorChecks(${JSON.stringify(secondaryPackets.map(packet=>({...packet,lensId:0})))})`);
+ if(!focused&&report.complete)try{await checkWindows(report.checks);}catch(error){report.complete=false;report.error=String(error);}
  await fs.mkdir(path.dirname(path.resolve(out)),{recursive:true});
  await fs.writeFile(out,JSON.stringify(report,null,2));
  console.log(JSON.stringify(report));

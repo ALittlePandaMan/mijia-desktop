@@ -13,6 +13,7 @@ import {renderCameraQualityDialog} from './camera-control-view';
 import {dismissOnBackdrop} from './dialog-dismiss';
 import type {AppError,Device,DeviceContext} from '../types';
 import './camera-card.css';
+import type {CameraLensRecovery} from '../camera-lens-recovery';
 
 export type CameraCardSource={target:DeviceContext}|{widgetId:string};
 type RestingState='idle'|'paused';
@@ -20,7 +21,7 @@ type State=RestingState|'loading'|'playing'|'error';
 export interface CameraCardHandoff {
  frame:HTMLCanvasElement;
  lensId?:number;
- take:()=>Promise<{id:string;quality?:string}|undefined>;
+ take:()=>Promise<{id:string;quality?:string;recoveries?:ReadonlyMap<number,CameraLensRecovery>}|undefined>;
  discard:()=>void;
 }
 interface CameraPreviewQuality {id:string;profiles:CameraFeatures['qualities'];sizes:CameraQualitySizes}
@@ -39,7 +40,8 @@ export interface CameraPreviewView {
  surface:HTMLElement;
  lensId?:number;
  frame:(canListen:boolean,qualityChanged?:boolean)=>void;
- waiting:()=>void;
+ manualRetry?:boolean;
+ waiting:(issue?:AppError)=>void;
  ended:()=>void;
  fail:(failure:AppError)=>void;
 }
@@ -83,7 +85,7 @@ export class CameraCard {
  private entry=control('进入设备',icon('chevron','original-right-chevron'),()=>{void this.navigate(false);},'camera-card-entry');
  private qualityButton=control('切换画质',icon('chevron','original-right-chevron'),()=>this.openQuality(),'camera-card-quality');
  private qualityPanel=element('div','camera-quality-modal camera-quality-fullscreen');
- private play=control('播放实时画面',cameraOutlineIcon('play'),()=>{void this.start();},'camera-card-play');
+ private play=control('播放实时画面',cameraOutlineIcon('play'),()=>{void this.start(true);},'camera-card-play');
  private pause=control('暂停播放',cameraOutlineIcon('pause'),()=>{void this.stop('paused');});
  private sound=control('开启声音',cameraSoundIcon(false),()=>{void this.toggleSound();});
  private fullscreen=control('全屏',cameraOutlineIcon('fullscreen'),()=>{void this.expand();});
@@ -123,7 +125,7 @@ export class CameraCard {
    event.stopPropagation();
    if(event.detail>1||this.navigating||document.fullscreenElement===this.root)return;
    if(this.state==='playing')void this.navigate(false);
-   else if(this.state!=='loading')void this.start();
+   else if(this.state!=='loading')void this.start(true);
   });
   if(!options.detached){
    this.root.addEventListener('pointerenter',()=>this.setHovered(true));
@@ -203,8 +205,9 @@ export class CameraCard {
  private canStart():boolean{
   return this.enabled&&!this.suspended&&this.visible&&this.online&&!this.controller&&!this.navigating&&!this.disposed&&this.root.isConnected&&!document.hidden;
  }
- async start():Promise<void>{
+ async start(userInitiated=false):Promise<void>{
   if(!this.canStart())return;
+  const manualRetry=userInitiated&&this.state==='error';
   this.resumeInForeground=this.resumeWhenOnline=false;
   this.state='loading';this.status.textContent='';this.update();
   const controller=new AbortController();this.controller=controller;
@@ -213,7 +216,7 @@ export class CameraCard {
    await this.cleanup;
    if(!current())return;
    this.opening=this.options.driver({
-    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,
+    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,manualRetry,
     frame:(canListen,qualityChanged)=>{
      if(!current())return;
      if(this.state==='playing'){if(qualityChanged)this.updateQuality();return;}
@@ -221,7 +224,10 @@ export class CameraCard {
      this.surface.querySelector('.camera-card-poster')?.remove();
      this.canListen=canListen;this.state='playing';this.status.textContent='';this.update();
     },
-    waiting:()=>{if(current()){this.state='loading';this.closeQuality();this.update();}},
+    waiting:issue=>{if(current()){
+     this.state='loading';this.status.textContent=issue?cameraViewMessage(issue,'此镜头暂时没有画面。'):'';
+     this.closeQuality();this.update();
+    }},
     ended:()=>{if(current())void this.stop('paused');},
     fail:failure=>{if(current())this.streamFailed(failure);},
    });

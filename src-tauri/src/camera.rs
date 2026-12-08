@@ -44,7 +44,6 @@ use zeroize::Zeroizing;
 
 const SESSION_READ_BATCH: usize = 12;
 const LIVE_FRAME_TIMEOUT: Duration = Duration::from_secs(25);
-const LIVE_LENS_RECOVERY_GRACE: Duration = Duration::from_secs(5);
 
 pub fn category_supported(device: &Device) -> bool {
     matches!(
@@ -63,6 +62,7 @@ fn err(kind: &str, message: &str) -> AppError {
             | "videoProtocolUnsupported"
             | "videoNegotiationInvalid"
             | "videoCodecUnsupported"
+            | "videoLensChannelUnsupported"
             | "videoAuthRejected"
     );
     AppError::new(kind, message, retryable)
@@ -400,7 +400,6 @@ struct LensStream {
     revision_pending: bool,
     revision: u64,
     unavailable_since: Option<Instant>,
-    received_live_frame: bool,
     codec_unsupported: bool,
     quality: Option<u8>,
     quality_keyframes: u8,
@@ -415,7 +414,6 @@ impl LensStream {
             revision_pending: false,
             revision: 0,
             unavailable_since: None,
-            received_live_frame: false,
             codec_unsupported: false,
             quality: None,
             quality_keyframes: 0,
@@ -436,15 +434,10 @@ impl LensStream {
         self.quality_keyframes = 0;
         true
     }
-    fn recovery_due(&self, now: Instant) -> bool {
-        !self.codec_unsupported && self.received_live_frame && self.unavailable_since
-            .is_some_and(|start| now.duration_since(start) >= LIVE_LENS_RECOVERY_GRACE)
-    }
-    fn received_frame(&mut self, now: Instant, live_preview: bool) {
+    fn received_frame(&mut self, now: Instant) {
         self.last_frame = now;
         self.unavailable_since = None;
         self.codec_unsupported = false;
-        self.received_live_frame |= live_preview;
     }
 }
 /// A camera can have only one stream reader across the app's two windows.
@@ -770,7 +763,8 @@ impl Sessions {
                         monitor.preferred_quality.load(Ordering::Acquire)
                     };
                 }
-                let mut start_body = profiles::quality_body(&config.model, config.quality);
+                let lenses = profiles::lenses_for(&config.model, config.firmware.as_deref());
+                let mut start_body = profiles::quality_body(lenses, config.quality);
                 // Negotiate audio in the existing live session. A muted viewer
                 // does not receive audio events until it explicitly listens.
                 start_body["enableaudio"] = json!(1);
@@ -780,12 +774,14 @@ impl Sessions {
                 let streaming_result = (|| -> Result<()> {
                     tx.try_send(Event::state("waiting-frame"))
                         .map_err(|_| AppError::stale())?;
-                    let dual = !profiles::lenses(&config.model).is_empty();
+                    let dual = !lenses.is_empty();
                     let mut streams = std::collections::BTreeMap::new();
                     streams.insert(0u8, LensStream::new());
-                    for lens in profiles::lenses(&config.model) {
+                    for lens in lenses {
                         streams.entry(lens.id).or_insert_with(LensStream::new);
                     }
+                    let mut reported_unmapped_lens = false;
+                    let mut seen_mapped_lens = false;
                     let mut was_recording = false;
                     let mut was_talking = false;
                     let mut rate_at = Instant::now();
@@ -876,16 +872,13 @@ impl Sessions {
                                 }
                             }
                             if !available {
+                                if reported_unmapped_lens && !seen_mapped_lens {
+                                    return Err(err("videoLensChannelUnsupported", "此镜头的视频通道尚未接入。"));
+                                }
                                 return Err(err(
                                     "videoFrameTimeout",
                                     "已连接摄像机，但未收到可播放的视频帧。",
                                 ));
-                            }
-                            if dual && !background && controls.can_reconnect_live()
-                                && streams.values().any(|stream| stream.recovery_due(now))
-                            {
-                                // Normal teardown releases the scoped connection before the viewer retries.
-                                return Err(err("videoLensDisconnected", "此镜头连接中断。"));
                             }
                         }
                         let Some((channel, data)) = connection.next()? else {
@@ -916,35 +909,44 @@ impl Sessions {
                         if !controls.media_ready() {
                             continue;
                         }
-                        if unrecognized_video_codec(codec) {
-                            if !dual || controls.playback_active() {
-                                return Err(video_codec_unsupported());
-                            }
-                            if let Some(lens_id) = controls.video_lens(flags) {
-                                let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
-                                if !stream.codec_unsupported {
-                                    stream.codec_unsupported = true;
-                                    stream.mark_unavailable(Instant::now());
-                                    tx.discard_live_lens(lens_id);
-                                    let mut event = Event::state("lens-unavailable");
-                                    event.lens_id = Some(lens_id);
-                                    event.media_generation = controls.stream_revision();
-                                    event.stream_revision = stream.revision;
-                                    event.error = Some(video_codec_unsupported());
-                                    let _ = tx.try_send(event);
-                                }
-                                if streams.values().all(|stream| stream.codec_unsupported) {
-                                    return Err(video_codec_unsupported());
-                                }
-                            }
-                            continue;
-                        }
-                        if playback_preview_limited || !matches!(codec, 4 | 5) {
+                        let unsupported = unrecognized_video_codec(codec);
+                        if !unsupported && !matches!(codec, 4 | 5) {
                             continue;
                         }
                         let Some(lens_id) = controls.video_lens(flags) else {
+                            if !reported_unmapped_lens && !controls.playback_active() {
+                                reported_unmapped_lens = true;
+                                let _ = tx.try_send(Event::state("lens-channel-unmapped"));
+                            }
                             continue;
                         };
+                        if !controls.playback_active() {
+                            seen_mapped_lens = true;
+                        }
+                        if unsupported {
+                            if !dual || controls.playback_active() {
+                                return Err(video_codec_unsupported());
+                            }
+                            let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
+                            if !stream.codec_unsupported {
+                                stream.codec_unsupported = true;
+                                stream.mark_unavailable(Instant::now());
+                                tx.discard_live_lens(lens_id);
+                                let mut event = Event::state("lens-unavailable");
+                                event.lens_id = Some(lens_id);
+                                event.media_generation = controls.stream_revision();
+                                event.stream_revision = stream.revision;
+                                event.error = Some(video_codec_unsupported());
+                                let _ = tx.try_send(event);
+                            }
+                            if streams.values().all(|stream| stream.codec_unsupported) {
+                                return Err(video_codec_unsupported());
+                            }
+                            continue;
+                        }
+                        if playback_preview_limited {
+                            continue;
+                        }
                         let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
                         let quality = controls.current_quality();
                         if stream.quality != quality {
@@ -959,7 +961,7 @@ impl Sessions {
                             stream.quality_keyframes = 0;
                         }
                         if suppress_preview {
-                            stream.received_frame(Instant::now(), false);
+                            stream.received_frame(Instant::now());
                             continue;
                         }
                         let keyframe = mp4::has_keyframe(codec, &payload);
@@ -985,7 +987,7 @@ impl Sessions {
                             &payload
                         };
                         let bytes = stream.mux.video(codec, timestamp, video, keyframe)?;
-                        stream.received_frame(Instant::now(), !controls.playback_active());
+                        stream.received_frame(Instant::now());
                         if let Some(startup) = config.startup.as_ref() {
                             startup.mark(|t, ms| {
                                 t.first_packet_ms.get_or_insert(ms);
@@ -1212,33 +1214,30 @@ mod tests {
         }
         let mut stream = LensStream::new();
         let now = Instant::now();
-        stream.received_frame(now, true);
+        stream.received_frame(now);
         stream.mark_unavailable(now);
         stream.codec_unsupported = true;
-        assert!(!stream.recovery_due(now + LIVE_FRAME_TIMEOUT));
-        stream.received_frame(now, true);
+        assert!(!video_codec_unsupported().retryable);
+        stream.received_frame(now);
         assert!(!stream.codec_unsupported);
     }
 
     #[test]
-    fn dropped_lens_gets_a_keyframe_grace_before_reopening_a_live_session() {
+    fn a_missing_first_lens_can_rejoin_without_resetting_the_playing_lens() {
         let mut lost = LensStream::new();
         let mut healthy = LensStream::new();
         let now = Instant::now();
-        assert!(lost.mark_unavailable(now));
-        assert!(!lost.recovery_due(now + LIVE_LENS_RECOVERY_GRACE));
-        lost.received_frame(now, true);
-        healthy.received_frame(now, true);
-        lost.needs_keyframe = false;
         let dropped = now + LIVE_FRAME_TIMEOUT;
+        healthy.received_frame(dropped);
+        healthy.needs_keyframe = false;
+        healthy.revision = 4;
         assert!(lost.mark_unavailable(dropped));
         assert!(lost.needs_keyframe && lost.revision_pending);
         assert!(!lost.mark_unavailable(dropped + Duration::from_secs(1)));
-        assert!(!lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE / 2));
-        assert!(lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
-        assert!(!healthy.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
-        lost.received_frame(dropped + Duration::from_secs(1), true);
-        assert!(!lost.recovery_due(dropped + LIVE_LENS_RECOVERY_GRACE));
+        lost.received_frame(dropped + Duration::from_secs(1));
+        assert!(lost.unavailable_since.is_none());
+        assert!(!healthy.needs_keyframe && healthy.unavailable_since.is_none());
+        assert_eq!((healthy.revision, healthy.last_frame), (4, dropped));
     }
 
     #[test]

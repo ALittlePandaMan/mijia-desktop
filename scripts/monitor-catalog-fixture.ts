@@ -230,6 +230,9 @@ async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wa
   const positions=videos.map(video=>video.currentTime);
   const advancing=()=>videos.every((video,i)=>video.currentTime>positions[i]+.03);
   for(let attempt=0;attempt<30&&!advancing();attempt++)await wait();
+  if(!buffered()||!advancing())throw Error('Warm playback fixture '+JSON.stringify(videos.map(video=>({
+   ready:video.readyState,time:video.currentTime,paused:video.paused,presented:video.getVideoPlaybackQuality().totalVideoFrames
+  }))));
   check('all six offline videos decode and advance while only one is visible',
    buffered()&&advancing()&&visible().length===1&&members.join()===cameras.map(d=>d.did).join()&&tiles().slice(1).every(tile=>tile.inert&&getComputedStyle(tile).visibility==='hidden'));
   const original=videos.map(video=>video.currentSrc);
@@ -243,9 +246,11 @@ async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wa
    instant=instant&&visible()[0]===tiles()[i]&&visible()[0].querySelector<HTMLElement>('.monitor-state')!.hidden&&buffered();
   }
   check('flipping each single-camera page instantly reveals the running player',instant&&current());
-  choose(6);await wait();
+  choose(6);
+  for(let attempt=0;attempt<50&&visible().length!==6;attempt++)await wait();
   const expanded=visible().length===6;
-  choose(1);await wait();
+  choose(1);
+  for(let attempt=0;attempt<50&&visible().length!==1;attempt++)await wait();
   check('switching between one and six cameras keeps all media sources running',expanded&&visible().length===1&&buffered()&&current());
   choose(4);
   for(let attempt=0;attempt<50&&viewer.root.dataset.columns!=='2';attempt++)await wait();
@@ -493,3 +498,92 @@ async function run(packets:CameraEvent[]){
  return{complete:true,mockOnly:true,physicalDeviceWrites:0,checks};
 }
 (window as any).runMonitorChecks=async(packets:CameraEvent[]=[])=>{try{return await run(packets);}catch(error){return{complete:false,mockOnly:true,physicalDeviceWrites:0,checks,error:String(error)};}};
+
+async function runDualCameraChecks(main:CameraEvent[],fixed:CameraEvent[]){
+ const {MonitorWall}=await import('../src/ui/monitor-wall');
+ const camera={...device('dual-fixture'),online:true,model:'chuangmi.camera.068ac1'};
+ const caps={qualities:[{id:'sd',label:'流畅'}],listen:false,talk:false,ptz:false,playback:false,
+  lenses:[{id:0,label:'云台镜头'},{id:10,label:'固定镜头'}]};
+ const account='dual-fixture-account',homeId='dual-fixture-home',key=monitorPresetKey(account,homeId)!;
+ const pending:CameraEvent[]=[];
+ let opens=0,stops=0,retries=0;
+ const wall=new MonitorWall(()=>{},()=>{},{create:async()=>{opens++;return 'dual-device-fixture';},
+  read:async()=>[{did:camera.did,revision:1,state:'live',events:pending.splice(0,8),features:caps}],
+  retry:async()=>{retries++;},stop:async()=>{stops++;}});
+ const resolve=async(test:()=>unknown,message:string)=>{
+  for(let attempt=0;attempt<500;attempt++){if(test())return;await wait();}
+  throw Error(message);
+ };
+ const feed=(packets:CameraEvent[],revision:number)=>pending.push(...packets.map(packet=>({...packet,streamRevision:revision})));
+ const unavailable=(revision:number)=>pending.push({state:'lens-unavailable',lensId:10,streamRevision:revision,
+  error:{kind:'videoFrameTimeout',message:'模拟镜头读取失败。',retryable:true}});
+ const sameConnection=()=>opens===1&&stops===0&&retries===0;
+ const move=Object.getOwnPropertyDescriptor(Element.prototype,'moveBefore'),append=Element.prototype.append;
+ try{
+  localStorage.setItem(key,'4');
+  root.replaceChildren(wall.root);
+  wall.update({homeId,generation:1,devices:[camera]},[],undefined,account);
+  await resolve(()=>wall.root.querySelector('.camera-secondary-viewport video'),'Dual camera detail was not created');
+  const mainVideo=wall.root.querySelector<HTMLVideoElement>('.camera-video-viewport video')!;
+  const fixedVideo=wall.root.querySelector<HTMLVideoElement>('.camera-secondary-viewport video')!;
+  const view=fixedVideo.parentElement!;
+  feed(main,0);
+  await resolve(()=>mainVideo.currentTime>.1,'Primary preview did not start');
+  const start=mainVideo.currentTime;
+  unavailable(0);
+  await resolve(()=>view.dataset.videoState==='error'&&mainVideo.currentTime>start+.05,'Missing fixed lens interrupted the primary');
+  check('a missing first frame only shows a status on the fixed lens',sameConnection()&&
+   !!view.querySelector('.camera-state:not([hidden])')&&!wall.root.querySelector('.camera-video-overlay:not([hidden])'));
+  feed(fixed,1);
+  await resolve(()=>view.dataset.videoState==='playing'&&fixedVideo.currentTime>.1,'Fixed lens did not recover from its keyframe');
+  unavailable(1);
+  await resolve(()=>view.dataset.videoState==='error','Second interruption was not scoped to the fixed lens');
+  feed(fixed.slice(0,2),2);
+  await resolve(()=>!pending.length,'The fixture did not deliver the next lens revision');
+  check('the next automatic rebuild stays capped despite a newer stream revision',view.dataset.videoState==='error'&&sameConnection());
+  view.querySelector<HTMLButtonElement>('.camera-retry')!.click();
+  feed(fixed,3);
+  await resolve(()=>view.dataset.videoState==='playing'&&fixedVideo.currentTime>.1,'Manual repair did not rearm the fixed lens');
+  check('manual repair keeps both original video nodes and the scoped session',sameConnection()&&
+   fixedVideo===view.querySelector('video')&&mainVideo===wall.root.querySelector('.camera-video-viewport video'));
+
+  let legacyMoves=0;
+  Object.defineProperty(Element.prototype,'moveBefore',{configurable:true,value:undefined});
+  Element.prototype.append=function(...nodes){
+   const moved=nodes.includes(view)&&this.matches('.camera-lens-deck,.monitor-secondary-tile');
+   const result=append.apply(this,nodes);
+   // Model the pause on browsers that coalesce detach and reinsert.
+   if(moved){legacyMoves++;fixedVideo.pause();}
+   return result;
+  };
+  const advancing=async(message:string)=>{
+   const time=fixedVideo.currentTime;
+   await resolve(()=>!fixedVideo.paused&&fixedVideo.currentTime>time+.05,message);
+  };
+  wall.setSplitLenses(true);
+  await resolve(()=>legacyMoves===1&&view.parentElement?.matches('.monitor-secondary-tile'),'Fixed lens did not move into the grid');
+  await advancing('System video stayed paused after the legacy move into the grid');
+  check('legacy DOM moves play the same system video in its split tile',sameConnection());
+  wall.root.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true}));
+  wall.root.querySelector<HTMLButtonElement>('.monitor-split-menu button[value="1"]')!.click();
+  wall.root.querySelectorAll<HTMLButtonElement>('.monitor-page-button')[1].click();
+  await resolve(()=>wall.root.querySelector('.monitor-tile[data-lens-id="0"]')?.hasAttribute('data-off-page')&&
+   !view.parentElement?.hasAttribute('data-off-page'),'The fixed lens did not appear alone on its own page');
+  await advancing('The only visible lens stopped playing after paging');
+  check('a page with only the fixed lens keeps the shared media session playing',sameConnection());
+  wall.setSplitLenses(false);
+  await resolve(()=>legacyMoves===2&&view.parentElement?.matches('.camera-lens-deck'),'Fixed lens did not return to PiP');
+  await advancing('System video stayed paused after the legacy move into PiP');
+  check('legacy DOM moves resume the original video in PiP',sameConnection()&&view.querySelector('video')===fixedVideo);
+  return {complete:true,mockOnly:true,physicalDeviceWrites:0,checks};
+ }finally{
+  Element.prototype.append=append;
+  if(move)Object.defineProperty(Element.prototype,'moveBefore',move);
+  else Reflect.deleteProperty(Element.prototype,'moveBefore');
+  wall.close();localStorage.removeItem(key);
+ }
+}
+(window as any).runDualCameraChecks=async(main:CameraEvent[],fixed:CameraEvent[])=>{
+ try{return await runDualCameraChecks(main,fixed);}
+ catch(error){return {complete:false,mockOnly:true,physicalDeviceWrites:0,checks,error:String(error)};}
+};

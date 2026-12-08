@@ -16,6 +16,7 @@ export interface NativeVideoPlayer {
  readonly canPresent:boolean;
  readonly awaitingFirstFrame:boolean;
  setPresentationHidden(hidden:boolean):void;
+ resumeAfterMove():void;
  feed(data:ArrayBuffer,keyframe?:boolean):void;
  play():Promise<void>;
  pause():void;
@@ -70,6 +71,7 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
  let closed=false,hidden=false,wantsPlayback=video.autoplay,presented=false,received=false;
  let timer:ReturnType<typeof setTimeout>|undefined,frame:number|undefined;
  let waitingForDecoder=false,needsKeyframe=false;
+ let moveResumePending=false;
  const gop=new LiveGop();
  let replayCache:ArrayBuffer[]=[],replayBytes=0;
  const lifetime=new AbortController();
@@ -195,10 +197,20 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
    fail(kind);
   }
  };
+ const resumeAfterMove=()=>{
+  if(moveResumePending||closed||mode!=='system'||!wantsPlayback)return;
+  moveResumePending=true;
+  // A legacy DOM move can pause the media asynchronously. Wait until the moved
+  // element is attached again and check the same player's current play intent.
+  requestAnimationFrame(()=>{
+   moveResumePending=false;
+   if(!closed&&mode==='system'&&wantsPlayback&&!hidden&&video.isConnected&&video.paused)void play().catch(()=>{});
+  });
+ };
  const setPresentationHidden=(value:boolean)=>{
   if(hidden===value)return;
   hidden=value;
   if(hidden)stopWatching();else{watch();arm();}
  };
- return {get waitingForDecoder(){return waitingForDecoder;},get canPresent(){return mode==='system'||mode==='software';},get awaitingFirstFrame(){return !presented&&mode!=='failed';},setPresentationHidden,feed,play,pause:()=>{wantsPlayback=false;mediaView(video).pause();},destroy};
+ return {get waitingForDecoder(){return waitingForDecoder;},get canPresent(){return mode==='system'||mode==='software';},get awaitingFirstFrame(){return !presented&&mode!=='failed';},setPresentationHidden,resumeAfterMove,feed,play,pause:()=>{wantsPlayback=false;mediaView(video).pause();},destroy};
 }

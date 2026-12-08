@@ -84,6 +84,7 @@ pub fn device_features(device: &crate::models::Device) -> Features {
 }
 fn features_for(model: &str, firmware: Option<&str>) -> Features {
     let profile = super::profiles::media_for(model, firmware);
+    let lenses = super::profiles::lenses_for(model, firmware);
     let card_playback = super::profiles::sd(model).is_some();
     Features {
         preferred_quality: None,
@@ -127,11 +128,11 @@ fn features_for(model: &str, firmware: Option<&str>) -> Features {
         } else {
             None
         },
-        lenses: if super::profiles::lenses(model).is_empty() {
+        lenses: if lenses.is_empty() {
             None
         } else {
             Some(
-                super::profiles::lenses(model)
+                lenses
                     .iter()
                     .map(|l| Lens {
                         id: l.id,
@@ -269,6 +270,7 @@ pub struct Control {
     recording: Option<(super::record_writer::Writer, RecordSettings, u8)>,
     model: String,
     firmware: Option<String>,
+    lenses: &'static [super::profiles::MediaLens],
     rdt: rdt::Assembler,
     index_channel: u32,
     index_dual: bool,
@@ -330,9 +332,6 @@ impl Control {
     pub fn monitor_protected(&self) -> bool {
         self.is_recording() || self.is_talking() || self.listen || self.playback_active
     }
-    pub fn can_reconnect_live(&self) -> bool {
-        !self.is_recording() && !self.is_talking() && !self.playback_active && self.pending.is_none()
-    }
     pub fn configure_quality(&mut self, initial: u8, preferred: Option<Arc<AtomicU8>>) {
         self.current_quality = Some(initial);
         self.preferred_quality = preferred;
@@ -371,21 +370,26 @@ impl Control {
             .is_some_and(|pending| matches!(pending.expected, 0x10e | LIVE_FRAME))
     }
     pub fn video_lens(&self, flags: u32) -> Option<u8> {
-        if let Some(lens) = self.playback_lens {
-            return Some(lens);
-        }
-        let lenses = super::profiles::lenses(&self.model);
-        if lenses.is_empty() {
-            return Some(0);
-        }
         let lens = ((flags >> 21) & 63) as u8;
-        lenses.iter().any(|l| l.id == lens).then_some(lens)
+        if let Some(selected) = self.playback_lens {
+            // An untagged SD frame belongs to the selected clip after its acknowledgement.
+            return (lens == 0 || lens == selected).then_some(selected);
+        }
+        (lens == 0 || self.lenses.iter().any(|l| l.id == lens)).then_some(lens)
+    }
+    fn can_record_lens(&self, lens: u8) -> bool {
+        if let Some(selected) = self.playback_lens {
+            return lens == selected && super::profiles::sd(&self.model)
+                .is_some_and(|profile| profile.channels.contains(&u32::from(lens)));
+        }
+        lens == 0 || self.lenses.iter().any(|l| l.id == lens)
     }
     #[cfg(test)]
     pub fn new(requests: Receiver<Request>, model: String) -> Self {
         Self::with_firmware(requests, model, None)
     }
     pub fn with_firmware(requests: Receiver<Request>, model: String, firmware: Option<String>) -> Self {
+        let lenses = super::profiles::lenses_for(&model, firmware.as_deref());
         Self {
             requests,
             pending: None,
@@ -394,6 +398,7 @@ impl Control {
             recording: None,
             model,
             firmware,
+            lenses,
             rdt: rdt::Assembler::default(),
             index_channel: 0,
             index_dual: false,
@@ -441,7 +446,7 @@ impl Control {
     }
     fn send_quality(&mut self, c: &mut transport::Connection, key: &[u8; 32], value: u8, remember: bool,
         reply: tokio::sync::oneshot::Sender<Result<Reply>>) -> Result<()> {
-        c.control_command(&encoded(0x109, &super::profiles::quality_body(&self.model, value).to_string(), key)?)?;
+        c.control_command(&encoded(0x109, &super::profiles::quality_body(self.lenses, value).to_string(), key)?)?;
         self.wait(0x10a, "confirmed", reply, 8);
         if let Some(pending) = &mut self.pending { pending.quality = Some((value, remember)); }
         Ok(())
@@ -624,12 +629,8 @@ impl Control {
                         } else {
                             (|| -> Result<Reply> {
                                 let lens = lens_id.unwrap_or(0);
-                                let lenses = super::profiles::lenses(&self.model);
-                                if !(lens == 0 || lenses.iter().any(|l| l.id == lens)) {
+                                if !self.can_record_lens(lens) {
                                     return Err(AppError::invalid("无效的录像镜头。"));
-                                }
-                                if self.playback_lens.is_some_and(|selected| selected != lens) {
-                                    return Err(AppError::invalid("请录制当前回看镜头。"));
                                 }
                                 let settings = request.recording.ok_or_else(AppError::stale)?;
                                 let mut recorder = mp4::Recorder::new(
@@ -1014,7 +1015,14 @@ impl Control {
         {
             return Ok(());
         }
-        if matches!(codec, 4 | 5)
+        let video = matches!(codec, 4 | 5);
+        let video_lens = if video {
+            let Some(lens) = self.video_lens(flags) else { return Ok(()); };
+            Some(lens)
+        } else {
+            None
+        };
+        if video
             && self
                 .pending
                 .as_ref()
@@ -1032,8 +1040,8 @@ impl Control {
         if !self.media_ready() {
             return Ok(());
         }
-        let (format, lens_id) = if matches!(codec, 4 | 5) {
-            (mp4::FrameFormat::Video(codec), self.video_lens(flags))
+        let (format, lens_id) = if video {
+            (mp4::FrameFormat::Video(codec), video_lens)
         } else {
             let Some(format) = mp4::AudioFormat::from_packet(codec, flags, payload) else {
                 return Ok(());
@@ -1157,48 +1165,74 @@ mod tests {
 
     #[test]
     fn verified_dual_models_start_and_route_both_live_lenses() {
-        for model in [
-            "isa.camera.hlmax",
-            "mxiang.camera.c500ch",
-            "mxiang.camera.c500os",
-            "chuangmi.camera.72ac1",
-            "chuangmi.camera.072ae2",
-            "xiaomi.camera.cw501d",
-            "xiaomi.camera.cw5014",
-            "xiaomi.camera.qp2c",
-            "xiaomi.camera.4dc304",
-            "chuangmi.camera.068ac1",
-            "chuangmi.camera.111ae1",
-            "chuangmi.camera.111ac1",
-            "chuangmi.camera.075ae1",
-            "xiaovv.camera.xvvc10",
-        ] {
-            let lenses = features(model).lenses.expect(model);
-            let ids: Vec<_> = lenses.iter().map(|lens| lens.id).collect();
-            assert_eq!(ids, [0, 10], "{model}");
-            assert_eq!(lenses[0].ptz, model != "chuangmi.camera.075ae1", "{model}");
-            assert!(!lenses[1].ptz, "{model}");
-            for (quality, value) in [("auto", 0), ("sd", 1)] {
-                assert_eq!(quality_value(model, quality).unwrap(), value, "{model}");
-                assert_eq!(
-                    super::super::profiles::quality_body(model, value),
-                    serde_json::json!({"videoquality": value, "videoquality2": value}),
-                    "{model}"
-                );
+        use super::super::profiles;
+        let mut covered = 0;
+        for profile in profiles::dual_media_profiles() {
+            for model in &profile.models {
+                let firmware = profile.minimum_firmware.as_deref();
+                let lenses = features_for(model, firmware).lenses.expect(model);
+                let ids: Vec<_> = lenses.iter().map(|lens| lens.id).collect();
+                assert_eq!(ids, [0, 10], "{model}");
+                assert_eq!(lenses[0].ptz, profile.ptz, "{model}");
+                assert!(!lenses[1].ptz, "{model}");
+                assert_eq!(profile.lenses[0].quality_field, "videoquality");
+                assert_eq!(profile.lenses[1].quality_field, "videoquality2");
+                assert!(profile.lenses.iter().all(|lens| matches!(lens.default_quality, 1 | 2)));
+                for quality in &profile.qualities {
+                    let value = quality_value_for(model, firmware, &quality.id).unwrap();
+                    assert_eq!(value, quality.value);
+                    assert_eq!(
+                        profiles::quality_body(profiles::lenses_for(model, firmware), value),
+                        serde_json::json!({"videoquality": value, "videoquality2": value}),
+                        "{model}"
+                    );
+                }
+                let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+                let control = Control::with_firmware(rx, model.clone(), firmware.map(str::to_owned));
+                assert_eq!(control.video_lens(1), Some(0), "{model}");
+                assert_eq!(control.video_lens((10 << 21) | 1), Some(10), "{model}");
+                assert_eq!(control.video_lens((11 << 21) | 1), None, "{model}");
+                covered += 1;
             }
-            let (_tx, rx) = std::sync::mpsc::sync_channel(1);
-            let control = Control::new(rx, model.into());
-            assert_eq!(control.video_lens(1), Some(0), "{model}");
-            assert_eq!(control.video_lens((10 << 21) | 1), Some(10), "{model}");
-            assert_eq!(control.video_lens((11 << 21) | 1), None, "{model}");
         }
+        assert!(covered >= 22);
 
         let single = "isa.camera.cw500";
         assert!(features(single).lenses.is_none());
-        assert_eq!(
-            super::super::profiles::quality_body(single, 1),
-            serde_json::json!({"videoquality": 1})
-        );
+        assert_eq!(profiles::quality_body(profiles::lenses(single), 1), serde_json::json!({"videoquality": 1}));
+    }
+
+    #[test]
+    fn sd_only_dual_profiles_keep_both_recording_channels_out_of_live_muxes() {
+        for model in ["isa.camera.cw300d", "xiaomi.camera.501dh"] {
+            let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+            let mut control = Control::new(rx, model.into());
+            assert!(features(model).lenses.is_none());
+            assert_eq!(control.video_lens(0), Some(0));
+            assert_eq!(control.video_lens(10 << 21), None);
+            assert!(!control.can_record_lens(10));
+            control.playback_lens = Some(10);
+            assert_eq!(control.video_lens(0), Some(10));
+            assert_eq!(control.video_lens(10 << 21), Some(10));
+            assert_eq!(control.video_lens(11 << 21), None);
+            assert!(control.can_record_lens(10));
+            assert!(!control.can_record_lens(0));
+            control.playback_lens = Some(0);
+            assert_eq!(control.video_lens(10 << 21), None);
+            assert!(control.can_record_lens(0));
+            control.playback_lens = None;
+
+            let (reply, mut result) = tokio::sync::oneshot::channel();
+            let (events, _) = super::super::queue::channel();
+            control.wait(LIVE_FRAME, "live", reply, 12);
+            let keyframe = [0, 0, 1, 0x65, 1];
+            control.media(4, 1, 10 << 21, &keyframe, &events).unwrap();
+            assert!(!control.media_ready());
+            assert!(result.try_recv().is_err());
+            control.media(4, 2, 0, &keyframe, &events).unwrap();
+            assert!(control.media_ready());
+            assert_eq!(result.try_recv().unwrap().unwrap().state, "live");
+        }
     }
 
     #[test]

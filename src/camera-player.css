@@ -43,6 +43,7 @@
 .camera-quality-button{font-size:11px;font-weight:600}.camera-quality-button>span{border:1px solid currentColor;border-radius:3px;padding:0 3px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(.camera-video-overlay,.camera-secondary-state){position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;background:rgba(0,0,0,.3);color:white}
 .camera-secondary-state{padding:8px;pointer-events:none}
+.camera-secondary-state>.camera-retry,.monitor-tile .camera-video-overlay>.camera-retry{pointer-events:auto}
 :is(.camera-video-overlay,.camera-secondary-state,.camera-connect-dots,.camera-state)[hidden]{display:none}
 .camera-state{margin:0;text-align:center;font-size:14px;line-height:22px;overflow-wrap:anywhere}.camera-retry{background:rgba(255,255,255,.15);color:var(--on-color,white);border:1px solid #ffffff80;border-radius:8px;min-height:44px;padding:0 20px;font-size:14px}
 .camera-connect-dots{display:flex;gap:5px}.camera-connect-dots i{width:6px;height:6px;border-radius:50%;background:var(--surface-card,white);animation:camera-dot 1s infinite}.camera-connect-dots i:nth-child(2){animation-delay:.15s}.camera-connect-dots i:nth-child(3){animation-delay:.3s}@keyframes camera-dot{50%{opacity:.25}}
