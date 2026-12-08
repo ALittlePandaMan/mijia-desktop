@@ -4,7 +4,7 @@ import {button,element} from './dom';
 import {icon,officialIcon,type IconName} from '../icons';
 import {cameraQualityOptions,type CameraQualitySizes} from '../camera-quality';
 import type {CameraFeatures} from '../camera-types';
-import {isMonitorWidescreen,monitorAspectRatio,monitorGridLayout,monitorPresets,type MonitorPreset} from '../monitor-layout';
+import {isMonitorWidescreen,monitorAspectRatio,monitorPresetGrid,monitorPresets,type MonitorPreset} from '../monitor-layout';
 import type {MonitorHome} from '../types';
 import {homeChoiceLabel} from '../home-selection';
 import {dropdownMenu,type DropdownOption} from './dropdown';
@@ -94,7 +94,7 @@ export function monitorToolsActivity(tile:HTMLElement){
 export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset):void {
  const tiles=[...grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile:not([data-off-page])')]
   .sort((a,b)=>Number(a.style.order)-Number(b.style.order));
- const {columns,rows,cells}=monitorGridLayout(preset,tiles.map(tile=>tile.classList.contains('monitor-secondary-tile')));
+ const {columns,rows}=monitorPresetGrid(preset);
  const bounds=wall.getBoundingClientRect(),horizontalGap=columns-1,verticalGap=rows-1;
  // A nearly 16:9 window can use the entire single cell, including frame rounding.
  const fillsWall=columns===1&&rows===1&&isMonitorWidescreen(bounds.width,bounds.height);
@@ -106,9 +106,8 @@ export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:Monitor
  grid.style.gridTemplateRows=`repeat(${rows},${tileHeight}px)`;
  wall.dataset.columns=String(columns);wall.dataset.rows=String(rows);
  for(const [index,tile] of tiles.entries()){
-  const cell=cells?.[index];
-  tile.style.gridColumnStart=cell===undefined?'':String(cell%columns+1);
-  tile.style.gridRowStart=cell===undefined?'':String(Math.floor(cell/columns)+1);
+  tile.style.gridColumnStart=String(index%columns+1);
+  tile.style.gridRowStart=String(Math.floor(index/columns)+1);
  }
  const required=Math.max(0,columns*rows-tiles.length),blanks=grid.querySelectorAll('.monitor-blank');
  for(const blank of [...blanks].slice(required))blank.remove();

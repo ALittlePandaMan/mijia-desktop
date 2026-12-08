@@ -134,15 +134,31 @@ impl Catalog {
         Ok(homes)
     }
 }
+pub(crate) fn lens_key(did: &str, lens: u8) -> String {
+    format!("@lens:{lens}:{did}")
+}
+
+pub(crate) fn order_device_ids<'a>(devices: impl Iterator<Item = &'a Device>) -> HashSet<String> {
+    devices.filter(|device| crate::monitor::eligible(device)).flat_map(|device| {
+        std::iter::once(device.did.clone()).chain(crate::camera::profiles::lenses(&device.model)
+            .iter().filter(|lens| lens.id != 0).map(|lens| lens_key(&device.did, lens.id)))
+    }).collect()
+}
+
+pub(crate) fn selection_lens(device: &Device, key: &str) -> Option<u8> {
+    crate::camera::profiles::lenses(&device.model).iter()
+        .find(|lens| lens_key(&device.did, lens.id) == key).map(|lens| lens.id)
+}
+
 fn order_ids(homes: &[Household], home_id: Option<&str>) -> Result<HashSet<String>> {
     if let Some(id) = home_id {
         let home = homes.iter().find(|home| home.home.id == id && home.error.is_none()).ok_or_else(AppError::stale)?;
-        return Ok(home.devices.iter().filter(|d| crate::monitor::eligible(d)).map(|d| d.did.clone()).collect());
+        return Ok(order_device_ids(home.devices.iter()));
     }
     if homes.iter().any(|home| home.error.is_some()) {
         return Err(AppError::stale());
     }
-    Ok(homes.iter().flat_map(|home| &home.devices).filter(|d| crate::monitor::eligible(d)).map(|d| d.did.clone()).collect())
+    Ok(order_device_ids(homes.iter().flat_map(|home| &home.devices)))
 }
 
 async fn fetch(cloud: Arc<Cloud>, home_id: Option<&str>) -> Result<Directory> {

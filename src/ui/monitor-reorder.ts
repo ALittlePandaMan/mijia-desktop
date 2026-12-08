@@ -17,7 +17,7 @@ interface ReorderOptions {
 interface Press {
  id:string;pointer:number;start:Point;point:Point;capture:Element;
  events:AbortController;timer:ReturnType<typeof setTimeout>;items?:Item[];
- scrollTop:number;frame?:number;slots?:HTMLElement[];target?:HTMLElement;
+ scrollTop:number;frame?:number;
 }
 
 /** Reorders mounted rows or video tiles using transforms while a pointer is held. */
@@ -64,26 +64,12 @@ export class MonitorReorder {
   }).filter(item=>item.nodes.length);
   if(items.length<2||!items.some(item=>item.id===press.id)){this.finish(false);return;}
   press.items=items;
-  press.slots=items.find(item=>item.id===press.id)?.boxes.map(box=>{
-   const slot=this.slot();this.positionSlot(slot,box,0);return slot;
-  });
-  press.target=this.slot();press.target.classList.add('monitor-order-target');press.target.hidden=true;
   this.host.dataset.monitorDragging='true';
   if(!press.capture.hasPointerCapture(press.pointer))this.capturePointer(press);
   this.paint(press);
  }
  private capturePointer(press:Press):void{
   try{press.capture.setPointerCapture(press.pointer);}catch{/* Document listeners still own the gesture. */}
- }
- private slot():HTMLElement{
-  const slot=document.createElement('span');
-  slot.className='monitor-order-slot';slot.setAttribute('aria-hidden','true');
-  this.host.append(slot);
-  return slot;
- }
- private positionSlot(slot:HTMLElement,box:DOMRect,scrollOffset:number):void{
-  slot.style.left=box.left+'px';slot.style.top=box.top-scrollOffset+'px';
-  slot.style.width=box.width+'px';slot.style.height=box.height+'px';
  }
  private move(press:Press,event:PointerEvent):void{
   if(event.pointerId!==press.pointer)return;
@@ -109,14 +95,8 @@ export class MonitorReorder {
   const items=press.items;
   if(!items)return;
   const scroll=this.options.scroll,dy=(scroll?.scrollTop??0)-press.scrollTop;
-  for(const slot of press.slots??[])slot.style.translate='0 '+(-dy)+'px';
   const hit=this.hit(press,press.point),base=items.map(item=>item.id);
   const order=hit?moveDeviceIds(base,press.id,hit)??base:base;
-  if(press.target){
-   const target=hit!==press.id?items.find(item=>item.id===hit):undefined;
-   press.target.hidden=!target;
-   if(target)this.positionSlot(press.target,target.boxes[0],dy);
-  }
   for(const [index,item] of items.entries()){
    const grabbed=item.id===press.id,slot=items[order.indexOf(item.id)].boxes[0],origin=items[index].boxes[0];
    const x=grabbed?(scroll?0:press.point.x-press.start.x):slot.left-origin.left;
@@ -174,8 +154,6 @@ export class MonitorReorder {
    delete node.dataset.monitorDragItem;
    node.style.removeProperty('--monitor-drag-x');node.style.removeProperty('--monitor-drag-y');
   }
-  for(const slot of press.slots??[])slot.remove();
-  press.target?.remove();
   delete this.host.dataset.monitorDragging;
   this.suppressRelease();
   const after=drop&&hit?moveDeviceIds(before,press.id,hit):undefined;

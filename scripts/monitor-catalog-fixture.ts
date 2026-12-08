@@ -283,9 +283,10 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  const pointer=(node:EventTarget,type:string,point:Element)=>node.dispatchEvent(new PointerEvent(type,
   {pointerId:42,pointerType:'mouse',isPrimary:true,button:0,bubbles:true,cancelable:true,...center(point)}));
  const hold=()=>new Promise(resolve=>setTimeout(resolve,305));
- const cameras=['drag-a','drag-b','drag-c','drag-d'].map(id=>({...device(id),online:true}));
+ const cameras=['drag-a','drag-b','drag-c','drag-d'].map(id=>({...device(id),online:true,model:id==='drag-a'?'chuangmi.camera.068ac1':device(id).model}));
+ const fixed='@lens:10:drag-a';
  const snapshot={homeId:'reorder-home',generation:22,devices:cameras};
- let created=0,stopped=0,saves=0,order=cameras.map(camera=>camera.did);
+ let created=0,stopped=0,saves=0,order=['drag-a',fixed,'drag-b','drag-c','drag-d'];
  const viewer=new MonitorWall(()=>{},()=>{},{create:async()=>{created++;return 'fixture-order';},
   read:async()=>cameras.map(({did})=>({did,revision:1,state:'connecting',events:[],
    features:{qualities:[{id:'sd',label:'流畅',wireValue:1}],listen:false,talk:false,playback:false,lenses:did==='drag-a'?[{id:0,label:'主镜头'},{id:10,label:'副镜头'}]:[{id:0,label:'主镜头'}]}})),
@@ -307,13 +308,13 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
   check('a blank grid slot is ignored without saving',saves===0);
   pointer(secondary,'pointerdown',secondary);await hold();
   pointer(document,'pointermove',c);
-  check('holding the secondary lens lifts the pair together',a.dataset.monitorDragItem==='source'&&secondary.dataset.monitorDragItem==='source');
+  check('holding the fixed lens moves it independently of the primary',a.dataset.monitorDragItem!=='source'&&secondary.dataset.monitorDragItem==='source');
   pointer(document,'pointerup',c);await wait();
   const ordered=()=>[...grid.querySelectorAll<HTMLElement>('.monitor-tile')].sort((first,last)=>Number(first.style.order)-Number(last.style.order));
-  check('fallback sorts split coordinates by camera order with both halves adjacent',order.join()==='drag-b,drag-c,drag-a,drag-d'&&
-    ordered().map(node=>node.dataset.monitorOrderId).join()==='drag-b,drag-c,drag-a,drag-a,drag-d'&&
-    a.style.gridRowStart===secondary.style.gridRowStart&&Number(secondary.style.gridColumnStart)===Number(a.style.gridColumnStart)+1&&
-    b.style.gridRowStart==='1'&&b.style.gridColumnStart==='1');
+  check('fallback grid positions follow independent lens order without pairing',order.join()===['drag-a','drag-b','drag-c',fixed,'drag-d'].join()&&
+    ordered().map(node=>node.dataset.monitorOrderId).join()===order.join()&&
+    a.style.gridRowStart==='1'&&a.style.gridColumnStart==='1'&&
+    secondary.style.gridRowStart==='2'&&secondary.style.gridColumnStart==='1');
   check('drop preserves both videos and their aggregate connection',created===1&&stopped===0&&a.querySelector('video')===video&&
     secondary.querySelector('video')===secondaryVideo&&tile('drag-b')===b&&saves===1);
   pointer(b,'pointerdown',b);await hold();viewer.handleEscape();pointer(document,'pointerup',a);
@@ -325,8 +326,8 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
   check('holding the camera toolbar does not start a tile drag',saves===1&&!grid.hasAttribute('data-monitor-dragging'));
 
   b.focus();b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',altKey:true,bubbles:true,cancelable:true}));await wait();
-  check('keyboard order keeps focus and updates the existing grid',saves===2&&order[0]==='drag-c'&&document.activeElement===b&&created===1);
-  order=['drag-a','drag-b','drag-c','drag-d'];show();await wait();
+  check('keyboard order keeps focus and updates the existing grid',saves===2&&order[1]==='drag-c'&&document.activeElement===b&&created===1);
+  order=['drag-a',fixed,'drag-b','drag-c','drag-d'];show();await wait();
   check('external order reuses the same split nodes and connection',ordered()[0]===a&&ordered()[1]===secondary&&video.isConnected&&secondaryVideo.isConnected&&created===1&&stopped===0);
  }finally{viewer.close();}
 
@@ -344,7 +345,9 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  const row=(id:string)=>root.querySelector<HTMLElement>('.settings-monitor-device[data-monitor-order-id="'+id+'"]')!;
  const first=row('drag-a'),last=row('drag-c');
  pointer(first,'pointerdown',first);await hold();
- pointer(document,'pointermove',last);pointer(document,'pointerup',last);
+ pointer(document,'pointermove',last);
+ check('settings drag does not draw the blue source or target boxes',getComputedStyle(first).outlineStyle==='none'&&!root.querySelector('.monitor-order-slot'));
+ pointer(document,'pointerup',last);
  first.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
  await wait();
  check('settings drop changes position without activating the enclosing label',settingOrder.join()==='drag-b,drag-c,drag-a'&&savedCount===1&&toggles===0&&
@@ -354,6 +357,17 @@ async function checkMonitorReorder(MonitorWall:typeof import('../src/ui/monitor-
  check('holding and clicking the checkbox remains its normal action',toggles===1&&savedCount===1);
  checkbox.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',altKey:true,cancelable:true,bubbles:true}));await wait();
  check('settings supports keyboard reordering from a row checkbox',settingOrder.join()==='drag-b,drag-a,drag-c'&&savedCount===2);
+ const selection:string[]=[];
+ root.replaceChildren(settingsPage({view:orderedView,homeAvailable:true,homeName:'排序夹具',
+  devices:settingsCameras,preferences:local,loading:false,pending:false,changed(){},
+  monitorWindow:{splitLenses:true,separate:false,saving:false,opening:false,change(){}},
+  back(){},retry(){},change(change){if(change.operation==='setMonitorExcluded')selection.push(change.did);},
+  artwork(){return document.createElement('span');}}));
+ const fixedRow=row(fixed);
+ check('split settings lists gimbal and fixed lenses as distinct rows',root.querySelectorAll('.settings-monitor-device').length===4&&
+   row('drag-a').textContent!.includes('云台镜头')&&fixedRow.textContent!.includes('固定镜头'));
+ fixedRow.querySelector('input')!.click();
+ check('the fixed lens checkbox changes only the fixed lens',selection.join()===fixed&&row('drag-a').querySelector('input')!.checked);
 }
 async function run(packets:CameraEvent[]){
  render();check('scope defaults to current household',root.querySelector('[data-focus-key=monitor-all-homes]')?.getAttribute('aria-pressed')==='false');

@@ -1,7 +1,7 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {MonitorConnection,monitorEligible,monitorRetryDelay,type MonitorRow,type MonitorTransport} from './monitor';
 import {CAMERA_READ_BATCH} from './camera-types';
-import {monitorGridLayout,monitorPresetGrid,monitorPresetKey,monitorPresetLimit,readMonitorPreset,writeMonitorPreset} from './monitor-layout';
+import {monitorPresetGrid,monitorPresetKey,monitorPresetLimit,readMonitorPreset,writeMonitorPreset} from './monitor-layout';
 import {projectPreferences,type LocalPreferences} from './local-preferences';
 import type {Device} from './types';
 const device=(model:string,category='camera'):Device=>({did:model,model,name:model,online:true,roomId:'r',roomName:'r',specType:`urn:miot-spec-v2:device:${category}:0000:fixture:1`});
@@ -15,20 +15,9 @@ describe('monitor layout and selection',()=>{
   expect(monitorPresetLimit(200)).toBe(16);
  });
  it.each([[1,1],[4,2],[6,3],[8,3],[9,3],[13,4],[16,4]] as const)('gives %i routes an equal %i-by-%i square grid',(preset,side)=>expect(monitorPresetGrid(preset)).toEqual({rows:side,columns:side}));
- it('uses the standard wall for single lenses and makes one dual camera a horizontal pair',()=>{
-  expect(monitorGridLayout(4,[false,false])).toEqual(monitorPresetGrid(4));
-  expect(monitorGridLayout(1,[false,true])).toEqual({columns:2,rows:1,cells:[0,1]});
- });
- it('keeps each dual camera together when a row has only one cell left',()=>{
-  expect(monitorGridLayout(4,[false,false,false,true,false])).toEqual({columns:3,rows:2,cells:[0,1,3,4,5]});
-  const {columns,rows,cells}=monitorGridLayout(16,Array.from({length:32},(_,index)=>index%2===1));
-  expect(cells).toHaveLength(32);
-  for(let index=0;index<32;index+=2){
-   const primary=cells![index],secondary=cells![index+1];
-   expect(secondary).toBe(primary+1);
-   expect(Math.floor(secondary/columns)).toBe(Math.floor(primary/columns));
-   expect(secondary).toBeLessThan(columns*rows);
-  }
+ it('counts each visible lens as a monitor grid slot',()=>{
+  expect(monitorPresetLimit(2)).toBe(4);
+  expect(monitorPresetGrid(monitorPresetLimit(2))).toEqual({rows:2,columns:2});
  });
  it('remembers a preset independently for each account, home and aggregate view',()=>{
   const saved=new Map<string,string>();vi.stubGlobal('localStorage',{getItem:(key:string)=>saved.get(key),setItem:(key:string,value:string)=>saved.set(key,value)});

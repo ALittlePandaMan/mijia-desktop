@@ -1,6 +1,7 @@
 import {describe,it,expect,vi} from 'vitest';
 import {adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,MonitorCatalogController,monitorMembers,MonitorOrdering,orderMonitorIds,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderRequest,type MonitorOrderUpdate} from './monitor-catalog';
 import {PreferenceOperations} from './local-preferences';
+import {monitorLensKey,monitorPaneExcluded,monitorPanes,orderMonitorPanes,projectMonitorSelection} from './monitor-panes';
 import type {Device,Home} from './types';
 const home=(id:string):Home=>({id,name:id,ownerId:'owner',rooms:[],shared:false});
 const device=(did:string,readOnly=false)=>({did,name:'同名摄像头',model:'test.camera.a',online:true,roomName:'客厅',sharedReadOnly:readOnly})as Device;
@@ -44,6 +45,27 @@ describe('whole-household monitor selection',()=>{
 });
 
 describe('monitor order persistence',()=>{
+ it('expands a saved device order into independently selectable, persistent lens slots',async()=>{
+  const view=fixture(),camera={...view.homes[0].devices[0],model:'chuangmi.camera.068ac1'};
+  view.homes[0].devices[0]=camera;
+  const fixed=monitorLensKey(camera.did,10),primary=monitorLensKey(camera.did,0);
+  expect(monitorPanes(camera,true)).toEqual([
+   {id:'1',selection:primary,label:'云台镜头'},{id:fixed,selection:fixed,label:'固定镜头'},
+  ]);
+  expect(orderMonitorPanes(['1',fixed,'2','3'],['3','1','2'])).toEqual(['3','1',fixed,'2']);
+  expect(projectMonitorSelection(['1'],fixed,false,[camera])).toEqual([primary]);
+  expect(monitorPaneExcluded(camera,fixed,[primary])).toBe(false);
+  expect(monitorPaneExcluded(camera,primary,[primary])).toBe(true);
+  view.homes[0].deviceOrder=['1',fixed,'2'];
+  const transport=vi.fn(async request=>({...request,revision:1,saved:true}));
+  const ordering=new MonitorOrdering(()=>{},()=>{},transport);
+  ordering.account(view.scope);
+  const context=catalogOrderContext(view,'a')!;
+  await ordering.reorder(context,['1',fixed,'2'],['1','2',fixed]);
+  expect(transport.mock.calls[0][0].deviceIds).toEqual(['1','2',fixed]);
+  expect(ordering.order(context)).toEqual(['1','2',fixed]);
+ });
+
  it('mixes shared and ordinary cameras while preserving the selected route and single-home defaults',()=>{
   const view=fixture();
   view.homes.push({home:home('@shared'),devices:[device('shared',true)],excludedDeviceIds:[]});

@@ -10,6 +10,7 @@ import type {DeviceContext} from '../types';
 import type {CameraEvent,CameraOperation} from '../camera-types';
 import type {MonitorRow,MonitorOperation} from '../monitor';
 import {isMonitorWidescreen} from '../monitor-layout';
+import {monitorLensKey,monitorLenses} from '../monitor-panes';
 import type {CameraFeatures,CameraReply,SavedCameraMedia} from '../camera-types';
 import {normalizeError} from '../logic';
 import {DECODER_WAITING} from '../playback-error';
@@ -25,7 +26,7 @@ interface MonitorTileActions {
  fullscreenInWall:(view:HTMLElement)=>boolean;
  command:(revision:number,operation:MonitorOperation)=>Promise<CameraReply>;
  screenshot:(revision:number,png:string)=>Promise<SavedCameraMedia|null>;
- open:()=>void;
+ open:(view?:HTMLElement)=>void;
  context?:DeviceContext;
  detailCommand?:(revision:number,operation:CameraOperation)=>Promise<CameraReply>;
  microphone?:(revision:number,packet:string)=>Promise<void>;
@@ -50,18 +51,22 @@ export class Tile {
  private playingElsewhere=false;
  get resourceIsPaused():boolean{return this.resourcePaused;}
  get protectedWork():boolean{return this.recording||this.busy||this.qualityWriting||this.page.controls.mode!=='live'||this.page.protectedWork;}
- setPageVisible(visible:boolean):void {
-  const offPage=!visible;
-  if(this.root.hasAttribute('data-off-page')===offPage)return;
-  this.markOffPage(this.root,offPage);
-  if(this.secondView)this.markOffPage(this.secondView.root,offPage);
-  this.page.setMonitorHidden(this.presentationHidden||offPage);
-  if(offPage)this.hideQuality();
-  else if(!this.resourcePaused&&!this.failed){
+ setPageVisible(visible:boolean,secondaryVisible:boolean):void {
+  const secondary=this.secondView?.root;
+  if(this.root.hasAttribute('data-off-page')===!visible&&
+     (!secondary||secondary.hasAttribute('data-off-page')===!secondaryVisible))return;
+  this.markOffPage(this.root,!visible);
+  if(secondary)this.markOffPage(secondary,!secondaryVisible);
+  this.page.setMonitorHidden(this.presentationHidden||!this.hasVisiblePane());
+  if(!visible)this.hideQuality();
+  if((visible||secondaryVisible)&&!this.resourcePaused&&!this.failed){
    // A hidden native video can already have data before its next paint callback.
-   if(hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
+   if(visible&&hasMediaFrame(this.page.primaryVideo))this.paintPrimaryFrame();
    this.updateSecondaryFrame();
   }
+ }
+ private hasVisiblePane():boolean {
+  return this.orderedViews.some(view=>!view.hasAttribute('data-off-page'));
  }
  private markOffPage(view:HTMLElement,offPage:boolean):void{
   view.toggleAttribute('data-off-page',offPage);view.inert=offPage;
@@ -70,7 +75,7 @@ export class Tile {
  setResourcePaused(paused:boolean,presentationHidden=false):boolean{
   this.presentationHidden=paused||presentationHidden;
   if(this.presentationHidden){this.toolsActivity.hide();this.secondView?.toolsActivity.hide();}
-  this.page.setMonitorHidden(this.presentationHidden||this.root.hasAttribute('data-off-page'));
+  this.page.setMonitorHidden(this.presentationHidden||!this.hasVisiblePane());
   if(paused&&this.protectedWork)return false;
   if(this.resourcePaused===paused)return this.resourcePaused;
   this.resourcePaused=paused;
@@ -163,13 +168,13 @@ export class Tile {
  setWallFullscreen(view:HTMLElement,value:boolean):void{view.toggleAttribute('data-wall-fullscreen',value);this.fullscreenChanged();}
  private async fullscreen(view=this.root):Promise<void>{try{if(document.fullscreenElement===view)await document.exitFullscreen();else if(!this.actions.fullscreenInWall(view))await view.requestFullscreen();}catch(error){if(!this.disposed)this.showNotice(normalizeError(error).message);}}
  get orderedViews():HTMLElement[]{return this.secondView?[this.root,this.secondView.root]:[this.root];}
- private get secondaryLens(){return this.features?.lenses?.find(lens=>lens.id!==0);}
+ private get secondaryLens(){return monitorLenses(this.device).find(lens=>lens.id!==0);}
  setSplitLenses(enabled:boolean):boolean{
   const lens=this.secondaryLens;
   if(enabled&&lens){
    if(this.secondView)return false;
    const root=element('section','monitor-tile monitor-secondary-tile');
-   root.dataset.monitorOrderId=this.device.did;
+   root.dataset.monitorOrderId=monitorLensKey(this.device.did,lens.id);
    const label=element('span','monitor-name');
    const fullscreen=this.tool('画面全屏','fullscreen',()=>{void this.fullscreen(root);});
    const shot=this.tool('截图','snapshot',()=>{
@@ -185,10 +190,10 @@ export class Tile {
    root.tabIndex=0;
    root.addEventListener('dblclick',event=>{
     if(this.viewIsFullscreen(root)||(event.target as Element).closest('button'))return;
-    event.preventDefault();this.actions.open();
+    event.preventDefault();this.actions.open(root);
    });
    root.addEventListener('keydown',event=>{
-    if(event.key==='Enter'&&event.target===root&&!this.viewIsFullscreen(root)){event.preventDefault();this.actions.open();}
+    if(event.key==='Enter'&&event.target===root&&!this.viewIsFullscreen(root)){event.preventDefault();this.actions.open(root);}
    });
    root.append(element('div','monitor-tile-footer',label,tools));
    this.markOffPage(root,this.root.hasAttribute('data-off-page'));this.root.after(root);
@@ -219,7 +224,7 @@ export class Tile {
  }
  private updateLabels():void{
   const name=this.actions.label??this.device.name,lens=this.secondaryLens;
-  const primary=this.secondView?`${name} · ${this.features?.lenses?.find(l=>l.id===0)?.label??'主镜头'}`:name;
+  const primary=this.secondView?`${name} · ${monitorLenses(this.device).find(l=>l.id===0)?.label??'主镜头'}`:name;
   if(this.label.textContent!==primary)this.label.textContent=primary;
   const primaryName=`${this.secondView?primary:this.device.name}，双击打开设备详情`;
   if(this.root.getAttribute('aria-label')!==primaryName)this.root.setAttribute('aria-label',primaryName);

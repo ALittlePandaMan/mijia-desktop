@@ -2,15 +2,6 @@
 .monitor-grid [data-monitor-order-id] { touch-action: none; }
 [data-monitor-pressing] { user-select: none; }
 
-.monitor-order-slot {
-  position: fixed;
-  z-index: 1;
-  box-sizing: border-box;
-  pointer-events: none;
-  border: 1px dashed var(--focus-ring, #50c0df);
-  border-radius: 6px;
-}
-
 [data-monitor-dragging] [data-monitor-drag-item] {
   translate: var(--monitor-drag-x) var(--monitor-drag-y);
   transition: translate 120ms ease-out;
@@ -21,15 +12,8 @@
   position: relative;
   z-index: 30;
   pointer-events: none;
-  outline: 2px solid var(--focus-ring, #50c0df);
-  outline-offset: -2px;
   box-shadow: 0 7px 24px #0005;
   transition: none;
-}
-
-.monitor-order-target {
-  z-index: 29;
-  border: 2px solid var(--focus-ring, #50c0df);
 }
 
 .monitor-grid[data-monitor-dragging] .monitor-tile-tools {

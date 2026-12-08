@@ -3,6 +3,7 @@ import { normalizeError } from './logic';
 import type { AppError, Device, HomeCardEntry, HomeSnapshot, Room } from './types';
 import type {SceneShortcutLayout} from './scene-shortcut-preferences';
 import {cardSize,type CardSize} from './card-size';
+import {projectMonitorSelection} from './monitor-panes';
 import type {MonitorOrderUpdate} from './monitor-catalog';
 
 export interface LocalPreferences {
@@ -34,7 +35,7 @@ export type PreferenceChange =
   | { operation: 'setHideOffline' | 'setDragLocked' | 'setSplitSwitches'; value: boolean }
   | { operation: 'setHomeMonitorHidden' | 'setCameraGroupAllHomes'; value:boolean }
   | { operation: 'setMonitorEnabled' | 'setMonitorAllHomes'; value:boolean }
-  | { operation: 'setMonitorExcluded'; did:string; excluded:boolean }
+  | { operation: 'setMonitorExcluded'; did:string; excluded:boolean; camera?:Device }
   | { operation: 'setHidden' | 'setHomeHidden'; did: string; hidden: boolean }
   | { operation: 'setOrder'; roomId: string; deviceIds: string[] }
   | { operation: 'resetOrder' };
@@ -74,7 +75,7 @@ export function projectPreferences(view: LocalPreferences, change: PreferenceCha
     case 'setCameraGroupAllHomes': return {...view,cameraGroupAllHomes:change.value};
     case 'setMonitorAllHomes': return {...view,monitorAllHomes:change.value};
     case 'setMonitorEnabled': return {...view,monitor:{excludedDeviceIds:[],...view.monitor,enabled:change.value}};
-    case 'setMonitorExcluded': {const current=view.monitor??{enabled:false,excludedDeviceIds:[]};return {...view,monitor:{...current,excludedDeviceIds:change.excluded?[...new Set([...current.excludedDeviceIds,change.did])]:current.excludedDeviceIds.filter(id=>id!==change.did)}};}
+    case 'setMonitorExcluded': {const current=view.monitor??{enabled:false,excludedDeviceIds:[]};return {...view,monitor:{...current,excludedDeviceIds:projectMonitorSelection(current.excludedDeviceIds,change.did,change.excluded,change.camera?[change.camera]:[])}};}
     case 'setHideOffline': return { ...view, hideOffline: change.value };
     case 'setDragLocked': return { ...view, dragLocked: change.value };
     case 'setSplitSwitches': return { ...view, splitSwitches: change.value };

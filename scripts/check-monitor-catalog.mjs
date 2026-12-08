@@ -31,7 +31,7 @@ function monitorFixture(label) {
  const bootKey='fixture-monitor-boot:'+ (search.get('process')??'default');
  let startupTicket=null;
  const homes=['a','b','empty'].map(id=>({id,name:'测试家庭 '+id,rooms:[],ownerId:'mock',shared:false}));
- const device=homeId=>({did:'camera-'+homeId,name:'测试摄像机 '+homeId,online:true,model:widget||homeId==='b'?'chuangmi.camera.068ac1':'xiaomi.camera.069a03',roomId:'',roomName:'',
+ const device=homeId=>({did:'camera-'+homeId,name:'测试摄像机 '+homeId,online:true,model:widget||homeId==='b'||!main&&!orderTest||search.has('split-fixture')?'chuangmi.camera.068ac1':'xiaomi.camera.069a03',roomId:'',roomName:'',
   productIcon:orderTest?'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=':undefined});
  const airer={did:'airer-a',name:'晾衣机',online:true,model:'fixture.airer.test',roomId:'',roomName:''};
  const devices=homeId=>homeId==='empty'?[]:homeId==='a'?[device(homeId),airer]:[device(homeId)];
@@ -76,7 +76,7 @@ function monitorFixture(label) {
    if(command==='change_monitor_order'&&orderChannel){
     const intent=args.request,stored=readOrder();
     if(intent.scope!==scope||intent.generation!==55||intent.homeId!==null||
-       [...intent.deviceIds].sort().join()!=='camera-a,camera-b')throw Error('Wrong monitor order scope');
+       [...intent.deviceIds].sort().join()!=='@lens:10:camera-b,camera-a,camera-b')throw Error('Wrong monitor order scope');
     const update={scope,generation:55,homeId:null,...stored,saved:false};
     if(intent.baseRevision!==stored.revision)return update;
     if(fixture.orderWriteFails)throw Error('Mock disk write failure');
@@ -720,7 +720,7 @@ async function checkWindows(checks){
    deck.querySelector('.camera-lens-swap').click();
   })()`);
   await changeSplit(true);
-  await until(child,'document.querySelector(".monitor-wall").dataset.columns==="2"&&!!document.querySelector(".monitor-secondary-tile video")');
+  await until(child,'document.querySelector(".monitor-wall")?.dataset.columns==="2"&&!!document.querySelector(".monitor-secondary-tile video")');
   await check('dual lens split places the original primary and secondary players in side-by-side tiles',child,`(() => {
    const primary=document.querySelector('.monitor-tile[data-lens-id="0"]'),secondary=document.querySelector('.monitor-tile[data-lens-id="10"]');
    const left=primary.getBoundingClientRect(),right=secondary.getBoundingClientRect();
@@ -986,7 +986,7 @@ async function checkWindows(checks){
  await client.evaluate('monitorFixture.emit("desktop-action","monitor")');
  await until(client,'monitorFixture.calls.some(c=>c.command==="open_detached_monitor")');
  await check('an explicit tray command can still open monitoring after silent startup',client,'monitorFixture.label==="monitor-fixture"');
- await client.call('Page.navigate',{url:address});
+ await client.call('Page.navigate',{url:address+'/?split-fixture'});
  await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 b")');
  await openSettings();
  await client.evaluate('document.querySelector("[data-focus-key=monitor-split-lenses]").click()');
@@ -1007,7 +1007,7 @@ async function checkWindows(checks){
  await escapeMonitor(client);
  await until(client,'!document.body.classList.contains("desktop-native-fullscreen")');
  await check('Escape restores the inline monitor title bar',client,windowedMonitorTitle);
- await until(client,'document.querySelector(".monitor-wall").dataset.columns==="2"&&!!document.querySelector(".monitor-secondary-tile video")');
+ await until(client,'document.querySelector(".monitor-wall")?.dataset.columns==="2"&&!!document.querySelector(".monitor-secondary-tile video")');
  await check('the inline wall applies the saved split to one camera connection',client,`(() => {
   const tiles=[...document.querySelectorAll('.monitor-tile[data-lens-id]')];
   const actions=monitorFixture.calls;
@@ -1160,12 +1160,19 @@ async function checkWindows(checks){
  }
 
  await client.call('Page.navigate',{url:address});
- await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 b")');
+ await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 b")&&document.querySelector(".home-screen")?.dataset.localPreferencesReady==="true"&&monitorFixture.calls.some(c=>c.command==="plugin:event|listen"&&c.args.event==="desktop-widget-open")');
  await client.evaluate(`(() => {
   monitorFixture.openPin=()=>monitorFixture.emit('desktop-widget-open',{homeId:'a',did:'camera-a'});
   for(let i=0;i<6;i++)monitorFixture.openPin();
  })()`);
- await until(client,'monitorFixture.calls.some(c=>c.command==="read_camera"&&c.args.sessionId==="fixture-new-session")');
+ try{
+  await until(client,'monitorFixture.calls.some(c=>c.command==="read_camera"&&c.args.sessionId==="fixture-new-session")');
+ }catch(error){
+  const opened=await client.evaluate(`({home:document.querySelector('.home-title')?.textContent,
+   screen:document.querySelector('.page-camera')?.className,
+   calls:monitorFixture.calls.map(({command})=>command).filter(command=>/home|camera|device_panel/.test(command)).slice(-24)})`);
+  throw Error(`${error.message}. Desktop pin fixture: ${JSON.stringify(opened)}`,{cause:error});
+ }
  await client.evaluate(`(() => {
   window.currentCameraStage=document.querySelector('.page-camera');
   for(let i=0;i<6;i++)monitorFixture.openPin();
@@ -1510,8 +1517,8 @@ async function checkWindows(checks){
   await until(orderWindow,wallOrder+'==="camera-a,camera-b"');
   await orderWindow.evaluate('window.orderedVideo=document.querySelector("[data-did=camera-a] video")');
   await holdAndDrag(client,'[data-monitor-order-id=camera-a] img','[data-monitor-order-id=camera-b]',true);
-  await check('releasing after a mouse drag submits the settings order',client,
-   'monitorFixture.calls.some(c=>c.command==="change_monitor_order"&&c.args.request.deviceIds.join()==="camera-b,camera-a")');
+  await check('releasing after a mouse drag saves the settings order and retains the hidden lens',client,
+   'monitorFixture.calls.some(c=>c.command==="change_monitor_order"&&c.args.request.deviceIds.join()==="camera-b,camera-a,@lens:10:camera-b")');
   await orderWindow.call('Page.bringToFront');
   await until(orderWindow,wallOrder+'==="camera-b,camera-a"');
   await check('a settings reorder updates the independent monitor without replacing its video',orderWindow,
@@ -1532,6 +1539,16 @@ async function checkWindows(checks){
   await until(client,settingsOrder+'==="camera-b,camera-a"&&monitorFixture.calls.filter(c=>c.command==="change_monitor_order").length===3');
   await check('a failed order save silently returns to the cross-window committed order',client,
    '!document.querySelector(".settings-error,.toast")&&'+settingsOrder+'==="camera-b,camera-a"');
+  await client.evaluate('monitorFixture.orderWriteFails=false;document.querySelector("[data-focus-key=monitor-split-lenses]").click()');
+  await until(client,settingsOrder+'==="camera-b,camera-a,@lens:10:camera-b"');
+  await orderWindow.evaluate('monitorFixture.desk.monitorSplitLenses=true;monitorFixture.emit("desktop-monitor-split-lenses",true)');
+  await until(orderWindow,'!!document.querySelector(".monitor-secondary-tile video")');
+  await orderWindow.evaluate('window.fixedOrderVideo=document.querySelector(".monitor-secondary-tile video")');
+  await holdAndDrag(orderWindow,'.monitor-secondary-tile video','[data-did=camera-b]:not(.monitor-secondary-tile)');
+  await client.call('Page.bringToFront');
+  await until(client,settingsOrder+'==="@lens:10:camera-b,camera-b,camera-a"');
+  await check('moving only the fixed lens on the wall saves independently and updates the settings list',orderWindow,
+   'monitorFixture.calls.findLast(c=>c.command==="change_monitor_order").args.request.baseRevision===3&&fixedOrderVideo===document.querySelector(".monitor-secondary-tile video")&&orderedVideo===document.querySelector("[data-did=camera-a] video")&&monitorFixture.calls.filter(c=>c.command==="create_monitor_all").length===1');
  }finally{
   orderWindow.close();await client.call('Target.closeTarget',{targetId:orderTab});
   await client.evaluate('localStorage.removeItem("mijia-monitor-order-browser-fixture")');

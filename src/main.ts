@@ -24,6 +24,7 @@ import {deviceUnavailableContent,deviceUnavailablePage} from './ui/device-unavai
 import type { DevicePresenterHost } from './ui/device-presenters';
 import {monitorEligible} from './monitor';
 import {MonitorCatalogController,MonitorOrdering,adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,readMonitorCatalog,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderContext,type MonitorOrderUpdate} from './monitor-catalog';
+import {monitorPaneExcluded,monitorPanes} from './monitor-panes';
 import type {MonitorReorder} from './ui/monitor-reorder';
 import {ApplicationSettingsController} from './ui/application-settings';
 import type {StartupMonitorTarget} from './application-settings';
@@ -1728,14 +1729,17 @@ export class App {
   private monitorSettingsSorting(){
     const current=this.settingsMonitorOrder();
     if(!current)return;
-    return {ids:this.monitorOrdering.order(current),enabled:!this.monitorOrdering.busy(current),
+    const split=this.application.data?.desktopOptions.monitorSplitLenses===true;
+    const visible=(context:MonitorOrderContext)=>this.monitorOrdering.order(context).filter(id=>split||!id.startsWith('@lens:'));
+    return {ids:visible(current),enabled:!this.monitorOrdering.busy(current),
       mounted:(gesture:MonitorReorder)=>{this.monitorSettingsReorder=gesture;},
       ended:()=>{if(this.settingsRefreshPending)requestAnimationFrame(()=>this.applyDeferredUpdates());},
       commit:(before:readonly string[],from:string,to:string)=>{
         const latest=this.settingsMonitorOrder();
-        if(!latest||latest.scope!==current.scope||latest.generation!==current.generation||
+        if(split!==(this.application.data?.desktopOptions.monitorSplitLenses===true)||
+          !latest||latest.scope!==current.scope||latest.generation!==current.generation||
           latest.homeId!==current.homeId||latest.homeGeneration!==current.homeGeneration)return;
-        const ids=this.monitorOrdering.order(latest),original=new Set(before);
+        const ids=visible(latest),original=new Set(before);
         if(ids.length!==original.size||ids.some(id=>!original.has(id)))return;
         const next=moveDeviceIds(ids,from,to);
         if(next)void this.monitorOrdering.reorder(latest,ids,next);
@@ -2377,8 +2381,10 @@ export class App {
       if(target&&(await this.launchDetachedMonitor(target,explicitTarget))!=='unavailable')return;
       if(!current())return;
     }
-    if(allHomes){this.syncMonitorOrderAccount();await this.monitorCatalog.load();if(epoch!==this.monitorStartEpoch)return;if(!this.monitorCatalog.data||!selectedMonitorMembers(this.monitorCatalog.data).length)return;}
-    else if(!this.preferences.view||!this.snapshot?.devices.some(d=>monitorEligible(d)&&!this.preferences.view?.monitor?.excludedDeviceIds.includes(d.did)))return;
+    if(allHomes){this.syncMonitorOrderAccount();await this.monitorCatalog.load();if(epoch!==this.monitorStartEpoch)return;if(!this.monitorCatalog.data||!selectedMonitorMembers(this.monitorCatalog.data,undefined,undefined,this.application.data?.desktopOptions.monitorSplitLenses===true).length)return;}
+    else if(!this.preferences.view||!this.snapshot?.devices.some(device=>monitorEligible(device)&&
+      monitorPanes(device,this.application.data?.desktopOptions.monitorSplitLenses===true).some(pane=>
+        !monitorPaneExcluded(device,pane.selection,this.preferences.view?.monitor?.excludedDeviceIds??[]))))return;
     if(!current())return;
     try{this.monitorModule??=await import('./ui/monitor-wall');}catch{if(epoch===this.monitorStartEpoch){this.uiNotice={tone:'error',title:'监控暂时无法加载，请重试。'};this.render();}return;}
     if(!current())return;

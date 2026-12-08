@@ -3,6 +3,7 @@ import {api} from './api';
 import {normalizeError} from './logic';
 import {mergeVisibleOrder,type LocalPreferences} from './local-preferences';
 import {monitorEligible} from './monitor';
+import {monitorPaneExcluded,monitorPanes,orderMonitorPanes,projectMonitorSelection} from './monitor-panes';
 export interface MonitorHousehold{home:Home;devices:Device[];excludedDeviceIds:string[];deviceOrder?:string[];orderRevision?:number;error?:{message:string}|null}
 export interface MonitorCatalog{scope:string;generation:number;allHomes:boolean;deviceOrder?:string[];orderRevision?:number;splitLenses?:boolean;homes:MonitorHousehold[];availableHomes?:MonitorHome[];incomplete:boolean;sharedIncomplete?:boolean}
 /** Manual browsing includes cameras that were deselected for automatic wall playback. */
@@ -13,7 +14,7 @@ export function cameraGroupMembers(view:MonitorCatalog):{home:Home;device:Device
   seen.add(device.did);return true;
  }).map(device=>({home,device})));
 }
-type MonitorMember={home:Home;device:Device;excluded:boolean};
+type MonitorMember={home:Home;device:Device;excluded:boolean;excludedIds:readonly string[]};
 export interface MonitorOrderContext {
  scope:string;generation:number;homeId:string|null;homeGeneration?:number;
  deviceIds:readonly string[];savedOrder:readonly string[];revision:number;
@@ -35,24 +36,25 @@ export function monitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:re
  const homes=view.homes.filter(h=>!h.error&&(homeId===undefined||h.home.id===homeId));
  const members=new Map<string,MonitorMember>();
  for(const {home,devices,excludedDeviceIds} of homes){
-  const excluded=new Set(excludedDeviceIds);
   for(const device of devices){
-   const previous=members.get(device.did),hidden=excluded.has(device.did);
+   const previous=members.get(device.did);
+   const hidden=excludedDeviceIds.includes(device.did);
    // Use the same first selected route as the backend, even with duplicate membership.
-   if(!previous||previous.excluded&&!hidden)members.set(device.did,{home,device,excluded:hidden});
+   if(!previous||previous.excluded&&!hidden)members.set(device.did,{home,device,excluded:hidden,excludedIds:excludedDeviceIds});
   }
  }
  const saved=savedOrder??(homeId===undefined?view.deviceOrder:homes[0]?.deviceOrder)??[];
  return orderMonitorIds([...members.keys()],saved).map(id=>members.get(id)!);
 }
-export function selectedMonitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:readonly string[]):MonitorMember[]{
- return monitorMembers(view,homeId,savedOrder).filter(member=>!member.excluded);
+export function selectedMonitorMembers(view:MonitorCatalog,homeId?:string,savedOrder?:readonly string[],split=false):MonitorMember[]{
+ return monitorMembers(view,homeId,savedOrder).filter(({device,excludedIds})=>
+  monitorPanes(device,split).some(pane=>!monitorPaneExcluded(device,pane.selection,excludedIds)));
 }
 export function catalogOrderContext(view:MonitorCatalog,homeId:string|null):MonitorOrderContext|undefined{
  const home=homeId===null?undefined:view.homes.find(row=>row.home.id===homeId);
  if(view.sharedIncomplete||(homeId===null?view.incomplete:!home||home.error))return;
  return {scope:view.scope,generation:view.generation,homeId,
-  deviceIds:monitorMembers(view,homeId??undefined,[]).map(member=>member.device.did),
+  deviceIds:monitorMembers(view,homeId??undefined,[]).flatMap(({device})=>monitorPanes(device,true).map(pane=>pane.id)),
   savedOrder:(homeId===null?view.deviceOrder:home?.deviceOrder)??[],
   revision:(homeId===null?view.orderRevision:home?.orderRevision)??0};
 }
@@ -61,7 +63,7 @@ export function snapshotOrderContext(
  savedOrder:readonly string[]=[],revision=0,
 ):MonitorOrderContext|undefined{
  if(!scope||generation===undefined)return;
- return {scope,generation,homeId,homeGeneration,deviceIds:devices.filter(monitorEligible).map(device=>device.did),savedOrder,revision};
+ return {scope,generation,homeId,homeGeneration,deviceIds:devices.filter(monitorEligible).flatMap(device=>monitorPanes(device,true).map(pane=>pane.id)),savedOrder,revision};
 }
 
 export function adoptCatalogOrder(view:MonitorCatalog|undefined,update:MonitorOrderUpdate):void{
@@ -130,7 +132,7 @@ export class MonitorOrdering {
  }
  order(context:MonitorOrderContext):string[]{
   const base=this.base(context),pending=this.pending.get(context.homeId);
-  return orderMonitorIds(context.deviceIds,this.valid(context.scope,context.generation)&&pending?.baseRevision===base.revision?pending.deviceIds:base.deviceIds);
+  return orderMonitorPanes(context.deviceIds,this.valid(context.scope,context.generation)&&pending?.baseRevision===base.revision?pending.deviceIds:base.deviceIds);
  }
  busy(context:MonitorOrderContext):boolean{
   return this.valid(context.scope,context.generation)&&this.pending.has(context.homeId);
@@ -138,7 +140,7 @@ export class MonitorOrdering {
  async reorder(context:MonitorOrderContext,before:readonly string[],after:readonly string[]):Promise<void>{
   const {scope,generation,homeId,homeGeneration}=context,base=this.base(context);
   if(!this.valid(scope,generation)||this.busy(context)||before.every((id,index)=>id===after[index]))return;
-  const all=orderMonitorIds(context.deviceIds,base.deviceIds);
+  const all=orderMonitorPanes(context.deviceIds,base.deviceIds);
   const deviceIds=mergeVisibleOrder(all,before,after);
   if(!deviceIds)return;
   const draft={baseRevision:base.revision,deviceIds};
@@ -186,8 +188,8 @@ export class MonitorCatalogController{
  }
  select(homeId:string,did:string,excluded:boolean):void{
   if(!this.data||!this.scope)return;const before=structuredClone(this.data),epoch=this.epoch,version=++this.version,scope=this.scope;
-  const home=this.data.homes.find(h=>h.home.id===homeId);if(!home||!home.devices.some(d=>d.did===did))return;
-  home.excludedDeviceIds=excluded?[...new Set([...home.excludedDeviceIds,did])]:home.excludedDeviceIds.filter(id=>id!==did);++this.pending;this.error='';this.changed();
+  const home=this.data.homes.find(h=>h.home.id===homeId);if(!home||!home.devices.some(device=>monitorPanes(device,true).some(pane=>pane.selection===did||device.did===did)))return;
+  home.excludedDeviceIds=projectMonitorSelection(home.excludedDeviceIds,did,excluded,home.devices);++this.pending;this.error='';this.changed();
   this.queue=this.queue.catch(()=>{}).then(async()=>{if(epoch!==this.epoch)return;try{const data=await this.transport.change(scope,homeId,did,excluded);if(epoch===this.epoch&&version===this.version&&data.scope===scope&&this.reconcile(data))this.data=data;}catch{if(epoch===this.epoch&&version===this.version){this.reconcile(before);this.data=before;try{const confirmed=await this.transport.load(false);if(epoch===this.epoch&&version===this.version&&confirmed.scope===scope&&this.reconcile(confirmed))this.data=confirmed;}catch{/* Keep the last display until an explicit retry. */}this.error='监控选择保存失败，请重试';}}finally{if(epoch===this.epoch){--this.pending;this.changed();}}});
  }
 }

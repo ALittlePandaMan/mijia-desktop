@@ -209,7 +209,7 @@ impl AppState {
         let allowed: std::collections::HashSet<String> = if let Some(home_generation) = home_generation {
             let home = home_id.as_deref().ok_or_else(AppError::stale)?;
             root.check(home, home_generation)?;
-            root.devices.iter().filter(|d| crate::monitor::eligible(d)).map(|d| d.did.clone()).collect()
+            monitor_catalog::order_device_ids(root.devices.iter())
         } else {
             let key = format!("{scope}:{generation}:{}", home_id.as_deref().unwrap_or(""));
             self.monitor_catalog.order_ids(&key, home_id.as_deref()).await?
@@ -248,7 +248,8 @@ impl AppState {
             .iter()
             .find(|h| h.home.id == home_id && h.error.is_none())
             .ok_or_else(AppError::stale)?;
-        if !home.devices.iter().any(|d| d.did == did) {
+        if !home.devices.iter().any(|d| crate::monitor::eligible(d)
+            && (d.did == did || monitor_catalog::selection_lens(d, &did).is_some())) {
             return Err(AppError::stale());
         }
         let rooms = home

@@ -620,15 +620,25 @@ impl PreferenceStore {
                 monitor.enabled = value;
             }
             PreferenceChange::SetMonitorExcluded { did, excluded } => {
-                if !valid_id(&did)
-                    || (excluded
-                        && !devices
-                            .iter()
-                            .any(|d| d.did == did && crate::monitor::eligible(d)))
-                {
+                let camera = devices.iter().filter(|device| crate::monitor::eligible(device)).find_map(|device| {
+                    if device.did == did { Some((device, None)) }
+                    else { crate::monitor_catalog::selection_lens(device, &did).map(|lens| (device, Some(lens))) }
+                });
+                if !valid_id(&did) || (excluded && camera.is_none()) {
                     return Err(AppError::stale());
                 }
                 let monitor = &mut document.homes.entry(home_id.into()).or_default().monitor;
+                if let Some((device, Some(selected))) = camera {
+                    if !excluded && monitor.excluded_device_ids.contains(&device.did) {
+                        monitor.excluded_device_ids.retain(|id| id != &device.did);
+                        for lens in crate::camera::profiles::lenses(&device.model).iter().filter(|lens| lens.id != selected) {
+                            let key = crate::monitor_catalog::lens_key(&device.did, lens.id);
+                            if !monitor.excluded_device_ids.contains(&key) {
+                                monitor.excluded_device_ids.push(key);
+                            }
+                        }
+                    }
+                }
                 monitor.excluded_device_ids.retain(|id| id != &did);
                 if excluded {
                     monitor.excluded_device_ids.push(did);
@@ -786,6 +796,26 @@ mod tests {
         assert!(f.0.view(&scope, "@shared").unwrap().monitor.device_order.is_empty());
         assert!(f.0.view(&other, "home").unwrap().monitor_device_order.is_empty());
     }
+    #[test]
+    fn monitor_selection_distinguishes_verified_lenses_and_excluded_devices() {
+        let f = Fixture::new();
+        let scope = PreferenceStore::scope("owner", "cn");
+        let camera: Device = serde_json::from_value(serde_json::json!({
+            "did":"camera","model":"chuangmi.camera.068ac1","name":"camera","online":true,"roomId":"","roomName":""
+        })).unwrap();
+        let devices = [camera];
+        let change = |id: &str, excluded| f.0.change(&scope, "home",
+            PreferenceChange::SetMonitorExcluded { did:id.into(), excluded }, &devices, &[]);
+        let primary = crate::monitor_catalog::lens_key("camera", 0);
+        let fixed = crate::monitor_catalog::lens_key("camera", 10);
+        let allowed = crate::monitor_catalog::order_device_ids(devices.iter());
+        assert_eq!(allowed, ["camera".to_string(), fixed.clone()].into_iter().collect());
+        assert!(change("camera", true).unwrap().monitor.excluded_device_ids.contains(&"camera".into()));
+        assert_eq!(change(&fixed, false).unwrap().monitor.excluded_device_ids, [primary]);
+        assert!(change("@lens:20:camera", true).is_err());
+        assert!(change("@lens:10:unknown", true).is_err());
+    }
+
     #[test]
     fn camera_quality_round_trips_without_sharing_account_home_or_model() {
         let f = Fixture::new();

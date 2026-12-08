@@ -13,7 +13,8 @@ import {desktopGridSettings} from './settings-desktop-grid';
 import './settings-page.css';
 import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
 import type {PluginsController} from '../plugins';
-import {monitorMembers,orderMonitorIds,type MonitorCatalogController} from '../monitor-catalog';
+import {monitorMembers,type MonitorCatalogController} from '../monitor-catalog';
+import {monitorPaneExcluded,monitorPanes,orderMonitorPanes} from '../monitor-panes';
 import {MonitorReorder} from './monitor-reorder';
 
 import {bindSettingsView,captureSettingsView,restoreSettingsView,settingsCategories as categories,type SettingsViewState,type SettingsPanelState,type SettingsList} from './settings-view-state';
@@ -122,10 +123,15 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  return page;}
  if(category==='monitor'){
  const all=!!preferences.monitorAllHomes,catalog=props.monitorCatalog,view=catalog?.data,monitor=preferences.monitor??{enabled:false,excludedDeviceIds:[]};
- const localDevices=new Map(props.devices.filter(monitorEligible).map(device=>[device.did,device]));
- const localOrder=orderMonitorIds([...localDevices.keys()],props.monitorOrder?.ids??monitor.deviceOrder??[]);
- const rows=all?(view?monitorMembers(view,undefined,props.monitorOrder?.ids).map(({home,device,excluded})=>({home,device,excluded})):[]):
-  localOrder.map(id=>({home:undefined,device:localDevices.get(id)!,excluded:monitor.excludedDeviceIds.includes(id)}));
+ const split=props.monitorWindow?.splitLenses===true;
+ const members=all?(view?monitorMembers(view):[]):
+  props.devices.filter(monitorEligible).map(device=>({home:undefined,device,excludedIds:monitor.excludedDeviceIds}));
+ const entries=members.flatMap(member=>monitorPanes(member.device,split).map(pane=>({
+  ...member,pane,excluded:monitorPaneExcluded(member.device,pane.selection,member.excludedIds),
+ })));
+ const byId=new Map(entries.map(row=>[row.pane.id,row]));
+ const rows=orderMonitorPanes([...byId.keys()],props.monitorOrder?.ids??(all?view?.deviceOrder:monitor.deviceOrder)??[])
+  .map(id=>byId.get(id)!);
  const cameraCount=rows.length,selected=rows.filter(row=>!row.excluded).length;
  if(!panelView.listContext){panelView.listContext='monitor';panelView.expanded='monitor';}
  const monitorContent=element('div','settings-groups'),monitorCard=element('div','settings-card'),monitorToggle=settingsSwitch('监控模式',monitor.enabled,value=>props.change({operation:'setMonitorEnabled',value}));
@@ -139,24 +145,26 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   separate.dataset.focusKey='monitor-separate-window';separate.disabled=props.monitorWindow.opening;
   monitorCard.append(element('div','settings-row',settingsCopy('独立窗口'),separate));
  }
- const split=splitLensesRow();
- if(split)monitorCard.append(split);
- monitorContent.append(monitorCard,disclosure('monitor','参与监控的设备',cameraCount,`已选择 ${selected} / ${cameraCount} 台`,()=>{
+ const splitRow=splitLensesRow();
+ if(splitRow)monitorCard.append(splitRow);
+ monitorContent.append(monitorCard,disclosure('monitor','参与监控的设备',cameraCount,`已选择 ${selected} / ${cameraCount} ${split?'路':'台'}`,()=>{
   const list=element('div','settings-monitor-devices');
   const knownDevices=new Map(props.devices.map(device=>[device.did,device]));
   const items=new Map<string,HTMLElement>();
-  const appendDevice=(device:Device,excluded:boolean,homeId?:string,homeName?:string)=>{const check=checkbox(`监控${[homeName,device.name].filter(Boolean).join(' ')}`,!excluded,`monitor-device-${homeId??''}-${device.did}`,checked=>{
-   if(homeId)catalog?.select(homeId,device.did,!checked);
-   else props.change({operation:'setMonitorExcluded',did:device.did,excluded:!checked});
+  const appendDevice=(device:Device,pane:ReturnType<typeof monitorPanes>[number],excluded:boolean,homeId?:string,homeName?:string)=>{
+   const title=pane.label?device.name+' · '+pane.label:device.name;
+   const check=checkbox(`监控${[homeName,title].filter(Boolean).join(' ')}`,!excluded,`monitor-device-${homeId??''}-${pane.id}`,checked=>{
+   if(homeId)catalog?.select(homeId,pane.selection,!checked);
+   else props.change({operation:'setMonitorExcluded',did:pane.selection,excluded:!checked,camera:device});
   });
    // Reuse artwork already loaded for this device without fetching full home cards.
    const known=knownDevices.get(device.did),artwork={...device,customIcon:device.customIcon??known?.customIcon,icon:device.icon??known?.icon,productIcon:device.productIcon??known?.productIcon};
    const description=homeName?`${homeName} ${device.roomName||'未分配房间'} ${device.online?'在线':'离线'}`:`${device.roomName||'未分配房间'} · ${device.online?'在线':'离线'}`;
-   const name=element('strong','',device.name);name.setAttribute('aria-description',device.name);const copy=element('span','settings-device-name',name,element('small','',description));
+   const name=element('strong','',title);name.setAttribute('aria-description',title);const copy=element('span','settings-device-name',name,element('small','',description));
    const row=element('label','settings-monitor-device',deviceArtwork(artwork,'settings-device-artwork'),copy,check);
-   row.dataset.monitorOrderId=device.did;items.set(device.did,row);list.append(row);
+   row.dataset.monitorOrderId=pane.id;items.set(pane.id,row);list.append(row);
   };
-  for(const {home,device,excluded} of rows)appendDevice(device,excluded,home?.id,home?.name);
+  for(const {home,device,pane,excluded} of rows)appendDevice(device,pane,excluded,home?.id,home?.name);
   const sorting=props.monitorOrder;
   if(sorting){
    const gesture=new MonitorReorder(list,{ids:()=>[...items.keys()],nodes:id=>items.has(id)?[items.get(id)!]:[],

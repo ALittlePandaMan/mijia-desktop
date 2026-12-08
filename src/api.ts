@@ -145,7 +145,10 @@ export const api = {
   session: () => call<SessionView>('session'),
   accountProfile:()=>call<AccountProfile>('account_profile'),
   homePreferences: (homeId: string, generation: number) => call<LocalPreferences>('home_preferences', { homeId, generation }),
-  changeHomePreferences: (homeId: string, generation: number, change: PreferenceChange) => call<LocalPreferences>('change_home_preferences', { homeId, generation, change }),
+  changeHomePreferences: (homeId: string, generation: number, change: PreferenceChange) => call<LocalPreferences>('change_home_preferences', {
+    homeId,generation,change:change.operation==='setMonitorExcluded'
+      ?{operation:change.operation,did:change.did,excluded:change.excluded}:change,
+  }),
   startLogin: (region: string) => call<QrView>('start_login', { region }),
   pollLogin: (attemptId: string) => call<LoginPoll>('poll_login', { attemptId }),
   cancelLogin: (attemptId: string) => call<void>('cancel_login', { attemptId }),

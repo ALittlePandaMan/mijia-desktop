@@ -15,17 +15,6 @@ export function monitorPresetGrid(preset:MonitorPreset):{columns:number;rows:num
  return {columns:side,rows:side};
 }
 
-export function monitorGridLayout(preset:MonitorPreset,secondLenses:readonly boolean[]):{columns:number;rows:number;cells?:number[]} {
- if(!secondLenses.includes(true))return monitorPresetGrid(preset);
- const columns=Math.max(2,Math.ceil(Math.sqrt(Math.max(preset,secondLenses.length))));
- let cell=0;
- const cells=secondLenses.map((_,index)=>{
-  if(secondLenses[index+1]&&cell%columns===columns-1)cell++;
-  return cell++;
- });
- return {columns,rows:Math.ceil(Math.max(cell,preset)/columns),cells};
-}
-
 export function monitorPresetKey(account:string|undefined,homeId:string|null):string|undefined {
  if(account)return `mijia.monitor-preset.v1:${JSON.stringify([account,homeId])}`;
 }
