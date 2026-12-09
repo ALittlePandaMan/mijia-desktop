@@ -270,9 +270,18 @@ impl Engine {
                             task.error = Some(e.kind)
                         }
                     }
+                    let submitted = task.request_submitted == Some(true);
                     let _ = executor.journal.assistant(&scope, &id, task);
                     let _ = executor.journal.end(&scope, &id, status, None);
                     executor.changed.notify_waiters();
+                    // The cloud changed device state without a local write, so wake
+                    // the delegated homes the way a scene does.
+                    if status != "cancelled" && submitted {
+                        let changes = &self.app.state::<AppState>().card_changes;
+                        for home in &proof.target().home_ids {
+                            let _ = changes.send((home.clone(), String::new()));
+                        }
+                    }
                 }
             }
         }
