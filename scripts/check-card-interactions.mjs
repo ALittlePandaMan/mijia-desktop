@@ -134,7 +134,19 @@ try{
  const small=await c.evaluate(`new Promise(resolve=>{const frames=[],fixture=window.cardFixture;fixture.setSize('f','small',true);const at=performance.now();function tick(){const card=fixture.snapshot().cards.find(c=>c.id==='f');frames.push({ms:performance.now()-at,font:card.font,art:card.art});if(performance.now()-at<340)requestAnimationFrame(tick);else resolve(frames);}requestAnimationFrame(tick);})`);
  const monotonic=key=>{const direction=Math.sign(small.at(-1)[key]-small[0][key]);return small.every((v,i)=>!i||direction*(v[key]-small[i-1][key])>=-.05);};check('small-size title and artwork transitions are monotonic',monotonic('font')&&monotonic('art'));
  await c.evaluate("window.cardFixture.setSize('f','medium',true)");await delay(70);const reversing=(await state()).cards[5];await c.evaluate("window.cardFixture.setSize('f','small',true)");const resumed=(await state()).cards[5];check('reverse resize starts from the currently displayed font and image',Math.abs(resumed.font-reversing.font)<1&&Math.abs(resumed.art-reversing.art)<2);
- await c.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});await delay(30);check('reduced motion cancels typography and outer animations',await c.evaluate('!document.querySelector("[data-device-id=f]").getAnimations({subtree:true}).some(a=>a.playState==="running")'));await c.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+ await c.evaluate(`(()=>{
+  cardFixture.setSize('f','medium',true);
+  const card=document.querySelector('[data-device-id=f]');
+  window.cardResizeAnimations=card.getAnimations({subtree:true}).filter(animation=>animation.constructor===Animation);
+  if(!cardResizeAnimations.some(animation=>animation.effect.target===card)||
+     !cardResizeAnimations.some(animation=>animation.effect.target!==card))throw Error('Missing card resize animations');
+  for(const animation of cardResizeAnimations)animation.pause();
+ })()`);
+ await c.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+ const cancelled='matchMedia("(prefers-reduced-motion: reduce)").matches&&cardResizeAnimations.every(a=>a.playState==="idle")';
+ try{await until(c,cancelled,20);}catch{check('reduced motion cancels typography and outer animations',false);}
+ check('reduced motion cancels typography and outer animations',await c.evaluate(cancelled));
+ await c.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
  check('interactions retain all original artwork and shortcut nodes',await c.evaluate('window.cardFixture.stable()'));
  await reset();s=await state();const origin=center(s.cards[0]);await press(s.cards[0]);await mouse('mouseMoved',origin.x+6,origin.y,1);
  dragIntervals=await c.evaluate(`new Promise(resolve=>{

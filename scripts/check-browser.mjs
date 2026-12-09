@@ -8,7 +8,9 @@ await free(1421);await free(9444);
 const candidates=[process.env.CHROME_PATH,path.join(process.env.PROGRAMFILES??'','Google/Chrome/Application/chrome.exe'),path.join(process.env['PROGRAMFILES(X86)']??'','Google/Chrome/Application/chrome.exe'),path.join(process.env.PROGRAMFILES??'','Microsoft/Edge/Application/msedge.exe'),'/usr/bin/google-chrome','/usr/bin/chromium'];
 let browserPath;for(const candidate of candidates.filter(Boolean)){try{await fs.access(candidate);browserPath=candidate;break;}catch{}}if(!browserPath)throw Error('Set CHROME_PATH to an installed Chrome or Edge executable');
 const profile=await fs.mkdtemp(path.join(os.tmpdir(),'mijia-offline-browser-'));
-const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','1421','--strictPort'],{windowsHide:true,stdio:'ignore'});
+const viteLog=await fs.open(path.join(out,'vite.log'),'w');
+const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','1421','--strictPort'],{windowsHide:true,stdio:['ignore',viteLog.fd,viteLog.fd]});
+await viteLog.close();
 const browser=spawn(browserPath,['--headless=new','--disable-extensions','--disable-sync','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=9444','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
 
 import {pages,connect} from './perf/cdp.mjs';

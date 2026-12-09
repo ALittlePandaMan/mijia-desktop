@@ -13,10 +13,36 @@ import{attachSurface,detachSurface,type SoftwareSurface}from'../src/media-surfac
 import type{CameraEvent,CameraOperation,CameraReply}from'../src/camera-types';
 import{cameraDate,cameraDayStart}from'../src/camera-time';
 import{dismissOnBackdrop}from'../src/ui/dialog-dismiss';
+import{disposeHistoryCharts,historyChart,scaleWeightChart}from'../src/ui/history-chart';
+import{historyFontReady}from'../src/ui/history-engine';
+import type{HistorySlot}from'../src/history';
 
 const checks:{name:string;passed:boolean}[]=[];
 function check(name:string,value:unknown){checks.push({name,passed:!!value});if(!value)throw Error(name);}
 const wait=()=>new Promise(resolve=>setTimeout(resolve,0));
+async function checkSharedLineCharts(){
+ const panel=document.createElement('section');
+ panel.style.cssText='position:absolute;inset:0 auto auto 0;width:420px';
+ document.body.append(panel);
+ try{
+  // Make Vite discover the chart engine with the fixture's other dependencies.
+  await historyFontReady(panel);
+  const now=Date.parse('2026-06-05T12:30:00Z'),second=now/1000;
+  const slots=(value:number):HistorySlot[]=>[value-1,value].map((reading,index)=>({
+   time:second-(1-index)*3600,low:reading,high:reading,origin:'measured'
+  }));
+  const records=[72.5,72.1].map((weight,index)=>({key:String(index),timeMs:now-index*86400000,weight,metrics:{}}));
+  const charts=[historyChart(slots(24),'℃',1),historyChart(slots(55),'%',0),scaleWeightChart(records,'weight',records[0],()=>{})];
+  for(const chart of charts){chart.style.height='200px';panel.append(chart);}
+  const rendered=()=>charts.every(chart=>chart.dataset.rendered==='true'&&chart.dataset.chartRenderer==='svg'&&chart.querySelector('svg path'));
+  for(let attempt=0;attempt<100&&!rendered();attempt++)await new Promise(resolve=>setTimeout(resolve,100));
+  if(!rendered())console.error('Chart fixture state:',JSON.stringify(charts.map(chart=>({
+   kind:chart.className,rendered:chart.dataset.rendered,renderer:chart.dataset.chartRenderer,
+   paths:chart.querySelectorAll('svg path').length,width:chart.clientWidth,height:chart.clientHeight
+  }))));
+  check('temperature, humidity and weight charts mount with the shared line engine',rendered());
+ }finally{disposeHistoryCharts(panel);panel.remove();}
+}
 function fixture(onCommand?:(op:CameraOperation)=>void){
  const calls:{stop:number;start:number;play:number;pause:number;watch:number;clip:unknown[]}={stop:0,start:0,play:0,pause:0,watch:0,clip:[]};let paused=false;
  const source:CameraSource={cameraFeatures:async()=>({qualities:[],listen:true,talk:true,ptz:false,playback:true}),startCamera:async()=>{calls.start++;return'mock-session';},stopCamera:async()=>{calls.stop++;},readCamera:async()=>[],cameraCommand:async(_context,_id,op)=>{onCommand?.(op);return{state:op.kind==='record'&&op.enabled?'recording':'ready'};},cameraMicrophone:async()=>{},cameraScreenshot:async()=>null};
@@ -27,6 +53,7 @@ function fixture(onCommand?:(op:CameraOperation)=>void){
  return{player,calls,paused:()=>paused};
 }
 async function run(){
+ await checkSharedLineCharts();
  {
   const {player,calls}=fixture(),clip={start:1000,duration:60,channel:0,event:false};
   const audio=Reflect.get(player,'audio');
