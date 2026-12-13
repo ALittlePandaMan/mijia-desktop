@@ -4,7 +4,8 @@ import {connectDemoSession} from './demo-session';
 import {siteAsset} from './site-path';
 import {getSiteTheme,SITE_THEME_EVENT} from './site-theme';
 export type DemoMode='devices'|'monitor';
-export default function DemoFrame({instance,mode,onMode,fullscreen=false,onExitFullscreen}:{instance:'hero'|'showcase';mode:DemoMode;onMode?:(mode:DemoMode)=>void;fullscreen?:boolean;onExitFullscreen?:()=>void}){
+export default function DemoFrame({instance,mode,locale='zh-CN',onMode,fullscreen=false,onExitFullscreen}:{instance:'hero'|'showcase';mode:DemoMode;locale?:'zh-CN'|'en';onMode?:(mode:DemoMode)=>void;fullscreen?:boolean;onExitFullscreen?:()=>void}){
+ const isEn=locale==='en';
  const frame=useRef<HTMLIFrameElement>(null),current=useRef({mode,fullscreen,onMode,onExitFullscreen}),intersecting=useRef(true);current.current={mode,fullscreen,onMode,onExitFullscreen};
  useEffect(()=>{const node=frame.current;if(!node)return;const connection=connectDemoSession(instance,node);
   const size=()=>{node.contentWindow?.postMessage({type:'mijia-demo:viewport',instance,bounded:current.current.fullscreen||getComputedStyle(node).aspectRatio!=='auto'},location.origin);};
@@ -17,5 +18,6 @@ export default function DemoFrame({instance,mode,onMode,fullscreen=false,onExitF
  },[instance]);
  useEffect(()=>{frame.current?.contentWindow?.postMessage({type:'mijia-demo:mode',instance,mode},location.origin);},[instance,mode]);
  useEffect(()=>{const node=frame.current;if(!node)return;node.contentWindow?.postMessage({type:'mijia-demo:fullscreen',instance,active:fullscreen},location.origin);node.contentWindow?.postMessage({type:'mijia-demo:viewport',instance,bounded:fullscreen||getComputedStyle(node).aspectRatio!=='auto'},location.origin);},[instance,fullscreen]);
- return <iframe ref={frame} className="live-demo-frame" src={siteAsset('demo/index.html?instance='+instance)} aria-label={instance==='hero'?'米家Desktop 设备控制演示':'米家Desktop 设备与监控界面演示'} sandbox="allow-scripts allow-same-origin allow-downloads" allow="fullscreen" allowFullScreen loading={instance==='hero'?'eager':'lazy'}/>;
+ const label=isEn?(instance==='hero'?'Mijia Desktop smart home control demo':'Mijia Desktop device and multi-camera monitoring demo'):(instance==='hero'?'米家Desktop 设备控制演示':'米家Desktop 设备与监控界面演示');
+ return <iframe ref={frame} className="live-demo-frame" src={siteAsset('demo/index.html?instance='+instance)} aria-label={label} sandbox="allow-scripts allow-same-origin allow-downloads" allow="fullscreen" allowFullScreen loading={instance==='hero'?'eager':'lazy'}/>;
 }

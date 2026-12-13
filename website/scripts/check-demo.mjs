@@ -82,17 +82,38 @@ for(const index of ['public/demo/index.html','out/demo/index.html']){
 const base=process.env.NEXT_PUBLIC_SITE_BASE_PATH||'';
 const page=fs.readFileSync('out/index.html','utf8');
 const homepage = 'https://mijia.panda626.site/';
+const enUrl = homepage + 'en/';
 const demoUrl = homepage + 'demo/';
+const enPage = fs.readFileSync('out/en/index.html', 'utf8');
 const demoPage = fs.readFileSync('out/demo/index.html', 'utf8');
 const sitemap = fs.readFileSync('out/sitemap.xml', 'utf8');
-assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]), [homepage, demoUrl]);
+assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1].trim()), [homepage, enUrl, demoUrl]);
+assert.equal([...sitemap.matchAll(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/g)].length, 3, 'Every sitemap entry has an ISO lastmod date');
+assert.ok(!sitemap.includes('xmlns:xhtml'), 'Keep sitemap pure sitemaps.org 0.9 for Baidu compatibility');
 assert.ok(fs.readFileSync('out/robots.txt', 'utf8').includes('Sitemap: ' + homepage + 'sitemap.xml'));
-for (const [html, url] of [[page, homepage], [demoPage, demoUrl]]) {
+assert.ok(page.includes('<html lang="zh-CN"') && enPage.includes('<html lang="en"'), 'Localized html lang attributes');
+const headSection = page.match(/<head>[\s\S]*?<\/head>/)?.[0] ?? '';
+assert.ok(headSection.includes('name="baidu-site-verification" content="codeva-guo2VT4FLW"'), 'Baidu verification tag in static homepage head');
+for (const html of [page, enPage]) {
+  assert.ok(html.includes(`hrefLang="zh-CN" href="${homepage}"`), 'zh-CN hreflang alternate');
+  assert.ok(html.includes(`hrefLang="en" href="${enUrl}"`), 'en hreflang alternate');
+  assert.ok(html.includes(`hrefLang="x-default" href="${homepage}"`), 'x-default hreflang alternate');
+  const imgTags = [...html.matchAll(/<img\b[^>]*>/gi)].map(match => match[0]);
+  assert.ok(imgTags.length >= 1, 'Expected brand img tag');
+  for (const imgTag of imgTags) {
+    const altMatch = imgTag.match(/\balt="([^"]*)"/i);
+    assert.ok(altMatch && altMatch[1].trim().length > 0, 'Every <img> must have non-empty alt text: ' + imgTag);
+  }
+}
+for (const [html, url] of [[page, homepage], [enPage, enUrl], [demoPage, demoUrl]]) {
   assert.ok(html.includes(`rel="canonical" href="${url}"`), 'Canonical URL for ' + url);
   assert.ok(html.includes(`property="og:url" content="${url}"`), 'Share URL for ' + url);
   assert.ok(html.includes(`property="og:image" content="${homepage}social-preview.png"`), 'Public preview image for ' + url);
   assert.match(html, /name="description" content="[^"]+"/);
 }
+assert.equal(fs.readFileSync('out/c8f43e91a7b24d609e51c3a87f204b6d.txt', 'utf8').trim(), 'c8f43e91a7b24d609e51c3a87f204b6d');
+const llmsTxt = fs.readFileSync('out/llms.txt', 'utf8');
+assert.ok(llmsTxt.startsWith('# Mijia Desktop') && llmsTxt.includes(homepage) && llmsTxt.includes(repository));
 const preview = fs.readFileSync('out/social-preview.png');
 assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [1200, 630]);
 const graph = JSON.parse(page.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph'];

@@ -1,0 +1,31 @@
+# Mijia Desktop (米家桌面版 / 米家 Desktop)
+
+> Mijia Desktop (米家桌面版 / mijia-desktop) is a free, open-source third-party Xiaomi Home (Mi Home) desktop client for Windows 10 and Windows 11 (x64), built with Tauri 2, Rust, and TypeScript.
+
+Mijia Desktop lets users sign in by scanning a QR code with the Xiaomi Home mobile app to control smart home devices by room on a Windows PC, pin interactive device widgets to the Windows desktop, monitor multiple Xiaomi/Mijia cameras on one screen with local snapshots and recording, and connect compatible AI assistants via an embedded Model Context Protocol (MCP) server. Mijia Desktop is an independent open-source project licensed under MIT and is unaffiliated with Xiaomi or Mijia.
+
+## Official Links
+
+- [Official Website (中文官网)](https://mijia.panda626.site/): Product overview, interactive browser showcase, MCP introduction, and Windows download links.
+- [English Overview (英文介绍)](https://mijia.panda626.site/en/): English product overview, features, and Windows x64 download entry for Mijia Desktop (Xiaomi Home / Mi Home Windows client).
+- [Interactive Browser Demo (在线演示)](https://mijia.panda626.site/demo/): Try simulated room device cards, climate/lighting controls, and the four-camera monitoring wall directly in a web browser without signing in.
+- [GitHub Repository](https://github.com/ALittlePandaMan/mijia-desktop): Source code, issue tracker, release history, and contributor documentation.
+- [Latest Windows Release](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest): Official Windows 10/11 x64 NSIS installer (`.exe`) and portable archive (`.zip`).
+
+## Core Capabilities
+
+- Smart Home Control on Windows (米家电脑控制 / 按房间管理设备): Switch households and rooms, inspect sensor history charts, and control lights, air conditioners, fans, curtains, switches, washers, airers, and other Xiaomi Home devices.
+- Windows Desktop Widgets (米家桌面小组件): Pin frequently used device cards directly onto the Windows desktop with per-monitor grid layout and small/medium/large card sizes.
+- Multi-Camera Monitoring Wall (米家摄像头电脑版 / 米家多路监控): Watch multiple Xiaomi/Mijia security cameras simultaneously across one or more homes, zoom into a single feed, enter full screen, and save snapshots or video recordings locally.
+- Smart Home MCP Server (米家 MCP): Local Streamable HTTP Model Context Protocol server enabling AI assistants to list devices, query readings, control appliances, and trigger scenes through Xiaomi Home cloud execution.
+- Independent Plugin Store (独立插件商店): Discover, install, and manage standalone plugins with explicit permission review.
+
+## Documentation
+
+- [Chinese README (中文说明与下载指南)](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/README.md): Installation steps, installer vs. portable comparison, features, plugins, and building from source.
+- [English README (English Setup & Features)](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/README.en.md): English installation guide, feature summary, plugin usage, and build prerequisites.
+- [Platform Support & Data Boundaries](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/docs/PLATFORMS.md): Windows 10/11 x64 requirements (Microsoft Edge WebView2 Runtime), local credential storage, and capability boundaries.
+- [Smart Home MCP Guide](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/docs/MCP.md): MCP server configuration, Bearer authentication, household delegation, and seven registered tools.
+- [Desktop Widgets Guide](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/docs/DESKTOP_WIDGETS.md): Multi-monitor desktop card pinning, grid spacing, and layout persistence.
+- [Video Playback & Compatibility](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/docs/VIDEO_PLAYBACK.md): Camera live view, bundled FFmpeg software fallback decoding, and media capabilities.
+- [Changelog (更新日志)](https://github.com/ALittlePandaMan/mijia-desktop/blob/main/CHANGELOG.md): Version release notes and user-visible improvements.

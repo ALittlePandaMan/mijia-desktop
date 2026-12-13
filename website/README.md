@@ -1,6 +1,6 @@
 # 米家Desktop 宣传页
 
-[项目官网](https://mijia.panda626.site/)和[交互演示](https://mijia.panda626.site/demo/)使用 Next.js 静态导出。这里维护首页、MCP 介绍、设备界面演示和监控示例。设备演示使用模拟数据，监控演示使用与[主项目 README](../README.md#多路摄像机监控)相同的四幅合成场景。
+[项目官网](https://mijia.panda626.site/)、[英文介绍页](https://mijia.panda626.site/en/)和[交互演示](https://mijia.panda626.site/demo/)使用 Next.js 静态导出，并提供 [llms.txt](public/llms.txt) 便于 AI 检索工具读取准确的项目定位与链接。这里维护中英文介绍、MCP 说明、设备界面演示和监控示例。设备演示使用模拟数据，监控演示使用与[主项目 README](../README.md#多路摄像机监控)相同的四幅合成场景。
 
 ## 本地开发
 
@@ -12,6 +12,7 @@
 开发地址为 [http://localhost:3000/](http://localhost:3000/)。构建和类型检查会从同仓桌面源码生成所需组件，并验证导出文件的 SHA-256。生成的 demo/desktop、public/demo 和 out 目录由构建管理。
 
     npm run check
+    npm run indexnow:test
     npm run build
     npm run demo:check
     npm run demo:cards:check
@@ -32,5 +33,7 @@ Website 工作流同时打包根路径版本，随 GitHub Pages 发布。在使�
 `mijia-website-sync.timer` 每五分钟检查一次发布。服务以专用系统用户读取 GitHub Pages，校验包大小与 SHA-256 后发布到新目录，再原子切换 `current`。同步失败时继续使用当前版本。GitHub 无需保存 VPS SSH 凭据。
 
 安装后可用 `systemctl start mijia-website-sync.service` 立即同步，用 `journalctl -u mijia-website-sync.service` 检查结果。需要手动回滚时先停止 `mijia-website-sync.timer`，再将 `current` 指回上一版。自动清理只处理该服务生成的旧发布。
+
+Website 工作流在根路径构建阶段生成各收录页面的实质内容摘要，并在 VPS 完成同步且 `public/c8f43e91a7b24d609e51c3a87f204b6d.txt` 在线验证通过后，通过 IndexNow 仅推送新增、实质更新或删除的页面；每日星标与累计下载量波动不会触发重复推送。
 
 原创代码采用项目的 [MIT 许可证](../LICENSE)。图片、字体和依赖的权利说明见[第三方声明](public/licenses/THIRD_PARTY_NOTICES.md)及[监控素材声明](public/licenses/demo-media-NOTICE.md)。

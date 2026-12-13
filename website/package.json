@@ -15,6 +15,7 @@
     "demo:build": "npm run demo:sync && node scripts/build-demo.mjs",
     "demo:check": "node scripts/check-demo.mjs",
     "demo:cards:check": "node scripts/check-card-demo.mjs",
+    "indexnow:test": "node --test scripts/indexnow.test.mjs",
     "stats:sync": "node scripts/sync-github-stats.mjs"
   },
   "dependencies": {
