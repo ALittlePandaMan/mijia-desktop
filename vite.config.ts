@@ -4,8 +4,17 @@ import {widgetBoundary} from './scripts/widget-boundary.mjs';
 export default defineConfig({
   plugins:[widgetBoundary()],
   clearScreen: false,
-  // Historical extracted delivery folders are not application entry points.
-  optimizeDeps: { entries: ['index.html', 'monitor.html', 'scripts/*-fixture.html'], include: ['@tauri-apps/api/core', '@tauri-apps/api/event', '@tauri-apps/api/window'] },
+  optimizeDeps: {
+    // Historical extracted delivery folders are not application entry points.
+    entries: ['index.html', 'monitor.html', 'scripts/*-fixture.html'],
+    // Late discovery of lazy playback and chart imports can reload an active fixture on cold starts.
+    include: [
+      '@tauri-apps/api/core', '@tauri-apps/api/event', '@tauri-apps/api/window',
+      'mpegts.js',
+      'echarts/core', 'echarts/charts', 'echarts/components',
+      'echarts/renderers', 'echarts/features', 'echarts/theme/v5',
+    ],
+  },
   server: {
     port: 1420,
     strictPort: true,
