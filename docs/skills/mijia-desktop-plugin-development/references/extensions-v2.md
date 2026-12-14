@@ -26,6 +26,10 @@
 
 每个控件只能在同一视图的布局中出现一次。连接绑定的 `online` 值必须与控件类型和值域一致。电量显示 0–100 的数值，电量和连接的绑定都可省略。
 
+使用 0.1.6 新增能力时，插件清单的 `host` 需声明 `>=0.1.6` 或更高的最低版本。原有的单开关 `headerSwitch` 和分组读数页头继续按原版本要求校验。
+
+从客户端 0.1.6 起，`headerLayout` 和 `productHeader` 可用 `battery` 在状态栏右侧显示共享电池图标。将 `battery.level` 绑定到返回 0–100 的读数，将 `battery.charging` 绑定到返回布尔值的充电状态读数。两个控件均须列在该视图的 `summary` 中。打开详情期间，客户端持续刷新这两个读数，并在确认充电时显示闪电。
+
 插件操作使用插件自己的配置和数据。HTTPS 操作使用独立客户端和已解析的公共 IPv4 地址，禁止重定向。携带凭据的调用只返回 HTTP 状态码。普通请求最多返回 2048 字节的 UTF-8 文本。
 
 使用 SDK 的 `export_adapter!(handler, dispatch_tool)` 处理本地操作。导出符号为 `plugin_buffer_v1` 和 `plugin_step_v1`。每次操作有独立内存、燃料与消息大小上限。插件升级或回退后需重新启用。同源升级仅在发布来源可验证、权限未扩大且凭据的 HTTPS 请求范围未增加时保留同名密钥。普通配置按当前字段的类型和范围读取。
@@ -37,7 +41,7 @@
 - `curve` 以递增的整数数组 `x` 指定 2–32 个横坐标，可声明 `xUnit`。`y` 包含 `min`、`max`、`step`，纵轴单位使用控件的 `unit`。读写值使用纵坐标整数数组。`monotonic` 可指定 `increasing` 或 `decreasing`。`maximumControl` 引用同型号的数值范围控件。提交曲线前宿主独立读取该值。
 - `color` 使用小写 `#rrggbb` 字符串。`palette` 使用相同格式的数组，通过 `minColors`、`maxColors` 限定 1–16 色。
 - `action` 只接收一次性写入，值为 `null`。型号至少有一个可读控件。动作本身不提供读回。
-- `readings` 小组件组合多个只读控件。`icons` 以控件 ID 或 `*` 为键。范围、档位和选项卡的 `headerSwitch` 可引用同型号的布尔控件。Hero 的 `summary` 根据控件 ID 显示实时读数。
+- `readings` 小组件组合多个只读控件。`icons` 以控件 ID 或 `*` 为键。范围、档位和选项卡的 `headerSwitch` 可引用同型号的布尔控件。Hero 的 `summary` 根据控件 ID 显示实时读数。从客户端 0.1.6 起，`headerSwitch` 也可使用开关 ID 数组，根据当前模式显示能读取状态的开关。`availableOptionsOnly` 可将选项限制为设备实际报告的项目。`readingSummary` 在客户端 0.1.6 起显示最多四项横向读数，使用 `title` 设置卡片标题，可用 `headerReading` 引用独立的型号读数。
 
 ## 动态边界
 
@@ -46,6 +50,14 @@
 ## 系统设备与局域网
 
 `devices[].system` 使用 `models` 匹配型号，或使用 `match` 匹配一组同时成立的条件，包含 `familyPrefix`、`versionPrefix`、`modelPrefix`、`boardManufacturer`、`boardProductPrefix`、`gpu` 和 `requiredWmiClasses`。省略整机厂商时，每组条件都要包含主板、显卡或必需 WMI 类。
+
+从客户端 0.1.6 起，系统设备视图可用 `systemProductName: true` 显示 Windows 报告的产品型号。`match` 最多支持 96 组条件。同一控件的 WMI 或 IOCTL 读通道可用 `preflight: true` 声明写入前的只读能力查询。`fallbackOnUnavailable: true` 允许适配器在只读通道不可用时收到 `null` 并测试备用读通道。写入拒绝和传输中断继续透传。ROOT WMI 的 `readWmiInteger` 可用 `filter: {property, equals}` 读取匹配条件的唯一行。
+
+客户端 0.1.6 起，使用 `image` 的视图可同时声明 `artworkSize: "wide"`。中号和大号卡片与产品页头会给横向设备图更多空间，图片保留原始比例。
+
+从客户端 0.1.6 起，区间控件可声明 `liveRange: true`。适配器使用 `rangeValue` 返回当前值、最小值、最大值和步长。声明的单个 `ranges` 仍限定允许范围。提交前客户端会独立读取实时范围。组件项的 `requiresReading` 可在读数暂不可用时隐藏该控件。
+
+从客户端 0.1.6 起，`wmiMethod.outputs` 可绑定同一次查询的多个返回字段。`requiresAc` 要求该写入处于外接电源状态，可与供电和固件条件一起使用。
 
 `system.channels` 声明绑定的控件、能力和操作阶段，用同名 `system.operations` 声明操作。WMI 查询接收固定属性名。`ROOT\WMI` 方法需要匹配宿主审核的机型和操作。宿主和 Broker 校验包、参数和联锁，写入需要设备卡片授权。`bytes` 接收定长字节数组。离线夹具使用 `ioctl` 模拟传输，真实设备通道仅提供已接入的 WMI、显示和 GPU 操作。
 

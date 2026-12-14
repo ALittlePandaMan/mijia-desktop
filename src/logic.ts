@@ -1,17 +1,13 @@
+import {validReading} from './reading-units';
+import {integerBounds} from './property-values';
 import type { AppError, DeviceContext, Json, Property } from './types';
 import {parseCameraDiagnostic} from './camera-diagnostic';
 import {deviceChoiceLabel,deviceModeLabel,deviceUnit,modeProperty} from './device-labels';
 
 export const missingReadingText = '—';
 
-const integerBounds: Record<string, [number, number]> = {
-  uint8: [0, 255], uint16: [0, 65535], uint32: [0, 4294967295],
-  uint64: [0, Number.MAX_SAFE_INTEGER], int8: [-128, 127], int16: [-32768, 32767],
-  int32: [-2147483648, 2147483647], int64: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
-};
-
-export function formatSupported(property: Property): boolean {
-  return ['bool', 'string', 'float', 'double'].includes(property.format) || property.format in integerBounds;
+function formatSupported(property: Property): boolean {
+  return ['bool', 'string', 'float', 'double'].includes(property.format) || Object.hasOwn(integerBounds,property.format);
 }
 
 export function inputUnsupportedReason(property: Property): string | undefined {
@@ -80,6 +76,7 @@ export function displayValue(property: Property): string {
   if (property.access.includes('write') && !property.access.includes('read')) return '不可回读';
   if (property.code != null && property.code !== 0) return `读取失败（${property.code}）`;
   if (property.value == null) return property.access.includes('read') ? missingReadingText : '不可读取';
+  if (typeof property.value === 'number' && !validReading(property,property.value)) return missingReadingText;
   const choice = property.valueList?.find(item => JSON.stringify(item.value) === JSON.stringify(property.value));
   if(modeProperty(property.name,property.description)&&(property.valueList||typeof property.value==='string'))
     return deviceModeLabel(choice?.localizedDescription,choice?.description,
@@ -114,11 +111,13 @@ export function normalizeError(error: unknown): AppError {
   if (error && typeof error === 'object' && 'message' in error) {
     const item = error as Record<string, unknown>;
     const cameraDiagnostic=parseCameraDiagnostic(item.cameraDiagnostic);
+    const cameraPriorDiagnostic=parseCameraDiagnostic(item.cameraPriorDiagnostic);
     return {
       kind: typeof item.kind === 'string' ? item.kind : 'unknown',
       message: String(item.message),
       retryable: typeof item.retryable === 'boolean' ? item.retryable : true,
       ...(cameraDiagnostic?{cameraDiagnostic}:{}),
+      ...(cameraPriorDiagnostic?{cameraPriorDiagnostic}:{}),
     };
   }
   return { kind: 'unknown', message: '操作未完成，请稍后重试。', retryable: true };

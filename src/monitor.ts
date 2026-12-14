@@ -13,9 +13,9 @@ export interface MonitorTransport {
  detailCommand?:(c:MonitorContext,id:string,did:string,revision:number,leaseId:string,operation:CameraOperation)=>Promise<CameraReply>;
  microphone?:(c:MonitorContext,id:string,did:string,revision:number,leaseId:string|null,packet:string)=>Promise<void>;
  detailClose?:(c:MonitorContext,id:string,did:string,revision:number,leaseId:string)=>Promise<void>;
- create:(c:MonitorContext,dids:string[])=>Promise<string>;
+ create:(c:MonitorContext,dids:string[],manual?:boolean)=>Promise<string>;
  read:(c:MonitorContext,id:string)=>Promise<MonitorRow[]>;
- retry:(c:MonitorContext,id:string,did:string)=>Promise<void>;
+ retry:(c:MonitorContext,id:string,did:string,manual?:boolean)=>Promise<void>;
  stop:(c:MonitorContext,id:string)=>Promise<void>;
  command?:(c:MonitorContext,id:string,did:string,revision:number,operation:MonitorOperation)=>Promise<CameraReply>;
  screenshot?:(c:MonitorContext,id:string,did:string,revision:number,png:string)=>Promise<SavedCameraMedia|null>;
@@ -26,7 +26,7 @@ export function monitorEligible(device:Device):boolean {
 }
 export function monitorRetryDelay(error:AppError|undefined,state:string,attempt:number):number|undefined {
  if(state==='closed')return 30000;
- if(state!=='error'||error&&(!error.retryable||['unsupported','videoUnsupported','videoProtocolUnsupported','videoCodecUnsupported','videoAuthRejected','forbidden','permission','permissionDenied','readOnly','authExpired'].includes(error.kind)))return undefined;
+ if(state!=='error'||error&&(!error.retryable||['unsupported','cameraPrivacyUnknown','videoCloudRejected','videoUnsupported','videoProtocolUnsupported','videoCodecUnsupported','videoAuthRejected','forbidden','permission','permissionDenied','readOnly','authExpired'].includes(error.kind)))return undefined;
  return [2000,5000,10000,30000][Math.min(Math.max(0,attempt),3)];
 }
 
@@ -39,12 +39,12 @@ export class MonitorConnection {
  private pollTimer?:ReturnType<typeof setTimeout>;private pollingPaused=false;private pollVersion=0;private readingEpoch?:number;
  constructor(private transport:MonitorTransport,private rows:(rows:MonitorRow[])=>void,private error:(error:unknown)=>void,
   private isAcceleratedReplay?:(row:MonitorRow)=>boolean){}
- open(context:MonitorContext,dids:string[],attempt=0):void {
+ open(context:MonitorContext,dids:string[],attempt=0,manual=false):void {
   this.close();const epoch=this.epoch;this.context={...context};
   void this.stopped.then(async()=>{
    if(epoch!==this.epoch)return;
    try {
-    const opening=this.transport.create(context,dids);this.starting=opening;const id=await opening;
+    const opening=manual?this.transport.create(context,dids,true):this.transport.create(context,dids);this.starting=opening;const id=await opening;
     if(this.starting===opening)this.starting=undefined;
     if(epoch!==this.epoch){return;}
     this.id=id;this.pollNow();
@@ -82,10 +82,10 @@ export class MonitorConnection {
   }catch(error){if(current()){this.error(error);const delay=monitorRetryDelay(normalizeError(error),'error',this.readFailures++);if(delay!==undefined)this.schedulePoll(delay);}}
   finally{if(this.readingEpoch===epoch)this.readingEpoch=undefined;if(epoch===this.epoch&&version!==this.pollVersion)this.pollNow();}
  }
- retry(did:string):void {
+ retry(did:string,manual=false):void {
   if(!this.context||!this.id||this.retrying.has(did))return;
   this.cancelRetry(did);const context=this.context,id=this.id,epoch=this.epoch;this.retrying.add(did);this.attempts.set(did,(this.attempts.get(did)??0)+1);
-  void this.transport.retry(context,id,did).catch(error=>{if(epoch===this.epoch){this.error(error);const delay=monitorRetryDelay(normalizeError(error),'error',this.attempts.get(did)??0);if(delay!==undefined&&!this.retries.has(did))this.retries.set(did,setTimeout(()=>{this.retries.delete(did);this.retry(did);},delay));}}).finally(()=>{if(epoch===this.epoch)this.retrying.delete(did);});
+  void (manual?this.transport.retry(context,id,did,true):this.transport.retry(context,id,did)).catch(error=>{if(epoch===this.epoch){this.error(error);const delay=monitorRetryDelay(normalizeError(error),'error',this.attempts.get(did)??0);if(delay!==undefined&&!this.retries.has(did))this.retries.set(did,setTimeout(()=>{this.retries.delete(did);this.retry(did);},delay));}}).finally(()=>{if(epoch===this.epoch)this.retrying.delete(did);});
  }
  decoderFailed(did:string,issue?:AppError):void {
   if(!this.context||!this.id||this.decoderFailures.has(did))return;

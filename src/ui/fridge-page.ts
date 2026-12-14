@@ -4,8 +4,8 @@ import type {Device,DevicePanel,Json,Property} from '../types';
 import {fridgeProperty,fridgeCurrent,fridgeChoices,fridgeRange,fridgeReason,type FridgeCommands,type FridgeField} from '../fridge';
 import {element,button} from './dom';
 import {icon} from '../icons';
-import {standardFridge} from '../fridge-spec';
-import {controlReason,isReadableValue,numericValue} from '../panel-layout';
+import {standardFridge,fridgeOverviewValue} from '../fridge-spec';
+import {controlReason,isReadableValue} from '../panel-layout';
 import {deviceModeLabel} from '../device-labels';
 import {renderControl,type ControlEnvironment} from './controls';
 import {deviceUnavailablePage} from './device-unavailable';
@@ -51,7 +51,7 @@ export function standardFridgePage(device:Device,panel:DevicePanel|undefined,env
    element('div','device-page-title',element('h2','',device.name))),body);
  page.dataset.presentationTemplate='fridge';
  const readings=zones.filter(zone=>zone.target||zone.temperature).map(zone=>({
-   label:zone.label,value:zone.target?.valueList&&!zone.target.unit?numericValue(zone.temperature):numericValue(zone.target)??numericValue(zone.temperature),
+   label:zone.label,value:fridgeOverviewValue(zone),
  }));
  if(readings.length)body.append(fridgeHero(readings));
  const choices=(p:Property,title:string,temperature=false)=>{

@@ -1,5 +1,7 @@
+import {historyLines,localHour} from '../history';
+import {missingReadingText} from '../logic';
 import type {EChartsType} from 'echarts/core';
-import {HomeScenesState,environmentSeries,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
+import {HomeScenesState,environmentSeries,environmentHours,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
 import type {HomeScene} from '../home-scenes';
 import {visibleSceneShortcuts,type SceneShortcutLayout} from '../scene-shortcut-preferences';
 import {sceneRoomColumns} from '../home-scene-layout';
@@ -109,7 +111,14 @@ export class HomeScenesView {
  private roomName(device:Device){return device.roomName||this.input!.rooms.find(room=>room.id===device.roomId)?.name||'未分配';}
  private colors=['#5999fc','#23b9f4','#926ffc','#8b9eae','#32bca4','#ec9e53','#e6759b','#7485d9'];
  private updateLegend(entry:EnvironmentChart):void{
-  entry.legend.replaceChildren();this.readings().forEach((r,i)=>{const dot=element('i');dot.style.background=this.colors[i%this.colors.length];entry.legend.append(element('span','scene-legend-item',dot,element('span','',this.roomName(r.device),element('strong','',r[entry.metric]===null?'--':`${r[entry.metric]!.toFixed(entry.metric==='temperature'?1:0)}${entry.metric==='temperature'?'°':'%'}`))));});
+  entry.legend.replaceChildren();
+  this.readings().forEach((r,i)=>{
+   const dot=element('i');dot.style.background=this.colors[i%this.colors.length];
+   const source=r.sources?.[entry.metric],value=r[entry.metric];
+   const suffix=source==='reported'?' · 云端记录':source==='recent'?' · 上次读取':'';
+   const number=value==null?missingReadingText:value.toFixed(entry.metric==='temperature'?1:0)+(entry.metric==='temperature'?'°':'%')+suffix;
+   entry.legend.append(element('span','scene-legend-item',dot,element('span','',this.roomName(r.device),element('strong','',number))));
+  });
  }
  private initializeChart(entry:EnvironmentChart):void{
   if(entry.initializing)return;
@@ -121,10 +130,22 @@ export class HomeScenesView {
   }finally{entry.initializing=false;}})();});
  }
  private updateChart(entry:EnvironmentChart):void{
-  const chart=entry.chart;if(!chart)return;const readings=this.readings(),metric=entry.metric,series=readings.map((r,i)=>({id:r.device.did,name:this.roomName(r.device),type:'line',showSymbol:false,connectNulls:false,smooth:.25,lineStyle:{width:2,color:this.colors[i%this.colors.length]},itemStyle:{color:this.colors[i%this.colors.length]},data:environmentSeries(r.history,metric)}));
+  const chart=entry.chart;if(!chart)return;
+  const readings=this.readings(),metric=entry.metric;
+  const series=readings.flatMap((r,i)=>{
+   const hours=environmentHours(r.history,metric);
+   const lines=historyLines(hours.map(h=>h.value),hours.map(h=>h.carried));
+   const color=this.colors[i%this.colors.length];
+   return [lines.measured,...lines.dashed].map((line,index)=>({
+    id:JSON.stringify([r.device.did,index]),name:this.roomName(r.device),type:'line',showSymbol:false,
+    connectNulls:false,smooth:index?false:.25,tooltip:{show:!index},silent:!!index,
+    lineStyle:{width:2,color,type:index?'dashed':'solid'},itemStyle:{color},
+    data:line.map((value,j)=>[hours[j].time,value]),
+   }));
+  });
   const histories=readings.map(r=>r.history).filter(h=>h!==undefined);
   const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#8c99a2',line=style.getPropertyValue('--chart-grid').trim()||'#dbe4e9';
-  chart.setOption({...curveEntranceOptions(!entry.drawn),grid:{left:16,right:46,top:16,bottom:28},tooltip:{trigger:'axis',renderMode:'richText',confine:true,backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color}},xAxis:{type:'time',...(histories.length?{min:Math.min(...histories.map(h=>h.start))*1000,max:Math.max(...histories.map(h=>h.end))*1000}:{}),axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:(v:number)=>new Date(v).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})},splitLine:{show:false}},yAxis:{type:'value',position:'right',scale:true,splitNumber:3,axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:`{value}${metric==='temperature'?'°':'%'}`},splitLine:{lineStyle:{type:'dashed',color:line}}},series},{notMerge:true});entry.drawn=true;
+  chart.setOption({...curveEntranceOptions(!entry.drawn),grid:{left:16,right:46,top:16,bottom:28},tooltip:{trigger:'axis',renderMode:'richText',confine:true,backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color}},xAxis:{type:'time',...(histories.length?{min:Math.min(...histories.map(h=>localHour(Math.max(h.start,h.end-86400))))*1000,max:Math.max(...histories.map(h=>h.end))*1000}:{}),axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:(v:number)=>new Date(v).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})},splitLine:{show:false}},yAxis:{type:'value',position:'right',scale:true,splitNumber:3,axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:`{value}${metric==='temperature'?'°':'%'}`},splitLine:{lineStyle:{type:'dashed',color:line}}},series},{notMerge:true});entry.drawn=true;
  }
  private styleChart(entry:EnvironmentChart):void{
   const chart=entry.chart;if(!chart||chart.isDisposed())return;const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#8c99a2',line=style.getPropertyValue('--chart-grid').trim()||'#dbe4e9';chart.setOption({tooltip:{backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color}},xAxis:{axisLabel:{color}},yAxis:{axisLabel:{color},splitLine:{lineStyle:{color:line}}}});

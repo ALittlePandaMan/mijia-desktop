@@ -7,12 +7,13 @@ import {pluginImage,type AssetRef} from '../plugin-extensions';
 import './peripheral-card.css';
 
 function artworkKey(ref?:AssetRef|null):string {
- return ref ? JSON.stringify([ref.id,ref.digest,ref.path]) : '';
+ return ref ? JSON.stringify([ref.id,ref.digest,ref.path,ref.artworkSize]) : '';
 }
 export function peripheralArtwork(ref?:AssetRef|null):HTMLElement {
  const art=element('span','device-artwork peripheral-artwork');
  art.setAttribute('aria-hidden','true');
  art.dataset.artworkKey=artworkKey(ref);
+ if(ref?.artworkSize)art.dataset.size=ref.artworkSize;
  art.append(icon('device'));
  if(!ref)return art;
  const image=element('img','device-product-image peripheral-product-image');

@@ -33,6 +33,10 @@ pub struct Channel {
     pub operation: Operation,
     #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preflight: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fallback_on_unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,6 +181,8 @@ pub enum InlineRule {
         namespace: Namespace,
         class: String,
         property: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filter: Option<WmiIntegerFilter>,
     },
     WmiMethod {
         class: String,
@@ -185,8 +191,12 @@ pub enum InlineRule {
         #[serde(default)]
         arguments: BTreeMap<String, WmiArgument>,
         output: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        outputs: BTreeMap<String, String>,
         status: Option<String>,
         guard: Option<MethodGuard>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        requires_ac: bool,
         #[serde(default)]
         ac_required_values: Vec<u32>,
         supply_guard: Option<MethodGuard>,
@@ -204,6 +214,13 @@ pub enum InlineRule {
         #[serde(skip_serializing_if = "Option::is_none")]
         read: Option<IoctlRead>,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WmiIntegerFilter {
+    pub property: String,
+    pub equals: u32,
 }
 
 fn default_ioctl_width() -> u8 {
@@ -412,15 +429,24 @@ pub struct MethodGuard {
     pub method: String,
     pub output: String,
     pub equals: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arguments: BTreeMap<String, u32>,
     #[serde(default)]
     pub target_masks: BTreeMap<String, u32>,
 }
 
+// This firmware-specific interface cannot be invoked safely as a generic WMI method.
+fn valid_method_class(class: &str) -> bool {
+    symbol(class) && !class.eq_ignore_ascii_case("LENOVO_LIGHTING_METHOD")
+}
+
 impl MethodGuard {
     fn valid(&self) -> bool {
-        symbol(&self.class)
+        valid_method_class(&self.class)
             && symbol(&self.method)
             && symbol(&self.output)
+            && self.arguments.len() <= 8
+            && self.arguments.keys().all(|name| symbol(name))
             && self.equals.is_some() == self.target_masks.is_empty()
             && self.target_masks.len() <= 32
             && self.target_masks.iter().all(|(s, mask)| {
@@ -446,6 +472,11 @@ impl MethodGuard {
 }
 
 impl InlineRule {
+    pub fn uses_wmi_broker(&self) -> bool {
+        matches!(self, Self::WmiMethod { .. } |
+            Self::ReadWmiInteger { namespace: Namespace::Wmi, filter: Some(_), .. })
+    }
+
     pub fn gpu_device<'a>(&self, inventory: &'a [GpuDevice]) -> Option<&'a GpuDevice> {
         let (vendor, pci, gpu_index) = match self {
             Self::ReadGpu {
@@ -536,9 +567,13 @@ impl InlineRule {
                 namespace,
                 class,
                 property,
+                filter,
             } => {
                 symbol(class)
                     && symbol(property)
+                    && filter.as_ref().is_none_or(|filter| {
+                        *namespace == Namespace::Wmi && symbol(&filter.property)
+                    })
                     && (*namespace == Namespace::Wmi
                         || [
                             "Win32_Battery",
@@ -558,34 +593,39 @@ impl InlineRule {
                 operation,
                 arguments,
                 output,
+                outputs,
                 status,
                 guard,
+                requires_ac,
                 ac_required_values,
                 supply_guard,
             } => {
-                symbol(class)
+                valid_method_class(class)
                     && symbol(method)
                     && arguments.len() <= 8
                     && arguments
                         .iter()
                         .all(|(name, arg)| symbol(name) && arg.valid())
                     && output.as_ref().is_none_or(|name| symbol(name))
+                    && outputs.len() <= 8
+                    && outputs.iter().all(|(key, name)| identifier(key) && symbol(name))
+                    && (output.is_none() || outputs.is_empty())
                     && status.as_ref().is_none_or(|name| symbol(name))
                     && guard.as_ref().is_none_or(MethodGuard::valid)
                     && ac_required_values.len() <= 8
-                    && (ac_required_values.is_empty() || *operation == Operation::Write)
+                    && ((!*requires_ac && ac_required_values.is_empty()) || *operation == Operation::Write)
                     && supply_guard
                         .as_ref()
-                        .is_none_or(|guard| !ac_required_values.is_empty() && guard.valid())
+                        .is_none_or(|guard| (*requires_ac || !ac_required_values.is_empty()) && guard.valid())
                     && match operation {
                         Operation::Read => {
-                            output.is_some()
+                            (output.is_some() || !outputs.is_empty())
                                 && arguments
                                     .values()
                                     .all(|arg| matches!(arg, WmiArgument::Constant { .. }))
                         }
                         Operation::Write => {
-                            output.is_none()
+                            output.is_none() && outputs.is_empty()
                                 && arguments
                                     .values()
                                     .any(|arg| !matches!(arg, WmiArgument::Constant { .. }))
@@ -761,6 +801,19 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl System {
+    pub(super) fn requires_extended_controls(&self) -> bool {
+        self.selectors.len() > 32
+            || self.channels.values().any(|channel| channel.preflight || channel.fallback_on_unavailable)
+            || self.operations.values().any(|rule| match rule {
+                InlineRule::ReadWmiInteger { filter, .. } => filter.is_some(),
+                InlineRule::WmiMethod { outputs, requires_ac, guard, supply_guard, .. } => {
+                    *requires_ac || !outputs.is_empty()
+                        || guard.iter().chain(supply_guard).any(|check| !check.arguments.is_empty())
+                }
+                _ => false,
+            })
+    }
+
     pub fn requires_broker(&self) -> bool {
         self.channels.iter().any(|(id, channel)| {
             channel.operation == Operation::Write
@@ -812,11 +865,14 @@ impl System {
             && self.models.is_empty() != self.selectors.is_empty()
             && self.models.len() <= 32
             && self.models.iter().all(|name| label(name, 80))
-            && self.selectors.len() <= 32
+            && self.selectors.len() <= 96
             && self.selectors.iter().all(Selector::valid)
             && (1..=64).contains(&self.channels.len())
             && self.channels.iter().all(|(id, channel)| {
                 identifier(id)
+                    && (!(channel.preflight || channel.fallback_on_unavailable)
+                        || (channel.operation == Operation::Read
+                            && matches!(channel.capability, Capability::Wmi | Capability::Ioctl | Capability::Gpu)))
                     && model.controls.iter().any(|control| {
                         control.local_default.is_none()
                             && control.id == channel.control
@@ -918,6 +974,25 @@ mod tests {
     }
 
     #[test]
+    fn unguarded_lighting_interface_is_rejected_for_calls_and_guards() {
+        let mut call = json!({
+            "kind":"wmiMethod", "class":"Fixture_Controller", "method":"GetState",
+            "operation":"read", "output":"Value"
+        });
+        let valid = |value: &serde_json::Value| {
+            serde_json::from_value::<InlineRule>(value.clone()).unwrap().valid()
+        };
+        assert!(valid(&call));
+        call["class"] = json!("lenovo_lighting_method");
+        assert!(!valid(&call));
+        call["class"] = json!("Fixture_Controller");
+        call["guard"] = json!({
+            "class":"LENOVO_LIGHTING_METHOD", "method":"GetState", "output":"Value", "equals":1
+        });
+        assert!(!valid(&call));
+    }
+
+    #[test]
     fn board_selectors_bind_without_an_oem_and_require_all_conditions() {
         let selector: Selector = serde_json::from_value(json!({
             "boardManufacturer": "ASUSTeK", "boardProductPrefix": "PRIME", "gpu": "amd"
@@ -938,25 +1013,25 @@ mod tests {
     #[test]
     fn series_and_sku_are_independent_and_require_verified_classes() {
         let system: System = serde_json::from_value(json!({
-            "manufacturer":"LENOVO",
-            "match":[{"versionPrefix":"Legion Y9000P","requiredWmiClasses":[{"namespace":"wmi","class":"LENOVO_GAMEZONE_DATA"}]}],
+            "manufacturer":"FIXTURE",
+            "match":[{"versionPrefix":"Notebook Pro","requiredWmiClasses":[{"namespace":"wmi","class":"FIXTURE_SYSTEM_DATA"}]}],
             "channels": {}
         })).unwrap();
         let mut identity = Identity {
-            manufacturer: "Lenovo".into(),
-            model: "83DE0009CD".into(),
-            version: "Legion Y9000P IRX9".into(),
+            manufacturer: "Fixture".into(),
+            model: "SKU123".into(),
+            version: "Notebook Pro Gen2".into(),
             ..Default::default()
         };
         assert!(!system.matches(&identity));
         identity.wmi_classes.insert(WmiClass {
             namespace: Namespace::Wmi,
-            class: "LENOVO_GAMEZONE_DATA".into(),
+            class: "FIXTURE_SYSTEM_DATA".into(),
         });
         assert!(system.matches(&identity));
-        identity.version = "Legion Y9000PClone".into();
+        identity.version = "Notebook ProClone".into();
         assert!(!system.matches(&identity));
-        identity.version = "Legion Y9000P IRX9".into();
+        identity.version = "Notebook Pro Gen2".into();
         identity.manufacturer = "Another vendor".into();
         assert!(!system.matches(&identity));
     }
@@ -965,9 +1040,9 @@ mod tests {
     fn device_ioctl_enforces_buffered_vendor_bounds_and_blocks_storage_names() {
         let write: InlineRule = serde_json::from_value(json!({
             "kind": "deviceIoctl",
-            "deviceName": "EnergyDrv",
+            "deviceName": "FixtureDrv",
             "operation": "write",
-            "code": 0x8310_20E8_u32,
+            "code": 0x8000_2004_u32,
             "input": [0, 0, 0, 0],
             "outputBytes": 4,
             "write": {
@@ -984,9 +1059,9 @@ mod tests {
 
         let read: InlineRule = serde_json::from_value(json!({
             "kind": "deviceIoctl",
-            "deviceName": "EnergyDrv",
+            "deviceName": "FixtureDrv",
             "operation": "read",
-            "code": 0x8310_20F8_u32,
+            "code": 0x8000_2008_u32,
             "input": [255, 0, 0, 0],
             "outputBytes": 4,
             "read": { "offset": 0, "width": 4, "shift": 29, "mask": 1, "equals": 1 }
@@ -998,9 +1073,9 @@ mod tests {
         assert_eq!(reader.decode(&0u32.to_le_bytes()), Some(json!(false)));
 
         for invalid in [
-            json!({"kind":"deviceIoctl","deviceName":"PhysicalDrive0","operation":"read","code":0x8310_20F8_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
-            json!({"kind":"deviceIoctl","deviceName":"EnergyDrv","operation":"read","code":0x0007_0000_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
-            json!({"kind":"deviceIoctl","deviceName":"EnergyDrv","operation":"read","code":0x8310_20F9_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+            json!({"kind":"deviceIoctl","deviceName":"PhysicalDrive0","operation":"read","code":0x8000_2008_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+            json!({"kind":"deviceIoctl","deviceName":"FixtureDrv","operation":"read","code":0x0007_0000_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+            json!({"kind":"deviceIoctl","deviceName":"FixtureDrv","operation":"read","code":0x8000_2009_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
         ] {
             assert!(!serde_json::from_value::<InlineRule>(invalid).unwrap().valid());
         }

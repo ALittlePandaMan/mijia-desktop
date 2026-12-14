@@ -31,7 +31,7 @@ pub(super) fn broker_targets(system: &System, identity: &Identity) -> Vec<Target
             .iter()
             .filter_map(|(id, channel)| {
                 let rule = system.operations.get(id).filter(|r| r.matches(channel))?;
-                if matches!(rule, InlineRule::WmiMethod { .. }) && rule.valid() {
+                if rule.uses_wmi_broker() && rule.valid() {
                     return Some(Target::Wmi {
                         channel: id.clone(),
                     });
@@ -149,7 +149,7 @@ impl ControlAccess {
                 continue;
             };
             if (rule.needs_gpu() && rule.gpu_device(&identity.gpu_devices).is_none())
-                || (matches!(rule, InlineRule::WmiMethod { .. }) && !profile.matches(identity))
+                || (rule.uses_wmi_broker() && !profile.matches(identity))
             {
                 continue;
             }
@@ -269,10 +269,12 @@ impl Transport for Native {
                 namespace,
                 class,
                 property,
+                filter: None,
             } => native::read_integer(namespace.name(), class, property)
                 .map(Value::from)
                 .ok_or_else(operating_system),
             #[cfg(windows)]
+            InlineRule::ReadWmiInteger { filter: Some(_), .. } |
             InlineRule::WmiMethod { .. } => {
                 if !self.0.matches(&self.2) || !rule.valid() {
                     return Err(operating_system());
@@ -316,7 +318,7 @@ impl Transport for Native {
                 Ok(Value::Null)
             }
             #[cfg(not(windows))]
-            InlineRule::WmiMethod { .. } => Err(operating_system()),
+            InlineRule::WmiMethod { .. } | InlineRule::ReadWmiInteger { filter: Some(_), .. } => Err(operating_system()),
             #[cfg(windows)]
             InlineRule::DeviceIoctl { .. } => {
                 if !self.0.matches(&self.2) {

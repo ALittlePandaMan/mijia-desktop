@@ -1,0 +1,119 @@
+{
+  "units": {
+    "power": {
+      "watt": 1,
+      "W": 1,
+      "w": 1,
+      "kW": 0.001,
+      "kilowatt": 0.001,
+      "mW": 1000,
+      "milliwatt": 1000
+    },
+    "energy": {
+      "kilowatt-hour": 1,
+      "kWh": 1,
+      "watt-hour": 1000,
+      "Wh": 1000
+    },
+    "voltage": {
+      "volt": 1,
+      "V": 1,
+      "mV": 1000,
+      "millivolt": 1000
+    },
+    "current": {
+      "ampere": 1,
+      "A": 1,
+      "mA": 1000,
+      "milliampere": 1000
+    }
+  },
+  "standard": {
+    "power-consumption": {
+      "electric-power": "power",
+      "power-consumption": "energy",
+      "voltage": "voltage",
+      "electric-current": "current"
+    },
+    "charging-pile": {
+      "electric-power": "power",
+      "voltage": "voltage",
+      "electric-current": "current"
+    },
+    "washer": {
+      "power-consumption": "energy"
+    },
+    "water-heater": {
+      "power-consumption": "energy"
+    },
+    "dishwasher": {
+      "power-consumption": "energy"
+    }
+  },
+  "statistics": {
+    "cuco.plug.cp1m": 1000,
+    "cuco.plug.cp1md": 1000,
+    "cuco.plug.cp2": 100,
+    "cuco.plug.cp2d": 100,
+    "cuco.plug.v3": 100,
+    "zimi.plug.zncz01": 100,
+    "chuangmi.plug.212a01": 1000000,
+    "qmi.plug.psv3": 1
+  },
+  "conflictingCounters": [
+    "giot.plug.v8icm",
+    "yutai.plug.fsov8m",
+    "lumi.relay.c2acn01"
+  ],
+  "bindings": [
+    {"model":"chuangmi.plug.212a01","specs":["urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3"],"siid":5,"piid":6,"service":"power-consumption","name":"electric-power","format":"uint32","unit":"watt","kind":"power","divisor":100},
+    {"model":"zimi.plug.zncz01","specs":["urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:1:0000C816","urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:2:0000C816"],"siid":3,"piid":1,"service":"power-consumption","name":"electric-power","format":"uint32","unit":"watt","kind":"power","divisor":100},
+    {"model":"cuco.plug.cp1m","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1m:1"],"siid":4,"piid":1,"service":"power","name":"power","format":"uint16","unit":"watt","kind":"power","divisor":10},
+    {"model":"cuco.plug.cp1md","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1"],"siid":4,"piid":2,"service":"power","name":"power","format":"float","unit":"watt","kind":"power","divisor":1},
+    {"model":"cuco.plug.cp2","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:1","urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2"],"siid":3,"piid":2,"service":"indicator-light","name":"power","format":"uint16","unit":"watt","kind":"power","divisor":10},
+    {"model":"cuco.plug.cp1m","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1m:1"],"siid":2,"piid":2,"service":"switch","name":"power-consumption","format":"uint16","unit":"none","kind":"statistics"},
+    {"model":"cuco.plug.cp1md","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1"],"siid":2,"piid":2,"service":"switch","name":"power-consumption","format":"uint16","unit":"none","kind":"energy","divisor":1000},
+    {"model":"cuco.plug.cp2","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2"],"siid":2,"piid":2,"service":"switch","name":"power-consumption","format":"uint16","unit":"","kind":"statistics"},
+    {"model":"cuco.plug.cp2d","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2d:1"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint16","unit":"","kind":"statistics"},
+    {"model":"njcuk.enstor.ap01","specs":["urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:2","urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3"],"siid":4,"piid":16,"service":"charger","name":"total-power","format":"uint8","unit":"watt","kind":"power","divisor":1},
+    {"model":"dpurat.airc.dbdf","specs":["urn:miot-spec-v2:device:air-conditioner:0000A004:dpurat-dbdf:1"],"siid":6,"piid":4,"service":"dpurat-control-info","name":"accumu-electricity","format":"float","unit":"kWh","kind":"energy","divisor":1},
+    {"model":"dpurat.airc.dbdf","specs":["urn:miot-spec-v2:device:air-conditioner:0000A004:dpurat-dbdf:1"],"siid":6,"piid":6,"service":"dpurat-control-info","name":"instant-power","format":"float","unit":"watt","kind":"power","divisor":1},
+    {"model":"htcx.alarm.dt210","specs":["urn:miot-spec-v2:device:alertor:0000A040:htcx-dt210:1"],"siid":3,"piid":7,"service":"custom","name":"active-power","format":"float","unit":"watt","kind":"power","divisor":1},
+    {"model":"htcx.alarm.dt210","specs":["urn:miot-spec-v2:device:alertor:0000A040:htcx-dt210:1"],"siid":3,"piid":8,"service":"custom","name":"electric-quantity","format":"float","unit":"kWh","kind":"energy","divisor":1},
+    {"model":"xiaomi.aircondition.m28","specs":["urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m28:3","urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m28:4","urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-m28:5"],"siid":8,"piid":4,"service":"electricity","name":"power","format":"uint16","unit":"watt","kind":"power","divisor":1},
+    {"model":"chuangmi.plug.212a01","specs":["urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3"],"siid":5,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"none","kind":"energy"},
+    {"model":"chuangmi.plug.212a01","specs":["urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3"],"siid":5,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint16","unit":"","kind":"current","divisor":1000},
+    {"model":"chuangmi.plug.212a01","specs":["urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2","urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:3"],"siid":5,"piid":3,"service":"power-consumption","name":"voltage","format":"uint16","unit":"","kind":"voltage","divisor":1},
+    {"model":"cuco.plug.cp1md","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1"],"siid":2,"piid":3,"service":"switch","name":"voltage","format":"uint16","unit":"none","kind":"voltage","divisor":10},
+    {"model":"cuco.plug.cp2","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:1","urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2"],"siid":2,"piid":3,"service":"switch","name":"voltage","format":"uint16","unit":"none","kind":"voltage","divisor":10},
+    {"model":"xiaomi.plug.04","specs":["urn:miot-spec-v2:device:outlet:0000A002:xiaomi-04:1:0000D032"],"siid":11,"piid":1,"service":"power-consumption","name":"power-consumption","format":"float","unit":"kWh","kind":"statistics"},
+    {"model":"zimi.plug.zncz01","specs":["urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:1:0000C816","urn:miot-spec-v2:device:outlet:0000A002:zimi-zncz01:2:0000C816"],"siid":3,"piid":2,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"none","kind":"statistics"},
+    {"model":"cuco.plug.v3","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:1","urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:2"],"siid":11,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint16","unit":"","kind":"energy","divisor":100},
+    {"model":"qmi.plug.psv3","specs":["urn:miot-spec-v2:device:outlet:0000A002:qmi-psv3:1:0000C816"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"float","unit":"","kind":"statistics"},
+    {"model":"qmi.plug.psv3","specs":["urn:miot-spec-v2:device:outlet:0000A002:qmi-psv3:1:0000C816"],"siid":3,"piid":3,"service":"power-consumption","name":"voltage","format":"uint32","unit":"","kind":"voltage","divisor":1000},
+    {"model":"qmi.plug.psv3","specs":["urn:miot-spec-v2:device:outlet:0000A002:qmi-psv3:1:0000C816"],"siid":3,"piid":4,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":1000},
+    {"model":"cuco.plug.cp2","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:1"],"siid":2,"piid":2,"service":"switch","name":"power-consumption","format":"uint16","unit":"none","kind":"statistics"},
+    {"model":"viomi.waterheater.e50","specs":["urn:miot-spec-v2:device:water-heater:0000A02A:viomi-e50:1"],"siid":6,"piid":2,"service":"statistics","name":"power-consumption","format":"float","unit":"kWh","kind":"energy","divisor":1},
+    {"model":"wiing.plug.wye802","specs":["urn:miot-spec-v2:device:outlet:0000A002:wiing-wye802:1:0000D0CC"],"siid":5,"piid":1,"service":"power-waste","name":"power-consumption","format":"float","unit":"kWh","kind":"energy","divisor":1},
+    {"model":"ohh.plug.sk01","specs":["urn:miot-spec-v2:device:outlet:0000A002:ohh-sk01:1"],"siid":3,"piid":1,"service":"power","name":"power","format":"int32","unit":"watt","kind":"power","divisor":1},
+    {"model":"cuco.plug.cp1md","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp1md:1"],"siid":2,"piid":4,"service":"switch","name":"electric-current","format":"uint16","unit":"none","kind":"current","divisor":1000},
+    {"model":"cuco.plug.cp2","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:1","urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2"],"siid":2,"piid":4,"service":"switch","name":"electric-current","format":"uint16","unit":"none","kind":"current","divisor":1000},
+    {"model":"cuco.plug.cp2d","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2d:1"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint16","unit":"","kind":"current","divisor":1000},
+    {"model":"cuco.plug.cp7pd","specs":["urn:miot-spec-v2:device:outlet:0000A002:cuco-cp7pd:1"],"siid":11,"piid":1,"service":"power-consumption","name":"power-consumption","format":"float","unit":"","kind":"energy","divisor":1},
+    {"model":"wiing.plug.wye802","specs":["urn:miot-spec-v2:device:outlet:0000A002:wiing-wye802:1:0000D0CC"],"siid":5,"piid":2,"service":"power-waste","name":"electric-power","format":"uint16","unit":"Wh","kind":"power"},
+    {"model":"hey.relay.h100","specs":["urn:miot-spec-v2:device:relay:0000A03D:hey-h100:1"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"","kind":"energy","divisor":100},
+    {"model":"hey.relay.h100","specs":["urn:miot-spec-v2:device:relay:0000A03D:hey-h100:1"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":1000},
+    {"model":"lxzn.switch.cbcsmj","specs":["urn:miot-spec-v2:device:switch:0000A003:lxzn-cbcsmj:1:0000D00D"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"kWh","kind":"energy","divisor":100},
+    {"model":"lxzn.switch.cbcsmj","specs":["urn:miot-spec-v2:device:switch:0000A003:lxzn-cbcsmj:1:0000D00D"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":1000},
+    {"model":"lxzn.switch.cbcsmj","specs":["urn:miot-spec-v2:device:switch:0000A003:lxzn-cbcsmj:1:0000D00D"],"siid":3,"piid":3,"service":"power-consumption","name":"voltage","format":"uint32","unit":"","kind":"voltage","divisor":10},
+    {"model":"lxzn.valve.02","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:lxzn-02:1:0000C833"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"","kind":"energy","divisor":100},
+    {"model":"lxzn.valve.02","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:lxzn-02:1:0000C833"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":1000},
+    {"model":"lxzn.valve.02","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:lxzn-02:1:0000C833"],"siid":3,"piid":3,"service":"power-consumption","name":"voltage","format":"uint32","unit":"","kind":"voltage","divisor":10},
+    {"model":"sanmei.valve.s1","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:sanmei-s1:1"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"","kind":"energy","divisor":100},
+    {"model":"sanmei.valve.s1","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:sanmei-s1:1"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":100},
+    {"model":"sanmei.valve.s1","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:sanmei-s1:1"],"siid":3,"piid":3,"service":"power-consumption","name":"voltage","format":"uint32","unit":"","kind":"voltage","divisor":10},
+    {"model":"ykcn.valve.cbcs","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:ykcn-cbcs:1:0000C833"],"siid":3,"piid":1,"service":"power-consumption","name":"power-consumption","format":"uint32","unit":"kWh","kind":"energy","divisor":100},
+    {"model":"ykcn.valve.cbcs","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:ykcn-cbcs:1:0000C833"],"siid":3,"piid":2,"service":"power-consumption","name":"electric-current","format":"uint32","unit":"","kind":"current","divisor":1000},
+    {"model":"ykcn.valve.cbcs","specs":["urn:miot-spec-v2:device:electronic-valve:0000A0A7:ykcn-cbcs:1:0000C833"],"siid":3,"piid":3,"service":"power-consumption","name":"voltage","format":"uint32","unit":"","kind":"voltage","divisor":10}
+  ]
+}

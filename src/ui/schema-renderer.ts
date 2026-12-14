@@ -1,91 +1,112 @@
 import type { Action, DevicePanel, Property, Service } from '../types';
 import { customIconUrl, propertyShapeReason, resolveComponentProperty, type ComponentNode, type PanelDocument } from '../ui-schema';
-import { renderControl, type ControlEnvironment } from './controls';
-import { element } from './dom';
-import {sensorStatusLabel} from '../sensor-status';
-import {deviceChoiceLabel,devicePropertyLabel,deviceServiceLabel} from '../device-labels';
-import {sensorReadingVisible} from '../sensor-presentation';
-import {capabilityCategory} from '../device-capabilities';
-import {propertyReading} from '../panel-layout';
+import type {ControlEnvironment} from './controls';
+import {element} from './dom';
+import {devicePropertyLabel,deviceServiceLabel} from '../device-labels';
+import {dailyActionLabel,dailyPanel} from '../daily-scope';
+import {resolveDeviceCapabilities} from '../device-capabilities';
+import {cardStack} from '../ui-kit/layout/detail';
+import {standardControl,standardShortcut,shortcutCard} from './standard-controls';
 
 export interface SchemaRendererEnvironment extends ControlEnvironment {
   panel: DevicePanel;
   /** Render a supported shortcut; actions with inputs belong to dedicated device pages. */
-  action?: (action: Action, service: Service) => HTMLElement | undefined;
+  action?: (action: Action) => void;
   /** Existing explicit property input/confirmation view, e.g. write-only values. */
   propertyEditor?: (property: Property, service: Service, label: string) => HTMLElement;
   /** Dedicated visual integrations are registered locally, never by cloud script. */
   adapters?: Readonly<Record<string, (node: ComponentNode) => HTMLElement | undefined>>;
 }
 
-const unavailable = (label: string, reason: string): HTMLElement => {
-  const view = element('section', 'native-card reading-card', element('h3', '', label));
-  view.setAttribute('aria-description', reason); view.setAttribute('aria-disabled', 'true');
-  return view;
-};
+export function renderPanelDocument(document:PanelDocument,env:SchemaRendererEnvironment):HTMLElement {
+  const view=cardStack('schema-panel');
+  view.dataset.schemaSource=document.source;
+  const {panel,device}=env;
+  if(document.did!==device.did||document.model!==device.model||panel.did!==document.did||
+     panel.model!==document.model||panel.unsupportedReason)return view;
 
-function renderStatus(property: Property, label: string, unit: string | undefined, env: SchemaRendererEnvironment): HTMLElement {
-  const serviceName=env.panel.services.find(s=>s.siid===property.siid)?.name;
-  const view = renderControl({ name: 'Status', props: { property, label, unit, serviceName } }, env);
-  const currentValue=propertyReading(property).value;
-  if(view.dataset.readingSource!=='missing'){
-    const status=sensorStatusLabel(serviceName,property,currentValue);
-    const output=view.querySelector('.reading-value');
-    if(status&&output){output.textContent=status;view.dataset.valueKind='text';}
+  // Recheck the live descriptor and the daily scope even for cached layouts.
+  // Address uniqueness is checked before filtering away unsupported services.
+  const allowed=dailyPanel(panel);
+  const capabilities=resolveDeviceCapabilities(panel);
+  const seen=new Set<string>();
+  function renderItems(parent:HTMLElement,items:ComponentNode[]){
+    let shortcuts:HTMLElement[]=[];
+    const flush=()=>{if(shortcuts.length)parent.append(shortcutCard(shortcuts));shortcuts=[];};
+    for(const node of items){
+      if(node.name==='Action'){
+        const {siid,aiid}=node.props;
+        const key='action:'+siid+'.'+aiid;
+        const owners=panel.services.filter(service=>service.siid===siid);
+        if(!env.action||owners.length!==1||seen.has(key)||
+          !allowed.services.some(s=>s.siid===siid&&s.actions.some(a=>a.aiid===aiid)))continue;
+        const service=owners[0],action=service.actions.find(a=>a.aiid===aiid);
+        const label=action&&dailyActionLabel(capabilities.category??undefined,service,action);
+        const button=action&&label&&standardShortcut(service,action,label,env,env.action);
+        if(button){seen.add(key);shortcuts.push(button);}
+        continue;
+      }
+      flush();
+      if(node.name==='Container'){
+        const section=cardStack('service-section');
+        renderItems(section,node.items);
+        if(!section.childElementCount)continue;
+        if(node.props.label){
+          const service=panel.services.find(s=>node.key==='service:'+s.siid);
+          const title=/[\u3400-\u9fff]/.test(node.props.label)?node.props.label:service?deviceServiceLabel(service):'设备功能';
+          section.prepend(element('h3','device-section-title',title));
+        }
+        parent.append(section);
+        continue;
+      }
+      if(node.name==='Adapter'){
+        const item=env.adapters?.[node.props.adapter]?.(node);
+        if(item)parent.append(item);
+        continue;
+      }
+      const current=resolveComponentProperty(panel,node.props.binding);
+      if(!current||!resolveComponentProperty(allowed,node.props.binding))continue;
+      const {siid,piid}=current,key=siid+'.'+piid;
+      if(seen.has(key))continue;
+      const service=panel.services.find(s=>s.siid===siid)!;
+      const binding=capabilities.properties.find(p=>p.siid===siid&&p.piid===piid);
+      const label=devicePropertyLabel(current,node.props.label);
+      const labels=node.props.choiceLabels;
+      const property=labels&&current.valueList?{...current,valueList:current.valueList.map(choice=>({
+        ...choice,localizedDescription:labels.find(item=>item.value===choice.value)?.label??choice.localizedDescription
+      }))}:current;
+      const passive=node.name==='Status'||binding?.kind==='reading'||!property.access.includes('write')||!!propertyShapeReason(property);
+      let item:HTMLElement|undefined;
+      if(!passive&&node.name==='PropertyEditor'){
+        // Motion commands use the original wire choices, feedback and interlocks.
+        if(binding?.kind==='command'){
+          item=standardControl({panel,service:service.name,property:current,label,kind:'command'},env);
+        }else if(!property.access.includes('read')||!(property.format==='bool'||property.valueList||property.valueRange)){
+          item=env.propertyEditor?.(property,service,label);
+        }
+      }else{
+        const shape=property.format==='bool'?'Power':property.valueRange?'Slider':property.valueList?'Selector':undefined;
+        const kind=passive||node.name!==shape?'reading':binding?.kind??(shape==='Power'?
+          property.name==='on'?'power':'toggle':shape==='Slider'?'range':'enum');
+        if(kind==='command')continue;
+        item=standardControl({panel,service:service.name,property,label,kind,
+          primaryPower:kind==='power'&&capabilities.properties.filter(p=>p.kind==='power').length<=1},env);
+      }
+      if(!item)continue;
+      const imageUrl=node.name==='Power'&&customIconUrl(node.props.iconUrl);
+      const existing=item.querySelector('.native-power > .icon');
+      if(imageUrl&&existing){
+        const image=element('img','schema-control-icon');
+        image.referrerPolicy='no-referrer';image.alt='';
+        image.addEventListener('error',()=>image.replaceWith(existing),{once:true});
+        existing.replaceWith(image);image.src=imageUrl;
+      }
+      seen.add(key);
+      item.dataset.schemaKey=node.key;
+      parent.append(item);
+    }
+    flush();
   }
-  if (property.valueList && view.dataset.readingSource !== 'missing') {
-    const choice = property.valueList.find(item => JSON.stringify(item.value) === JSON.stringify(currentValue));
-    const output = view.querySelector('.reading-value');
-    if (choice && output) { output.textContent = deviceChoiceLabel(choice.description,undefined,['status','fault'].includes(property.name)?'state':undefined); view.dataset.valueKind = 'text'; }
-  }
-  return view;
-}
-
-function renderNode(node: ComponentNode, env: SchemaRendererEnvironment): HTMLElement | undefined {
-  if (node.name === 'Container') {const service=env.panel.services.find(s=>node.key===`service:${s.siid}`),children=node.items.map(item=>renderNode(item,env)).filter((item):item is HTMLElement=>!!item);if(!children.length)return undefined;return element('section', node.items.length&&node.items.every(item=>item.name==='Action')?'service-section daily-actions':'service-section', node.props.label ? element('h3', '', /[\u3400-\u9fff]/.test(node.props.label)?node.props.label:service?deviceServiceLabel(service):'设备功能') : null, ...children);}
-  if (node.name === 'Adapter') return env.adapters?.[node.props.adapter]?.(node);
-  if (node.name === 'Action') {
-    const matches = env.panel.services.filter(service => service.siid === node.props.siid).flatMap(service => service.actions.filter(action => action.siid === node.props.siid && action.aiid === node.props.aiid).map(action => ({ service, action })));
-    if (matches.length !== 1) return undefined;
-    const { action, service } = matches[0];
-    if (action.in.length || action.unsupportedReason) return undefined;
-    return env.action?.(action, service);
-  }
-  const current = resolveComponentProperty(env.panel, node.props.binding);
-  if (!current) return undefined;
-  const service=env.panel.services.find(s=>s.siid===current.siid);
-  if(service&&!sensorReadingVisible(capabilityCategory(env.panel.specType),service.name,current.name))return undefined;
-  const choiceLabels = node.props.choiceLabels;
-  const property = choiceLabels && current.valueList ? { ...current, valueList: current.valueList.map(choice => ({ ...choice, description: choiceLabels.find(item => JSON.stringify(item.value) === JSON.stringify(choice.value))?.label ?? choice.description })) } : current;
-  if (node.name === 'PropertyEditor') {
-    const service = env.panel.services.find(service => service.siid === property.siid);
-    return service ? env.propertyEditor?.(property, service, node.props.label) ?? unavailable(node.props.label, '此属性需要显式输入及确认适配。') : undefined;
-  }
-  const label = devicePropertyLabel(property,node.props.label);
-  // Layout resources may be cached; values/permissions always resolve anew.
-  // If the model shape changed since compilation, downgrade the stale control.
-  if (node.name !== 'Status' && (propertyShapeReason(property) || !property.access.includes('read') || !property.access.includes('write'))) return property.access.includes('read') ? renderStatus(property, label, node.props.unit, env) : unavailable(label, '属性定义或权限已变更，请刷新页面。');
-  const view = node.name === 'Power' ? renderControl({ name: 'Power', props: { property, label } }, env)
-    : node.name === 'Slider' ? renderControl({ name: 'Slider', props: { property, label, unit: node.props.unit } }, env)
-    : node.name === 'Selector' ? renderControl({ name: 'Selector', props: { property, label } }, env)
-    : renderStatus(property, label, node.props.unit, env);
-  const imageUrl = customIconUrl(node.props.iconUrl);
-  if (imageUrl && node.name === 'Power') {
-    const image = element('img', 'schema-control-icon'); image.src = imageUrl; image.alt = '';  image.referrerPolicy = 'no-referrer';
-    const existing = view.querySelector('.native-power > .icon');
-    image.addEventListener('error', () => existing ? image.replaceWith(existing) : image.remove(), { once: true });
-    if (existing) existing.replaceWith(image); else view.prepend(image);
-  }
-  view.dataset.schemaKey = node.key;
-  return view;
-}
-
-export function renderPanelDocument(document: PanelDocument, env: SchemaRendererEnvironment): HTMLElement {
-  const view = element('div', 'schema-panel');
-  view.dataset.schemaSource = document.source;
-  if (document.did !== env.device.did || document.model !== env.device.model || env.panel.did !== document.did || env.panel.model !== document.model || env.panel.unsupportedReason) {
-    view.setAttribute('aria-description', '页面模型与当前设备不匹配，已停止渲染。'); return view;
-  }
-  for (const node of document.items) { const item = renderNode(node, env); if (item) view.append(item); }
+  renderItems(view,document.items);
   return view;
 }

@@ -2,7 +2,7 @@
 //! Config and Spec are public metadata; device values never enter that cache.
 //! APK evidence and deliberate unsupported cases: research/home-quick-control-apk.md.
 use crate::{
-    cloud::Cloud,
+    cloud::{Cloud, CompatibleRead},
     error::{AppError, Result},
     models::{epoch_secs, id, Device, DevicePanel, Property, Service},
     spec::SpecRepository,
@@ -460,9 +460,11 @@ impl HomeCardRepository {
     pub async fn prepare_write(
         &self,
         cloud: &Cloud,
+        home: &str,
         specs: &SpecRepository,
         device: &Device,
         intent: &str,
+        confirm_only: bool,
     ) -> Result<HomeCardWrite> {
         if (device.hidden_on_home && !device.split_display_available) || !device.online {
             return Err(AppError::new("offline", "设备离线或不在首页中。", false));
@@ -478,15 +480,16 @@ impl HomeCardRepository {
         let plan = compile_device(specs, &config, device)
             .await?
             .ok_or_else(|| AppError::new("unsupported", "此设备没有可用的首页快捷控制。", false))?;
-        let values = read_plans(cloud, std::slice::from_ref(&plan)).await?;
-        let card = describe(&plan, &values);
-        if !card.enabled {
-            return Err(AppError::new(
-                "unavailable",
-                card.reason
-                    .unwrap_or_else(|| "当前不能使用快捷控制。".into()),
-                false,
-            ));
+        if !confirm_only {
+            let values = Box::pin(read_plans(cloud, home, std::slice::from_ref(&plan))).await?;
+            let card = describe(&plan, &values);
+            if !card.enabled {
+                return Err(AppError::new(
+                    "unavailable",
+                    card.reason.unwrap_or_else(|| "当前不能使用快捷控制。".into()),
+                    false,
+                ));
+            }
         }
         let value = if plan.kind == "power" {
             let desired = match intent {
@@ -899,7 +902,7 @@ fn cleaner_battery(panel: &DevicePanel) -> Option<&Property> {
                 && s.properties.iter().filter(|other| other.piid == p.piid).count() == 1))
             .filter(|p| p.unsupported_reason.is_none() && p.access.iter().any(|a| a == "read")
                 && matches!(p.format.as_str(), "uint8"|"uint16"|"uint32"|"int8"|"int16"|"int32"|"float"|"double")
-                && (p.unit.as_deref() == Some("percentage") || p.value_range.as_deref().is_some_and(|r| r.starts_with(&[0.,100.]))));
+                && (matches!(p.unit.as_deref(), Some("percentage"|"percent"|"%"))));
         if let Some(p) = matches.next() { return matches.next().is_none().then_some(p); }
     }
     None
@@ -1128,10 +1131,16 @@ type Values = HashMap<(String, u32, u32), Value>;
 fn key(device: &Device, property: &Property) -> (String, u32, u32) {
     (device.control_did().into(), property.siid, property.piid)
 }
-async fn read_plans(cloud: &Cloud, plans: &[CardPlan]) -> Result<Values> {
+fn compatible_plan_reads(plan: &CardPlan) -> Vec<CompatibleRead> {
+    std::iter::once(&plan.primary).chain(plan.dependencies.iter().map(|dependency| &dependency.property))
+        .filter_map(|property| CompatibleRead::for_device(&plan.device, &plan.urn, property)).collect()
+}
+
+async fn read_plans(cloud: &Cloud, home: &str, plans: &[CardPlan]) -> Result<Values> {
     let (seen, params) = plan_read_params(plans);
     if params.is_empty() { return Ok(Values::new()); }
-    match cloud.read(params).await {
+    let compatible = plans.iter().flat_map(compatible_plan_reads).collect();
+    match cloud.read_card_preflight(home, params, compatible).await {
         Ok(rows) => Ok(plan_values(&seen, &rows)),
         Err(error) if error.kind == "authExpired" => Err(error),
         Err(_) => Ok(Values::new()),

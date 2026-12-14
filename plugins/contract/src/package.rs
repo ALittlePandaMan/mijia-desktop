@@ -219,12 +219,12 @@ pub struct NumericRange {
     pub step: i32,
 }
 impl NumericRange {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.min <= self.max
             && self.step > 0
             && (i64::from(self.max) - i64::from(self.min)) % i64::from(self.step) == 0
     }
-    fn contains(&self, n: i64) -> bool {
+    pub fn contains(&self, n: i64) -> bool {
         (i64::from(self.min)..=i64::from(self.max)).contains(&n)
             && (n - i64::from(self.min)) % i64::from(self.step) == 0
     }
@@ -306,6 +306,8 @@ pub struct Control {
     pub minimum_control: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum_control: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_range: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric: Option<crate::automation::Metric>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -385,6 +387,8 @@ impl Control {
         }) || (self.is_host_reading() && self.kind != Kind::Reading)
             || (self.host_info.is_some() && (self.metric.is_some() || self.unit.is_some()))
             || (self.kind != Kind::Range && (self.minimum_control.is_some() || self.maximum_control.is_some()))
+            || self.live_range && (self.kind != Kind::Range || self.ranges.len() != 1
+                || self.minimum_control.is_some() || self.maximum_control.is_some() || self.local_default.is_some())
             || (self.kind == Kind::Curve) != self.curve.is_some()
             || (self.kind == Kind::Palette) != self.palette.is_some()
             || self.curve.as_ref().is_some_and(|curve| !curve.valid())
@@ -492,7 +496,7 @@ impl Manifest {
                 "manifest.json 的 id、name、version、description 或 devices 无效。",
             ));
         }
-        self.extensions.validate(self)?;
+        self.extensions.validate_for_host(self, &host)?;
         let mut models = HashSet::new();
         let mut selectors = Vec::<(&Selector, Option<&str>)>::new();
         let mut bluetooth_names = HashSet::new();
@@ -727,6 +731,7 @@ pub enum Step {
         #[serde(default)]
         options: Option<Vec<i32>>,
     },
+    RangeValue { value: i32, min: i32, max: i32, step: i32 },
     ScopedValue {
         value: Value,
         #[serde(default)]
@@ -873,6 +878,68 @@ mod tests {
             let mut incompatible = data.clone();
             incompatible["devices"][0]["controls"][0][key] = value;
             assert!(Package::read_manifest(&serde_json::to_vec(&incompatible).unwrap(), None).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn header_battery_requires_distinct_readings_and_a_compatible_client() {
+        let mut data = manifest(0xff00, 1);
+        data["host"] = json!(">=0.1.6");
+        data["devices"][0]["controls"] = json!([
+            {"id":"level","label":"Battery","kind":"reading","unit":"%"},
+            {"id":"charging","label":"Charging","kind":"reading"},
+            {"id":"power","label":"Power","kind":"switch"}
+        ]);
+        data["extensions"]["views"] = json!({"controller":{
+            "summary":["level","charging","power"],
+            "productHeader":{"metrics":[],"status":[],"icons":{},"battery":{"level":"level","charging":"charging","hideWhenUnavailable":true}}
+        }});
+        let parse = |raw: &Value| Package::read_manifest(raw.to_string().as_bytes(), None);
+        assert!(parse(&data).is_ok());
+
+        let mut old = data.clone();
+        old["host"] = json!(">=0.1.5");
+        assert!(parse(&old).unwrap_err().message.contains("0.1.6"));
+
+        for charging in ["level", "power", "unknown"] {
+            let mut invalid = data.clone();
+            invalid["extensions"]["views"]["controller"]["productHeader"]["battery"]["charging"] = json!(charging);
+            assert!(parse(&invalid).unwrap_err().message.contains("productHeader.battery"));
+        }
+    }
+
+    #[test]
+    fn extended_views_and_ranges_respect_declared_and_running_host_versions() {
+        let current = semver::Version::new(0, 1, 6);
+        let previous = semver::Version::new(0, 1, 5);
+        let mut data = manifest(0xff00, 1);
+        data["devices"][0]["controls"] = json!([
+            {"id":"power","label":"Power","kind":"switch"},
+            {"id":"level","label":"Level","kind":"range","ranges":[{"min":0,"max":100,"step":5}]},
+            {"id":"temp","label":"Temperature","kind":"reading"}
+        ]);
+        let parse = |data: &Value, version: &semver::Version|
+            Package::read_manifest(data.to_string().as_bytes(), Some(version));
+        let view = |item: Value| json!({"sections":[{"items":[item]}]});
+        let single = view(json!({"kind":"range","controls":["level"],"headerSwitch":"power"}));
+        data["extensions"]["views"]["controller"] = single;
+        assert!(parse(&data, &previous).is_ok());
+        for (extra, live) in [
+            (json!({"image":"assets/device.png","artworkSize":"wide"}), false),
+            (view(json!({"kind":"readingSummary","title":"Status","controls":["temp"]})), false),
+            (view(json!({"kind":"range","controls":["level"],"headerSwitch":["power"]})), false),
+            (view(json!({"kind":"range","controls":["level"],"requiresReading":true})), false),
+            (json!({}), true),
+        ] {
+            data["devices"][0]["controls"][1]["liveRange"] = json!(live);
+            data["extensions"]["views"]["controller"] = extra;
+            data["host"] = json!(">=0.1.5");
+            assert!(parse(&data, &current).unwrap_err().message.contains("0.1.6"));
+            data["host"] = json!(">=0.1.6");
+            parse(&data, &current).unwrap();
+            assert_eq!(parse(&data, &previous).unwrap_err().kind, "pluginHostVersion");
+            data["host"] = json!(">=0.1.7");
+            assert_eq!(parse(&data, &current).unwrap_err().kind, "pluginHostVersion");
         }
     }
 

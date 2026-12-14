@@ -44,6 +44,8 @@ pub struct RuntimeSnapshot {
     pub phase_label: Option<String>,
     pub remaining_minutes: Option<u32>,
     pub reservation_minutes: Option<u32>,
+    #[serde(default)]
+    pub reservation_start: bool,
     pub weighing: bool,
     pub has_drying: bool,
     pub cleaning: bool,
@@ -297,12 +299,7 @@ pub(crate) fn state_label(description: &str) -> Option<(&'static str, Option<&'s
 }
 
 fn read_minutes(p: &Property) -> Option<u32> {
-    let value = u32::try_from(live_value(p)?.as_u64()?).ok()?;
-    match p.unit.as_deref()? {
-        "minutes" => Some(value),
-        "seconds" => Some(value.div_ceil(60)),
-        _ => None,
-    }
+    crate::reading_units::minutes(p, live_value(p)?)
 }
 
 fn standard_controls(
@@ -451,6 +448,14 @@ fn snapshot_service(panel:&DevicePanel,service:&Service,status:&Property,drum:bo
         });
     let stage=drum.then(||service_property(service,"run-status").and_then(choice).map(str::to_ascii_lowercase)).flatten();
     let phase=stage.as_deref().filter(|name|*name!="not run").map(label).filter(|s|s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))).or(phase);
+    let reservation = service_property(service, "reservation-wash-status").and_then(choice);
+    let reservation_start = reservation.is_some_and(|v| v.eq_ignore_ascii_case("Start Wash"));
+    let reservation_minutes = if reservation_start
+        || reservation.is_some_and(|v| v.eq_ignore_ascii_case("Finish Wash"))
+        || drum && !service.properties.iter().any(|p| p.name == "reservation-wash-status")
+    {
+        service_property(service, "reservation-left-time").and_then(read_minutes)
+    } else { None };
     let mut controls=standard_controls(panel,service,status,state);
     if drum {
         for control in &mut controls {
@@ -466,7 +471,8 @@ fn snapshot_service(panel:&DevicePanel,service:&Service,status:&Property,drum:bo
         stage: stage.clone(),
         phase_label: phase.map(str::to_owned),
         remaining_minutes: remaining,
-        reservation_minutes: drum.then(||service_property(service,"reservation-left-time").and_then(read_minutes)).flatten(),
+        reservation_minutes,
+        reservation_start,
         weighing: phase == Some("称重"),
         has_drying: stage.as_deref().is_some_and(|stage|stage.contains("drying")),
         cleaning: false,
@@ -631,11 +637,12 @@ pub fn snapshot(panel: &DevicePanel) -> Option<RuntimeSnapshot> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
         remaining_minutes: if cleaning {
-            number(panel, "dryer-channel-clean", "clean-lefttime")
+            property(panel, "dryer-channel-clean", "clean-lefttime").and_then(read_minutes)
         } else {
-            number(panel, "washer", "left-time")
+            property(panel, "washer", "left-time").and_then(read_minutes)
         },
-        reservation_minutes: number(panel, "washer", "reservation-left-time"),
+        reservation_minutes: property(panel, "washer", "reservation-left-time").and_then(read_minutes),
+        reservation_start: false,
         weighing: stage.as_deref() == Some("weighing")
             && meaning(panel, "mode").as_deref() == Some("smart"),
         has_drying: phases.iter().any(|(_, s)| s == "drying"),

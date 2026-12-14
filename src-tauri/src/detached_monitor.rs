@@ -18,6 +18,7 @@ pub(crate) struct Viewer {
     home_id: Option<String>,
     account_epoch: u64,
     pub(crate) order_home: tokio::sync::Mutex<OrderHome>,
+    manual_first_open: AtomicBool,
     alive: Arc<AtomicBool>,
     state: Arc<AppState>,
 }
@@ -53,6 +54,10 @@ async fn read_order_catalog(
 }
 
 impl Viewer {
+    pub(crate) fn take_manual_first_open(&self) -> bool {
+        self.manual_first_open.swap(false, Ordering::AcqRel)
+    }
+
     pub(crate) fn allows_order_home(&self, generation: u64, order: &OrderHome, requested: Option<&str>) -> bool {
         self.account_epoch == generation && self.alive.load(Ordering::Acquire)
             && order_scope_allowed(self.home_id.as_deref(), order.confirmed.as_ref().map(|id| id.as_deref()), requested)
@@ -193,6 +198,7 @@ impl DetachedMonitor {
             home_id,
             account_epoch,
             order_home: Default::default(),
+            manual_first_open: AtomicBool::new(startup_ticket.is_none()),
             alive,
             state: Arc::new(state),
         });

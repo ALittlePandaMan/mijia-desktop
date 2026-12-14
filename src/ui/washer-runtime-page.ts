@@ -29,7 +29,7 @@ export function washerRuntimeFrame(p:{title:string;kind:'washer'|'dryer'|'dishwa
  hero.append(runtimeIcon(s?.state??'unknown'),element('h3','',status??'状态暂未确认'));
  const desc=element('p','washer-runtime-description');
  if(s?.weighing&&['busy','paused'].includes(s.state))desc.append('自动称重');
- else if(s?.state==='delay'){const finish=washerRuntimeFinish(s,p.readAt);if(finish)desc.append('预计',element('strong','',finish),finishText);}
+ else if(s?.state==='delay'){const finish=washerRuntimeFinish(s,p.readAt);if(finish)desc.append('预计',element('strong','',finish),s.reservationStart?'开始洗护':finishText);}
  else if(s?.state==='completed')desc.append(cycle?'':dryer?'烘干已完成，请及时取出衣物':s.hasDrying?'洗烘已完成，请及时取出衣物':'洗涤已完成，请及时晾晒');
  else if(s&&['busy','paused'].includes(s.state)&&s.remainingMinutes!==null){desc.append(`剩余${s.remainingMinutes}分钟`);const finish=washerRuntimeFinish(s,p.readAt);if(finish)desc.append('，预计',element('strong','',finish),finishText);}
  hero.append(desc);scroll.append(hero);

@@ -1,29 +1,31 @@
+import {validReading} from '../reading-units';
 import {notice,type Notice} from './notice';
 /** Shared desktop presentation. No account, IPC, or transport imports.
  * The host binds existing desktop behavior or an isolated browser simulation. */
 import type {Device,DevicePanel,Property,Json,DeviceContext,HomeSnapshot,SensorHistory,AppError,EnergyReport} from '../types';
 import {button,element} from './dom';
 import type {IconName} from '../icons';
-import {booleanValue,numericValue,findProperty,isReadableValue,climateBindings,climateChoiceIndex,climateChoiceLabel,fanModeLabel,lightGroupCounts,splitChildren,switchServices,panelLayout} from '../panel-layout';
-import {capabilityCategory} from '../device-capabilities';
+import {booleanValue,numericValue,findProperty,isReadableValue,propertyReading,climateBindings,climateChoiceLabel,fanModeLabel,fanSpeedLabel,lightGroupCounts,splitChildren,switchServices,panelLayout} from '../panel-layout';
 import {missingReadingText,normalizeError,reportedValueText,sameContext} from '../logic';
 import {deviceChoiceLabel,deviceServiceLabel,deviceUnit} from '../device-labels';
-import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,type SimpleClimateCategory} from '../environment-controls';
-import {historyExtremes,sensorHistorySlots} from '../history';
+import {airPurifierBindings,fanDetailBindings,simpleClimateBindings,type SimpleClimateCategory} from '../environment-controls';
+import {sensorHistorySlots} from '../history';
 import {historyChart,sensorHistoryEntry} from './history-chart';
 import {deviceLoading} from './device-loading';
 import {productHeader} from './product-header';
 import {switchPolicy} from '../switch-mode';
 import {renderLightColor} from './light-color';
 import {lightColorTab,lightTint,rgbValue,type LightColorTab} from '../light-color';
-import {fanLightPower,lightChannelBindings} from '../light-bindings';
-import {climateMeter,energySupported} from '../energy';
+import {fanLightPower,lightChannelBindings,lightPowerWithoutReading} from '../light-bindings';
+import {hasMeter,detailEnergySelection} from '../energy';
 import {energyEntrance} from './energy-page';
 import type {ControlNode,StatusProps} from './controls';
 import {powerCardRow} from './power-button';
 import {sensorDetailReadings} from '../sensor-presentation';
 import {deviceUnavailablePage} from './device-unavailable';
 import {fanSwingControl} from './swing-control';
+import {airConditionerChoices,airConditionerFanControl,airConditionerPower,targetTemperatureControl} from './air-conditioner-controls';
+import {cardStack,controlRegion} from '../ui-kit/layout/detail';
 export interface DevicePresenterHost {
  panel?:DevicePanel;context?:DeviceContext;panelEpoch:number;controlBusy:boolean;panelIsCached:boolean;panelNotice?:Notice;
  snapshot?:HomeSnapshot;linkedPanels:ReadonlyMap<string,DevicePanel>;linkedErrors?:ReadonlyMap<string,string>;
@@ -32,7 +34,6 @@ export interface DevicePresenterHost {
  control:(node:ControlNode,device:Device)=>HTMLElement;
  deviceArtwork:(device:Device,className?:string,switchCount?:number,product?:boolean)=>HTMLElement;
  nativeSlider:(p:Property,label:string,unit:string,device:Device,disabled:boolean,theme:string)=>HTMLElement;
- nativeTemperatureControl:(p:Property|undefined,device:Device,disabled:boolean)=>HTMLElement;
  nativeClimateChoices:(p:Property|undefined,title:string,device:Device,disabled:boolean)=>HTMLElement;
  lightTab?:(siid:number)=>LightColorTab|undefined; selectLightTab?:(siid:number,tab:LightColorTab)=>void;
  render:(preserve?:boolean)=>void;
@@ -78,7 +79,11 @@ function renderLightChannel(this:DevicePresenterHost,view:HTMLElement,device:Dev
     if(group)view.append(lightGroupPowerRow(on,node=>this.control(node,device)));
     else{
       const items:ControlNode[]=[];
-      if(on)items.push({name:'Power',props:{property:on,label:'电源',openLabel:rgb?'开灯':'开启',closeLabel:rgb?'关灯':'关闭',className:rgb?'yeelight-power':undefined}});
+      if(on){
+        // Previous observations can suggest an explicit command, never a current state.
+        const unreadTarget=lightPowerWithoutReading(this.panel,on)?propertyReading(on).value!==true:undefined;
+        items.push({name:'Power',props:{property:on,label:'开启',openLabel:'开启',closeLabel:'关闭',unreadTarget,className:rgb?'yeelight-power':undefined}});
+      }
       if(fan)items.push({name:'Power',props:{property:fan,label:'风扇',glyph:'fan',openLabel:'开启风扇',closeLabel:'关闭风扇',className:'light-fan-power'}});
       if(items.length)view.append(this.control({name:'Container',props:{className:'light-power-row detail-power-row'},items},device));
     }
@@ -103,38 +108,65 @@ function renderLightChannel(this:DevicePresenterHost,view:HTMLElement,device:Dev
       view.append(renderLightColor({property:color,temperature,mode,tab,heading:'temperature-only',disabledReason,
         selectTab:next=>{if(current()){tab=next;this.selectLightTab?.(service.siid,next);tint();}},preview:(p,value)=>{if(current())tint(p,value);}},env));
     }else if(temperature)view.append(this.nativeSlider(temperature,'色温','K',device,off,'temperature'));
+
   }
 
-function appendClimateMeter(host: DevicePresenterHost, view: HTMLElement, device: Device): void {
-  if (!climateMeter(device, host.panel)) return;
-  const hasHistory = energySupported(device, host.panel);
-  view.append(energyEntrance(host.energyData, host.panel,
-    hasHistory,
-    hasHistory && host.energyLoading, !hasHistory));
+function appendMeter(host: DevicePresenterHost, view: HTMLElement, device: Device): void {
+  if (!hasMeter(device, host.panel)) return;
+  const history = !!detailEnergySelection(device,host.panel);
+  view.append(energyEntrance(host.energyData,host.panel,history,history && host.energyLoading));
+  if (history && host.energyError) {
+    const warning = notice({tone:'warning',title:host.energyError.message});
+    warning.classList.add('outlet-energy-warning');
+    view.append(warning);
+  }
 }
 
 export function renderAirConditionerPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const core=climateBindings(this.panel,undefined,device.controlServiceId);
     const {on,mode,target,fan,indoor,horizontal,vertical}=core??{};
     const state = booleanValue(on);
+    const locked = state !== true;
     const value = numericValue(target);
-    const view = element('div', `air-conditioner-content${state !== true ? ' device-is-off' : ''}`);
-    const status = state === undefined ? undefined : state ? '开机' : '关机';
-    const indoorValue = numericValue(indoor);
-    const hero = element('div', 'air-conditioner-hero',
-      target ? element('div', 'air-conditioner-temperature', element('strong', value === undefined ? 'reading-unavailable' : '', String(value ?? missingReadingText)), value === undefined ? null : element('span', '', '℃')) : null,
-      status ? element('p', '', status) : null,
-      indoor ? element('p', '', '室内温度 ', indoorValue === undefined ? element('span', 'reading-unavailable', missingReadingText) : `${indoorValue}℃`) : null);
-    if(!core)hero.append(element('div','category-product',this.deviceArtwork(device,'',3,true)));
-    view.append(hero);
-    appendClimateMeter(this, view, device);
-    if(on)view.append(this.control({ name: 'Power', props: { property: on, label: '电源', openLabel: '开启', closeLabel: '关闭', className: 'air-conditioner-power' } }, device));
-    if(target)view.append(target.valueRange ? this.nativeTemperatureControl(target, device, state !== true) : this.nativeClimateChoices(target, '温度调节', device, state !== true));
-    if(mode?.valueList?.some(choice=>climateChoiceIndex(choice,'mode')>=0))view.append(this.nativeClimateChoices(mode, '模式', device, state !== true));
-    if(fan?.valueList?.some(choice=>climateChoiceIndex(choice,'fan')>=0))view.append(this.nativeClimateChoices(fan, '风速', device, state !== true));
-    for(const [property,label,glyph] of [[horizontal,'左右摆风','swing-horizontal'],[vertical,'上下摆风','swing-vertical']] as const){
-      if(property)view.append(this.control({name:'Power',props:{property,label,glyph,disabledReason:state!==true?'设备开启后可调节。':undefined}},device));
+    const hero = element('div', 'air-conditioner-hero');
+    const degrees = element('strong');
+    const unit = element('span', '', '℃');
+    const displayTemperature = (preview?: number) => {
+      const setting = preview ?? value;
+      degrees.textContent = String(setting ?? missingReadingText);
+      degrees.classList.toggle('reading-unavailable', setting === undefined);
+      unit.hidden = setting === undefined;
+    };
+    if (target) {
+      displayTemperature();
+      hero.append(element('div', 'air-conditioner-temperature', degrees, unit));
     }
+    if (target) hero.append(element('p', '', '目标温度'));
+    const indoorValue = device.online && !this.panelIsCached ? numericValue(indoor) : undefined;
+    if (indoor && validReading(indoor,indoorValue)) {
+      hero.append(element('p', '', `室内温度 ${indoorValue}℃`));
+    }
+    if(!core)hero.append(element('div','category-product',this.deviceArtwork(device,'',3,true)));
+    const stack = cardStack();
+    const controls: (ControlNode | undefined)[] = [
+      on && airConditionerPower(on),
+      target && (target.valueRange ? targetTemperatureControl(target, locked, '目标温度', displayTemperature) :
+        { name: 'Selector', props: { property: target, label: '目标温度', locked } }),
+      mode && airConditionerChoices(mode, 'mode', locked),
+      fan && airConditionerFanControl(fan, locked),
+      horizontal && fanSwingControl(horizontal, 'horizontal', locked),
+      vertical && fanSwingControl(vertical, 'vertical', locked),
+    ];
+    for (const node of controls) {
+      if (!node) continue;
+      const control = this.control(node, device);
+      control.classList.add('device-control-unit');
+      stack.append(control);
+    }
+    appendMeter(this, stack, device);
+    const view = controlRegion(hero.childElementCount ? hero : null, stack);
+    view.classList.add('air-conditioner-content');
+    view.classList.toggle('device-is-off', locked);
     return view;
   }
 
@@ -151,10 +183,10 @@ export function renderAirPurifierPage(this:DevicePresenterHost,device:Device):HT
   const favoriteActive=selected&&/^(favou?rite|喜爱|最爱)$/i.test(selected.description.trim());
   if(fan)controls.append(this.control({name:'Slider',props:{property:fan,label:favorite?'喜爱风速':fan.valueList?'风速档位':'风速',
     unit:deviceUnit(fan.unit)||(favorite?'档':''),theme:'fan',discrete:!!fan.valueList,
-    choiceLabel:description=>fan.valueList?.find(x=>x.description===description)?.localizedDescription??description,
+    choiceLabel:(description,choice)=>choice?.localizedDescription??description,
     locked:locked||favorite&&!favoriteActive}},device));
   if(mode)controls.append(this.control({name:'Selector',props:{property:mode,label:'模式',
-    choiceLabel:description=>mode.valueList?.find(x=>x.description===description)?.localizedDescription??deviceChoiceLabel(description),locked}},device));
+    choiceLabel:(description,choice)=>choice?.localizedDescription??deviceChoiceLabel(description),locked}},device));
   for(const [binding,label,glyph] of [[uv,'紫外净化','sun'],[anion,'负离子','leaf'],[plasma,'等离子','shield']] as const){
     if(binding)controls.append(this.control({name:'Power',props:{...binding,label,glyph,locked}},device));
   }
@@ -176,10 +208,10 @@ export function renderSimpleClimatePage(this: DevicePresenterHost,device: Device
     const discrete=!!target.valueList?.length;
     stack.append(this.control({name:'Slider',props:{property:target,label:title,unit,discrete,
       style:temperature&&!discrete?'temperature':undefined,disabledReason,
-      choiceLabel:description=>`${target.valueList?.find(option=>option.description===description)?.value??description}${unit}`}},device));
+      choiceLabel:(description,choice)=>`${choice?.value??description}${unit}`}},device));
   }
   if(mode)stack.append(this.control({name:'Selector',props:{property:mode,label:'模式',
-    choiceLabel:description=>mode.valueList?.find(option=>option.description===description)?.localizedDescription??climateChoiceLabel(description),disabledReason}},device));
+    choiceLabel:(description,choice)=>choice?.localizedDescription??climateChoiceLabel(description),disabledReason}},device));
   if(fan)stack.append(fan.valueList?.length?this.nativeClimateChoices(fan,'风速',device,disabled):
     this.nativeSlider(fan,'风速',deviceUnit(fan.unit),device,disabled,'fan'));
   view.append(element('div','category-product',this.deviceArtwork(device,'',3,true),element('h1','',device.name)),stack);
@@ -238,7 +270,7 @@ export function renderTemperatureHumidityHistory(this: DevicePresenterHost): HTM
     for (const [name, title, unit, precision] of [['temperature', '温度', '℃', 1], ['humidity', '湿度', '%', 0]] as const) {
       const channel = this.sensorHistory?.channels.find(channel => channel.name === name);
       const slots = displayedHistory[name];
-      const message = this.historyError?.message ?? channel?.error ?? (!historyExtremes(slots) ? '暂无云端记录' : undefined);
+      const message = this.historyError?.message ?? channel?.error ?? (!slots.some(slot=>slot.high!==null) ? '暂无云端记录' : undefined);
       const content=this.historyLoading&&!this.sensorHistory?deviceLoading('历史数据',true):message ? element('div', 'sensor-history-placeholder', message) : historyChart(slots, unit, precision);
       card.append(sensorHistoryEntry(title,content));
     }
@@ -263,50 +295,14 @@ export function outletChannelList(host: Pick<DevicePresenterHost,'panel'|'device
 export function renderOutletPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const view = element('div', 'outlet-page-content');
     view.append(productHeader(this.deviceArtwork(device,'',1,true),device.name,'outlet-hero'),outletChannelList(this,device));
-    if (capabilityCategory(this.panel?.specType) === 'air-condition-outlet') {
-      appendClimateMeter(this, view, device);
-      return view;
-    }
-    if(energySupported(device,this.panel)){
-      view.append(energyEntrance(this.energyData,this.panel,true,this.energyLoading));
-      if(this.energyError){
-        const warning=notice({tone:'warning',title:this.energyError.message});
-        warning.classList.add('outlet-energy-warning');
-        view.append(warning);
-      }
-      return view;
-    }
-    const power = findProperty(this.panel, ['power-consumption'], ['electric-power']);
-    const consumption = findProperty(this.panel, ['power-consumption'], ['power-consumption']);
-    if(power||consumption)view.append(energyEntrance(undefined,this.panel,false,false));
+    appendMeter(this,view,device);
     return view;
   }
 
-export function nativeTemperatureControl(this: DevicePresenterHost, property: Property | undefined, device: Device, disabledByPower: boolean): HTMLElement {
-    return this.control({ name: 'Slider', props: { property, label: '温度调节', unit: '℃', style: 'temperature', disabledReason: disabledByPower ? '空调开启后可调节温度。' : undefined } }, device);
-  }
-
 export function nativeClimateChoices(this: DevicePresenterHost, property: Property | undefined, title: string, device: Device, disabledByPower: boolean): HTMLElement {
-    const category=environmentCategory(device,this.panel);
-    if((category==='air-conditioner'||category==='air-condition-outlet')&&(title==='模式'||title==='风速')){
-      const kind=title==='模式'?'mode':'fan';
-      const labels=kind==='mode'?['制冷','制热','送风','除湿']:['低速','中速','高速','自动'];
-      const icons:IconName[]=kind==='mode'?['snowflake','sun','fan','droplet']:['fan-low','fan-medium','fan-high','refresh'];
-      const options=property?.valueList??[];
-      const order=(choice:typeof options[number])=>climateChoiceIndex(choice,kind);
-      const unique=(choice:typeof options[number])=>{
-        const rank=order(choice);
-        return rank>=0&&options.filter(option=>order(option)===rank).length===1?rank:-1;
-      };
-      const rankFor=(description:string)=>options.find(option=>option.description===description);
-      return this.control({name:'Selector',props:{property,label:title,choiceOrder:unique,
-        choiceLabel:description=>labels[order(rankFor(description)??{description,value:null})],
-        choiceIcon:description=>icons[order(rankFor(description)??{description,value:null})],
-        disabledReason:disabledByPower?'设备开启后可调节。':undefined}},device);
-    }
     const glyphs: Record<string, IconName> = { cool: 'snowflake', heat: 'sun', fan: 'fan', dry: 'droplet', low:'fan-low',medium:'fan-medium',high:'fan-high' };
     return this.control({ name: 'Selector', props: { property, label: title,
-      choiceLabel:description=>property?.valueList?.find(option=>option.description===description)?.localizedDescription??climateChoiceLabel(description),
+      choiceLabel:(description,choice)=>choice?.localizedDescription??climateChoiceLabel(description),
       choiceIcon: description => glyphs[description.toLowerCase().trim()], disabledReason: disabledByPower ? '设备开启后可调节。' : undefined } }, device);
   }
 
@@ -373,7 +369,7 @@ export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLEl
     if(!this.panel)return view;
     const {on,mode,gear,continuous,horizontal,vertical,humidity,temperature}=fanDetailBindings(device,this.panel);
     const state=booleanValue(on),disabled=!!on&&state!==true;
-    view.classList.toggle('device-is-off',disabled);
+    view.classList.toggle('device-is-off',state===false);
     const climate = element('div', 'fan-climate');
     for (const [property,label] of [[humidity,'湿度(%)'],[temperature,'室温(℃)']] as const) {
       if(property){
@@ -382,7 +378,7 @@ export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLEl
       }
     }
     const hero=element('div',`fan-hero${climate.childElementCount?'':' fan-hero-compact'}`,
-      state!==undefined?element('div','fan-big-status',state?'运行中':'关机'):null,
+      on?element('div','fan-big-status',state===undefined?missingReadingText:state?'运行中':'关机'):null,
       climate.childElementCount?climate:null);
     if(hero.childElementCount)view.append(hero);
     if(on)view.append(this.control({name:'Power',props:{property:on,label:'电源',openLabel:'开启',closeLabel:'关闭'}},device));
@@ -396,5 +392,5 @@ export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLEl
   }
 
 function nativeFanSpeed(this: DevicePresenterHost, property: Property, device: Device, disabledByPower: boolean): HTMLElement {
-    return this.control({ name: 'Slider', props: { property, label: '风速档位', theme: 'fan', discrete: true, choiceLabel: description => description.replace(/^Level\s*(\d+)$/i, '$1档'), disabledReason: disabledByPower ? '风扇开启后可调节风速。' : undefined } }, device);
+    return this.control({ name: 'Slider', props: { property, label: '风速档位', theme: 'fan', discrete: true, choiceLabel: (description,choice) => fanSpeedLabel(choice?.localizedDescription??description), disabledReason: disabledByPower ? '风扇开启后可调节风速。' : undefined } }, device);
   }

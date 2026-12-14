@@ -503,7 +503,7 @@ mod tests {
                     inner.devices = vec![device];
                 }
                 let send = |aiid| state.with_ui_control("home", 1, "fixture",
-                    Box::pin(state.run_action("home".into(), 1, "fixture".into(), 2, aiid, vec![], Some(format!("fixture-{aiid}")))));
+                    Box::pin(state.run_action("home".into(), 1, "fixture".into(), 2, aiid, vec![], Some(format!("fixture-{aiid}")), None)));
                 let confirm = |expected: &str| Box::pin(state.confirm_washer_runtime(
                     "home".into(), 1, "fixture".into(), Some(expected.into()),
                     Some(if expected == "paused" {"fixture-1"} else {"fixture-2"}.into())));

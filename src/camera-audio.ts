@@ -173,9 +173,10 @@ export class CameraAudio{
   this.finishFirstOutput?.();
   played();
  }
- async startMicrophone(rate:number,send:(pcm:string)=>Promise<void>,failed:(message:string)=>void,codec='opus',activity?:(speaking:boolean)=>void):Promise<void>{
+ async startMicrophone(rate:number,send:(pcm:string)=>Promise<void>,failed:(message:string)=>void,codec='opus',activity?:(speaking:boolean)=>void,frameDurationMs?:number):Promise<void>{
   this.stopMicrophone();const epoch=this.epoch;
-  const codecs=window as unknown as AudioCodecs,config={codec:'opus',sampleRate:rate,numberOfChannels:1,bitrate:32000,opus:{frameDuration:20000}};
+  const duration=codec==='opus'&&frameDurationMs===40?40:20;
+  const codecs=window as unknown as AudioCodecs,config={codec:'opus',sampleRate:rate,numberOfChannels:1,bitrate:32000,opus:{frameDuration:duration*1000}};
   if(![8000,16000].includes(rate))throw Error('此摄像头的麦克风采样格式尚未支持。');
   if(!['opus','pcma'].includes(codec))throw Error('尚未支持此摄像机的麦克风编码。');
   if(codec==='opus'&&(!codecs.AudioEncoder||!codecs.AudioData||!(await codecs.AudioEncoder.isConfigSupported(config)).supported))throw Error('当前系统视频组件 不支持此摄像机需要的 Opus 麦克风编码。');
@@ -202,7 +203,7 @@ export class CameraAudio{
    if(epoch!==this.epoch)return;this.voice?.push(input,rate);if(codec==='pcma'){enqueue(encodePcma(input));return;}
    if((this.encoder?.encodeQueueSize??0)>8){fail('本机音频编码未及时完成，通话已结束。');return;}
    const frame=new codecs.AudioData({format:'f32-planar',sampleRate:rate,numberOfFrames:input.length,numberOfChannels:1,timestamp:Math.round(samples*1000000/rate),data:input});samples+=input.length;try{this.encoder!.encode(frame);}finally{frame.close();}
-  });
+  },duration);
   this.processor.onaudioprocess=event=>{
    if(epoch!==this.epoch||codec==='opus'&&!this.encoder)return;
    try{frames.push(event.inputBuffer.getChannelData(0),event.inputBuffer.sampleRate);}catch(error){fail(microphoneError(error));}

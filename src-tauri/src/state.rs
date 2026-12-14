@@ -931,7 +931,7 @@ impl AppState {
         generation: u64,
         did: String,
     ) -> Result<crate::router::RouterReport> {
-        let (cloud, device, revision) = {
+        let (cloud, device) = {
             let inner = self.inner.lock().await;
             inner.check(&home_id, generation)?;
             let device = inner
@@ -943,15 +943,20 @@ impl AppState {
             (
                 inner.cloud.as_ref().ok_or_else(AppError::auth)?.clone(),
                 device,
-                inner.state_revision,
             )
         };
-        let result = crate::router::load(&cloud, &device).await;
+        let result = Box::pin(crate::router::load(&cloud, &self.specs, &device)).await;
         {
             let inner = self.inner.lock().await;
             inner.check(&home_id, generation)?;
-            if inner.state_revision != revision
-                || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud))
+            if !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud))
+                || !inner.devices.iter().any(|current| current.did == device.did
+                    && current.model == device.model && current.spec_type == device.spec_type
+                    && current.partner_id == device.partner_id && current.owner_id == device.owner_id
+                    && current.split_route == device.split_route && current.online == device.online
+                    && current.shared_read_only == device.shared_read_only
+                    && current.is_individually_shared() == device.is_individually_shared()
+                    && current.unsupported_reason == device.unsupported_reason)
             {
                 return Err(AppError::stale());
             }
@@ -1104,18 +1109,26 @@ impl AppState {
         context: &WasherReadContext,
         draft: &crate::washer_programs::ProgramDraft,
     ) -> Result<(DevicePanel, crate::washer_programs::ProgramPlan)> {
+        let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .map_err(|_| AppError::invalid("系统时间不正确。"));
+        if crate::washer_zones::device_kind(&context.device) || crate::washer_zones::published(draft).is_some() {
+            let mut panel = self.specs.panel(&context.device).await?;
+            let params = crate::washer_zones::preflight_params(&panel, draft)?;
+            self.inner.lock().await.check_washer_read(context)?;
+            let rows = context.cloud.read_washer_preflight(&panel, params).await?;
+            self.inner.lock().await.check_washer_read(context)?;
+            spec::apply_reads(&mut panel, &rows);
+            let plan = crate::washer_zones::prepare(&panel, draft, now_ms()?)?;
+            return Ok((panel, plan));
+        }
         if crate::washer_command::live_program(&context.device) {
             let mut panel=self.specs.panel(&context.device).await?;
             self.inner.lock().await.check_washer_read(context)?;
             let rows=Box::pin(context.cloud.read_panel_properties(&panel)).await?;
             self.inner.lock().await.check_washer_read(context)?;
             spec::apply_reads(&mut panel,&rows);
-            if crate::washer_zones::device_kind(&context.device) {
-                let plan=crate::washer_zones::prepare(&panel,draft)?;
-                return Ok((panel,plan));
-            }
-            let plan=crate::dryer::prepare(&context.device,&panel,draft,
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|AppError::invalid("系统时间不正确。"))?.as_millis() as u64)?;
+            let plan=crate::dryer::prepare(&context.device,&panel,draft,now_ms()?)?;
             return Ok((panel,plan));
         }
         let (config, schema) = tokio::try_join!(
@@ -1127,12 +1140,8 @@ impl AppState {
         self.inner.lock().await.check_washer_read(context)?;
         let mut panel = schema;
         spec::apply_reads(&mut panel, &rows);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| AppError::invalid("系统时间不正确。"))?
-            .as_millis() as u64;
         let plan =
-            crate::washer_programs::prepare(&context.device, &panel, &config, draft, now_ms)?;
+            crate::washer_programs::prepare(&context.device, &panel, &config, draft, now_ms()?)?;
         Ok((panel, plan))
     }
     pub async fn washer_program_preview(
@@ -1150,7 +1159,7 @@ impl AppState {
         inner.check_washer_read(&context)?;
         let pending = commands.iter().find(|(_, record)| {
             record.context.device.did == context.device.did
-                && (!crate::washer_zones::device_kind(&context.device) || record.plan.start_siid == plan.start_siid)
+                && (plan.published != Some(crate::washer_programs::PublishedWasher::Drum) || record.plan.start_siid == plan.start_siid)
                 && record.result.status == crate::washer_command::CommandStatus::Uncertain
                 && inner.check_washer_identity(&record.context).is_ok()
         });
@@ -1217,8 +1226,10 @@ impl AppState {
         use crate::washer_command::{self, CloudTransport, CommandPhase, CommandStatus};
         Self::washer_request_id(&request_id)?;
         let context = self.washer_read_context(home_id, generation, did).await?;
-        let live_program=crate::washer_command::live_program(&context.device);
-        let drum=crate::washer_zones::device_kind(&context.device).then(||draft.program.split('-').nth(1).and_then(|v|v.parse::<u32>().ok())).flatten();
+        let published = crate::washer_zones::published(&draft);
+        let live_program = crate::washer_command::live_program(&context.device) || published.is_some();
+        let drum = (published == Some(crate::washer_programs::PublishedWasher::Drum))
+            .then(|| draft.program.split('-').nth(1)?.parse::<u32>().ok()).flatten();
         let mut commands = self.washer_program_write.lock().await;
         if let Some(old) = commands.get(&request_id) {
             self.inner
@@ -1276,7 +1287,10 @@ impl AppState {
             inner.check_control(&context.home_id, context.generation, &panel)
         };
         let mut commands=match held.take(){Some(commands)=>commands,None=>self.washer_program_write.lock().await};
-        if live_program && (commands.contains_key(&request_id) || commands.len() >= 256) {
+        if live_program && (commands.contains_key(&request_id) || commands.len() >= 256
+            || commands.values().any(|record| record.context.device.did == context.device.did
+                && drum.is_none_or(|siid| siid == record.plan.start_siid)
+                && (record.in_flight || record.result.status == CommandStatus::Uncertain))) {
             return Err(AppError::stale());
         }
         commands.insert(
@@ -1335,7 +1349,7 @@ impl AppState {
         if record.context.device.did != context.device.did {
             return Err(AppError::stale());
         }
-        if crate::washer_command::live_program(&context.device) {
+        if crate::washer_command::live_program(&context.device) || record.plan.published.is_some() {
             if record.in_flight || record.result.status != washer_command::CommandStatus::Uncertain {
                 return Ok(record.result.clone());
             }
@@ -1356,7 +1370,7 @@ impl AppState {
             inner.check_washer_identity(&context)?;
             if let Some(panel) = &mut result.panel {
                 inner.check_panel(&context.home_id, context.generation, panel)?;
-                let drum=crate::washer_zones::device_kind(&context.device);
+                let drum = plan.published == Some(crate::washer_programs::PublishedWasher::Drum);
                 if panel.services.iter().flat_map(|s| &s.properties).filter(|p|!drum || p.siid==plan.start_siid).any(|p| {
                     inner.property_versions.get(&property_version_key(&panel.did, p.siid, p.piid))
                         .is_some_and(|revision| *revision > context.revision)
@@ -1451,7 +1465,9 @@ impl AppState {
         confirm_only: bool,
     ) -> Result<crate::home_cards::HomeCardResult> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
-        let prepared = Box::pin(self.home_cards.prepare_write(&cloud, &self.specs, &device, &intent)).await;
+        let prepared = Box::pin(self.home_cards.prepare_write(
+            &cloud, &home_id, &self.specs, &device, &intent, confirm_only,
+        )).await;
         // Even a failed prepare must not expose another account's result.
         {
             let inner = self.inner.lock().await;
@@ -1666,6 +1682,39 @@ impl AppState {
         let (cloud,device)=self.device(&home_id,generation,&did).await?;
         let panel=self.specs.panel(&device).await?;
         self.read_panel_with_mode(&cloud,&home_id,generation,panel,true,true).await
+    }
+    pub(crate) async fn read_climate_mode(
+        &self, home_id: String, generation: u64, did: String,
+    ) -> Result<crate::models::Property> {
+        let (cloud, device) = self.device(&home_id, generation, &did).await?;
+        if device.model != "xiaomi.airc.rr1r00" || !crate::cloud::CompatibleRead::permits_device(&device) {
+            return Err(AppError::invalid("此设备没有适用的模式读取方式。"));
+        }
+        let panel = self.specs.panel(&device).await?;
+        let read_version = {
+            let inner = self.inner.lock().await;
+            inner.check_control(&home_id, generation, &panel)?;
+            inner.state_revision
+        };
+        let result = Box::pin(cloud.read_climate_mode_for_display(&home_id, &panel)).await;
+        let property = self.handle(&cloud, result).await?;
+        let mut inner = self.inner.lock().await;
+        inner.check_control(&home_id, generation, &panel)?;
+        let key = property_version_key(&panel.did, property.siid, property.piid);
+        if inner.property_versions.get(&key).is_some_and(|version| *version > read_version) {
+            return Err(AppError::new("stateSuperseded", "", true));
+        }
+        if let Some(current) = inner.panels.get_mut(&panel.did)
+            .filter(|current| current.spec_type == panel.spec_type && current.control_did() == panel.control_did())
+            .and_then(|panel| panel.services.iter_mut().flat_map(|s| &mut s.properties)
+                .find(|p| p.siid == property.siid && p.piid == property.piid))
+        {
+            *current = property.clone();
+            inner.state_revision += 1;
+            let revision = inner.state_revision;
+            inner.property_versions.insert(key, revision);
+        }
+        Ok(property)
     }
     pub async fn device_ui_resources(
         &self,
@@ -2830,10 +2879,12 @@ impl AppState {
         &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,mut panel:DevicePanel,
         display_records:bool,observed:bool,
     )->Result<DevicePanel>{
-        let read_version = {
+        let (read_version, allow_compatible) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, &panel)?;
-            inner.state_revision
+            let allow = inner.devices.iter().find(|device| device.did == panel.did)
+                .is_some_and(crate::cloud::CompatibleRead::permits_device);
+            (inner.state_revision, allow)
         };
         let fridge_params = display_records
             .then(|| crate::fridge::detail_read_params(&panel))
@@ -2848,10 +2899,10 @@ impl AppState {
             let rows = self.handle(cloud, result).await?;
             spec::apply_reads(&mut panel, &rows);
         } else if !spec::read_params(&panel).is_empty() {
-            let result = if observed {
-                cloud.read_observed_panel(home_id, &panel).await
+            let result = if display_records {
+                Box::pin(cloud.read_display_panel(&panel, home_id, observed, allow_compatible)).await
             } else {
-                cloud.read_panel_properties(&panel).await
+                Box::pin(cloud.read_panel_properties(&panel)).await
             };
             let rows=self.handle(cloud,result).await?;
             spec::apply_reads(&mut panel, &rows);
@@ -2862,7 +2913,7 @@ impl AppState {
                 .lock()
                 .await
                 .check_panel(home_id, generation, &panel)?;
-            let mut missing = spec::missing_read_params(&panel);
+            let mut missing = crate::cloud::display_cache_params(&panel);
             let purifier = crate::purifier::is_water_purifier(&panel);
             if purifier {
                 let fields = crate::purifier::display_fields(&panel);
@@ -3051,12 +3102,13 @@ impl AppState {
             None
         };
         let schema = self.specs.panel(&device).await?;
-        let property = schema
-            .services
-            .iter()
-            .flat_map(|s| &s.properties)
-            .find(|p| p.siid == siid && p.piid == piid)
-            .ok_or_else(|| AppError::invalid("MIoT描述中不存在此属性。"))?;
+        let mut owners = schema.services.iter().filter(|s| s.siid == siid);
+        let owner = owners.next().ok_or_else(|| AppError::invalid("MIoT描述中不存在此服务。"))?;
+        let mut candidates = owner.properties.iter().filter(|p| p.piid == piid);
+        let property = candidates.next().ok_or_else(|| AppError::invalid("MIoT描述中不存在此属性。"))?;
+        if siid == 0 || piid == 0 || property.siid != siid || owners.next().is_some() || candidates.next().is_some() {
+            return Err(AppError::invalid("设备属性标识不唯一。"));
+        }
         if !crate::capabilities::property_write_allowed(&schema, siid, piid) {
             return Err(AppError::new(
                 "permissionDenied",
@@ -3075,6 +3127,9 @@ impl AppState {
             return Err(AppError::new("unsupported", reason.clone(), false));
         }
         spec::validate_value(property, &value)?;
+        if crate::bed::bed(&schema) {
+            Box::pin(crate::bed::preflight(&cloud, &schema)).await?;
+        }
         if crate::bathroom::property_requires_seat(&schema, property, &value) {
             let seat = crate::bathroom::seating_property(&schema)
                 .ok_or_else(|| AppError::new("unavailable", "设备尚未确认着座。", true))?;
@@ -3209,18 +3264,17 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| schema.clone())
         };
-        if readable
-            && latest
-                .services
-                .iter()
-                .flat_map(|s| &s.properties)
-                .find(|p| p.siid == siid && p.piid == piid)
-                .is_some_and(|p| p.code.is_some_and(|c| c != 0))
-        {
+        let read_code = latest.services.iter().flat_map(|s| &s.properties)
+            .find(|p| p.siid == siid && p.piid == piid).and_then(|p| p.code);
+        if readable && read_code.is_some_and(|code| code != 0) {
             latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &schema, siid, piid)).await?;
             if latest.services.iter().flat_map(|s| &s.properties)
-                .find(|p| p.siid == siid && p.piid == piid)
-                .is_none_or(|p| p.code != Some(0) || p.value.as_ref().is_none_or(|v| spec::validate_value(p, v).is_err())) {
+                .find(|p| p.siid == siid && p.piid == piid).is_none_or(|p| {
+                    let explicit = read_code == Some(-704220043) && p.code == read_code && value.is_boolean()
+                        && crate::capabilities::absolute_light_power(&schema, property);
+                    !explicit && (p.code != Some(0)
+                        || p.value.as_ref().is_none_or(|v| spec::validate_value(p, v).is_err()))
+                }) {
                 return Err(AppError::new(
                     "unavailable",
                     "设备目前无法读取此属性。",
@@ -3244,7 +3298,6 @@ impl AppState {
             if let Some(awake) = value.as_bool() {
                 crate::camera::power::record(
                     &device.model,
-                    device.control_did(),
                     awake,
                     "submitted",
                 );
@@ -3360,7 +3413,21 @@ impl AppState {
             .filter(|p| p.access.iter().any(|a| a == "read"))
             .ok_or_else(|| AppError::new("unsupported", "此属性不允许实时回读。", false))?;
         spec::validate_value(property, &value)?;
-        let latest = self.with_ui_readback(&home_id,generation,&did,vec![format!("{siid}:{piid}")],Box::pin(async{let latest=Box::pin(self.read_property_panel(&cloud,&home_id,generation,&panel,siid,piid)).await?;if latest.services.iter().flat_map(|s|&s.properties).find(|p|p.siid==siid&&p.piid==piid).is_none_or(|p|p.code!=Some(0)||p.value.is_none()){return Err(AppError::new("readbackFailed","",true));}Ok(latest)})).await?;
+        let latest = self.with_ui_readback(
+            &home_id, generation, &did, vec![format!("{siid}:{piid}")],
+            Box::pin(async {
+                let latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &panel, siid, piid)).await?;
+                let valid = latest.services.iter().flat_map(|s| &s.properties)
+                    .find(|p| p.siid == siid && p.piid == piid)
+                    .filter(|p| p.code == Some(0))
+                    .and_then(|p| p.value.as_ref())
+                    .is_some_and(|actual| spec::validate_value(property, actual).is_ok());
+                if !valid {
+                    return Err(AppError::new("readbackFailed", "", true));
+                }
+                Ok(latest)
+            }),
+        ).await?;
         let verified = property_matches(&latest, siid, piid, &value);
         Ok(ControlResult {
             verified,
@@ -3382,14 +3449,25 @@ impl AppState {
         siid: u32,
         piid: u32,
     ) -> Result<DevicePanel> {
-        let read_version = {
+        let (read_version, allow_compatible) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, schema)?;
-            inner.state_revision
+            let allow = inner.devices.iter().find(|device| device.did == schema.did)
+                .is_some_and(crate::cloud::CompatibleRead::permits_device);
+            (inner.state_revision, allow)
         };
-        let rows = self
-            .handle(cloud, cloud.read_panel_property(schema, siid, piid).await)
-            .await?;
+        let rows = if allow_compatible {
+            cloud.read_scoped_panel_property(home_id, schema, siid, piid).await
+        } else {
+            Box::pin(cloud.read_panel_property(schema, siid, piid)).await
+        };
+        let rows = self.handle(cloud, rows).await?;
+        let mut requested = rows.iter().filter(|row| {
+            id(&row["did"]) == schema.control_did() && row["siid"] == siid && row["piid"] == piid
+        });
+        if requested.nth(1).is_some() {
+            return Err(AppError::new("readbackFailed", "", true));
+        }
         let mut inner = self.inner.lock().await;
         inner.check_panel(home_id, generation, schema)?;
         let mut panel = inner
@@ -3473,6 +3551,7 @@ impl AppState {
         aiid: u32,
         inputs: Vec<Value>,
         washer_intent: Option<String>,
+        cooking_mode: Option<Value>,
     ) -> Result<ControlResult> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         if crate::ir_remote::supported(&device.model) {
@@ -3539,7 +3618,11 @@ impl AppState {
         if crate::bathroom::flush_action(&panel, service, action) {
             crate::bathroom::require_flush_ready(&panel)?;
         }
-        if inputs.len() != action.inputs.len() {
+        if service.siid == 0 || aiid == 0 || action.siid != service.siid
+            || panel.services.iter().filter(|s| s.siid == siid).count() != 1
+            || service.actions.iter().filter(|a| a.aiid == aiid).count() != 1
+            || inputs.len() != action.inputs.len() || !spec::unique_action_inputs(service, action)
+        {
             return Err(AppError::invalid("动作参数数量与 MIoT 描述不符。"));
         }
         for (piid, value) in action.inputs.iter().zip(&inputs) {
@@ -3550,7 +3633,13 @@ impl AppState {
                 .ok_or_else(AppError::protocol)?;
             spec::validate_value(property, value)?;
         }
+        if crate::bed::bed(&panel) {
+            Box::pin(crate::bed::preflight(&cloud, &panel)).await?;
+        }
         crate::cooking::validate_command(&panel, service, action, &inputs)?;
+        if let Some(mode) = cooking_mode.as_ref() {
+            crate::cooking::validate_selected_fryer_mode(&panel, service, action, mode)?;
+        }
         self.inner
             .lock()
             .await
@@ -3708,6 +3797,103 @@ mod tests {
         state.cloud = Some(cloud.clone());
         state.devices.push(device.clone());
         (state, cloud, device)
+    }
+
+    #[test]
+    fn detail_reads_recover_core_values_on_a_windows_stack_without_recovering_confirmation() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(Box::pin(async {
+                use serde_json::json;
+                use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
+
+                let (mut inner, _, mut device) = light_modes_context();
+                let confirm = Arc::new(AtomicBool::new(false));
+                let requests = Arc::new(Mutex::new(Vec::new()));
+                let cloud = {
+                    let confirm = confirm.clone();
+                    let requests = requests.clone();
+                    let credentials = auth::Credentials {
+                        user_id: "0".into(), security: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+                        service_token: "fixture".into(), region: "cn".into(), device_id: "fixture".into(),
+                        service_id: "mijia".into(), c_user_id: "fixture".into(),
+                    };
+                    Arc::new(Cloud::new(credentials).unwrap().with_test_request(move |path, body| {
+                        assert_eq!(path, "/miotspec/prop/get");
+                        let body = body.unwrap();
+                        let params = body["params"].as_array().unwrap();
+                        let source = body["datasource"].as_u64().unwrap();
+                        let keys = params.iter().map(|p| {
+                            assert_eq!(p["did"], "fixture-light");
+                            (p["siid"].as_u64().unwrap(), p["piid"].as_u64().unwrap())
+                        }).collect::<Vec<_>>();
+                        requests.lock().unwrap().push((source, keys.clone()));
+                        if confirm.load(Ordering::Relaxed) {
+                            assert_eq!((source, keys.as_slice()), (2, &[(2, 1)][..]));
+                            return Ok(json!([{"did":"fixture-light","siid":2,"piid":1,"code":-704083036}]));
+                        }
+                        if source == 3 {
+                            assert!(keys.iter().all(|key| key.0 == 3));
+                            return Ok(json!([{"did":"fixture-light","siid":3,"piid":1,"code":0,"value":36}]));
+                        }
+                        if keys.iter().any(|key| key.0 == 3) {
+                            // Even a spurious duplicate control row in an
+                            // unrelated batch cannot replace a confirmed value.
+                            return Ok(json!([{"did":"fixture-light","siid":2,"piid":1,"code":0,"value":false}]));
+                        }
+                        Ok(json!(keys.iter().map(|&(siid, piid)| {
+                            let (code, value) = match piid {
+                                1 => (0, json!(true)),
+                                2 if keys.len() > 1 => (-704083036, Value::Null),
+                                2 => (0, json!(65)),
+                                3 => (0, json!(4000)),
+                                _ => unreachable!(),
+                            };
+                            json!({"did":"fixture-light","siid":siid,"piid":piid,"code":code,"value":value})
+                        }).collect::<Vec<_>>()))
+                    }))
+                };
+                let typ = "urn:miot-spec-v2:device:light:fixture:1";
+                let settings: Vec<_> = (1..=14).map(|iid| json!({
+                    "iid":iid,"type":"urn:miot-spec-v2:property:setting:fixture:1","format":"uint8","access":["read"]
+                })).collect();
+                let spec = json!({"type":typ,"services":[
+                    {"iid":3,"type":"urn:miot-spec-v2:service:custom:fixture:1","properties":settings},
+                    {"iid":2,"type":"urn:miot-spec-v2:service:light:fixture:1","properties":[
+                        {"iid":1,"type":"urn:miot-spec-v2:property:on:fixture:1","format":"bool","access":["read","write"]},
+                        {"iid":2,"type":"urn:miot-spec-v2:property:brightness:fixture:1","format":"uint8","access":["read","write"]},
+                        {"iid":3,"type":"urn:miot-spec-v2:property:color-temperature:fixture:1","format":"uint32","access":["read","write"]}
+                    ]}
+                ]});
+                let metadata = crate::metadata_cache::MetadataCache::fixture(
+                    crate::metadata_cache::Key::Instance(typ.into()), spec,
+                ).await;
+                device.spec_type = Some(typ.into());
+                inner.devices = vec![device];
+                inner.cloud = Some(cloud.clone());
+                let mut state = AppState::with_session(Some(cloud), None).unwrap();
+                state.specs = Arc::new(SpecRepository::from_test_metadata(metadata));
+                *state.inner.lock().await = inner;
+
+                let did = "fixture-light";
+                let panel = state.device_panel("a".into(), 3, did.into()).await.unwrap();
+                let property = |siid, piid| panel.services.iter().flat_map(|s| &s.properties)
+                    .find(|p| p.siid == siid && p.piid == piid).unwrap();
+                assert_eq!(property(2, 1).value, Some(json!(true)));
+                assert_eq!(property(2, 2).value, Some(json!(65)));
+                assert_eq!(property(2, 3).value, Some(json!(4000)));
+                assert!(property(3, 1).value.is_none());
+                assert_eq!(property(3, 1).last_reported.as_ref().unwrap().value, 36);
+                let initial_reads = requests.lock().unwrap().clone();
+                assert_eq!(initial_reads[0], (2, vec![(2, 1), (2, 2), (2, 3)]));
+                assert_eq!(initial_reads[1], (2, vec![(2, 2)]));
+
+                confirm.store(true, Ordering::Relaxed);
+                let result = state.confirm_property("a".into(), 3, did.into(), 2, 1, json!(true)).await;
+                assert_eq!(result.err().unwrap().kind, "readbackFailed");
+                assert_eq!(requests.lock().unwrap().len(), initial_reads.len() + 1);
+            }));
+        }).unwrap().join().unwrap();
     }
     #[tokio::test]
     async fn lightweight_context_shares_repositories_but_not_full_panel_cache() {

@@ -1,4 +1,4 @@
-use super::{crypt, encoded, err, mp4, rdt, saved_media, transport, AppError, Event, Result};
+use super::{crypt, encoded, err, mp4, rdt, saved_media, AppError, Event, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -23,6 +23,8 @@ pub(crate) fn quality_id(model: &str, firmware: Option<&str>, value: u8) -> Opti
 pub struct TalkFormat {
     pub codec: &'static str,
     pub sample_rate: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_duration_ms: Option<u32>,
 }
 #[derive(Serialize, Clone)]
 pub struct Lens {
@@ -46,10 +48,44 @@ pub struct Features {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lenses: Option<Vec<Lens>>,
 }
+// Only the authenticated native media worker knows which transport was actually
+// selected. A cloud playlist and a secondary viewer never own these controls.
+#[derive(Clone, Copy, Default, Serialize, PartialEq, Eq, Debug)]
+pub(super) struct LiveControls {
+    talk: bool,
+    ptz: bool,
+}
+
+impl LiveControls {
+    pub(super) fn resolve(model: &str, firmware: Option<&str>, read_only: bool, tutk: Option<u8>) -> Self {
+        if read_only || !matches!(tutk, None | Some(25)) {
+            return Self::default();
+        }
+        let Some(profile) = super::profiles::media_for(model, firmware) else {
+            return Self::default();
+        };
+        if profile.family != "miss" {
+            return Self::default();
+        }
+        Self {
+            talk: profile.talk.is_some(),
+            ptz: profile.ptz && (profile.lenses.is_empty()
+                || profile.lenses.iter().any(|lens| lens.id == 0 && lens.ptz)),
+        }
+    }
+}
+
 #[cfg(test)]
 fn quality_value(model: &str, quality: &str) -> Result<u8> {
     quality_value_for(model, None, quality)
 }
+// An automatic-only camera must not prevent the rest of a monitor group
+// from opening. Keep explicit SD requests subject to the model allowlist.
+pub(crate) fn monitor_base_quality(model: &str, firmware: Option<&str>) -> Result<u8> {
+    quality_value_for(model, firmware, "sd")
+        .or_else(|_| quality_value_for(model, firmware, "auto"))
+}
+
 pub fn quality_value_for(model: &str, firmware: Option<&str>, quality: &str) -> Result<u8> {
     if let Some(p) = super::profiles::media_for(model, firmware) {
         return p
@@ -124,7 +160,7 @@ fn features_for(model: &str, firmware: Option<&str>) -> Features {
         playback: card_playback,
         care: super::profiles::care(model),
         reason: if profile.is_none() {
-            Some("此型号的私有控制协议尚未核实。")
+            Some("此型号的云台与对讲协议尚未核实。")
         } else {
             None
         },
@@ -145,6 +181,7 @@ fn features_for(model: &str, firmware: Option<&str>) -> Features {
         talk_format: profile.and_then(|p| p.talk.as_ref()).map(|t| TalkFormat {
             codec: t.codec.as_str(),
             sample_rate: t.sample_rate,
+            frame_duration_ms: t.frame_duration_ms(firmware),
         }),
     }
 }
@@ -248,6 +285,20 @@ pub struct Request {
     pub recording: Option<RecordSettings>,
     pub reply: tokio::sync::oneshot::Sender<Result<Reply>>,
 }
+// A zero code must never override a contradictory result or an unrelated status.
+fn speaker_accepted(value: &serde_json::Value) -> bool {
+    let result = value.get("result");
+    let code = value.get("code");
+    if code.is_some_and(|v| v != 0) || value.get("status").is_some_and(|v| v != "success") {
+        return false;
+    }
+    match result {
+        None => code.is_some(),
+        Some(v) => v == "success" || v == 0 || (v["code"] == 0
+            && v.get("status").is_none_or(|s| s == "success")),
+    }
+}
+
 struct Pending {
     expected: u32,
     deadline: Instant,
@@ -262,6 +313,27 @@ struct PendingListen {
 }
 const INDEX: u32 = 0x60000000;
 const LIVE_FRAME: u32 = 0xffffffff;
+const PTZ_REPLY: u32 = 0x113;
+
+// A direction is a single user action, not a persistent motor target. Some
+// cameras move without a usable 0x113, and replies contain no request ID.
+enum PtzAck {
+    Ready,
+    Waiting {
+        deadline: Instant,
+        reply: tokio::sync::oneshot::Sender<Result<Reply>>,
+    },
+    Uncorrelated,
+}
+
+impl PtzAck {
+    fn mark_uncertain(&mut self) {
+        if let Self::Waiting { reply, .. } = std::mem::replace(self, Self::Uncorrelated) {
+            let _ = reply.send(Err(err("cameraOperationTimeout", "摄像机未确认云台操作。")));
+        }
+    }
+}
+
 pub struct Control {
     requests: Receiver<Request>,
     pending: Option<Pending>,
@@ -278,7 +350,10 @@ pub struct Control {
     index_ok: bool,
     index_error: Option<AppError>,
     clips: Vec<rdt::Clip>,
+    live_controls: LiveControls,
     talking: bool,
+    awaiting_speaker: bool,
+    talk_uncertain: bool,
     talk_revision: u64,
     last_mic: Instant,
     mic_packets: u32,
@@ -290,6 +365,7 @@ pub struct Control {
     playback_active: bool,
     pending_speed: Option<u32>,
     quality_uncertain: bool,
+    ptz_ack: PtzAck,
     monitor_switch_uncertain: bool,
     current_quality: Option<u8>,
     preferred_quality: Option<Arc<AtomicU8>>,
@@ -345,8 +421,8 @@ impl Control {
             .then(|| quality_id(&self.model, self.firmware.as_deref(), value)).flatten()
     }
     pub fn monitor_visibility_changed(&mut self) { self.monitor_attempt = None; }
-    pub fn sync_monitor_quality(&mut self, c: &mut transport::Connection, key: &[u8; 32], background: bool, lowest: u8) -> Result<()> {
-        if self.pending.is_some() || self.monitor_protected() { return Ok(()); }
+    pub(super) fn sync_monitor_quality(&mut self, c: &mut super::session::Connection, key: &[u8; 32], background: bool, lowest: u8) -> Result<()> {
+        if c.tutk_version() == Some(18) || self.pending.is_some() || self.monitor_protected() { return Ok(()); }
         if self.quality_uncertain {
             return if !background && self.monitor_switch_uncertain {
                 Err(err("videoQualityRestore", "画质恢复超时，请重新连接。"))
@@ -388,9 +464,22 @@ impl Control {
     pub fn new(requests: Receiver<Request>, model: String) -> Self {
         Self::with_firmware(requests, model, None)
     }
-    pub fn with_firmware(requests: Receiver<Request>, model: String, firmware: Option<String>) -> Self {
+    #[cfg(test)]
+    fn with_firmware(requests: Receiver<Request>, model: String, firmware: Option<String>) -> Self {
+        let controls = LiveControls::resolve(&model, firmware.as_deref(), false, None);
+        Self::for_session(requests, model, firmware, controls)
+    }
+    pub(super) fn for_session(
+        requests: Receiver<Request>,
+        model: String,
+        firmware: Option<String>,
+        live_controls: LiveControls,
+    ) -> Self {
         let lenses = super::profiles::lenses_for(&model, firmware.as_deref());
         Self {
+            live_controls,
+            awaiting_speaker: false,
+            talk_uncertain: false,
             requests,
             pending: None,
             pending_listen: None,
@@ -418,6 +507,7 @@ impl Control {
             playback_active: false,
             pending_speed: None,
             quality_uncertain: false,
+            ptz_ack: PtzAck::Ready,
             monitor_switch_uncertain: false,
             current_quality: None,
             preferred_quality: None,
@@ -444,14 +534,14 @@ impl Control {
             quality: None,
         });
     }
-    fn send_quality(&mut self, c: &mut transport::Connection, key: &[u8; 32], value: u8, remember: bool,
+    fn send_quality(&mut self, c: &mut super::session::Connection, key: &[u8; 32], value: u8, remember: bool,
         reply: tokio::sync::oneshot::Sender<Result<Reply>>) -> Result<()> {
         c.control_command(&encoded(0x109, &super::profiles::quality_body(self.lenses, value).to_string(), key)?)?;
         self.wait(0x10a, "confirmed", reply, 8);
         if let Some(pending) = &mut self.pending { pending.quality = Some((value, remember)); }
         Ok(())
     }
-    pub fn tick(&mut self, c: &mut transport::Connection, key: &[u8; 32]) -> Result<()> {
+    pub(super) fn tick(&mut self, c: &mut super::session::Connection, key: &[u8; 32]) -> Result<()> {
         if self.index_next && self.pending.as_ref().is_some_and(|p| p.expected == INDEX) {
             self.index_next = false;
             self.rdt.reset();
@@ -469,10 +559,15 @@ impl Control {
                 c.control_command(&encoded(0x10f, &body.to_string(), key)?)?;
             }
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|p| Instant::now() > p.deadline)
+        if matches!(&self.ptz_ack, PtzAck::Waiting { deadline, reply }
+            if Instant::now() >= *deadline || reply.is_closed())
+        {
+            self.ptz_ack.mark_uncertain();
+        }
+        if self.pending.as_ref().is_some_and(|p| p.expected == 0x107 && p.reply.is_closed()) {
+            self.stop_speaker(c, key);
+        }
+        if self.pending.as_ref().is_some_and(|p| Instant::now() >= p.deadline)
         {
             if self.index_dual
                 && self.index_channel == 0
@@ -495,7 +590,9 @@ impl Control {
                     }
                     if p.expected == 0x107 {
                         self.talking = false;
-                        let _ = c.control_command(&encoded(0x108, "{\"speakerStop\":1}", key)?);
+                        self.talk_uncertain = !self.awaiting_speaker;
+                        self.awaiting_speaker = false;
+                        self.send_speaker_stop(c, key);
                     }
                     if p.expected == 0x10a {
                         self.quality_uncertain = true;
@@ -516,12 +613,13 @@ impl Control {
                 }
             }
         }
-        if self.talking
-            && self.last_mic.elapsed() > Duration::from_secs(3)
-            && self.pending.is_none()
-        {
-            self.talking = false;
-            c.control_command(&encoded(0x108, "{\"speakerStop\":1}", key)?)?;
+        if self.awaiting_speaker && c.speaker_ready() {
+            if let Some(start) = self.pending.take() {
+                self.accept_talk(start);
+            }
+        }
+        if self.talking && self.last_mic.elapsed() > Duration::from_secs(3) {
+            self.stop_speaker(c, key);
         }
         if self.pending_listen.as_ref().is_some_and(|p| {
             p.reply.is_closed() || Instant::now() >= p.deadline
@@ -535,20 +633,12 @@ impl Control {
             let Ok(request) = self.requests.try_recv() else {
                 break;
             };
-            if request.reply.is_closed() {
+            if request.reply.is_closed() && !matches!(request.operation, Operation::Talk { enabled: false }) {
                 continue;
             }
             // Ending a microphone lease must not wait behind a pending start or quality.
             if matches!(request.operation, Operation::Talk { enabled: false }) {
-                self.talking = false;
-                if self.pending.as_ref().is_some_and(|p| p.expected == 0x107) {
-                    if let Some(p) = self.pending.take() {
-                        let _ = p
-                            .reply
-                            .send(Err(err("cameraTalkCancelled", "通话已取消。")));
-                    }
-                }
-                c.control_command(&encoded(0x108, "{\"speakerStop\":1}", key)?)?;
+                self.stop_speaker(c, key);
                 let _ = request.reply.send(Ok(Reply {
                     state: "talk-stopped",
                     ..Reply::default()
@@ -574,7 +664,8 @@ impl Control {
                     self.listen = true;
                     self.pending_listen = Some(PendingListen {
                         deadline: now + Duration::from_secs(8),
-                        start_after: Some(now + if recent { Duration::from_millis(500) } else { Duration::ZERO }),
+                        start_after: (c.tutk_version() != Some(18))
+                            .then_some(now + if recent { Duration::from_millis(500) } else { Duration::ZERO }),
                         reply: request.reply,
                     });
                 }
@@ -587,8 +678,16 @@ impl Control {
                     .send(Err(err("cameraBusy", "正在等待上一项操作确认。")));
                 continue;
             }
-            let caps = features_for(&self.model, self.firmware.as_deref());
+            let caps = self.live_controls;
             let result = match request.operation {
+                Operation::Quality { .. } if c.tutk_version() == Some(18) => {
+                    Err(err("cameraFeatureUnsupported", "此传输仅支持开流时选择画质。"))
+                }
+                Operation::Recordings | Operation::IndexChannel { .. }
+                    | Operation::Playback { .. } | Operation::PlaybackSpeed { .. } | Operation::Live
+                    if c.tutk_version().is_some() => {
+                        Err(err("cameraFeatureUnsupported", "此传输尚未接入这项视频能力。"))
+                    }
                 Operation::Quality { quality } => {
                     if self.quality_uncertain {
                         Err(err(
@@ -663,12 +762,18 @@ impl Control {
                         })
                     }
                 }
-                Operation::Talk { enabled: true } if caps.talk => {
-                    c.control_command(&encoded(0x106, "{\"speakerStart\":1}", key)?)?;
-                    self.wait(0x107, "talking", request.reply, 8);
-                    continue;
+                Operation::Talk { enabled: true } if caps.talk && !self.playback_active => {
+                    if self.talking || self.talk_uncertain {
+                        Err(err("cameraTalkUnavailable", "当前会话无法再次开启对讲。"))
+                    } else if let Err(error) = c.control_command(&encoded(0x106, "{\"speakerStart\":1}", key)?) {
+                        self.talk_uncertain = true;
+                        Err(error)
+                    } else {
+                        self.wait(0x107, "talking", request.reply, 8);
+                        continue;
+                    }
                 }
-                Operation::Ptz { direction } if caps.ptz => {
+                Operation::Ptz { direction } if caps.ptz && !self.playback_active => {
                     let operation = match direction.as_str() {
                         "left" => 1,
                         "right" => 2,
@@ -679,15 +784,30 @@ impl Control {
                             continue;
                         }
                     };
-                    c.control_command(&encoded(
-                        0x112,
-                        &serde_json::json!({"operation":operation}).to_string(),
-                        key,
-                    )?)?;
-                    self.wait(0x113, "moved", request.reply, 8);
-                    continue;
+                    let bytes = encoded(0x112, &serde_json::json!({"operation":operation}).to_string(), key)?;
+                    // Each click sends once. After an overlap or a lost reply,
+                    // further clicks can only report submission on this session.
+                    if matches!(self.ptz_ack, PtzAck::Waiting { .. }) {
+                        self.ptz_ack.mark_uncertain();
+                    }
+                    if let Err(error) = c.write_channel(0, &bytes, false) {
+                        self.ptz_ack.mark_uncertain();
+                        Err(error)
+                    } else if matches!(self.ptz_ack, PtzAck::Uncorrelated) {
+                        Ok(Reply {
+                            state: "submitted",
+                            stream_revision: self.stream_revision,
+                            ..Reply::default()
+                        })
+                    } else {
+                        self.ptz_ack = PtzAck::Waiting {
+                            deadline: Instant::now() + Duration::from_secs(8),
+                            reply: request.reply,
+                        };
+                        continue;
+                    }
                 }
-                Operation::Recordings if caps.playback => {
+                Operation::Recordings if super::profiles::sd(&self.model).is_some() => {
                     self.index_channel = 0;
                     self.index_dual =
                         super::profiles::sd(&self.model).is_some_and(|p| p.channels.len() == 2);
@@ -707,7 +827,7 @@ impl Control {
                     continue;
                 }
                 Operation::IndexChannel { channel }
-                    if caps.playback && [0, 10].contains(&channel) =>
+                    if super::profiles::sd(&self.model).is_some() && [0, 10].contains(&channel) =>
                 {
                     self.index_channel = channel;
                     self.index_dual = false;
@@ -726,7 +846,7 @@ impl Control {
                     channel,
                     offset,
                     speed,
-                } if caps.playback => {
+                } if super::profiles::sd(&self.model).is_some() => {
                     if self.recording.is_some() {
                         let _ = request
                             .reply
@@ -762,7 +882,7 @@ impl Control {
                     self.reset_media = true;
                     continue;
                 }
-                Operation::PlaybackSpeed { speed } if caps.playback => {
+                Operation::PlaybackSpeed { speed } if super::profiles::sd(&self.model).is_some() => {
                     if !self.playback_active || self.recording.is_some() {
                         Err(AppError::invalid("请先播放存储卡录像并结束录制。"))
                     } else {
@@ -782,7 +902,7 @@ impl Control {
                         })
                     }
                 }
-                Operation::Live if caps.playback => {
+                Operation::Live if super::profiles::sd(&self.model).is_some() => {
                     self.previous_playback = Some((self.playback_lens, self.playback_active));
                     self.playback_lens = None;
                     self.pending_speed = None;
@@ -815,7 +935,50 @@ impl Control {
         }
         Ok(())
     }
-    pub fn command_reply(&mut self, data: &[u8], key: &[u8; 32]) -> Result<()> {
+    fn stop_speaker(&mut self, c: &mut super::session::Connection, key: &[u8; 32]) {
+        let starting = self.pending.as_ref().is_some_and(|p| p.expected == 0x107);
+        if !self.talking && !starting {
+            return;
+        }
+        if starting {
+            // A delayed 0x107 has no request ID. Never reuse an unconfirmed
+            // start on this connection for a subsequent microphone lease.
+            self.talk_uncertain = !self.awaiting_speaker;
+            self.awaiting_speaker = false;
+            if let Some(p) = self.pending.take() {
+                let _ = p.reply.send(Err(err("cameraTalkCancelled", "通话已取消。")));
+            }
+        }
+        self.talking = false;
+        self.send_speaker_stop(c, key);
+    }
+
+    fn send_speaker_stop(&mut self, c: &mut super::session::Connection, key: &[u8; 32]) {
+        let stop = encoded(0x108, "{\"speakerStop\":1}", key);
+        if stop.and_then(|bytes| c.control_command(&bytes)).is_err() {
+            self.talk_uncertain = true;
+        }
+    }
+
+    fn accept_talk(&mut self, pending: Pending) {
+        self.awaiting_speaker = false;
+        self.talk_revision += 1;
+        self.talking = true;
+        self.last_mic = Instant::now();
+        let _ = pending.reply.send(Ok(Reply {
+            state: "talking",
+            stream_revision: self.stream_revision,
+            talk_revision: Some(self.talk_revision),
+            ..Reply::default()
+        }));
+    }
+
+    #[cfg(test)]
+    fn command_reply(&mut self, data: &[u8], key: &[u8; 32]) -> Result<()> {
+        self.receive_command(data, key, true)
+    }
+
+    pub(super) fn receive_command(&mut self, data: &[u8], key: &[u8; 32], speaker_ready: bool) -> Result<()> {
         if data.len() < 4 {
             return Ok(());
         }
@@ -832,6 +995,10 @@ impl Control {
             return Err(AppError::protocol());
         }
         let cmd = u32::from_be_bytes(plain[..4].try_into().unwrap());
+        if cmd == PTZ_REPLY {
+            self.ptz_reply(&plain[4..]);
+            return Ok(());
+        }
         if self
             .pending
             .as_ref()
@@ -852,7 +1019,6 @@ impl Control {
             // Require the exact response ID, size and zero status; never accept a send alone.
             let binary_talk_ok = cmd == 0x107 && plain.len() == 8 && plain[4..8] == [0; 4];
             let success = binary_quality_ok
-                || binary_talk_ok
                 || value.as_ref().is_some_and(|v| {
                     v["result"] == "success"
                         || v["result"] == 0
@@ -861,10 +1027,23 @@ impl Control {
                         || v["status"] == "filefound"
                         || v["result"]["status"] == "filefound"
                 });
-            if success && cmd == 0x107 {
-                self.talking = true;
-                self.talk_revision += 1;
-                self.last_mic = Instant::now();
+            if cmd == 0x107 {
+                if self.awaiting_speaker || Instant::now() >= p.deadline || p.reply.is_closed() {
+                    self.pending = Some(p);
+                    return Ok(());
+                }
+                if binary_talk_ok || value.as_ref().is_some_and(speaker_accepted) {
+                    if speaker_ready {
+                        self.accept_talk(p);
+                    } else {
+                        // Reverse AV may finish subscribing after the MISS acknowledgement.
+                        self.awaiting_speaker = true;
+                        self.pending = Some(p);
+                    }
+                    return Ok(());
+                }
+                let _ = p.reply.send(Err(err("cameraOperationRejected", "摄像机未接受对讲。")));
+                return Ok(());
             }
             if cmd == 0x10e {
                 if success {
@@ -889,7 +1068,7 @@ impl Control {
                 Ok(Reply {
                     state: p.state,
                     stream_revision: self.stream_revision,
-                    talk_revision: (cmd == 0x107).then_some(self.talk_revision),
+                    talk_revision: None,
                     ..Reply::default()
                 })
             } else {
@@ -898,6 +1077,31 @@ impl Control {
         }
         Ok(())
     }
+    fn ptz_reply(&mut self, data: &[u8]) {
+        if !matches!(&self.ptz_ack, PtzAck::Waiting { deadline, reply }
+            if Instant::now() < *deadline && !reply.is_closed())
+        {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(
+            &data[..data.iter().rposition(|byte| *byte != 0 && !byte.is_ascii_whitespace()).map_or(0, |i| i + 1)]
+        ) else {
+            return;
+        };
+        let status = value.get("code").and_then(|v| v.as_i64())
+            .or_else(|| value.pointer("/result/code").and_then(|v| v.as_i64()))
+            .or_else(|| value.get("result").and_then(|v| v.as_i64()))
+            .or_else(|| (value.get("result").and_then(|v| v.as_str()) == Some("success")).then_some(0));
+        let Some(status) = status else { return };
+        if let PtzAck::Waiting { reply, .. } = std::mem::replace(&mut self.ptz_ack, PtzAck::Ready) {
+            let _ = reply.send(if status == 0 {
+                Ok(Reply { state: "moved", stream_revision: self.stream_revision, ..Reply::default() })
+            } else {
+                Err(err("cameraOperationRejected", "摄像机未接受此项操作。"))
+            });
+        }
+    }
+
     pub fn rdt_reply(&mut self, data: &[u8], key: &[u8; 32]) -> Result<()> {
         if let Err(error) = self.rdt_reply_inner(data, key) {
             self.rdt.reset();
@@ -948,7 +1152,7 @@ impl Control {
     }
     fn send_microphone(
         &mut self,
-        c: &mut transport::Connection,
+        c: &mut super::session::Connection,
         key: &[u8; 32],
         packet: &[u8],
     ) -> Result<Reply> {
@@ -972,10 +1176,14 @@ impl Control {
         let encrypted = crypt(packet, key, &nonce)?;
         let mut header = [0u8; 32];
         header[..4].copy_from_slice(&((encrypted.len() + 8) as u32).to_le_bytes());
-        let format = features_for(&self.model, self.firmware.as_deref())
-            .talk_format
+        let format = super::profiles::media_for(&self.model, self.firmware.as_deref())
+            .and_then(|profile| profile.talk.as_ref())
             .ok_or_else(|| AppError::invalid("对讲格式尚未核实。"))?;
-        let codec: u32 = if format.codec == "opus" { 1032 } else { 1027 };
+        let codec: u32 = match format.codec.as_str() {
+            "opus" => 1032,
+            "pcma" => 1027,
+            _ => return Err(AppError::invalid("对讲格式尚未核实。")),
+        };
         header[4..8].copy_from_slice(&codec.to_le_bytes());
         // Original MIStream.avChannelSendAudio passes mChan << 21,
         // not a guessed sample-rate bit. Talk uses the shared primary audio lane.
@@ -991,7 +1199,7 @@ impl Control {
         let mut data = header.to_vec();
         data.extend(nonce);
         data.extend(encrypted);
-        c.write_channel(3, &data, false)?;
+        c.send_microphone(&data)?;
         self.last_mic = Instant::now();
         Ok(Reply {
             state: "audio-sent",
@@ -1109,13 +1317,10 @@ impl Control {
         }
         Ok(())
     }
-    pub fn close(&mut self, c: &mut transport::Connection, key: &[u8; 32]) {
-        if self.talking {
-            self.talking = false;
-            if let Ok(command) = encoded(0x108, "{\"speakerStop\":1}", key) {
-                let _ = c.command(&command);
-                c.flush_command();
-            }
+    pub(super) fn close(&mut self, c: &mut super::session::Connection, key: &[u8; 32]) {
+        if self.talking || self.pending.as_ref().is_some_and(|p| p.expected == 0x107) {
+            self.stop_speaker(c, key);
+            c.flush_command();
         }
     }
     pub fn finish_recording(&mut self) -> Result<Option<saved_media::SavedMedia>> {
@@ -1142,10 +1347,72 @@ mod tests {
         }
         for firmware in [Some("3.5.5_0399"), Some("3.5.5_0400"), Some("3.5.10_0001")] {
             let ids: Vec<_> = features_for(model, firmware).qualities.iter().map(|q| q.id).collect();
-            assert_eq!(ids, ["auto", "sd"]);
-            assert!(quality_value_for(model, firmware, "hd").is_err());
-            assert_eq!(quality_id(model, firmware, 2), None);
+            assert_eq!(ids, ["auto", "sd", "hd"]);
+            assert_eq!(quality_value_for(model, firmware, "hd").unwrap(), 2);
+            assert_eq!(quality_id(model, firmware, 2), Some("hd"));
+            assert!(quality_value_for(model, firmware, "uhd").is_err());
             assert_eq!(quality_id(model, firmware, 1), Some("sd"));
+        }
+    }
+
+    #[test]
+    fn monitor_uses_auto_for_auto_only_profiles_without_inventing_manual_controls() {
+        let model = "chuangmi.camera.ipc016";
+        assert_eq!(monitor_base_quality(model, None).unwrap(), 0);
+        assert!(quality_value(model, "sd").is_err());
+        assert!(quality_value(model, "hd").is_err());
+        assert_eq!(monitor_base_quality("mijia.camera.v3", Some("4.1.8_0094")).unwrap(), 1);
+    }
+
+    #[test]
+    fn miss_hd_quality_round_trips_through_features_start_and_live_switch() {
+        for (model, fw, hd) in [
+            ("mijia.camera.v3", Some("3.5.1_0070"), 2),
+            ("mijia.camera.v1", Some("3.5.8_0999"), 2),
+            ("chuangmi.camera.v2", Some("4.0.9"), 2),
+            ("chuangmi.camera.ipc019", Some("4.3.9_0448"), 2),
+            ("isa.camera.hlc7", None, 2),
+            ("chuangmi.camera.046c04", None, 3),
+            ("chuangmi.camera.72ac1", None, 3),
+            ("xiaomi.camera.c01a01", None, 3),
+            ("isa.camera.hlc9a", None, 3),
+            ("mxiang.camera.mod11", None, 3),
+        ] {
+            let features = features_for(model, fw);
+            let lenses = super::super::profiles::lenses_for(model, fw);
+            for (id, value) in [("auto", 0), ("sd", 1), ("hd", hd)] {
+                assert_eq!(features.qualities.iter().find(|q| q.id == id).unwrap().wire_value, value, "{model}");
+                assert_eq!(quality_value_for(model, fw, id).unwrap(), value);
+                assert_eq!(quality_id(model, fw, value), Some(id));
+            }
+            assert!(quality_value_for(model, fw, "uhd").is_err());
+            let start = super::super::profiles::quality_body(lenses, hd);
+            assert_eq!(start["videoquality"], hd);
+            assert_eq!(start.get("videoquality2").is_some(), model == "chuangmi.camera.72ac1");
+            if !lenses.is_empty() {
+                assert_eq!(start["videoquality2"], hd);
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let mut control = Control::with_firmware(rx, model.into(), fw.map(str::to_owned));
+            control.configure_quality(1, None);
+            let (mut connection, peer) = local();
+            let key = [0; 32];
+            let (reply, mut result) = tokio::sync::oneshot::channel();
+            tx.try_send(Request {
+                operation: Operation::Quality { quality: "hd".into() },
+                recording: None,
+                reply,
+            }).unwrap();
+            control.tick(&mut connection, &key).unwrap();
+            let mut bytes = [0; 2048];
+            let n = peer.recv(&mut bytes).unwrap();
+            let payload = crypt(&bytes[24..n], &key, &bytes[16..24]).unwrap();
+            assert_eq!(&payload[..4], &0x109u32.to_be_bytes());
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&payload[4..]).unwrap(), start);
+            assert!(result.try_recv().is_err());
+            control.command_reply(&encoded(0x10a, r#"{"code":0}"#, &key).unwrap(), &key).unwrap();
+            assert_eq!(result.try_recv().unwrap().unwrap().state, "confirmed");
+            assert_eq!(control.current_quality(), Some(hd));
         }
     }
 
@@ -1260,13 +1527,13 @@ mod tests {
             assert!(quality_value(model, invalid).is_err());
         }
     }
-    fn local() -> (transport::Connection, std::net::UdpSocket) {
+    fn local() -> (crate::camera::session::Connection, std::net::UdpSocket) {
         let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         peer.set_read_timeout(Some(Duration::from_millis(60)))
             .unwrap();
         let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         (
-            transport::Connection::from_relay((client, peer.local_addr().unwrap())).unwrap(),
+            crate::camera::transport::Connection::from_relay((client, peer.local_addr().unwrap())).unwrap().into(),
             peer,
         )
     }
@@ -1534,6 +1801,98 @@ mod tests {
         assert_eq!(quality_value("xiaomi.camera.069a03", "hd").unwrap(), 2);
         assert_eq!(quality_value("xiaomi.camera.069a03", "uhd").unwrap(), 3);
     }
+    #[test]
+    fn live_controls_obey_every_model_firmware_carrier_and_permission() {
+        let registry: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/camera-profiles.json")).unwrap();
+        for p in registry["media"].as_array().unwrap() {
+            let firmware = p["minimumFirmware"].as_str();
+            for model in p["models"].as_array().unwrap() {
+                let model = model.as_str().unwrap();
+                let expected = LiveControls {
+                    talk: p["talk"].is_object(),
+                    ptz: p["ptz"] == true,
+                };
+                for version in [None, Some(25)] {
+                    assert_eq!(LiveControls::resolve(model, firmware, false, version), expected, "{model}");
+                    assert_eq!(LiveControls::resolve(model, firmware, true, version), LiveControls::default());
+                    if firmware.is_some() {
+                        assert_eq!(LiveControls::resolve(model, None, false, version), LiveControls::default());
+                    }
+                }
+                assert_eq!(LiveControls::resolve(model, firmware, false, Some(18)), LiveControls::default());
+            }
+        }
+        assert_eq!(LiveControls::resolve("mijia.camera.v3", Some("3.5.1_0069"), false, Some(25)), LiveControls::default());
+        assert_eq!(LiveControls::resolve("mijia.camera.v3", Some("3.5.1_0070"), false, Some(25)), LiveControls { talk: true, ptz: false });
+        assert_eq!(LiveControls::resolve("unknown.camera.y2", None, false, None), LiveControls::default());
+    }
+
+    #[test]
+    fn y2_controls_keep_model_audio_and_send_one_encrypted_move_per_direction() {
+        for (model, codec, rate) in [
+            ("chuangmi.camera.036a02", "pcma", 8000),
+            ("chuangmi.camera.046b02", "opus", 16000),
+            ("chuangmi.camera.046d02", "opus", 16000),
+        ] {
+            let format = features(model).talk_format.unwrap();
+            assert_eq!((format.codec, format.sample_rate), (codec, rate));
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            let mut controls = Control::new(rx, model.into());
+            let (mut connection, peer) = local();
+            let key = [7; 32];
+            for (direction, expected) in [("left", 1), ("right", 2), ("up", 3), ("down", 4)] {
+                let (reply, mut result) = tokio::sync::oneshot::channel();
+                tx.send(Request { operation: Operation::Ptz { direction: direction.into() }, recording: None, reply }).unwrap();
+                controls.tick(&mut connection, &key).unwrap();
+                let mut wire = [0; 2048];
+                let n = peer.recv(&mut wire).unwrap();
+                assert_eq!(wire[5], 0);
+                let plain = crypt(&wire[24..n], &key, &wire[16..24]).unwrap();
+                assert_eq!(&plain[..4], &0x112u32.to_be_bytes());
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&plain[4..]).unwrap()["operation"], expected);
+                controls.command_reply(&encoded(PTZ_REPLY, r#"{"code":0}"#, &key).unwrap(), &key).unwrap();
+                assert_eq!(result.try_recv().unwrap().unwrap().state, "moved");
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_expired_or_cancelled_starts_cannot_send_voice_or_revive_a_lease() {
+        for body in [r#"{"code":0,"result":-1}"#, r#"{"code":-1,"result":"success"}"#,
+                     r#"{"status":"filefound"}"#, "{}", "malformed"] {
+            let (_, rx) = std::sync::mpsc::sync_channel(1);
+            let mut control = Control::new(rx, "chuangmi.camera.046b02".into());
+            let (reply, mut result) = tokio::sync::oneshot::channel();
+            control.wait(0x107, "talking", reply, 8);
+            control.command_reply(&encoded(0x107, body, &[0; 32]).unwrap(), &[0; 32]).unwrap();
+            assert!(result.try_recv().unwrap().is_err());
+            assert!(!control.is_talking());
+        }
+        for cancelled in [false, true] {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let mut control = Control::new(rx, "chuangmi.camera.046b02".into());
+            let (mut connection, peer) = local();
+            let (reply, mut result) = tokio::sync::oneshot::channel();
+            control.wait(0x107, "talking", reply, 8);
+            if cancelled {
+                result.close();
+            } else {
+                control.pending.as_mut().unwrap().deadline = Instant::now() - Duration::from_secs(1);
+            }
+            control.tick(&mut connection, &[0; 32]).unwrap();
+            assert!(peer.recv(&mut [0; 2048]).is_ok());
+            let ok = [0,0,1,7,0,0,0,0];
+            control.command_reply(&ok, &[0; 32]).unwrap();
+            assert!(!control.is_talking());
+            let (reply, mut next) = tokio::sync::oneshot::channel();
+            tx.send(Request { operation: Operation::Talk { enabled: true }, recording: None, reply }).unwrap();
+            control.tick(&mut connection, &[0; 32]).unwrap();
+            assert!(next.try_recv().unwrap().is_err());
+            assert!(peer.recv(&mut [0; 2048]).is_err());
+        }
+    }
+
     #[test]
     fn each_enabled_talk_profile_builds_the_correct_codec_and_rate_header() {
         let registry: serde_json::Value =
@@ -1821,6 +2180,86 @@ mod tests {
             .unwrap();
         assert_eq!(result.try_recv().unwrap().unwrap().state, "confirmed");
     }
+    #[test]
+    fn y2_an_unanswered_step_never_locks_new_clicks_or_acknowledges_a_later_command() {
+        for expire in [false, true] {
+            let (commands, requests) = std::sync::mpsc::sync_channel(4);
+            let mut controls = Control::new(requests, "chuangmi.camera.046b02".into());
+            let (mut connection, peer) = local();
+            let key = [0; 32];
+            let ack = encoded(PTZ_REPLY, r#"{"code":0}"#, &key).unwrap();
+            let submit = |direction: &str| {
+                let (reply, result) = tokio::sync::oneshot::channel();
+                commands.send(Request {
+                    operation: Operation::Ptz { direction: direction.into() }, recording: None, reply,
+                }).unwrap();
+                result
+            };
+            let step = |expected: i32| {
+                let mut wire = [0; 2048];
+                let len = peer.recv(&mut wire).unwrap();
+                assert_eq!(wire[5], 0);
+                let plain = crypt(&wire[24..len], &key, &wire[16..24]).unwrap();
+                assert_eq!(&plain[..4], &0x112u32.to_be_bytes());
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&plain[4..]).unwrap()["operation"], expected);
+            };
+            controls.command_reply(&ack, &key).unwrap();
+            let mut first = submit("left");
+            controls.tick(&mut connection, &key).unwrap();
+            step(1);
+            assert!(controls.pending.is_none());
+            let malformed = encoded(PTZ_REPLY, "not json", &key).unwrap();
+            controls.command_reply(&malformed, &key).unwrap();
+            assert!(first.try_recv().is_err());
+            if expire {
+                let PtzAck::Waiting { deadline, .. } = &mut controls.ptz_ack else { panic!("expected PTZ wait") };
+                *deadline = Instant::now() - Duration::from_secs(1);
+                controls.command_reply(&ack, &key).unwrap();
+                assert!(first.try_recv().is_err());
+                controls.tick(&mut connection, &key).unwrap();
+            }
+            // Both a same-direction repeat and an immediate reversal are new
+            // user actions. Neither may be dropped or replayed automatically.
+            let mut second = submit("left");
+            let mut third = submit("right");
+            controls.tick(&mut connection, &key).unwrap();
+            step(1);
+            step(2);
+            assert!(first.try_recv().unwrap().is_err());
+            controls.command_reply(&ack, &key).unwrap();
+            for result in [&mut second, &mut third] {
+                assert_eq!(result.try_recv().unwrap().unwrap().state, "submitted");
+            }
+            let (sender, mut next) = tokio::sync::oneshot::channel();
+            controls.wait(0x10a, "confirmed", sender, 8);
+            controls.command_reply(&ack, &key).unwrap();
+            assert!(next.try_recv().is_err());
+            controls.command_reply(&encoded(0x10a, r#"{"code":0}"#, &key).unwrap(), &key).unwrap();
+            assert!(next.try_recv().unwrap().is_ok());
+            controls.tick(&mut connection, &key).unwrap();
+            assert!(peer.recv(&mut [0; 2048]).is_err());
+        }
+    }
+
+    #[test]
+    fn inspected_camera_profiles_preserve_capabilities_and_scope_opus_frame_size() {
+        for model in ["chuangmi.camera.026c05", "chuangmi.camera.029b06", "chuangmi.camera.060a02",
+            "chuangmi.camera.081ae2", "xiaomi.camera.091ac1", "xiaomi.camera.c302o",
+            "mxiang.camera.c500os", "xiaomi.camera.hl4g", "xiaomi.camera.cw701"] {
+            let features = features_for(model, None);
+            assert!(features.reason.is_none(), "{model}");
+            assert!(features.listen && !features.qualities.is_empty(), "{model}");
+        }
+        let features = features_for("chuangmi.camera.081ae2", Some("5.3.2_0808"));
+        let audio = features.talk_format.unwrap();
+        assert_eq!((audio.codec, audio.sample_rate, audio.frame_duration_ms), ("opus", 16000, Some(40)));
+        let other = features_for("chuangmi.camera.081ae2", Some("5.3.2_0807")).talk_format.unwrap();
+        assert_eq!(other.frame_duration_ms, None);
+        let unknown = features_for("fixture.camera.unknown", None);
+        assert!(unknown.listen);
+        assert!(!unknown.talk && !unknown.ptz && !unknown.playback);
+    }
+
     #[test]
     fn ipc_deserialization_cannot_create_internal_microphone_packets() {
         assert!(serde_json::from_value::<Operation>(

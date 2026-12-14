@@ -116,6 +116,48 @@ pub fn as_text(value: &VARIANT) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.trim().to_owned())
 }
 
+fn scalar_variant(value: u32, cim_type: i32) -> Option<VARIANT> {
+    use windows::Win32::System::{
+        Variant::VT_UI1,
+        Wmi::{CIM_BOOLEAN, CIM_SINT32, CIM_UINT32, CIM_UINT8},
+    };
+
+    if cim_type == CIM_UINT8.0 {
+        let mut variant = VARIANT::default();
+        let byte = u8::try_from(value).ok()?;
+        // The owning VARIANT is zero-initialized; the tag matches its byte member.
+        let raw = unsafe { &mut *variant.Anonymous.Anonymous };
+        raw.vt = VT_UI1;
+        raw.Anonymous.bVal = byte;
+        return Some(variant);
+    }
+    if cim_type == CIM_UINT32.0 {
+        // WMI stores CIM_UINT32 in a VT_I4 VARIANT without changing its bits.
+        return Some(i32::from_ne_bytes(value.to_ne_bytes()).into());
+    }
+    if cim_type == CIM_SINT32.0 {
+        return Some(i32::try_from(value).ok()?.into());
+    }
+    if cim_type == CIM_BOOLEAN.0 {
+        return match value {
+            0 => Some(false.into()),
+            1 => Some(true.into()),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn status_succeeded(value: &VARIANT) -> Option<bool> {
+    use windows::Win32::System::Variant::{VariantToBoolean, VT_BOOL};
+    unsafe {
+        if value.Anonymous.Anonymous.vt == VT_BOOL {
+            return VariantToBoolean(value).ok().map(|value| value.as_bool());
+        }
+        VariantToUInt32(value).ok().map(|value| value == 0)
+    }
+}
+
 pub fn method(
     class: &str,
     method: &str,
@@ -124,9 +166,21 @@ pub fn method(
     status: Option<&str>,
     deadline: Instant,
 ) -> Option<serde_json::Value> {
+    invoke_method(class, method, arguments, output, &Default::default(), status, deadline)
+}
+
+fn invoke_method(
+    class: &str,
+    method: &str,
+    arguments: &[(&str, mijia_plugin_contract::system::WmiValue)],
+    output: Option<&str>,
+    outputs: &std::collections::BTreeMap<String, String>,
+    status: Option<&str>,
+    deadline: Instant,
+) -> Option<serde_json::Value> {
     use mijia_plugin_contract::system::WmiValue;
     use windows::Win32::System::Wmi::{
-        IWbemCallResult, CIM_FLAG_ARRAY, CIM_SINT32, CIM_UINT32, CIM_UINT8, WBEM_GENERIC_FLAG_TYPE,
+        IWbemCallResult, CIM_FLAG_ARRAY, CIM_UINT8, WBEM_GENERIC_FLAG_TYPE,
         WBEM_S_NO_ERROR,
     };
     use windows::Win32::System::{
@@ -211,16 +265,8 @@ pub fn method(
                         .ok()?;
                 }
                 match value {
-                    WmiValue::Scalar(value)
-                        if cim_type == CIM_SINT32.0 || cim_type == CIM_UINT32.0 =>
-                    {
-                        let integer = if cim_type == CIM_SINT32.0 {
-                            i32::try_from(*value).ok()?
-                        } else {
-                            // WMI exposes CIM_UINT32 in a VARIANT with the VT_I4 bit layout.
-                            i32::from_ne_bytes(value.to_ne_bytes())
-                        };
-                        let variant: VARIANT = integer.into();
+                    WmiValue::Scalar(value) => {
+                        let variant = scalar_variant(*value, cim_type)?;
                         unsafe {
                             instance.Put(name, 0, &variant, cim_type).ok()?;
                         }
@@ -280,24 +326,39 @@ pub fn method(
     if unsafe { call.GetCallStatus(time_left()?).ok()? } != WBEM_S_NO_ERROR.0 {
         return None;
     }
-    if output.is_none() && status.is_none() {
+    if output.is_none() && outputs.is_empty() && status.is_none() {
         return Some(serde_json::Value::Null);
     }
     let response = unsafe { call.GetResultObject(time_left()?).ok()? };
     let read = |field: &str| {
         let name = windows::core::HSTRING::from(field);
-        property(&response, PCWSTR(name.as_ptr()), |value| unsafe {
-            VariantToUInt32(value).ok()
-        })
+        property(&response, PCWSTR(name.as_ptr()), unsigned_output)
     };
     if let Some(field) = status {
-        if read(field)? != 0 {
+        let name = windows::core::HSTRING::from(field);
+        if !property(&response, PCWSTR(name.as_ptr()), status_succeeded)? {
             return None;
         }
+    }
+    if !outputs.is_empty() {
+        return outputs.iter()
+            .map(|(key, field)| Some((key.clone(), Value::from(read(field)?))))
+            .collect::<Option<serde_json::Map<String, Value>>>()
+            .map(Value::Object);
     }
     match output {
         Some(field) => read(field).map(serde_json::Value::from),
         None => Some(serde_json::Value::Null),
+    }
+}
+
+fn unsigned_output(value: &VARIANT) -> Option<u32> {
+    use windows::Win32::System::Variant::{VT_BOOL, VariantToBoolean};
+    unsafe {
+        if value.Anonymous.Anonymous.vt == VT_BOOL {
+            return VariantToBoolean(value).ok().map(|value| u32::from(value.as_bool()));
+        }
+        VariantToUInt32(value).ok()
     }
 }
 
@@ -386,6 +447,9 @@ pub fn computer_identity(
 }
 
 pub fn parameters_match(rule: &InlineRule, value: &Value) -> bool {
+    if matches!(rule, InlineRule::ReadWmiInteger { .. }) {
+        return rule.uses_wmi_broker() && rule.valid() && value.is_null();
+    }
     let InlineRule::WmiMethod {
         operation,
         arguments,
@@ -401,13 +465,38 @@ pub fn parameters_match(rule: &InlineRule, value: &Value) -> bool {
 }
 
 pub fn run(rule: &InlineRule, value: &Value, deadline: Instant) -> Option<Value> {
+    if let InlineRule::ReadWmiInteger { namespace, class, property: field, filter: Some(filter) } = rule {
+        if !parameters_match(rule, value) {
+            return None;
+        }
+        let time_left = || deadline.checked_duration_since(Instant::now())
+            .map(|remaining| remaining.as_millis().min(500) as i32)
+            .filter(|time| *time > 0);
+        let connection = connect(namespace.name())?;
+        let rows = connection.select(&format!(
+            "SELECT {field} FROM {class} WHERE {} = {}", filter.property, filter.equals
+        ))?;
+        let row = next(&rows, time_left()?)?;
+        let mut remaining = [None];
+        let mut returned = 0;
+        let end = unsafe { rows.Next(time_left()?, &mut remaining, &mut returned) };
+        if end.0 != windows::Win32::System::Wmi::WBEM_S_FALSE.0 || returned != 0 {
+            return None;
+        }
+        let field = windows::core::HSTRING::from(field);
+        return property(&row, PCWSTR(field.as_ptr()), |raw| unsafe {
+            VariantToUInt32(raw).ok().map(Value::from)
+        });
+    }
     let InlineRule::WmiMethod {
         class,
         method: name,
         arguments,
         output,
+        outputs,
         status,
         guard,
+        requires_ac,
         ac_required_values,
         supply_guard,
         ..
@@ -424,17 +513,20 @@ pub fn run(rule: &InlineRule, value: &Value, deadline: Instant) -> Option<Value>
         .collect::<Option<Vec<_>>>()?;
 
     let check = |guard: &MethodGuard| {
+        let arguments: Vec<_> = guard.arguments.iter()
+            .map(|(name, value)| (name.as_str(), mijia_plugin_contract::system::WmiValue::Scalar(*value)))
+            .collect();
         method(
             &guard.class,
             &guard.method,
-            &[],
+            &arguments,
             Some(&guard.output),
             None,
             deadline,
         )
         .is_some_and(|live| guard.permits(&live, value))
     };
-    if value
+    if *requires_ac || value
         .as_u64()
         .and_then(|v| u32::try_from(v).ok())
         .is_some_and(|v| ac_required_values.contains(&v))
@@ -451,12 +543,46 @@ pub fn run(rule: &InlineRule, value: &Value, deadline: Instant) -> Option<Value>
     if guard.as_ref().is_some_and(|guard| !check(guard)) {
         return None;
     }
-    method(
+    invoke_method(
         class,
         name,
         &arguments,
         output.as_deref(),
+        outputs,
         status.as_deref(),
         deadline,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::{
+        Variant::VT_UI1,
+        Wmi::{CIM_BOOLEAN, CIM_SINT32, CIM_UINT32, CIM_UINT8},
+    };
+
+    #[test]
+    fn encodes_only_values_admitted_by_the_wmi_scalar_type() {
+        for n in [0, 3, 255] {
+            let v = scalar_variant(n, CIM_UINT8.0).unwrap();
+            let raw = unsafe { &*v.Anonymous.Anonymous };
+            assert_eq!(raw.vt, VT_UI1);
+            assert_eq!(unsafe { raw.Anonymous.bVal }, n as u8);
+        }
+        assert!(scalar_variant(256, CIM_UINT8.0).is_none());
+        assert!(scalar_variant(u32::MAX, CIM_UINT32.0).is_some());
+        assert!(scalar_variant(u32::MAX, CIM_SINT32.0).is_none());
+        assert_eq!(unsigned_output(&scalar_variant(0, CIM_BOOLEAN.0).unwrap()), Some(0));
+        assert_eq!(unsigned_output(&scalar_variant(1, CIM_BOOLEAN.0).unwrap()), Some(1));
+        assert!(scalar_variant(2, CIM_BOOLEAN.0).is_none());
+    }
+
+    #[test]
+    fn preserves_numeric_status_and_supports_boolean_status() {
+        assert_eq!(status_succeeded(&VARIANT::from(0i32)), Some(true));
+        assert_eq!(status_succeeded(&VARIANT::from(1i32)), Some(false));
+        assert_eq!(status_succeeded(&VARIANT::from(false)), Some(false));
+        assert_eq!(status_succeeded(&VARIANT::from(true)), Some(true));
+    }
 }

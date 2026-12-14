@@ -21,7 +21,7 @@ describe('hourly sensor display carries prior observations with source provenanc
   expect(slots.temperature.at(-2)).toMatchObject({high:0,origin:"carried",sourceTime:hour-3*3600});
   expect(slots.humidity.at(-2)).toMatchObject({high:51,origin:"carried",sourceTime:hour-2*3600});
   expect(historyExtremes(slots.temperature)).toEqual({min:0,max:2,count:2});
-  expect(historySlotDescription(slots.temperature.at(-3)!,'℃',1)).toBe('0.0℃');
+  expect(historySlotDescription(slots.temperature.at(-3)!,'℃',1)).toBe('0.0℃（延续）');
   expect(data).toEqual(untouched);
  });
  it('never fills backwards, invents a first reading, or substitutes zero/negative observations',()=>{
@@ -35,7 +35,7 @@ describe('hourly sensor display carries prior observations with source provenanc
   const slots=sensorHistorySlots(data);
   expect(slots.temperature[0]).toMatchObject({high:-1,origin:'carried',sourceTime:earlier});
   expect(slots.temperature[1]).toMatchObject({high:-1,origin:"carried",sourceTime:earlier});
-  expect(historyExtremes(slots.temperature)?.count).toBe(0);
+  expect(historyExtremes(slots.temperature)).toBeUndefined();
  });
  it('can display available earlier observations even when a source is partial or failed',()=>{
   for(const failed of [channel('temperature',[point(hour-3600,20)],false),{...channel('temperature',[point(hour-3600,20)]),error:'读取失败'}]){

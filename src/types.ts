@@ -82,8 +82,9 @@ export interface HomeCardEntry {
   binding:{siid:number;piid:number};action:HomeCardIntent;cardType:number;
 }
 export interface HomeCardStatus {did:string;text:string;revision?:number;readStartedAt?:number;fields?:HomeCardStatusField[]}
-export interface HomeCardStatusField {id:string;value:Json|null;text:string;writable:boolean;visible:boolean;live:boolean;liveAt?:number;format:{kind:'boolean'|'enum'|'number'|'position'|'raw';label:string;options:{value:Json;text:string}[];unit:string;precision:number|null;min:number|null;max:number|null;integral:boolean;percentage:boolean};gates:{enable:{field:string;value:Json|null}[]|null;disable:{field:string;value:Json|null}[]|null;unknown:boolean}[]}
-export interface RouterReport {did:string;model:string;fetchedAt:number;network:'ok'|'unknown';uploadBps:number|null;downloadBps:number|null;wifi7:boolean|null;warnings:string[]}
+export interface HomeCardStatusField {id:string;value:Json|null;text:string;writable:boolean;visible:boolean;live:boolean;liveAt?:number;format:{kind:'boolean'|'enum'|'number'|'position'|'raw';label:string;options:{value:Json;text:string}[];unit:string;precision:number|null;min:number|null;max:number|null;integral:boolean;percentage:boolean;divisor?:number;binding?:string};gates:{enable:{field:string;value:Json|null}[]|null;disable:{field:string;value:Json|null}[]|null;unknown:boolean}[]}
+export interface RouterRate { value: number; unit: string | null }
+export interface RouterReport {did:string;model:string;fetchedAt:number;network:'ok'|'unknown';upload:RouterRate|null;download:RouterRate|null;wifi7:boolean|null}
 export interface HomeCardReport {homeId:string;generation:number;cards:HomeCardEntry[];statuses?:HomeCardStatus[];presentations?:HomeCardPresentation[]}
 export interface HomeCardResult {verified:boolean;message:string;card:HomeCardEntry|null;status?:HomeCardStatus|null;actual:HomeCardIntent|null}
 export interface SwitchGroupResult {readback?:boolean;homeId:string;requestId:string;sequence:number;target:boolean;card:HomeCardEntry;failed:string[]}
@@ -108,7 +109,7 @@ export interface Property {
 
 export interface HistoryPoint { time: number; low: number; high: number; gateway: boolean; source?: string; bucketTime?: number; state?: 'measured' }
 export interface HistoryChannel { name: 'temperature' | 'humidity'; unit: string; points: HistoryPoint[]; error: string | null; complete: boolean; sources?: string[]; completeness?: 'complete'|'partial'|'failed' }
-export type EnergyPeriod='week'|'month'|'year';
+export type EnergyPeriod='week'|'month'|'year'|'currentMonth';
 export interface EnergySelection {period:EnergyPeriod;date:string}
 export interface EnergySummary {today:number|null;yesterday:number|null;month:number|null;switches:number|null;switchesMore:boolean;complete:boolean}
 export interface EnergyReport {did:string;model:string;fetchedAt:number;selection:EnergySelection;start:number;end:number;points:{time:number;value:number}[];summary:EnergySummary;complete:boolean;error:AppError|null;warnings:string[]}
@@ -131,6 +132,8 @@ export interface Action {
   out: number[];
   unsupportedReason?: string | null;
 }
+
+export type DirectCommand={property:Property;value:Json}|{action:Action;inputs:Json[]};
 
 export interface Service {
   siid: number;
@@ -167,12 +170,57 @@ export interface AppError {
   message: string;
   retryable: boolean;
   cameraDiagnostic?: CameraDiagnostic;
+  cameraPriorDiagnostic?: CameraDiagnostic;
 }
 
+export type CameraLegacyMode = 'signed' | 'password' | 'unknown';
+export type CameraTutkRemote = 'eligible' | 'region' | 'firmware' | 'peerFormat';
+
 export interface CameraDiagnostic {
-  stage: 'spec' | 'power' | 'homeInventory' | 'sharedInventory' | 'negotiation' | 'transport' | 'mediaPacket';
+  legacyMode?: CameraLegacyMode;
+  initialVendor?: 1 | 3 | 6;
+  stage: 'spec' | 'power' | 'wake' | 'homeInventory' | 'sharedInventory' | 'negotiation' | 'transport' | 'mediaPacket'
+    | 'legacyCredentials' | 'cloudStart' | 'cloudReceipt' | 'cloudPlaylist' | 'cloudSegment';
   businessCode?: number;
   protocolId?: number;
+  tutkVersion?: number;
+  network?: CameraNetworkDiagnostic;
+}
+
+export interface CameraNetworkDiagnostic {
+  transport: 'udp';
+  route: 'lan' | 'punch' | 'relay';
+  directorySource?: 'dns' | 'dnsFiltered' | 'dnsTimeout' | 'dnsError';
+  directoryCount?: number;
+  directPhase?: 'rendezvous' | 'punch';
+  remoteEligibility?: CameraTutkRemote;
+  relayStatus?: 'pending' | 'granted' | 'allocated' | 'unsupported' | 'unavailable' | 'timeout' | 'denied';
+  path?: 'missingHost' | 'crossSubnet' | 'onLink' | 'ambiguous' | 'noOnLink' | 'unknown';
+  phase?: 'route' | 'discovery' | 'directory' | 'rendezvous' | 'punch' | 'relayRequest' | 'relaySession' | 'handshake' | 'authentication';
+  sameSubnet?: boolean;
+  candidatesCount?: number;
+  targetReplies?: number;
+  unrecognizedReplies?: number;
+  unrecognizedLengths?: number[];
+  unidentifiedHeaders?: number;
+  tutkHeaders?: number;
+  udpPortUnreachable?: boolean;
+  remoteProbe?: {
+    sent: number;
+    sendErrors: number;
+    receiveErrors: number;
+    otherSources: number;
+    changedPorts: number;
+    prefixReplies: number;
+    matchingReplies: number;
+    elapsedMs: number;
+    setupError?: 'peerFormat' | 'session' | 'socket';
+    ioError?: 'permissionDenied' | 'unreachable' | 'portUnreachable' | 'timeout' | 'other';
+  };
+  arpReachable?: boolean;
+  firewallEnabled?: boolean;
+  firewallBlockRule?: boolean;
+  outboundDefaultBlocked?: boolean;
 }
 
 export interface DeviceContext {

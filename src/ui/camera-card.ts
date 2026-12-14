@@ -8,7 +8,7 @@ import {normalizeError} from '../logic';
 import {cameraViewMessage} from '../playback-error';
 import {CameraStreamRetry,isCameraInterruption} from '../camera-stream-retry';
 import {cameraQualityButtonLabel,type CameraQualitySizes} from '../camera-quality';
-import type {CameraFeatures} from '../camera-types';
+import type {CameraFeatures,CameraMediaEvidence} from '../camera-types';
 import {renderCameraQualityDialog} from './camera-control-view';
 import {dismissOnBackdrop} from './dialog-dismiss';
 import type {AppError,Device,DeviceContext} from '../types';
@@ -21,7 +21,7 @@ type State=RestingState|'loading'|'playing'|'error';
 export interface CameraCardHandoff {
  frame:HTMLCanvasElement;
  lensId?:number;
- take:()=>Promise<{id:string;quality?:string;recoveries?:ReadonlyMap<number,CameraLensRecovery>}|undefined>;
+ take:()=>Promise<{id:string;quality?:string;videoOnly?:boolean;transport?:CameraMediaEvidence;recoveries?:ReadonlyMap<number,CameraLensRecovery>}|undefined>;
  discard:()=>void;
 }
 interface CameraPreviewQuality {id:string;profiles:CameraFeatures['qualities'];sizes:CameraQualitySizes}
@@ -41,6 +41,7 @@ export interface CameraPreviewView {
  lensId?:number;
  frame:(canListen:boolean,qualityChanged?:boolean)=>void;
  manualRetry?:boolean;
+ userInitiated?:boolean;
  waiting:(issue?:AppError)=>void;
  ended:()=>void;
  fail:(failure:AppError)=>void;
@@ -216,7 +217,7 @@ export class CameraCard {
    await this.cleanup;
    if(!current())return;
    this.opening=this.options.driver({
-    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,manualRetry,
+    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,manualRetry,userInitiated,
     frame:(canListen,qualityChanged)=>{
      if(!current())return;
      if(this.state==='playing'){if(qualityChanged)this.updateQuality();return;}

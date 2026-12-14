@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-11-23T15:01:45.727Z",
+  "generatedAt": "2026-12-12T04:55:35.605Z",
   "passed": true,
   "verificationScope": "Public real model structure and daily capability binding only; no physical device claims.",
-  "policySha256": "edbbee09e751f092fcf090cf2b461e5ea0bf970330280b440e5e6ef4a92efbb6",
-  "resolverSha256": "1508f91089f6cecaaeb654ec835975646bb1b0b687cb3af7fc37ebd793b5d6ae",
+  "policySha256": "88aace9f0dbef9da20dddb565e59f5e5a210f2122a9c21500953cf1df9abc0d1",
+  "resolverSha256": "06a23c6c21325262f53b4f31c386a76922dbdf5e5bdc3a9a6141484f29bfd284",
   "models": 303,
   "categories": [
     {
@@ -53,7 +53,7 @@
       "standard": 2,
       "controls": 5,
       "readings": 6,
-      "actions": 3,
+      "actions": 4,
       "limitedModels": []
     },
     {
@@ -1550,7 +1550,7 @@
       "standard": 2,
       "controls": 3,
       "readings": 5,
-      "actions": 1,
+      "actions": 2,
       "limitedModels": []
     },
     {
@@ -2390,7 +2390,16 @@
             "unit": "minutes"
           }
         ],
-        "actions": [],
+        "actions": [
+          {
+            "role": "air-fryer.start-cook",
+            "siid": 2,
+            "aiid": 1,
+            "service": "air-fryer",
+            "name": "start-cook",
+            "label": "开始"
+          }
+        ],
         "privateFeatures": [],
         "events": []
       },
@@ -18608,6 +18617,14 @@
             "service": "washer",
             "name": "pause",
             "label": "暂停"
+          },
+          {
+            "role": "washer.start-wash",
+            "siid": 2,
+            "aiid": 2,
+            "service": "washer",
+            "name": "start-wash",
+            "label": "继续洗涤"
           }
         ],
         "privateFeatures": [

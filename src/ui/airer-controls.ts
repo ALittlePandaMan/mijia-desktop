@@ -9,7 +9,7 @@ import {renderControl,type ControlEnvironment} from './controls';
 import {controlHeading} from './control-heading';
 import {deviceInlineSwitch} from './device-surfaces';
 
-export function airerHero(o:{position?:number;motion:PositionMotion;finished?:()=>void;caption?:(value:number)=>void}):HTMLElement {
+export function airerHero(o:{position?:number;motion:PositionMotion;frame?:(position:number)=>void;finished?:()=>void}):HTMLElement {
   const hero=element('div','airer-hero');
   const diagram=element('div','airer-diagram');
   diagram.innerHTML='<svg viewBox="0 0 360 160" role="img" aria-label="晾衣机示意图"><rect x="110" y="26" width="140" height="10" rx="2" fill="#f7f7f7"/><path class="airer-cables" stroke="#a7b4c8" stroke-width="1.4"/><g class="airer-rack"><rect x="16" y="0" width="328" height="4" rx="1" fill="#f7f7f7"/><rect x="84" y="-3" width="192" height="7" rx="2" fill="#f7f7f7"/><rect x="91" y="4" width="178" height="6" rx="2" fill="#f6f6f6"/>'
@@ -21,10 +21,9 @@ export function airerHero(o:{position?:number;motion:PositionMotion;finished?:()
     rack.style.transform=`translateY(${offset}px)`;
     cables.setAttribute('d',`M128 36V${offset}M232 36V${offset}`);
     hero.dataset.position=value.toFixed(2);
-    o.caption?.(value);
   };
   hero.append(diagram);paint(o.position??55);
-  queueMicrotask(()=>{if(hero.isConnected)o.motion.attachPosition(hero,paint,o.finished);});
+  queueMicrotask(()=>{if(hero.isConnected)o.motion.attachPosition(hero,value=>{paint(value);o.frame?.(value);},o.finished);});
   return hero;
 }
 
@@ -75,17 +74,22 @@ export function airerPositionCard(property:Property,env:ControlEnvironment,previ
 export function airerLightCard(power:Property|undefined,brightness:Property|undefined,env:ControlEnvironment):HTMLElement|undefined {
   if(!power&&!brightness)return;
   const on=power?.code===0&&(typeof power.value==='boolean'||power.value===0||power.value===1)?!!power.value:undefined;
-  const card=brightness?renderControl({name:'Slider',props:{property:brightness,label:'照明',unit:brightness.valueList?'':'%',theme:'illumination',
-    discrete:!!brightness.valueList,choiceLabel:description=>brightness.valueList?.find(c=>c.description===description)?.localizedDescription??description,
-    disabledReason:power&&on!==true?'照明已关闭':undefined}},env)
-    :element('section','native-card airer-light-simple',controlHeading('照明',{className:'native-slider-heading'}).root);
-  card.classList.add('airer-light');
+  let toggle:HTMLButtonElement|undefined;
   if(power){
     const enabled=!env.busy&&on!==undefined&&env.device.online&&!env.device.sharedReadOnly&&power.access.includes('write');
-    const toggle=deviceInlineSwitch('照明开关',on,checked=>env.write(power,power.format==='bool'?checked:Number(checked)),!enabled);
+    toggle=deviceInlineSwitch('照明开关',on,checked=>env.write(power,power.format==='bool'?checked:Number(checked)),!enabled);
     toggle.classList.add('airer-light-switch');
     toggle.dataset.focusKey='airer-light';
-    card.querySelector('.native-slider-heading')?.append(toggle);
   }
+  const headingAction=toggle&&{button:toggle};
+  if(!brightness){
+    const heading=controlHeading('照明',{className:'native-slider-heading',inputCard:true});
+    heading.setAction(headingAction);
+    return element('section','native-card airer-light airer-light-simple',heading.root);
+  }
+  const card=renderControl({name:'Slider',props:{property:brightness,label:'照明',unit:brightness.valueList?'':'%',theme:'illumination',
+    discrete:!!brightness.valueList,choiceLabel:description=>brightness.valueList?.find(c=>c.description===description)?.localizedDescription??description,
+    disabledReason:power&&on!==true?'照明已关闭':undefined,headingAction}},env);
+  card.classList.add('airer-light');
   return card;
 }

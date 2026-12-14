@@ -5,7 +5,7 @@ import {capabilityCategory} from './device-capabilities';
 
 type ObjectValue={ [key:string]:Json };
 export interface WasherConfigReport { did:string;model:string;firmware:string;fetchedAt:number;config:ObjectValue }
-export interface WasherProgram { name:string;title:string;meaning:string;value:number;minutes:number;autoTime:boolean;isOrder:boolean;items:ObjectValue[];published?:{siid:number;piid:number;glyph:string} }
+export interface WasherProgram { name:string;title:string;meaning:string;value:number;minutes:number;autoTime:boolean;isOrder:boolean;reservation?:WashReservation;items:ObjectValue[];published?:{siid:number;piid:number;glyph:string} }
 export interface WasherField { name:string;label:string;unit:string;property?:Property;choices:(number|boolean)[];value:number|boolean;hidden:boolean;disabled:boolean;config:ObjectValue;published?:boolean }
 export interface WasherDraft { program:string;values:Record<string,number|boolean>;selector?:string }
 const object=(v:Json|undefined):ObjectValue=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
@@ -84,8 +84,34 @@ export function washerDrums(panel:DevicePanel):{siid:number;label:string}[]{
  return drums;
 }
 
+interface WashReservation { kind:'start'|'finish';min:number;max:number;step:number }
+
+// Published programs have no reliable cycle duration. Prefer an explicit start
+// delay when the selected service supports it. Never infer enum values by index.
+function washReservation(panel:DevicePanel,siid:number):WashReservation|undefined{
+ const selector=publishedProperty(panel,siid,'reservation-wash-status');
+ const time=publishedProperty(panel,siid,'reservation-left-time');
+ const status=publishedProperty(panel,siid,'status');
+ const writable=(p:Property)=>!p.unsupportedReason&&p.access.includes('read')&&p.access.includes('write');
+ if(!selector||!writable(selector)||!time||!writable(time)||time.unit!=='minutes'||time.valueRange?.length!==3
+   ||!['uint16','uint32','int16','int32'].includes(time.format)||time.valueList?.length
+   ||!status?.access.includes('read')||status.unsupportedReason)return;
+ const unique=(field:Property,names:string[])=>{
+  const list=field.valueList??[],found=list.filter(v=>names.includes(v.description.trim().toLowerCase()));
+  return found.length===1&&Number.isSafeInteger(found[0].value)&&list.filter(v=>v.value===found[0].value).length===1;
+ };
+ if(!unique(status,['delay','scheduled','预约中'])||!unique(selector,['none']))return;
+ const start=selector.valueList?.some(v=>v.description.trim().toLowerCase()==='start wash');
+ if(!unique(selector,[start?'start wash':'finish wash']))return;
+ const kind=start?'start':'finish';
+ const [min,upper,step]=time.valueRange,max=Math.min(upper,1440);
+ if(![min,upper,step].every(Number.isSafeInteger)||min<0||step<=0||min>max
+   ||min+Math.max(0,Math.ceil((6-min)/step))*step>max)return;
+ return {kind,min,max,step};
+}
+
 export function washerProgramCatalog(report:WasherConfigReport|undefined,panel:DevicePanel,drum?:number):WasherProgram[]{
- const configured=washerPrograms(report,panel);
+ const configured=drum===undefined?washerPrograms(report,panel):[];
  if(configured.length)return configured;
  const dryer=isDryerPanel(panel),services=dryer?['dryer','clothes-dryer','cleanfly-dryer']:['washer'];
  const modeNames=dryer?['mode']:['mode','wash-program','washing-program','program'];
@@ -100,9 +126,10 @@ export function washerProgramCatalog(report:WasherConfigReport|undefined,panel:D
  }));
  if(bindings.length!==1)return[];
  const {property,programs}=bindings[0];
- const reservation=publishedProperty(panel,property.siid,dryer?'reservation-dry-status':'reservation-wash-status');
- const time=publishedProperty(panel,property.siid,'reservation-left-time');
- const isOrder=drum===undefined&&!!reservation?.access.includes('write')&&!!reservation.valueList?.some(v=>modeName(v.description)===(dryer?'finish dry':'finish wash'))
+ const reservation=dryer&&publishedProperty(panel,property.siid,'reservation-dry-status');
+ const time=dryer?publishedProperty(panel,property.siid,'reservation-left-time'):undefined;
+ const schedule=dryer||property.name!=='mode'?undefined:washReservation(panel,property.siid);
+ const isOrder=!!schedule||!!reservation&&drum===undefined&&reservation.access.includes('write')&&!!reservation.valueList?.some(v=>modeName(v.description)==='finish dry')
   &&!!time?.access.includes('write')&&time.unit==='minutes'&&!!time.valueRange;
  return programs.flatMap(choice=>{
   const meaning=choice.description.trim();
@@ -110,7 +137,7 @@ export function washerProgramCatalog(report:WasherConfigReport|undefined,panel:D
   if(!title)return [];
   const glyph=dryer?(modeName(meaning)==='quick dry'?'quickWash':labeledMode(meaning)?.[0]??'dry'):labeledMode(meaning)?.[0]??'mix';
   return [{name:`${dryer?'dryer':drum===undefined?'published':'drum'}-${property.siid}-${property.piid}-${choice.value}`,title,meaning,value:choice.value as number,
-   minutes:0,autoTime:false,isOrder,items:[],published:{siid:property.siid,piid:property.piid,glyph}}];
+   minutes:0,autoTime:false,isOrder,reservation:schedule,items:[],published:{siid:property.siid,piid:property.piid,glyph}}];
  });
 }
 
@@ -152,13 +179,14 @@ function publishedWasherFields(program:WasherProgram,panel:DevicePanel,draft:Was
  const timed=dryer&&([program.meaning,level?.valueList?.find(choice=>choice.value===levelValue)?.description??'']
    .some(description=>['timing','timed','timed dry','timing dry'].includes(modeName(description))));
  return Object.entries(dryer?dryerFields:publishedFields).flatMap<WasherField>(([name,[label,unit]])=>{
-  if(drum&&!['target-temperature','rinsh-times','spin-speed','soak-time'].includes(name))return [];
+  const writableWasherField=['target-temperature','rinsh-times','spin-speed','soak-time'].includes(name);
+  if(drum&&!writableWasherField)return [];
   const property=publishedProperty(panel,binding.siid,name);
   if(!property||property.unsupportedReason||!property.access.includes('read'))return [];
   if(dryer&&name==='drying-time'&&(!timed||property.unit!=='minutes'||panel.model==='pgkj.dry.300pzr'))return [];
   const choices=publishedFieldChoices(property);
   const live=property.code===0&&scalar(property.value)&&(!choices.length||choices.includes(property.value))?property.value:undefined;
-  const editable=(dryer||drum)&&live!==undefined&&property.access.includes('write')&&choices.length>1;
+  const editable=(dryer||writableWasherField)&&live!==undefined&&property.access.includes('write')&&choices.length>1;
   const value=draft.values[name]??live;
   const config:ObjectValue={};
   if(dryer&&name==='drying-time'&&typeof value==='number')config.time=value;
@@ -194,11 +222,7 @@ export function washerConditions(raw:Json|undefined,values:Record<string,number|
  return result;
 }
 export function newWasherDraft(report:WasherConfigReport|undefined,program:WasherProgram,panel?:DevicePanel):WasherDraft {
- if(panel&&(isDryerPanel(panel)||program.name.startsWith('drum-')))return {program:program.name,values:{}};
- if(program.published&&panel){
-  const draft={program:program.name,values:{}};
-  return {...draft,values:Object.fromEntries(publishedWasherFields(program,panel,draft).map(field=>[field.name,field.value]))};
- }
+ if(panel&&(isDryerPanel(panel)||program.name.startsWith('drum-')||program.published))return {program:program.name,values:{}};
  if(!report)return {program:program.name,values:{}};
  const values:Record<string,number|boolean>={};for(const item of mergedItems(report,program)){const name=String(item.propertyName);if(scalar(item.defaultValue))values[name]=item.defaultValue;else if(['night','highWaterLevel','sterilization'].includes(name))values[name]=false;}
  return{program:program.name,values};

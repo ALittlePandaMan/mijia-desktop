@@ -1,5 +1,6 @@
+import {durationMinutes} from './reading-units';
 import {detailProperty,detailServices,matchingPanel} from './appliance-details';
-import {validChoices,validRange} from './device-capabilities';
+import {speedNames,validChoices,validRange} from './device-capabilities';
 import {deviceModeLabel} from './device-labels';
 import {isReadableValue,numericValue} from './panel-layout';
 import {powerSwitchBinding} from './water-heating';
@@ -34,7 +35,13 @@ export function kitchenFanBindings(device:Device,panel:DevicePanel|undefined,cat
   const on=powerSwitchBinding(field(main,'on'));
   const light=powerSwitchBinding(field(uniqueService(services,'light'),'on'));
   const mode=setting(field(main,'mode'))??(ceiling?setting(field(uniqueService(services,'mode'),'mode')):undefined);
-  const speed=setting(field(main,'fan-level'))??setting(field(fan,'fan-level'));
+  const speedField=(service:Service|undefined)=>{
+    const primary=setting(field(service,'fan-level'));
+    if(primary||category==='integrated-stove'||!service)return primary;
+    const alternatives=service.properties.filter(p=>speedNames.includes(p.name)&&setting(p));
+    return alternatives.length===1?setting(field(service,alternatives[0].name)):undefined;
+  };
+  const speed=speedField(main)??speedField(fan);
   const swing=ceiling?powerSwitchBinding(field(main,'vertical-swing')??field(fan,'vertical-swing')):undefined;
   const ceilingSpeed=ceiling?setting(field(uniqueService(services,'fan-speed-control'),'fan-speed-control')):undefined;
   return {on,light,speed:ceilingSpeed??speed,swing,mode:mode&&validChoices(mode)?mode:undefined};
@@ -66,7 +73,7 @@ const washLabels:Record<string,[string,string]>={
 const idleCycles=/^(off|poweroff|close|closed|shutdown|idle|standby|ready|stopped|待机|待机中|空闲中|关机)$/;
 const activeCycles=/^(busy|working|running|washing|washstart|washinginitialization|startafterpause|dry|drying|drysaving|preservation|disinfect|disinfecting|sterilize|sterilizing|steriliser|ste|ste(?:dry|fan|dryfan)|dryfan|fan|cooling|heaten|heatwith(?:cooling|uv)|uv|uvwithcooling|allengaged|auto|keeping|doordrying|运行中|洗涤中|工作中|消毒中|烘干中|保鲜中|保存中)$/;
 
-export function kitchenCycleStatus(choice:Choice|undefined):'idle'|'working'|'paused'|'scheduled'|'completed'|undefined{
+function kitchenCycleStatus(choice:Choice|undefined):'idle'|'working'|'paused'|'scheduled'|'completed'|undefined{
   if(!choice)return;
   const keys=[nameKey(choice.description),nameKey(choice.localizedDescription??'')];
   if(keys.some(key=>activeCycles.test(key)))return 'working';
@@ -105,8 +112,8 @@ export function kitchenCycleBindings(device:Device,panel:DevicePanel|undefined,c
   const hasSeparateStart=main?.actions.some(action=>action.name===startName&&!action.unsupportedReason&&action.siid===main.siid)
     ||!!powerSwitchBinding(field(main,'on'));
   const minutes=(field:Property|undefined)=>{
-    const time=numericValue(field);
-    return time!=null&&time>0?(field?.unit==='seconds'?Math.ceil(time/60):field?.unit==='minutes'?Math.ceil(time):undefined):undefined;
+    const time=durationMinutes(field,numericValue(field));
+    return time===undefined?undefined:Math.ceil(time);
   };
   return {mode,phase,choices,remaining:minutes(left),duration:minutes(field(main,'target-time')),
     canSelect:(phase==='idle'||phase==='completed')&&!!hasSeparateStart&&!!mode?.access.includes('write'),

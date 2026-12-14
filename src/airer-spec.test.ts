@@ -92,6 +92,19 @@ it('does not fabricate position for a motor whose spec has no direction feedback
  expect(rail.values.down).toBe(0);expect(rail.phase).toBe('unknown');expect(rail.position).toBeUndefined();
 });
 
+it('reads the Pro 3 position report during travel without borrowing its target or a stale report',()=>{
+ const panel=fixture(1);
+ panel.model='xiaomi.airer.pro3';
+ const position=property(6,6,'current-position',{code:0,value:0,unit:'percentage',valueRange:[0,100,1]});
+ panel.services.push({siid:6,name:'set-night-light',description:'',properties:[position],actions:[]});
+ panel.services[0].properties.push(property(2,12,'target-position',{code:0,value:100,unit:'percentage',valueRange:[0,100,1]}));
+ expect(standardAirerRails(panel)[0]).toMatchObject({phase:'up',position:0});
+ position.value=39;
+ expect(standardAirerRails(panel)[0].position).toBe(39);
+ position.code=-704220043;
+ expect(standardAirerRails(panel)[0].position).toBeUndefined();
+});
+
 it('only offers a writable percentage position from the selected rail and rejects limit setters',()=>{
  const panel=fixture();
  const target=property(2,12,'target-position',{access:['read','write'],unit:'percentage',valueRange:[15,100,1]});
@@ -105,4 +118,98 @@ it('only offers a writable percentage position from the selected rail and reject
  expect(airerPositionTarget(panel,2)).toBeUndefined();
  target.description='设定位置';target.access=['read'];
  expect(airerPositionTarget(panel,2)).toBeUndefined();
+});
+
+it('animates a full stroke locally without position telemetry, freezes and reverses from the displayed point',async()=>{
+ vi.useFakeTimers();
+ let now=0;
+ const clock=vi.spyOn(performance,'now').mockImplementation(()=>now);
+ const read=vi.fn(async()=>fixture());
+ const write=vi.fn(async(_context,change:{intent:string})=>({
+  panel:fixture(change.intent==='down'?0:change.intent==='up'?1:2),verified:true,message:'',
+ }));
+ const commands=new SpecAirerCommands({read,write},()=>{},()=>{},()=>{});
+ try{
+  commands.bind(device,context,'one',fixture());
+  commands.lift('down');
+  expect(commands.motion?.position()).toBe(0);
+  await tick();
+  now=2000;await vi.advanceTimersByTimeAsync(2000);
+  expect(commands.motion?.position()).toBe(25);
+  expect(commands.rail?.position).toBeUndefined();
+  commands.lift('pause');await tick();
+  now=4000;expect(commands.motion?.position()).toBe(25);
+  commands.lift('up');await tick();
+  now=5000;expect(commands.motion?.position()).toBe(12.5);
+  now=6000;expect(commands.motion?.position()).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+  expect(write.mock.calls.map(call=>call[1].intent)).toEqual(['down','pause','up']);
+  commands.bind(device,context,'two',fixture());
+  expect(commands.motion).toBeUndefined();
+  commands.lift('up');await tick();
+  expect(commands.motion?.position()).toBe(100);
+  now=14000;expect(commands.motion?.position()).toBe(0);
+ }finally{commands.close();clock.mockRestore();vi.useRealTimers();}
+});
+
+it('keeps interpolation off the confirmed panel and drops it at a confirmed limit or refusal',async()=>{
+ vi.useFakeTimers();
+ let now=0;
+ const clock=vi.spyOn(performance,'now').mockImplementation(()=>now);
+ const at=(status:number,position:number)=>{
+  const panel=fixture(status);
+  panel.services[0].properties[2].valueList!.push({value:4,description:'Lower Limit'});
+  panel.services[0].properties.push(property(2,6,'current-position',{unit:'percentage',valueRange:[0,100,1],value:position,code:0}));
+  return panel;
+ };
+ const read=vi.fn(async()=>at(4,100));
+ const write=vi.fn(async()=>({panel:at(0,39),verified:true,message:''}));
+ const commands=new SpecAirerCommands({read,write},()=>{},()=>{},()=>{});
+ try{
+  commands.bind(device,context,'one',at(2,20));
+  commands.lift('down');await tick();
+  expect(commands.motion?.position()).toBe(20);
+  now=1600;expect(commands.motion?.position()).toBe(40);
+  expect(commands.rail?.position).toBe(39);
+  now=6400;await vi.advanceTimersByTimeAsync(6400);
+  expect(commands.motion?.position()).toBe(100);
+  expect(commands.rail?.position).toBe(39);
+  expect(read).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3600);
+  expect(commands.motion).toBeUndefined();
+  expect(commands.rail?.position).toBe(100);
+  write.mockRejectedValueOnce({kind:'permissionDenied'});
+  commands.lift('up');expect(commands.motion).toBeDefined();await tick();
+  expect(commands.motion).toBeUndefined();
+  expect(commands.rail?.position).toBe(100);
+ }finally{commands.close();clock.mockRestore();vi.useRealTimers();}
+});
+
+it('isolates the visual progress by rail, including fast reversals and older replies',async()=>{
+ let now=0;
+ const clock=vi.spyOn(performance,'now').mockImplementation(()=>now);
+ const panel=fixture();
+ const second=structuredClone(panel.services[0]);
+ second.siid=5;second.properties.forEach(p=>p.siid=5);
+ panel.services.push(second);
+ let finish!:(result:ControlResult)=>void;
+ const write=vi.fn(()=>new Promise<ControlResult>(resolve=>{finish=resolve;}));
+ const commands=new SpecAirerCommands({read:async()=>panel,write},()=>{},()=>{},()=>{});
+ try{
+  commands.bind(device,context,'one',panel);
+  commands.lift('down');await tick();
+  now=2000;commands.select(5);
+  expect(commands.motion).toBeUndefined();
+  commands.lift('up');now=2800;
+  expect(commands.motion?.position()).toBe(90);
+  commands.select(2);
+  expect(commands.motion?.position()).toBe(35);
+  commands.lift('up');
+  finish({panel,verified:true,message:''});await tick();
+  now=3600;
+  expect(commands.motion?.position()).toBe(25);
+  commands.select(5);expect(commands.motion?.position()).toBe(80);
+  commands.close();
+  expect(commands.motion).toBeUndefined();
+ }finally{commands.close();clock.mockRestore();}
 });

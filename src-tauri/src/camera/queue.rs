@@ -12,8 +12,10 @@ struct Queue {
     bytes: usize,
     peak: usize,
     recoveries: u64,
+    drops: u64,
     playback_limited: bool,
     closed: bool,
+    viewer_gone: bool,
 }
 #[derive(Debug)]
 pub enum SendError {
@@ -35,6 +37,9 @@ pub fn channel() -> (Sender, Receiver) {
     (Sender(q.clone()), Receiver(q))
 }
 impl Sender {
+    pub(super) fn drops(&self) -> u64 {
+        self.0.lock().map(|queue| queue.drops).unwrap_or_default()
+    }
     pub fn clear_preview(&self) {
         if let Ok(mut q) = self.0.lock() {
             q.media.clear();
@@ -56,6 +61,7 @@ impl Sender {
         let Ok(mut q) = self.0.lock() else {
             return Err(SendError::Disconnected);
         };
+        if q.viewer_gone { return Ok(()); }
         if matches!(event.state, "media" | "audio") {
             if q.playback_limited {
                 return Err(SendError::PlaybackLimited);
@@ -68,6 +74,7 @@ impl Sender {
                     .count()
                     >= 32;
             if q.media.len() >= 64 || lens_full || q.bytes + bytes > MAX_BYTES {
+                q.drops = q.drops.saturating_add(1);
                 if playback {
                     // Keep the playable prefix and deliver one marker after it.
                     // Control replies and original recording leave by their usual paths.
@@ -93,8 +100,10 @@ impl Sender {
     }
     pub fn discard_live_lens(&self, lens_id: u8) {
         if let Ok(mut q) = self.0.lock() {
+            let previous = q.media.len();
             q.media
                 .retain(|e| e.state != "media" || e.lens_id.unwrap_or(0) != lens_id);
+            q.drops = q.drops.saturating_add((previous - q.media.len()) as u64);
             q.bytes = q
                 .media
                 .iter()
@@ -108,6 +117,16 @@ impl Drop for Sender {
     fn drop(&mut self) {
         if let Ok(mut q) = self.0.lock() {
             q.closed = true;
+        }
+    }
+}
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.0.lock() {
+            q.viewer_gone = true;
+            q.media.clear();
+            q.critical.clear();
+            q.bytes = 0;
         }
     }
 }

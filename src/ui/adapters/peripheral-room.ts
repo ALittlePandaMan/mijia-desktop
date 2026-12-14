@@ -1,4 +1,4 @@
-import {readingRow} from '../../ui-kit/layout/readings';
+import {readingRow,readingSummary} from '../../ui-kit/layout/readings';
 import widgetIcons from '../../../plugins/contract/data/widget-icons.json';
 import { missingReadingText } from '../../logic';
 import {pluginEndpointModel} from '../../peripheral-model';
@@ -56,14 +56,15 @@ function connection(session?:DetailSession,model?:PluginModel){
  return {label:offline?'设备未连接':'正在读取',online:false,offline};
 }
 
-function peripheralBattery(reading:Json|undefined):HTMLElement {
+function peripheralBattery(reading:Json|undefined,charging=false):HTMLElement {
  const value=batteryPercentage(reading);
- const glyph=element('i','peripheral-battery-icon');
+ const glyph=element('i','peripheral-battery-icon',charging?icon('bolt','peripheral-battery-bolt'):null);
  glyph.setAttribute('aria-hidden','true');
+ if(charging)glyph.dataset.charging='true';
  if(value!==undefined)glyph.style.setProperty('--battery-fill',value);
  const label=value??missingReadingText;
  const battery=element('span','peripheral-battery',glyph,element('span','',label));
- battery.setAttribute('role','img');battery.setAttribute('aria-label','电量 '+label);
+ battery.setAttribute('role','img');battery.setAttribute('aria-label','电量 '+label+(charging?'，正在充电':''));
  return battery;
 }
 
@@ -316,9 +317,10 @@ interface PeripheralRange {control:PluginControl;session:DetailSession|undefined
 
 function rangeBinding({control,session,ended,style}:PeripheralRange) {
  const reported=session?.observed.get(control.id)?.options;
+ const liveRange=(session?.controlObservation?.(control.id)??session?.observed.get(control.id))?.range;
  const values=control.kind==='enum'?control.options?.map(option=>option.value).filter(n=>
   (!reported||reported.includes(n))&&(style.minimum===undefined||n>=style.minimum)):undefined;
- const clipped=declaredRanges(control,id=>session?.display(id),style.minimum);
+ const clipped=control.liveRange?(liveRange?[liveRange]:[]):declaredRanges(control,id=>session?.display(id),style.minimum);
  const bound=!!(control.minimumControl||control.maximumControl);
  const ranges=clipped.length||!bound?clipped:control.ranges??[];
  const range=ranges[0],slots=ranges.length>1?rangeSlots(ranges):undefined;
@@ -386,7 +388,8 @@ function choiceCard(control:PluginControl,item:ViewItem,session?:DetailSession,b
  const current=session?.display(control.id);
  const reading=session?.controlObservation?session.controlObservation(control.id):session?.observed.get(control.id);
  const reported=reading?.options;
- const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(product&&item.segments?!!reported?.includes(value):product||!reported||reported.includes(value)));
+ const reportedOnly=item.availableOptionsOnly||(product&&item.segments);
+ const choices=(control.options??[]).filter(({value})=>!item.omit?.includes(value)&&(reportedOnly?!!reported?.includes(value):product||!reported||reported.includes(value)));
  const card=presetChoices(item.segments?'segments':'choices',control.id,control.label,choices.map(({label,value})=>{
   const name=item.icons?.[String(value)]??item.icons?.['*'];
   const graphic=widgetIcon(name,product);
@@ -453,7 +456,8 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
  const view=model.view;
  const visible=model.controls.filter(control=>!internalAutomationControl(model,control.id));
  const controls=new Map(visible.map(c=>[c.id,c]));
- const used=new Set([view?.connection,view?.battery]);
+ const headerBattery=(view?.headerLayout??view?.productHeader)?.battery;
+ const used=new Set([view?.connection,view?.battery,headerBattery?.level,headerBattery?.charging]);
  const offline=view?.connection && session?.display(view.connection)!==view.online;
  const allowed=(key:string):boolean=>{
   const rule=view?.rules[key];
@@ -468,8 +472,12 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
   const items=item.controls.map(id=>controls.get(id)).filter(c=>c!==undefined);
   const [c,second]=items;if(!c)return;
   for(const control of items)used.add(control.id);
-  if(item.headerSwitch)used.add(item.headerSwitch);
+  const header=item.headerSwitch;
+  if(Array.isArray(header))for(const id of header)used.add(id);
+  else if(header)used.add(header);
+  if(item.headerReading)used.add(item.headerReading);
   if(item.when?.some(rule=>!rule.allowed.some(value=>value===session?.display(rule.source))))return;
+  if(item.requiresReading&&items.some(control=>session?.display(control.id)==null))return;
   const stages=view?.stages;
   const active=stages && session?.display(stages.active);
   const index=c.id===stages?.value && typeof active==='number'?active:undefined;
@@ -483,6 +491,16 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
     const state={label:reading.label,value:format(reading,session?.display(reading.id))};
     return registerComponent(readingRow(state,glyph,'plugin-reading-row'),JSON.stringify(['reading',reading.id,name]),state);
    }));
+   case 'readingSummary':{
+    const heading=controlHeading(item.title??c.label,{tag:'h3'});
+    const name=item.headerReading?session?.display(item.headerReading):undefined;
+    if(typeof name==='string')heading.setValue(name);
+    return readingSummary(heading.root,items.map(reading=>{
+     const current=session?.display(reading.id);
+     const value=typeof current==='number'?current.toLocaleString('zh-CN'):typeof current==='string'?current:undefined;
+     return {label:reading.label,value,unit:reading.unit};
+    }));
+   }
    case 'choices':return choiceCard(c,item,session,blocked(c.id),!!view?.productHeader);
    case 'rate':return pollingRateCard(c,session,blocked(c.id));
    case 'stages':return stages?dpiStagesCard(c,stages,controls.get(stages.value)?.unit,blocked(c.id),stages.count?controls.get(stages.count):undefined,session):deviceControl(c,session);
@@ -513,8 +531,12 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
  }
  for(const section of view?.sections??[]){
   const cards=section.items.flatMap(item=>{
-   const card=render(item),control=item.headerSwitch&&controls.get(item.headerSwitch);
+   const card=render(item);
    if(!card)return [];
+   const header=item.headerSwitch;
+   const observed=Array.isArray(header);
+   const switchId=observed?header.find(id=>allowed(id)&&typeof session?.display(id)==='boolean'):header;
+   const control=switchId&&controls.get(switchId);
    if(control){
     card.dataset.uiRebuild='';
     used.add(control.id);
@@ -523,7 +545,10 @@ function declaredControls(model:PluginModel,stack:HTMLElement,session?:DetailSes
      value=>session?.write(control,value),blocked(control.id));
     toggle.dataset.focusKey='peripheral-control-'+control.id;
     const heading=card.querySelector('.control-heading');
-    if(heading){heading.classList.add('plugin-header-switch');heading.append(toggle);}
+    if(heading){
+     heading.classList.add('plugin-header-switch');
+     heading.append(observed?element('span','plugin-header-switch-caption',control.label,toggle):toggle);
+    }
     else card.prepend(settingRow(control.label,control.id,typeof value==='boolean'?value:undefined,
      checked=>session?.write(control,checked),blocked(control.id)));
    }
@@ -570,12 +595,16 @@ export function declaredPeripheralDetail(
   };
   const transport=model.connection==='bluetooth'?'蓝牙':model.connection==='usb'?'USB':undefined;
   const transportLabel=state.online&&transport?element('span','product-stat',product?null:controlHeadingDivider(),transport):null;
+  const headerBattery=layout.battery;
+  const headerBatteryLevel=headerBattery?session?.display(headerBattery.level):undefined;
+  const batteryIndicator=headerBattery&&(!headerBattery.hideWhenUnavailable||batteryPercentage(headerBatteryLevel)!==undefined)
+   ?peripheralBattery(headerBatteryLevel,session?.display(headerBattery.charging)===true):null;
   if(product)hero.prepend(header);
   else hero.classList.add('peripheral-split-header');
-  if(product||layout.metrics.length)hero.append(element('div','product-temperatures',...layout.metrics.map((id,index)=>reading(id,true,!product&&index>0))));
+  if(layout.metrics.length)hero.append(element('div','product-temperatures',...layout.metrics.map((id,index)=>reading(id,true,!product&&index>0))));
   hero.append(element('div','product-status-bar',
-   element('div','product-stats',status,transportLabel,product?null:battery),
-   element('div','product-stats',...layout.status.map((id,index)=>reading(id,false,!product&&index>0)))));
+   element('div','product-stats',status,transportLabel,product||headerBattery?null:battery),
+   element('div','product-stats',...layout.status.map((id,index)=>reading(id,false,!product&&index>0)),batteryIndicator)));
  }else{
   const metrics=(model.view?.summary??[]).flatMap(id=>{
    if(id===model.view?.connection||id===model.view?.battery)return [];

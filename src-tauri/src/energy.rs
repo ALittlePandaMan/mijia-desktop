@@ -1,4 +1,4 @@
-//! Read-only standard outlet statistics. No timer or power writes.
+//! Read-only electricity statistics.
 use crate::{
     cloud::Cloud,
     error::{AppError, Result},
@@ -11,36 +11,45 @@ use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, TimeZone};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(crate) mod meter;
+use meter::property as meter_property;
+
 pub fn supported(device: &Device, panel: &DevicePanel) -> bool {
     device.did == panel.did
         && device.model == panel.model
+        && device.spec_type.as_ref().is_none_or(|spec| Some(spec) == panel.spec_type.as_ref())
         && panel.unsupported_reason.is_none()
         && device.split_route.is_none()
+        && device.control_service_id.is_none()
+        && panel.route_did.is_none()
         && panel.spec_type.as_deref().is_some_and(|t| {
             t.starts_with("urn:miot-spec-v2:device:outlet:")
                 || (device.model == "lumi.acpartner.mcn02"
                     && t.starts_with("urn:miot-spec-v2:device:air-conditioner:"))
         })
         && scale(device, panel).is_some()
-        && meter_property(panel, "electric-power")
-            .is_some_and(|p| p.unit.as_deref() == Some("watt"))
+        && (device.model != "lumi.acpartner.mcn02" || meter_property(panel, "electric-power")
+            .is_some_and(|p| p.unit.as_deref() == Some("watt")))
 }
-fn meter_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<&'a crate::models::Property> {
-    let mut services = panel.services.iter().filter(|s| s.name == "power-consumption");
-    let service = services.next()?;
-    if services.next().is_some() || panel.services.iter().filter(|s| s.siid == service.siid).count() != 1 {
+
+fn climate_counter<'a>(device: &Device, panel: &'a DevicePanel) -> Option<&'a crate::models::Property> {
+    let spec = match device.model.as_str() {
+        "xiaomi.airc.h39h00" => "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h39h00:2",
+        "xiaomi.airc.rr1r00" => "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr1r00:3",
+        _ => return None,
+    };
+    if device.did != panel.did || device.model != panel.model || device.split_route.is_some()
+        || device.control_service_id.is_some() || panel.route_did.is_some() || panel.unsupported_reason.is_some()
+        || device.spec_type.as_deref().is_some_and(|urn| urn != spec)
+        || panel.spec_type.as_deref() != Some(spec)
+    {
         return None;
     }
-    let mut fields = service.properties.iter().filter(|p| p.name == name);
-    let p = fields.next()?;
-    (fields.next().is_none()
-        && p.siid == service.siid
-        && p.piid > 0
-        && service.properties.iter().filter(|field| field.piid == p.piid).count() == 1
-        && p.unsupported_reason.is_none()
-        && p.access.iter().any(|a| a == "read")
-        && matches!(p.format.as_str(), "uint8" | "uint16" | "uint32" | "uint64" |
-            "int8" | "int16" | "int32" | "int64" | "float" | "double")).then_some(p)
+    meter_property(panel, "power-consumption").filter(|prop| {
+        (prop.siid, prop.piid) == (20, 1)
+            && prop.format == "float"
+            && matches!(prop.unit.as_deref(), Some("kWh" | "kilowatt-hour"))
+    })
 }
 fn scale(device: &Device, panel: &DevicePanel) -> Option<f64> {
     if device.model == "lumi.acpartner.mcn02" {
@@ -50,17 +59,7 @@ fn scale(device: &Device, panel: &DevicePanel) -> Option<f64> {
     // APK standard plugin 14846: these model rules precede declared units.
     // qmi.psv3 uses that plugin's default (unscaled) statistic, confirmed by
     // live daily rows. This is not a conversion of its unitless live counter.
-    match device.model.as_str() {
-        "cuco.plug.cp1m" | "cuco.plug.cp1md" => Some(1000.0),
-        "cuco.plug.cp2" | "cuco.plug.cp2d" | "cuco.plug.v3" | "zimi.plug.zncz01" => Some(100.0),
-        "chuangmi.plug.212a01" => Some(1_000_000.0),
-        "qmi.plug.psv3" => Some(1.0),
-        _ => match prop.unit.as_deref() {
-            Some("kilowatt-hour" | "kWh") => Some(1.0),
-            Some("watt-hour" | "Wh") => Some(1000.0),
-            _ => None,
-        },
-    }
+    meter::statistics_divisor(panel, prop)
 }
 
 fn statistics_key(device: &Device, prop: &crate::models::Property) -> String {
@@ -123,6 +122,9 @@ fn window<T: TimeZone>(selection: &EnergySelection, now: &DateTime<T>) -> Result
             12,
             true,
         ),
+        EnergyPeriod::CurrentMonth if selected == month && today.with_day(1) == Some(month) => {
+            (month, today, 1, true)
+        }
         _ => return Err(invalid()),
     };
     let local = |date: NaiveDate, end: bool| -> Result<u64> {
@@ -162,27 +164,78 @@ fn points(rows: &[Value], window: &Window, scale: f64) -> (Vec<EnergyPoint>, boo
             let value: Value = serde_json::from_str(value).ok()?;
             let values = value.as_array().filter(|values| values.len() == 1)?;
             let value = values[0].as_f64().filter(|v| v.is_finite() && *v >= 0.0)? / scale;
-            Some(EnergyPoint { time, value })
+            let date = Local.timestamp_opt(i64::try_from(time).ok()?, 0).single()?.date_naive();
+            let period = if window.monthly { date.with_day(1)? } else { date };
+            Some((period, EnergyPoint { time, value }))
         })();
-        if let Some(point) = point {
-            if let Some(old) = map.get(&point.time) {
-                if *old != Some(point.value) {
-                    complete = false;
-                    map.insert(point.time, None);
-                }
-            } else {
-                map.insert(point.time, Some(point.value));
+        if let Some((period, point)) = point {
+            // Identical samples count once. A conflict invalidates only its own bucket.
+            let entry = map.entry(period).or_insert_with(|| Some(EnergyPoint { time: point.time, value: point.value }));
+            if entry.as_ref().is_some_and(|old| old.value != point.value) {
+                complete = false;
+                *entry = None;
             }
         } else {
             complete = false;
         }
     }
-    (
-        map.into_iter()
-            .filter_map(|(time, value)| value.map(|value| EnergyPoint { time, value }))
-            .collect(),
-        complete,
-    )
+    (map.into_values().flatten().collect(), complete)
+}
+
+fn complete_total(points: &[EnergyPoint], valid: bool, limit: u32) -> Option<f64> {
+    if !valid || points.len() != limit as usize { return None; }
+    let total: f64 = points.iter().map(|p| p.value).sum();
+    total.is_finite().then_some(total)
+}
+
+fn summary_window<T: TimeZone>(now: &DateTime<T>) -> Result<Window> {
+    let date = now.date_naive().checked_sub_days(Days::new(29)).ok_or_else(AppError::protocol)?;
+    let at = |date: NaiveDate, hour, minute, second| {
+        date.and_hms_opt(hour, minute, second)
+            .and_then(|t| now.timezone().from_local_datetime(&t).earliest())
+            .and_then(|v| u64::try_from(v.timestamp()).ok()).ok_or_else(AppError::protocol)
+    };
+    Ok(Window { start: at(date, 0, 0, 0)?, end: at(now.date_naive(), 23, 59, 59)?, limit: 30, monthly: false })
+}
+
+async fn load_climate_month(
+    cloud: &Cloud,
+    device: &Device,
+    panel: &DevicePanel,
+    selection: EnergySelection,
+) -> Result<EnergyReport> {
+    let counter = climate_counter(device, panel)
+        .ok_or_else(|| AppError::invalid("此设备的月用电统计尚未核实。"))?;
+    let range = window(&selection, &Local::now())?;
+    let key = statistics_key(device, counter);
+    let rows = Box::pin(cloud.statistics(
+        device, &key, "stat_month_v3", range.start, range.end, range.limit,
+    )).await?;
+    let (points, valid) = points(&rows, &range, 1.0);
+    if !valid || points.len() > 1 {
+        return Err(AppError::protocol());
+    }
+    let month = points.first().map(|point| point.value);
+    Ok(EnergyReport {
+        did: device.did.clone(),
+        model: device.model.clone(),
+        fetched_at: epoch_secs(),
+        selection,
+        start: range.start,
+        end: range.end,
+        points,
+        summary: EnergySummary {
+            month,
+            today: None,
+            yesterday: None,
+            switches: None,
+            switches_more: false,
+            complete: month.is_some(),
+        },
+        complete: month.is_some(),
+        error: None,
+        warnings: Vec::new(),
+    })
 }
 
 fn switch_count(
@@ -233,6 +286,9 @@ pub async fn load(
     panel: &DevicePanel,
     selection: EnergySelection,
 ) -> Result<EnergyReport> {
+    if selection.period == EnergyPeriod::CurrentMonth {
+        return Box::pin(load_climate_month(cloud, device, panel, selection)).await;
+    }
     if !supported(device, panel) {
         return Err(AppError::new(
             "unsupported",
@@ -242,15 +298,7 @@ pub async fn load(
     }
     let now = Local::now();
     let range = window(&selection, &now)?;
-    let summary_range = window(
-        &EnergySelection {
-            period: EnergyPeriod::Month,
-            date: now.format("%Y-%m-%d").to_string(),
-        },
-        &now,
-    )?;
-    // The native header uses the same month helper: rolling 30 days except
-    // on the month's final day, when it covers that whole calendar month.
+    let summary_range = summary_window(&now)?;
     let prop = meter_property(panel, "power-consumption");
     let legacy = device.model == "lumi.acpartner.mcn02";
     let key = if legacy {
@@ -348,7 +396,8 @@ pub async fn load(
     let (chart_points, complete, error) = match chart {
         Ok(rows) => {
             let (p, c) = points(&rows, &range, scale);
-            (p, c, None)
+            let complete = c && p.len() == range.limit as usize;
+            (p, complete, None)
         }
         Err(error) => (Vec::new(), false, Some(error)),
     };
@@ -375,8 +424,8 @@ pub async fn load(
         };
         summary.today = value(now.date_naive());
         summary.yesterday = value(now.date_naive() - Days::new(1));
-        summary.month = (!data.is_empty()).then(|| data.iter().map(|point| point.value).sum());
-        summary.complete = valid && data.len() == summary_range.limit as usize;
+        summary.month = complete_total(&data, valid, summary_range.limit);
+        summary.complete = summary.month.is_some();
     }
     if let (Ok(Some(rows)), Some(key)) = (counts, on_key) {
         if let Some((count, more)) =
@@ -387,7 +436,7 @@ pub async fn load(
         }
     }
     if !summary.complete {
-        warnings.push("近一月汇总未完整取回，仅合计已取得的记录。".into());
+        warnings.push("近一月用电记录不完整。".into());
     }
     if device.model == "cuco.plug.v3" && summary.switches.is_none() {
         warnings.push("今日开关次数未完整取回。".into());
@@ -416,30 +465,39 @@ mod tests {
     use chrono::FixedOffset;
     use serde_json::json;
     #[test]
-    fn apk_vendor_scaling_takes_precedence_over_declared_units() {
-        let mut device:Device=serde_json::from_value(json!({"did":"a","name":"outlet","model":"cuco.plug.cp2","online":true,"roomId":"r","roomName":"room"})).unwrap();
-        let panel:DevicePanel=serde_json::from_value(json!({"did":"a","model":"cuco.plug.cp2","services":[{"siid":11,"name":"power-consumption","description":"energy","actions":[],"properties":[{"siid":11,"piid":1,"name":"power-consumption","description":"energy","format":"float","access":["read"],"unit":"kilowatt-hour"}]}]})).unwrap();
-        assert_eq!(scale(&device, &panel), Some(100.0));
-        device.model = "cuco.plug.v3".into();
-        assert_eq!(scale(&device, &panel), Some(100.0));
+    fn vendor_scaling_requires_the_exact_readable_statistics_binding() {
+        let rules: Value = serde_json::from_str(include_str!("../../src/energy-profiles.json")).unwrap();
+        for b in rules["bindings"].as_array().unwrap().iter().filter(|b| b["kind"] == "statistics" || b["kind"] == "energy") {
+            let Some(divisor) = rules["statistics"][b["model"].as_str().unwrap()].as_f64() else { continue };
+            for spec in b["specs"].as_array().unwrap() {
+                let d: Device = serde_json::from_value(json!({"did":"a","name":"fixture","model":b["model"],"online":true,"roomId":"","roomName":""})).unwrap();
+                let mut panel: DevicePanel = serde_json::from_value(json!({"did":"a","model":d.model,"specType":spec,
+                    "services":[{"siid":b["siid"],"name":b["service"],"description":"","actions":[],
+                    "properties":[{"siid":b["siid"],"piid":b["piid"],"name":b["name"],"description":"",
+                    "format":b["format"],"unit":b["unit"],"access":["read"]}]}]})).unwrap();
+                assert_eq!(scale(&d,&panel),Some(divisor),"{spec}");
+                panel.services[0].properties[0].piid += 1;
+                assert!(!supported(&d,&panel));
+            }
+        }
     }
     #[test]
     fn verified_outlet_adapters_bind_actual_property_ids_and_units() {
         let mut device: Device = serde_json::from_value(json!({"did":"a","name":"outlet","model":"qmi.plug.psv3","online":true,"roomId":"r","roomName":"room"})).unwrap();
         let mut panel: DevicePanel = serde_json::from_value(json!({"did":"a","model":"qmi.plug.psv3","specType":"urn:miot-spec-v2:device:outlet:test","services":[{"siid":37,"name":"power-consumption","description":"energy","actions":[],"properties":[{"siid":37,"piid":9,"name":"power-consumption","description":"energy","format":"float","access":["read"]},{"siid":37,"piid":12,"name":"electric-power","description":"power","format":"float","access":["read"],"unit":"watt"}]}]})).unwrap();
-        for (model, divisor, key) in [
-            ("qmi.plug.psv3", 1.0, "37.9"),
-            ("cuco.plug.cp1m", 1000.0, "37.9"),
-            ("cuco.plug.cp1md", 1000.0, "37.9"),
-            ("cuco.plug.cp2", 100.0, "37.9"),
-            ("cuco.plug.cp2d", 100.0, "37.9"),
-            ("zimi.plug.zncz01", 100.0, "37.9"),
-            ("chuangmi.plug.212a01", 1_000_000.0, "prop.37.9"),
+        for (model, key) in [
+            ("qmi.plug.psv3", "37.9"),
+            ("cuco.plug.cp1m", "37.9"),
+            ("cuco.plug.cp1md", "37.9"),
+            ("cuco.plug.cp2", "37.9"),
+            ("cuco.plug.cp2d", "37.9"),
+            ("zimi.plug.zncz01", "37.9"),
+            ("chuangmi.plug.212a01", "prop.37.9"),
         ] {
             device.model = model.into();
             panel.model = model.into();
-            assert!(supported(&device, &panel));
-            assert_eq!(scale(&device, &panel), Some(divisor));
+            assert!(!supported(&device, &panel));
+            assert_eq!(scale(&device, &panel), None);
             assert_eq!(
                 statistics_key(&device, &panel.services[0].properties[0]),
                 key
@@ -464,6 +522,26 @@ mod tests {
         panel.did = "other".into();
         assert!(!supported(&device, &panel));
     }
+    #[test]
+    fn outlet_history_accepts_only_the_verified_statistics_property_even_without_a_watt_field() {
+        let fixtures: Value = serde_json::from_str(include_str!("fixtures/outlet-power-models.json")).unwrap();
+        for (model, key) in [("cuco.plug.cp1m","2.2"),("cuco.plug.cp1md","2.2"),("cuco.plug.cp2","2.2"),
+            ("cuco.plug.cp2d","3.1"),("chuangmi.plug.212a01","prop.5.1"),("xiaomi.plug.04","11.1")] {
+            let instance = &fixtures.as_array().unwrap().iter().find(|r|r["model"]==model).unwrap()["instance"];
+            let mut d: Device = serde_json::from_value(json!({"did":"fixture","model":model,"name":"fixture",
+                "specType":instance["type"],"online":true,"roomId":"","roomName":""})).unwrap();
+            let mut panel = crate::spec::parse_panel(&d,instance).unwrap();
+            for s in &mut panel.services { s.properties.retain(|p| p.name == "power-consumption"); }
+            assert!(supported(&d,&panel),"{model}");
+            assert_eq!(statistics_key(&d,meter_property(&panel,"power-consumption").unwrap()),key);
+            let original=d.spec_type.replace("urn:miot-spec-v2:device:outlet:other".into());
+            assert!(!supported(&d,&panel));
+            d.spec_type=original;
+            d.control_service_id=Some(2);
+            assert!(!supported(&d,&panel));
+        }
+    }
+
     fn now() -> DateTime<FixedOffset> {
         FixedOffset::east_opt(8 * 3600)
             .unwrap()
@@ -476,6 +554,65 @@ mod tests {
             date: date.into(),
         }
     }
+    #[test]
+    fn current_month_starts_at_local_calendar_boundary() {
+        let now = now();
+        let month = window(&selection(EnergyPeriod::CurrentMonth, "2026-10-01"), &now).unwrap();
+        let tz = now.timezone();
+        assert_eq!(month.start as i64, tz.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap().timestamp());
+        assert_eq!(month.end as i64, tz.with_ymd_and_hms(2026, 10, 26, 23, 59, 59).unwrap().timestamp());
+        assert!(month.monthly);
+        assert_eq!(month.limit, 1);
+        assert!(window(&selection(EnergyPeriod::CurrentMonth, "2026-09-01"), &now).is_err());
+        assert!(window(&selection(EnergyPeriod::CurrentMonth, "2026-10-26"), &now).is_err());
+    }
+
+    #[tokio::test]
+    async fn climate_month_reads_only_the_bound_counter_statistics() {
+        let mut device: Device = serde_json::from_value(json!({
+            "did": "fixture", "name": "AC", "model": "xiaomi.airc.h39h00",
+            "online": true, "roomId": "room", "roomName": "Room"
+        })).unwrap();
+        let mut panel: DevicePanel = serde_json::from_value(json!({
+            "did": "fixture", "model": device.model,
+            "specType": "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h39h00:2",
+            "services": [{"siid": 20, "name": "power-consumption", "description": "Energy", "actions": [],
+                "properties": [{"siid": 20, "piid": 1, "name": "power-consumption", "description": "Energy",
+                    "format": "float", "unit": "kWh", "access": ["read"], "code": 0, "value": 57.28}]}]
+        })).unwrap();
+        assert!(!supported(&device, &panel));
+        assert!(climate_counter(&device, &panel).is_some());
+        panel.route_did = Some("other".into());
+        assert!(climate_counter(&device, &panel).is_none());
+        panel.route_did = None;
+        device.model = "xiaomi.airc.rr1r00".into();
+        panel.model = device.model.clone();
+        panel.spec_type = Some("urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr1r00:3".into());
+        let date = Local::now().with_day(1).unwrap().format("%Y-%m-%d").to_string();
+        let selection = selection(EnergyPeriod::CurrentMonth, &date);
+        for (encoded, amount) in [(Some("[6.82]"), Some(6.82)), (Some("[0]"), Some(0.0)), (None, None)] {
+            let cloud = Cloud::new(crate::auth::Credentials {
+                user_id: "0".into(), security: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+                service_token: "fixture".into(), region: "cn".into(), device_id: "fixture".into(),
+                service_id: "mijia".into(), c_user_id: "fixture".into(),
+            }).unwrap().with_test_request(move |path, data| {
+                assert_eq!(path, "/v2/user/statistics");
+                let data = data.unwrap();
+                assert_eq!(data["did"], "fixture");
+                assert_eq!(data["key"], "20.1");
+                assert_eq!(data["data_type"], "stat_month_v3");
+                assert_eq!(data["limit"], 1);
+                Ok(encoded.map_or_else(|| json!([]), |value| json!([{"time": data["time_start"], "value": value}])))
+            });
+            let report = load(&cloud, &device, "fixture-owner", &panel, selection.clone()).await.unwrap();
+            assert_eq!(report.summary.month, amount);
+            assert_eq!(report.complete, amount.is_some());
+            assert!(report.summary.today.is_none());
+        }
+        panel.services[0].properties[0].piid = 2;
+        assert!(climate_counter(&device, &panel).is_none());
+    }
+
     #[test]
     fn calendar_periods_and_validation_match_native_statistics() {
         let now = now();
@@ -523,16 +660,16 @@ mod tests {
     fn statistics_are_numeric_arrays_with_scale_and_missing_preserved() {
         let range = Window {
             start: 100,
-            end: 200,
+            end: 86500,
             limit: 7,
             monthly: false,
         };
         let (points, valid) = points(
             &[
                 json!({"time":101,"value":"[0]"}),
-                json!({"time":102,"value":"[13]"}),
+                json!({"time":86499,"value":"[13]"}),
                 json!({"time":103,"value":"[-1]"}),
-                json!({"time":201,"value":"[5]"}),
+                json!({"time":86501,"value":"[5]"}),
                 json!({"time":104,"value":"[1,2]"}),
             ],
             &range,
@@ -543,6 +680,27 @@ mod tests {
         assert_eq!(points[0].value, 0.0);
         assert_eq!(points[1].value, 0.13);
     }
+    #[test]
+    fn missing_or_conflicting_days_never_become_a_monthly_total() {
+        let range = Window { start: 100, end: 86500, limit: 2, monthly: false };
+        let mut rows = vec![json!({"time":100,"value":"[0]"}), json!({"time":101,"value":"[0]"})];
+        let (data, valid) = points(&rows, &range, 1.);
+        assert_eq!(complete_total(&data, valid, range.limit), None);
+        rows.push(json!({"time":86500,"value":"[2]"}));
+        let (data, valid) = points(&rows, &range, 1.);
+        assert_eq!(complete_total(&data, valid, range.limit), Some(2.));
+        rows.push(json!({"time":102,"value":"[3]"}));
+        let (data, valid) = points(&rows, &range, 1.);
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].value, 2.);
+        assert_eq!(complete_total(&data, valid, range.limit), None);
+        for (year, month, day) in [(2026,2,28),(2026,10,31),(2024,2,29)] {
+            let at = now().timezone().with_ymd_and_hms(year,month,day,12,0,0).unwrap();
+            let summary = summary_window(&at).unwrap();
+            assert_eq!(summary.end + 1 - summary.start, 30 * 86400);
+        }
+    }
+
     #[test]
     fn switch_count_deduplicates_consecutive_values_and_validates_ownership() {
         let device:Device=serde_json::from_value(json!({"did":"a","name":"outlet","model":"cuco.plug.v3","online":true,"roomId":"r","roomName":"room"})).unwrap();

@@ -52,8 +52,99 @@ function fixture(onCommand?:(op:CameraOperation)=>void){
  Reflect.set(player,'start',async()=>{calls.start++;Reflect.set(player,'session','resumed-session');});Reflect.set(player,'watchFrames',()=>{calls.watch++;});Reflect.set(player,'playClip',async(...args:unknown[])=>{calls.clip=args;});
  return{player,calls,paused:()=>paused};
 }
+async function checkTalkUplink(){
+ // A generated stream isolated from both physical microphones and speakers.
+ const devices=navigator.mediaDevices,original=Object.getOwnPropertyDescriptor(devices,'getUserMedia');
+ const audio=new AudioContext(),tone=audio.createOscillator();
+ tone.start();
+ try{
+  await audio.resume();
+  for(const [name,codec,sampleRate,protocolId,route] of [
+   ['Y2','opus',16000,4,'lan'],['Y2','opus',16000,4,'relay'],
+   ['v3','pcma',8000,1,'lan'],['v3','pcma',8000,1,'punch'],['v3','pcma',8000,1,'relay'],
+  ] as const){
+   const {player}=fixture(),source=Reflect.get(player,'source') as CameraSource;
+   const destination=audio.createMediaStreamDestination(),track=destination.stream.getAudioTracks()[0];
+   tone.connect(destination);
+   Object.defineProperty(devices,'getUserMedia',{configurable:true,value:async()=>destination.stream});
+   let packets=0,wrongSize=false,started=false,stops=0;
+   const label=name+' '+route;
+   source.cameraCommand=async(_context,_session,op)=>{
+    if(op.kind!=='talk')throw Error('unexpected offline control');
+    if(!op.enabled){stops++;return {state:'talk-stopped'};}
+    started=true;
+    return {state:'talking',talkRevision:1};
+   };
+   source.cameraMicrophone=async(_context,_session,packet)=>{
+    const size=atob(packet).length;
+    if(!started||!player.audioControls.talking||size<1||size>1275||codec==='pcma'&&size!==160)wrongSize=true;
+    packets++;
+   };
+   try{
+    player.applyFeatures({listen:true,qualities:[],talk:true,talkFormat:{codec,sampleRate},ptz:name==='Y2',playback:false});
+    player.applySessionTransport({protocolId,tutkVersion:protocolId===1?25:undefined,route,controls:{talk:true,ptz:name==='Y2'}});
+    await player.toggleTalk();
+    for(let i=0;i<100&&packets<4;i++)await new Promise(resolve=>setTimeout(resolve,25));
+    check(label+' encodes synthetic '+codec+' into a confirmed scoped uplink',packets>=4&&!wrongSize&&player.audioControls.talking);
+    await player.toggleTalk();
+    const before=packets;
+    await new Promise(resolve=>setTimeout(resolve,60));
+    check(label+' releases capture and sends no late packets',track.readyState==='ended'&&stops===1&&before===packets&&!player.audioControls.talking);
+   }finally{player.dispose();player.stage.remove();tone.disconnect(destination);track.stop();}
+  }
+ }finally{
+  if(original)Object.defineProperty(devices,'getUserMedia',original);else Reflect.deleteProperty(devices,'getUserMedia');
+  tone.stop();await audio.close();
+ }
+}
 async function run(){
  await checkSharedLineCharts();
+ await checkTalkUplink();
+ {
+  const calls:CameraOperation[]=[],{player}=fixture(op=>calls.push(op));
+  const ptz=Reflect.get(player,'ptzButton') as HTMLButtonElement;
+  const panel=Reflect.get(player,'ptzPanel') as HTMLElement;
+  const y2={qualities:[],listen:true,talk:true,ptz:true,playback:false,talkFormat:{codec:'opus',sampleRate:16000}};
+  try{
+   player.applyFeatures(y2);
+   check('camera features alone never grant speech or movement',player.audioControls.talkDisabled&&ptz.disabled);
+   player.applySessionTransport({protocolId:4,route:'relay',controls:{talk:true,ptz:true}});
+   check('a native Y2 relay enables detail speech and movement',!ptz.disabled&&!player.audioControls.talkDisabled);
+   ptz.click();
+   for(const direction of ['up','left','right','down']){
+    panel.querySelector<HTMLButtonElement>('[data-direction="'+direction+'"]')!.click();await wait();
+   }
+   check('the four Y2 pad buttons send exactly four matching commands',
+    calls.filter(op=>op.kind==='ptz').map(op=>op.direction).join(',')==='up,left,right,down');
+   const left=panel.querySelector<HTMLButtonElement>('[data-direction="left"]')!;
+   const right=panel.querySelector<HTMLButtonElement>('[data-direction="right"]')!;
+   const source=Reflect.get(player,'source') as CameraSource;
+   const original=source.cameraCommand;
+   let finish!:()=>void;
+   const withheld=new Promise<void>(resolve=>{finish=resolve;});
+   source.cameraCommand=async(...args)=>{
+    const reply=original(...args);
+    if(calls.length===5)await withheld;
+    return reply;
+   };
+   left.click();await wait();left.click();right.click();await wait();
+   check('a delayed Y2 reply permits a second click and an immediate reverse in the same session',
+    calls.slice(4).map(op=>op.kind==='ptz'&&op.direction).join(',')==='left,left,right'&&!left.disabled);
+   finish();await wait();source.cameraCommand=original;
+   check('a late PTZ completion sends no extra command or session restart',calls.length===7&&!panel.hidden);
+   player.setMonitorPresentation(true);
+   check('returning to a monitor tile closes the pad but keeps talk available',ptz.disabled&&panel.hidden&&!player.audioControls.talkDisabled);
+   player.setMonitorPresentation(false);
+   check('opening the borrowed monitor feed in detail restores its verified pad',!ptz.disabled);
+   player.applyFeatures({...y2,ptz:false,talkFormat:{codec:'pcma',sampleRate:8000}});
+   player.applySessionTransport({protocolId:1,tutkVersion:25,route:'lan',controls:{talk:true,ptz:false}});
+   check('a fixed v3 on native LAN keeps talk without movement',!player.audioControls.talkDisabled&&ptz.disabled);
+   player.applySessionTransport({protocolId:1,tutkVersion:25,route:'relay',videoOnly:true,controls:{talk:true,ptz:false}});
+   check('a silent native downlink does not revoke the v3 uplink',!player.audioControls.talkDisabled);
+   player.applySessionTransport({protocolId:1,route:'cloud',videoOnly:true});
+   check('a video-only cloud route grants no camera controls',ptz.disabled&&player.audioControls.talkDisabled);
+  }finally{player.dispose();player.stage.remove();}
+ }
  {
   const {player,calls}=fixture(),clip={start:1000,duration:60,channel:0,event:false};
   const audio=Reflect.get(player,'audio');
@@ -83,6 +174,7 @@ async function run(){
   Reflect.set(audio,'startMicrophone',async()=>{});
   Object.defineProperty(audio,'microphoneActive',{get:()=>true,configurable:true});
   player.applyFeatures({qualities:[],listen:true,talk:true,ptz:false,playback:true,talkFormat:{codec:'pcma',sampleRate:8000}});
+  player.applySessionTransport({protocolId:1,tutkVersion:25,route:'punch',controls:{talk:true,ptz:false}});
   let rejectOld!:(error:Error)=>void,starts=0;
   const old=new Promise<CameraReply>((_,reject)=>rejectOld=reject);
   source.cameraCommand=async(_context,_session,op)=>{

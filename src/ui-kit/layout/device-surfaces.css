@@ -26,12 +26,12 @@
 .device-page.device-surfaces .device-function-disc { flex:none; width:var(--device-function-disc); height:var(--device-function-disc); padding:0; margin:0; display:grid; place-items:center; }
 .device-page.device-surfaces .device-function-disc :is(.icon,svg) { width:var(--device-function-icon); height:var(--device-function-icon); stroke-width:2; }
 .device-page.device-surfaces .device-row-card > .icon:last-child:not(:first-child) { width:var(--device-arrow); height:var(--device-arrow); padding:0; margin-left:auto; }
-.native-card:is(.air-temperature-card,.device-slider-card,.light-color-card) { min-height:128px; padding:var(--adjustment-card-padding); }
+.native-card:is(.air-temperature-card,.device-slider-card,.light-color-card) { padding:var(--adjustment-card-padding); }
 .device-page.device-surfaces .native-slider-heading { min-height:19px; margin:0; }
 .device-page.device-surfaces .native-slider { margin:var(--device-slider-gap) 0 0; }
 .device-page.device-surfaces .native-slider:not(.round-thumb-slider) { height:var(--device-track-height); border-radius:50px; }
 .device-page.device-surfaces .brightness-track { height:var(--device-track-height); margin-top:var(--device-slider-gap); }
-.device-page.device-surfaces :is(.brightness-track,.illumination-track) .native-slider { margin:0; }
+.device-page.device-surfaces :is(.brightness-track,.round-slider-track) .native-slider { margin:0; }
 .device-page.device-surfaces .native-slider:not(.brightness-slider,.round-thumb-slider)::-webkit-slider-thumb { box-sizing:border-box; width:7px; height:24px; margin:0 10px; border:0; border-radius:5px; }
 .device-page.device-surfaces .native-slider:not(.brightness-slider,.round-thumb-slider)::-moz-range-thumb { box-sizing:border-box; width:7px; height:24px; border:0; border-radius:5px; }
 .device-page.device-surfaces .device-option { gap:var(--device-option-gap); min-width:0; font-size:var(--device-description-size); }
@@ -46,7 +46,6 @@
 .device-page.device-surfaces .device-action { min-height:var(--device-action-height); height:auto; font-size:var(--device-label-size); line-height:24px; }
 /* The scroll region owns the final inset; terminal actions must not add a
    second bottom margin after their visible content. */
-.device-page.device-surfaces .router-wifi-save:last-child { margin-bottom:0; }
 /* These original plugin families keep their artwork and accent, while their
    content surfaces use the same desktop spacing and text hierarchy. */
 .device-page.device-surfaces :is(.bath-cards,.ceiling-cards) { padding:0 var(--device-edge) var(--device-edge); }

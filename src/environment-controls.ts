@@ -1,5 +1,5 @@
 import {detailProperty,detailPropertyAt,detailServices,matchingPanel} from './appliance-details';
-import {capabilityCategory,validChoices,validRange} from './device-capabilities';
+import {capabilityCategory,validChoices,validRange,speedNames} from './device-capabilities';
 import type {Device,DevicePanel,Property,Service} from './types';
 import {powerSwitchBinding} from './water-heating';
 
@@ -62,7 +62,6 @@ function speed(service: Service | undefined, kind: 'range' | 'enum', names: read
   }
 }
 
-const speedNames=['fan-level','speed-level'];
 function fanSpeed(service: Service | undefined): Property | undefined {
   return speed(service,'enum',speedNames)??speed(service,'range',speedNames);
 }
@@ -72,7 +71,7 @@ export function airPurifierBindings(device:Device,panel:DevicePanel){
   const main=singleService(services.filter(s=>device.controlServiceId==null||s.siid===device.controlServiceId),['air-purifier']);
   if(!main)return;
   const auxiliary=device.controlServiceId==null?singleService(services,['fan-control']):undefined;
-  const names=['stepless-fan-level','fan-level','fan-speed','speed-level'];
+  const names=['stepless-fan-level',...speedNames];
   const direct=speed(main,'range',names)??speed(auxiliary,'range',names)??speed(main,'enum',names)??speed(auxiliary,'enum',names);
   const favorite=device.controlServiceId==null?singleService(services,['air-purifier-favorite']):undefined;
   const favoriteNames=['favorite-fan-level','fan-level'];
@@ -101,7 +100,7 @@ export function simpleClimateBindings(device: Device, panel: DevicePanel, catego
   const names=category==='fresh-air'?['air-fresh','fresh-air','ventilator']:[category];
   if(category==='thermostat'&&capabilityCategory(panel.specType)==='air-conditioner')names.push('air-conditioner');
   const main=singleService(services,names);
-  const f=category==='thermostat'&&device.controlServiceId==null?singleService(services,['fan-control']):undefined;
+  const f=main&&device.controlServiceId==null?singleService(services,['fan-control']):undefined;
   const temperature=category==='heater'||category==='thermostat';
   const humidity=category==='humidifier'||category==='dehumidifier';
   let on=power(property(main,'on'));

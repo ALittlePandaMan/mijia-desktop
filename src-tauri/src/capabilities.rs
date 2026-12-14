@@ -97,6 +97,9 @@ struct ModelRule {
 struct Rules {
     #[serde(default)]
     models: HashMap<String, ModelRule>,
+    speed_names: Vec<String>,
+    speed_service_categories: Vec<String>,
+    washer_pause_names: Vec<String>,
     parameterized_actions: Vec<String>,
     action_input_names: Vec<String>,
     aliases: HashMap<String, String>,
@@ -141,6 +144,10 @@ pub(crate) fn category(typ: Option<&str>) -> Option<String> {
             .to_owned(),
     )
 }
+pub(crate) fn is_speed_name(name: &str) -> bool {
+    rules().speed_names.iter().any(|n| n == name)
+}
+
 pub fn read_only_category(typ: Option<&str>) -> bool {
     category(typ)
         .and_then(|category| rules().categories.get(&category))
@@ -223,12 +230,11 @@ fn motion_command(panel: &DevicePanel, p: &Property) -> bool {
         })
 }
 
-fn scalar(value: &Value, format: &str) -> bool {
-    match format {
-        "bool" => value.is_boolean(),
-        "string" => value.is_string(),
-        _ => numeric(format) && value.as_f64().is_some_and(f64::is_finite),
-    }
+fn valid_numeric(value: f64, format: &str) -> bool {
+    if !value.is_finite() { return false; }
+    if matches!(format, "float" | "double") { return true; }
+    value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+        && crate::spec::valid_scalar(format, &Value::from(value as i64))
 }
 
 fn kind(property: &Property) -> Option<&'static str> {
@@ -277,31 +283,11 @@ fn kind(property: &Property) -> Option<&'static str> {
                 "toggle"
             });
         }
-        if let Some(choices) = &property.value_list {
-            if !choices.is_empty()
-                && property.value_range.is_none()
-                && choices
-                    .iter()
-                    .all(|choice| scalar(&choice.value, &property.format))
-                && choices.iter().enumerate().all(|(index, choice)| {
-                    choices[..index]
-                        .iter()
-                        .all(|other| other.value != choice.value)
-                })
-            {
-                return Some("enum");
-            }
+        if valid_choices(property) {
+            return Some("enum");
         }
-        if numeric(&property.format) && property.value_list.is_none() {
-            if let Some(range) = &property.value_range {
-                if range.len() == 3
-                    && range.iter().all(|value| value.is_finite())
-                    && range[1] > range[0]
-                    && range[2] > 0.0
-                {
-                    return Some("range");
-                }
-            }
+        if valid_range(property) {
+            return Some("range");
         }
     }
     readable.then_some("reading")
@@ -311,18 +297,40 @@ pub(crate) fn valid_choices(p: &Property) -> bool {
     p.value_range.is_none()
         && p.value_list.as_ref().is_some_and(|v| {
             !v.is_empty()
-                && v.iter().all(|c| scalar(&c.value, &p.format))
+                && v.iter().all(|c| crate::spec::valid_scalar(&p.format, &c.value))
                 && v.iter()
                     .enumerate()
-                    .all(|(i, c)| v[..i].iter().all(|other| other.value != c.value))
+                    .all(|(i, c)| v[..i].iter().all(|other| !crate::spec::values_equal(&other.value, &c.value)))
         })
 }
-fn valid_range(p: &Property) -> bool {
+pub(crate) fn valid_range(p: &Property) -> bool {
     numeric(&p.format)
         && p.value_list.is_none()
         && p.value_range.as_ref().is_some_and(|r| {
-            r.len() == 3 && r.iter().all(|v| v.is_finite()) && r[1] > r[0] && r[2] > 0.0
+            r.len() == 3 && r.iter().all(|v| valid_numeric(*v, &p.format)) && r[1] > r[0] && r[2] > 0.0
         })
+}
+
+pub(crate) fn absolute_light_power(panel: &DevicePanel, property: &Property) -> bool {
+    let category = category(panel.spec_type.as_deref());
+    if !matches!(category.as_deref(), Some("light" | "night-light"))
+        || panel.unsupported_reason.is_some()
+        || panel.route_did.is_some()
+        || property.siid == 0
+        || property.piid == 0
+        || property.name != "on"
+        || property.format != "bool"
+        || property.value_range.is_some()
+        || property.value_list.is_some()
+    {
+        return false;
+    }
+    let mut services = panel.services.iter().filter(|s| s.siid == property.siid);
+    let Some(service) = services.next() else { return false; };
+    services.next().is_none()
+        && (service.name == "light"
+            || category.as_deref() == Some("night-light") && service.name == "night-light")
+        && service.properties.iter().filter(|p| p.piid == property.piid || p.name == "on").count() == 1
 }
 pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
     let mut result = DeviceCapabilities {
@@ -396,34 +404,6 @@ pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
                 .or_default() += 1;
         }
         for action in &service.actions {
-            if result.category.as_deref() == Some("washer") && panel.model != crate::washer::MODEL {
-                let choices = |name: &str| {
-                    service
-                        .properties
-                        .iter()
-                        .find(|p| p.name == name && p.access.iter().any(|a| a == "read"))
-                        .and_then(|p| p.value_list.as_ref())
-                        .map(|v| {
-                            v.iter()
-                                .map(|v| v.description.trim().to_lowercase())
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                };
-                if !choices("fault")
-                    .iter()
-                    .any(|v| matches!(v.as_str(), "no fault" | "no faults"))
-                    || !choices("status").iter().any(|v| {
-                        v == if action.name == "start-wash" {
-                            "paused"
-                        } else {
-                            "busy"
-                        }
-                    })
-                {
-                    continue;
-                }
-            }
             *actions.entry((action.siid, action.aiid)).or_default() += 1;
         }
     }
@@ -463,15 +443,21 @@ pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
                 }
                 continue;
             };
+            let fields = rule.properties.get(&service.name);
+            let speed = result.category.as_ref().is_some_and(|c| rules.speed_service_categories.contains(c))
+                && rules.speed_names.contains(&property.name)
+                && (service.name == "fan-control" || rule.primary.contains(&service.name))
+                && matches!(kind, "range" | "enum")
+                && service.properties.iter().filter(|other| {
+                    rules.speed_names.contains(&other.name)
+                        && matches!(self::kind(other), Some("range" | "enum"))
+                }).take(2).count() == 1;
             let control = (!rule.read_only
                 || rule
                     .safe_settings
                     .get(&service.name)
                     .is_some_and(|ps| ps.contains(&property.name)))
-                && rule
-                    .properties
-                    .get(&service.name)
-                    .is_some_and(|names| names.contains(&property.name));
+                && (speed || fields.is_some_and(|names| names.contains(&property.name)));
             let reading_service = rule.primary.contains(&service.name)
                 || rule.properties.contains_key(&service.name)
                 || rules.reading_services.contains(&service.name);
@@ -545,6 +531,34 @@ pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
             });
         }
         for action in &service.actions {
+            if result.category.as_deref() == Some("washer") && panel.model != crate::washer::MODEL {
+                let choices = |name: &str| {
+                    service
+                        .properties
+                        .iter()
+                        .find(|p| p.name == name && p.access.iter().any(|a| a == "read"))
+                        .and_then(|p| p.value_list.as_ref())
+                        .map(|v| {
+                            v.iter()
+                                .map(|v| v.description.trim().to_lowercase())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                };
+                if !choices("fault")
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "no fault" | "no faults"))
+                    || !choices("status").iter().any(|v| {
+                        if action.name == "start-wash" {
+                            rules.washer_pause_names.contains(v)
+                        } else {
+                            v == "busy"
+                        }
+                    })
+                {
+                    continue;
+                }
+            }
             if action.siid != service.siid
                 || action.aiid == 0
                 || actions.get(&(action.siid, action.aiid)) != Some(&1)
@@ -563,20 +577,16 @@ pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
                     result.category.as_deref().unwrap_or(""),
                     action.name
                 );
-                let mut seen = std::collections::HashSet::new();
                 if !rules.parameterized_actions.contains(&role)
+                    || !crate::spec::unique_action_inputs(service, action)
                     || !action.inputs.iter().all(|iid| {
-                        if !seen.insert(*iid) {
+                        let Some(p) = service.properties.iter().find(|p| p.piid == *iid) else {
                             return false;
-                        }
-                        let props: Vec<_> = service
-                            .properties
-                            .iter()
-                            .filter(|p| p.piid == *iid && p.siid == service.siid)
-                            .collect();
-                        props.len() == 1
-                            && rules.action_input_names.contains(&props[0].name)
-                            && (valid_choices(props[0]) || valid_range(props[0]))
+                        };
+                        rules.action_input_names.contains(&p.name)
+                            && (result.category.as_deref() != Some("air-fryer")
+                                || matches!(p.name.as_str(), "target-temperature" | "target-time" | "mode" | "cook-mode"))
+                            && (valid_choices(p) || valid_range(p))
                     })
                 {
                     continue;

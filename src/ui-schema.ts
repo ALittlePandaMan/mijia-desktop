@@ -1,3 +1,4 @@
+import {validNumericValue,validScalar} from './property-values';
 import { inputUnsupportedReason } from './logic';
 import { miotCategory } from './panel-layout';
 import {desktopHiddenPropertyKeys} from './daily-scope';
@@ -56,14 +57,8 @@ export interface CompilePanelOptions {
 type JsonObject = { [key: string]: Json };
 const object = (value: Json | undefined): JsonObject | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 const text = (value: Json | undefined): string | undefined => typeof value === 'string' && value.trim() ? value.slice(0, 512) : undefined;
-const iid = (value: Json | undefined): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const iid = (value: Json | undefined): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
 const numeric = (format: string): boolean => /^(u?int(8|16|32|64)|float|double)$/.test(format);
-const integerBounds: Record<string, [number, number]> = { uint8: [0, 255], uint16: [0, 65535], uint32: [0, 4294967295], uint64: [0, Number.MAX_SAFE_INTEGER], int8: [-128, 127], int16: [-32768, 32767], int32: [-2147483648, 2147483647], int64: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] };
-function validNumericValue(value: number, format: string): boolean {
-  if (!Number.isFinite(value)) return false;
-  const bounds = integerBounds[format];
-  return !bounds || (Number.isSafeInteger(value) && value >= bounds[0] && value <= bounds[1]);
-}
 const propertyKey = (property: PropertyBinding): string => `${property.siid}.${property.piid}`;
 const highRiskCategory = (category: string | undefined): boolean => /(^|[-])(lock|door|garage|gas|alarm)([-]|$)/.test(category ?? '');
 
@@ -113,7 +108,7 @@ export function propertyShapeReason(property: Property): string | undefined {
   if (property.valueList) {
     const values = property.valueList.map(item => item.value);
     if (values.length < 2 || values.length > 256 || new Set(values.map(value => JSON.stringify(value))).size !== values.length) return '属性枚举缺失、重复或过多。';
-    if (values.some(value => property.format === 'bool' ? typeof value !== 'boolean' : property.format === 'string' ? typeof value !== 'string' : !numeric(property.format) || typeof value !== 'number' || !validNumericValue(value, property.format))) return '属性枚举与数据类型不一致。';
+    if (values.some(value => !validScalar(value,property.format))) return '属性枚举与数据类型不一致。';
   }
   if (property.format === 'bool' && (property.valueRange || property.valueList)) return '布尔属性携带了不兼容的范围或枚举。';
   return undefined;
@@ -121,8 +116,10 @@ export function propertyShapeReason(property: Property): string | undefined {
 
 export function resolveComponentProperty(panel: DevicePanel, binding: PropertyBinding): Property | undefined {
   // Ambiguous IDs are rejected rather than choosing a coincidentally first item.
-  const matches = panel.services.filter(service => service.siid === binding.siid).flatMap(service => service.properties.filter(property => property.piid === binding.piid && property.siid === service.siid));
-  return matches.length === 1 ? matches[0] : undefined;
+  const owners = panel.services.filter(service => service.siid === binding.siid);
+  if (owners.length !== 1 || !iid(binding.siid) || !iid(binding.piid)) return;
+  const matches = owners[0].properties.filter(property => property.piid === binding.piid);
+  return matches.length === 1 && matches[0].siid === binding.siid ? matches[0] : undefined;
 }
 
 function propertyNode(property: Property, label: string, origin: ComponentBase['origin'], category: string | undefined, diagnostics: string[], iconUrl?: string, choiceLabels?: { value: Json; label: string }[]): ComponentNode | undefined {

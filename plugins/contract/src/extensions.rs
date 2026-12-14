@@ -3,7 +3,7 @@ use super::{
     package::{identifier, label, Kind, Manifest},
     Result,
 };
-use semver::{Op, Version, VersionReq};
+use semver::{Op, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +124,10 @@ pub enum Method {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceView {
     pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artwork_size: Option<ArtworkSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_product_name: Option<bool>,
     pub connection: Option<String>,
     pub online: Option<Value>,
     pub battery: Option<String>,
@@ -139,12 +143,27 @@ pub struct DeviceView {
     pub rules: BTreeMap<String, Rule>,
     pub stages: Option<Stages>,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArtworkSize {
+    Wide,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProductHeader {
     pub metrics: Vec<String>,
     pub status: Vec<String>,
     pub icons: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery: Option<HeaderBattery>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderBattery {
+    pub level: String,
+    pub charging: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_when_unavailable: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -176,15 +195,39 @@ pub struct Section {
     pub items: Vec<Widget>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum HeaderSwitch {
+    Single(String),
+    Observed(Vec<String>),
+}
+
+impl HeaderSwitch {
+    fn ids(&self) -> &[String] {
+        match self {
+            Self::Single(id) => std::slice::from_ref(id),
+            Self::Observed(ids) => ids,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Widget {
     pub kind: WidgetKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub header_switch: Option<String>,
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_reading: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_switch: Option<HeaderSwitch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<Rule>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_options_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_reading: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_option: Option<TaskOption>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,6 +258,7 @@ pub enum WidgetKind {
     Sleep,
     Hidden,
     Readings,
+    ReadingSummary,
 }
 
 pub fn asset_path(path: &str) -> bool {
@@ -233,6 +277,23 @@ impl Extensions {
             .collect()
     }
     pub fn validate(&self, m: &Manifest) -> Result<()> {
+        let host = semver::VersionReq::parse(&m.host)
+            .map_err(|_| invalid("manifest.json 的 host 必须使用有效的 SemVer 版本范围。"))?;
+        self.validate_for_host(m, &host)
+    }
+
+    pub(super) fn validate_for_host(&self, m: &Manifest, host: &semver::VersionReq) -> Result<()> {
+        let requires_client = |minimum: Version| host.comparators.iter().any(|bound|
+            matches!(bound.op, Op::Greater | Op::GreaterEq | Op::Exact | Op::Caret | Op::Tilde)
+            && bound.pre.is_empty()
+            && Version::new(bound.major, bound.minor.unwrap_or(0), bound.patch.unwrap_or(0)) >= minimum);
+        let supports_extended_controls = requires_client(Version::new(0, 1, 6));
+        if !supports_extended_controls && m.devices.iter().any(|model| {
+            model.controls.iter().any(|control| control.live_range)
+                || model.system.as_ref().is_some_and(|system| system.requires_extended_controls())
+        }) {
+            return Err(invalid("动态调节范围和扩展系统操作要求客户端 0.1.6 或更高版本。"));
+        }
         if self.assets().iter().any(|s| !asset_path(s)) || self.assets().len() > 192 {
             return Err(invalid("extensions 的图片路径无效。"));
         }
@@ -327,18 +388,28 @@ impl Extensions {
             {
                 return Err(invalid_view());
             }
+            if view.system_product_name == Some(true) {
+                if d.system.is_none() {
+                    return Err(at("systemProductName"));
+                }
+                if !supports_extended_controls {
+                    return Err(invalid("系统机型名称要求客户端 0.1.6 或更高版本。"));
+                }
+            }
+            if view.artwork_size.is_some() {
+                if view.image.is_none() {
+                    return Err(at("artworkSize"));
+                }
+                if !supports_extended_controls {
+                    return Err(invalid("宽幅设备图片要求客户端 0.1.6 或更高版本。"));
+                }
+            }
             if let Some(header) = &view.header_layout {
-                let minimum = Version::new(0, 1, 5);
-                let requires_minimum = VersionReq::parse(&m.host).is_ok_and(|requirement|
-                    requirement.comparators.iter().any(|bound|
-                        matches!(bound.op, Op::Greater | Op::GreaterEq | Op::Exact | Op::Caret | Op::Tilde)
-                        && bound.pre.is_empty()
-                        && Version::new(bound.major, bound.minor.unwrap_or(0), bound.patch.unwrap_or(0)) >= minimum));
-                if !requires_minimum {
+                if !requires_client(Version::new(0, 1, 5)) {
                     return Err(invalid("分组读数页头要求客户端 0.1.5 或更高版本。"));
                 }
                 let unique: BTreeSet<_> = header.metrics.iter().chain(&header.status).collect();
-                if view.product_header.is_some() || unique.is_empty()
+                if view.product_header.is_some() || (unique.is_empty() && header.battery.is_none())
                     || unique.len() != header.metrics.len() + header.status.len() {
                     return Err(at("headerLayout"));
                 }
@@ -350,6 +421,16 @@ impl Extensions {
                     || !header.metrics.iter().chain(&header.status).all(|id| view.summary.contains(id) && find(id).is_some_and(|c| c.kind == Kind::Reading))
                     || !header.icons.iter().all(|(id, icon)| header.status.contains(id) && widget_icons().contains(icon)) {
                     return Err(at(field));
+                }
+                if let Some(battery) = &header.battery {
+                    if !supports_extended_controls {
+                        return Err(invalid("页头电量和充电状态要求客户端 0.1.6 或更高版本。"));
+                    }
+                    if battery.level == battery.charging || [&battery.level, &battery.charging].iter().any(|&id|
+                        !view.summary.contains(id) || !find(id).is_some_and(|control| control.kind == Kind::Reading)
+                        || header.metrics.contains(id) || header.status.contains(id)) {
+                        return Err(at(&format!("{field}.battery")));
+                    }
                 }
             }
             match (&view.connection, &view.online) {
@@ -434,13 +515,30 @@ impl Extensions {
                     return Err(invalid_view());
                 }
                 for (item_index, w) in section.items.iter().enumerate() {
-                    if w.header_switch.as_ref().is_some_and(|id| {
+                    if !supports_extended_controls && (matches!(w.kind, WidgetKind::ReadingSummary)
+                        || matches!(w.header_switch, Some(HeaderSwitch::Observed(_)))
+                        || w.available_options_only.is_some() || w.requires_reading.is_some())
+                    {
+                        return Err(invalid("横向读数、按模式显示开关和按读数显示控件要求客户端 0.1.6 或更高版本。"));
+                    }
+                    if w.header_switch.as_ref().is_some_and(|header| {
+                        let ids = header.ids();
                         !matches!(w.kind, WidgetKind::Choices | WidgetKind::Rate | WidgetKind::Range | WidgetKind::Brightness | WidgetKind::Discrete | WidgetKind::Stages | WidgetKind::Stepper | WidgetKind::Sleep)
-                            || w.controls.contains(id)
-                            || !used.insert(id)
-                            || find(id).is_none_or(|control| control.kind != Kind::Switch)
+                            || !(1..=8).contains(&ids.len())
+                            || ids.iter().any(|id| {
+                                w.controls.contains(id) || !used.insert(id)
+                                    || find(id).is_none_or(|control| control.kind != Kind::Switch)
+                            })
                     }) {
                         return Err(at("sections.headerSwitch"));
+                    }
+                    if w.header_reading.as_ref().is_some_and(|id| {
+                        !matches!(w.kind, WidgetKind::ReadingSummary)
+                            || w.controls.contains(id)
+                            || !used.insert(id)
+                            || find(id).is_none_or(|control| control.kind != Kind::Reading)
+                    }) {
+                        return Err(at("sections.headerReading"));
                     }
                     let kinds = w
                         .controls
@@ -450,6 +548,9 @@ impl Extensions {
                     let valid_kind = match w.kind {
                         WidgetKind::Control => kinds.len() == 1,
                         WidgetKind::Readings => kinds.iter().all(|k| *k == Kind::Reading),
+                        WidgetKind::ReadingSummary => {
+                            kinds.len() <= 4 && kinds.iter().all(|k| *k == Kind::Reading)
+                        }
                         WidgetKind::Rate | WidgetKind::Choices => kinds == [Kind::Enum],
                         WidgetKind::Stages => {
                             kinds == [Kind::Enum]
@@ -474,7 +575,9 @@ impl Extensions {
                         || !find(&rule.source).is_some_and(|c| rule.allowed.iter().all(|v| c.accepts(v)))) {
                         return Err(at("sections.when"));
                     }
-                    if w.segments.is_some() && !matches!(w.kind, WidgetKind::Choices) {
+                    if (w.segments.is_some() || w.available_options_only.is_some())
+                        && !matches!(w.kind, WidgetKind::Choices)
+                    {
                         return Err(at("sections.segments"));
                     }
                     if let Some(option) = &w.task_option {
@@ -529,7 +632,10 @@ impl Widget {
         use WidgetKind::*;
         let range = matches!(self.kind, Range | Brightness | Discrete | Sleep);
         let choices = matches!(self.kind, Choices);
-        self.quick_step
+        let summary = matches!(self.kind, ReadingSummary);
+        (summary == self.title.is_some())
+            && self.title.as_ref().is_none_or(|title| label(title, 72))
+            && self.quick_step
             .is_none_or(|step| matches!(self.kind, Stepper) && step > 0)
             && self.scale.is_none_or(|scale| {
                 range && scale.is_finite() && (0.0..=10000.0).contains(&scale) && scale > 0.0

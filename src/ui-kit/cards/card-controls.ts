@@ -1,3 +1,4 @@
+import {brightnessPercent} from '../controls/brightness-value';
 import {missingReadingText} from '../layout/readings';
 import {button,element} from '../dom';
 import {bindRangeInteraction,brightnessSurface,curtainSliderSurface,setRangeReadout,temperatureSurface,type CurtainOpening} from '../controls/adjustment-surfaces';
@@ -89,7 +90,9 @@ function createControl(graphic:CardGraphic,header=false):ControlNode{
  const showRange=(value:number|null=range?Number(range.value):null)=>{
   if(!range||!model.range)return;
   const fill=value===null?0:100*(value-model.range.min)/(model.range.max-model.range.min);
-  const caption=numberText(value,model.range.unit);
+  const displayed=value!==null && model.appearance?.endsWith('brightness') && model.range.unit==='%'
+    ?brightnessPercent(value,model.range.min,model.range.max):value;
+  const caption=numberText(displayed,model.range.unit);
   setRangeCaption?.(caption);
   setRangeReadout(range,caption);
   range.style.setProperty('--fill',`${fill}%`);

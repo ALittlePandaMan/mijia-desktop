@@ -70,6 +70,14 @@ pub struct Parameters {
     pps: Vec<u8>,
 }
 impl Parameters {
+    pub(super) fn has_h264_parameters(&self) -> bool {
+        self.codec == 4 && !self.sps.is_empty() && !self.pps.is_empty()
+    }
+
+    pub(super) fn has_hevc_parameters(&self) -> bool {
+        self.codec == 5 && !self.vps.is_empty() && !self.sps.is_empty() && !self.pps.is_empty()
+    }
+
     /// A decoder initialized with old SPS dimensions can crop a new adaptive
     /// resolution. Only completed parameter sets establish the initial format.
     pub fn with_parameters(&self, data: &[u8]) -> Vec<u8> {

@@ -103,6 +103,8 @@ pub(super) struct Observed {
     pub value: Value,
     pub options: Option<Vec<i32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<mijia_plugin_contract::package::NumericRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
 
@@ -132,7 +134,7 @@ fn observation(
     options: Option<Vec<i32>>,
     scope: Option<String>,
 ) -> Result<ControlResult> {
-    if !control.accepts(&value)
+    if control.live_range || !control.accepts(&value)
         || scope
             .as_deref()
             .is_some_and(|scope| !qualified_scope(scope))
@@ -149,6 +151,7 @@ fn observation(
     Ok(ControlResult::Reading(Observed {
         value,
         options,
+        range: None,
         scope,
     }))
 }
@@ -233,6 +236,16 @@ pub(super) fn run_configured(
             .as_ref()
             .filter(|value| control.accepts(value))
             .ok_or_else(denied)?;
+        if control.live_range {
+            let actual = run_until(transport, wasm, model, control, Operation::Read, None,
+                send_allowed, cancel, deadline, None)?
+                .and_then(ControlResult::into_observed)
+                .and_then(|reading| reading.range)
+                .ok_or_else(denied)?;
+            if !target.as_i64().is_some_and(|value| actual.contains(value)) {
+                return Err(denied());
+            }
+        }
         let (minimum, maximum) = control.bound_controls();
         if minimum.is_some() || maximum.is_some() {
             let mut resolve = |id: Option<&str>, default| -> Result<i64> {
@@ -328,6 +341,7 @@ pub(super) fn identify(
         palette: None,
         minimum_control: None,
         maximum_control: None,
+        live_range: false,
         metric: None,
         host_info: None,
         local_default: None,
@@ -445,10 +459,12 @@ fn run_until(
                     .filter(|_| transport.is_system())
                     .and_then(|system| system.channels.get(&channel))
                     .filter(|binding| {
-                        binding.control == control.id && binding.operation == operation
+                        binding.control == control.id
+                            && (binding.operation == operation
+                                || (binding.preflight && binding.operation == Operation::Read && !sent_write))
                     })
                     .ok_or_else(denied)?;
-                match operation {
+                match binding.operation {
                     Operation::Read if !value.is_null() => return Err(denied()),
                     Operation::Write if !send_allowed || request.value.as_ref() != Some(&value) => {
                         return Err(denied())
@@ -456,12 +472,19 @@ fn run_until(
                     Operation::Write if sent_write => return Err(denied()),
                     _ => {}
                 }
-                let reply = transport.system(&channel, binding, &value, deadline, cancel)?;
+                let reply = match transport.system(&channel, binding, &value, deadline, cancel) {
+                    Err(error) if binding.fallback_on_unavailable
+                        && binding.operation == Operation::Read
+                        && error.kind == "pluginSystemUnavailable"
+                        && !cancel.is_cancelled()
+                        && Instant::now() < deadline => Value::Null,
+                    result => result?,
+                };
                 let reply = serde_json::to_vec(&reply).map_err(|_| offline())?;
                 if reply.len() > 2048 {
                     return Err(offline());
                 }
-                sent_write |= operation == Operation::Write;
+                sent_write |= binding.operation == Operation::Write;
                 received_data |= operation == Operation::Read;
                 request.replies.push(reply);
             }
@@ -553,6 +576,17 @@ fn run_until(
             }
             Step::Value { value, options } if operation == Operation::Read && received_data => {
                 return observation(control, value, options, None).map(Some);
+            }
+            Step::RangeValue { value, min, max, step } if operation == Operation::Read && received_data && control.live_range => {
+                let range = mijia_plugin_contract::package::NumericRange { min, max, step };
+                let bounds = &control.ranges[0];
+                if !range.valid() || !range.contains(i64::from(value))
+                    || !bounds.contains(i64::from(min)) || !bounds.contains(i64::from(max))
+                    || step % bounds.step != 0 {
+                    return Err(offline());
+                }
+                return Ok(Some(ControlResult::Reading(Observed { value: value.into(),
+                    options: None, range: Some(range), scope: None })));
             }
             Step::ScopedValue {
                 value,

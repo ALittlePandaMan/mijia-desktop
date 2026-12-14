@@ -384,6 +384,7 @@
         "palette": {
           "$ref": "#/$defs/palette"
         },
+        "liveRange": { "type": "boolean", "description": "Requires client 0.1.6 or later." },
         "minimumControl": {
           "$ref": "#/$defs/id"
         },
@@ -1144,8 +1145,20 @@
             "stepper",
             "sleep",
             "hidden",
-            "readings"
+            "readings",
+            "readingSummary"
           ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72
+        },
+        "availableOptionsOnly": { "type": "boolean", "description": "Requires client 0.1.6 or later." },
+        "requiresReading": { "type": "boolean", "description": "Requires client 0.1.6 or later." },
+        "headerReading": {
+          "description": "Requires client 0.1.6 or later.",
+          "$ref": "#/$defs/id"
         },
         "controls": {
           "type": "array",
@@ -1226,8 +1239,17 @@
           "minItems": 0
         },
         "headerSwitch": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9.-]{0,63}$"
+          "description": "The array form requires client 0.1.6 or later.",
+          "oneOf": [
+            { "$ref": "#/$defs/id" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/$defs/id" },
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true
+            }
+          ]
         },
         "when": {
           "type": "array",
@@ -1412,6 +1434,18 @@
         },
         {
           "if": {
+            "properties": { "kind": { "const": "readingSummary" } }
+          },
+          "then": {
+            "required": ["title"],
+            "properties": { "controls": { "maxItems": 4 } }
+          },
+          "else": {
+            "properties": { "title": false, "headerReading": false }
+          }
+        },
+        {
+          "if": {
             "required": [
               "headerSwitch"
             ]
@@ -1516,6 +1550,14 @@
             "integer",
             "boolean"
           ]
+        },
+        "systemProductName": {
+          "description": "Requires client 0.1.6 or later.",
+          "type": "boolean"
+        },
+        "artworkSize": {
+          "description": "Requires client 0.1.6 or later.",
+          "const": "wide"
         },
         "battery": {
           "$ref": "#/$defs/id"
@@ -1669,7 +1711,8 @@
           },
           "anyOf": [
             { "properties": { "metrics": { "minItems": 1 } } },
-            { "properties": { "status": { "minItems": 1 } } }
+            { "properties": { "status": { "minItems": 1 } } },
+            { "required": ["battery"] }
           ]
         },
         "productHeader": {
@@ -1681,6 +1724,17 @@
             "icons"
           ],
           "properties": {
+            "battery": {
+              "type": "object",
+              "description": "Shared header battery reading and charging indicator for client 0.1.6 or later.",
+              "additionalProperties": false,
+              "required": ["level", "charging"],
+              "properties": {
+                "level": { "$ref": "#/$defs/id" },
+                "charging": { "$ref": "#/$defs/id" },
+                "hideWhenUnavailable": { "type": "boolean", "description": "Requires client 0.1.6 or later." }
+              }
+            },
             "metrics": {
               "type": "array",
               "maxItems": 3,
@@ -2039,6 +2093,14 @@
               },
               "optional": {
                 "type": "boolean"
+              },
+              "preflight": {
+                "description": "Requires client 0.1.6 or later.",
+                "type": "boolean"
+              },
+              "fallbackOnUnavailable": {
+                "description": "Requires client 0.1.6 or later.",
+                "type": "boolean"
               }
             }
           }
@@ -2046,7 +2108,7 @@
         "match": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 32,
+          "maxItems": 96,
           "items": {
             "$ref": "#/$defs/systemSelector"
           }
@@ -2430,6 +2492,12 @@
           "minimum": 0,
           "maximum": 4294967295
         },
+        "arguments": {
+          "type": "object",
+          "maxProperties": 8,
+          "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$" },
+          "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
         "targetMasks": {
           "type": "object",
           "maxProperties": 32,
@@ -2616,6 +2684,23 @@
             "property": {
               "type": "string",
               "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+            },
+            "filter": {
+              "description": "Requires client 0.1.6 or later.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["property", "equals"],
+              "properties": {
+                "property": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+                },
+                "equals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              }
             }
           },
           "if": {
@@ -2626,6 +2711,7 @@
             }
           },
           "then": {
+            "not": { "required": ["filter"] },
             "properties": {
               "class": {
                 "pattern": "^[Ww][Ii][Nn]32_([Bb][Aa][Tt][Tt][Ee][Rr][Yy]|[Bb][Aa][Ss][Ee][Bb][Oo][Aa][Rr][Dd]|[Bb][Ii][Oo][Ss]|[Cc][Oo][Mm][Pp][Uu][Tt][Ee][Rr][Ss][Yy][Ss][Tt][Ee][Mm]|[Pp][Hh][Yy][Ss][Ii][Cc][Aa][Ll][Mm][Ee][Mm][Oo][Rr][Yy]|[Pp][Rr][Oo][Cc][Ee][Ss][Ss][Oo][Rr]|[Vv][Ii][Dd][Ee][Oo][Cc][Oo][Nn][Tt][Rr][Oo][Ll][Ll][Ee][Rr])$"
@@ -2691,6 +2777,14 @@
               },
               "maxItems": 8,
               "minItems": 0
+            },
+            "requiresAc": { "type": "boolean", "description": "Requires client 0.1.6 or later." },
+            "outputs": {
+              "description": "Requires client 0.1.6 or later.",
+              "type": "object",
+              "maxProperties": 8,
+              "propertyNames": { "$ref": "#/$defs/id" },
+              "additionalProperties": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$" }
             },
             "supplyGuard": {
               "$ref": "#/$defs/systemGuard"

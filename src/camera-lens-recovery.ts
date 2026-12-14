@@ -1,6 +1,6 @@
 /** A live lens may rebuild its decoder once after an interruption in a playback cycle. */
 export class CameraLensRecovery {
- readonly preference={software:false};
+ readonly preference={software:false,startupRetryUsed:false};
  private failure?:'waiting'|'manual'|'terminal';
  private used=false;
 
@@ -11,6 +11,7 @@ export class CameraLensRecovery {
  newCycle(resetPreference=false):void {
   this.used=false;
   this.failure=undefined;
+  this.preference.startupRetryUsed=false;
   if(resetPreference)this.preference.software=false;
  }
 

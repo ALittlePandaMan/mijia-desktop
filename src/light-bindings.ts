@@ -36,6 +36,13 @@ export function lightingCategory(type:string|null|undefined):boolean {
   return ['light','night-light','ceiling-fan'].includes(capabilityCategory(type)??'');
 }
 
+/** Explicit on/off values don't require inferring a toggle from an unread light. */
+export function lightPowerWithoutReading(panel:DevicePanel|undefined,property:Property):boolean {
+  const category=capabilityCategory(panel?.specType);
+  return (category==='light'||category==='night-light')&&property.code===-704220043&&
+    lightChannelBindings(panel).some(({on})=>on?.siid===property.siid&&on.piid===property.piid&&on.access.includes('write'));
+}
+
 export function lightChannelBindings(panel:DevicePanel|undefined,type=panel?.specType) {
   if(!lightingCategory(type))return [];
   return uniqueServices(panel).filter(s=>s.name==='light'||(s.name==='night-light'&&capabilityCategory(type)==='night-light')).map(service=>{

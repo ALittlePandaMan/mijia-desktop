@@ -1,6 +1,6 @@
 import type {Action,DevicePanel,Property,Service} from './types';
 import {miotCategory} from './panel-layout';
-import {hasCapabilityCategory,resolveDeviceCapabilities} from './device-capabilities';
+import {hasCapabilityCategory,resolveDeviceCapabilities,speedNames} from './device-capabilities';
 import {sensorReadingVisible} from './sensor-presentation';
 import {deviceServiceLabel} from './device-labels';
 
@@ -11,12 +11,17 @@ export function desktopHiddenProperty(category:string|null|undefined,name:string
 /** Presentation choices keep the original descriptor available to compound controls. */
 export function desktopHiddenPropertyKeys(panel:DevicePanel):ReadonlySet<string>{
   const hidden=new Set<string>(),capabilities=resolveDeviceCapabilities(panel);
-  const speedNames=['fan-level','speed-level','stepless-fan-level'];
+  const speeds=[...speedNames,'stepless-fan-level'];
   for(const service of panel.services){
-    const hasGear=service.name==='fan'&&capabilities.properties.some(b=>b.siid===service.siid&&b.service==='fan'&&b.kind==='enum'&&speedNames.includes(b.name));
+    const hasGear=service.name==='fan'&&capabilities.properties.some(b=>b.siid===service.siid&&b.service==='fan'&&b.kind==='enum'&&speeds.includes(b.name));
     for(const property of service.properties){
       const lighting=service.name==='light'||capabilities.category==='light'&&!['fan','ceiling-fan'].includes(service.name);
-      if((hasGear&&speedNames.includes(property.name)&&!property.valueList?.length)||(lighting&&lightModeProperty(property.name)))hidden.add(`${property.siid}.${property.piid}`);
+      const auxiliary=service.name==='indicator-light'||service.name==='screen'||service.name==='buzzer'||
+        property.name==='buzzer'||(service.name==='alarm'&&property.name==='alarm'&&
+          ['air-conditioner','air-condition-outlet','air-purifier','humidifier','dehumidifier','fan'].includes(capabilities.category??''));
+      const direction=['fan','fan-control','ceiling-fan'].includes(service.name)&&
+        /^(?:horizontal|vertical)(?:-swing)?-angle$/.test(property.name);
+      if(auxiliary||direction||(hasGear&&speeds.includes(property.name)&&!property.valueList?.length)||(lighting&&lightModeProperty(property.name)))hidden.add(`${property.siid}.${property.piid}`);
     }
   }
   return hidden;
@@ -50,7 +55,7 @@ const controls:Record<string,string[]>={
   projector:['input-control','volume','mute'],
   'air-fryer':['mode','target-time','target-temperature','auto-keep-warm'],
 };
-export function dailyProperty(category:string|undefined,service:Service,property:Property):boolean {
+function dailyProperty(category:string|undefined,service:Service,property:Property):boolean {
   if(desktopScheduleField(service.name,property.name))return false;
   if(category==='switch')return service.name==='switch'&&property.name==='on';
   if(excludedServices.has(service.name)||category==='speaker'&&service.name==='clock')return false;
@@ -64,7 +69,7 @@ export function dailyProperty(category:string|undefined,service:Service,property
   if(service.name==='physical-controls-locked')return property.name==='physical-controls-locked';
   return !!category&&!!controls[category]?.includes(property.name)&&[category,'light','fan','speaker'].includes(service.name);
 }
-export function dailyAction(category:string|undefined,service:Service,action:Action):boolean {
+function dailyAction(category:string|undefined,service:Service,action:Action):boolean {
   if(action.in.length)return false;
   if(category==='curtain'&&service.name==='curtain')return ['open','close','pause'].includes(action.name);
   if(category==='vacuum'&&['vacuum','battery'].includes(service.name))return ['start-sweep','stop-sweeping','pause-sweeping','start-charge'].includes(action.name);

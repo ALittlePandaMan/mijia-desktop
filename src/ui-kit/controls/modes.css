@@ -1,4 +1,5 @@
 .air-choices-card { min-height:136px; padding:var(--mode-card-inset); container-type:inline-size; }
+.page-air-conditioner .air-choices-card { padding:var(--adjustment-card-padding); }
 .air-choices { --mode-columns:4; display:grid; grid-template-columns:repeat(min(var(--mode-columns),var(--choices)),minmax(0,1fr)); align-items:start; justify-items:center; gap:12px 10px; margin-top:15px; }
 .air-choice { --mode-idle-background:var(--surface-subtle,#f7f7f7); --mode-idle-icon:var(--text-secondary,#888); --mode-idle-label:var(--text-secondary,#888);
   --mode-selected-background:var(--mode-accent); --mode-selected-icon:var(--on-color,#fff); --mode-selected-label:var(--mode-accent);

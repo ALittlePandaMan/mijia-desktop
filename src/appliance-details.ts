@@ -43,7 +43,7 @@ const personalOtherModels=new Set(['doco.fcb.docov001','guoshi.other.sem01','kol
 const unavailableApplianceCategories=new Set([
   'gateway','nas','intercom','coffee-machine',
   'cooking-machine','fruit-vegetable-purifier','baby-bottle-warmer','garbage-disposal','ice-maker',
-  'toothbrush','mattress','motor-controller','bed','pillow','electronic-valve',
+  'toothbrush','motor-controller','pillow','electronic-valve',
   'beauty-instrument','roller-shutter','shaver','hair-drier','oral-irrigator',
   ...Object.values(petAndPlantCategories),
   // 运动健康

@@ -79,7 +79,6 @@ impl Key {
 struct Entry {
     value: Arc<Value>,
     fetched_at: u64,
-    digest: String,
 }
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Envelope {
@@ -120,7 +119,6 @@ impl MetadataCache {
         assert!(key.valid(&value));
         let cache = Self::configured("http://127.0.0.1:1/".into(), None).unwrap();
         cache.remember(key.identity(), Entry {
-            digest: crate::mcp_core::fingerprint(&value),
             value: Arc::new(value),
             fetched_at: epoch_secs(),
         }).await;
@@ -186,7 +184,6 @@ impl MetadataCache {
                 return None;
             }
             Some(Entry {
-                digest: crate::mcp_core::fingerprint(&envelope.value),
                 value: Arc::new(envelope.value),
                 fetched_at: envelope.fetched_at,
             })
@@ -209,10 +206,6 @@ impl MetadataCache {
             }
         }
         memory.insert(key, entry);
-    }
-    /// Local memory/disk only; never starts a network request.
-    pub async fn revision(&self, key: Key) -> Option<String> {
-        self.cached(&key).await.map(|entry| entry.digest)
     }
     pub async fn get(&self, key: Key) -> Result<Arc<Value>> {
         if let Some(entry) = self.cached(&key).await {
@@ -291,7 +284,6 @@ impl MetadataCache {
                 return Err(AppError::protocol());
             }
             let entry = Entry {
-                digest: crate::mcp_core::fingerprint(&value),
                 value: Arc::new(value),
                 fetched_at: epoch_secs(),
             };

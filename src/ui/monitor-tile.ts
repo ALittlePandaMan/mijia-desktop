@@ -241,7 +241,7 @@ export class Tile {
   }
  }
  private hideQuality():void{this.closeQualityListeners?.();this.closeQualityListeners=undefined;this.qualityMenu.hidden=true;this.qualityButton.setAttribute('aria-expanded','false');}
- dismissOverlay():boolean{if(this.qualityMenu.hidden)return false;this.hideQuality();this.qualityButton.focus();return true;}
+ dismissOverlay():boolean{if(this.qualityMenu.hidden)return this.page.dismissPopup();this.hideQuality();this.qualityButton.focus();return true;}
  private updateButtons():void{
   this.updateAudioButtons();
   if(!this.qualityWriting){const label=this.page.qualityButtonLabel(this.quality),span=this.qualityButton.querySelector('span');if(span){if(span.textContent!==label)span.textContent=label;}else this.qualityButton.replaceChildren(element('span','',label));const title=`切换画质：${label}`;if((this.qualityButton.getAttribute('aria-description')??'')!==title)this.qualityButton.setAttribute('aria-description',title);if(this.qualityButton.getAttribute('aria-label')!==title)this.qualityButton.setAttribute('aria-label',title);}
@@ -254,7 +254,7 @@ export class Tile {
   const ready=this.root.dataset.playing==='true'&&!this.failed;
   const primaryFrame=hasMediaFrame(this.page.primaryVideo);
   this.shotButton.disabled=this.busy||!ready||!(this.secondView?primaryFrame:this.page.hasDecodedVideo);
-  this.qualityButton.disabled=this.busy||this.recording||!ready||!this.qualities.length;
+  this.qualityButton.disabled=this.busy||this.recording||!ready||!this.qualities.length||!this.page.canSwitchLiveQuality;
   const secondaryRecording=this.secondaryRecording;
   this.updateRecordButton(this.recordButton,this.recording&&!secondaryRecording,ready&&primaryFrame);
   this.updateSecondaryActions();
@@ -266,7 +266,7 @@ export class Tile {
   return !!this.secondView&&this.recording&&this.page.controls.recordingLens===this.secondaryLens?.id;
  }
  private updateRecordButton(control:HTMLButtonElement,recording:boolean,ready:boolean):void{
-  paintMonitorRecord(control,recording,this.busy||this.resourcePaused||this.isBorrowed||this.qualityWriting||
+  paintMonitorRecord(control,recording,this.page.videoOnly||this.busy||this.resourcePaused||this.isBorrowed||this.qualityWriting||
     (this.recording?!recording:!ready));
  }
  private updateSecondaryActions():void{
@@ -300,7 +300,7 @@ export class Tile {
   renderMonitorQuality(this.qualityMenu,this.page.qualityProfiles,this.quality,id=>{void this.changeQuality(id);},this.page.qualitySizes());
  }
  private async changeQuality(quality:string):Promise<void>{
-  this.hideQuality();if(this.recording||!this.qualities.some(q=>q.id===quality))return;
+  this.hideQuality();if(this.recording||!this.page.canSwitchLiveQuality||!this.qualities.some(q=>q.id===quality))return;
   this.pendingQuality=quality;this.qualityButton.replaceChildren(element('span','',this.page.qualityButtonLabel(quality)));
   if(this.qualityWriting)return;this.qualityWriting=true;const epoch=this.actionEpoch,revision=this.revision;this.qualityButton.setAttribute('aria-busy','true');this.updateButtons();
   try{
@@ -345,6 +345,10 @@ export class Tile {
   const cloud=this.page.controls.mode==='cloud';
   if(cloud)this.events.length=0;
   for(const event of row.events){
+   if(event.state==='authenticated'){
+    this.page.applySessionTransport(event.evidence);
+    if(!this.page.canSwitchLiveQuality)this.hideQuality();
+   }
    if(event.file)this.mediaSaved(event.file);
    if(event.file||event.state==='recording-stopped')this.recording=false;
    if(event.state==='recording')this.recording=true;

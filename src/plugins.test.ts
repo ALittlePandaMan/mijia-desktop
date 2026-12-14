@@ -42,6 +42,40 @@ describe('peripheral display and ordered submission',()=>{
   expect(calls.filter(command=>command.controlId==='cpu-name')).toHaveLength(1);
   session.dispose();
  });
+ it('refreshes both header battery readings while the detail is open',async()=>{
+  const batteryModel:PluginModel={...model,controls:[
+   {id:'level',label:'电量',kind:'reading',unit:'%'},
+   {id:'charging',label:'充电状态',kind:'reading'},
+  ],view:{summary:['level','charging'],rules:{},sections:[],
+   productHeader:{metrics:[],status:[],icons:{},battery:{level:'level',charging:'charging'}}}};
+  const calls:{type:string;controlId?:string}[]=[];
+  let level=0,charging:boolean|undefined=false;
+  const session=new PeripheralControls(batteryModel,'fixture',async<T>(request:{type:string;controlId?:string})=>{
+   calls.push(request);
+   const value=request.controlId==='level'?level:charging;
+   if(value===undefined)throw Error('unavailable');
+   return {value,options:null} as T;
+  },()=>{});
+  await session.loadDetail(true);
+  session.observeAutomation(true);
+  await tick();
+  expect(session.display('level')).toBe(0);
+  expect(session.display('charging')).toBe(false);
+  level=1;charging=true;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(session.display('level')).toBe(1);
+  expect(session.display('charging')).toBe(true);
+  charging=undefined;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(session.display('level')).toBe(1);
+  expect(session.display('charging')).toBeUndefined();
+  session.observeAutomation(false);
+  const stopped=calls.length;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls).toHaveLength(stopped);
+  expect(calls.every(command=>command.type==='read')).toBe(true);
+  session.dispose();
+ });
  it('attempts missing battery information once per detail session despite active task refreshes',async()=>{
   const battery={id:'battery-info',label:'电池',kind:'reading',hostInfo:'batterySummary'} as const;
   const telemetryModel:PluginModel={...model,controls:[battery,model.controls[0],

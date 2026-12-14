@@ -44,7 +44,9 @@ import {televisionPageEligible,type TelevisionCommand} from './television';
 import {SpecVacuumState,VacuumState,vacuumModel} from './vacuum';
 import {specVacuumMapEligible,vacuumPageEligible} from './vacuum-spec';
 import {CurtainMotion} from './curtain-motion';
-import {dailyActionLabel,dailyPanel,desktopActionShortcut} from './daily-scope';
+import {dailyPanel} from './daily-scope';
+import {actionFooter,footerButton} from './ui-kit/layout/action-footer';
+import {cardStack,controlRegion} from './ui-kit/layout/detail';
 import { capabilityCategory,resolveDeviceCapabilities,hasCapabilityCategory,validChoices } from './device-capabilities';
 import {audioBindings,audioDetailEligible,playbackBinding,speakerMetadataSupported,SpeakerState} from './speaker';
 import {BathHeaterState,bathHeaterModel} from './bath-heater';
@@ -62,7 +64,7 @@ import './ui/quiet-feedback.css';
 import { api } from './api';
 import { PropertyOperations,type PropertyReply } from './property-operations';
 import {cardActive,cardCaption,cardDisplay,cardReportedIntent} from './home-cards';
-import {RouterState,routerModel,routerPageEligible} from './router';
+import {RouterState,routerPageEligible,routerRefreshInterval} from './router';
 import {updateHomeShortcut} from './ui/home-shortcut';
 import type {HomeCardEntry,HomeCardIntent,HomeCardReport} from './types';
 import { icon, officialIcon } from './icons';
@@ -92,10 +94,10 @@ import {sensorDetailCategory,sensorDetailReadings} from './sensor-presentation';
 import {ScaleHistoryState} from './scale-history';
 import {FridgeCommands,fridgeModel,fridgeProfile,fridgeCurrent} from './fridge';
 import {applianceDetailCategory,cardSwitchPower,matchingPanel,simpleLivingDetail,unavailableApplianceDetail} from './appliance-details';
-import {curtainBindings,curtainExplicitlyPaused,curtainFeedback,curtainJourney,curtainMotorMeaning,curtainOpeningChoices,curtainOpeningLabels,curtainStatus} from './curtain-detail';
+import {curtainBindings,curtainExplicitlyPaused,curtainFeedback,curtainJourney,curtainMotorMeaning,curtainOpeningChoices,curtainOpeningLabels,curtainReportedTarget,curtainStatus} from './curtain-detail';
 import {windowOpenerRails} from './window-opener';
 import {clothesDryerPower} from './living-details';
-import {cookingCategory,cookingCommandAllowed,cookingPanel,type CookingCommand,type CookingView} from './cooking';
+import {cookingCategory,cookingCommandAllowed,cookingPanel,steamFryerModel,type CookingCommand,type CookingView} from './cooking';
 import type { CookingEditor } from './ui/cooking-page';
 import type { KitchenCycleView } from './ui/kitchen-page';
 import {kitchenCycleBindings,kitchenFanBindings} from './kitchen-controls';
@@ -104,30 +106,29 @@ import {DispenserCommands,dispenserModel,dispenserProfile,type DispenserView} fr
 import {DispenserReminders,type ReminderView} from './dispenser-reminders';
 import {DispenserSelfCheck} from './dispenser-selfcheck';
 import {DispenserSterilization,sterilizationState} from './dispenser-sterilization';
-import { dateKey } from './history';
 import { coercePropertyInput, displayValue, isSessionError, missingReadingText, normalizeError, reportedValueText, sameContext, writeUnsupportedReason } from './logic';
-import { climateBindings, controlReason, findProperty, isReadableValue, numericValue, hasObservedDeviceLayout, miotCategory, panelLayout, propertyReading, splitChildren } from './panel-layout';
+import { climateBindings, controlReason, findProperty, isReadableValue, numericValue, hasObservedDeviceLayout, panelLayout, propertyReading, splitChildren } from './panel-layout';
 import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,simpleClimateCategory} from './environment-controls';
 import {HomeScenesState,sceneRooms} from './home-scenes';
 import { readHomeInventory } from './home-inventory-read';
 import {HomeScenesView,sceneShortcuts,sizeSceneShortcuts} from './ui/home-scenes-page';
 import {visibleSceneShortcuts,addSceneShortcuts,removeSceneShortcuts,type SceneShortcutLayout} from './scene-shortcut-preferences';
 import {sceneShortcutPicker,updateSceneShortcutPicker} from './ui/scene-shortcut-picker';
-import type { Action, AppError, Device, DeviceContext, DevicePanel, Home, HomeSnapshot, Json, Property, QrView, Service, SessionView, SensorHistory } from './types';
+import type { DirectCommand, AppError, Device, DeviceContext, DevicePanel, Home, HomeSnapshot, Json, Property, QrView, Service, SessionView, SensorHistory } from './types';
 
 import { button, element, emptyState } from './ui/dom';
 import {enter,leave} from './ui/motion';
 import { deviceLoading,deviceOpeningStage,deviceUnavailableStage } from './ui/device-loading';
 import { preserveDeviceArtwork } from './ui/preserve-device-artwork';
 import {type LightColorTab} from './light-color';
-import {lightChannelBindings,lightingCategory} from './light-bindings';
+import {lightChannelBindings,lightPowerWithoutReading,lightingCategory} from './light-bindings';
 import type {AccountProfile} from './types';
 import { renderControl, type ControlNode } from './ui/controls';
-import { compilePanelDocument as compileFullPanelDocument, type ComponentNode, type DeviceUiResources, type PanelDocument } from './ui-schema';
+import { compilePanelDocument as compileFullPanelDocument, type DeviceUiResources, type PanelDocument } from './ui-schema';
 import type { PanelLayout } from './panel-layout';
 import { disposeHistoryCharts } from './ui/history-chart';
 import {setCurveMotionScope} from './ui/curve-motion';
-import { energySupported } from './energy';
+import { detailEnergySelection, hasMeter, meterOnlyCandidate } from './energy';
 import type { EnergyReport,EnergySelection } from './types';
 type LoginState = 'idle' | 'loading' | 'ready' | 'expired' | 'error';
 interface CardArrangement { sizes:Record<string,CardSize>; homeId: string; generation: number; roomId: string; original: string[]; order: string[]; all: string[]; selected: Set<string>; sceneOriginal:string[];sceneOrder:string[];sceneHidden:string[];sceneSelected:Set<string>;localOrderKey?:string }
@@ -206,6 +207,15 @@ function panelDisplayEqual(a: DevicePanel | undefined, b: DevicePanel | undefine
     }
   }
   return true;
+}
+function updateClimateMode(panel: DevicePanel, mode: Property): DevicePanel {
+  return {
+    ...panel,
+    services: panel.services.map(service => service.siid !== mode.siid ? service : ({
+      ...service,
+      properties: service.properties.map(property => property.piid !== mode.piid ? property : mode),
+    })),
+  };
 }
 function parseOperationKey(key: string): [string, number, number] {
   const second = key.lastIndexOf('\n');
@@ -520,6 +530,11 @@ export class App {
     return this._router ??= new RouterState(this.transport.routerOverview, () => { if (this.context) this.render(true); }, error => this.handleSessionError(error));
   }
 
+  private async loadRouter(device: Device, context: DeviceContext): Promise<void> {
+    this.router.bind(context, device.model, JSON.stringify([this.session?.region, this.session?.userId]));
+    if (device.online) await this.router.load(context);
+  }
+
 
   private homeCardsReadVersion=0;
   private homeCardNoticeRevision=0;
@@ -555,8 +570,13 @@ export class App {
     return this._cooking ??= new ReportOperations<DevicePanel, CookingCommand>({
       read: context => this.transport.devicePanel(context),
       send: async (context, _panel, command) => {
-        const { action, inputs } = command;
-        const result = await this.submitPanelControl(context, () => this.transport.runAction(context, action.siid, action.aiid, inputs));
+        const { action, inputs, prepareMode, expectedMode } = command;
+        const result = await this.submitPanelControl(context, async () => {
+          if(prepareMode&&expectedMode!==undefined){
+            await this.transport.setProperty(context,prepareMode.siid,prepareMode.piid,expectedMode);
+          }
+          return this.transport.runAction(context, action.siid, action.aiid, inputs, undefined, expectedMode);
+        });
         return { report: result.panel, confirmed: result.verified };
       },
       validate: (panel, context) => { if (panel.did !== context.did || panel.model !== this.currentDevice()?.model || !cookingCategory(panel.specType)) throw { kind: 'protocol', message: '' }; },
@@ -575,7 +595,7 @@ export class App {
           phase === 'cooking' || phase === 'warming' || phase === 'scheduled';
       },
       interval: 5000,
-    }, () => { if (this.context && !this.cookingEditor.picker && !this.cookingEditor.confirmStop && !this.cookingEditor.reservation) this.render(true); }, error => this.handleSessionError(error));
+    }, () => { if (this.context && !this.cookingEditor.picker && !this.cookingEditor.confirmStop && !this.cookingEditor.reservation && !this.cookingEditor.recipeConfirmation) this.render(true); }, error => this.handleSessionError(error));
   }
   private cookingView:CookingView;
   private cookingEditor:CookingEditor={};
@@ -717,6 +737,7 @@ export class App {
   private logoutBusy = false;
   private homeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private panelRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private bedMotion?: import('./bed').BedPositionWatch;
   private panelDrafts = new Map<string, string>();
   private linkedPanels = new Map<string, DevicePanel>();
   private linkedErrors = new Map<string, string>();
@@ -787,7 +808,7 @@ export class App {
   private uiNotice: Notice | undefined;
   // Model/category routing and visual implementation are separate. These local
   // adapters preserve previously compared device layouts; the schema compiler
-  // supplies the generic page and verified standard custom-property additions.
+  // supplies generic pages and labels for existing standard controls.
   private readonly deviceVisualAdapters: Partial<Record<PanelLayout, (device: Device) => HTMLElement>> = {
     switch: device => this.renderSwitchPage(device),
     light: device => this.renderLightPage(device, false),
@@ -882,6 +903,7 @@ export class App {
         else if(this.fryerView.picker){this.fryerView.picker=undefined;this.render(true);}
         else if(this.fryerView.confirmation){this.fryerView.confirmation=undefined;this.render(true);}
         else if(this.fryerView.draft){this.fryerView.draft=undefined;this.render(true);}
+        else if(this.cookingEditor.recipeConfirmation){this.cookingEditor.recipeConfirmation=undefined;this.render(true);}
         else if(this.cookingEditor.picker||this.cookingEditor.confirmStop||this.cookingEditor.reservation){this.cookingEditor={};this.render(true);}
         else if(this.cookingView){this.cookingView=undefined;this.render();}
         else if(this.kitchenCycleView)this.root.querySelector<HTMLButtonElement>('.device-page-header .page-icon-button')?.click();
@@ -1570,7 +1592,7 @@ export class App {
     if(this.dispenserView.page!=='home'||this.dispenserView.picker||this.dispenserView.discard||this._dispenserSterilization?.pending||this._dispenserSelfCheck?.pending)return true;
     if(this._fridgeCommands?.pending)return true;
     if(this.airerView.page!=='home'||this._airerCommands?.pending)return true;
-    if(this.fryerView.draft||this.fryerView.picker||this._fryer?.pending||this.cookingEditor.picker||this.cookingEditor.confirmStop||this.cookingEditor.reservation)return true;
+    if(this.fryerView.draft||this.fryerView.picker||this._fryer?.pending||this.cookingEditor.picker||this.cookingEditor.confirmStop||this.cookingEditor.reservation||this.cookingEditor.recipeConfirmation)return true;
     if(this._washerRuntimeCommands?.pending||this.washerRuntimeConfirmation)return true;
     return !!this.arrangement || this.drag.active || this.settingsOpen || !!this.washerDraft || !!this._washerCommands?.pending || this.preferences.pendingCount>0 || this.controlBusy || this.panelDrafts.size > 0 || !!this.root.querySelector('.device-page [data-interacting="true"],.room-tabs[data-tab-gesture]') || document.activeElement instanceof HTMLInputElement&&document.activeElement.type!=='range' || !ignoreButtonFocus&&document.activeElement instanceof HTMLButtonElement;
   }
@@ -1818,20 +1840,45 @@ export class App {
     return this.currentDevice()?.model===dispenserModel&&this.dispenserView.page==='sterilization'&&!this._dispenserSterilization?.blocked&&!this._dispenserSterilization?.confirming&&!this._dispenserCommands?.pending&&!this.controlBusy&&this.propertyOps.pendingCount===0;
   }
   private observingSelfCheck():boolean{return this.currentDevice()?.model===dispenserModel&&this.dispenserView.page==='selfcheck'&&!this._dispenserSelfCheck?.blocked&&!this._dispenserSelfCheck?.confirming&&!this._dispenserCommands?.pending&&!this.controlBusy&&this.propertyOps.pendingCount===0;}
+  private followBedMotion(context:DeviceContext,epoch:number):void {
+    if(!cachedDetailViews||epoch!==this.panelEpoch||!sameContext(context,this.context)||!this.panel||
+      !cachedDetailViews.bedControls(this.panel).axes.length)return;
+    this.bedMotion=new cachedDetailViews.BedPositionWatch();
+    this.schedulePanelRefresh();
+  }
   private schedulePanelRefresh(resumed=false): void {
     if(this.disposed)return;
     if (this.panelRefreshTimer) clearTimeout(this.panelRefreshTimer);
-    if (this.backgroundPaused() || this.openingDevice || this.detailViewsFailed || !this.context || !this.panel || this.settingsOpen || this.accountOpen || this.monitorWall?.active) return;
+    const bedDelay=this.bedMotion?.delay();
+    if(bedDelay===undefined)this.bedMotion=undefined;
+    if (this.backgroundPaused() || this.openingDevice || this.detailViewsFailed || !this.context || this.settingsOpen || this.accountOpen || this.monitorWall?.active) return;
     const device=this.currentDevice();
-    if(vacuumPageEligible(device,this.panel)||device?.model!==airerModel&&airerPageEligible(device,this.panel))return;
+    if (device && routerPageEligible(device, this.panel) && this._router) {
+      if (this._router.error?.retryable === false) return;
+      const context = this.context;
+      const epoch = this.panelEpoch;
+      this.panelRefreshTimer = setTimeout(async () => {
+        if (epoch !== this.panelEpoch || !sameContext(context, this.context) || this.backgroundPaused() || this.settingsOpen || this.accountOpen || this.monitorWall?.active) return;
+        const current = this.currentDevice();
+        if (current && routerPageEligible(current, this.panel)) await this.loadRouter(current, context);
+        if (epoch === this.panelEpoch && sameContext(context, this.context)) this.schedulePanelRefresh();
+      }, resumed ? remainingRefreshDelay(this._router.readAt, routerRefreshInterval) : routerRefreshInterval);
+      return;
+    }
+    if (!this.panel) return;
+    if(vacuumPageEligible(device,this.panel)||airerPageEligible(device,this.panel))return;
     if(device?.model!==fryerModel&&this._cooking?.actual&&cookingCategory(this.panel.specType))return;
     const purifierStatus=!!device&&applianceDetailCategory(device,this.panel)==='water-purifier';
     const ordinary=purifierStatus||!!device&&!dedicatedPage(device.model)&&!washerPageEligible(device,this.panel)&&!cameraPageEligible(device);
-    const interval=this.curtainMotion.moving||[...this.windowOpenerMotions.values()].some(motion=>motion.moving)
-      ||this.observingSelfCheck()||this.observingSterilization()&&this.panel?.dispenser?.status===4?2_000:purifierStatus?3_000:ordinary?5_000:10_000;
+    // Keep reading late motor updates after the fast polling window. A focused
+    // mode button isn't a draft, but an active slider interaction still is.
+    const posture=['bed','mattress'].includes(capabilityCategory(this.panel.specType)??'');
+    const passiveFocus=posture||this.panelIsCached&&steamFryerModel(this.panel)||this.kitchenCycleView==='runtime';
+    const interval=bedDelay??(this.curtainMotion.moving||[...this.windowOpenerMotions.values()].some(motion=>motion.moving)
+      ||this.observingSelfCheck()||this.observingSterilization()&&this.panel?.dispenser?.status===4?2_000:purifierStatus?3_000:ordinary?5_000:10_000);
     this.panelRefreshTimer = setTimeout(() => {
-      if (this.settingsOpen||this.accountOpen||this.monitorWall?.active||this.editing(this.kitchenCycleView==='runtime')&&!this.observingSterilization()&&!this.observingSelfCheck() || this._washerRuntimeCommands?.pending || this.washerRuntimeConfirmation || this.panelLoading || !this.currentDevice()?.online) this.schedulePanelRefresh();
-      else void this.readProperties(true,ordinary);
+      if (this.settingsOpen||this.accountOpen||this.monitorWall?.active||this.editing(passiveFocus)&&!this.observingSterilization()&&!this.observingSelfCheck() || this._washerRuntimeCommands?.pending || this.washerRuntimeConfirmation || this.panelLoading || !this.currentDevice()?.online) this.schedulePanelRefresh();
+      else void this.readProperties(true,ordinary||posture);
     }, resumed?remainingRefreshDelay(this.panelReadAt,interval):interval);
   }
 
@@ -1846,6 +1893,17 @@ export class App {
       if (epoch !== this.homeEpoch || this.snapshot?.homeId !== homeId || this.snapshot.generation !== generation) return;
       if (snapshot.homeId !== homeId || snapshot.generation !== generation) throw new Error('家庭数据已变化，请重新选择家庭。');
       const previous=this.snapshot;this.snapshot = snapshot; this.homeBusy = false;
+      if (this._router && this.context) {
+        const activeDevice = this.currentDevice();
+        if (activeDevice && routerPageEligible(activeDevice, this.panel)) {
+          const prior = previous.devices.find(device => device.did === activeDevice.did);
+          if (prior?.online !== activeDevice.online || prior?.sharedReadOnly !== activeDevice.sharedReadOnly
+              || prior?.model !== activeDevice.model || prior?.specType !== activeDevice.specType) {
+            this._router.close();
+            this.schedulePanelRefresh(true);
+          }
+        }
+      }
       const sharedRoomRemoved=this.roomId===SHARED_DEVICES_ROOM_ID&&!this.hasSharedRoom();
       if(sharedRoomRemoved)this.roomId='*';
       this.homeInventoryReadAt=Date.now();
@@ -2898,6 +2956,7 @@ export class App {
   }
 
   private clearPanel(): void {
+    this.bedMotion=undefined;
     this.exitWidgetCameraFullscreen();
     this.toiletSetting=undefined;
     this._bathHeater?.close();
@@ -2999,11 +3058,12 @@ export class App {
     this.context=context;
     this.propertyOps.setActive(true);
     const detail=applianceDetailCategory(device);
-    if(unavailableApplianceDetail(detail,device.model)){this.render();return;}
+    if(unavailableApplianceDetail(detail,device.model)&&!meterOnlyCandidate(detail,device.model)){this.render();return;}
     this.openingDevice=this.panelLoading=true;
     const viewsReady=ensureDetailViews().then(() => true, () => false);
     this.render();
     try {
+      if(routerPageEligible(device)){await this.loadRouter(device,context);return;}
       if(detail==='scale'){await this.scaleHistory.open(context,device.model);return;}
       if(hasDedicatedCeilingFan(device)){this.ceilingFan.bind(context,scope);await this.ceilingFan.read();return;}
       if(isIrRemote(device.model)){this.irRemote.bind(context,device.model,scope);await this.irRemote.read();return;}
@@ -3011,7 +3071,6 @@ export class App {
 
       const freshRequest=this.transport.devicePanel(context);
       const reports:Promise<void>[]=[];
-      if(device.model===routerModel&&device.online){this.router.bind(context,scope);reports.push(this.router.load(context));}
       if(speakerMetadataSupported(device.model)&&device.online){this.speaker.bind(context,scope);reports.push(this.speaker.read());}
       if(device.model===bathHeaterModel){this.bathHeater.bind(context,scope);reports.push(this.bathHeater.read());}
       if(device.model===fryerModel){this.fryer.bind(context,scope);reports.push(this.fryer.read());}
@@ -3034,13 +3093,15 @@ export class App {
         return;
       }
       this.acceptPanel(panel,readVersion,false,Date.now());
+      if(routerPageEligible(device,panel)){await this.loadRouter(device,context);return;}
       if(vacuumPageEligible(device,panel))this.specVacuum.bind(context,scope,panel,
         device.online&&(specVacuumMapEligible(panel)));
       if(device.model!==airerModel&&airerPageEligible(device,panel))this.specAirerCommands.bind(device,context,scope,panel);
       const panelReads=[initialReports,this.loadLinkedPanels(context,epoch)];
       if(device.model!=='midjd8.washer.42'&&washerPageEligible(device,panel)&&!isDryerPanel(panel)&&!washerDrums(panel).length)panelReads.push(this.loadWasherConfig(context,epoch));
-      if(panelLayout(device,panel)==='temperature-humidity-sensor')panelReads.push(this.loadSensorHistory(context,epoch));
-      if(energySupported(device,panel))panelReads.push(this.loadEnergy({period:'week',date:dateKey(new Date())}));
+      if(panelLayout(device,panel)==='temperature-humidity-sensor')void this.loadSensorHistory(context,epoch);
+      const energy = detailEnergySelection(device, panel);
+      if (energy) void this.loadEnergy(energy, energy.period === 'currentMonth');
       await Promise.allSettled(panelReads);
     }catch(error){
       if(current()){this.panelError=normalizeError(error);this.handleSessionError(this.panelError);}
@@ -3127,6 +3188,7 @@ export class App {
   private async readProperties(automatic = false, stateOnly = false): Promise<void> {
     if (automatic&&this.backgroundPaused() || !this.context || this.panelLoading || this.controlBusy) return;
     const context = { ...this.context }; const epoch = this.panelEpoch;
+    const motion=this.bedMotion;
     const washerReadVersion=this._washerRuntimeCommands?.version??0;
     const fridgeReadVersion=this._fridgeCommands?.version??0,airerReadVersion=this._airerCommands?.version??0;
     const dispenserReadVersion=this._dispenserCommands?.version??0;
@@ -3138,10 +3200,11 @@ export class App {
     this.panelLoading = true;
     if (!automatic) { this.panelError=undefined;this.panelNotice = undefined; this.render(true); }
     try {
-      const panel = await (stateOnly?this.transport.observeProperties(context):this.transport.readProperties(context));
+      const panel = await (stateOnly&&!motion?this.transport.observeProperties(context):this.transport.readProperties(context));
       if (epoch !== this.panelEpoch || !sameContext(context, this.context)) return;
       if (panel.did !== context.did) throw new Error('设备返回数据不匹配，请重新打开设备。');
       this.panelLoading = false;
+      if(motion!==this.bedMotion)return;
       if(washerPageEligible(this.currentDevice(),panel)&&washerReadVersion!==(this._washerRuntimeCommands?.version??0)){if(!automatic)this.render(true);return;}
       if(this.currentDevice()?.model===airerModel&&airerReadVersion!==(this._airerCommands?.version??0)||this.currentDevice()?.model===fridgeModel&&fridgeReadVersion!==(this._fridgeCommands?.version??0)){if(!automatic)this.render(true);return;}
       if(this.currentDevice()?.model===dispenserModel&&(dispenserReadVersion!==(this._dispenserCommands?.version??0)||sterilizationReadVersion!==(this._dispenserSterilization?.version??0)||selfCheckReadVersion!==(this._dispenserSelfCheck?.version??0)||reminderReadVersion!==(this._dispenserReminders?.version??0))){if(!automatic)this.render(true);return;}
@@ -3149,20 +3212,25 @@ export class App {
         const previous=this.panel,refreshChrome=!!this.panelError||this.panelIsCached||this.panelHasCachedState||
           this.renderedPanelDevice!==this.panelDeviceSignature();
         this.acceptPanel(panel,readVersion,stateOnly,Date.now());
+        if(motion&&this.panel)motion.observe(this.panel);
         this.panelError=undefined;this.panelIsCached=false;this.panelHasCachedState=false;this.propertyOps.resume();
         if(!automatic||refreshChrome||!panelDisplayEqual(previous,this.panel)){
           const device=this.currentDevice();
           const stableSensor=automatic&&!refreshChrome&&device&&panelLayout(device,previous)==='temperature-humidity-sensor'&&panelLayout(device,this.panel)==='temperature-humidity-sensor';
           if(!stableSensor||!this.updateTemperatureHumidityReadings(device))this.render(true);
         }
-        if(automatic&&this.workPaused)return;
+        if(motion||automatic&&this.workPaused)return;
         if(stateOnly&&Date.now()-this.panelSecondaryReadAt<10_000)return;
         this.panelSecondaryReadAt=Date.now();
         await this.loadLinkedPanels(context,epoch,automatic);
         if(epoch!==this.panelEpoch||!sameContext(context,this.context)||automatic&&this.workPaused)return;
         const device = this.currentDevice();
         if (device && panelLayout(device, panel) === 'temperature-humidity-sensor' && this.historyError?.retryable !== false && Date.now() - this.historyReadAt >= 300000) void this.loadSensorHistory(context,epoch,automatic);
-        if(device&&energySupported(device,panel)&&!this.energyLoading&&Date.now()-this.energyReadAt>=300000)void this.loadEnergy(this.energyData?.selection??{period:'week',date:dateKey(new Date())},automatic);
+        const energy = device && detailEnergySelection(device, panel);
+        const periodChanged = energy && this.energyData && (energy.date !== this.energyData.selection.date || energy.period !== this.energyData.selection.period);
+        if (energy && !this.energyLoading && (periodChanged || Date.now() - this.energyReadAt >= 300_000)) {
+          void this.loadEnergy(energy, automatic);
+        }
       }
     } catch (error) {
       if (epoch !== this.panelEpoch || !sameContext(context, this.context)) return;
@@ -3230,8 +3298,9 @@ export class App {
     this.energyLoading=true;this.energyReadAt=Date.now();
     const request=++this.energyEpoch,epoch=this.panelEpoch,context={...this.context};
     const current=()=>request===this.energyEpoch&&epoch===this.panelEpoch&&sameContext(context,this.context);
+    const periodChanged = this.energyData && (selection.date !== this.energyData.selection.date || selection.period !== this.energyData.selection.period);
     let changed=!automatic;
-    if(!automatic){this.energyData=undefined;this.energyError=undefined;this.render(true);}
+    if(!automatic || periodChanged){this.energyData=undefined;this.energyError=undefined;this.render(true);}
     try{
       const data=await this.transport.outletEnergy(context,selection);if(!current())return;
       if(data.did!==context.did||data.model!==this.currentDevice()?.model||data.selection.period!==selection.period||data.selection.date!==selection.date)throw Error('统计记录与当前设备或周期不匹配，请重试。');
@@ -3242,7 +3311,7 @@ export class App {
     finally{
       if(current()){
         this.energyLoading=false;
-        if(changed){
+        if(changed || selection.period === 'currentMonth'){
           if(!automatic||this.workPaused)this.render(true);
           else{
             const card=this.root.querySelector('.device-stage .outlet-energy-card[data-history-available=true]');
@@ -3330,8 +3399,9 @@ export class App {
     const dedicated=washer?dedicatedPage(washer.model):undefined;
     if(this._doorbell?.view!=='cloud'||!isCloudDoorbell(washer?.model??''))this.doorbellPlayer?.dispose();
     const artwork=()=>washer?this.deviceArtwork(washer):element('span','device-artwork',icon('device'));
-    if(washer&&this.panelError&&!panel&&!cameraPageEligible(washer)&&!isCloudDoorbell(washer.model)&&
-      !(washer.model===routerModel&&this._router?.report))
+    if(washer&&routerPageEligible(washer,panel))
+      return this.withUiResourceMetadata(routerPage({device:washer,state:this.router,back:()=>this.closePanel()}));
+    if(washer&&this.panelError&&!panel&&!cameraPageEligible(washer)&&!isCloudDoorbell(washer.model))
       return deviceUnavailableStage(washer.name,this.panelError.message,()=>this.closePanel(),'返回家庭');
     const environment=washer&&environmentCategory(washer,panel);
     if(washer&&appliance==='scale'){
@@ -3342,8 +3412,26 @@ export class App {
     }
     if(washer&&hasDedicatedCeilingFan(washer))
       return this.withUiResourceMetadata(ceilingFanPage({device:washer,state:this.ceilingFan,back:()=>this.closePanel()}));
-    if(washer&&routerPageEligible(washer,panel))
-      return this.withUiResourceMetadata(routerPage({device:washer,state:this.router,panel:this.panelIsCached||this.panelError?undefined:panel,artwork,back:()=>this.closePanel()}));
+    if(washer&&(appliance==='bed'||appliance==='mattress')){
+      const {bedPage,bedControls,bedCommandAvailable}=cachedDetailViews;
+      const epoch=this.panelEpoch,context=this.context&&{...this.context};
+      const current=()=>!!context&&epoch===this.panelEpoch&&sameContext(context,this.context)&&!this.panelIsCached&&
+        !this.presentationRoute.changed&&!this.controlBusy&&!!this.currentDevice()?.online&&!this.currentDevice()?.sharedReadOnly&&
+        !!matchingPanel(washer,this.panel)&&panel?.specType===this.panel?.specType;
+      return this.withUiResourceMetadata(bedPage({device:washer,panel,category:appliance,artwork:()=>this.deviceArtwork(washer,'',3,true),
+        back:()=>this.closePanel(),disabled:!current(),
+        control:node=>this.control(node,washer,property=>{
+          const controls=bedControls(this.panel);
+          return current()&&controls.ready&&controls.axes.some(a=>a.property.siid===property.siid&&
+            a.property.piid===property.piid&&a.property.name===property.name&&a.property.code===0);
+        }),
+        send:command=>{
+          const allowed=()=>current()&&bedCommandAvailable(bedControls(this.panel),command);
+          if(!context||!allowed())return;
+          if('property' in command&&!command.momentary)void this.setBoundProperty(command.property,command.value,washer.did);
+          else void this.submitDirectAction(context,epoch,command,allowed);
+        }}));
+    }
     if(washer&&panel&&panel.did===washer.did&&panel.model===washer.model&&
       !this.panelLoading&&!this.panelError&&
       (panel.unsupportedReason||!panel.services.some(s=>s.name!=='device-information'&&(s.properties.length||s.actions.length||s.events?.length)))&&
@@ -3366,9 +3454,9 @@ export class App {
     const security=washer&&securityCategory(washer);
     if(washer&&security){
       const panel=washer.online&&!this.panelIsCached&&this.panel?.did===washer.did&&this.panel.model===washer.model&&!this.panel.unsupportedReason?this.panel:undefined;
-      const readings=securityReadings(security,panel).map(({metric,label,value,property})=>({
+      const readings=securityReadings(security,panel).map(({metric,label,value,property,showReportedSource})=>({
         metric,label,property,unit:metric==='battery'?'%':undefined,
-        displayValue:property?.value!=null?String(property.value):value,
+        displayValue:value,showReportedSource,
       }));
       return this.withUiResourceMetadata(sharedDeviceViews.renderStatusReadingsPage.call(this.presenterHost(),washer,'security-readings',readings,()=>this.closePanel()));
     }
@@ -3478,12 +3566,17 @@ export class App {
         const context={...this.context},epoch=this.panelEpoch;
         const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&!this.presentationRoute.changed;
         if(washer.online&&panel&&!this.panelIsCached&&cookingPanel(panel)){
-          this.cooking.bind(context,JSON.stringify([this.session?.region,this.session?.userId]));
-          this.cooking.seed(panelReadback(panel));
+          const opened=this.cooking.bind(context,JSON.stringify([this.session?.region,this.session?.userId]));
+          // A reopened fryer can have a newer live panel than its retained report.
+          if(opened&&steamFryerModel(panel)&&!this.cooking.pending)this.cooking.observe(panelReadback(panel));
+          else this.cooking.seed(panelReadback(panel));
         }else this.cooking.close();
         const display=panel&&this.cooking.actual?panelDisplay(this.cooking.actual,panel):this.cooking.actual??panel;
+        const editor=this.cookingEditor;
+        const retryNetwork=!!display&&steamFryerModel(display)&&this.cooking.error?.kind==='network'&&this.cooking.error.retryable;
         return this.withUiResourceMetadata(cookingPage({...kitchenProps,panel:display,category:cooking,view:this.cookingView,
-          busy:this.panelIsCached||this.cooking.pending||!!this.cooking.error,
+          busy:this.panelIsCached||this.cooking.pending||!!this.cooking.error||editor.checkingRecipe===true,
+          retryNetwork:retryNetwork&&!this.panelIsCached&&!this.cooking.pending&&!editor.checkingRecipe,
           actionBusy:panel?.services.some(service=>service.properties.some(property=>!!property.pending)),
           animationOwner:this.cooking,back,editor:this.cookingEditor,changed:()=>{if(current())this.render(true);},
           write:(property,value)=>{
@@ -3493,6 +3586,28 @@ export class App {
             if(live?.phase==='ready'&&field)void this.setBoundProperty(field,value,washer.did);
           },
           select:view=>{if(current()){this.cookingView=view;this.cookingEditor={};this.render();}},
+          recheckRecipe:async(mode,settings,finishAt)=>{
+            const active=()=>current()&&this.cookingEditor===editor&&this.cookingView&&'mode' in this.cookingView&&
+              this.cookingView.mode===mode&&!this.panelIsCached&&!this.cooking.pending&&
+              this.currentDevice()?.online&&!this.currentDevice()?.sharedReadOnly&&
+              !this.panel?.services.some(s=>s.properties.some(p=>!!p.pending));
+            if(!active()||editor.checkingRecipe||this.cooking.error&&!retryNetwork)return;
+            const before=this.cooking.actual,started=Date.now();
+            editor.checkingRecipe=true;
+            this.render(true);
+            try{
+              await this.cooking.read();
+              const fresh=this.cooking.actual;
+              if(!active()||this.cooking.error||Date.now()-started>=30000||!fresh||fresh===before||fresh.specType!==before?.specType)return;
+              const delay=finishAt===undefined?0:Math.floor(finishAt/60)-Math.floor(Date.now()/60000);
+              if(finishAt!==undefined&&delay<=settings.minutes)return;
+              const command=cookingPanel(fresh)?.fryerRecipe?.(mode)?.command(settings,delay);
+              if(command)await this.cooking.change(command);
+            }finally{
+              editor.checkingRecipe=false;
+              if(current()&&editor===this.cookingEditor)this.render(true);
+            }
+          },
           execute:command=>{
             if(!current()||this.panelIsCached||!washer.online||washer.sharedReadOnly||this.cooking.pending||this.cooking.error)return;
             void this.cooking.change(command);
@@ -3630,7 +3745,7 @@ export class App {
       const panel=this.panel,context={...this.context},epoch=this.panelEpoch;
       const drums=washerDrums(panel);
       if(drums.length&&!drums.some(d=>d.siid===this.washerDrum))this.washerDrum=drums[0].siid;
-      const drum=drums.length?this.washerDrum:undefined,liveProgram=isDryerPanel(panel)||drum!==undefined;
+      const drum=drums.length?this.washerDrum:undefined;
       const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context);
       const forDrum=(devicePanel:DevicePanel,siid:number|undefined)=>siid===undefined?devicePanel:{...devicePanel,washerRuntime:devicePanel.washerDrums?.find(d=>d.serviceId===siid)};
       const catalog=washerProgramCatalog(this.washerConfig,panel,drum),pinned=this.washerSelectedProgram;
@@ -3653,8 +3768,7 @@ export class App {
       const maySelect=()=>{
         const device=this.currentDevice();
         const latest=this.panel&&this.washerRuntimeCommands.display(forDrum(this.panel,drum)).washerRuntime;
-        return current()&&!!device?.online&&!device.sharedReadOnly&&(drum===undefined||drum===this.washerDrum)&&!washerProgramsLocked(latest)&&!this.washerCommands.pending
-          &&(drum===undefined||!!latest&&latest.state!=='unknown'&&!this.panelIsCached);
+        return current()&&!!device?.online&&!device.sharedReadOnly&&(drum===undefined||drum===this.washerDrum)&&!washerProgramsLocked(latest)&&!this.washerCommands.pending;
       };
       const enabledControl=(wanted:WasherRuntimeControl)=>{
         const device=this.currentDevice();
@@ -3693,7 +3807,7 @@ export class App {
           this.washerProgramBack=this.washerView==='more'?'more':'home';this.washerCommands.reset();
           this.washerSelectedProgram=program;
           this.washerDraft=newWasherDraft(this.washerConfig,program,panel);this.washerView='program';
-          if(!modeOnly&&(!program.published||liveProgram))this.washerCommands.edit(context,this.washerDraft);
+          if(!modeOnly)this.washerCommands.edit(context,this.washerDraft);
           this.render(true);
         },
         change:draft=>{
@@ -3701,9 +3815,9 @@ export class App {
           const program=programs.find(p=>p.name===draft.program);if(!program)return;
           const changed=Object.keys(draft.values).find(key=>draft.values[key]!==this.washerDraft!.values[key]);
           this.washerDraft=changed?changeWasherDraft(this.washerConfig,program,this.panel,this.washerDraft,changed,draft.values[changed]):{...this.washerDraft,selector:draft.selector};
-          if(changed&&(!program.published||liveProgram))this.washerCommands.edit(context,this.washerDraft);
+          if(changed)this.washerCommands.edit(context,this.washerDraft);
           this.render(true);
-        },refresh:()=>{if(!current())return;if(this.washerDraft&&(!this.washerSelectedProgram?.published||liveProgram))void this.washerCommands.refresh(context,this.washerDraft);else void this.loadWasherConfig(context,epoch);},
+        },refresh:()=>{if(!current())return;if(this.washerDraft&&!modeOnly)void this.washerCommands.refresh(context,this.washerDraft);else void this.loadWasherConfig(context,epoch);},
         order:()=>{if(maySelect()&&this.washerDraft&&this.washerSelectedProgram?.isOrder&&this.washerCommands.canStart){this.washerReservationOpen=true;this.render(true);}},
         reserve:at=>{if(maySelect()&&this.washerReservationOpen&&this.washerDraft&&this.washerSelectedProgram?.isOrder&&this.washerCommands.canStart){this.washerReservationOpen=false;void this.washerCommands.start(context,this.washerDraft,at);}},
         cancelOrder:()=>{if(current())this.closeWasherOrder();},
@@ -3741,19 +3855,12 @@ export class App {
         if(content.dataset.headerStatus){const title=page.querySelector('.device-page-title');title?.querySelector('p')?.remove();title?.append(element('p','device-header-status',content.dataset.headerStatus));}
         if(layout!=='light'&&layout!=='light-group'&&!environment){
           this.applyOfficialCustomItems(content, document, device);
-          const omitted=new Set([...content.querySelectorAll<HTMLElement>('[data-siid][data-piid]')].map(n=>`${n.dataset.siid}.${n.dataset.piid}`));
-          for(const node of content.querySelectorAll<HTMLElement>('[data-bound-properties]'))for(const key of node.dataset.boundProperties!.split(' '))if(key)omitted.add(key);
-          for(const b of resolveDeviceCapabilities(this.panel).properties)if(b.kind==='reading')omitted.add(`${b.siid}.${b.piid}`);
-          const extraContext=this.context?{...this.context}:undefined,extraEpoch=this.panelEpoch;
-          const extraCurrent=()=>extraEpoch===this.panelEpoch&&sameContext(extraContext,this.context);
-          const extras=renderCategoryPage({device,panel:this.panel,busy:this.controlBusy,cached:this.panelIsCached,omit:omitted,write:(p,v)=>{if(extraCurrent())void this.setBoundProperty(p,v,device.did);},error:e=>{if(extraCurrent()){this.panelError=normalizeError(e);this.render(true);}}});
-          if(extras.querySelector('.device-control-unit'))content.append(extras);
         }
         body.append(content);
         page.dataset.visualAdapter = layout;
       } else if (hasCapabilityCategory(capabilityCategory(this.panel.specType))||resolveDeviceCapabilities(this.panel).privateFeatures.length>0) {
         const context=this.context?{...this.context}:undefined,epoch=this.panelEpoch;
-        const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context);
+        const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&!this.presentationRoute.changed&&!this.panelIsCached;
         const content=renderCategoryPage({device,panel:this.panel,busy:this.controlBusy,cached:this.panelIsCached,
           artwork:()=>this.deviceArtwork(device),
           write:(property,value)=>{if(current())void this.setBoundProperty(property,value,device.did);},
@@ -3774,6 +3881,18 @@ export class App {
   private withUiResourceMetadata(stage: HTMLElement, document?: PanelDocument): HTMLElement {
     const page = stage.querySelector<HTMLElement>('.device-page');
     if (!page) return stage;
+    const device=this.currentDevice();
+    if (device && cachedDetailViews && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
+      const scroll=page.querySelector('.device-page-scroll');
+      const empty=scroll?.querySelector('.device-unavailable-card');
+      const stack=scroll?.querySelector('.device-card-stack') ?? scroll?.querySelector('.device-controls-region') ?? scroll;
+      if (stack) {
+        const history=!!detailEnergySelection(device,this.panel);
+        const card=cachedDetailViews.energyEntrance(this.energyData,this.panel,history,history && this.energyLoading);
+        if (empty) empty.replaceWith(card);
+        else stack.append(card);
+      }
+    }
     this.updatePanelReadMetadata(page);
     page.dataset.uiResourcesRoute = this.uiResources?.route.kind ?? 'unknown';
     page.dataset.uiResourcesSource = page.dataset.visualAdapter ? (document?.source === 'official-standard' ? 'local-adapter+official-standard' : 'local-adapter') : document?.source ?? 'local-adapter';
@@ -3794,45 +3913,35 @@ export class App {
   }
 
   private renderUiDocument(document: PanelDocument, device: Device): HTMLElement {
-    const context=this.context,epoch=this.panelEpoch,panel=this.panel!;
+    const context=this.context?{...this.context}:undefined,epoch=this.panelEpoch,panel=this.panel!;
+    const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&
+      this.panel?.did===device.did&&!this.presentationRoute.changed&&!this.panelIsCached;
     return detailViews().renderPanelDocument(document, {
-      device, panel, busy:this.panelIsCached,
-      write: (property, value) => { void this.setBoundProperty(property, value, device.did); },
-      error: error => { this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render(); },
-      propertyEditor: (property, service, label) => this.renderPropertyEditor(property, service, device, label),
-      action: (action, service) => {
-        const label=dailyActionLabel(miotCategory(panel.specType),service,action);
-        if(!label||!context||!desktopActionShortcut(service,action))return;
-        const control=button(label,'button daily-action-button',()=>void this.submitDirectAction(context,epoch,{action,inputs:[]}),
-          action.name==='turn-off'?'power':action.name.includes('pause')?'pause':undefined);
-        control.disabled=!device.online||!!device.sharedReadOnly||this.panelIsCached||this.controlBusy;
-        return element('div','daily-action-row',control);
-      },
+      device,panel,busy:this.panelIsCached||this.controlBusy,
+      write:(property,value)=>{if(current())void this.setBoundProperty(property,value,device.did);},
+      error:error=>{if(current()){this.panelNotice={tone:'error',title:normalizeError(error).message};this.render();}},
+      propertyEditor:(property,service,label)=>this.renderPropertyEditor(property,service,device,label,current),
+      action:action=>{if(context&&current())void this.submitDirectAction(context,epoch,{action,inputs:[]});},
+      interactionEnded:()=>{if(current())this.render(true);},
     });
   }
 
   private applyOfficialCustomItems(content: HTMLElement, document: PanelDocument, device: Device): void {
-    const additions: ComponentNode[] = [];
     const siblingOrders = new Map<HTMLElement, HTMLElement[]>();
     for (const item of document.items) {
       if (!('binding' in item.props)) continue;
       const binding = item.props.binding;
       const matches = [...content.querySelectorAll<HTMLElement>('[data-control]')].filter(control => control.dataset.siid === String(binding.siid) && control.dataset.piid === String(binding.piid) && (control.closest<HTMLElement>('[data-bound-device-id]')?.dataset.boundDeviceId ?? device.did) === device.did);
-      if (!matches.length) {
-        const key=`${binding.siid}.${binding.piid}`;
-        const compound=[...content.querySelectorAll<HTMLElement>('[data-bound-properties]')].some(control=>control.dataset.boundProperties!.split(' ').includes(key)&&(control.closest<HTMLElement>('[data-bound-device-id]')?.dataset.boundDeviceId??device.did)===device.did);
-        if(!compound)additions.push(item);
-        continue;
-      }
+      // Metadata can order and label existing slots, never introduce another control.
+      if (!matches.length) continue;
       if (matches.length !== 1 || matches[0].dataset.control !== item.name) {
         document.diagnostics.push(`${binding.siid}.${binding.piid} 保留已验证专属控件的复合操作语义，不重复生成控件。`); continue;
       }
       const control = matches[0], label = item.props.label;
-      if (control.classList.contains('climate-socket-relay') || control.closest('.outlet-channel.is-climate-relay')) continue;
+      if (control.closest('.detail-power-card') || control.classList.contains('climate-socket-relay') || control.closest('.outlet-channel.is-climate-relay')) continue;
       // Reuse the compared visual node. Only its known title slot changes;
       // callbacks, dependency rules and surrounding cards remain the adapter's.
       const title = control.querySelector<HTMLElement>('.native-slider-heading strong,.air-temperature-heading strong,.air-choices-title,h3 strong,h3')
-        ?? control.closest('.detail-power-card')?.querySelector<HTMLElement>('.detail-power-label')
         ?? (control.classList.contains('native-power') ? control.closest('.switch-key-row')?.querySelector<HTMLElement>('.switch-key-label strong') : null);
       if (title) title.textContent = label;
       const named = [control, ...control.querySelectorAll<HTMLElement>('[aria-label]')].filter(node => node.hasAttribute('aria-label'));
@@ -3856,16 +3965,20 @@ export class App {
       markers.forEach((marker, index) => marker.replaceWith(order[index]));
     }
     if (siblingOrders.size > 1) document.diagnostics.push('官方自定义顺序在同一容器内生效；跨卡片保持已验证的品类布局。');
-    if (additions.length) content.append(this.renderUiDocument({ ...document, items: additions }, device));
   }
 
   private renderGenericFunctions(device: Device, unverifiedLayout: boolean, document: PanelDocument): HTMLElement {
     if(!document.items.length)return deviceUnavailableContent(device);
-    const view = element('div', 'generic-functions');
+    const view = controlRegion();
+    view.classList.add('generic-functions');
+    const stack = cardStack('generic-content');
+    view.append(stack);
     view.dataset.referenceKind=unverifiedLayout?'capability':'observed';
-    view.append(element('div', 'generic-heading', element('span', '', '设备功能')));
-    const draftStatus = element('div', 'draft-status', element('span', '', '自动刷新已暂停，保留未提交输入。'), button('放弃编辑', 'button button-small button-quiet', () => { this.panelDrafts.clear(); this.render(); this.schedulePanelRefresh(); })); draftStatus.id = 'draft-status'; draftStatus.hidden = this.panelDrafts.size === 0; view.append(draftStatus);
-    view.append(this.renderUiDocument(document, device));
+    stack.append(element('div', 'generic-heading', element('span', '', '设备功能')));
+    const draftStatus = element('div', 'draft-status', element('span', '', '自动刷新已暂停，保留未提交输入。'), button('放弃编辑', 'button button-small button-quiet', () => { this.panelDrafts.clear(); this.render(); this.schedulePanelRefresh(); })); draftStatus.id = 'draft-status'; draftStatus.hidden = this.panelDrafts.size === 0; stack.append(draftStatus);
+    const controls=this.renderUiDocument(document,device);
+    if(!controls.childElementCount)return deviceUnavailableContent(device);
+    stack.append(controls);
     return view;
   }
 
@@ -3895,7 +4008,6 @@ export class App {
       control:(...args)=>app.control(...args),
       deviceArtwork:(...args)=>app.deviceArtwork(...args),
       nativeSlider:(...args)=>app.nativeSlider(...args),
-      nativeTemperatureControl:(...args)=>app.nativeTemperatureControl(...args),
       nativeClimateChoices:(...args)=>app.nativeClimateChoices(...args),
       lightTab:siid=>app.lightTabs.get(siid),
       selectLightTab:(siid,tab)=>{app.lightTabs.set(siid,tab);},
@@ -3940,10 +4052,14 @@ export class App {
       void this.setProperty(endpoint,desired);
       this.schedulePanelRefresh();
     }});
+    const projected=operation?.pending&&meaning!=='pause'
+      ?fromMotor?(meaning==='open'?100:meaning==='close'?0:undefined):requestedPosition:undefined;
     const sliderProperty=target?.access.includes('write')?target:position??target;
+    const showingTarget=projected!==undefined&&projected!==rawPosition||rawPosition===undefined&&!!target;
     const slider=sliderProperty&&this.control({name:'Slider',props:{
-      property:sliderProperty,label:'窗帘开合',unit:'%',theme:'curtain',curtainOpening:bindings?.opening,
+      property:sliderProperty,label:showingTarget?'目标开度':'窗帘开合',unit:'%',theme:'curtain',curtainOpening:bindings?.opening,
       valueProperty:targetOp?.pending&&target?.access.includes('read')?target:position??target,
+      liveReadout:projected??rawPosition,previewLabel:'目标开度',
     }},device);
     if(slider)view.append(slider);
     if(!bindings)return view;
@@ -3958,30 +4074,10 @@ export class App {
         choiceIcon:description=>options.get(description)==='double'?'curtain-open':options.get(description)==='single-left'?'back':'arrow',
       }},device));
     }
-    const projected=operation?.pending&&meaning!=='pause'
-      ?fromMotor?(meaning==='open'?100:meaning==='close'?0:undefined):Number(operation.target):undefined;
-    const paint=(current:number,goal:number)=>{
-      if(!slider||slider.dataset.interacting||rawPosition===undefined&&numericValue(raw?.target)===undefined&&projected===undefined)return;
-      const value=projected??(rawPosition===undefined?numericValue(raw?.target)!:current);
-      const output=slider.querySelector('.native-slider-value'),input=slider.querySelector<HTMLInputElement>('input');
-      if(input?.hasAttribute('data-unread'))return;
-      if(output)output.textContent=`${Math.round(value)}%`;
-      slider.dataset.displayPosition=value.toFixed(2);
-      slider.style.setProperty('--curtain-progress',`${value}%`);
-      if(input){input.value=String(projected??(motion.moving?goal:value));input.setAttribute('aria-valuetext',`${Math.round(value)}%`);}
-    };
     motion.attach(backdrop,motionKey,{position:rawPosition??numericValue(raw?.target),
-      target:projected??numericValue(raw?.target)??(status===1?100:status===2?0:undefined),
+      target:projected??curtainReportedTarget(raw,rawPosition,status),
       status,journey:curtainJourney(raw?.journey),pending:operation?.pending,paused:meaning==='pause',
-      revision:operation?.revision,outcome:operation?.outcome},paint,()=>{
-      const generation=motion.generation;
-      void this.readProperties(true).then(()=>{
-        if(!currentContext()||motion.generation!==generation)return;
-        const report=curtainBindings(this.confirmedPanels.get(device.did),device.controlServiceId);
-        const position=numericValue(report?.position),status=curtainStatus(report?.status);
-        if(position!==undefined&&status!==1&&status!==2)motion.reconcile(position);
-      });
-    });
+      revision:operation?.revision,outcome:operation?.outcome},undefined,()=>{if(currentContext())void this.readProperties(true);});
     return view;
   }
 
@@ -3993,19 +4089,15 @@ export class App {
     return detailViews().sharedDeviceViews.renderAirConditionerPage.call(this.presenterHost(), device);
   }
 
-  private nativeTemperatureControl(property: Property | undefined, device: Device, disabledByPower: boolean): HTMLElement {
-    return detailViews().sharedDeviceViews.nativeTemperatureControl.call(this.presenterHost(), property, device, disabledByPower);
-  }
-
   private nativeClimateChoices(property: Property | undefined, title: string, device: Device, disabledByPower: boolean): HTMLElement {
     return detailViews().sharedDeviceViews.nativeClimateChoices.call(this.presenterHost(), property, title, device, disabledByPower);
   }
 
-  private renderPropertyEditor(property: Property, service: Service, device: Device, title = property.description || property.name): HTMLElement {
+  private renderPropertyEditor(property: Property, service: Service, device: Device, title:string, current:()=>boolean): HTMLElement {
       title=devicePropertyLabel(property,title);
       // The schema's explicit-input slot retains the previous advanced form,
       // including write-only/string values and unbounded numeric properties.
-      const row = element('div', 'property-row');
+      const row = element('div', 'native-card device-control-unit property-row');
       row.dataset.control = 'PropertyEditor'; row.dataset.siid = String(property.siid); row.dataset.piid = String(property.piid); row.dataset.boundDeviceId = device.did;
       const label = element('label', 'property-label', title);
       const reading=propertyReading(property),recent=reading.source==='recent';
@@ -4018,15 +4110,19 @@ export class App {
         const reason = writeUnsupportedReason(property);
         if (reason) row.setAttribute('aria-description', [reported, reason].filter(Boolean).join(' · '));
         else {
-          const input = this.propertyInput(property, `property-${service.siid}-${property.piid}`);
+          const input = this.propertyInput(property,current, `property-${service.siid}-${property.piid}`);
           label.htmlFor = input.id;
-          input.disabled = !device.online || this.controlBusy;
-          const save = button('应用', 'button button-small button-primary', () => {
+          const allowed=()=>current()&&!this.controlBusy&&!!this.currentDevice()?.online&&!this.currentDevice()?.sharedReadOnly;
+          input.disabled=!allowed();
+          const save = footerButton('应用', () => {
+            if(!allowed())return;
             try { const value = coercePropertyInput(property, input.value); void this.setBoundProperty(property, value, device.did); }
             catch (error) { this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render(); }
-          });
-          save.disabled = !device.online || this.controlBusy;
-          row.append(element('div', 'property-editor', input, save));
+          },'primary');
+          save.disabled=input.disabled;
+          const editor=actionFooter('property-editor',save);
+          editor.prepend(input);
+          row.append(editor);
           if (!property.access.includes('read')) input.setAttribute('aria-description', '此属性仅支持写入，无法回读确认；请观察设备实际反馈。');
           if (property.valueRange) row.append(element('p', 'field-help', `范围 ${property.valueRange[0]}–${property.valueRange[1]} · 步长 ${property.valueRange[2]}`));
         }
@@ -4034,8 +4130,9 @@ export class App {
       return row;
   }
 
-  private propertyInput(property: Property, id: string): HTMLInputElement | HTMLButtonElement {
+  private propertyInput(property: Property, current:()=>boolean, id: string): HTMLInputElement | HTMLButtonElement {
     return propertyEditorInput(property,id,this.panelDrafts.get(id),value=>{
+      if(!current())return;
       this.panelDrafts.set(id,value);
       const draftStatus=document.getElementById('draft-status');
       if(draftStatus)draftStatus.hidden=false;
@@ -4085,7 +4182,8 @@ export class App {
     if(property.name==='color'&&!lightChannelBindings(panel,panel?.specType??device?.specType).some(({color})=>
       color?.siid===property.siid&&color.piid===property.piid))return false;
     const actual=(this.confirmedPanels.get(did)??panel)?.services.flatMap(s=>s.properties).find(p=>p.siid===property.siid&&p.piid===property.piid)??property;
-    if(!panel||!device?.online||device.sharedReadOnly||!actual.access.includes('write')||writeUnsupportedReason(actual))return false;
+    if(!panel||!device?.online||device.sharedReadOnly||!actual.access.includes('write')||
+      writeUnsupportedReason(actual)&&!(typeof value==='boolean'&&lightPowerWithoutReading(panel,actual)))return false;
     const opener=windowOpenerRails(panel,device.controlServiceId).find(rail=>rail.siid===actual.siid&&
       (rail.motor?.piid===actual.piid||rail.target?.piid===actual.piid));
     const key=this.operationKey(did,property.siid,property.piid);
@@ -4107,7 +4205,11 @@ export class App {
     if(observedAt!==undefined&&this.context?.did===panel.did){
       this.panelReadAt=observedAt;
       const device=this.currentDevice();
-      if(washerPageEligible(device,panel))this.washerReadAt=panel.washerRuntime?.state&&panel.washerRuntime.state!=='unknown'?observedAt:undefined;
+      if(washerPageEligible(device,panel)){
+        const live=panel.washerDrums?.some(drum=>drum.state!=='unknown')
+          ||panel.washerRuntime?.state&&panel.washerRuntime.state!=='unknown';
+        this.washerReadAt=live?observedAt:undefined;
+      }
       const category=device&&applianceDetailCategory(device,panel);
       if(category==='dishwasher'||category==='sterilizer')this.kitchenCycleReadAt=observedAt;
     }
@@ -4139,9 +4241,11 @@ export class App {
     if(this.context?.did===panel.did){
       if(this.recentPanel.epoch!==this.panelEpoch)this.recentPanel={epoch:this.panelEpoch,values:new Map()};
       const device=this.currentDevice(),now=Date.now(),values=this.recentPanel.values;
+      for(const [key,entry] of values)if(entry.expiresAt<=now)values.delete(key);
       if(!device?.online||device.sharedReadOnly)values.clear();
       else display={...panel,services:panel.services.map(s=>({...s,properties:s.properties.map(p=>{
-        const key=`${p.siid}:${p.piid}`,old=values.get(key);
+        const key=JSON.stringify([panel.did,panel.model,panel.specType,s.name,p.siid,p.piid,p.name,p.unit,p.format,
+          p.valueRange,p.valueList,p.access,p.unsupportedReason]),old=values.get(key);
         if(isReadableValue(p)){if(!carried.has(p))values.set(key,{value:p.value!,expiresAt:now+30000});return p;}
         if(p.code===-704042011||p.code===-704010000||!passive||old&&old.expiresAt<=now){values.delete(key);return p;}
         return old?{...p,recentObservation:old}:p;
@@ -4167,13 +4271,55 @@ export class App {
     if(this.context)this.render(true);
     this.homeCardChanged();
   }
-  private async propertyRequest(key:string,value:Json,read:boolean):Promise<PropertyReply>{
-    if(read)return this.propertyTransport(key,value,true);const revision=this.propertyOps.get(key)?.revision,[did]=parseOperationKey(key);
-    return this.serializeDevice(did,()=>this.propertyOps.get(key)?.revision!==revision||!this.propertyOps.get(key)?.pending?Promise.resolve({outcome:'pending' as const,message:'已由最新操作替代'}):this.propertyTransport(key,value,false));
+  private propertyRequest(key:string,value:Json,read:boolean):Promise<PropertyReply>{
+    const revision = this.propertyOps.get(key)?.revision;
+    const [did, siid, piid] = parseOperationKey(key);
+    const response = read ? this.propertyTransport(key,value,true) :
+      this.serializeDevice(did,()=>this.propertyOps.get(key)?.revision!==revision||!this.propertyOps.get(key)?.pending?Promise.resolve({outcome:'pending' as const,message:'已由最新操作替代'}):this.propertyTransport(key,value,false));
+    if (value !== true || siid !== 2 || piid !== 1 || revision === undefined ||
+      did !== this.context?.did || this.currentDevice()?.model !== 'xiaomi.airc.rr1r00') return response;
+    return response.then(reply => {
+      if (reply.outcome === 'confirmed') void this.refreshClimateModeAfterPower(key, revision);
+      return reply;
+    });
+  }
+  private async refreshClimateModeAfterPower(powerKey: string, revision: number): Promise<void> {
+    const context = this.context;
+    const device = this.currentDevice();
+    if (!context || device?.model !== 'xiaomi.airc.rr1r00' || !device.online || device.sharedReadOnly) return;
+    const epoch = this.panelEpoch;
+    const current = () => epoch === this.panelEpoch && sameContext(context, this.context) &&
+      this.propertyOps.get(powerKey)?.revision === revision && this.propertyOps.get(powerKey)?.outcome !== 'rejected' &&
+      !this.panelIsCached && !this.presentationRoute.changed && this.currentDevice()?.online && !this.currentDevice()?.sharedReadOnly;
+    const missingMode = () => {
+      const bindings = climateBindings(this.panel, undefined, device.controlServiceId);
+      const on = bindings?.on, mode = bindings?.mode;
+      if (!isReadableValue(on) || on.value !== true || this.operationKey(context.did,on.siid,on.piid) !== powerKey ||
+        !mode || mode.pending || mode.code === -704010000 ||
+        isReadableValue(mode) && mode.valueList?.some(choice => choice.value === mode.value)) return;
+      return mode;
+    };
+    if (!current() || !missingMode()) return;
+    try {
+      const fresh = await this.transport.readClimateMode(context);
+      if (!current() || !this.panel) return;
+      const mode = missingMode(), baseline = this.confirmedPanels.get(context.did);
+      if (!mode || !baseline || !isReadableValue(fresh) || fresh.code !== 0 ||
+        fresh.siid !== mode.siid || fresh.piid !== mode.piid || fresh.name !== mode.name ||
+        !mode.valueList?.some(choice => choice.value === fresh.value)) return;
+      const observed = { ...mode, value: fresh.value, code: 0, lastReported: undefined, recentObservation: undefined };
+      this.confirmedPanels.set(context.did, updateClimateMode(baseline, observed));
+      this.panel = updateClimateMode(this.panel, observed);
+      this.linkedPanels.set(context.did, this.panel);
+      this.render(true);
+    } catch (error) {
+      if (current()) this.handleSessionError(normalizeError(error));
+    }
   }
   private pendingDeviceSends=0;
   private serializeDevice<T>(did:string,send:()=>Promise<T>):Promise<T>{this.pendingDeviceSends++;const task=(this.deviceSends.get(did)??Promise.resolve()).then(send).finally(()=>{this.pendingDeviceSends--;});this.deviceSends.set(did,task.then(()=>{},()=>{}));return task;}
   private async propertyTransport(key:string,value:Json,read:boolean):Promise<PropertyReply>{
+    const panelEpoch=this.panelEpoch;
     const binding=this.propertyContexts.get(key);if(!binding)throw {kind:'staleContext',message:'设备已经关闭。'};
     const[did,siid,piid]=parseOperationKey(key),context={...binding.context},version=this.propertyOps.version;
     const current=()=>binding.homeEpoch===this.homeEpoch&&this.snapshot?.homeId===context.homeId&&this.snapshot.generation===context.generation;
@@ -4224,7 +4370,19 @@ export class App {
       if(!current())throw {kind:'staleContext',message:'家庭已经切换。'};
       if(result.panel.did!==did)throw {kind:'protocol',message:'设备回读标识不匹配，仍待确认。'};
       const actual=result.panel.services.find(service=>service.siid===(observed?.siid??siid))?.properties.find(property=>property.piid===(observed?.piid??piid));
-      this.acceptPanel(result.panel,version);
+      // A confirmation for an adjustment can carry mode metadata from before
+      // the focused mode read. Leave power and mode replies on their own path.
+      const before = result.panel.model === 'xiaomi.airc.rr1r00' && !(siid === 2 && (piid === 1 || piid === 2))
+        ? climateBindings(this.confirmedPanels.get(did))?.mode : undefined;
+      const readingId = observed ?? {siid,piid};
+      const panel = isReadableValue(before) && (before.siid !== readingId.siid || before.piid !== readingId.piid)
+        ? updateClimateMode(result.panel, before) : result.panel;
+      this.acceptPanel(panel,version);
+      if(!read&&confirmed&&cachedDetailViews&&this.propertyOps.get(key)?.target===value){
+        const controls=cachedDetailViews.bedControls(confirmed);
+        if(controls.axes.length&&p&&cachedDetailViews.bedCommandAvailable(controls,{property:p,value,momentary:false}))
+          this.followBedMotion(context,panelEpoch);
+      }
       if(submitOnly)return {outcome:'submitted',message:''};
       if(writeOnlyMotor)return {outcome:read&&actual?.code===0&&actual.value===expected?'confirmed':'pending',actual:undefined,message:result.message};
       return{outcome:(position?actual&&isReadableValue(actual)&&actual.value===value:result.verified)?'confirmed':'pending',actual:actual&&isReadableValue(actual)?actual.value:undefined,message:result.message};
@@ -4279,11 +4437,13 @@ export class App {
 
   private toiletSetting?:string;
   private directActions=new Set<string>();
-  private directActionKey(context:DeviceContext,epoch:number,{action,inputs}:{action:Action;inputs:Json[]}):string{
+  private directActionKey(context:DeviceContext,epoch:number,command:DirectCommand):string{
+    if('property' in command)return JSON.stringify([epoch,context.homeId,context.generation,context.did,'property',command.property.siid,command.property.piid,command.value]);
+    const {action,inputs}=command;
     return JSON.stringify([epoch,context.homeId,context.generation,context.did,action.siid,action.aiid,inputs]);
   }
-  private async submitDirectAction(context:DeviceContext,epoch:number,command:{action:Action;inputs:Json[]},allowed?:()=>boolean):Promise<void>{
-    const {action,inputs}=command,key=this.directActionKey(context,epoch,command);
+  private async submitDirectAction(context:DeviceContext,epoch:number,command:DirectCommand,allowed?:()=>boolean):Promise<void>{
+    const key=this.directActionKey(context,epoch,command);
     if(this.directActions.has(key))return;
     const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&!this.presentationRoute.changed;
     const queuedAt=Date.now();
@@ -4293,9 +4453,13 @@ export class App {
       const submitted=await this.serializeDevice(context.did,()=>{
         if(!current()||this.panelIsCached||!this.currentDevice()?.online||this.currentDevice()?.sharedReadOnly||allowed?.()===false||Date.now()-queuedAt>=30000)
           return Promise.resolve(false);
-        return this.transport.runAction(context,action.siid,action.aiid,inputs).then(()=>true);
+        if('property' in command)return this.transport.setProperty(context,command.property.siid,command.property.piid,command.value).then(()=>true);
+        return this.transport.runAction(context,command.action.siid,command.action.aiid,command.inputs).then(()=>true);
       });
-      if(submitted&&current())void this.readProperties();
+      if(submitted&&current()){
+        this.followBedMotion(context,epoch);
+        if(!this.bedMotion)void this.readProperties();
+      }
     }catch(error){if(current())this.handleSessionError(normalizeError(error));}
     finally{
       this.directActions.delete(key);
@@ -4318,10 +4482,10 @@ export class App {
     } catch (error) { this.homeError = normalizeError(error); }
     this.logoutBusy = false; this.render();
   }
-  private control(node: ControlNode, device: Device): HTMLElement {
+  private control(node: ControlNode, device: Device, allowed?:(property:Property)=>boolean): HTMLElement {
     const context=this.context?{...this.context}:undefined,epoch=this.panelEpoch;
     const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context);
-    const control = renderControl(node, { device, busy:this.panelIsCached, write: (property, value) => { if(current())void this.setBoundProperty(property, value, device.did); }, error: error => { if(current()){this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render();} },interactionEnded:()=>{if(current())this.render(true);} });
+    const control = renderControl(node, { device, busy:this.panelIsCached, write: (property, value) => { if(current()&&allowed?.(property)!==false)void this.setBoundProperty(property, value, device.did); }, error: error => { if(current()){this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render();} },interactionEnded:()=>{if(current())this.render(true);} });
     control.dataset.boundDeviceId = device.did;
     return control;
   }

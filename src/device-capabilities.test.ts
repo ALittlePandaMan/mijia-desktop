@@ -1,3 +1,7 @@
+import outlets from '../src-tauri/src/fixtures/outlet-power-models.json';
+import {meterBindings,meterValue,hasMeter,statisticsProperty,energySupported} from './energy';
+import fan1x from './fixtures/fan-1x-specs.json';
+import {fanDetailBindings} from './environment-controls';
 import { describe, expect, it } from 'vitest';
 import fridge from '../src-tauri/src/fixtures/compatibility/fridge--viomi.fridge.b1.json';
 import controlPanel from '../src-tauri/src/fixtures/compatibility/control-panel--xiaomi.controller.oh10p.json';
@@ -12,6 +16,13 @@ import roller from '../src-tauri/src/fixtures/compatibility/roller-shutter--shus
 import doorbell from '../src-tauri/src/fixtures/compatibility/video-doorbell--chuangmi.cateye.ipc018.json';
 import freshAir from '../src-tauri/src/fixtures/compatibility/air-fresh--zhimi.airfresh.va2.json';
 import observed from './fixtures/daily-remaining-panels.json';
+import silen from '../src-tauri/src/fixtures/catalog/air-fryer--silen.fryer.sck505.json';
+import whp from '../src-tauri/src/fixtures/catalog/washer--whp.washer.wgf80870bi.json';
+import {cookingPanel,cookingCommandAllowed} from './cooking';
+import {propertyShapeReason,resolveComponentProperty} from './ui-schema';
+import mainAndFreshFan from '../src-tauri/src/fixtures/expansion/xiaomi.airc.1r04r1.json';
+import {climateBindings} from './panel-layout';
+import {kitchenFanBindings} from './kitchen-controls';
 import publishedAc from '../src-tauri/src/fixtures/compatibility/air-conditioner--viomi.airc.m1.json';
 import { capabilityBinding, capabilityCategory, capabilityProperties, capabilityProperty, hasCapabilityCategory, resolveDeviceCapabilities } from './device-capabilities';
 import type { DevicePanel, Json } from './types';
@@ -37,6 +48,132 @@ function published(raw: unknown, model: string): DevicePanel {
 }
 
 describe('public daily capability resolution, independent of brand', () => {
+  it('uses the same unit, address and raw-value checks across the published outlet matrix',()=>{
+    expect(outlets).toHaveLength(183);
+    let metered=0;
+    for(const row of outlets){
+      const panel=published(row.instance,row.model);
+      const device={did:panel.did,model:panel.model,online:true,name:'outlet',roomId:'r',roomName:'r'};
+      const meters=meterBindings(panel);
+      if(hasMeter(device,panel))metered++;
+      expect(hasMeter({...device,controlServiceId:2},panel)).toBe(false);
+      expect(hasMeter({...device,did:'other'},panel)).toBe(false);
+      expect(hasMeter({...device,specType:'urn:miot-spec-v2:device:outlet:other'},panel)).toBe(false);
+      for(const binding of meters){
+        expect(binding.property.access).not.toContain('write');
+        expect(meterValue(binding,-1)).toBeNull();
+        expect(meterValue(binding,'123')).toBeNull();
+        expect(meterValue(binding,Infinity)).toBeNull();
+      }
+      if (energySupported(device,panel)) expect(statisticsProperty(panel)?.access).toContain('read');
+      if (row.model==='xiaomi.plug.04') {
+        expect(meters.map(b=>[b.property.siid,b.property.piid])).toEqual([[11,2]]);
+        expect(energySupported(device,panel)).toBe(true);
+      }
+      if(row.model==='cuco.plug.cp5prd')expect(meters.some(b=>b.kind==='power')).toBe(false);
+      if(row.model==='chuangmi.plug.212a01'){
+        const watts=meters.find(b=>b.kind==='power')!;
+        expect(meterValue(watts,1600)).toBe(16);
+        expect(meterValue(watts,0)).toBe(0);
+        expect(meterValue(watts,6553501)).toBeNull();
+        // Conflicting published scales on the raw counter. The independent daily statistic remains valid.
+        expect(meters.some(b=>b.kind==='energy')).toBe(false);
+        expect(energySupported(device,panel)).toBe(true);
+        expect(meterValue(meters.find(b=>b.kind==='current')!,70)).toBe(.07);
+        for(const version of [1,2,3]){
+          const specType=panel.specType!.replace(/:3$/,':'+version);
+          expect(meterBindings({...panel,specType}).find(b=>b.kind==='power')?.divisor).toBe(100);
+        }
+        watts.property.piid=99;
+        expect(meterBindings(panel).some(b=>b.kind==='power')).toBe(false);
+      }
+      const power=meters.find(b=>b.kind==='power');
+      const rules:Record<string,number>={'cuco.plug.cp1m':10,'cuco.plug.cp2':10,'cuco.plug.cp1md':1,'zimi.plug.zncz01':100};
+      if(rules[row.model])expect(power?.divisor).toBe(rules[row.model]);
+    }
+    expect(metered).toBeGreaterThan(30);
+  });
+
+  it.each(fan1x)('binds fan 1X power, swing, mode and gear by address on $type',raw=>{
+    const p5c=raw.type.includes('-p5c:');
+    const panel=published(raw,p5c?'dmaker.fan.p5c':'dmaker.fan.p5');
+    const device={did:panel.did,model:panel.model,online:true,name:'1X',roomId:'r',roomName:'r'};
+    const {on,gear,horizontal,mode}=fanDetailBindings(device,panel);
+    expect([on,gear,horizontal,mode].map(p=>[p?.siid,p?.piid])).toEqual([[2,1],[2,p5c?2:4],[2,p5c?4:2],[2,3]]);
+    expect(mode?.valueList?.find(item=>item.description==='Natural Wind')?.value).toBe(p5c?1:0);
+    expect(gear?.valueList?.map(item=>item.value)).toEqual([1,2,3,4]);
+  });
+  it('uses the published fryer input order with live settings, never guesses values or bypasses faults',()=>{
+    const panel=published(silen,'silen.fryer.sck505'),service=panel.services.find(s=>s.name==='air-fryer')!;
+    const values:Record<number,Json>={1:0,2:0,3:15,4:180,5:true,6:0};
+    for(const p of service.properties)Object.assign(p,{code:0,value:values[p.piid]});
+    const start=()=>{const state=cookingPanel(panel)!;return state.start(state.modes[0].value);};
+    const action=service.actions.find(a=>a.name==='start-cook')!;
+    expect(resolveDeviceCapabilities(panel).actions.map(a=>a.name)).toContain('start-cook');
+    const command=start()!;
+    expect(command?.inputs).toEqual([15,180]);
+    expect(cookingCommandAllowed(panel,command)).toBe(true);
+    action.in=[4,3];
+    expect(start()?.inputs).toEqual([180,15]);
+    expect(cookingCommandAllowed(panel,command)).toBe(false);
+    const fault=service.properties.find(p=>p.piid===2)!;
+    fault.value=1;expect(start()).toBeUndefined();fault.value=0;
+    const time=service.properties.find(p=>p.piid===3)!;
+    time.code=-1;expect(start()).toBeUndefined();time.code=0;
+    for(const invalid of [[3,3],[3,99],[3,5]]){
+      action.in=invalid;
+      expect(start()).toBeUndefined();
+      expect(resolveDeviceCapabilities(panel).actions.map(a=>a.name)).not.toContain('start-cook');
+    }
+  });
+  it('keeps a washer resume binding for the published Pause spelling only with the state and fault checks',()=>{
+    const panel=published(whp,'whp.washer.wgf80870bi');
+    const actions=()=>resolveDeviceCapabilities(panel).actions.map(a=>a.name);
+    expect(actions()).toContain('start-wash');
+    const service=panel.services.find(s=>s.name==='washer')!;
+    const status=service.properties.find(p=>p.name==='status')!;
+    status.valueList=status.valueList!.filter(v=>v.description!=='Pause');
+    expect(actions()).not.toContain('start-wash');
+    expect(actions()).toContain('pause');
+    service.properties=service.properties.filter(p=>p.name!=='fault');
+    expect(actions()).not.toContain('pause');
+  });
+  it('never accepts an ambiguous owner or a choice/range outside the declared wire format',()=>{
+    const panel=published(publishedAc,'viomi.airc.m1');
+    const s=panel.services.find(s=>s.name==='air-conditioner')!,mode=s.properties.find(p=>p.name==='mode')!;
+    mode.format='uint8';
+    for(const value of [-1,1.25,256,Number.MAX_VALUE]){
+      mode.valueList=[{value:0,description:'Cool'},{value,description:'Heat'}];
+      expect(propertyShapeReason(mode)).toBeTruthy();
+      expect(resolveDeviceCapabilities(panel).properties.find(b=>b.role==='air-conditioner.mode')?.kind).toBe('reading');
+      expect(propertyShapeReason({...mode,valueList:null,valueRange:[0,value,1]})).toBeTruthy();
+    }
+    panel.services.push({...s,properties:[]});
+    expect(resolveComponentProperty(panel,mode)).toBeUndefined();
+  });
+  it('maps a hood speed alias once, without using an unrelated fan or stove channel',()=>{
+    const device={did:'fixture',model:'fixture.hood',online:true,roomId:'',roomName:'',name:'样例'},
+      speed={name:'fan-speed',siid:7,piid:15,format:'uint8',valueRange:[1,5,1],description:'Speed',access:['read','write']};
+    const panel:DevicePanel={...device,specType:'urn:miot-spec-v2:device:hood:0000:fixture:1',services:[
+      {siid:3,name:'hood',description:'',properties:[],actions:[]},
+      {siid:7,name:'fan-control',description:'',properties:[speed],actions:[]},
+      {siid:8,name:'other',description:'',properties:[{...speed,siid:8}],actions:[]},
+    ]};
+    expect(kitchenFanBindings(device,panel,'hood').speed).toBe(speed);
+    expect(resolveDeviceCapabilities(panel).properties.map(b=>b.role)).toEqual(['fan-control.fan-speed']);
+    expect(kitchenFanBindings({...device,controlServiceId:3},panel,'hood').speed).toBeUndefined();
+    expect(kitchenFanBindings(device,panel,'integrated-stove').speed).toBeUndefined();
+    panel.services[1].properties.push({...speed,piid:17,name:'wind-speed'});
+    expect(resolveDeviceCapabilities(panel).properties).toHaveLength(0);
+    expect(kitchenFanBindings(device,panel,'hood').speed).toBeUndefined();
+  });
+  it('uses the main air conditioner fan, never the independent fresh-air fan',()=>{
+    const panel=published(mainAndFreshFan,'xiaomi.airc.1r04r1');
+    expect(climateBindings(panel)).toMatchObject({horizontal:{siid:3,piid:3},vertical:{siid:3,piid:4}});
+    panel.services=panel.services.filter(service=>service.siid!==3);
+    expect(climateBindings(panel)?.horizontal).toBeUndefined();
+    expect(climateBindings(panel)?.vertical).toBeUndefined();
+  });
   it('keeps actual high-numbered switch service identifiers and hides smart configurations', () => {
     const panel = published(controlPanel, 'xiaomi.controller.oh10p'), caps = resolveDeviceCapabilities(panel);
     expect(caps.category).toBe('switch');

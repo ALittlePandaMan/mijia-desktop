@@ -1,35 +1,86 @@
-import {afterEach,describe,expect,it,vi} from 'vitest';
-import {routerModel,routerPageEligible,routerPublicSpeed,routerSpeed,routerSpeedReading,RouterState} from './router';
-import type {Device,DeviceContext,DevicePanel,Property,RouterReport} from './types';
-const context:DeviceContext={homeId:'home',generation:1,did:'router-fixture'};
-const report:RouterReport={did:context.did,model:routerModel,fetchedAt:1,network:'ok',uploadBps:0,downloadBps:1918,wifi7:true,warnings:[]};
-afterEach(()=>{vi.useRealTimers();});
-describe('verified router projection and read lifecycle',()=>{
- it('routes unlisted router models without treating repeaters as routers',()=>{
-   const device:Device={did:context.did,name:'router',model:'xiaomi.router.r1350',online:true,roomId:'room',roomName:'room'};
-   expect(routerPageEligible(device)).toBe(true);
-   expect(routerPageEligible({...device,model:'xiaomi.plc.v1'})).toBe(false);
- });
- it('trusts explicit units and retains zero while discarding ambiguous or failed rates',()=>{
-   const upload:Property={siid:2,piid:2,name:'upload-speed',description:'Upload',access:['read'],format:'uint32',unit:'KByte/s',code:0,value:120};
-   const download:Property={...upload,piid:1,name:'download-speed',unit:'B/s',value:0};
-   const panel=(properties:Property[]):DevicePanel=>({did:context.did,model:'xiaomi.router.rp09',services:[
-     {siid:2,name:'router',description:'Router',properties,actions:[]},
-   ]});
-   expect(routerPublicSpeed(panel([upload,download]),'up')).toBe(120000);
-   expect(routerPublicSpeed(panel([upload,download]),'down')).toBe(0);
-   expect(routerPublicSpeed(panel([{...upload,unit:undefined}]),'up')).toBeUndefined();
-   expect(routerSpeedReading(null,panel([{...upload,unit:undefined,value:2.5}]),'up')).toEqual({value:'2.5',unit:''});
-   expect(routerSpeedReading(null,panel([{...upload,unit:'none',value:0}]),'up')).toEqual({value:'0',unit:''});
-   expect(routerSpeedReading(null,panel([{...upload,unit:'kbps',value:8}]),'up')).toEqual({value:'1',unit:'KB/S'});
-   expect(routerSpeedReading(480,panel([upload]),'up')).toEqual({value:'480',unit:'B/S'});
-   expect(routerPublicSpeed(panel([{...upload,code:-1}]),'up')).toBeUndefined();
-   expect(routerPublicSpeed(panel([upload,{...upload,piid:4}]),'up')).toBeUndefined();
- });
- it('uses the actual decimal speed units and keeps unknown values empty',()=>{expect(routerSpeed(0)).toEqual({value:'0',unit:'KB/S'});expect(routerSpeed(1918)).toEqual({value:'2',unit:'KB/S'});expect(routerSpeed(999999)).toEqual({value:'1000',unit:'KB/S'});expect(routerSpeed(1000000)).toEqual({value:'1',unit:'MB/S'});for(const value of [undefined,null,-1,Infinity,NaN,1.1])expect(routerSpeed(value)).toEqual({value:'--',unit:''});});
- it('serializes polling and prevents late former-context reads from repopulating state',async()=>{vi.useFakeTimers();let resolve!:(r:RouterReport)=>void;const read=vi.fn(()=>new Promise<RouterReport>(r=>resolve=r)),changed=vi.fn(),s=new RouterState(read,changed,vi.fn());s.bind(context,'account');const p=s.load(context);await s.load(context);expect(read).toHaveBeenCalledTimes(1);s.close();resolve(report);await p;await vi.advanceTimersByTimeAsync(30000);expect(s.report).toBeUndefined();expect(read).toHaveBeenCalledTimes(1);});
- it('clears private reports on account changes and cancels periodic reads',async()=>{vi.useFakeTimers();const read=vi.fn(async()=>report),s=new RouterState(read,vi.fn(),vi.fn());s.bind(context,'one');await s.load(context);expect(s.report).toBe(report);s.bind(context,'two');expect(s.report).toBeUndefined();await vi.advanceTimersByTimeAsync(20000);expect(read).toHaveBeenCalledTimes(1);s.close();});
- it('rejects a response for another device and never ignores expired authentication',async()=>{vi.useFakeTimers();const failed=vi.fn(),s=new RouterState(async()=>({...report,did:'other'}),vi.fn(),failed);s.bind(context,'a');await s.load(context);expect(s.error?.kind).toBe('protocol');expect(s.report).toBeUndefined();s.close();const r=new RouterState(async()=>{throw{kind:'authExpired',message:'expired',retryable:false};},vi.fn(),failed);r.bind(context,'a');await r.load(context);await vi.advanceTimersByTimeAsync(30000);expect(r.error?.kind).toBe('authExpired');expect(failed).toHaveBeenCalledTimes(2);r.close();});
- it('refreshes network status while open and stops polling when closed',async()=>{vi.useFakeTimers();const read=vi.fn(async()=>report),s=new RouterState(read,vi.fn(),vi.fn());s.bind(context,'account');await s.load(context);expect(read).toHaveBeenCalledTimes(1);await vi.advanceTimersByTimeAsync(10000);expect(read).toHaveBeenCalledTimes(2);s.close();await vi.advanceTimersByTimeAsync(30000);expect(read).toHaveBeenCalledTimes(2);});
+import { describe, expect, it, vi } from 'vitest';
+import { routerPageEligible, routerSpeedReading, RouterState } from './router';
+import type { Device, DeviceContext, RouterReport } from './types';
 
+const context: DeviceContext = { homeId: 'home', generation: 1, did: 'router-fixture' };
+const report: RouterReport = {
+  did: context.did, model: 'xiaomi.router.rd08', fetchedAt: 1, network: 'unknown',
+  upload: { value: 0, unit: 'B/s' }, download: { value: 1918, unit: 'B/s' }, wifi7: null,
+};
+
+describe('router speeds', () => {
+  it('recognizes router families and keeps repeaters on their own page', () => {
+    const device: Device = { did: context.did, name: 'router', model: 'xiaomi.router.r1350', online: true, roomId: 'room', roomName: 'room' };
+    expect(routerPageEligible(device)).toBe(true);
+    expect(routerPageEligible({ ...device, model: 'isa.router.mr01hl' })).toBe(true);
+    expect(routerPageEligible({ ...device, model: 'xiaomi.plc.v1' })).toBe(false);
+  });
+
+  it.each([
+    [120, 'KByte/s', '120', 'KB/S'],
+    [8, 'kbps', '1', 'KB/S'],
+    [8, 'Mbps', '1', 'MB/S'],
+    [8, 'MBps', '8', 'MB/S'],
+    [8, 'b/s', '1', 'B/S'],
+    [8, 'B/s', '8', 'B/S'],
+    [1, 'MiB/s', '1', 'MB/S'],
+    [1918, 'B/s', '2', 'KB/S'],
+    [1e9, 'B/s', '1', 'GB/S'],
+    [0, 'B/s', '0', 'KB/S'],
+    [1, 'bit/s', '<1', 'B/S'],
+    [2.5, null, '—', ''],
+    [0, 'none', '—', ''],
+  ])('formats %s %s without decimals', (value, unit, expected, expectedUnit) => {
+    expect(routerSpeedReading({ value, unit })).toEqual({ value: expected, unit: expectedUnit });
+  });
+
+  it('keeps unavailable and out-of-range samples empty', () => {
+    expect(routerSpeedReading(null)).toEqual({ value: '—', unit: '' });
+    for (const value of [-1, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(routerSpeedReading({ value, unit: 'B/s' })).toEqual({ value: '—', unit: '' });
+    }
+  });
+});
+
+describe('router read lifecycle', () => {
+  it('serializes refreshes and ignores a pending reply after switching account', async () => {
+    let finish!: (value: RouterReport) => void;
+    const read = vi.fn(() => new Promise<RouterReport>(resolve => { finish = resolve; }));
+    const state = new RouterState(read, vi.fn(), vi.fn());
+    state.bind(context, report.model, 'first-account');
+    const pending = state.load(context);
+    await state.load(context);
+    expect(read).toHaveBeenCalledTimes(1);
+    state.bind(context, report.model, 'second-account');
+    finish(report);
+    await pending;
+    expect(state.report).toBeUndefined();
+    expect(state.loading).toBe(false);
+  });
+
+  it('accepts the bound model and drops a previous reading on a newer failure', async () => {
+    const failure = { kind: 'permissionDenied', message: 'Denied', retryable: false };
+    const read = vi.fn<() => Promise<RouterReport>>().mockResolvedValueOnce(report).mockRejectedValueOnce(failure);
+    const failed = vi.fn();
+    const state = new RouterState(read, vi.fn(), failed);
+    state.bind(context, report.model, 'account');
+    await state.load(context);
+    expect(state.report).toBe(report);
+    await state.load(context);
+    expect(state.report).toBeUndefined();
+    expect(failed).toHaveBeenCalledWith(failure);
+    state.close();
+    await state.load(context);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('never accepts a reply for a different model or device', async () => {
+    for (const reply of [{ ...report, did: 'other' }, { ...report, model: 'xiaomi.router.r4ac' }]) {
+      const state = new RouterState(async () => reply, vi.fn(), vi.fn());
+      state.bind(context, report.model, 'account');
+      await state.load(context);
+      expect(state.error?.kind).toBe('protocol');
+      expect(state.report).toBeUndefined();
+    }
+  });
 });

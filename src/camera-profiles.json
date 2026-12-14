@@ -1,5 +1,26 @@
 {
   "version": 2,
+  "batteryWake": [
+    {
+      "model": "midr.camera.bw300",
+      "service": "banya-ipc",
+      "spec": "urn:miot-spec-v2:device:camera:0000A01C:midr-bw300:1",
+      "property": "camera-night-shot",
+      "legacy": "night-shot",
+      "codes": [-3, -5],
+      "siid": 12,
+      "piid": 1
+    },
+    {
+      "model": "midr.camera.bw400",
+      "service": "banya-ipc",
+      "spec": "urn:miot-spec-v2:device:camera:0000A01C:midr-bw400:1",
+      "property": "camera-night-shot",
+      "codes": [-3],
+      "siid": 12,
+      "piid": 1
+    }
+  ],
   "sd": [
     {
       "family": "standard",
@@ -215,6 +236,94 @@
     }
   ],
   "media": [
+    {
+      "models": [
+        "chuangmi.camera.ipc016"
+      ],
+      "family": "miss",
+      "talk": null,
+      "ptz": false,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        }
+      ],
+      "minimumFirmware": null
+    },
+    {
+      "models": [
+        "chuangmi.camera.v2"
+      ],
+      "family": "miss",
+      "talk": null,
+      "ptz": false,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        },
+        {
+          "id": "sd",
+          "label": "流畅",
+          "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
+        }
+      ],
+      "minimumFirmware": "4.0.9"
+    },
+    {
+      "models": [
+        "isa.camera.df3"
+      ],
+      "family": "miss",
+      "talk": null,
+      "ptz": false,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        },
+        {
+          "id": "sd",
+          "label": "流畅",
+          "value": 1
+        }
+      ],
+      "minimumFirmware": "5.5.1_1025"
+    },
+    {
+      "models": [
+        "isa.camera.isc5c1"
+      ],
+      "family": "miss",
+      "talk": null,
+      "ptz": false,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        },
+        {
+          "id": "sd",
+          "label": "流畅",
+          "value": 1
+        }
+      ],
+      "minimumFirmware": null
+    },
     {
       "models": [
         "chuangmi.camera.021a04"
@@ -526,6 +635,41 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 3
+        }
+      ],
+      "minimumFirmware": null
+    },
+    {
+      "models": [
+        "chuangmi.camera.046b02"
+      ],
+      "family": "miss",
+      "talk": {
+        "codec": "opus",
+        "sampleRate": 16000
+      },
+      "ptz": true,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        },
+        {
+          "id": "sd",
+          "label": "流畅",
+          "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
         }
       ],
       "minimumFirmware": null
@@ -847,7 +991,9 @@
       "family": "miss",
       "talk": {
         "codec": "opus",
-        "sampleRate": 16000
+        "sampleRate": 16000,
+        "frameDurationMs": 40,
+        "frameDurationFirmware": "5.3.2_0808"
       },
       "ptz": true,
       "care": true,
@@ -1060,6 +1206,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
         }
       ],
       "minimumFirmware": "3.5.5_0399"
@@ -1189,6 +1340,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
         }
       ],
       "minimumFirmware": null
@@ -1214,6 +1370,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 3
         }
       ],
       "minimumFirmware": null
@@ -1288,6 +1449,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
         }
       ],
       "minimumFirmware": "3.5.8_0999"
@@ -1297,7 +1463,10 @@
         "mijia.camera.v3"
       ],
       "family": "miss",
-      "talk": null,
+      "talk": {
+        "codec": "pcma",
+        "sampleRate": 8000
+      },
       "ptz": false,
       "care": true,
       "qualities": [
@@ -1310,6 +1479,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 2
         }
       ],
       "minimumFirmware": "3.5.1_0070"
@@ -1365,6 +1539,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 3
         }
       ],
       "minimumFirmware": null
@@ -1670,6 +1849,11 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 3
         }
       ],
       "minimumFirmware": null
@@ -2461,7 +2645,6 @@
       "models": [
         "mxiang.camera.c500ch",
         "mxiang.camera.c500os",
-        "chuangmi.camera.72ac1",
         "chuangmi.camera.072ae2",
         "xiaomi.camera.cw501d",
         "xiaomi.camera.cw5014",
@@ -2485,6 +2668,53 @@
           "id": "sd",
           "label": "流畅",
           "value": 1
+        }
+      ],
+      "minimumFirmware": null,
+      "lenses": [
+        {
+          "id": 0,
+          "label": "云台镜头",
+          "ptz": true,
+          "qualityField": "videoquality",
+          "defaultQuality": 1
+        },
+        {
+          "id": 10,
+          "label": "固定镜头",
+          "ptz": false,
+          "qualityField": "videoquality2",
+          "defaultQuality": 1
+        }
+      ],
+      "lensSource": "Official MISS v6 type=1, frame_type=1; original standard live pair channels 0/10, quality fields videoquality/videoquality2 and MIStream flags bits 21..26."
+    },
+    {
+      "models": [
+        "chuangmi.camera.72ac1"
+      ],
+      "family": "miss",
+      "talk": {
+        "codec": "opus",
+        "sampleRate": 16000
+      },
+      "ptz": true,
+      "care": false,
+      "qualities": [
+        {
+          "id": "auto",
+          "label": "自动",
+          "value": 0
+        },
+        {
+          "id": "sd",
+          "label": "流畅",
+          "value": 1
+        },
+        {
+          "id": "hd",
+          "label": "高清",
+          "value": 3
         }
       ],
       "minimumFirmware": null,

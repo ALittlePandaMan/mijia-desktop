@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import config from '../src-tauri/src/fixtures/washer-config.json';
+import zones from './fixtures/washer-x15-spec.json';
 import rawPanel from '../src-tauri/src/fixtures/washer-panel.json';
 import {changeWasherDraft,newWasherDraft,washerConditions,washerFields,washerFieldText,washerMinutes,washerProgramCatalog,washerPrograms,type WasherConfigReport} from './washer';
 import type {DevicePanel} from './types';
@@ -7,6 +8,29 @@ const panel=rawPanel as DevicePanel;
 const report:WasherConfigReport={did:panel.did,model:panel.model,firmware:'2.2.5',fetchedAt:1,config:config as unknown as WasherConfigReport['config']};
 const programs=washerPrograms(report,panel);
 describe('published washer programs',()=>{
+ it('binds a reservation to the selected drum, its time unit and an unambiguous enum',()=>{
+  const live:DevicePanel={did:'fixture',model:'mibx5.washer.x15',specType:zones.type,services:zones.services.map(s=>({
+   siid:s.iid,name:s.type.split(':')[3],description:s.description,actions:[],
+   properties:s.properties.map(p=>({siid:s.iid,piid:p.iid,name:p.type.split(':')[3],description:p.description,format:p.format,access:p.access,
+    unit:'unit' in p?p.unit:undefined,valueRange:'value-range' in p?p['value-range']:undefined,valueList:'value-list' in p?p['value-list']:undefined})),
+  }))};
+  const spin=(id:number)=>washerProgramCatalog(undefined,live,id).find(p=>p.value===7)!;
+  for(const siid of [12,13,14])expect(spin(siid)).toMatchObject({isOrder:true,reservation:{kind:'start',min:0,max:1440,step:1}});
+  const props=live.services.find(s=>s.siid===12)!.properties;
+  const selector=props.find(p=>p.piid===16)!,time=props.find(p=>p.piid===17)!;
+  const choices=selector.valueList!;
+  selector.valueList=choices.filter(v=>v.description!=='Start Wash');
+  expect(spin(12).reservation?.kind).toBe('finish');
+  selector.valueList=[...choices,{value:8,description:'Start Wash'}];
+  expect(spin(12).isOrder).toBe(false);
+  selector.valueList=choices;
+  time.unit='seconds';
+  expect(spin(12).isOrder).toBe(false);
+  time.unit='minutes';
+  time.access=['read'];
+  expect(spin(12).isOrder).toBe(false);
+  expect(spin(13).isOrder).toBe(true);
+ });
  it('uses Chinese labels from the model metadata and keeps English protocol meanings intact',()=>{
   const modeChoices=[
    {value:13,description:'Golden Wash',localizedDescription:'黄金洗'},
@@ -29,7 +53,7 @@ describe('published washer programs',()=>{
   const other=standard.services.find(service=>service.name==='washer')!;
   expect(washerProgramCatalog(undefined,{...standard,services:[...standard.services,{...other,siid:80,properties:other.properties.map(p=>({...p,siid:80}))}]})).toEqual([]);
  });
- it('displays confirmed enum values from a public descriptor and keeps generic program edits read-only',()=>{
+ it('displays confirmed enum values from a public descriptor and only includes explicit edits in the draft',()=>{
   const confirmed:DevicePanel={...panel,services:panel.services.map(service=>({...service,properties:service.properties.map(property=>{
    if(property.name==='target-temperature')return {...property,code:0,value:4,valueList:[{value:1,description:'Cold Water'},{value:4,description:'40 Celsius'},{value:6,description:'60 Celsius'}]};
    if(property.name==='spin-speed')return {...property,code:0,value:3,valueList:[{value:0,description:'No Spin'},{value:3,description:'800rpm'}]};
@@ -37,11 +61,11 @@ describe('published washer programs',()=>{
   })}))};
   const selected=washerProgramCatalog(undefined,confirmed).find(program=>program.meaning==='Down Coat')!;
   const draft=newWasherDraft(undefined,selected,confirmed);
-  expect(draft.values).toMatchObject({'target-temperature':4,'spin-speed':3});
+  expect(draft.values).toEqual({});
   const fields=washerFields(undefined,selected,confirmed,draft);
   expect(washerFieldText(fields.find(field=>field.name==='target-temperature')!)).toBe('40℃');
   expect(washerFieldText(fields.find(field=>field.name==='spin-speed')!)).toBe('800转/分');
-  expect(changeWasherDraft(undefined,selected,confirmed,draft,'target-temperature',6)).toBe(draft);
+  expect(changeWasherDraft(undefined,selected,confirmed,draft,'target-temperature',6).values).toEqual({'target-temperature':6});
  });
 });
 describe('firmware-specific washer metadata and local-only program drafts',()=>{

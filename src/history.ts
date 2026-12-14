@@ -1,12 +1,21 @@
-import type { HistoryChannel, SensorHistory } from './types';
+import {deviceUnit} from './reading-units';
+import type { HistoryChannel, HistoryPoint, SensorHistory } from './types';
 export interface HistorySlot { time: number; low: number | null; high: number | null; origin?: 'measured'|'carried'|'missing'; sourceTime?: number; source?: string }
-function localHour(time:number):number {const date=new Date(time*1000);return time-date.getMinutes()*60-date.getSeconds()-date.getMilliseconds()/1000;}
+export function localHour(time:number):number {const date=new Date(time*1000);return time-date.getMinutes()*60-date.getSeconds()-date.getMilliseconds()/1000;}
 
 /** New responses carry the source's verified bucket timestamp. Legacy fixture
  * responses retain their explicit gateway semantics without a second shift. */
-function pointBucket(point: NonNullable<HistoryChannel['points']>[number]): number {
+export function pointBucket(point: NonNullable<HistoryChannel['points']>[number]): number {
   if (point.bucketTime !== undefined && Number.isFinite(point.bucketTime)) return point.bucketTime;
   return point.gateway ? localHour(point.time) + 3600 : point.time;
+}
+
+export function validHistoryPoint(channel:HistoryChannel, point:HistoryPoint, end:number):boolean {
+  const humidity=channel.name==='humidity';
+  return deviceUnit(channel.unit)===(humidity?'%':'℃') &&
+    [point.time,point.low,point.high,pointBucket(point)].every(Number.isFinite) &&
+    point.time<=end && pointBucket(point)<=end && point.low<=point.high &&
+    (!humidity || (point.low>=0 && point.high<=100));
 }
 
 function addPoint(slot:HistorySlot, point:HistoryChannel['points'][number]):void {
@@ -22,7 +31,7 @@ export function historySlots(channel: HistoryChannel | undefined, end: number): 
   const slots: HistorySlot[] = Array.from({ length: 25 }, (_, index) => ({ time: last - (24 - index) * 3600, low: null, high: null }));
   const byTime = new Map(slots.map(slot => [slot.time, slot]));
   for (const point of channel?.points ?? []) {
-    if (!Number.isFinite(point.time) || !Number.isFinite(point.low) || !Number.isFinite(point.high) || point.low > point.high) continue;
+    if (!channel || !validHistoryPoint(channel,point,end)) continue;
     const key = localHour(pointBucket(point));
     const slot = byTime.get(key); if (!slot) continue;
     addPoint(slot, point);
@@ -31,8 +40,9 @@ export function historySlots(channel: HistoryChannel | undefined, end: number): 
 }
 
 export function historyExtremes(slots: HistorySlot[]): { min: number; max: number; count: number } | undefined {
-  const values = slots.flatMap(slot => slot.high === null ? [] : [slot.high]);
-  return values.length ? { min: Math.min(...values), max: Math.max(...values), count: slots.filter(slot=>slot.high!==null&&slot.origin!=='carried').length } : undefined;
+  const measured=slots.filter(s=>s.origin!=='carried' && s.low!==null && s.high!==null);
+  if(!measured.length)return;
+  return {min:Math.min(...measured.map(s=>s.low!)),max:Math.max(...measured.map(s=>s.high!)),count:measured.length};
 }
 
 export function dateKey(date: Date): string {
@@ -48,7 +58,11 @@ export function parseDateKey(value: string): Date {
 /** Hourly display carries each channel's own last observation forward.
  * Source metadata stays measured/carried; no future reading fills earlier hours. */
 export function sensorHistorySlots(data:SensorHistory|undefined, referenceTime=Date.now()/1000):Record<'temperature'|'humidity',HistorySlot[]> {
-  const channels={temperature:data?.channels.find(c=>c.name==='temperature'),humidity:data?.channels.find(c=>c.name==='humidity')};
+  const unique=(name:HistoryChannel['name'])=>{
+    const matches=data?.channels.filter(c=>c.name===name);
+    return matches?.length===1?matches[0]:undefined;
+  };
+  const channels={temperature:unique('temperature'),humidity:unique('humidity')};
   const build=(name:'temperature'|'humidity')=>historySlots(channels[name],data?.end??referenceTime);
   const slots={temperature:build('temperature'),humidity:build('humidity')};
   for(const name of ['temperature','humidity']as const){
@@ -56,10 +70,12 @@ export function sensorHistorySlots(data:SensorHistory|undefined, referenceTime=D
     // latest real bucket; the current device reading is never historical data.
     const first=slots[name][0]?.time;
     let prior:HistorySlot|undefined;
-    for(const point of channels[name]?.points??[]){
-      if(first===undefined||![point.time,point.low,point.high].every(Number.isFinite)||point.low>point.high)continue;
+    const channel=channels[name];
+    if(!channel || !data)continue;
+    for(const point of channel.points){
+      if(first===undefined||!validHistoryPoint(channel,point,data.end))continue;
       const bucket=localHour(pointBucket(point));
-      if(bucket>=first||data&&bucket<data.start||prior&&bucket<prior.time)continue;
+      if(bucket>=first||bucket<data.start||prior&&bucket<prior.time)continue;
       if(prior&&bucket===prior.time)addPoint(prior,point);
       else {prior={time:bucket,low:null,high:null};addPoint(prior,point);}
     }
@@ -76,5 +92,23 @@ export function sensorHistorySlots(data:SensorHistory|undefined, referenceTime=D
 
 export function historySlotDescription(slot:HistorySlot,unit:string,precision:number):string {
   if(slot.high===null)return '暂无记录';
-  return `${slot.high.toFixed(precision)}${unit}`;
+  const value=slot.high.toFixed(precision)+unit;
+  return slot.origin==='carried'?value+'（延续）':value;
+}
+
+/** Separate the two edges touching every gap from the measured line.
+ * Alternate dashed layers so adjacent gaps can't hide a short solid run. */
+export function historyLines(values:(number|null)[], carried:boolean[]) {
+  const measured=values.map((v,i)=>carried[i]?null:v);
+  const dashed:(number|null)[][]=[];
+  let layer=-1;
+  for(let i=0;i<values.length;i++){
+    if(!carried[i] || values[i]===null)continue;
+    if(!carried[i-1])layer=(layer+1)%2;
+    const line=dashed[layer]??=Array<number|null>(values.length).fill(null);
+    if(i>0)line[i-1]=values[i-1];
+    line[i]=values[i];
+    if(i+1<values.length)line[i+1]=values[i+1];
+  }
+  return {measured,dashed};
 }

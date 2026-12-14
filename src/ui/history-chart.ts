@@ -1,6 +1,6 @@
 import {backgroundWork} from '../background-work';
 import type { EChartsType } from 'echarts/core';
-import { historyExtremes, historySlotDescription, type HistorySlot } from '../history';
+import { historyLines, historyExtremes, historySlotDescription, type HistorySlot } from '../history';
 import { element } from './dom';
 import {scaleMetrics,scaleValue,type ScaleMeasurement,type ScaleMetric} from '../scale-history';
 import { releaseSvgChartPointer } from './chart-pointer';
@@ -174,7 +174,10 @@ export function historyChart(slots: HistorySlot[], unit: string, precision: numb
   host.setAttribute('role', 'img');
   host.setAttribute('aria-label', extremes ? `云端${unit === '%' ? '湿度' : '温度'}历史，${extremes.count}个小时有实测记录，${host.dataset.carriedPoints}个小时延续此前记录，最高${extremes.max.toFixed(precision)}${unit}，最低${extremes.min.toFixed(precision)}${unit}。缺失小时延续此前记录。` : '暂无云端历史记录');
   queueMicrotask(() => { void (async () => {
-    if (!host.isConnected || !extremes) return;
+    if (!host.isConnected || !slots.some(slot=>slot.high!==null)) return;
+    const lines=historyLines(slots.map(slot=>slot.high===null?null:Number(slot.high.toFixed(precision))),slots.map(s=>s.origin==='carried'));
+    const markers=extremes?[{coord:[slots.findIndex(s=>s.origin!=='carried'&&s.high===extremes.max),extremes.max],value:extremes.max},
+      {coord:[slots.findIndex(s=>s.origin!=='carried'&&s.low===extremes.min),extremes.min],value:extremes.min}]:[];
     const { initHistoryChart,historyFontReady } = await import('./history-engine');
     await historyFontReady(host);
     if (!host.isConnected) return;
@@ -190,12 +193,21 @@ export function historyChart(slots: HistorySlot[], unit: string, precision: numb
       } },
       xAxis: { type: 'category', boundaryGap: false, data: slots.map(slot => label(slot.time)), axisLabel: { interval: 5, showMinLabel:true, showMaxLabel:true, hideOverlap:true, color: '#b2b2b2', fontSize: 11.25 }, axisLine: { lineStyle: { color: '#f3f3f3', type: 'dashed' } }, axisTick: { show: false } },
       yAxis: { type: 'value', position: 'right', scale: true, splitNumber: 3,
-        ...(unit === '%' ? { min: (value: { min: number }) => Math.max(0, Math.floor(value.min / 10) * 10), max: (value: { max: number }) => Math.min(100, Math.ceil(value.max / 10) * 10) } : {}),
+        min: ({min}:{min:number}) => {
+          const low=Math.min(min,extremes?.min??min);
+          return unit==='%' ? Math.max(0,Math.floor(low/10)*10) : Math.floor(low);
+        },
+        max: ({max}:{max:number}) => {
+          const high=Math.max(max,extremes?.max??max);
+          return unit==='%' ? Math.min(100,Math.ceil(high/10)*10) : Math.ceil(high);
+        },
         axisLabel: { color: '#b2b2b2', fontSize: 11.25, formatter: `{value}${unit}`, hideOverlap: false }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: '#ededed', type: 'dashed' } } },
-      series: [{ type: 'line', data: slots.map(slot => slot.high === null ? null : Number(slot.high.toFixed(precision))), connectNulls: false, showSymbol: false, smooth: false,
+      series: [{ type: 'line', data: lines.measured, connectNulls: false, showSymbol: false, smooth: false,
         lineStyle: { width: 2, color: '#45b4ff' }, itemStyle: { color: '#45b4ff' },
         areaStyle: { opacity: .8, color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: 'rgba(169,220,255,.2)' }, { offset: .8678, color: 'rgba(69,180,255,0)' }] } },
-        markPoint: { silent: true, symbol: 'circle', symbolSize: 10, itemStyle: { color: '#cbdce2' }, label: { show: true, color: '#fff', fontSize: 11.25, position: 'top', distance: 4, backgroundColor: '#45b4ff', borderRadius: 12, padding: [3, 8], formatter: (params: { value: unknown }) => Number(params.value).toFixed(precision) }, data: [{ type: 'max' }, { type: 'min' }] } }],
+        markPoint: { silent: true, symbol: 'circle', symbolSize: 10, itemStyle: { color: '#cbdce2' }, label: { show: true, color: '#fff', fontSize: 11.25, position: 'top', distance: 4, backgroundColor: '#45b4ff', borderRadius: 12, padding: [3, 8], formatter: (params: { value: unknown }) => Number(params.value).toFixed(precision) }, data: markers } },
+        ...lines.dashed.map(data=>({type:'line',data,connectNulls:false,showSymbol:false,smooth:false,
+          lineStyle:{width:2,color:'#45b4ff',type:'dashed'},silent:true}))],
     });
     host.dataset.rendered = 'true';
   })().catch(() => {

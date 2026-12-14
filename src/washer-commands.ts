@@ -51,7 +51,7 @@ export class WasherCommands {
  async start(context:DeviceContext,draft:WasherDraft,reservationAt=this.reservationAt):Promise<void>{
   if(!this.canStart||this.contextKey!==key(context)||this.draftKey!==signature(input(draft,this.reservationAt)))return;
   const wire=input(draft,reservationAt);
-  const version=++this.version,requestId=this.id(),liveProgram=/^(dryer|drum)-/.test(draft.program);let readBack=false,refresh=false;clearTimeout(this.timer);this.pending=true;this.requestId=requestId;this.result=undefined;this.error=undefined;this.changed();
+  const version=++this.version,requestId=this.id(),liveProgram=/^(dryer|drum|published)-/.test(draft.program);let readBack=false,refresh=false;clearTimeout(this.timer);this.pending=true;this.requestId=requestId;this.result=undefined;this.error=undefined;this.changed();
   try{const result=await this.transport.start(context,requestId,wire);if(this.current(context,version)){this.receive(context,result);readBack=liveProgram&&result.status==='uncertain';refresh=liveProgram&&result.status==='notStarted';}}
   catch(error){if(this.current(context,version)){const e=failure(error);this.error=e.message;this.failed(e);}}
   finally{if(this.current(context,version)){this.pending=false;if(readBack)await this.confirm(context,draft);else if(refresh)await this.refresh(context,draft);else this.changed();}}

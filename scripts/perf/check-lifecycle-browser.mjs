@@ -4,7 +4,10 @@ const c=await connect(target);
 try{
  await c.call('Page.enable');await c.call('Page.navigate',{url:`${base}/scripts/resource-lifecycle-fixture.html`});
  await until(c,'typeof window.runResourceChecks==="function"');
- const report=await c.evaluate('window.runResourceChecks()');
+ // Resume the fixture's synthetic audio graph with user activation in a fresh browser profile.
+ const result=await c.call('Runtime.evaluate',{expression:'window.runResourceChecks()',userGesture:true,awaitPromise:true,returnByValue:true});
+ if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text);
+ const report=result.result.value;
  if(report.complete)try{await homeSelection(report.checks);}catch(error){report.complete=false;report.error=String(error);}
  await fs.mkdir(path.dirname(path.resolve(output)),{recursive:true});await fs.writeFile(output,JSON.stringify(report,null,2));console.log(JSON.stringify(report));if(!report.complete)process.exitCode=1;
 }finally{c.close();}
@@ -27,13 +30,36 @@ async function homeSelection(checks){
   const outlet={did:'mock-outlet',model:'chuangmi.plug.212a01',specType:'urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:2',name:'插座',online:true,roomId:'kitchen',roomName:'厨房'};
   const outletPanel=()=>({did:outlet.did,model:outlet.model,specType:outlet.specType,services:[
    {siid:2,name:'switch',description:'开关',actions:[],properties:[{siid:2,piid:1,name:'on',description:'开关',format:'bool',access:window.fixtureReadOnly?['read']:['read','write'],value:true,code:0}]},
-   {siid:3,name:'power-consumption',description:'电量',actions:[],properties:[
-    {siid:3,piid:1,name:'electric-power',description:'功率',format:'float',access:['read'],unit:'watt',value:window.fixtureWatts??15,code:0},
-    {siid:3,piid:2,name:'power-consumption',description:'用电量',format:'float',access:['read'],unit:'kilowatt-hour',value:7,code:0}
+   {siid:5,name:'power-consumption',description:'电量',actions:[],properties:[
+    {siid:5,piid:6,name:'electric-power',description:'功率',format:'uint32',access:['read'],unit:'watt',value:(window.fixtureWatts??15)*100,code:0},
+    {siid:5,piid:1,name:'power-consumption',description:'用电量',format:'uint32',access:['read'],unit:'none',value:7000,code:0}
    ]}
   ]});
-  const device=params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
-  const detailPanel=()=>device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const climate={did:'mock-ac',model:'xiaomi.airc.rr1r00',specType:'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr1r00:3',name:'模拟客厅空调',online:true,roomId:'kitchen',roomName:'厨房'};
+  const routers=[['ax3000','ra81'],['be6500','rd08'],['4a','r4ac']].map(([id,model])=>({
+   did:'mock-router-'+id,model:'xiaomi.router.'+model,name:id,online:!params.has('router-offline'),roomId:'kitchen',roomName:'厨房',
+  }));
+  window.routerMock={reads:[],download:2_510_000,deny:false};
+  window.climateMock={on:false,target:24,writes:[],reads:[]};
+  const climateMode=(code,value)=>({siid:2,piid:2,name:'mode',description:'模式',format:'uint8',access:['read','write'],code,value,
+   lastReported:code===0?undefined:{value:2,retrievedAt:1760000000,updatedAt:1750000000},
+   valueList:[{value:2,description:'Cool'},{value:3,description:'Dry'},{value:4,description:'Fan'},{value:5,description:'Heat'}]});
+  const climatePanel=()=>({did:climate.did,model:climate.model,specType:climate.specType,services:[
+   {siid:2,name:'air-conditioner',description:'空调',actions:[],properties:[
+    {siid:2,piid:1,name:'on',description:'电源',format:'bool',access:['read','write'],value:climateMock.on,code:0},
+    climateMode(climateMock.mode==null?-704220043:0,climateMock.mode),
+    {siid:2,piid:4,name:'target-temperature',description:'目标温度',format:'float',access:['read','write'],value:climateMock.target,code:0,unit:'celsius',valueRange:[16,31,0.5]},
+   ]},
+  ]});
+  const station={...outlet,did:'mock-station',model:'njcuk.enstor.ap01',specType:'urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3',name:'充电站'};
+  const stationPanel=()=>({did:station.did,model:station.model,specType:station.specType,services:[
+   {siid:4,name:'charger',description:'充电站',actions:[],properties:[
+    {siid:4,piid:16,name:'total-power',description:'总功率',format:'uint8',access:['read','notify'],unit:'watt',value:85,code:0},
+    {siid:4,piid:17,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}
+   ]}
+  ]});
+  const device=params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   if(params.has('shared'))homes[1].shared=true;
   const sharedDevices=[
@@ -44,7 +70,7 @@ async function homeSelection(checks){
   window.holdDetailReads=new Set();window.releaseDetailReads=new Map();
   window.startupErrors=[];window.mockCommands=[];
   const callbacks=new Map(),listeners=new Map();
-  let hidden=false,resourceRevision=1,inventory=[];
+  let hidden=false,resourceRevision=1,inventory=[],activeHome,activeGeneration;
   Object.defineProperty(document,'hidden',{get:()=>hidden});
   const emit=(event,payload)=>{for(const listener of listeners.values())if(listener.event===event)listener.callback({payload});};
   window.emitFixtureEvent=emit;
@@ -93,9 +119,9 @@ async function homeSelection(checks){
      return homes;
     case 'account_profile':return {displayName:'Fixture'};
     case 'select_home':{
-     const devices=[...(device?[device]:[]),...(params.has('shared')&&!window.revokeFixtureShared?sharedDevices:[])];
+     const devices=[...(device?[device]:[]),...(params.has('shared')&&!window.revokeFixtureShared?sharedDevices:[]),...(params.has('routers')?routers:[])];
      const value={homeId:args.homeId,generation:++sequence,devices};selectedHomes.push(value.homeId);
-     inventory=value.devices;
+     inventory=value.devices;activeHome=value.homeId;activeGeneration=value.generation;
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
     }
@@ -103,6 +129,39 @@ async function homeSelection(checks){
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
     case 'device_panel':case 'read_properties':return detailPanel();
+    case 'router_overview':{
+     const router=routers.find(router=>router.did===args.did);
+     if(!params.has('routers')||!router||args.homeId!==activeHome||args.generation!==activeGeneration)throw Error('Incorrect router scope');
+     routerMock.reads.push(args.did);
+     if(routerMock.deny)throw {kind:'permissionDenied',message:'Mock permission denial',retryable:false};
+     const rate=(value,unit)=>({value,unit});
+     const [upload,download]=router===routers[0]?[rate(0,'B/s'),rate(routerMock.download,'B/s')]
+      :router===routers[1]?[rate(4404,'B/s'),rate(2055,'B/s')]:[null,rate(128,'B/s')];
+     return {did:router.did,model:router.model,network:'unknown',upload,download,wifi7:null,fetchedAt:1};
+    }
+    case 'set_property': {
+     if(device!==climate||args.did!==climate.did||args.siid!==2||![1,2,4].includes(args.piid))throw Error('Unexpected fixture write');
+     climateMock.writes.push([args.piid,args.value]);
+     if(!climateMock.fail){
+      if(args.piid===1){climateMock.on=args.value;if(!args.value)climateMock.mode=undefined;}
+      if(args.piid===2)climateMock.mode=args.value;
+      if(args.piid===4)climateMock.target=args.value;
+     }
+     return {verified:false,message:'',panel:climatePanel()};
+    }
+    case 'confirm_property': {
+     if(device!==climate||args.did!==climate.did||args.siid!==2)throw Error('Unexpected fixture confirmation');
+     climateMock.reads.push([args.piid,args.value]);
+     if(args.piid===4&&holdDetailReads.delete('climateTemperature')){
+      await new Promise(resolve=>releaseDetailReads.set('climateTemperature',resolve));
+     }
+     if(climateMock.fail)throw {kind:'readbackFailed',message:'mock read failure'};
+     return {verified:true,message:'',panel:climatePanel()};
+    }
+    case 'read_climate_mode': {
+     if(device!==climate||args.did!==climate.did)throw Error('Unexpected fixture mode read');
+     return climateMode(0,3);
+    }
     case 'device_preview':return {panel:detailPanel(),cachedAt:0,hasCachedState:true};
     case 'sensor_history':return {did:sensor.did,model:sensor.model,fetchedAt:window.fixtureTemperature??21,start:0,end:0,warnings:[],channels:[{name:'temperature',unit:'℃',points:[],complete:false,error:window.fixtureTemperature?'恢复后的温度记录':'暂无读数'}]};
     case 'outlet_energy':return {did:outlet.did,model:outlet.model,selection:args.selection,fetchedAt:1,start:0,end:0,points:[],complete:true,error:null,warnings:[],summary:{today:window.fixtureWatts?2:1,yesterday:0,month:7,switches:null,switchesMore:false,complete:true}};
@@ -321,6 +380,7 @@ async function homeSelection(checks){
  await open('outlet&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelector('.outlet-energy-card')?.textContent.includes('15.0')");
+ await record('verified power and the unscaled consumption placeholder remain separate',`document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="6"] strong')?.textContent==='15.0'&&document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="1"] strong.reading-unavailable')?.textContent==='—'`);
  await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(301000);
   window.fixtureWatts=20;holdDetailReads.add('outlet_energy');setFixtureBackground(false);`);
  await until(c,"releaseDetailReads.has('outlet_energy')&&document.querySelector('.outlet-energy-card')?.textContent.includes('20.0')",20);
@@ -354,6 +414,13 @@ async function homeSelection(checks){
  await until(c,"unchangedOutlet!==document.querySelector('.device-stage .device-page')");
  await record('changed device permissions update detail without replacing the home behind it',
   "retainedOutletHome===document.querySelector('.home-screen')");
+ await open('station&restore','second');
+ await c.evaluate("document.querySelector('.device-card-open').click()");
+ await until(c,"document.querySelector('.device-stage .outlet-energy-card [data-siid=\"4\"][data-piid=\"16\"] strong')?.textContent==='85.0'",40);
+ await record('AP01 offers a single read-only total power without unverified controls or history',
+  `document.querySelectorAll('.device-stage .energy-metric').length===1&&!document.querySelector('.device-stage .device-unavailable-card,.device-stage .device-page-scroll button')&&!mockCommands.includes('outlet_energy')`);
+ await climateRecoveryChecks(c,open,record);
+ await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
  await c.call('Page.navigate',{url:base+'/scripts/settings-style-fixture.html?pluginApp&ordinaryDevice&preinstalled'});
  await until(c,`(() => {
@@ -416,4 +483,108 @@ async function homeSelection(checks){
   return detailWithPlugin===document.querySelector('.device-stage .device-page')&&homeWithDetail===document.querySelector('.home-screen');
  })()`);
 
+}
+
+async function climateRecoveryChecks(c, open, record) {
+ const power = '.air-conditioner-power';
+ const increment = '.air-temperature-step:last-child';
+ const mode = '[data-property-name="mode"] .air-choice';
+ const heat = '[aria-label="模式：制热"]';
+ const enabled = selector => `!!document.querySelector(${JSON.stringify(selector+':enabled')})`;
+ const modeLocked = `!${enabled(mode)}&&!document.querySelector(${JSON.stringify(mode+'[aria-pressed=true]')})`;
+ const off = `document.querySelector('${power}')?.getAttribute('aria-pressed')==='false'`;
+ const click = selector => c.evaluate(`document.querySelector(${JSON.stringify(selector)}).click();true`);
+ const hold = command => c.evaluate(`holdDetailReads.add('${command}');true`);
+ const release = command => c.evaluate(`releaseDetailReads.get('${command}')();releaseDetailReads.delete('${command}');true`);
+ const waitFor = command => until(c,`releaseDetailReads.has('${command}')`);
+ const setup = async scenario => {
+  await open('climate&case='+scenario,'second');
+  await click('.device-card-open');
+  await until(c,enabled(power));
+ };
+
+ await setup('mode-recovery');
+ await record('off and a reported-only mode keep mode options disabled',modeLocked);
+ await hold('set_property');
+ await hold('confirm_property');
+ await hold('climateTemperature');
+ await click(power);
+ await until(c,enabled(increment));
+ await click(increment);
+ await waitFor('set_property');
+ await record('the projected power unlocks local adjustment while its write is held',
+  "mockCommands.filter(c=>c==='set_property').length===1&&!mockCommands.includes('read_climate_mode')");
+ await release('set_property');
+ await until(c,'climateMock.writes.length===2');
+ await waitFor('confirm_property');
+ await record('dependent writes follow the power acknowledgement and use the published step',
+  'JSON.stringify(climateMock.writes)===JSON.stringify([[1,true],[4,24.5]])&&'+modeLocked);
+ await release('confirm_property');
+ await until(c,enabled(heat));
+ await waitFor('climateTemperature');
+ await release('climateTemperature');
+ await record('an independent temperature confirmation keeps the recovered mode',
+  `(async()=>{await new Promise(resolve=>setTimeout(resolve,100));return ${enabled(heat)};})()`);
+ await click(heat);
+ await until(c,'climateMock.writes.some(([p,v])=>p===2&&v===5)');
+ await record('a single fresh mode read enables the published heating command',
+  "mockCommands.filter(c=>c==='read_climate_mode').length===1");
+
+ await setup('reverse-power');
+ await hold('read_climate_mode');
+ await click(power);
+ await waitFor('read_climate_mode');
+ await click(power);
+ await until(c,'climateMock.writes.length===2');
+ await release('read_climate_mode');
+ await record('the old mode response cannot overwrite a newer off command',
+  `(async()=>{await new Promise(resolve=>setTimeout(resolve,100));return ${off}&&${modeLocked};})()`);
+
+ await setup('failed-power-confirmation');
+ await c.evaluate('climateMock.fail=true');
+ await click(power);
+ await until(c,enabled(increment));
+ await click(increment);
+ await until(c,off);
+ await record('a failed power confirmation silently clears dependent projections',
+  `${modeLocked}&&!mockCommands.includes('read_climate_mode')
+   &&document.querySelector('.air-conditioner-temperature strong')?.textContent==='24'
+   &&!document.querySelector('.device-page').textContent.includes('mock read failure')`);
+}
+
+async function routerRateChecks(c, open, record) {
+ await open('account=mock-router&routers&restore','first');
+ const values="[...document.querySelectorAll('.router-speed')].map(row=>row.getAttribute('aria-label')).join('/')";
+ const detail=async(id,expected)=>{
+  await c.evaluate(`document.querySelector('[data-device-id=mock-router-${id}] .device-card-open').click()`);
+  await until(c,`${values}===${JSON.stringify(expected)}`);
+ };
+ const close=()=>c.evaluate("document.querySelector('.page-router [aria-label=返回家庭]').click()");
+ await detail('be6500','上传速度 4KB/S/下载速度 2KB/S');
+ await close();
+ await detail('4a','上传速度/下载速度 128B/S');
+ await record('router rates retain the published scale and a missing direction stays unavailable',
+  "document.querySelector('.router-speed-value.reading-unavailable').textContent==='—'&&document.querySelectorAll('.page-router button').length===1");
+ await close();
+ await detail('ax3000','上传速度 0KB/S/下载速度 3MB/S');
+ await c.evaluate('setFixtureBackground(true);advanceFixtureTime(11000);routerMock.download=5120000');
+ await record('background router details do not poll',`(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,10_200));
+  return routerMock.reads.length===3&&${values}==='上传速度 0KB/S/下载速度 3MB/S';
+ })()`);
+ await c.evaluate('setFixtureBackground(false)');
+ await until(c,`${values}==='上传速度 0KB/S/下载速度 5MB/S'`);
+ await close();
+ await c.evaluate('routerMock.deny=true');
+ await detail('ax3000','上传速度/下载速度');
+ await record('an explicit denial stops polling and router details use only the scoped read',`(async()=>{
+  await new Promise(resolve=>setTimeout(resolve,10_200));
+  return routerMock.reads.length===5&&!mockCommands.some(command=>/^(device_panel|read_properties|set_property|run_action)$/.test(command));
+ })()`);
+ await close();
+ await open('account=mock-router&routers&router-offline','first');
+ await detail('ax3000','上传速度/下载速度');
+ await record('an offline router shows neither rate and does not start a read',
+  "document.querySelector('.router-network').textContent==='路由器已离线'&&routerMock.reads.length===0");
+ await close();
 }

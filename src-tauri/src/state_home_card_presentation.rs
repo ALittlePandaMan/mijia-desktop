@@ -204,7 +204,7 @@ impl AppState {
         let prepared =
             Box::pin(
                 self.home_cards
-                    .prepare_card_control(&cloud, &self.specs, &device, &change),
+                    .prepare_card_control(&cloud, &home, &self.specs, &device, &change),
             )
             .await;
         let prepared = self.handle(&cloud, prepared).await?;
@@ -258,6 +258,7 @@ impl AppState {
                             aiid,
                             vec![],
                             None,
+                            None,
                         ))
                         .await;
                         if result.is_ok() {
@@ -297,7 +298,7 @@ impl AppState {
             }
             let read_version = self.inner.lock().await.state_revision;
             let confirmation = self.handle(
-                &cloud, Box::pin(self.home_cards.confirm_card_reading(&cloud, &self.specs, &device, &change)).await,
+                &cloud, Box::pin(self.home_cards.confirm_card_reading(&cloud, &home, &self.specs, &device, &change)).await,
             ).await?;
             let control = &confirmation.control;
             let verified = if control.kind == "action" {

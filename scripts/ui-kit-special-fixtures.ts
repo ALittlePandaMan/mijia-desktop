@@ -78,10 +78,10 @@ export const special = {
   router() {
     const device = fixtureDevice('路由器', 'router', 'xiaomi.router.cr5508');
     const report: RouterReport = {did:device.did, model:device.model, fetchedAt:0, network:'ok',
-      uploadBps:1280000, downloadBps:9302000, wifi7:true, warnings:[]};
+      upload:{value:1280000, unit:'B/s'}, download:{value:9302000, unit:'B/s'}, wifi7:true};
     const state = new RouterState(async () => report, noAction, noAction);
     state.report = report;
-    return routerPage({ device, state, artwork: art, back: noAction });
+    return routerPage({ device, state, back: noAction });
   },
   vacuum() {
     const device = fixtureDevice('扫地机', 'vacuum');

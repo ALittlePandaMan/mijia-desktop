@@ -58,6 +58,4 @@ export function deviceServiceLabel(service:Pick<Service,'name'|'description'>):s
  const suffix=service.description.match(/\d+$/)?.[0]??'';
  return `${services[service.name]??(rules.categories as Record<string,{title:string}>)[service.name]?.title??'设备功能'}${suffix}`;
 }
-export function deviceUnit(unit:string|null|undefined):string{
- return ({celsius:'℃',fahrenheit:'℉',kelvin:'K',percentage:'%',percent:'%',arcdegrees:'°',arcdegress:'°',lux:'lx',ppm:'ppm',second:'秒',seconds:'秒',minute:'分钟',minutes:'分钟',hour:'小时',hours:'小时',day:'天',days:'天',volt:'V',ampere:'A',watt:'W',kilowatt:'kW','watt-hour':'Wh','kilowatt-hour':'kWh',kilogram:'kg',gram:'g',meter:'m',metre:'m',calorie:'卡路里',pascal:'Pa',megapascal:'MPa',MByte:'MB','micrograms-per-cubic-meter':'μg/m³','mg/m3':'mg/m³','μg/m3':'μg/m³',none:''} as Record<string,string>)[unit??'none']??unit??'';
-}
+export {deviceUnit} from './reading-units';

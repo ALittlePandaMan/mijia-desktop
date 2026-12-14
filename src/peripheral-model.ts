@@ -5,7 +5,7 @@ export function pluginEndpointModel(models:readonly PluginModel[]|undefined,endp
  const access=endpoint.systemAccess;
  if(model&&access){
   const read=new Set(access.read),write=new Set(access.write);
-  return {...model,authorizationControls:access.authorize??[],controls:model.controls.flatMap(control=>{
+  return {...model,name:endpoint.systemProductName??model.name,authorizationControls:access.authorize??[],controls:model.controls.flatMap(control=>{
    if(control.kind==='action')return write.has(control.id)?[control]:[];
    return read.has(control.id)?[{...control,readOnly:!write.has(control.id)}]:[];
   })};

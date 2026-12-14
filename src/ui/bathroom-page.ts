@@ -100,10 +100,10 @@ export function bathroomHeatingPage(p:PageProps&{category:'water-heater'|'boiler
   return waterHeatingFrame(p,p.category,cards);
 }
 
-export function waterHeatingFrame(p:Pick<PageProps,'device'|'back'>&{artwork:()=>HTMLElement},category:string,cards:HTMLElement[]):HTMLElement{
+export function waterHeatingFrame(p:Pick<PageProps,'device'|'back'>&{artwork?:()=>HTMLElement;artworkOnly?:boolean},category:string,cards:HTMLElement[]):HTMLElement{
   if(!cards.length)return deviceUnavailablePage(p.device,p.back);
   const {stage,body}=frame(p,category);
-  body.append(element('div','category-product',p.artwork(),element('h1','',p.device.name)));
+  if(p.artwork)body.append(element('div','category-product',p.artwork(),p.artworkOnly?null:element('h1','',p.device.name)));
   const controls=element('div','device-card-stack',...cards);
   body.append(controls);
   return deviceSurfaces(stage);

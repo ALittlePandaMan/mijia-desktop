@@ -68,6 +68,7 @@ pub enum Step {
         #[serde(skip_serializing_if = "Option::is_none")]
         options: Option<Vec<i32>>,
     },
+    RangeValue { value: i32, min: i32, max: i32, step: i32 },
     /// A value bound to the device configuration that supplied it.
     ScopedValue {
         value: Value,

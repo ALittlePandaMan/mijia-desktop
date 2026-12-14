@@ -34,10 +34,11 @@ const requests=new Map<number,()=>void>();
 export function requestMediaFrame(video:HTMLVideoElement,callback:VideoFrameRequestCallback):number{
  const id=++serial;let native:number|undefined;
  const clear=()=>{video.removeEventListener('decoded-media-frame',software);if(native!==undefined)video.cancelVideoFrameCallback(native);requests.delete(id);};
- const done:VideoFrameRequestCallback=(now,metadata)=>{clear();callback(now,metadata);};
+ const done:VideoFrameRequestCallback=(now,metadata)=>{if(!requests.has(id))return;clear();callback(now,metadata);};
  const software=(event:Event)=>done(performance.now(),(event as CustomEvent<VideoFrameCallbackMetadata>).detail);
  video.addEventListener('decoded-media-frame',software,{once:true});
+ requests.set(id,clear);
  if(!surfaces.has(video)&&video.requestVideoFrameCallback)native=video.requestVideoFrameCallback((now,metadata)=>{if(!surfaces.has(video))done(now,metadata);else native=undefined;});
- requests.set(id,clear);return id;
+ return id;
 }
 export function cancelMediaFrame(_video:HTMLVideoElement,id:number):void{requests.get(id)?.();}

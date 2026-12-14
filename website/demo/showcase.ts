@@ -58,7 +58,6 @@ function createHost():views.DevicePresenterHost {
   panel:store.panel(id),get context(){return selected?{homeId:'demo-home',generation:1,did:selected}:undefined;},get panelEpoch(){return epoch;},controlBusy:false,panelIsCached:false,linkedPanels:new Map(),sensorHistory:store.history(id),historyLoading:false,energyLoading:false,
   control:(node,d)=>renderControl(node,{device:d,busy:false,write,error:()=>{},interactionEnded:()=>{}}),deviceArtwork:artwork,
   nativeSlider:(p,label,unit,d,disabled,theme)=>host.control({name:'Slider',props:{property:p,label,unit,theme,disabledReason:disabled?'设备开启后可调节。':undefined}},d),
-  nativeTemperatureControl:(...args)=>views.nativeTemperatureControl.call(host,...args),
   nativeClimateChoices:(...args)=>views.nativeClimateChoices.call(host,...args),
   render:()=>renderDetail(true),setBoundProperty:async(p,value)=>write(p,value),setProperty:async(p,value)=>write(p,value),
  };return host;

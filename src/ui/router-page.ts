@@ -16,18 +16,17 @@ export function routerPage(p:Props):HTMLElement {
  stage.append(page);page.dataset.presentationTemplate='router';page.dataset.routerView='home';page.dataset.routerLoading=String(s.loading);page.setAttribute('aria-busy',String(s.loading));
  const back=button('','page-icon-button',p.back,'back');back.setAttribute('aria-label','返回家庭');
  page.append(element('header','device-page-header',back,element('div','device-page-title',element('h2','',p.device.name))),body);
- if(p.device.online&&!r&&s.loading&&!p.panel){body.append(deviceLoading(p.device.name));return deviceSurfaces(stage);}
+ if(p.device.online&&!r&&s.loading&&!s.error){body.append(deviceLoading(p.device.name));return deviceSurfaces(stage);}
  const report=p.device.online&&!s.error&&r?.did===p.device.did&&r.model===p.device.model?r:undefined;
- const panel=p.device.online&&p.panel?.did===p.device.did&&p.panel.model===p.device.model?p.panel:undefined;
  const normal=report?.network==='ok';
  const hero=element('section','router-hero',element('h1',`router-network${p.device.online?' normal':''}`,
    !p.device.online?'路由器已离线':normal?'网络连接正常':'路由器在线'));
  const speeds=element('div','router-speeds');
- for(const [kind,value] of [['up',report?.uploadBps],['down',report?.downloadBps]] as const){
-   const speed=routerSpeedReading(value,panel,kind),digits=element('strong','router-speed-value');
-   const available=speed.value!=='--';
+ for(const [kind,rate] of [['up',report?.upload],['down',report?.download]] as const){
+   const speed=routerSpeedReading(rate),digits=element('strong','router-speed-value');
+   const available=speed.value!==missingReadingText;
    if(!available){digits.textContent=missingReadingText;digits.classList.add('reading-unavailable');}
-   else if(!speed.unit){digits.textContent=speed.value;digits.dataset.rawRate='true';}
+   else if(!speed.unit||!/^[0-9]{1,3}$/.test(speed.value)){digits.textContent=speed.value;digits.dataset.rawRate='true';}
    else{
      const padded=speed.value.padStart(3,'0');
      [...padded].forEach((digit,index)=>digits.append(element('span',index<padded.length-speed.value.length?'placeholder':'',digit)));

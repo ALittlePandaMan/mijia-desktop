@@ -3,6 +3,18 @@ import {dailyPanel,desktopScheduleField,desktopActionShortcut} from './daily-sco
 import type {DevicePanel} from './types';
 const panel=(category:string):DevicePanel=>({did:'fixture',model:'fixture',specType:`urn:miot-spec-v2:device:${category}:0000:fixture:1`,services:[{siid:2,name:category,description:'fixture',properties:['on','mode','wireless-switch','flex-switch','reboot','temperature'].map((name,i)=>({siid:2,piid:i+1,name,description:name,format:name==='temperature'?'float':'bool',unit:name==='temperature'?'celsius':null,access:name==='temperature'?['read']:['read','write']})),actions:[{siid:2,aiid:1,name:'factory-reset',description:'reset',in:[],out:[]}]}]} as DevicePanel);
 describe('daily desktop scope',()=>{
+ it('keeps indicator, screen, beeper and direction settings out of all standard daily cards',()=>{
+  const p=panel('air-purifier'),source=p.services[0];
+  for(const [siid,name] of ['indicator-light','screen','alarm'].entries()){
+    p.services.push({...source,siid:siid+3,name,properties:[{...source.properties[0],siid:siid+3,name:name==='alarm'?'alarm':'on'}]});
+  }
+  expect(dailyPanel(p).services.map(s=>s.name)).toEqual(['air-purifier']);
+  const fan=panel('fan'),service=fan.services[0];
+  service.properties.push({...service.properties[0],name:'horizontal-angle',format:'uint8',piid:15,valueRange:[0,90,1]},
+    {...service.properties[0],name:'horizontal-swing',piid:16});
+  expect(dailyPanel(fan).services[0].properties.map(p=>p.name)).toContain('horizontal-swing');
+  expect(dailyPanel(fan).services[0].properties.map(p=>p.name)).not.toContain('horizontal-angle');
+ });
  it('only keeps generic transport shortcuts after retiring the action form',()=>{
   const [service]=panel('treadmill').services;
   const [action]=service.actions;

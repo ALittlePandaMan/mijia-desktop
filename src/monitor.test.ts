@@ -30,6 +30,9 @@ describe('monitor layout and selection',()=>{
  });
  it('includes ordinary offline cameras while excluding doorbells, peepholes and other devices',()=>{expect(monitorEligible({...device('xiaomi.camera.c302'),online:false})).toBe(true);for(const d of [device('madv.cateye.mi3iot'),device('fixture.camera.doorbell','video-doorbell'),device('fixture','doorbell'),device('cuco.plug.v3','outlet')])expect(monitorEligible(d)).toBe(false);});
  it('projects monitor defaults and exclusions independently of other home preferences',()=>{const base:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};let p=projectPreferences(base,{operation:'setMonitorExcluded',did:'a',excluded:true});p=projectPreferences(p,{operation:'setMonitorEnabled',value:true});expect(p.monitor).toEqual({enabled:true,excludedDeviceIds:['a']});expect(base.monitor).toBeUndefined();expect(p.hideOffline).toBe(true);p=projectPreferences(p,{operation:'setMonitorExcluded',did:'a',excluded:false});expect(p.monitor?.excludedDeviceIds).toEqual([]);});
+ it('keeps a manual battery wake available without repeating a rejected negotiation',()=>{
+  expect(monitorRetryDelay({kind:'videoCloudRejected',message:'',retryable:true},'error',0)).toBeUndefined();
+ });
  it('retries transient failure with bounded backoff, polls closed power without switching it and never retries permissions',()=>{expect([0,1,2,3,9].map(n=>monitorRetryDelay(undefined,'error',n))).toEqual([2000,5000,10000,30000,30000]);expect(monitorRetryDelay({kind:'permissionDenied',message:'',retryable:false},'error',0)).toBeUndefined();expect(monitorRetryDelay(undefined,'offline',0)).toBeUndefined();expect(monitorRetryDelay(undefined,'closed',5)).toBe(30000);});
 });
 describe('monitor async group ownership',()=>{

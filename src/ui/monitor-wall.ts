@@ -64,6 +64,7 @@ export class MonitorWall {
  private splitLenses=false;
  private preferSplitLenses=false;
  private startupTicket?:string;
+ private manualStart=false;
  private pager=monitorPager(delta=>this.showPage(this.page+delta));
  constructor(private exit:()=>void,private error:(error:unknown)=>void,transport:MonitorTransport={create:api.createMonitor,read:api.readMonitor,retry:api.retryMonitor,stop:api.stopMonitor,command:api.monitorCommand,screenshot:api.monitorScreenshot,detailOpen:api.monitorDetailOpen,detailCommand:api.monitorDetailCommand,microphone:api.monitorMicrophone,detailClose:api.monitorDetailClose},private surface:'inline'|'window'='inline'){
   this.connection=new MonitorConnection(transport,rows=>this.apply(rows),error=>this.connectionError(error),row=>{
@@ -85,7 +86,7 @@ export class MonitorWall {
   this.observer=new ResizeObserver(()=>this.layout());
  }
  get active():boolean{return this.enabled;}
- setStartupTicket(ticket?:string):void{this.startupTicket=ticket;}
+ setStartupTicket(ticket?:string):void{this.startupTicket=ticket;this.manualStart=ticket===undefined;}
  get canSwitchHome():boolean{return !this.paused&&!this.reorder.engaged&&!this.pageBusy();}
  cancelOrderGesture():boolean{return this.reorder.cancel();}
  private canReorder():boolean {
@@ -209,7 +210,8 @@ export class MonitorWall {
   this.setPageLayout(preset,page);
   if(rosterChanged&&devices.length){
    this.connection.setPollingPaused(this.paused);
-   this.connection.open(this.context!,deviceIds);
+   const manual=this.manualStart;this.manualStart=false;
+   this.connection.open(this.context!,deviceIds,0,manual);
   }
  }
  private pageBusy():boolean{return !!this.detailOpening||!!this.detail||[...this.tiles.values()].some(tile=>tile.protectedWork);}
@@ -349,7 +351,7 @@ export class MonitorWall {
   this.scopeTileFocus();fullscreen.tile.setWallFullscreen(fullscreen.view,false);this.updatePagination();return true;
  }
  private addTile(device:Device):void {
-  const tile:Tile=new Tile(device,()=>this.connection.retry(device.did),issue=>this.connection.decoderFailed(device.did,issue),{
+  const tile:Tile=new Tile(device,()=>this.connection.retry(device.did,true),issue=>this.connection.decoderFailed(device.did,issue),{
    fullscreenInWall:view=>this.toggleFullscreenInWall(tile,view),
    command:(revision,operation)=>this.connection.command(device.did,revision,operation),
    screenshot:(revision,png)=>this.connection.screenshot(device.did,revision,png),

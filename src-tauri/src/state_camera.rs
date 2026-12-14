@@ -146,32 +146,17 @@ impl AppState {
             return Err(AppError::invalid("此设备不是摄像机。"));
         }
         let schema = self.specs.panel(&device).await?;
-        let result = if let Some(p) =
-            crate::camera::power::binding(&schema).filter(|_| device.online)
-        {
-            let mut actual = self
-                .read_property_panel(&cloud, &home_id, generation, &schema, p.siid, p.piid)
-                .await?;
-            let mut state = crate::camera::power::snapshot(&actual, device.shared_read_only, true);
-            if state.awake == Some(false) {
-                actual = self
-                    .read_property_panel(&cloud, &home_id, generation, &schema, p.siid, p.piid)
-                    .await?;
-                state = crate::camera::power::snapshot(&actual, device.shared_read_only, true);
-            }
-            if state.awake.is_none() {
-                return Err(AppError::new(
-                    "cameraStateUnknown",
-                    "暂时无法读取摄像机休眠状态。",
-                    true,
-                ));
-            }
-            state
-        } else {
-            crate::camera::power::snapshot(&schema, device.shared_read_only, device.online)
-        };
+        let gate = self.camera_connections.privacy(&cloud, &device)?;
+        let revision = gate.revision()?;
+        let reading = self.handle(&cloud, crate::camera::power::inspect(
+            &cloud, &schema, device.shared_read_only, device.online,
+        ).await).await?;
         self.device(&home_id, generation, &did).await?;
-        Ok(result)
+        gate.observe(reading.privacy, revision)?;
+        if let Some(error) = reading.prior {
+            return Err(error);
+        }
+        Ok(reading.snapshot)
     }
     pub async fn change_camera_power(
         &self,
@@ -209,7 +194,7 @@ impl AppState {
                 true,
             ));
         }
-        let (_, device) = self.device(&home_id, generation, &did).await?;
+        let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let schema = self.specs.panel(&device).await?;
         let p = crate::camera::power::binding(&schema)
             .ok_or_else(|| AppError::invalid("未找到摄像机休眠属性。"))?;
@@ -226,6 +211,10 @@ impl AppState {
         let report =
             crate::camera::power::snapshot(&result.panel, device.shared_read_only, device.online);
         if result.verified {
+            if !awake {
+                let gate = self.camera_connections.privacy(&cloud, &device)?;
+                gate.observe(crate::camera::power::PrivacyState::Blocked, gate.revision()?)?;
+            }
             self.monitors
                 .power_changed(&home_id, generation, &did, awake)?;
         }
@@ -574,16 +563,20 @@ impl AppState {
     pub fn stop_camera_sessions(&self) {
         self.cloud_playbacks.clear();
         self.monitors.clear_hints();
+        self.cameras.cancel_opening(None);
         self.cameras.stop_all();
         self.monitors.stop_all();
     }
-    pub async fn start_camera(
+    pub(crate) async fn start_camera(
         &self,
         home_id: String,
         generation: u64,
         did: String,
         quality: Option<String>,
+        intent: crate::camera::power::PlaybackIntent,
+        request_id: Option<String>,
     ) -> Result<String> {
+        let opening = self.cameras.reserve_opening(&home_id, generation, &did, request_id)?;
         #[cfg(feature = "desktop")]
         let _detail = {
             self.device(&home_id, generation, &did).await?;
@@ -591,7 +584,9 @@ impl AppState {
             Box::pin(crate::camera_card_preview::release_camera(&home_id, &did)).await;
             reservation
         };
-        self.start_scoped_camera(home_id, generation, did, quality).await
+        let result = self.start_scoped_camera(home_id, generation, did, quality, intent, opening.clone()).await;
+        self.cameras.finish_opening(&opening);
+        result
     }
 
     #[cfg(feature = "desktop")]
@@ -630,44 +625,56 @@ impl AppState {
         generation: u64,
         did: String,
         quality: Option<String>,
+        intent: crate::camera::power::PlaybackIntent,
+        opening_stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<String> {
+        use std::sync::atomic::Ordering;
         let _lifecycle = self.camera_lifecycle.lock().await;
+        if opening_stop.load(Ordering::Acquire) { return Err(AppError::stale()); }
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let account_epoch = self.inner.lock().await.auth_version;
         self.close_camera_sessions().await?;
-        let claim = self.camera_connections.claim(&did, &self.media_window, cloud.clone())?;
-        let panel = self.specs.panel(&device).await.map_err(|error| {
-            crate::camera::at_stage(error, crate::error::CameraStage::Spec)
-        })?;
-        if crate::camera::power::binding(&panel).is_some()
-            && self.handle_monitor_transport(
-                &cloud,
-                account_epoch,
-                crate::camera::power::read(&cloud, &panel, device.shared_read_only, device.online).await,
-            ).await?
-                .awake
-                == Some(false)
-        {
-            return Err(AppError::new("cameraOff", "摄像机休眠中", false));
-        }
         let ticket = self.cameras.begin();
-        let home = self
-            .inner
-            .lock()
-            .await
-            .homes
-            .iter()
-            .find(|h| h.id == home_id)
-            .cloned()
-            .ok_or_else(AppError::stale)?;
-        let mut config = self
-            .handle_monitor_transport(
-                &cloud,
-                account_epoch,
-                crate::camera::negotiate(&cloud, &home, &device).await,
-            )
-            .await?;
+        let gate = self.camera_connections.privacy(&cloud, &device)?;
+        let revision = gate.revision()?;
+        let panel = self.specs.panel(&device).await.map_err(|error|
+            crate::camera::at_stage(error, crate::error::CameraStage::Spec))?;
+        let mut reading = self.handle_monitor_transport(&cloud, account_epoch, crate::camera::power::inspect(
+            &cloud, &panel, device.shared_read_only, device.online,
+        ).await).await?;
+        let current = || self.cameras.current(ticket) && !opening_stop.load(Ordering::Acquire);
+        if !current() { return Err(AppError::stale()); }
+        let (privacy, revision) = gate.observe(reading.privacy, revision)?;
+        reading.privacy = privacy;
+        crate::camera::power::allow_playback(privacy, reading.prior.as_ref(), intent)?;
+        let home = {
+            let inner = self.inner.lock().await;
+            inner.check(&home_id, generation)?;
+            if !current() || !inner.cloud.as_ref().is_some_and(|actual| Arc::ptr_eq(actual, &cloud)) {
+                return Err(AppError::stale());
+            }
+            gate.check(revision)?;
+            if let Some(id) = self.cameras.subscribe_live(
+                &self.camera_connections, cloud.clone(), &home_id, generation, &device, ticket,
+            )? {
+                return Ok(id);
+            }
+            inner.homes.iter().find(|h| h.id == home_id).cloned().ok_or_else(AppError::stale)?
+        };
+        let claim = self.camera_connections.claim(&did, &self.media_window, cloud.clone())?;
+        let host = self.handle_monitor_transport(
+            &cloud, account_epoch, crate::camera::resolve_camera_host(&cloud, &home, &device).await,
+        ).await?;
+        let opening = tokio::time::timeout(std::time::Duration::from_secs(18), Box::pin(
+            crate::camera::open_live(&cloud, &home, &device, &panel, host, &reading, intent, gate, revision,
+                current)
+        )).await.map_err(|_| AppError::new("videoConnectTimeout", "摄像机视频连接超时。", true))?;
+        let mut config = self.handle_monitor_transport(&cloud, account_epoch, opening).await?;
         config.select_quality(quality.as_deref().unwrap_or("auto"))?;
+        if !current() { return Err(AppError::stale()); }
+        crate::camera::cloud_live::prepare(&mut config, &cloud, &home, &device, &panel, &reading);
+        config.cancellable(opening_stop);
+        config.share_live(cloud.clone(), &home_id, &device);
         // Hold the identity lock through session registration; a family switch
         // or logout cannot leave a just-negotiated stream behind.
         let inner = self.inner.lock().await;
@@ -679,6 +686,19 @@ impl AppState {
                 .any(|d| d.did == did && d.model == device.model && d.online)
         {
             return Err(AppError::stale());
+        }
+        if config.uses_cloud_live() || config.uses_legacy() {
+            let actual_home = inner.homes.iter().find(|h| h.id == home_id).ok_or_else(AppError::stale)?;
+            let actual = inner.devices.iter().find(|d| d.did == did).ok_or_else(AppError::stale)?;
+            if !config.legacy_scope_current(&cloud, actual_home, actual, &panel) {
+                return Err(AppError::stale());
+            }
+            if config.uses_cloud_live() {
+                inner.check_control(&home_id, generation, &panel)?;
+                if !crate::camera::cloud_live::eligible(&cloud, actual_home, actual) {
+                    return Err(AppError::stale());
+                }
+            }
         }
         self.cameras
             .start_reserved(home_id, generation, did, config, ticket, Some(claim))
@@ -717,6 +737,10 @@ impl AppState {
         did: String,
         session_id: String,
     ) -> Result<()> {
+        // The caller can cancel its own preliminary read before a session ID exists.
+        if self.cameras.cancel_opening(Some((&home_id, generation, &did, &session_id))) {
+            return Ok(());
+        }
         // A stale viewer may stop only its own opaque session, never the newer one.
         let _lifecycle = self.camera_lifecycle.lock().await;
         if let Some(done) = self

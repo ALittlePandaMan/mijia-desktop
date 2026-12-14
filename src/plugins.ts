@@ -17,7 +17,7 @@ export interface PluginReport {
 }
 export interface PluginControl extends CompositeControl {
  kind:'switch'|'enum'|'range'|'reading'|'curve'|'color'|'palette'|'action';
- minimumControl?:string;maximumControl?:string;configuration?:string[];readOnly?:boolean;
+ minimumControl?:string;maximumControl?:string;configuration?:string[];readOnly?:boolean;liveRange?:boolean;
  metric?:string;hostInfo?:'cpuName'|'cpuSpecs'|'motherboardName'|'biosVersion'|'memorySummary'|'gpuSummary'|'storageSummary'|'osVersion'|'batterySummary';
  ranges?:{min:number;max:number;step:number}[];options?:{label:string;value:number}[];
 }
@@ -44,7 +44,7 @@ function bindViews(list:InstalledList):InstalledList {
  for(const plugin of list.installed)for(const model of plugin.manifest.devices){
   const views=plugin.manifest.extensions?.views;
   const view=views&&Object.hasOwn(views,model.id)?views[model.id]:undefined;
-  if(view){view.rules=Object.assign(Object.create(null),view.rules);model.view=view;if(view.image)model.artwork={id:plugin.manifest.id,digest:pluginDigest(plugin),path:view.image};}
+  if(view){view.rules=Object.assign(Object.create(null),view.rules);model.view=view;if(view.image)model.artwork={id:plugin.manifest.id,digest:pluginDigest(plugin),path:view.image,artworkSize:view.artworkSize};}
  }
  return list;
 }
@@ -61,9 +61,9 @@ interface UpdateDialog extends VersionSelection {plugin:InstalledPlugin;focusKey
 interface InstallDialog extends VersionSelection {
  entry?:PluginDirectoryEntry;preview?:PluginPreview;focusKey:string;step:'select'|'risk'|'type';typed:string;updating?:boolean;
 }
-export interface PluginEndpoint {id:string;cardId?:string;pluginId:string;modelId:string;bluetooth?:boolean;systemBroker?:boolean;systemAccess?:{read:string[];write:string[];authorize?:string[]}}
+export interface PluginEndpoint {id:string;cardId?:string;pluginId:string;modelId:string;systemProductName?:string;bluetooth?:boolean;systemBroker?:boolean;systemAccess?:{read:string[];write:string[];authorize?:string[]}}
 export const isPeripheralCardId=(id:string)=>/^@peripheral:[a-f0-9]{64}$/.test(id);
-interface Observation {value:Json;options:number[]|null;scope?:string}
+interface Observation {value:Json;options:number[]|null;range?:{min:number;max:number;step:number};scope?:string}
 interface PluginSubmission {scope:string}
 const rejection=():PropertyReply=>({outcome:'rejected',message:''});
 const detailRetryDelays=[0,500,1000] as const;
@@ -209,6 +209,7 @@ export class PeripheralControls {
  private readonly quietReads=new Set<string>();
  private readonly staticReads=new Set<string>();
  private readonly hostInfoControls:ReadonlySet<string>;
+ private readonly liveReadings:ReadonlySet<string>;
  private readonly summaryControls:readonly string[];
  private readonly hasSettings:boolean;
  initialReadComplete=false;
@@ -224,6 +225,9 @@ export class PeripheralControls {
   const summary=[model.view?.connection,model.view?.battery,...(model.view?.summary??[])].filter((id):id is string=>id!==undefined);
   this.summaryControls=summaryOnly?(summary.length?[...new Set(summary)]:ids.slice(0,1)):ids;
   this.hostInfoControls=new Set(model.controls.filter(control=>control.hostInfo).map(control=>control.id));
+  const battery=(model.view?.headerLayout??model.view?.productHeader)?.battery;
+  this.liveReadings=new Set(model.controls.filter(control=>
+   control.metric||control.id===battery?.level||control.id===battery?.charging).map(control=>control.id));
   this.hasSettings=model.controls.some(control=>!control.hostInfo&&control.id!==this.link&&control.id!==model.view?.battery);
   this.operations=new PropertyOperations((key,value)=>this.submit(key,value),(key,target)=>this.confirm(key,target),()=>{
    this.notifySubmission();changed();
@@ -341,14 +345,13 @@ export class PeripheralControls {
   return this.loading??=this.drainReads();
  }
  private get hasTelemetryToRefresh(){
-  return this.model.controls.some(control=>control.metric);
+  return this.liveReadings.size>0;
  }
  private refreshTelemetry(){
   if(this.offline)return;
-  for(const control of this.model.controls){
-   if(!control.metric)continue;
-   if(!this.queuedReads.has(control.id))this.quietReads.add(control.id);
-   this.queuedReads.add(control.id);
+  for(const id of this.liveReadings){
+   if(!this.queuedReads.has(id))this.quietReads.add(id);
+   this.queuedReads.add(id);
   }
   if(this.queuedReads.size&&!this.loading)this.loading=this.drainReads();
  }
@@ -374,7 +377,7 @@ export class PeripheralControls {
     }
     catch(error){
      if(staticField&&detailRevision!==this.detailRevision)continue;
-     if(!this.disposed&&(!quiet||this.model.controls.some(control=>control.id===id&&(control.metric||control.hostInfo))||id===this.link&&(error as {kind?:string})?.kind!=='staleContext')){
+     if(!this.disposed&&(!quiet||staticField||this.liveReadings.has(id)||id===this.link&&(error as {kind?:string})?.kind!=='staleContext')){
       if(id===this.link){
        const hadConnection=this.observed.delete(id);
        this.clearDisconnectedReadings();
@@ -427,6 +430,8 @@ export class PeripheralControls {
   if(control.kind==='range'&&boundControlIds(control).length&&
    (typeof value!=='number'||!declaredRanges(control,id=>this.display(id)).some(range=>
     value>=range.min&&value<=range.max&&(value-range.min)%range.step===0)))return;
+  const range=observed?.range;
+  if(control.liveRange&&(!range||typeof value!=='number'||value<range.min||value>range.max||(value-range.min)%range.step!==0))return;
   if(id===this.stages?.count){
    if(!this.canChangeDpiStageList)return;
    this.dpiRemoval=undefined;

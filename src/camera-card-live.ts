@@ -96,19 +96,21 @@ class CameraPreviewSession {
  private qualityTask?:Promise<void>;
  private quality='sd';
  private qualityReadings=new CameraQualityReadings();
+ private videoOnly=false;
+ private transport?:CameraEvent['evidence'];
  private listening=false;
  private started=false;
  private retired=false;
  closing?:Promise<void>;
 
- constructor(private source:CameraCardSource,allLenses:boolean){
-  this.opening=this.open(allLenses);
+ constructor(private source:CameraCardSource,allLenses:boolean,manual:boolean){
+  this.opening=this.open(allLenses,manual);
  }
 
- private async open(allLenses:boolean):Promise<OpenedPreview>{
+ private async open(allLenses:boolean,manual:boolean):Promise<OpenedPreview>{
   await loadVideoEngine().catch(()=>{ /* Existing compatibility decoder is available on desktop. */ });
   if(this.retired)throw new DOMException('Preview closed','AbortError');
-  const result=await invoke<OpenedPreview>('camera_card_preview_open',{id:this.id,...this.source,allLenses});
+  const result=await invoke<OpenedPreview>('camera_card_preview_open',{id:this.id,...this.source,allLenses,manual});
   if(this.retired){await this.release();throw new DOMException('Preview closed','AbortError');}
   this.quality=result.quality;
   this.qualityReadings.bind(result.context,result.model);this.qualityReadings.reset(this.quality);
@@ -136,8 +138,8 @@ class CameraPreviewSession {
     clearTimeout(viewer.deadline);viewer.deadline=undefined;
     const size=mediaView(player.video);
     const qualityChanged=this.qualityReadings.observe(lensId,{width:size.videoWidth,height:size.videoHeight},String(player.streamRevision),player.liveQuality);
-    view.frame(result.listen,qualityChanged);
-    if(!this.qualityTask&&this.qualityReadings.takeLowQualityRetry(lensId,result.qualities??[])){
+    view.frame(!this.videoOnly&&result.listen,qualityChanged);
+    if(!this.videoOnly&&!this.qualityTask&&this.qualityReadings.takeLowQualityRetry(lensId,result.qualities??[])){
      this.finishViews({kind:'videoQualityRestore',message:'未收到所选画质的画面。',retryable:true});
     }
    },issue=>{
@@ -161,17 +163,19 @@ class CameraPreviewSession {
     viewer.desktop=desktopFrames(view.surface,player.video);
    }
    view.surface.append(player.viewport);
+   // Native TUTK can try LAN, remote discovery and one bounded HLS start
+   // before presenting media. Decoder progress uses its own watchdog.
    viewer.deadline=setTimeout(()=>{
     viewer.deadline=undefined;
     const issue={kind:'videoInputTimeout',message:'等待摄像机首帧超时。',retryable:true};
     if(shared)player.unavailable(issue.message,issue);
     else view.fail(issue);
-   },shared?26000:18000);
+   },45000);
    if(!this.started){this.started=true;void this.read();}
    const target='target' in this.source?this.source.target:undefined;
    return {lensId,close:()=>this.unsubscribe(viewer),capture:()=>captureFrame(player.video),
     setSound:enabled=>this.setSound(viewer,enabled),
-    quality:()=>({id:this.quality,profiles:result.qualities??[],sizes:this.qualityReadings.sizes(lensId)}),
+    quality:()=>({id:this.quality,profiles:this.videoOnly?[]:result.qualities??[],sizes:this.qualityReadings.sizes(lensId)}),
     setQuality:quality=>this.setQuality(quality,result.qualities),
     handoff:target&&(()=>this.handoff(target)),
     stopDetail:target&&(sessionId=>invoke<void>('stop_camera',{...target,sessionId})),
@@ -186,6 +190,11 @@ class CameraPreviewSession {
    const events=await request;
    for(const event of events){
     if(this.retired)return;
+    if(event.state==='authenticated'||event.evidence?.controls){
+     const {protocolId,tutkVersion,route,controls,videoOnly}=event.evidence??{};
+     this.transport={protocolId,tutkVersion,route,controls,videoOnly};
+    }
+    if(event.evidence?.route==='cloud'&&event.evidence.videoOnly)this.videoOnly=true;
     if(event.lensId===undefined){
      if(event.error){this.finishViews(event.error);return;}
      if(event.state==='stopped'){this.finishViews();return;}
@@ -263,7 +272,7 @@ class CameraPreviewSession {
    try{
     if(this.listening)await invoke('camera_card_preview_listen',{id:this.id,enabled:false});
     const id=await invoke<string>('camera_card_preview_adopt',{id:this.id,target});
-    return {id,quality:this.quality,recoveries:this.lenses};
+    return {id,quality:this.quality,videoOnly:this.videoOnly,transport:this.transport,recoveries:this.lenses};
    }catch{await this.release();return;}
   })();
   this.closing=transfer.then(()=>{});
@@ -316,7 +325,7 @@ export function cameraPreview(source:CameraCardSource,allLenses:boolean):CameraP
    if(active===old)active=undefined;
   }
   view.signal.throwIfAborted();
-  active??=new CameraPreviewSession(source,allLenses);
+  active??=new CameraPreviewSession(source,allLenses,view.userInitiated===true);
   return active.subscribe(view);
  };
 }

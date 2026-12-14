@@ -128,7 +128,16 @@ impl Store {
     pub(crate) fn open(path: PathBuf) -> Result<Self> {
         let desktop_path = path.with_file_name("desktop-options-v1.json");
         let saved_desktop = match std::fs::read(&desktop_path) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(storage)?),
+            Ok(bytes) => {
+                // Retire the old key without discarding unrelated settings or accepting unknown ones.
+                let mut stored: serde_json::Value = serde_json::from_slice(&bytes).map_err(storage)?;
+                let migrated = stored.as_object_mut().and_then(|s| s.remove("strictCameraPrivacy")).is_some();
+                let options: DesktopOptions = serde_json::from_value(stored).map_err(storage)?;
+                if migrated {
+                    atomic_write(&desktop_path, &serde_json::to_vec_pretty(&options).map_err(storage)?)?;
+                }
+                Some(options)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(storage(error)),
         };
@@ -340,6 +349,18 @@ mod tests {
         s.mcp.excluded_homes = vec![h.clone(), h];
         assert!(s.validate().is_err());
         assert!(serde_json::from_value::<McpSettings>(serde_json::json!({"grants":[]})).is_err());
+    }
+    #[test]
+    fn retired_desktop_key_preserves_startup_and_monitor_preferences() {
+        let root = std::env::temp_dir().join(format!("mijia-retired-option-{}", uuid::Uuid::new_v4()));
+        let path = root.join("desktop-options-v1.json");
+        atomic_write(&path, br#"{"strictCameraPrivacy":true,"silentAutostart":true,"monitorSplitLenses":true}"#).unwrap();
+        let store = Store::open(root.join("app-settings-v1.json")).unwrap();
+        let options = store.desktop_options();
+        assert!(options.silent_autostart && options.monitor_split_lenses);
+        assert_eq!(serde_json::from_slice::<DesktopOptions>(&std::fs::read(&path).unwrap()).unwrap(), options);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn desktop_options_migrate_without_changing_the_released_settings_schema() {

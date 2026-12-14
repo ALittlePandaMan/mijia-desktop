@@ -29,11 +29,11 @@ describe('home scene grouping and readings',()=>{
   expect(sceneShortcutGroups(scenes,[{id:'r',name:'客厅'}]).map(g=>[g.name,g.scenes.map(s=>s.id)])).toEqual([['客厅',['a']]]);
  });
  it('keeps zero readings across missing hours, rejects failed properties',()=>{
-  const p={services:[{name:'temperature-humidity-sensor',properties:[{name:'temperature',access:['read'],value:0,code:0},{name:'humidity',access:['read'],value:55,code:-1}]}]} as unknown as DevicePanel;
+  const p={did:'t',model:'test.model',specType:device('t','temperature-humidity-sensor').specType,services:[{siid:2,name:'temperature-humidity-sensor',properties:[{siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:0,code:0},{name:'humidity',access:['read'],value:55,code:-1}]}]} as unknown as DevicePanel;
   expect(latestEnvironment(p,'temperature')).toBe(0);expect(latestEnvironment(p,'humidity')).toBeNull();
-  const reported={services:[{name:'temperature-humidity-sensor',properties:[{name:'temperature',access:['read'],value:null,code:-704010000,lastReported:{value:23.8,updatedAt:100,retrievedAt:120}},{name:'relative-humidity',access:['read'],value:null,code:-704010000,lastReported:{value:36.5,updatedAt:100,retrievedAt:120}}]}]} as unknown as DevicePanel;
+  const reported={did:'t',model:'test.model',specType:device('t','temperature-humidity-sensor').specType,services:[{siid:2,name:'temperature-humidity-sensor',properties:[{siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:null,code:-704010000,lastReported:{value:23.8,updatedAt:100,retrievedAt:120}},{siid:2,piid:2,unit:'percentage',format:'float',name:'relative-humidity',access:['read'],value:null,code:-704010000,lastReported:{value:36.5,updatedAt:100,retrievedAt:120}}]}]} as unknown as DevicePanel;
   expect(latestEnvironment(reported,'temperature')).toBe(23.8);expect(latestEnvironment(reported,'humidity')).toBe(36.5);
-  const h={channels:[{name:'temperature',points:[{time:100,low:0,high:0},{time:7400,low:20,high:22}]}]} as SensorHistory;
+  const h={start:0,end:7400,channels:[{name:'temperature',unit:'℃',points:[{time:100,low:0,high:0},{time:7400,low:20,high:22}]}]} as SensorHistory;
   expect(environmentSeries(h,'temperature')).toEqual([[0,0],[3600000,0],[7200000,21]]);expect(environmentSeries(undefined,'temperature')).toEqual([]);
  });
 });
@@ -41,7 +41,7 @@ describe('home scene grouping and readings',()=>{
 describe('environment hourly display',()=>{
  const start=Date.parse('2026-11-10T00:00:00Z')/1000;
  const point=(offset:number,low:number,high=low)=>({time:start+offset,low,high,gateway:false});
- const history=(points:SensorHistory['channels'][number]['points']):SensorHistory=>({channels:[{name:'temperature',points}]} as SensorHistory);
+ const history=(points:SensorHistory['channels'][number]['points']):SensorHistory=>({start,end:Math.max(start,...points.map(p=>p.time).filter(Number.isFinite)),channels:[{name:'temperature',unit:'℃',points}]} as SensorHistory);
  it('averages each hour independently and aligns irregular reports to clock hours',()=>{
   const source=history([point(3599,26),point(1799,24),point(0,20,24),point(1800,24),point(3600,28)]),original=structuredClone(source);
   expect(environmentSeries(source,'temperature')).toEqual([[start*1000,24],[(start+3600)*1000,28]]);
@@ -55,7 +55,7 @@ describe('environment hourly display',()=>{
   expect(environmentSeries(source,'temperature')).toEqual([[start*1000,0],[(start+3600)*1000,0],[(start+7200)*1000,22.3]]);
  });
  it('aggregates humidity separately and leaves an absent channel empty',()=>{
-  const source=history([point(0,22)]);source.channels.push({name:'humidity',unit:'%',points:[point(0,30),point(1200,40),point(1800,0),point(3600,60)],error:null,complete:true});
+  const source=history([point(0,22)]);source.end=start+3600;source.channels.push({name:'humidity',unit:'%',points:[point(0,30),point(1200,40),point(1800,0),point(3600,60)],error:null,complete:true});
   expect(environmentSeries(source,'humidity')).toEqual([[start*1000,23.3],[(start+3600)*1000,60]]);
   expect(environmentSeries(history([]),'humidity')).toEqual([]);
  });
@@ -100,13 +100,13 @@ describe('home scene request lifecycle',()=>{
  it('stops dispatching a batch immediately when the household changes',()=>{
   const{s,transport}=state();(transport.write as ReturnType<typeof vi.fn>).mockImplementationOnce(()=>s.connect({homeId:'other',generation:2}));const devices=[device('a','light'),device('b','light')];s.control(devices,'off',devices.map(d=>card(d.did)));expect(transport.write).toHaveBeenCalledTimes(1);
  });
- it('does not adopt environment replies from the previous home',async()=>{const panel=deferred<DevicePanel>(),history=deferred<SensorHistory>(),{s}=state({panel:()=>panel.promise,history:()=>history.promise});const pending=s.loadEnvironment([device('t','temperature-humidity-sensor')]);s.connect({homeId:'other',generation:2});panel.resolve({services:[]} as unknown as DevicePanel);history.resolve({did:'t',channels:[]} as unknown as SensorHistory);await pending;expect(s.environment.size).toBe(0);});
+ it('does not adopt environment replies from the previous home',async()=>{const panel=deferred<DevicePanel>(),history=deferred<SensorHistory>(),{s}=state({panel:()=>panel.promise,history:()=>history.promise});const pending=s.loadEnvironment([device('t','temperature-humidity-sensor')]);s.connect({homeId:'other',generation:2});panel.resolve({services:[]} as unknown as DevicePanel);history.resolve({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory);await pending;expect(s.environment.size).toBe(0);});
 });
 
 describe('environment hourly refresh',()=>{
  afterEach(()=>{vi.useRealTimers();vi.clearAllMocks();});
  const thermometer=device('t','temperature-humidity-sensor');
- const responses={panel:vi.fn(async()=>({services:[]} as unknown as DevicePanel)),history:vi.fn(async()=>({did:'t',channels:[]} as unknown as SensorHistory))};
+ const responses={panel:vi.fn(async()=>({services:[]} as unknown as DevicePanel)),history:vi.fn(async()=>({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory))};
  it('fetches initially then exactly on clock hours, including after navigation',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:42:10Z'));const {s,transport}=state(responses);
   await s.loadEnvironment([thermometer]);const first=(transport.history as ReturnType<typeof vi.fn>).mock.calls.length;
@@ -118,13 +118,13 @@ describe('environment hourly refresh',()=>{
  it('deduplicates a slow hourly request and cancels the old household timer',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:59:00Z'));const reply=deferred<SensorHistory>(),{s,transport}=state({panel:responses.panel,history:vi.fn(()=>reply.promise)});
   const first=s.loadEnvironment([thermometer]),second=s.loadEnvironment([thermometer]);
-  reply.resolve({did:'t',channels:[]} as unknown as SensorHistory);await Promise.all([first,second]);expect(transport.history).toHaveBeenCalledTimes(1);
+  reply.resolve({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory);await Promise.all([first,second]);expect(transport.history).toHaveBeenCalledTimes(1);
   s.connect({homeId:'other',generation:2});await vi.advanceTimersByTimeAsync(2*3600000);expect(transport.history).toHaveBeenCalledTimes(1);expect(s.environment.size).toBe(0);
  });
  it('retains successful readings across a transient hourly failure and updates atomically',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:30:00Z'));
-  const panel={services:[{name:'temperature-humidity-sensor',properties:[{name:'temperature',access:['read'],value:24,code:0}]}]} as unknown as DevicePanel;
-  const {s,transport}=state({panel:vi.fn(async()=>panel),history:vi.fn(async()=>({did:'t',channels:[]} as unknown as SensorHistory))});await s.loadEnvironment([thermometer]);
+  const panel={did:'t',model:'test.model',specType:device('t','temperature-humidity-sensor').specType,services:[{siid:2,name:'temperature-humidity-sensor',properties:[{siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:24,code:0}]}]} as unknown as DevicePanel;
+  const {s,transport}=state({panel:vi.fn(async()=>panel),history:vi.fn(async()=>({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory))});await s.loadEnvironment([thermometer]);
   const previous=s.environment.get('t');(transport.panel as ReturnType<typeof vi.fn>).mockRejectedValue({kind:'network',message:'offline'});(transport.history as ReturnType<typeof vi.fn>).mockRejectedValue({kind:'network',message:'offline'});
   await vi.advanceTimersByTimeAsync(30*60000);expect(s.environment.get('t')?.temperature).toBe(24);expect(s.environment.get('t')?.history).toBe(previous?.history);s.reset();
  });
@@ -132,7 +132,7 @@ describe('environment hourly refresh',()=>{
 
 it('carries each environment channel only forward through the requested final hour',()=>{
  const start=Date.parse('2026-11-10T00:00:00Z')/1000;
- const source={start,end:start+4*3600+1200,channels:[{name:'temperature',points:[{time:start+3600,low:0,high:0},{time:start+3*3600,low:22,high:24},{time:start+5*3600,low:99,high:99}]},{name:'humidity',points:[{time:start+2*3600,low:40,high:40}]}]} as SensorHistory;
+ const source={start,end:start+4*3600+1200,channels:[{name:'temperature',unit:'℃',points:[{time:start+3600,low:0,high:0},{time:start+3*3600,low:22,high:24},{time:start+5*3600,low:99,high:99}]},{name:'humidity',unit:'%',points:[{time:start+2*3600,low:40,high:40}]}]} as SensorHistory;
  expect(environmentSeries(source,'temperature')).toEqual([[start*1000+3600000,0],[start*1000+7200000,0],[start*1000+10800000,23],[start*1000+14400000,23]]);
  expect(environmentSeries(source,'humidity')).toEqual([[start*1000+7200000,40],[start*1000+10800000,40],[start*1000+14400000,40]]);
 });

@@ -1,5 +1,8 @@
 {
   "version": 2,
+  "speedNames": ["fan-level", "speed-level", "fan-speed", "wind-speed"],
+  "speedServiceCategories": ["air-conditioner", "air-condition-outlet", "fan", "ceiling-fan", "hood", "air-purifier", "humidifier", "dehumidifier", "fresh-air", "thermostat"],
+  "washerPauseNames": ["paused", "pause", "暂停", "暂停中"],
   "aliases": {
     "relay": "switch",
     "control-panel": "switch",
@@ -75,6 +78,7 @@
     "rgb": "颜色",
     "fan-level": "风速",
     "speed-level": "风速",
+    "fan-speed": "风速",
     "favorite-level": "喜爱风速",
     "horizontal-swing": "左右摇头",
     "vertical-swing": "上下摇头",
@@ -1512,7 +1516,10 @@
         "air-conditioner": [
           "on",
           "mode",
-          "target-temperature"
+          "target-temperature",
+          "fan-level",
+          "vertical-swing",
+          "horizontal-swing"
         ],
         "fan-control": [
           "fan-level",
@@ -5248,6 +5255,7 @@
     "play-control"
   ],
   "parameterizedActions": [
+    "air-fryer.start-cook",
     "pet-feeder.pet-food-out",
     "oven.start-cook",
     "cooker.start-cook",

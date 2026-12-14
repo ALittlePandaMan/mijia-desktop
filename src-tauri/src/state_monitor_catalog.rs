@@ -267,10 +267,10 @@ impl AppState {
         )?;
         self.monitor_catalog_view(false).await
     }
-    pub async fn create_monitor_all(&self, generation: u64, dids: Vec<String>, split_lenses: bool) -> Result<String> {
-        self.create_monitor_for(generation, dids, None, split_lenses).await
+    pub(crate) async fn create_monitor_all(&self, generation: u64, dids: Vec<String>, split_lenses: bool, intent: crate::camera::power::PlaybackIntent) -> Result<String> {
+        self.create_monitor_for(generation, dids, None, split_lenses, intent).await
     }
-    pub(crate) async fn create_monitor_for(&self, generation: u64, dids: Vec<String>, home_id: Option<&str>, split_lenses: bool) -> Result<String> {
+    pub(crate) async fn create_monitor_for(&self, generation: u64, dids: Vec<String>, home_id: Option<&str>, split_lenses: bool, intent: crate::camera::power::PlaybackIntent) -> Result<String> {
         if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
         }
@@ -305,7 +305,7 @@ impl AppState {
             return Err(AppError::stale());
         }
         self.monitors
-            .create_members(cloud, members, generation, true, &preferred)
+            .create_members(cloud, members, generation, true, &preferred, intent)
     }
     async fn aggregate_monitor(
         &self,
@@ -332,11 +332,12 @@ impl AppState {
             &source, generation, self.monitors.read(&home, generation, &viewer_id, &devices),
         ).await
     }
-    pub async fn retry_monitor_all(
+    pub(crate) async fn retry_monitor_all(
         &self,
         viewer_id: String,
         generation: u64,
         did: String,
+        intent: crate::camera::power::PlaybackIntent,
     ) -> Result<()> {
         let (_, home, devices) = self.aggregate_monitor(&viewer_id, generation).await?;
         let device = devices
@@ -344,7 +345,7 @@ impl AppState {
             .find(|d| d.did == did)
             .ok_or_else(AppError::stale)?;
         self.monitors
-            .retry(&home, generation, &viewer_id, &did, device)
+            .retry(&home, generation, &viewer_id, &did, device, intent)
     }
     pub async fn stop_monitor_all(&self, viewer_id: String, generation: u64) -> Result<()> {
         let (_, home, _) = self.aggregate_monitor(&viewer_id, generation).await?;
@@ -455,7 +456,7 @@ mod tests {
         assert_eq!(view.available_homes.len(), 2);
         assert!(!view.all_homes);
         assert_eq!(state.monitor_catalog_for(false, Some("300")).await.err().unwrap().kind, "permissionDenied");
-        assert_eq!(state.create_monitor_for(view.generation, vec!["foreign".into()], Some("200"), false).await.unwrap_err().kind, "staleContext");
+        assert_eq!(state.create_monitor_for(view.generation, vec!["foreign".into()], Some("200"), false, Default::default()).await.unwrap_err().kind, "staleContext");
         assert_eq!(*calls.lock().unwrap(), vec![200]);
         assert!(state.inner.lock().await.selected.is_none());
     }
@@ -666,7 +667,7 @@ mod tests {
                 runtime.block_on(async {
                     for _ in 0..20 {
                         let catalog = state.monitor_catalog_view(false);
-                        let create = state.create_monitor_all(1, vec!["mock".into()], false);
+                        let create = state.create_monitor_all(1, vec!["mock".into()], false, Default::default());
                         assert!(std::mem::size_of_val(&catalog) < 128 * 1024);
                         assert!(std::mem::size_of_val(&create) < 128 * 1024);
                         assert!(catalog.await.is_err());

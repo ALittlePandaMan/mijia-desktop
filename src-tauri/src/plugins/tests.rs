@@ -1376,98 +1376,84 @@ async fn packaged_gatt_adapter_installs_after_confirmation_and_reads_mock_pulse(
     }
 }
 
-#[tokio::test]
-#[ignore = "requires the independently built Legion Zone validation ZIP"]
-async fn installs_legion_fixture_and_controls_all_channels_offline() {
-    struct Fixture {
-        state: BTreeMap<String, Value>,
-        writes: usize,
+#[test]
+fn system_write_preflight_preserves_order_and_stops_on_transport_failure() {
+    use mijia_plugin_contract::system::Channel;
+    struct SystemFixture {
+        calls: Vec<Operation>,
+        read_error: Option<&'static str>,
     }
-    impl Transport for Fixture {
+    impl Transport for SystemFixture {
         fn is_system(&self) -> bool { true }
         fn exchange(&mut self, _: Direction, _: u8, _: usize, _: &[u8], _: Instant, _: &CancellationToken)
             -> Result<Vec<u8>> {
-            panic!("system endpoints have no HID transport");
+            panic!("unexpected HID exchange");
         }
-        fn system(&mut self, channel: &str, binding: &mijia_plugin_contract::system::Channel, value: &Value,
-            _: Instant, cancel: &CancellationToken) -> Result<Value> {
-            assert!(!cancel.is_cancelled());
-            assert_eq!(channel, format!("{}-{}", binding.control, if binding.operation == Operation::Read { "read" } else { "write" }));
-            let current = self.state.get_mut(&binding.control).expect("declared fixture control");
-            if binding.operation == Operation::Write {
-                *current = value.clone();
-                self.writes += 1;
-                return Ok(Value::Null);
+        fn system(&mut self, _: &str, binding: &Channel, value: &Value, _: Instant, _: &CancellationToken)
+            -> Result<Value> {
+            self.calls.push(binding.operation);
+            if binding.operation == Operation::Read {
+                assert!(value.is_null());
+                if let Some(kind) = self.read_error {
+                    return Err(AppError::new(kind, "fixture", false));
+                }
+                return Ok(json!(3));
             }
-            if binding.control == "refresh-rate" {
-                return Ok(serde_json::json!({"current":current,"rates":[60,120,165]}));
-            }
-            Ok(current.clone())
+            assert_eq!(value, &json!(1));
+            Ok(Value::Null)
         }
     }
-    let bytes = std::fs::read(std::env::var_os("MIJIA_TEST_LEGION_PACKAGE").unwrap()).unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    let host = PluginHost {
-        root: temp.path().into(),
-        client: OnceLock::new(),
-        inner: Mutex::new(Inner { store: None, page: None }),
-        workers: Semaphore::new(1),
-        #[cfg(windows)]
-        device_changes: OnceLock::new(),
-    };
-    let session = Uuid::new_v4();
-    host.open(session).unwrap();
-    let preview = host.preview(session, host.reserve_preview(session).unwrap(), bytes.clone(), local(&bytes), PreviewPolicy::Direct).await.unwrap();
-    assert_eq!(preview["confirmation"], "legion-zone");
-    assert_eq!(preview["systemAccess"], true);
-    let mut inner = host.state().unwrap();
-    let (page, store) = scoped(&mut inner, session).unwrap();
-    let candidate = page.candidate.as_mut().unwrap();
-    assert!(candidate.verify_confirmation(Some("legion-zone")).is_err());
-    candidate.risk_acknowledged = true;
-    candidate.verify_confirmation(Some("legion-zone")).unwrap();
-    let candidate = page.candidate.take().unwrap();
-    let adapter = candidate.package.adapter.clone();
-    store.install(candidate.package, candidate.origin, &candidate.bytes).unwrap();
-    store.enable("legion-zone", true).unwrap();
-    let model = &store.manifest("legion-zone").unwrap().devices[0];
-    let identity = system::Identity { manufacturer: "LENOVO".into(), model:"MIJIA-LEGION-OFFLINE-FIXTURE".into(), ..Default::default() };
-    assert!(model.system.as_ref().unwrap().matches(&identity));
-
-    let values = serde_json::json!({
-        "power-mode":1,"gpu-mode":0,"overdrive":false,"cpu-temperature":62,"gpu-temperature":55,
-        "fan-speed":2100,"spl-floor":25,"spl":45,"sppt":85,"fppt":100,
-        "fan-curve":[20,25,30,35,40,55,65,85],"battery-care":false,"rapid-charge":false,"refresh-rate":60
+    let manifest = json!({
+        "pluginApi":2, "id":"fixture.system", "name":"System fixture",
+        "version":"1.0.0", "host":">=0.1.6", "description":"Offline preflight test",
+        "extensions":{"permissions":["wmi"]},
+        "devices":[{
+            "id":"fixture", "name":"Test device", "deviceType":"other",
+            "controls":[{"id":"power-mode", "label":"Mode", "kind":"enum",
+                "options":[{"value":0,"label":"Low"},{"value":1,"label":"High"}]}],
+            "system":{
+                "manufacturer":"Fixture", "models":["Test"],
+                "channels":{
+                    "mode-capability":{"capability":"wmi", "operation":"read", "control":"power-mode",
+                        "preflight":true, "fallbackOnUnavailable":true},
+                    "power-mode-write":{"capability":"wmi", "operation":"write", "control":"power-mode"}
+                },
+                "operations":{
+                    "mode-capability":{"kind":"readWmiInteger", "namespace":"wmi", "class":"Fixture_Data",
+                        "property":"Capability", "filter":{"property":"ID","equals":1}},
+                    "power-mode-write":{"kind":"wmiMethod", "class":"Fixture_Controller",
+                        "method":"SetMode", "operation":"write",
+                        "arguments":{"Mode":{"kind":"integer","min":0,"max":1,"step":1}}}
+                }
+            }
+        }]
     });
-    let mut fixture = Fixture { state: serde_json::from_value(values).unwrap(), writes: 0 };
-    let cancel = CancellationToken::new();
-    let control = |id: &str| model.controls.iter().find(|control| control.id == id).unwrap();
-    for ctl in &model.controls {
-        let result = device::run(&mut fixture, &adapter, model, ctl, Operation::Read, None, true, &cancel)
-            .unwrap().unwrap().into_observed().unwrap();
-        assert_eq!(result.value, fixture.state[&ctl.id]);
-        if ctl.id == "refresh-rate" { assert_eq!(result.options, Some(vec![60,120,165])); }
-    }
-    let writes = serde_json::json!([
-      ["power-mode",0],["power-mode",2],["power-mode",3],["gpu-mode",1],["overdrive",true],
-      ["spl",60],["sppt",90],["fppt",110],["fan-curve",[20,30,40,50,60,70,80,100]],
-      ["battery-care",true],["rapid-charge",true],["refresh-rate",165]
-    ]);
-    for change in writes.as_array().unwrap() {
-        let id = change[0].as_str().unwrap();
-        device::run(&mut fixture, &adapter, model, control(id), Operation::Write, Some(change[1].clone()), true, &cancel).unwrap();
-        let confirmed = device::run(&mut fixture, &adapter, model, control(id), Operation::Read, None, true, &cancel)
-            .unwrap().unwrap().into_observed().unwrap();
-        assert_eq!(confirmed.value, change[1]);
-    }
-    let accepted = fixture.writes;
-    for request in [20, 95] {
-        assert!(device::run(&mut fixture, &adapter, model, control("spl"), Operation::Write, Some(Value::from(request)), true, &cancel).is_err());
-    }
-    assert_eq!(fixture.writes, accepted);
-    let malformed = guest(&[r#"{"type":"systemExchange","channel":"gpu-mode-write","value":1}"#], "");
-    assert!(device::run(&mut fixture, &malformed, model, control("power-mode"), Operation::Write, Some(Value::from(1)), true, &cancel).is_err());
-    assert_eq!(fixture.writes, accepted);
+    let mut older = manifest.clone();
+    older["host"] = json!(">=0.1.5");
+    assert!(Package::read_manifest(older.to_string().as_bytes(), None).unwrap_err().message.contains("0.1.6"));
+    let manifest = Package::read_manifest(manifest.to_string().as_bytes(), None).unwrap();
+    let model = &manifest.devices[0];
+    let control = model.controls.iter().find(|c| c.id == "power-mode").unwrap();
+    let read = r#"{"type":"systemExchange","channel":"mode-capability","value":null}"#;
+    let submit = r#"{"type":"systemExchange","channel":"power-mode-write","value":1}"#;
+    let run = |fixture: &mut SystemFixture, steps: &[&str]| {
+        device::run(fixture, &guest(steps, ""), model, control, Operation::Write,
+            Some(json!(1)), true, &CancellationToken::new())
+    };
+    let mut fixture = SystemFixture { calls: vec![], read_error: None };
+    assert!(run(&mut fixture, &[read, submit, r#"{"type":"submitted"}"#]).is_ok());
+    assert_eq!(fixture.calls, [Operation::Read, Operation::Write]);
+    fixture.calls.clear();
+    assert!(run(&mut fixture, &[read, submit, read]).is_err());
+    assert_eq!(fixture.calls, [Operation::Read, Operation::Write]);
+    fixture.calls.clear();
+    fixture.read_error = Some("timeout");
+    assert!(run(&mut fixture, &[read, submit]).is_err());
+    assert_eq!(fixture.calls, [Operation::Read]);
+    fixture.calls.clear();
+    fixture.read_error = Some("pluginSystemUnavailable");
+    assert!(run(&mut fixture, &[read, submit, r#"{"type":"submitted"}"#]).is_ok());
+    assert_eq!(fixture.calls, [Operation::Read, Operation::Write]);
 }
 
 #[test]

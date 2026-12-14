@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {climateMeter,energySupported,outletPowerDivisor} from './energy';
+import {climateMeter,energySupported,meterRows,hasMeter,meterBindings,meterValue,detailEnergySelection} from './energy';
 import {powerReading} from './ui/energy-page';
 import type {Device,DevicePanel} from './types';
 it('verified adapters and standard unit aliases expose the same statistics capability',()=>{
@@ -8,7 +8,7 @@ it('verified adapters and standard unit aliases expose the same statistics capab
  const panel:DevicePanel={did:'a',model:device.model,specType:'urn:miot-spec-v2:device:outlet:0000A002:vendor:1',services:[{siid:11,name:'power-consumption',description:'energy',actions:[],properties:[prop,{...prop,piid:2,name:'electric-power',unit:'watt'}]}]};
  for(const model of ['cuco.plug.cp1m','cuco.plug.cp1md','cuco.plug.cp2','cuco.plug.cp2d','cuco.plug.v3','zimi.plug.zncz01','chuangmi.plug.212a01','qmi.plug.psv3']){
   const next=structuredClone(panel);next.model=model;next.services[0].properties[0].unit=null;
-  expect(energySupported({...device,model},next)).toBe(true);
+  expect(energySupported({...device,model},next)).toBe(false);
  }
  for(const unit of ['kWh','kilowatt-hour','Wh','watt-hour',null,'unknown']){
   const next=structuredClone(panel);next.model='xiaomi.plug.04';next.services[0].properties[0].unit=unit;
@@ -21,9 +21,14 @@ it('verified adapters and standard unit aliases expose the same statistics capab
 it('scales vendor power separately, preserves zero, and never treats invalid readings as power',()=>{
  const prop={siid:3,piid:2,name:'electric-power',description:'power',format:'float',access:['read'],unit:'watt',code:0,value:123};
  const panel:DevicePanel={did:'a',model:'cuco.plug.cp2',services:[{siid:3,name:'power-consumption',description:'',actions:[],properties:[prop]}]};
+ expect(powerReading(panel).value).toBeNull();
+ expect(powerReading({...panel,model:'zimi.plug.zncz01'}).value).toBeNull();
+ panel.specType = 'urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2';
+ panel.services[0].name = 'indicator-light';
+ prop.name = 'power';
+ prop.format = 'uint16';
  expect(powerReading(panel).value).toBe(12.3);
- expect(outletPowerDivisor('cuco.plug.cp2d')).toBe(1);
- expect(powerReading({...panel,model:'zimi.plug.zncz01'}).value).toBe(1.23);
+ expect(meterRows(panel).get('power')?.divisor).toBe(10);
  prop.value=0;expect(powerReading(panel).value).toBe(0);
  prop.value=-1;expect(powerReading(panel).value).toBeNull();
  prop.value=NaN;expect(powerReading(panel).value).toBeNull();
@@ -41,9 +46,80 @@ it('acpartner legacy statistics require the real climate type and watt capabilit
  const meter={...p,model:plain.model,services:[{...p.services[0],properties:[consumption]}]};
  expect(climateMeter(plain,meter)).toBe(true);
  expect(energySupported(plain,meter)).toBe(false);
- expect(climateMeter(plain,{...meter,services:[{...meter.services[0],properties:[{...consumption,unit:undefined}]}]})).toBe(false);
+ expect(climateMeter(plain,{...meter,services:[{...meter.services[0],properties:[{...consumption,unit:undefined}]}]})).toBe(true);
  const partner = {...p,model:plain.model,specType:'urn:miot-spec-v2:device:air-condition-outlet:fixture'};
  expect(climateMeter(plain,partner)).toBe(true);
  expect(energySupported(plain,partner)).toBe(false);
- expect(climateMeter(plain,{...partner,services:[...partner.services,...partner.services]})).toBe(false);
+ expect(meterBindings({...partner,services:[...partner.services,...partner.services]})).toEqual([]);
+});
+
+it('supports metering alone, validates units and does not invent an outlet history on other categories',()=>{
+ const p={siid:7,name:'power-consumption',piid:2,description:'',access:['read'],format:'float',unit:'Wh'};
+ for(const category of ['air-conditioner','switch','outlet','air-condition-outlet','relay','power-strip']){
+  const model='fixture.device',did='a',device={model,did,online:true,name:'fixture',roomId:'r',roomName:'room'};
+  const panel:DevicePanel={did,model,specType:'urn:miot-spec-v2:device:'+category+':fixture',services:[
+   {name:'power-consumption',description:'',actions:[],siid:7,properties:[p]}
+  ]};
+  expect(hasMeter(device,panel)).toBe(true);
+  expect(!!detailEnergySelection(device,panel)).toBe(category==='outlet');
+  expect(meterValue(meterBindings(panel)[0],500)).toBe(.5);
+  panel.services[0].properties.push({...p,piid:4,name:'electric-power',unit:'kW'},
+    {...p,piid:5,name:'voltage',unit:'mV'},{...p,piid:6,name:'electric-current',unit:'mA'});
+  expect(meterBindings(panel).map(b=>meterValue(b,1))).toEqual([.001,1000,.001,.001]);
+  panel.services[0].properties.push({...p,piid:8,name:'electric-power',unit:'watt'});
+  expect(meterBindings(panel).some(b=>b.kind==='power')).toBe(false);
+  panel.services[0].properties=[{...p,access:['read','write']}];
+  expect(hasMeter(device,panel)).toBe(false);
+ }
+});
+
+it('exposes only AP01 total power, never a guessed reading on a changed binding',()=>{
+ const model='njcuk.enstor.ap01',did='test';
+ const property={siid:4,piid:16,name:'total-power',description:'',access:['read','notify'],format:'uint8',unit:'watt',value:85,code:0};
+ const panel:DevicePanel={did,model,specType:'urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3',
+  services:[{siid:4,name:'charger',description:'',properties:[property],actions:[]}]};
+ const device={model,did,online:true,name:'AP01',roomId:'r',roomName:'r'};
+ expect(hasMeter(device,panel)).toBe(true);
+ expect(energySupported(device,panel)).toBe(false);
+ expect(powerReading(panel).value).toBe(85);
+ property.value=256;
+ expect(powerReading(panel).value).toBeNull();
+ property.piid=9;
+ expect(hasMeter(device,panel)).toBe(false);
+});
+
+it('binds the two QMI unlabelled milli-units only at verified addresses in the correct spec',()=>{
+ const p={siid:3,piid:3,name:'voltage',description:'',access:['read','notify'],format:'uint32'};
+ const panel:DevicePanel={model:'qmi.plug.psv3',did:'local',specType:'urn:miot-spec-v2:device:outlet:0000A002:qmi-psv3:1:0000C816',
+  services:[{siid:3,name:'power-consumption',description:'',actions:[],properties:[p,{...p,piid:4,name:'electric-current'}]}]};
+ const [v,a]=meterBindings(panel);
+ expect([meterValue(v,220750),meterValue(a,125),meterValue(a,0)]).toEqual([220.75,.125,0]);
+ p.piid=5;
+ expect(meterRows(panel).get('voltage')).toBeUndefined();
+ expect(meterBindings(panel).map(b=>b.kind)).toEqual(['current']);
+ expect(meterBindings({...panel,specType:panel.specType+'-other'})).toEqual([]);
+});
+it('retains a conflicting counter slot without an unverified number or history',()=>{
+ const p={siid:4,piid:1,name:'power-consumption',description:'',access:['read'],format:'float',unit:'kWh'};
+ const model='giot.plug.v8icm',did='local';
+ const panel:DevicePanel={model,did,specType:'urn:miot-spec-v2:device:outlet:0000A002:giot-v8icm:1',
+  services:[{siid:4,name:'power-consumption',description:'',actions:[],properties:[p,{...p,piid:2,name:'electric-power',unit:'watt'}]}]};
+ expect(meterRows(panel).has('energy')).toBe(true);
+ expect(meterBindings(panel).map(b=>b.kind)).toEqual(['power']);
+ expect(energySupported({model,did,name:'',roomId:'',roomName:'',online:true},panel)).toBe(false);
+});
+
+it.each([
+ ['lxzn.switch.cbcsmj','switch:0000A003:lxzn-cbcsmj:1:0000D00D','kWh',.125],
+ ['ykcn.valve.cbcs','electronic-valve:0000A0A7:ykcn-cbcs:1:0000C833','kWh',.125],
+ ['sanmei.valve.s1','electronic-valve:0000A0A7:sanmei-s1:1','',1.25],
+ ['lxzn.valve.02','electronic-valve:0000A0A7:lxzn-02:1:0000C833','',.125],
+] as const)('converts energy, current and voltage separately for %s',(model,spec,unit,amps)=>{
+ const props=['power-consumption','electric-current','voltage'].map((name,i)=>({
+   siid:3,piid:i+1,name,format:'uint32',access:['read'],description:'',unit:i===0?unit:''}));
+ const panel={did:'local',model,specType:'urn:miot-spec-v2:device:'+spec,
+   services:[{siid:3,name:'power-consumption',description:'',actions:[],properties:props}]};
+ const [energy,current,voltage]=meterBindings(panel);
+ expect([meterValue(energy,125),meterValue(current,125),meterValue(voltage,2210)]).toEqual([1.25,amps,221]);
+ expect(meterBindings({...panel,specType:panel.specType+'-unknown'})).toHaveLength(0);
 });

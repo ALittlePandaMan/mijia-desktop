@@ -2,7 +2,7 @@ import type {AppError,ControlResult,DeviceContext,DevicePanel,Json} from './type
 import {washerReportedProgramLabel,type WasherProgram} from './washer';
 
 export interface WasherRuntimeControl {key:string;label:string;kind:'action'|'property';siid:number;piid:number|null;aiid:number|null;value:Json;enabled:boolean;reason:string|null;confirmation:string|null}
-export interface WasherRuntimeSnapshot {state:string;active:boolean;serviceId?:number;mode:number|null;modeLabel?:string;stage:string|null;phaseLabel?:string;remainingMinutes:number|null;reservationMinutes:number|null;weighing:boolean;hasDrying:boolean;cleaning:boolean;locked:boolean|null;steps:{id:number;label:string;progress:'done'|'current'|'pending'}[];controls:WasherRuntimeControl[]}
+export interface WasherRuntimeSnapshot {state:string;active:boolean;serviceId?:number;mode:number|null;modeLabel?:string;stage:string|null;phaseLabel?:string;remainingMinutes:number|null;reservationMinutes:number|null;reservationStart?:boolean;weighing:boolean;hasDrying:boolean;cleaning:boolean;locked:boolean|null;steps:{id:number;label:string;progress:'done'|'current'|'pending'}[];controls:WasherRuntimeControl[]}
 
 export const washerProgramsLocked=(runtime?:WasherRuntimeSnapshot|null):boolean=>!!runtime&&(runtime.cleaning||['busy','paused','delay','fault'].includes(runtime.state));
 
@@ -36,7 +36,7 @@ export function washerRuntimeControls(runtime:WasherRuntimeSnapshot):WasherRunti
  return runtime.controls.filter(control=>control.key!=='lock');
 }
 export function washerRuntimeHasDetail(runtime:WasherRuntimeSnapshot,readOnly:boolean):boolean{
- return runtime.active&&(['busy','paused'].includes(runtime.state)||runtime.steps.length>0||!readOnly&&washerRuntimeControls(runtime).length>0);
+ return runtime.active&&(['busy','paused'].includes(runtime.state)||runtime.state==='delay'&&runtime.reservationMinutes!==null||runtime.steps.length>0||!readOnly&&washerRuntimeControls(runtime).length>0);
 }
 export function washerRuntimeFinish(runtime:WasherRuntimeSnapshot,readAt?:number):string|undefined{
  if(runtime.state==='delay')return washerFinishTime(runtime.reservationMinutes,readAt);

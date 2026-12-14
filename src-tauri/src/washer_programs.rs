@@ -23,6 +23,11 @@ pub struct ProgramWrite {
     pub piid: u32,
     pub value: Value,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishedWasher {
+    Single,
+    Drum,
+}
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgramPlan {
@@ -33,6 +38,8 @@ pub struct ProgramPlan {
     pub reservation_minutes: Option<u32>,
     pub start_siid: u32,
     pub start_aiid: u32,
+    #[serde(skip)]
+    pub(crate) published: Option<PublishedWasher>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -510,6 +517,7 @@ pub fn prepare(
         reservation_minutes,
         start_siid: actions[0].siid,
         start_aiid: actions[0].aiid,
+        published: None,
     })
 }
 

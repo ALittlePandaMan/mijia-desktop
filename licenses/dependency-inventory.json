@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "cargoLock": "27f1e94080e58af011b7e0eba7f63ab133ce835bb0a4fd13941f45d2dcb79042",
-    "packageLock": "0175b322985dec8229740a2700e29e457e4b11fa091f5106fb3aa746bf4498d4",
-    "telemetryNuGetLock": "51eaa5ef97b9557c045b5a6ba6495911a0dccffa5e80967e28431e2b31adffb9",
+    "cargoLock": "0a7eb5fdc72e408f1995234f69a5ca5b7d06d08712644b2f8f6aae4e51f43dff",
+    "packageLock": "4d9510a420abf9de1c441f93565b97bde2dc7cccb29f4de6a987f8ca22ba3594",
+    "telemetryNuGetLock": "d537363af352d5cfbbc58c9cfc813e9be4b9edb482dfefe097250361a3966ed6",
     "platform": "x86_64-pc-windows-msvc"
   },
   "limitations": [
@@ -7327,7 +7327,7 @@
       "name": "socket2",
       "version": "0.6.5",
       "license": "MIT OR Apache-2.0",
-      "dependencyKind": "transitive",
+      "dependencyKind": "normal",
       "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/socket2/0.6.5/download",
       "texts": [

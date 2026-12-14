@@ -1,5 +1,6 @@
 //! Restricted CS2 LAN transport, derived from MIT go2rtc/Xiaomi Camera Viewer.
-use super::{err, Result};
+use super::{connect::LanStatus, err, Result};
+use socket2::{Domain, Protocol, Socket as BoundSocket, Type};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
@@ -11,12 +12,64 @@ enum Socket {
     Udp(UdpSocket, SocketAddr),
     Tcp(TcpStream, Vec<u8>),
 }
+
+/// Only the authenticated inventory supplies a destination. A matching subnet
+/// permits discovery, but does not identify a camera on an overlapping LAN.
+#[derive(Clone, Copy)]
+pub(super) struct LocalTarget {
+    address: SocketAddrV4,
+    source: Ipv4Addr,
+    #[cfg(windows)]
+    interface: Option<super::lan::Interface>,
+}
+
+impl LocalTarget {
+    pub(super) fn resolve(host: Option<Ipv4Addr>) -> std::result::Result<Self, LanStatus> {
+        let host = host.filter(Ipv4Addr::is_private).ok_or(LanStatus::MissingHost)?;
+        #[cfg(windows)]
+        let interface = {
+            let routes = super::lan::discover(host).ok_or(LanStatus::NoRoute)?;
+            if !routes.same_subnet {
+                return Err(LanStatus::OffSubnet);
+            }
+            if routes.ambiguous {
+                return Err(LanStatus::Ambiguous);
+            }
+            routes.unique().ok_or(LanStatus::NoRoute)?
+        };
+        Ok(Self {
+            address: SocketAddrV4::new(host, 32108),
+            #[cfg(windows)]
+            source: interface.source,
+            #[cfg(windows)]
+            interface: Some(interface),
+            #[cfg(not(windows))]
+            source: Ipv4Addr::UNSPECIFIED,
+        })
+    }
+
+    fn send(self, socket: &UdpSocket, peer: SocketAddr, data: &[u8]) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if let Some(interface) = self.interface {
+            return interface.send_on_link(socket, *self.address.ip(), peer.port(), data);
+        }
+        socket.send_to(data, peer).map(|_| ())
+    }
+
+    fn tcp(self, peer: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+        let socket = BoundSocket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        socket.bind(&SocketAddr::from((self.source, 0)).into())?;
+        socket.connect_timeout(&peer.into(), timeout)?;
+        Ok(socket.into())
+    }
+}
 #[derive(Default)]
 struct Channel {
     sequence: u16,
     early: BTreeMap<u16, Vec<u8>>,
     early_bytes: usize,
     bytes: Vec<u8>,
+    discarded: u64,
 }
 impl Channel {
     fn push(
@@ -28,7 +81,8 @@ impl Channel {
     ) -> Result<()> {
         if let Some(sequence) = sequence {
             let delta = sequence.wrapping_sub(self.sequence) as i16;
-            if delta < 0 {
+            if delta < 0 || self.early.contains_key(&sequence) {
+                self.discarded = self.discarded.saturating_add(1);
                 return Ok(());
             }
             if delta > 0 {
@@ -102,6 +156,8 @@ pub struct Connection {
     retry: Option<(Vec<u8>, Instant, u8)>,
     retry_fatal: bool,
     received_bytes: u64,
+    packets: u64,
+    first_packet: Option<Instant>,
 }
 fn retryable(error: &std::io::Error) -> bool {
     matches!(
@@ -142,19 +198,25 @@ impl Connection {
             retry: None,
             retry_fatal: true,
             received_bytes: 0,
+            packets: 0,
+            first_packet: None,
         })
     }
-    pub fn connect(host: Ipv4Addr, stop: &AtomicBool) -> Result<Self> {
-        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+    pub(super) fn connect(
+        target: LocalTarget,
+        expected: Option<[u8; 20]>,
+        budget: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Self> {
+        let udp = UdpSocket::bind((target.source, 0))
             .map_err(|_| err("videoNetwork", "无法创建视频连接。"))?;
-        udp.set_read_timeout(Some(Duration::from_millis(200)))
+        udp.set_read_timeout(Some(Duration::from_millis(100)))
             .map_err(|_| super::AppError::protocol())?;
-        udp.set_broadcast(true)
-            .map_err(|_| super::AppError::protocol())?;
-        let mut peer: SocketAddr = SocketAddrV4::new(host, 32108).into();
+        let mut peer = SocketAddr::V4(target.address);
         let mut request = vec![0xf1, 0x30, 0, 0];
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut sent = Instant::now() - Duration::from_secs(2);
+        let deadline = Instant::now() + budget;
+        let mut next_send = Instant::now();
+        let mut probes = 0;
         let mut punched = false;
         let mut buffer = [0u8; 65535];
         let tcp = loop {
@@ -167,27 +229,39 @@ impl Connection {
                     "摄像机局域网连接超时。请确认电脑与摄像机处于同一网络。",
                 ));
             }
-            if sent.elapsed() >= Duration::from_secs(1) {
-                udp.send_to(&request, peer)
+            if Instant::now() >= next_send {
+                target.send(&udp, peer, &request)
                     .map_err(|_| err("videoNetwork", "视频握手发送失败。"))?;
-                if !punched {
-                    let _ = udp.send_to(&request, (Ipv4Addr::BROADCAST, 32108));
+                // One directed discovery on the selected link only, after unicast.
+                #[cfg(windows)]
+                if !punched && probes == 1 {
+                    if let Some(interface) = target.interface {
+                        let _ = interface.send_discovery(&udp, target.address.port(), &request);
+                    }
                 }
-                sent = Instant::now();
+                probes += 1;
+                next_send = Instant::now() + if probes <= 2 {
+                    Duration::from_millis(350)
+                } else {
+                    Duration::from_secs(1)
+                };
             }
             match udp.recv_from(&mut buffer) {
                 Ok((len, address))
-                    if address.ip() == std::net::IpAddr::V4(host)
+                    if address.ip() == std::net::IpAddr::V4(*target.address.ip())
                         && len >= 16
-                        && buffer[0] == 0xf1 =>
+                        && buffer[0] == 0xf1
+                        && usize::from(u16::from_be_bytes([buffer[2], buffer[3]])) == len - 4 =>
                 {
                     if !punched && buffer[1] == 0x41 {
+                        if expected.is_some_and(|uid| buffer[..len].get(4..24) != Some(&uid[..])) {
+                            return Err(err("videoLanMismatch", "局域网摄像机身份不匹配。"));
+                        }
                         peer = address;
                         request = buffer[..len].to_vec();
                         punched = true;
-                        sent = Instant::now() - Duration::from_secs(2);
-                    } else if punched && matches!(buffer[1], 0x42 | 0x43) {
-                        peer = address;
+                        next_send = Instant::now();
+                    } else if punched && address == peer && matches!(buffer[1], 0x42 | 0x43) {
                         break buffer[1] == 0x43;
                     }
                 }
@@ -196,8 +270,12 @@ impl Connection {
                 Err(_) => return Err(err("videoNetwork", "视频握手读取失败。")),
             }
         };
+        if stop.load(Ordering::Acquire) {
+            return Err(super::AppError::stale());
+        }
         let socket = if tcp {
-            let stream = TcpStream::connect_timeout(&peer, Duration::from_secs(3))
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let stream = target.tcp(peer, remaining.min(Duration::from_secs(3)))
                 .map_err(|_| err("videoNetwork", "无法连接摄像机视频端口。"))?;
             stream
                 .set_read_timeout(Some(Duration::from_millis(200)))
@@ -207,6 +285,8 @@ impl Connection {
                 .map_err(|_| super::AppError::protocol())?;
             Socket::Tcp(stream, Vec::new())
         } else {
+            udp.set_read_timeout(Some(Duration::from_millis(200)))
+                .map_err(|_| super::AppError::protocol())?;
             Socket::Udp(udp, peer)
         };
         Ok(Self {
@@ -218,6 +298,8 @@ impl Connection {
             retry: None,
             retry_fatal: true,
             received_bytes: 0,
+            packets: 0,
+            first_packet: None,
         })
     }
     fn send(&mut self, data: &[u8]) -> Result<()> {
@@ -268,6 +350,17 @@ impl Connection {
     }
     pub fn received_bytes(&self) -> u64 {
         self.received_bytes
+    }
+    pub(super) fn diagnostics(&self, started: Instant, queue_drops: u64) -> super::MediaEvidence {
+        super::MediaEvidence {
+            transport: if matches!(self.socket, Socket::Tcp(..)) { "tcp" } else { "udp" },
+            network_packets: self.packets,
+            reassembly_drops: self.channels.iter().map(|channel| channel.discarded).sum(),
+            queue_drops,
+            first_packet_ms: self.first_packet.map(|packet| packet.duration_since(started).as_millis() as u64),
+            protocol_id: Some(4),
+            ..super::MediaEvidence::default()
+        }
     }
     pub fn set_talk_active(&self, active: bool) -> Result<()> {
         // A serialized 20ms microphone sender must not wait behind the normal
@@ -327,15 +420,20 @@ impl Connection {
         }
     }
     pub fn next(&mut self) -> Result<Option<(u8, Vec<u8>)>> {
+        self.next_at(Instant::now())
+    }
+
+    fn next_at(&mut self, now: Instant) -> Result<Option<(u8, Vec<u8>)>> {
+        // Send on UDP as well as TCP, including while media is queued.
+        if now.duration_since(self.ping) >= Duration::from_secs(1) {
+            self.send(&[0xf1, 0xe0, 0, 0])?;
+            self.ping = now;
+        }
         for (channel, buffer) in self.channels.iter_mut().enumerate() {
             buffer.drain(&mut self.output, channel as u8)?;
         }
         if let Some(message) = self.output.pop_front() {
             return Ok(Some(message));
-        }
-        if matches!(self.socket, Socket::Tcp(..)) && self.ping.elapsed() >= Duration::from_secs(1) {
-            self.send(&[0xf1, 0xe0, 0, 0])?;
-            self.ping = Instant::now();
         }
         if let Some((data, time, count)) = &self.retry {
             if time.elapsed() >= Duration::from_secs(1) {
@@ -358,6 +456,8 @@ impl Connection {
         if packet.len() < 4 || packet[0] != 0xf1 {
             return Err(super::AppError::protocol());
         }
+        self.packets = self.packets.saturating_add(1);
+        self.first_packet.get_or_insert(now);
         match packet[1] {
             0x28 => {
                 if let Socket::Udp(socket, _) = &self.socket {
@@ -410,6 +510,77 @@ impl Drop for Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn local_fixture() -> (LocalTarget, UdpSocket) {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = LocalTarget {
+            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port()),
+            source: Ipv4Addr::LOCALHOST,
+            #[cfg(windows)]
+            interface: None,
+        };
+        (target, socket)
+    }
+
+    #[test]
+    fn cs2_direct_validates_peer_then_retains_udp_and_tcp_support() {
+        for tcp in [false, true] {
+            let (target, socket) = local_fixture();
+            let listener = tcp.then(|| std::net::TcpListener::bind(target.address).unwrap());
+            let mock = std::thread::spawn(move || {
+                let mut buffer = [0; 48];
+                let (len, client) = socket.recv_from(&mut buffer).unwrap();
+                assert_eq!(&buffer[..len], &[0xf1, 0x30, 0, 0]);
+                let mut reply = [7; 24];
+                reply[..4].copy_from_slice(&[0xf1, 0x41, 0, 20]);
+                socket.send_to(&reply, client).unwrap();
+                let (len, from) = socket.recv_from(&mut buffer).unwrap();
+                assert_eq!(from, client);
+                assert_eq!(&buffer[..len], &reply);
+                // A packet from a different port cannot select the transport.
+                let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                reply[1] = if tcp { 0x42 } else { 0x43 };
+                other.send_to(&reply, client).unwrap();
+                reply[1] = if tcp { 0x43 } else { 0x42 };
+                socket.send_to(&reply, client).unwrap();
+            });
+            let connection = Connection::connect(target, Some([7; 20]), Duration::from_secs(2), &AtomicBool::new(false)).unwrap();
+            assert_eq!(matches!(connection.socket, Socket::Tcp(..)), tcp);
+            mock.join().unwrap();
+            drop(listener);
+        }
+    }
+
+    #[test]
+    fn cs2_wrong_camera_on_overlapping_lan_is_not_sent_authentication() {
+        let (target, socket) = local_fixture();
+        let mock = std::thread::spawn(move || {
+            let mut buffer = [0; 48];
+            let (_, client) = socket.recv_from(&mut buffer).unwrap();
+            let mut reply = [9; 24];
+            reply[..4].copy_from_slice(&[0xf1, 0x41, 0, 20]);
+            socket.send_to(&reply, client).unwrap();
+            socket.set_read_timeout(Some(Duration::from_millis(140))).unwrap();
+            assert!(socket.recv_from(&mut buffer).is_err());
+        });
+        let error = Connection::connect(target, Some([7; 20]), Duration::from_secs(2), &AtomicBool::new(false)).err().unwrap();
+        assert_eq!(error.kind, "videoLanMismatch");
+        mock.join().unwrap();
+    }
+
+    #[test]
+    fn cs2_local_attempt_is_bounded_and_only_accepts_inventory_private_ips() {
+        for address in [None, Some(Ipv4Addr::LOCALHOST), Some(Ipv4Addr::BROADCAST), Some(Ipv4Addr::new(203, 0, 113, 1))] {
+            assert!(matches!(LocalTarget::resolve(address), Err(LanStatus::MissingHost)));
+        }
+        let (target, _unresponsive) = local_fixture();
+        let start = Instant::now();
+        let error = Connection::connect(target, None, Duration::from_millis(120), &AtomicBool::new(false)).err().unwrap();
+        assert_eq!(error.kind, "videoConnectTimeout");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
     #[test]
     fn burst_of_complete_messages_is_consumed_without_queue_overflow() {
         let mut channel = Channel::default();
@@ -439,6 +610,51 @@ mod tests {
         c.retry.as_mut().unwrap().2 = 5;
         assert!(c.next().is_err());
     }
+    #[test]
+    fn udp_keepalive_runs_at_one_second_without_displacing_media_or_ack() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let mut conn = Connection::from_relay((client, peer.local_addr().unwrap())).unwrap();
+        let start = conn.ping;
+        let mut read = [0; 32];
+        let frame = [0xf1, 0xd0, 0, 9, 0xd1, 2, 0, 0, 0, 0, 0, 1, 42];
+        peer.send_to(&frame, client_addr).unwrap();
+        assert_eq!(conn.next_at(start + Duration::from_millis(999)).unwrap(), Some((2, vec![42])));
+        let (n, _) = peer.recv_from(&mut read).unwrap();
+        assert_eq!(&read[..n], &[0xf1, 0xd1, 0, 6, 0xd1, 2, 0, 1, 0, 0]);
+
+        for offset in (1..=12).map(|second| second * 1000) {
+            conn.output.push_back((2, vec![43]));
+            assert_eq!(conn.next_at(start + Duration::from_millis(offset)).unwrap(), Some((2, vec![43])));
+            let (n, _) = peer.recv_from(&mut read).unwrap();
+            assert_eq!(&read[..n], &[0xf1, 0xe0, 0, 0]);
+        }
+        assert!(conn.retry.is_none());
+        drop(conn);
+        let (n, _) = peer.recv_from(&mut read).unwrap();
+        assert_eq!(&read[..n], &[0xf1, 0xf0, 0, 0]);
+    }
+
+    #[test]
+    fn the_tcp_keepalive_keeps_its_existing_length_header() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let mut connection = Connection::from_relay((udp, addr)).unwrap();
+        connection.socket = Socket::Tcp(client, Vec::new());
+        connection.output.push_back((2, vec![42]));
+        let now = connection.ping + Duration::from_secs(1);
+        assert_eq!(connection.next_at(now).unwrap(), Some((2, vec![42])));
+        let mut received = [0; 12];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(received, [0, 4, 0x68, 0, 0, 0, 0, 0, 0xf1, 0xe0, 0, 0]);
+    }
+
     #[test]
     fn stop_is_acknowledged_before_repeated_close() {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();

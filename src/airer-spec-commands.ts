@@ -1,4 +1,5 @@
-import type {AirerIntent} from './airer';
+import {airerTravelSeconds,type AirerIntent} from './airer';
+import {PositionMotion} from './position-motion';
 import {airerPageEligible, airerRailAllows, standardAirerRails, type AirerRail} from './airer-spec';
 import {ReportOperations} from './report-operations';
 import type {AppError, ControlResult, Device, DeviceContext, DevicePanel, Json} from './types';
@@ -14,6 +15,7 @@ export class SpecAirerCommands {
   private scope='';
   private model='';
   private selected?:number;
+  private readonly animations=new Map<number,{motion:PositionMotion;revision:number;piid:number}>();
   private readonly pauses = new Map<number,{revision:number;paused:boolean}>();
 
   constructor(transport:{read:(context:DeviceContext)=>Promise<DevicePanel>;write:(context:DeviceContext,change:Lift)=>Promise<ControlResult>},
@@ -43,8 +45,10 @@ export class SpecAirerCommands {
         return phase===change.intent||phase==='stopped'&&change.intent==='pause'||
           phase==='top'&&change.intent!=='down'||phase==='bottom'&&change.intent!=='up';
       },
-      interval:10000,
-    },()=>{this.updatePauses();changed();},failed);
+      // Keep the normal background refresh and independent operation confirmations.
+      // Animation frames never request a position report.
+      interval:()=>10000,
+    },()=>{this.updateRails();changed();},failed);
   }
   get rails(){return this.state.actual?standardAirerRails(this.state.actual):[];}
   get rail(){return this.rails.find(rail=>rail.motor.siid===this.selected)??this.rails[0];}
@@ -60,9 +64,45 @@ export class SpecAirerCommands {
     if(!atLimit(rail)&&(rail.phase==='pause'||rail.phase==='stopped'&&this.pauses.get(rail.motor.siid)?.paused))return 'pause';
   }
 
-  private updatePauses(){
-    for(const rail of this.rails){
+  get motion(){
+    const rail=this.rail;
+    return rail&&this.animations.get(rail.motor.siid)?.motion;
+  }
+
+  private discardAnimation(siid:number){
+    this.animations.get(siid)?.motion.reset();
+    this.animations.delete(siid);
+  }
+
+  private updateRails(){
+    const rails=this.rails;
+    for(const [siid,animation] of this.animations){
+      if(!rails.some(r=>r.motor.siid===siid&&r.motor.piid===animation.piid))this.discardAnimation(siid);
+    }
+    for(const rail of rails){
       const siid=rail.motor.siid, operation=this.state.operation(operationKey(siid)), previous=this.pauses.get(siid);
+      const animation=this.animations.get(siid);
+      if(rail.phase==='blocked'||rail.fault==='active'||this.state.error||operation?.outcome==='rejected'){
+        this.discardAnimation(siid);
+      }else if(operation?.pending&&operation.revision!==animation?.revision){
+        const {intent,piid}=operation.target as unknown as Lift;
+        if(piid!==rail.motor.piid)continue;
+        if(intent==='pause'){
+          if(animation){animation.motion.pause();animation.revision=operation.revision;}
+        }else{
+          // Use the last painted position for reversals. A rail without telemetry
+          // can still animate the stroke, without adding a reading to its panel.
+          const motion=animation?.motion??new PositionMotion();
+          const target=intent==='up'?0:100;
+          const position=rail.position??(rail.phase==='top'?0:rail.phase==='bottom'?100:100-target);
+          motion.start(operationKey(siid),{position,target,journey:airerTravelSeconds});
+          this.animations.set(siid,{motion,revision:operation.revision,piid});
+        }
+      }else if(animation&&!operation?.pending&&rail.phase!=='up'&&rail.phase!=='down'){
+        const held=operation?.outcome==='confirmed'&&(operation.confirmed as unknown as Lift)?.intent==='pause'
+          &&rail.position===undefined&&!atLimit(rail);
+        if(!held)this.discardAnimation(siid);
+      }
       if(operation?.pending||!operation&&!previous)continue;
       const revision=operation?.settledRevision??0;
       let paused=previous?.paused??false;
@@ -81,8 +121,11 @@ export class SpecAirerCommands {
     this.close();this.scope=key;this.model=panel.model;
     this.state.bind(context,scope);this.state.seed(panel);
   }
-  close(){this.scope='';this.model='';this.selected=undefined;this.pauses.clear();this.state.reset();}
-  select(siid:number){if(!this.rails.some(rail=>rail.motor.siid===siid))return;this.selected=siid;this.changed();}
+  close(){
+    for(const siid of this.animations.keys())this.discardAnimation(siid);
+    this.scope='';this.model='';this.selected=undefined;this.pauses.clear();this.state.reset();
+  }
+  select(siid:number){if(!this.rails.some(rail=>rail.motor.siid===siid))return;this.motion?.detach();this.selected=siid;this.changed();}
   lift(intent:AirerIntent){
     const rail=this.rail,value=rail?.values[intent];
     if(!rail||value===undefined||!airerRailAllows(rail,intent)||this.error)return;

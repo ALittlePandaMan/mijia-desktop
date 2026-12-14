@@ -63,6 +63,8 @@ try{
  child.write('ac',property('ac','target-temperature'),99);assert.equal(child.stateFor('ac').acTarget,26);assert.equal(commands.length,0);
  child.write('ac',property('ac','mode'),4);
  assert.equal(temperature().enabled,false,'Fan-only mode keeps the temperature control unavailable');
+ child.write('ac',property('ac','mode'),5);
+ assert.equal(temperature().enabled,true,'Heating restores the temperature control');
  const light=devices.find(device=>device.kind==='light'),lightModel=()=>demoCardPresentation(light,child.panel(light.did));
  const brightness=()=>lightModel().controls.find(control=>control.appearance==='white-brightness');
  assert.equal(lightModel().headerControl,'2:1');

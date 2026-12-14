@@ -11,6 +11,7 @@
 .product-panel .peripheral-product-hero .peripheral-detail-header { flex:none; height:58px; min-height:58px; padding:0 17px; background:none; }
 .product-panel .device-page-title h2 { font-size:18px; font-weight:600; }
 .declared-peripheral-detail :is(.product-panel .peripheral-product-hero,.peripheral-split-header) .peripheral-artwork { align-self:center; margin:0; padding-block:3.5px; width:clamp(171px,41.57cqw,197px); height:clamp(98px,24.26cqw,115px); box-sizing:border-box; }
+.declared-peripheral-detail :is(.product-panel .peripheral-product-hero,.peripheral-split-header) .peripheral-artwork[data-size="wide"] { width:clamp(171px,50cqw,225px); height:clamp(116px,30.5cqw,141px); }
 .product-temperatures,.product-stats,.product-stat,.product-status-bar { display:flex; align-items:center; }
 .product-temperatures,.product-stats { gap:9px; }
 .product-temperatures { min-height:32px; justify-content:center; gap:12px; }

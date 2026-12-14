@@ -1,3 +1,4 @@
+import {validReading} from './reading-units';
 import {capabilityCategory} from './device-capabilities';
 import type {Device,DevicePanel,Property} from './types';
 
@@ -13,14 +14,14 @@ export function cleanerBattery(panel:DevicePanel|undefined):Property|undefined{
    if(s.siid<1||panel.services.filter(other=>other.siid===s.siid).length!==1)return [];
    return s.properties.filter(p=>p.siid===s.siid&&p.piid>0&&p.name===name&&s.properties.filter(other=>other.piid===p.piid).length===1
      &&p.access.includes('read')&&!p.unsupportedReason&&/^(?:u?int(?:8|16|32)|float|double)$/.test(p.format)
-     &&(p.unit==='percentage'||p.valueRange?.[0]===0&&p.valueRange[1]===100));
+     &&['percentage','percent','%'].includes(p.unit??''));
   });
   if(matches.length)return matches.length===1?matches[0]:undefined;
  }
 }
 export function currentCleanerBattery(property:Property|undefined):number|undefined{
  const value=property?.value;
- return property?.code===0&&typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100?value:undefined;
+ return property?.code===0&&validReading(property,value)?value:undefined;
 }
 export function cleanerBatteryCaption(value:unknown):string|undefined{
  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100?`电量 ${value}%`:undefined;

@@ -1,3 +1,4 @@
+import {brightnessPercent} from './ui-kit/controls/brightness-value';
 import type {HomeCardStatus,HomeCardStatusField,Json,HomeCardEntry} from './types';
 import type {DisplayIntent} from './local-display-intent';
 import {missingReadingText} from './logic';
@@ -12,7 +13,16 @@ function formatted(field:HomeCardStatusField,value:Json|undefined):string{
  if(f.kind==='boolean')text=value?'开':'关';
  else if(f.kind==='enum')text=f.options.find(o=>equal(o.value,value))?.text??'';
  else if(f.kind==='position'){const n=value as number;text=n<=2?'全关':n>=98?'全开':`打开${Math.round(n)}%`;}
- else if(f.kind==='number'){let n=value as number;if(f.percentage&&f.min!=null&&f.max!=null)n=Math.max(1,Math.min(100,Math.round((n-f.min)/(f.max-f.min)*99+1)));text=(f.precision==null?String(n):n.toFixed(f.precision))+f.unit;}
+ else if(f.kind==='number'){
+  let n=value as number;
+  if(f.divisor!=null){
+   if(!Number.isFinite(f.divisor)||f.divisor<=0||n<0)return '';
+   n/=f.divisor;
+   if(!Number.isFinite(n))return '';
+  }
+  if(f.percentage&&f.min!=null&&f.max!=null)n=brightnessPercent(n,f.min,f.max);
+  text=(f.precision==null?String(n):n.toFixed(f.precision))+f.unit;
+ }
  return text&&f.label?`${f.label} ${text}`:text;
 }
 function gateAllows(field:HomeCardStatusField,values:Map<string,Json|undefined>):boolean{
@@ -36,12 +46,14 @@ export function projectCardStatus(status:HomeCardStatus|undefined,intents:readon
 }
 /** Cache fallback remains display-only and must not erase the last live value. */
 export function retainConfirmedStatus(previous:HomeCardStatus|undefined,incoming:HomeCardStatus):HomeCardStatus{
+ if(previous?.did!==incoming.did)previous=undefined;
  if(previous?.revision!=null&&incoming.revision!=null&&incoming.revision<previous.revision)return previous;
  if(!incoming.fields?.length)return incoming;
  const now=Date.now(),readAt=incoming.readStartedAt||now;
  let retained=false;
  const fields=incoming.fields.map(f=>{
-  const old=previous?.fields?.find(p=>p.id===f.id);
+  const old=previous?.fields?.find(p=>p.id===f.id && p.writable===f.writable && p.visible===f.visible &&
+    equal(p.format,f.format) && equal(p.gates,f.gates));
   if(f.live){const liveAt=f.liveAt??(previous?.revision===incoming.revision?old?.liveAt:undefined)??readAt;return f.liveAt===liveAt?f:{...f,liveAt};}
   const liveAt=old?.liveAt??(old?.live?previous?.readStartedAt:undefined);
   if(!old||liveAt==null||now-liveAt>=30000)return f;

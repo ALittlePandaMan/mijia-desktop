@@ -9,11 +9,18 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     io::Read,
+    pin::Pin,
     time::Duration,
 };
 
 mod shared_devices;
+mod panel_reads;
+pub(crate) use panel_reads::display_cache_params;
+mod compatible_reads;
+pub(crate) use compatible_reads::CompatibleRead;
+type PropertyReadFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Value>>> + Send + 'a>>;
 
 pub struct Cloud {
     pub credentials: Credentials,
@@ -22,6 +29,7 @@ pub struct Cloud {
     device_artwork: tokio::sync::Mutex<crate::device_artwork::Catalog>,
     profile: tokio::sync::Mutex<Option<AccountProfile>>,
     observed: crate::observed_properties::ObservedProperties,
+    compatible_reads: compatible_reads::Routes,
     shared_directory: shared_devices::Directory,
     pub(crate) camera_event_cache: tokio::sync::Mutex<crate::camera::events::EventCache>,
     #[cfg(test)]
@@ -189,6 +197,7 @@ impl Cloud {
             device_artwork: tokio::sync::Mutex::new(Default::default()),
             profile: tokio::sync::Mutex::new(None),
             observed: Default::default(),
+            compatible_reads: Default::default(),
             shared_directory: Default::default(),
             camera_event_cache: tokio::sync::Mutex::new(Default::default()),
             #[cfg(test)]
@@ -223,8 +232,8 @@ impl Cloud {
         self.request_method(Method::GET, path, data, None).await
     }
 
-    pub async fn request_router_read(&self, path: &str, data: Value) -> Result<Value> {
-        if !crate::router::is_read_path(path) {
+    pub(crate) async fn request_router_read(&self, model: &str, path: &str, data: Value) -> Result<Value> {
+        if !crate::router::is_miwifi_model(model) || !crate::router::is_read_path(path) {
             return Err(AppError::invalid("不支持的路由器读取接口。"));
         }
         let expected = if path == crate::router::INIT {
@@ -235,8 +244,26 @@ impl Cloud {
         if data["method"] != expected {
             return Err(AppError::invalid("路由器只读请求的方法无效。"));
         }
-        self.request_method(Method::POST, path, data, Some(crate::router::MODEL))
+        self.request_method(Method::POST, path, data, Some(model))
             .await
+    }
+
+    pub(crate) async fn read_router_rates(
+        &self,
+        panel: &DevicePanel,
+        params: Vec<Value>,
+    ) -> Result<Vec<Value>> {
+        Box::pin(panel_reads::read_display(panel, params, |batch: Vec<Value>| async move {
+            let size = batch.len();
+            self.read_source(batch, 2, size).await
+        })).await
+    }
+
+    pub(crate) fn read_washer_preflight<'a>(&'a self, panel: &'a DevicePanel, params: Vec<Value>) -> PropertyReadFuture<'a> {
+        Box::pin(panel_reads::read_display(panel, params, move |batch: Vec<Value>| async move {
+            let size = batch.len();
+            self.read_source(batch, 2, size).await
+        }))
     }
 
     pub(crate) async fn request_washer_config(
@@ -1123,15 +1150,57 @@ impl Cloud {
     pub(crate) async fn read_observed(&self, home:&str, params:Vec<Value>) -> Result<Vec<Value>> {
         self.observed.read(home,params,|params|self.read_source_with_partial(params, 2, 90, true)).await
     }
+    pub(crate) fn read_observed_card_controls<'a>(
+        &'a self, home: &'a str, params: Vec<Value>, compatible: Vec<CompatibleRead>,
+    ) -> PropertyReadFuture<'a> {
+        Box::pin(self.observed.read(home, params, move |params| -> PropertyReadFuture<'a> {
+            let compatible = compatible.clone();
+            Box::pin(async move {
+                let mut rows = self.read_source_with_partial(params.clone(), 2, 90, true).await?;
+                if params.len() > 1 {
+                    Box::pin(panel_reads::recover_card_reads(params, &mut rows, |batch| {
+                        self.read_source(batch, 2, 5)
+                    })).await?;
+                }
+                Box::pin(self.recover_compatible_reads(home, compatible, &mut rows)).await?;
+                Ok(rows)
+            })
+        }))
+    }
     pub(crate) fn invalidate_observed(&self,home:Option<&str>,did:Option<&str>){
         self.observed.invalidate(home,did);
     }
-    pub(crate) async fn read_observed_panel(&self,home:&str,panel:&DevicePanel)->Result<Vec<Value>>{
-        if panel.model==crate::dispenser::MODEL||panel.model==crate::fryer::MODEL||crate::purifier::is_water_purifier(panel)||
-            panel_read_batch_size(&panel.model)!=90||outlet_read_batches(panel).is_some(){
+    pub(crate) async fn read_display_panel(
+        &self,
+        panel: &DevicePanel,
+        home: &str,
+        observed: bool,
+        allow_compatible: bool,
+    ) -> Result<Vec<Value>> {
+        if panel.model == crate::dispenser::MODEL
+            || panel.model == crate::fryer::MODEL
+            || (panel_read_batch_size(&panel.model) != 90 && panel.model != "cuco.plug.v3")
+        {
             return self.read_panel_properties(panel).await;
         }
-        self.read_observed(home,crate::spec::read_params(panel)).await
+        let params = panel_reads::display_params(panel);
+        let read_panel = |params: Vec<Value>| Box::pin(async move {
+            let mut rows = Box::pin(panel_reads::read_display(panel, params, |params: Vec<Value>| async move {
+                let size = params.len();
+                self.read_source(params, 2, size).await
+            })).await?;
+            if allow_compatible {
+                let bindings = panel.services.iter().flat_map(|service| &service.properties)
+                    .filter_map(|property| CompatibleRead::for_panel(panel, property)).collect();
+                Box::pin(self.recover_compatible_reads(home, bindings, &mut rows)).await?;
+            }
+            Ok(rows)
+        });
+        if observed && !crate::purifier::is_water_purifier(panel) {
+            Box::pin(self.observed.read(home, params, read_panel)).await
+        } else {
+            read_panel(params).await
+        }
     }
     /// Read the authenticated schema using the verified transport and request
     /// scope. Server admission (90) is not a device firmware guarantee.
@@ -1156,12 +1225,20 @@ impl Cloud {
             }
             return Ok(rows);
         }
-        self.read_source(
-            crate::spec::read_params(panel),
-            2,
-            panel_read_batch_size(&panel.model),
-        )
-        .await
+        let params = crate::spec::read_params(panel);
+        if matches!(crate::capabilities::category(panel.spec_type.as_deref()).as_deref(), Some("air-fryer" | "washer"))
+            && panel_read_batch_size(&panel.model) == 90
+            || matches!(panel.model.as_str(), "xiaomi.airer.pro3" | "lumi.curtain.acn006")
+        {
+            // Safety preflights and washer confirmation read the live transport
+            // once, with smaller groups for these firmware profiles.
+            let size = panel_reads::core_batch_size(panel);
+            let (core, extra) = panel_reads::partition(panel, params);
+            let mut rows = self.read_source(core, 2, size).await?;
+            rows.extend(self.read_source(extra, 2, size).await?);
+            return Ok(rows);
+        }
+        self.read_source(params, 2, panel_read_batch_size(&panel.model)).await
     }
     pub async fn read_panel_property(
         &self,
@@ -1346,7 +1423,9 @@ impl Cloud {
         if code == 0 || code == 1 {
             Ok(result)
         } else {
-            Err(AppError::device(code))
+            let mut error = AppError::device(code);
+            error.cloud_business_code = Some(code);
+            Err(error)
         }
     }
 }

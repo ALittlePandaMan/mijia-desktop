@@ -1,3 +1,4 @@
+import {validReading} from './reading-units';
 import {detailProperty,detailServices} from './appliance-details';
 import {validChoices,validRange} from './device-capabilities';
 import type {DevicePanel,Property,Service} from './types';
@@ -38,4 +39,13 @@ export function standardFridge(panel:DevicePanel|undefined){
     const same=zones.filter(z=>z.label===zone.label);
     return same.length>1?{...zone,label:`${zone.label} ${same.indexOf(zone)+1}`}:zone;
   })};
+}
+
+/** A setpoint must not silently turn into a sensor value on a failed read.
+ * A unitless choice is a mode code, so that zone always uses its sensor. */
+export function fridgeOverviewValue(zone:{target?:Property;temperature?:Property}):number|undefined {
+  const p=zone.target && !(zone.target.valueList && !zone.target.unit) ? zone.target : zone.temperature;
+  if (!p || !p.access.includes('read') || p.code!=null && p.code!==0) return;
+  // The standard chamber contract uses Celsius when the instance omits a unit.
+  return validReading(p.unit?p:{...p,unit:'celsius'},p.value) ? p.value : undefined;
 }

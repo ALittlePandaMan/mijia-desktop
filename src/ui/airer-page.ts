@@ -4,6 +4,7 @@ import {mountModal,dialogActions} from '../ui-kit/overlays/modal';
 import {airerHero,airerLightCard,airerMotorCard,airerPositionCard} from './airer-controls';
 import {airerPositionTarget,airerRailAllows,standardAirerLight,standardAirerRails} from '../airer-spec';
 import type {SpecAirerCommands} from '../airer-spec-commands';
+import type {PositionMotion} from '../position-motion';
 import {numericValue} from '../panel-layout';
 import {deviceSurfaces} from './device-surfaces';
 import {deviceChannelPicker} from './device-channel-picker';
@@ -11,12 +12,36 @@ import type {Device,DevicePanel,Property,Json} from '../types';
 import {airerNumber,airerProperty,airerStatus,airerNightReason,airerLiftReason,type AirerCommands,type AirerIntent,type AirerView} from '../airer';
 import {element,button} from './dom';import {icon} from '../icons';import {renderControl} from './controls';import {deviceLoading} from './device-loading';import {purifierWheel} from './purifier-wheel';
 type Commands=Pick<AirerCommands,'display'|'blocked'|'activeIntent'|'message'|'uncertain'|'adopt'|'motion'|'verifyMotion'>&{opening:Pick<AirerCommands['opening'],'showing'>};
-function airerPositionLabel(current:number|undefined,target:number|undefined):string|undefined {
- if(target!==undefined&&target!==current)return `目标位置${target}%`;
- if(current!==undefined)return `当前位置${Math.round(current)}%`;
+function airerCaption(online:boolean,current:number|undefined,active?:AirerIntent,limit?:string,target?:number):string|undefined {
+ if(!online)return '设备离线';
+ const moving=active==='up'||active==='down';
+ const movement=active==='up'?'上升中':active==='down'?'下降中':limit;
+ const position=current===undefined?undefined:`当前位置${Math.round(current)}%`;
+ if(!moving&&target!==undefined&&target!==current)return `目标位置${target}%`;
+ return position??movement;
 }
 
-export function standardAirerPage(p:{device:Device;panel:DevicePanel;commands:Pick<SpecAirerCommands,'rail'|'activeIntent'|'error'|'select'|'lift'>;cached:boolean;busy:boolean;artwork:()=>HTMLElement;
+// Only the subtitle is interpolated. The slider always represents the device
+// target and takes precedence in the subtitle for the duration of a gesture.
+function positionCaption(status:string|undefined,motion?:PositionMotion){
+ const node=element('p');
+ let preview:number|undefined,animated:number|undefined;
+ const paint=()=>{
+  const value=preview!==undefined?'目标位置'+preview+'%':
+    animated!==undefined?'模拟位置'+animated+'%':status??'';
+  if(node.textContent!==value)node.textContent=value;
+  node.hidden=!value;
+ };
+ const frame=(value:number)=>{
+  const percent=motion?.local?Math.round(value):undefined;
+  if(animated!==percent){animated=percent;paint();}
+ };
+ paint();
+ if(motion?.local)frame(motion.position());
+ return {node,frame,preview:(value:number|undefined)=>{preview=value;paint();}};
+}
+
+export function standardAirerPage(p:{device:Device;panel:DevicePanel;commands:Pick<SpecAirerCommands,'rail'|'activeIntent'|'error'|'select'|'lift'>&{readonly motion?:PositionMotion};cached:boolean;busy:boolean;artwork:()=>HTMLElement;
  back:()=>void;write:(property:Property,value:Json)=>void;changed:()=>void}):HTMLElement {
  const {commands,device}=p,selected=commands.rail;
  const rails=selected?standardAirerRails(p.panel):[],rail=rails.find(choice=>choice.motor.siid===selected?.motor.siid),phase=rail?.phase;
@@ -25,12 +50,13 @@ export function standardAirerPage(p:{device:Device;panel:DevicePanel;commands:Pi
  const blocked=p.cached||p.busy||!device.online||!!device.sharedReadOnly||!!commands.error;
  const page=element('section','device-page page-airer');page.dataset.presentationTemplate='airer';
  const back=button('','page-icon-button',p.back,'back');back.setAttribute('aria-label','返回家庭');
- const positionLabel=airerPositionLabel(rail?.position,targetValue);
- const movement=active==='up'?'上升中':active==='down'?'下降中':undefined;
+ const position=p.cached?undefined:selected?.position??rail?.position;
  const limit=phase==='top'?'已到上限位':phase==='bottom'?'已到下限位':undefined;
- const status=!device.online?'设备离线':(target?.pending?undefined:movement)??positionLabel??limit;
- const caption=element('p','',status);caption.hidden=!status;
- const title=element('div','device-page-title',element('h2','',device.name),caption);
+ const status=airerCaption(device.online,position,active,limit,p.cached?undefined:targetValue);
+ const motion=!p.cached&&active&&phase!=='blocked'&&rail?.fault!=='active'?commands.motion:undefined;
+ const caption=positionCaption(status,motion);
+ if(motion)queueMicrotask(()=>{if(caption.node.isConnected)motion.attachPosition(caption.node,caption.frame);});
+ const title=element('div','device-page-title',element('h2','',device.name),caption.node);
  const body=element('div','device-page-scroll airer-content',element('div','airer-hero',element('div','airer-product-picture',p.artwork())));
  if(rails.length>1)body.append(deviceChannelPicker('airer',rails.map((choice,index)=>({
   id:choice.motor.siid,label:choice.label==='晾杆'?`晾杆 ${index+1}`:choice.label,
@@ -39,10 +65,7 @@ export function standardAirerPage(p:{device:Device;panel:DevicePanel;commands:Pi
  if(rail?.fault==='active'||phase==='blocked')body.append(element('div','native-card airer-fault',element('strong','','晾杆当前不可运行')));
  body.append(airerMotorCard(active,intent=>!blocked&&!!rail&&airerRailAllows(rail,intent),intent=>commands.lift(intent)));
  if(target)body.append(airerPositionCard(target,{device,busy:blocked||rail?.fault!=='normal'||phase==='blocked',
-  write:p.write,error:()=>{},interactionEnded:p.changed},value=>{
-   caption.textContent=value===undefined?status??'':`目标位置${value}%`;
-   caption.hidden=value===undefined&&!status;
- }));
+  write:p.write,error:()=>{},interactionEnded:p.changed},caption.preview));
  const {power,brightness}=standardAirerLight(p.panel);
  const light=airerLightCard(power,brightness,{device,busy:blocked,write:p.write,error:()=>{},interactionEnded:p.changed});
  if(light)body.append(light);
@@ -58,25 +81,18 @@ export function airerPage(p:Props):HTMLElement{
  const title=element('div','device-page-title',element('h2','',p.view.page==='night'?'定时夜灯':p.device.name));header.append(close,title);page.append(header);stage.append(page);
  const body=element('div','device-page-scroll airer-content');page.append(body);
  if(p.view.page==='home'){
-  const reported=airerNumber(sourcePanel,4,11,'current-position'),pos=reported!==undefined&&reported>=0&&reported<=100?reported:undefined;
+  const reported=airerNumber(sourcePanel,4,11,'current-position'),pos=!p.cached&&reported!==undefined&&reported>=0&&reported<=100?reported:undefined;
   const target=airerPositionTarget(sourcePanel,2),targetValue=numericValue(target);
-  const caption=element('p');title.append(caption);
-  let positionPreview:number|undefined,motionPosition=pos;
-  const updateCaption=()=>{
-   const next=!p.device.online?'设备离线':positionPreview!==undefined?`目标位置${positionPreview}%`:
-    p.commands.motion.local&&!target?.pending&&motionPosition!==undefined?`预计位置${Math.round(motionPosition)}%`:
-    airerPositionLabel(pos,targetValue)??'当前位置--%';
-   if(caption.textContent!==next)caption.textContent=next;
-  };
-  updateCaption();
-  body.append(airerHero({position:pos,motion:p.commands.motion,finished:()=>void p.commands.verifyMotion(),
-   caption:value=>{motionPosition=value;updateCaption();}}));
+  const active=p.device.online?p.commands.activeIntent:undefined;
+  const caption=positionCaption(airerCaption(p.device.online,pos,active,undefined,p.cached?undefined:targetValue),
+   active&&!p.cached?p.commands.motion:undefined);
+  title.append(caption.node);
+  body.append(airerHero({position:pos,motion:p.commands.motion,frame:caption.frame,finished:()=>void p.commands.verifyMotion()}));
   const fault=airerNumber(p.panel,2,1,'fault');
   if(fault!==undefined&&fault!==0)body.append(element('div','native-card airer-fault',element('strong','',fault===1?'晾杆遇阻':fault===2?'晾杆超重':'电机故障')));
-  const active=p.device.online?p.commands.activeIntent:undefined;
   body.append(airerMotorCard(active,intent=>!blocked&&(!fault||intent==='pause')&&!airerLiftReason(p.panel,intent),p.lift));
   if(target)body.append(airerPositionCard(target,{device:p.device,busy:blocked||fault!==0||status===undefined,
-   write:p.write,error:()=>{},interactionEnded:p.changed},value=>{positionPreview=value;updateCaption();}));
+   write:p.write,error:()=>{},interactionEnded:p.changed},caption.preview));
   const lightCard=airerLightCard(airerProperty(p.panel,3,1,'on','bool'),airerProperty(p.panel,3,3,'brightness','uint8'),
    {device:p.device,busy:blocked,write:p.write,error:()=>{},interactionEnded:p.changed});
   if(lightCard)body.append(lightCard);

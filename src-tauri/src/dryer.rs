@@ -185,12 +185,7 @@ fn door_closed(service: &Service) -> bool {
         })
 }
 fn minutes(p: &Property) -> Option<u32> {
-    let value = u32::try_from(live(p)?.as_u64()?).ok()?;
-    match p.unit.as_deref()? {
-        "minutes" => Some(value),
-        "seconds" => Some(value.div_ceil(60)),
-        _ => None,
-    }
+    crate::reading_units::minutes(p, live(p)?)
 }
 fn stage(c: &crate::models::ValueLabel) -> Option<&'static str> {
     match c.description.trim().to_ascii_lowercase().as_str() {
@@ -299,6 +294,7 @@ pub(crate) fn snapshot(panel: &DevicePanel) -> Option<RuntimeSnapshot> {
         stage: None,
         phase_label: phase.map(str::to_owned),
         remaining_minutes: property(s, "left-time").and_then(minutes),
+        reservation_start: false,
         reservation_minutes: (current == "delay")
             .then(|| property(s, "reservation-left-time").and_then(minutes))
             .flatten(),
@@ -477,5 +473,6 @@ pub(crate) fn prepare(
         reservation_minutes,
         start_siid: s.siid,
         start_aiid: start.aiid,
+        published: None,
     })
 }

@@ -10,7 +10,7 @@ export const baiduSiteVerification = 'codeva-guo2VT4FLW';
 const changelogUrl = `${repository}/blob/main/CHANGELOG.md`;
 const licenseUrl = `${repository}/blob/main/LICENSE`;
 const authorUrl = 'https://github.com/ALittlePandaMan';
-const softwareVersion = githubStats.latestRelease?.tag.replace(/^v/, '') ?? '0.1.5';
+const softwareVersion = githubStats.latestRelease?.tag.replace(/^v/, '');
 const directDownloadUrl = githubStats.latestRelease?.installer ?? latestReleasePage;
 
 const languageAlternates = {

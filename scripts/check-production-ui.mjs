@@ -118,6 +118,38 @@ try {
   await until(browser, '!!document.querySelector("[data-focus-key=app-autostart]")');
   check('Zero homes hide household categories and retain application settings', await browser.evaluate(
     '!document.querySelector("#settings-nav-display,#settings-nav-hidden")&&["application","desktop","monitor","plugins","mcp","about"].every(id=>document.querySelector("#settings-nav-"+id)?.matches(":enabled"))'));
+  const readings = await browser.evaluate(`(async()=>{
+    const {energyEntrance}=await import('/src/ui/energy-page.ts');
+    const {HomeScenesView}=await import('/src/ui/home-scenes-page.ts');
+    const {historyChart}=await import('/src/ui/history-chart.ts');
+    const {sensorHistorySlots}=await import('/src/history.ts');
+    const device={did:'test',name:'温湿度计',roomName:'客厅',model:'fixture',specType:'urn:miot-spec-v2:device:temperature-humidity-sensor:fixture'};
+    const end=1700006400;
+    const points=[[-4,-2],[0,0],null,[3,4],[6,7]].flatMap((pair,i)=>pair?[{time:end-3600*(4-i),gateway:false,low:pair[0],high:pair[1]}]:[]);
+    const history={did:device.did,model:device.model,start:end-86400,end,channels:[{name:'temperature',unit:'℃',points}]};
+    const environment=new Map([[device.did,{device,history,temperature:0,humidity:null}]]);
+    const view=new HomeScenesView();
+    const scene=view.render({devices:[device],cards:[],rooms:[],state:{environment,environmentRevision:1}});
+    const chart=historyChart(sensorHistorySlots(history).temperature,'℃',1);
+    chart.style.cssText='width:540px;height:240px';
+    const root=document.createElement('div');
+    root.style.cssText='position:fixed;inset:0;background:white';
+    root.append(scene,chart);document.body.append(root);
+    try {
+      const panel={did:'fixture',model:'test',services:[{siid:4,name:'power-consumption',properties:
+        [['electric-power','watt',0],['power-consumption','W',55],['electric-current','mA',120]].map(([name,unit,value],i)=>
+          ({siid:4,piid:i+1,format:'uint16',access:['read'],name,unit,value,code:0}))}]};
+      const meters=[...energyEntrance(undefined,panel,false,false).querySelectorAll('.energy-metric strong')].map(el=>el.textContent);
+      const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
+      for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
+      return {meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
+        count:chart.dataset.points,legend:[...scene.querySelectorAll('.scene-legend-item strong')].map(el=>el.textContent)};
+    } finally {view.dispose();root.remove();}
+  })()`);
+  check('One unresolved meter keeps its row without changing zero or current', readings.meters.join('|')==='0.0|—|0.12');
+  check('Both sensor curves distinguish carried hours and retain the measured extrema',
+    readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
+  check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');
 } finally {
   browser.close();
   await writeFile(process.argv[2], JSON.stringify({ checks, mockOnly: true }, null, 2));

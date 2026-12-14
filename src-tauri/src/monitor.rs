@@ -187,7 +187,7 @@ impl Group {
                 .and_then(|e| e.get(did).map(|e| e.revision == revision))
                 .unwrap_or(false)
     }
-    fn launch(self: &Arc<Self>, did: &str, initial: bool) -> Result<()> {
+    fn launch(self: &Arc<Self>, did: &str, initial: bool, intent: camera::power::PlaybackIntent) -> Result<()> {
         if !self.alive.load(Ordering::Acquire) {
             return Err(AppError::stale());
         }
@@ -271,7 +271,6 @@ impl Group {
                         ));
                     }
                 }
-                let claim = group.connections.claim(&device.did, &group.owner, group.cloud.clone())?;
                 let cloud_permit = group
                     .cloud_slots
                     .clone()
@@ -282,41 +281,38 @@ impl Group {
                 if !group.current(&device.did, revision) {
                     return Err(AppError::stale());
                 }
-                let shared = device.is_individually_shared() || home.is_shared_devices();
-                let local = if shared { camera::shared_camera_host(&group.cloud, &device).await? } else { None };
+                let gate = group.connections.privacy(&group.cloud, &device)?;
+                let revision_start = gate.revision()?;
                 let panel = group.specs.panel(&device).await
                     .map_err(|error| camera::at_stage(error, CameraStage::Spec))?;
                 if let Some(reason) = panel.unsupported_reason.as_ref() {
                     return Err(AppError::new("unsupported", reason, false));
                 }
-                if camera::power::binding(&panel).is_some() {
-                    let power = camera::power::read(
-                        &group.cloud,
-                        &panel,
-                        device.shared_read_only,
-                        device.online,
-                    )
-                    .await?;
-                    if power.awake == Some(false) {
-                        return Err(AppError::new("cameraOff", "摄像机休眠中", false));
-                    }
+                let mut reading = camera::power::inspect(&group.cloud, &panel, device.shared_read_only, device.online).await?;
+                if !group.current(&device.did, revision) { return Err(AppError::stale()); }
+                let (privacy, gate_revision) = gate.observe(reading.privacy, revision_start)?;
+                reading.privacy = privacy;
+                camera::power::allow_playback(privacy, reading.prior.as_ref(), intent)?;
+                gate.check(gate_revision)?;
+                if let Some(id) = stream.subscribe_live(
+                    &group.connections, group.cloud.clone(), &home.id, group.generation, &device, ticket,
+                )? {
+                    return Ok(id);
                 }
-                let host = if shared {
-                    local
+                let claim = group.connections.claim(&device.did, &group.owner, group.cloud.clone())?;
+                let host = if device.is_individually_shared() || home.is_shared_devices() {
+                    camera::shared_camera_host(&group.cloud, &device).await?
                 } else {
                     group.hosts.get(&home.id).ok_or_else(AppError::stale)?
                         .get_or_try_init(|| camera::inventory_hosts(&group.cloud, &home)).await?
                         .get(&device.did).copied()
                 };
-                if !group.current(&device.did, revision) {
-                    return Err(AppError::stale());
-                }
-                let mut config = camera::negotiate_with_host(
-                    &group.cloud,
-                    &device,
-                    host,
-                )
-                .await?;
+                let mut config = tokio::time::timeout(std::time::Duration::from_secs(18), Box::pin(
+                    camera::open_live(&group.cloud, &home, &device, &panel, host, &reading, intent, gate, gate_revision,
+                        || group.current(&device.did, revision))
+                )).await.map_err(|_| AppError::new("videoConnectTimeout", "摄像机视频连接超时。", true))??;
+                if !group.current(&device.did, revision) { return Err(AppError::stale()); }
+                camera::cloud_live::prepare(&mut config, &group.cloud, &home, &device, &panel, &reading);
                 mark(|t, ms| t.cloud_ready_ms = Some(ms));
                 drop(cloud_permit);
                 let permit = group
@@ -334,6 +330,7 @@ impl Group {
                 if let Some(retry) = retry {
                     permits.push(retry);
                 }
+                config.share_live(group.cloud.clone(), &home.id, &device);
                 config.monitor_startup(Startup {
                     origin,
                     timings: timings.clone(),
@@ -486,17 +483,18 @@ impl Registry {
         let entries=g.entries.lock().ok()?;let e=entries.get(did).filter(|e|e.home.id==home&&e.membership.load(Ordering::Acquire))?;
         Some((g.cloud.clone(),e.home.clone(),e.device.clone(),e.membership.clone()))
     }
-    pub fn create(
+    pub(crate) fn create(
         &self,
         cloud: Arc<Cloud>,
         home: Home,
         generation: u64,
         devices: Vec<Device>,
         preferred: &crate::preferences::CameraQualities,
+        intent: camera::power::PlaybackIntent,
     ) -> Result<String> {
-        self.create_members(cloud, devices.into_iter().map(|device|(home.clone(),device)).collect(), generation, false, preferred)
+        self.create_members(cloud, devices.into_iter().map(|device|(home.clone(),device)).collect(), generation, false, preferred, intent)
     }
-    pub fn create_members(&self, cloud:Arc<Cloud>, members:Vec<(Home,Device)>, generation:u64, aggregate:bool, preferred:&crate::preferences::CameraQualities)->Result<String> {
+    pub(crate) fn create_members(&self, cloud:Arc<Cloud>, members:Vec<(Home,Device)>, generation:u64, aggregate:bool, preferred:&crate::preferences::CameraQualities,intent:camera::power::PlaybackIntent)->Result<String> {
         let home=members.first().map(|(home,_)|home.clone()).ok_or_else(||AppError::invalid("请至少选择一台摄像头。"))?;
         if members.iter().any(|(_,d)| !eligible(d)) {
             return Err(AppError::invalid("请至少选择一台普通摄像头。"));
@@ -508,7 +506,7 @@ impl Registry {
             if entries.contains_key(&device.did) {
                 return Err(AppError::invalid("摄像头重复。"));
             }
-            let lowest_quality = camera::media_control::quality_value_for(&device.model, device.firmware_version.as_deref(), "sd")?;
+            let lowest_quality = camera::media_control::monitor_base_quality(&device.model, device.firmware_version.as_deref())?;
             let preferred_quality = preferred.get(&(source.id.clone(), device.did.clone(), device.model.clone()))
                 .and_then(|quality| camera::media_control::quality_value_for(&device.model, device.firmware_version.as_deref(), quality).ok())
                 .unwrap_or(lowest_quality);
@@ -589,7 +587,7 @@ impl Registry {
             .cloned()
             .collect();
         for did in dids {
-            group.launch(&did, true)?;
+            group.launch(&did, true, intent)?;
         }
         group.watch_shared_members();
         Ok(group.id.clone())
@@ -704,7 +702,7 @@ impl Registry {
             }
         }
         for did in reopen {
-            group.launch(&did, false)?;
+            group.launch(&did, false, camera::power::PlaybackIntent::default())?;
         }
         Ok(rows)
     }
@@ -743,15 +741,16 @@ impl Registry {
                 return Ok(());
             }
         }
-        group.launch(did, false)
+        group.launch(did, false, camera::power::PlaybackIntent::default())
     }
-    pub fn retry(
+    pub(crate) fn retry(
         &self,
         home: &str,
         generation: u64,
         id: &str,
         did: &str,
         device: &Device,
+        intent: camera::power::PlaybackIntent,
     ) -> Result<()> {
         let group = self.group(home, generation, id)?;
         {
@@ -763,7 +762,7 @@ impl Registry {
             }
             e.device = device.clone();
         }
-        group.launch(did, false)
+        group.launch(did, false, intent)
     }
     pub fn stop(&self, home: &str, generation: u64, id: &str) -> Vec<Arc<AtomicBool>> {
         let Ok(mut active) = self.active.lock() else {

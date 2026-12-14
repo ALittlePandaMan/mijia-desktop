@@ -195,6 +195,7 @@ pub(crate) async fn camera_card_preview_open(
     target: Option<Target>,
     widget_id: Option<String>,
     all_lenses: Option<bool>,
+    manual: Option<bool>,
 ) -> Result<Opened> {
     if uuid::Uuid::parse_str(&id).is_err() {
         return Err(AppError::stale());
@@ -322,6 +323,10 @@ pub(crate) async fn camera_card_preview_open(
                 target.generation,
                 target.did.clone(),
                 Some(quality.clone()),
+                camera::power::PlaybackIntent {
+                    manual: manual.unwrap_or(false),
+                },
+                Arc::new(AtomicBool::new(false)),
             )
             .await?;
         preview

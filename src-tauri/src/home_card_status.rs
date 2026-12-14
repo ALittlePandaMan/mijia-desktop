@@ -26,6 +26,7 @@ pub struct StatusField {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusFormat {
+    pub binding: String,
     pub kind: String,
     pub label: String,
     pub options: Vec<StatusOption>,
@@ -35,6 +36,8 @@ pub struct StatusFormat {
     pub max: Option<f64>,
     pub integral: bool,
     pub percentage: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divisor: Option<f64>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct StatusOption {
@@ -61,6 +64,9 @@ pub(super) struct DisplayPlan {
     language: Value,
 }
 struct TextItem {
+    correction: Option<&'static crate::reading_units::Correction>,
+    unavailable: bool,
+    meter: Option<crate::energy::meter::Conversion>,
     item: Value,
     gate: CardPlan,
 }
@@ -153,7 +159,7 @@ fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) ->
             let mut battery=property.clone();
             battery.description="电量".into();battery.unit=Some("percentage".into());
             battery.access.retain(|value| value=="read");battery.value_range=Some(vec![0.,100.,1.]);
-            TextItem { item:Value::Null, gate:CardPlan { device:device.clone(),kind:"text",card_type:7,
+            TextItem { correction:None, unavailable:false, meter:None, item:Value::Null, gate:CardPlan { device:device.clone(),kind:"text",card_type:7,
                 primary:battery.clone(),target:battery,operations:vec![],dependencies:vec![],unresolved_dependency:false,
                 urn:panel.spec_type.clone().unwrap_or_default() } }
         }).into_iter().collect();
@@ -219,7 +225,14 @@ fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) ->
                     unresolved = true;
                 }
             }
+            let meter = crate::energy::meter::display(panel, &primary);
+            if meter.is_some() && (device.split_route.is_some() || device.control_service_id.is_some()) {
+                return None;
+            }
             Some(TextItem {
+                correction: crate::reading_units::correction(panel,&primary),
+                unavailable: matches!(meter, Some(None)),
+                meter: meter.flatten(),
                 item: bound.item,
                 gate: CardPlan {
                     device: device.clone(),
@@ -265,7 +278,12 @@ pub(super) async fn read(cloud: &Cloud, home:&str, plans: &[std::sync::Arc<Displ
         }
     }
     let mut controls = Values::new();
-    if !params.is_empty() { collect_rows(&mut controls, &seen, Ok(cloud.read_observed(home,params.clone()).await?))?; }
+    if !params.is_empty() {
+        let compatible = plans.iter().flat_map(|plan| plan.shortcut.iter().chain(plan.items.iter().map(|item| &item.gate)))
+            .flat_map(compatible_plan_reads).collect();
+        let rows = cloud.read_observed_card_controls(home, params.clone(), compatible).await?;
+        collect_rows(&mut controls, &seen, Ok(rows))?;
+    }
     for (did, params) in dispenser {
         collect_rows(&mut controls, &seen, cloud.read_dispenser(&did, params).await)?;
     }
@@ -275,7 +293,13 @@ pub(super) async fn read(cloud: &Cloud, home:&str, plans: &[std::sync::Arc<Displ
         let address=(id(&param["did"]), param["siid"].as_u64().unwrap_or(0) as u32, param["piid"].as_u64().unwrap_or(0) as u32);
         !controls.contains_key(&address) && !live_only.contains(&address)
     }).collect::<Vec<_>>();
-    if !missing.is_empty() { collect_rows(&mut statuses, &seen, cloud.read_cached(missing).await)?; }
+    if !missing.is_empty() {
+        let requested = missing.iter().filter_map(|p| Some((
+            id(&p["did"]), u32::try_from(p["siid"].as_u64()?).ok()?,
+            u32::try_from(p["piid"].as_u64()?).ok()?,
+        ))).collect();
+        collect_rows(&mut statuses, &requested, cloud.read_cached(missing).await)?;
+    }
     Ok(Readings { controls, statuses, live })
 }
 fn collect_rows(
@@ -288,16 +312,20 @@ fn collect_rows(
         Err(e) if e.kind == "authExpired" => return Err(e),
         Err(_) => return Ok(()),
     };
-    for row in rows.into_iter().filter(|r| r["code"] == 0) {
-        if let (Some(siid), Some(piid), Some(value)) = (
+    // Responses are untrusted. A second row, including an error, makes
+    // that address ambiguous. Cache rows cannot overwrite live observations.
+    let mut returned = HashSet::new();
+    for row in rows {
+        let (Some(siid), Some(piid)) = (
             row["siid"].as_u64().and_then(|v| u32::try_from(v).ok()),
             row["piid"].as_u64().and_then(|v| u32::try_from(v).ok()),
-            row.get("value").filter(|v| !v.is_null()),
-        ) {
-            let k = (id(&row["did"]), siid, piid);
-            if seen.contains(&k) {
-                values.insert(k, value.clone());
-            }
+        ) else { continue };
+        let k = (id(&row["did"]), siid, piid);
+        if !seen.contains(&k) { continue; }
+        if !returned.insert(k.clone()) {
+            values.remove(&k);
+        } else if row["code"] == 0 && !row["value"].is_null() {
+            values.insert(k, row["value"].clone());
         }
     }
     Ok(())
@@ -341,6 +369,7 @@ pub(super) fn field_id(p: &Property) -> String {
 }
 fn base_format(p: &Property, kind: &str, label: String) -> StatusFormat {
     StatusFormat {
+        binding: format!("{}:{}:{}",p.name,p.format,p.unit.as_deref().unwrap_or("")),
         kind: kind.into(),
         label,
         options: vec![],
@@ -350,6 +379,7 @@ fn base_format(p: &Property, kind: &str, label: String) -> StatusFormat {
         max: p.value_range.as_ref().and_then(|r| r.get(1)).copied(),
         integral: p.format.starts_with("uint") || p.format.starts_with("int"),
         percentage: false,
+        divisor: None,
     }
 }
 fn format_for(item: &TextItem, language: &Value) -> StatusFormat {
@@ -371,6 +401,7 @@ fn format_for(item: &TextItem, language: &Value) -> StatusFormat {
             label(item, language)
         },
     );
+    f.binding = format!("{}:{}:{}",item.gate.urn,f.binding,item.unavailable);
     if let Some(list) = &p.value_list {
         f.options = list
             .iter()
@@ -388,28 +419,23 @@ fn format_for(item: &TextItem, language: &Value) -> StatusFormat {
             })
             .collect();
     }
-    let unit = p
-        .unit
-        .as_deref()
-        .filter(|u| !u.is_empty() && *u != "none")
-        .unwrap_or_else(|| item.item["prop"]["prop_unit"].as_str().unwrap_or(""));
-    f.unit = match unit {
-        "celsius" => "℃",
-        "percentage" => "%",
-        "kelvin" => "K",
-        "arcdegrees" => "°",
-        "seconds" => "秒",
-        "minutes" => "分钟",
-        other => other,
-    }
-    .into();
-    f.percentage = p.name == "brightness"
-        && p.unit.as_deref() == Some("percentage")
-        && f.max.zip(f.min).is_some_and(|(max, min)| max > min);
+    f.unit = numeric_unit(item).into();
+    f.percentage = wide_brightness(p).is_some();
     f.precision = item.item["prop"]["format"]
         .as_str()
         .and_then(|f| f.strip_prefix("%.")?.strip_suffix('f')?.parse().ok())
         .filter(|v| *v <= 4);
+    if let Some(rule)=item.correction {
+        f.unit=rule.symbol.clone();
+        f.divisor=Some(1./rule.factor);
+        f.precision=(rule.symbol=="%").then_some(0);
+    }
+    if let Some(meter) = item.meter {
+        f.unit = meter.unit.into();
+        f.min = Some(f.min.unwrap_or(0.).max(0.));
+        f.precision = None;
+        f.divisor = Some(meter.divisor);
+    }
     f
 }
 fn status_gates(g: &CardPlan) -> Vec<StatusGate> {
@@ -491,7 +517,8 @@ fn describe_fields(plan: &DisplayPlan, readings: &Readings) -> Vec<StatusField> 
         if seen.insert(field_id(p)) {
             fields.push(StatusField {
                 id: field_id(p),
-                value: readings.statuses.get(&k).cloned(),
+                value: readings.statuses.get(&k).filter(|v| !item.unavailable &&
+                    (!(item.meter.is_some() || crate::reading_units::expected(p)) || numeric(item,v).is_some())).cloned(),
                 text: render_item(item, &plan.language, &readings.statuses).unwrap_or_default(),
                 writable: p.access.iter().any(|a| a == "write")
                     && !matches!(
@@ -585,7 +612,13 @@ fn render_item(item: &TextItem, language: &Value, values: &Values) -> Option<Str
         return None;
     }
     let p = &gate.primary;
-    let value = values.get(&key(&gate.device, p))?;
+    let observed = values.get(&key(&gate.device, p));
+    if item.unavailable || ((item.meter.is_some() || crate::reading_units::expected(p))
+        && observed.is_none_or(|v| numeric(item,v).is_none())) {
+        let name = label(item, language);
+        return Some(if name.is_empty() { "—".into() } else { format!("{name} —") });
+    }
+    let value = observed?;
     let text = if p.name == "current-position" && urn_name(&gate.urn) == Some("curtain") {
         let value = value.as_f64()?;
         if !(0.0..=100.0).contains(&value) {
@@ -631,7 +664,23 @@ fn render_item(item: &TextItem, language: &Value, values: &Values) -> Option<Str
         format!("{label} {text}")
     })
 }
+fn numeric_unit(item: &TextItem) -> &str {
+    let p = &item.gate.primary;
+    let unit = crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default());
+    if unit.is_empty() && !crate::reading_units::expected(p) {
+        return crate::reading_units::symbol(item.item["prop"]["prop_unit"].as_str().unwrap_or(""));
+    }
+    unit
+}
+
+fn wide_brightness(p: &Property) -> Option<(f64,f64)> {
+    let [min,max,_] = p.value_range.as_deref()? else { return None };
+    (p.name == "brightness" && crate::reading_units::symbol(p.unit.as_deref()?) == "%"
+        && *max > 100. && max > min).then_some((*min,*max))
+}
+
 fn numeric(item: &TextItem, value: &Value) -> Option<String> {
+    if item.unavailable { return None; }
     let p = &item.gate.primary;
     let mut number = value.as_f64()?;
     if !number.is_finite()
@@ -642,30 +691,23 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     {
         return None;
     }
-    let unit = p
-        .unit
-        .as_deref()
-        .filter(|u| !u.is_empty() && *u != "none")
-        .unwrap_or_else(|| item.item["prop"]["prop_unit"].as_str().unwrap_or(""));
-    let unit = match unit {
-        "celsius" => "℃",
-        "percentage" => "%",
-        "kelvin" => "K",
-        "arcdegrees" => "°",
-        "seconds" => "秒",
-        "minutes" => "分钟",
-        other => other,
-    };
-    if p.name == "brightness" && p.unit.as_deref() == Some("percentage") {
-        if let Some(range) = p
-            .value_range
-            .as_ref()
-            .filter(|r| r.len() >= 2 && r[1] > r[0])
-        {
-            number = (((number - range[0]) / (range[1] - range[0]) * 99.0) + 1.0)
-                .round()
-                .clamp(1.0, 100.0);
-        }
+    if let Some(rule)=item.correction {
+        return rule.convert(p,value).map(|n|format!("{n}{}",rule.symbol));
+    }
+    if let Some(meter) = item.meter {
+        if number < 0. || !crate::spec::valid_scalar(&p.format, value) { return None; }
+        number /= meter.divisor;
+        return number.is_finite().then(|| format!("{number}{}", meter.unit));
+    }
+    // MR01HL publishes a string but returns the connected count as a JSON integer.
+    let legacy_count = item.gate.device.model == "isa.router.mr01hl"
+        && p.name == "connected-device-number" && (p.siid,p.piid)==(2,3) && p.format=="string"
+        && value.as_u64().is_some_and(|count| count<=u16::MAX as u64);
+    if !legacy_count && !crate::reading_units::valid(p,value) { return None; }
+    let unit = numeric_unit(item);
+    if let Some((min, max)) = wide_brightness(p) {
+        let floor = if min > 0.0 { 1.0 } else { 0.0 };
+        number = (floor + (number - min) / (max - min) * (100.0 - floor)).round().clamp(floor, 100.0);
     }
     let precision = item.item["prop"]["format"]
         .as_str()
@@ -717,6 +759,27 @@ mod tests {
         let device:Device=serde_json::from_value(json!({"did":"fixture","model":"fixture.model","specType":format!("urn:miot-spec-v2:device:{category}:00000000:fixture:1"),"name":"fixture","online":true,"roomId":"r","roomName":"r"})).unwrap();
         crate::spec::parse_panel(&device,&json!({"type":device.spec_type,"services":[{"iid":2,"type":format!("urn:miot-spec-v2:service:{category}:00000000:fixture:1"),"description":category,"properties":properties}]})).unwrap()
     }
+    #[test]
+    fn metering_formats_a_caption_without_scaling_its_transport_value() {
+        let fixtures: Value = serde_json::from_str(include_str!("fixtures/outlet-power-models.json")).unwrap();
+        let instance = &fixtures.as_array().unwrap().iter().find(|r| r["model"] == "chuangmi.plug.212a01").unwrap()["instance"];
+        let mut panel = published(&instance.to_string(), "chuangmi.plug.212a01");
+        let device: Device = serde_json::from_value(json!({"did":panel.did,"model":panel.model,"name":"fixture",
+            "specType":panel.spec_type,"online":true,"roomId":"","roomName":""})).unwrap();
+        let primary = panel.services.iter().find(|s|s.siid==5).unwrap().properties.iter().find(|p|p.piid==6).unwrap().clone();
+        let meter = crate::energy::meter::display(&panel,&primary).unwrap().unwrap();
+        let item = TextItem { correction:None, unavailable:false, item:Value::Null, meter:Some(meter), gate:CardPlan {
+            device, kind:"text",card_type:7,primary:primary.clone(),target:primary.clone(),operations:vec![],
+            dependencies:vec![],unresolved_dependency:false,urn:panel.spec_type.clone().unwrap() } };
+        assert_eq!(numeric(&item,&json!(1600)).as_deref(), Some("16W"));
+        assert_eq!(numeric(&item,&json!(0)).as_deref(), Some("0W"));
+        assert_eq!(numeric(&item,&json!(-1)), None);
+        assert_eq!(numeric(&item,&json!(99999999)), None);
+        assert_eq!(format_for(&item,&Value::Null).divisor, Some(100.));
+        panel.services.iter_mut().find(|s|s.siid==5).unwrap().properties.push(primary.clone());
+        assert!(crate::energy::meter::display(&panel,&primary).unwrap().is_none());
+    }
+
     #[test]
     fn grouped_switch_caption_reports_relays_not_wireless_modes() {
         let p = simple(
@@ -879,8 +942,7 @@ mod tests {
             .text,
             "常温温度 25.0℃"
         );
-        assert!(describe(&plan, &readings(&plan, &[(6, 3, json!(95))]))
-            .is_none_or(|s| s.text.is_empty()));
+        assert_eq!(describe(&plan, &readings(&plan, &[(6,3,json!(95))])).unwrap().text,"常温温度 —");
     }
     #[test]
     fn router_zero_is_valid_and_bad_or_missing_values_are_omitted() {
@@ -960,7 +1022,21 @@ mod tests {
         );
     }
     #[test]
-    fn sensor_formats_multiple_readings_and_keeps_missing_fields_empty() {
+    fn true_percentage_brightness_and_raw_sensor_scales_remain_distinct() {
+        for (min,max,value,expected) in [(0,100,0,"0%"),(50,100,50,"50%"),(1,254,128,"51%")] {
+            let p=simple("light",json!([
+                {"iid":1,"type":"urn:miot-spec-v2:property:on:00000000:fixture:1","description":"On","format":"bool","access":["read","write"]},
+                property(2,"brightness","uint8","percentage",json!([min,max,1]))
+            ]));
+            let view=plan(p,Value::Null);
+            let item=view.items.iter().find(|i| i.gate.primary.name=="brightness").unwrap();
+            assert_eq!(numeric(item,&json!(value)).as_deref(),Some(expected));
+            assert_eq!(format_for(item,&Value::Null).percentage,max>100);
+        }
+    }
+
+    #[test]
+    fn sensor_formats_multiple_readings_and_marks_missing_fields() {
         let panel = simple(
             "temperature-humidity-sensor",
             json!([
@@ -988,7 +1064,7 @@ mod tests {
             describe(&plan, &readings(&plan, &[(2, 2, json!(67))]))
                 .unwrap()
                 .text,
-            "67%"
+            "— 67%"
         );
     }
     #[test]
@@ -1028,6 +1104,11 @@ mod tests {
         )
         .unwrap();
         assert!(values.is_empty());
+        collect_rows(&mut values,&seen,Ok(vec![
+            json!({"did":"fixture","siid":2,"piid":3,"code":0,"value":0}),
+            json!({"did":"fixture","siid":2,"piid":3,"code":0,"value":18}),
+        ])).unwrap();
+        assert!(values.is_empty());
         assert!(collect_rows(&mut values, &seen, Err(AppError::auth())).is_err());
     }
 
@@ -1062,11 +1143,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status.text, "0.0℃ 0%");
-        assert!(describe(
-            &plan,
-            &readings(&plan, &[(2, 1, json!(28.0)), (2, 2, json!(68))])
-        )
-        .is_none_or(|s| s.text.is_empty()));
+        assert_eq!(describe(&plan,&readings(&plan,&[(2,1,json!(28.0)),(2,2,json!(68))]))
+            .unwrap().text,"— —");
     }
 
     #[test]

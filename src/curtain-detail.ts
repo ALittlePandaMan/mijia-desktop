@@ -86,6 +86,13 @@ export function curtainJourney(journey:Property|undefined):number|undefined {
   if(journey?.unit==='seconds')return numericValue(journey);
 }
 
+export function curtainReportedTarget(bindings:ReturnType<typeof curtainBindings>,position:number|undefined,status:number|undefined):number|undefined {
+  const target=numericValue(bindings?.target);
+  if(status!==1&&status!==2)return target;
+  if(target!==undefined&&(position===undefined||(status===1?target>position:target<position)))return target;
+  return (bindings?.position??bindings?.target)?.valueRange?.[status===1?1:0];
+}
+
 export function curtainFeedback(bindings:{status?:Property;position?:Property},meaning:CurtainCommand) {
   const {status,position}=bindings;
   const state=matchingChoice(status,states[meaning]);

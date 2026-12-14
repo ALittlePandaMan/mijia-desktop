@@ -1,4 +1,6 @@
+import {durationMinutes} from './reading-units';
 import policy from './cooking-policy.json';
+import steamProfile from './fryer-steam-profile.json';
 import {detailProperty,detailPropertyAt,detailServices} from './appliance-details';
 import {capabilityCategory,validChoices,validRange} from './device-capabilities';
 import {deviceModeLabel} from './device-labels';
@@ -11,7 +13,7 @@ const fryerCategories=['air-fryer','multifunction-cooking-pot','electric-steamer
 type FryerCategory=typeof fryerCategories[number];
 export type CookingCategory='cooker'|'pressure-cooker'|'induction-cooker'|'juicer'|FryerCategory;
 export type CookingPhase='ready'|'cooking'|'warming'|'scheduled'|'paused';
-export interface CookingCommand{action:Action;inputs:Json[];kind:'start'|'stop'|'resume'|'pause'|'reserve';mode?:Json}
+export interface CookingCommand{action:Action;inputs:Json[];kind:'start'|'stop'|'resume'|'pause'|'reserve';mode?:Json;prepareMode?:Property;expectedMode?:Json}
 export type CookingView={mode:Json}|{task:true}|undefined;
 
 export function fryerStyleCategory(category:string|undefined):category is FryerCategory {
@@ -23,7 +25,7 @@ export function cookingCategory(type:string|null|undefined):CookingCategory|unde
   if(category==='cooker'||category==='pressure-cooker'||category==='induction-cooker'||category==='juicer'||fryerStyleCategory(category))return category;
 }
 
-export function standardCookingCategory(category:string|undefined):boolean {
+function standardCookingCategory(category:string|undefined):boolean {
   return fryerStyleCategory(category)||policy.programAppliances.includes(category??'');
 }
 
@@ -50,12 +52,15 @@ function actionFor(service:Service,name:string):Action|undefined {
   const matches=service.actions.filter(action=>action.name===name);
   const action=matches[0];
   if(matches.length===1&&action.siid===service.siid&&Number.isSafeInteger(action.aiid)&&action.aiid>0&&
-    !action.unsupportedReason&&service.actions.filter(a=>a.aiid===action.aiid).length===1)return action;
+    !action.unsupportedReason&&service.actions.filter(a=>a.aiid===action.aiid).length===1
+    && new Set(action.in).size===action.in.length && action.in.every(id=>Number.isSafeInteger(id)&&id>0
+      &&service.properties.filter(p=>p.piid===id).length===1
+      &&service.properties.some(p=>p.piid===id&&p.siid===service.siid&&!p.unsupportedReason)))return action;
 }
 
 function readyToHeat(panel:DevicePanel,service:Service):boolean {
   const guards:Record<string,readonly (boolean|string)[]>=policy.applianceInterlocks;
-  if(policy.programAppliances.includes(service.name)){
+  if(policy.programAppliances.includes(service.name)||service.name==='air-fryer'){
     for(const section of panel.services){
       for(const candidate of section.properties){
         const keyName=`${section.name}/${candidate.name}`;
@@ -147,6 +152,20 @@ interface CookingPanelView {
   start:(value:Json)=>CookingCommand|undefined;stop?:CookingCommand;resume?:CookingCommand;pause?:CookingCommand;
   programMinutes?:(value:Json)=>number|undefined;
   reservation?:CookingReservation;
+  fryerRecipe?:(value:Json)=>FryerRecipe|undefined;
+}
+
+export interface FryerRecipeSettings { minutes:number; temperature:number; keepWarm:boolean }
+interface FryerRecipe {
+  settings:FryerRecipeSettings;
+  temperatureRange?:[number,number,number];
+  timeLimit:(temperature:number)=>number;
+  supportsWarm:boolean;
+  reservationLimit?:number;
+  confirmation?:'water'|'rack';
+  available:boolean;
+  canRecheck:(settings:FryerRecipeSettings,delay:number)=>boolean;
+  command:(settings:FryerRecipeSettings,delay:number)=>CookingCommand|undefined;
 }
 
 interface CookingReservation {
@@ -160,8 +179,7 @@ interface CookingReservation {
 }
 
 function timeInMinutes(property:Property|undefined){
-  const value=numericValue(property);
-  if(value!=null&&Number.isFinite(value)&&value>=0)return property?.unit==='minutes'?value:property?.unit==='seconds'?value/60:undefined;
+  return durationMinutes(property,numericValue(property));
 }
 
 function setting(property:Property|undefined){
@@ -242,6 +260,78 @@ function recipeReservation(panel:DevicePanel,service:Service,mode:CookingMode,re
   }};
 }
 
+const steamInputs=[5,7,12,18,20,21,24,25];
+const steamSpecs:Readonly<Record<string,readonly unknown[]>>=steamProfile.specs;
+const steamRecipes:Readonly<Record<string,{minutes:number;temperature:number;temperatureRange:number[]|null;timeLimit:number}>>=steamProfile.recipes;
+export function steamFryerModel(panel:DevicePanel):boolean {
+  return panel.model==='xiaomi.fryer.st701'&&Object.hasOwn(steamSpecs,panel.specType??'');
+}
+
+export function steamFryerGuards(panel:DevicePanel):'ready'|'retry'|'blocked' {
+  if(!steamFryerModel(panel))return 'blocked';
+  const [siid,piid,name,keyName]=steamSpecs[panel.specType!];
+  const auth=detailServices(panel).find(s=>s.siid===siid&&s.name===name);
+  const extra=detailServices(panel).find(s=>s.siid===9&&s.name==='custom');
+  const authorized=auth&&detailProperty(auth,String(keyName)),localBusy=extra&&detailProperty(extra,'pot-switch');
+  const service=serviceFor(panel),fault=service&&detailProperty(service,'fault'),status=service&&detailProperty(service,'status');
+  if(!authorized||authorized.piid!==piid||authorized.format!=='bool'||localBusy?.piid!==9||localBusy.format!=='bool'||
+    service?.siid!==2||fault?.piid!==3||!validChoices(fault)||status?.piid!==2||!validChoices(status))return 'blocked';
+  let needsRead=false;
+  for(const field of [authorized,localBusy,fault,status]){
+    if(field.pending||!field.access.includes('read'))return 'blocked';
+    if(field.code===-704083036||field.code===-704220043||field.code===-704002000||field.code===-1||
+      field.code===0&&field.value==null){needsRead=true;continue;}
+    if(field.code!==0)return 'blocked';
+    if(field===status){
+      if(!choice(status))return 'blocked';
+    }else if(field===fault){
+      if(!['nofault','nofaults'].includes(key(choice(field)?.description??'')))return 'blocked';
+    }else if(field.value!==(field===authorized))return 'blocked';
+  }
+  return needsRead?'retry':'ready';
+}
+
+function steamRecipe(panel:DevicePanel,service:Service,value:Json,ready:boolean,retry:boolean):FryerRecipe|undefined {
+  if(!steamFryerModel(panel)||service.siid!==2||typeof value!=='number'||!Object.hasOwn(steamRecipes,String(value)))return;
+  const action=actionFor(service,'start-recipe-cook'),mode=detailProperty(service,'mode');
+  if(action?.aiid!==4||action.in.join()!==steamInputs.join()||mode?.piid!==4||!validChoices(mode)||!mode.valueList?.some(c=>c.value===value))return;
+  const inputs=steamInputs.map(id=>service.properties.find(p=>p.piid===id));
+  if(inputs.some(p=>!p||detailPropertyAt(service,p.piid,p.name)!==p))return;
+  const available=ready;
+  const recipe=steamRecipes[String(value)],temperatureRange=recipe.temperatureRange as [number,number,number]|null;
+  const timeLimit=(temperature:number)=>value===1&&temperature<=80?1440:recipe.timeLimit;
+  const supportsWarm=value<=31||value===37||value===41;
+  const reservationLimit=supportsWarm?steamProfile.reservationLimit:undefined;
+  const argumentsFor=(settings:FryerRecipeSettings,delay:number)=>{
+      const {minutes,temperature,keepWarm}=settings;
+      const [min,max,step]=temperatureRange??[recipe.temperature,recipe.temperature,1];
+      if(!Number.isInteger(minutes)||minutes<1||minutes>timeLimit(temperature)
+        ||value>=43&&minutes!==recipe.minutes||temperature<min||temperature>max||(temperature-min)%step!==0
+        ||keepWarm&&!supportsWarm||!Number.isInteger(delay)||delay<0||delay!==0&&(!reservationLimit||delay<=minutes||delay>reservationLimit))return;
+      const values=[minutes,temperature,`M${value}`,keepWarm,delay,500,value===2?0:1,value===41?1:0];
+      if(!inputs.every((field,index)=>field&&argument(field,values[index])))return;
+      return values;
+  };
+  return {
+    settings:{minutes:recipe.minutes,temperature:recipe.temperature,keepWarm:supportsWarm},
+    temperatureRange:temperatureRange??undefined,timeLimit,supportsWarm,reservationLimit,
+    confirmation:steamProfile.waterCheck.includes(value)?'water':steamProfile.rackCheck.includes(value)?'rack':undefined,available,
+    canRecheck:(settings,delay)=>retry&&!!argumentsFor(settings,delay),
+    command:(settings,delay)=>{
+      const values=available&&argumentsFor(settings,delay);
+      if(!values)return;
+      return {kind:delay?'reserve':'start',action,inputs:values,mode:value};
+    },
+  };
+}
+
+export function steamFryerRequest(inputs:Json[]):{mode:number;settings:FryerRecipeSettings;delay:number}|undefined {
+  const [minutes,temperature,id,keepWarm,delay]=inputs;
+  if(typeof id!=='string'||!/^M[1-9][0-9]?$/.test(id)||typeof minutes!=='number'||typeof temperature!=='number'
+    ||typeof keepWarm!=='boolean'||typeof delay!=='number')return;
+  return {mode:Number(id.slice(1)),settings:{minutes,temperature,keepWarm},delay};
+}
+
 function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView {
   const get=(name:string)=>detailProperty(service,name);
   const appliance=policy.programAppliances.includes(service.name);
@@ -268,16 +358,18 @@ function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView 
   const reportedMode=choice(mode);
   const selected=mode?modes.find(item=>item.value===reportedMode?.value):undefined;
   const status=get('status'),temperatureReading=get('temperature'),remainingReading=get('left-time');
-  const phase=cookingPhase(choice(status),service.name);
+  const steam=steamFryerModel(panel),guards=steam?steamFryerGuards(panel):'ready',remoteAllowed=guards==='ready';
+  const phase=steam&&status?.piid===2&&status.code===0&&key(choice(status)?.description??'')==='off'
+    ?'ready':cookingPhase(choice(status),service.name);
   const active=phase!==undefined&&phase!=='ready';
   const power=appliance?powerSwitchBinding(get('on')):undefined;
-  const canHeat=(phase==='ready'||phase==='paused')&&(!appliance||status?.code===0)&&readyToHeat(panel,service)
+  const canHeat=remoteAllowed&&(phase==='ready'||phase==='paused')&&(!appliance||status?.code===0)&&readyToHeat(panel,service)
     &&(!power||isReadableValue(power.property)&&power.property.value===(power.values?.[1]??true));
   const statusOption=choice(status);
   const resumeNeedsDevice=appliance&&!!statusOption&&[statusOption.description,statusOption.localizedDescription].some(label=>
     label!=null&&policy.localResumeOnly.includes(key(label)));
   const action=(kind:CookingCommand['kind'],name:string,allowed:boolean)=>{
-    const binding=allowed&&actionFor(service,name);
+    const binding=remoteAllowed&&allowed&&actionFor(service,name);
     return binding&&binding.in.length===0?{kind,action:binding,inputs:[]}:undefined;
   };
   const args=[mode,temperature,time,setting(get('heat-level'))].filter((field):field is Property=>!!field&&field.siid===service.siid);
@@ -285,11 +377,16 @@ function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView 
   const takesMode=!!start&&mode?.siid===service.siid&&start.in.includes(mode.piid);
   return {modes,phase,active,selected,remaining:timeInMinutes(get('left-time')),total:timeInMinutes(duration),
     power,status,temperatureReading,remainingReading,hasStart,modeInput:hasStart&&takesMode,
+    fryerRecipe:steam?value=>steamRecipe(panel,service,value,phase==='ready'&&canHeat,
+      guards==='retry'&&(phase==='ready'||phase===undefined&&!isReadableValue(status))):undefined,
     temperature:get('temperature')?.unit==='celsius'?numericValue(get('temperature')):undefined,modeSetting,target:temperature,duration:time,
     warm:warm?.format==='bool'&&warm.access.includes('write')&&!warm.valueList&&!warm.valueRange?warm:undefined,
     start:value=>{
       if(phase!=='ready'||!canHeat||!hasStart||!modes.some(item=>item.value===value))return;
-      if(mode&&named.length&&!takesMode&&selected?.value!==value)return;
+      const expectedMode=service.name==='air-fryer'&&mode&&named.length&&!takesMode?value:undefined;
+      const prepareMode=expectedMode!==undefined&&selected?.value!==value?modeSetting:undefined;
+      if(mode&&named.length&&!takesMode&&selected?.value!==value
+        &&(!prepareMode||!isReadableValue(prepareMode)||prepareMode.code!==0))return;
       const inputs:Json[]=[];
       for(const id of start.in){
         const field=args.find(property=>property.piid===id);
@@ -298,7 +395,7 @@ function standardFryerPanel(panel:DevicePanel,service:Service):CookingPanelView 
         if(!argument(field,chosen))return;
         inputs.push(chosen);
       }
-      return {kind:'start',action:start,inputs,mode:value};
+      return {kind:'start',action:start,inputs,mode:value,prepareMode,expectedMode};
     },
     stop:action('stop','cancel-cooking',active),pause:action('pause','pause',phase==='cooking'),
     resume:action('resume','resume-cook',phase==='paused'&&canHeat&&!resumeNeedsDevice),
@@ -355,6 +452,12 @@ export function cookingPanel(panel:DevicePanel|undefined):CookingPanelView|undef
 export function cookingCommandAllowed(panel:DevicePanel,command:CookingCommand):boolean {
   const state=cookingPanel(panel);
   if(!state)return false;
+  if(steamFryerModel(panel)&&(command.kind==='start'||command.kind==='reserve')&&command.action.name==='start-recipe-cook'){
+    const input=steamFryerRequest(command.inputs);
+    const expected=input&&state.fryerRecipe?.(input.mode)?.command(input.settings,input.delay);
+    return expected?.kind===command.kind&&expected.action.siid===command.action.siid&&expected.action.aiid===command.action.aiid
+      &&JSON.stringify(expected.inputs)===JSON.stringify(command.inputs);
+  }
   if(command.kind==='reserve'){
     const booking=state.reservation,minutes=cookingReservationMinutes(command.inputs[0]);
     if(!booking||minutes===undefined)return false;

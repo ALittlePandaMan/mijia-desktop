@@ -3,7 +3,6 @@ use crate::{
     cloud::Cloud,
     error::{AppError, CameraStage, Result},
     models::{DevicePanel, Property, Service},
-    spec,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -90,43 +89,263 @@ pub fn snapshot(panel: &DevicePanel, read_only: bool, online: bool) -> Snapshot 
         reason: reason.map(str::to_owned),
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PrivacyState {
+    Allowed,
+    Blocked,
+    Unknown,
+}
+
+
+#[derive(Default)]
+pub(crate) struct PrivacyGate(std::sync::Mutex<GateState>);
+
+#[derive(Default)]
+struct GateState {
+    revision: u64,
+    blocked: bool,
+    readers: Vec<std::sync::Weak<std::sync::atomic::AtomicBool>>,
+}
+
+impl PrivacyGate {
+    pub(crate) fn revision(&self) -> Result<u64> {
+        Ok(self.0.lock().map_err(|_| AppError::stale())?.revision)
+    }
+
+    pub(crate) fn observe(&self, observed: PrivacyState, revision: u64) -> Result<(PrivacyState, u64)> {
+        use std::sync::atomic::Ordering;
+        let mut gate = self.0.lock().map_err(|_| AppError::stale())?;
+        if observed != PrivacyState::Blocked && revision != gate.revision {
+            return Err(if gate.blocked { blocked() } else { AppError::stale() });
+        }
+        if observed == PrivacyState::Blocked && !gate.blocked {
+            gate.blocked = true;
+            gate.revision = gate.revision.wrapping_add(1);
+            for reader in gate.readers.drain(..).filter_map(|reader| reader.upgrade()) {
+                reader.store(true, Ordering::Release);
+            }
+        } else if observed == PrivacyState::Allowed && gate.blocked && revision == gate.revision {
+            gate.blocked = false;
+            gate.revision = gate.revision.wrapping_add(1);
+        }
+        let effective = if gate.blocked { PrivacyState::Blocked } else { observed };
+        Ok((effective, gate.revision))
+    }
+
+    pub(crate) fn check(&self, revision: u64) -> Result<()> {
+        let gate = self.0.lock().map_err(|_| AppError::stale())?;
+        if gate.blocked {
+            return Err(blocked());
+        }
+        if revision != gate.revision {
+            return Err(AppError::stale());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn watch(&self, revision: u64, worker_stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+        let mut gate = self.0.lock().map_err(|_| AppError::stale())?;
+        if gate.blocked {
+            return Err(blocked());
+        }
+        if revision != gate.revision {
+            return Err(AppError::stale());
+        }
+        gate.readers.retain(|reader| reader.strong_count() != 0);
+        gate.readers.push(std::sync::Arc::downgrade(worker_stop));
+        Ok(())
+    }
+}
+
+fn blocked() -> AppError {
+    AppError::new("cameraOff", "摄像机休眠中", false)
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlaybackIntent {
+    pub(crate) manual: bool,
+}
+
+pub(crate) struct Reading {
+    pub(crate) privacy: PrivacyState,
+    pub(crate) prior: Option<AppError>,
+    pub(crate) snapshot: Snapshot,
+}
+
+pub(crate) fn power_error() -> AppError {
+    super::at_stage(AppError::new(
+        "cameraStateUnknown",
+        "暂时无法读取摄像机休眠状态。",
+        true,
+    ), CameraStage::Power)
+}
+
+pub(crate) fn allow_playback(
+    privacy: PrivacyState, prior: Option<&AppError>, intent: PlaybackIntent,
+) -> Result<()> {
+    match privacy {
+        PrivacyState::Allowed => Ok(()),
+        PrivacyState::Blocked => Err(blocked()),
+        PrivacyState::Unknown if intent.manual => Ok(()),
+        PrivacyState::Unknown => {
+            let mut error = prior.cloned().unwrap_or_else(power_error);
+            error.kind = "cameraPrivacyUnknown".into();
+            // This path may be retried by an explicit viewer action only.
+            error.retryable = true;
+            Err(error)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PrivacySignal<'a> {
+    property: &'a Property,
+    allowed: bool,
+}
+
+fn bindings(panel: &DevicePanel) -> Vec<PrivacySignal<'_>> {
+    let mut signals = Vec::new();
+    if let Some(on) = binding(panel) {
+        signals.push(PrivacySignal { property: on, allowed: true });
+    }
+    // These names have opposite polarity. Only the named camera privacy
+    // services and the global camera control descriptor can authorize live view.
+    let global = global_service(panel);
+    for service in &panel.services {
+        if !matches!(service.name.as_str(), "camera-privacy" | "privacy-mode")
+            && !global.is_some_and(|camera| std::ptr::eq(camera, service))
+        {
+            continue;
+        }
+        signals.extend(service.properties.iter().filter_map(|property| {
+            let allowed = match property.name.as_str() {
+                "privacy-mode" => false,
+                "live-switch" => true,
+                _ => return None,
+            };
+            Some(PrivacySignal { property, allowed })
+        }));
+    }
+    signals
+}
+
+/// A one-property request must return exactly its matching row.
+pub(crate) fn read_value<'a>(panel: &DevicePanel, property: &Property, rows: &'a [Value]) -> Result<&'a Value> {
+    let [row] = rows else { return Err(power_error()) };
+    if crate::models::id(&row["did"]) != panel.control_did()
+        || row["siid"].as_u64() != Some(u64::from(property.siid))
+        || row["piid"].as_u64() != Some(u64::from(property.piid))
+    {
+        return Err(power_error());
+    }
+    match row["code"].as_i64() {
+        Some(0) => row.get("value").filter(|v| !v.is_null()).ok_or_else(power_error),
+        Some(code) => {
+            let mut error = AppError::device(code);
+            error.cloud_business_code = Some(code);
+            Err(super::at_stage(error, CameraStage::Power))
+        }
+        None => Err(power_error()),
+    }
+}
+
+// MIoT "operation timeout" can occur on either the property row or the RPC.
+// It says nothing about the value of the camera's privacy switch.
+const PROPERTY_TIMEOUT: i64 = -704083036;
+
+fn read_timed_out(error: &AppError) -> bool {
+    matches!(error.kind.as_str(), "deviceError" | "cloud")
+        && error.cloud_business_code == Some(PROPERTY_TIMEOUT)
+}
+
+fn is_unknown_read(error: &AppError) -> bool {
+    matches!(error.kind.as_str(), "network" | "protocol" | "cameraStateUnknown" | "unsupported")
+        || error.kind == "cloud" && error.cloud_business_code == Some(-6)
+        || read_timed_out(error)
+}
+
+async fn read_signal(cloud: &Cloud, panel: &DevicePanel, property: &Property) -> Result<bool> {
+    let rows = cloud.read_panel_property(panel, property.siid, property.piid).await
+        .map_err(|error| super::at_stage(error, CameraStage::Power))?;
+    read_value(panel, property, &rows)?.as_bool().ok_or_else(power_error)
+}
+
+pub(crate) async fn inspect(
+    cloud: &Cloud,
+    panel: &DevicePanel,
+    read_only: bool,
+    online: bool,
+) -> Result<Reading> {
+    let mut view = snapshot(panel, read_only, online);
+    // The specification may contain cached data, which cannot authorize an opening.
+    view.awake = None;
+    let mut privacy = PrivacyState::Unknown;
+    let mut prior = None;
+    let mut retried = false;
+    if online {
+        let signals = bindings(panel);
+        if !signals.is_empty() {
+            privacy = PrivacyState::Allowed;
+        }
+        for signal in signals {
+            let property = signal.property;
+            let value = if property.format == "bool"
+                && property.access.iter().any(|access| access == "read")
+                && property.unsupported_reason.is_none()
+            {
+                match read_signal(cloud, panel, property).await {
+                    Err(error) if !retried && read_timed_out(&error) => {
+                        // One fresh read per inspection, never a write, wake or cached value.
+                        retried = true;
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            Box::pin(read_signal(cloud, panel, property)),
+                        ).await.unwrap_or(Err(error))
+                    }
+                    result => result,
+                }
+            } else {
+                Err(power_error())
+            };
+            match value {
+                Ok(value) => {
+                    if property.name == "on" {
+                        view.awake = Some(value);
+                    }
+                    if value != signal.allowed {
+                        privacy = PrivacyState::Blocked;
+                        break;
+                    }
+                }
+                Err(error) if is_unknown_read(&error) => {
+                    privacy = PrivacyState::Unknown;
+                    prior.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if view.awake.is_some() && view.writable {
+        view.reason = None;
+    }
+    Ok(Reading { privacy, prior, snapshot: view })
+}
+
+#[cfg(test)]
 pub async fn read(
     cloud: &Cloud,
     panel: &DevicePanel,
     read_only: bool,
     online: bool,
 ) -> Result<Snapshot> {
-    let Some(p) = binding(panel) else {
-        return Ok(snapshot(panel, read_only, online));
-    };
-    if !online {
-        return Ok(snapshot(panel, read_only, false));
+    let reading = inspect(cloud, panel, read_only, online).await?;
+    if let Some(error) = reading.prior {
+        return Err(error);
     }
-    let mut actual = panel.clone();
-    let rows = cloud.read_panel_property(panel, p.siid, p.piid).await
-        .map_err(|error| super::at_stage(error, CameraStage::Power))?;
-    spec::apply_property_read(&mut actual, &rows, p.siid, p.piid);
-    let mut state = snapshot(&actual, read_only, true);
-    // A stale negative cloud read must not turn a working picture into sleep.
-    // Confirm a negative result independently; neither read writes the device.
-    if state.awake == Some(false) {
-        let rows = cloud.read_panel_property(panel, p.siid, p.piid).await
-            .map_err(|error| super::at_stage(error, CameraStage::Power))?;
-        spec::apply_property_read(&mut actual, &rows, p.siid, p.piid);
-        state = snapshot(&actual, read_only, true);
-    }
-    if state.awake.is_none() {
-        return Err(super::at_stage(AppError::new(
-            "cameraStateUnknown",
-            "暂时无法读取摄像机休眠状态。",
-            true,
-        ), CameraStage::Power));
-    }
-    Ok(state)
+    Ok(reading.snapshot)
 }
-
 /// Bounded local command history contains no credentials, addresses or media.
-pub fn record(model: &str, did: &str, awake: bool, outcome: &str) {
+pub fn record(model: &str, awake: bool, outcome: &str) {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Ok(_guard) = LOCK.lock() else {
         return;
@@ -143,12 +362,12 @@ pub fn record(model: &str, did: &str, awake: bool, outcome: &str) {
         .and_then(|_| std::fs::read(&path).ok())
         .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
         .unwrap_or_default();
-    let digest = ring::digest::digest(&ring::digest::SHA256, did.as_bytes());
-    let device = digest.as_ref()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    rows.push(serde_json::json!({"time":crate::models::epoch_secs(),"model":model,"device":device,"awake":awake,"source":"property_write","outcome":outcome}));
+    for row in &mut rows {
+        if let Some(row) = row.as_object_mut() {
+            row.remove("device");
+        }
+    }
+    rows.push(serde_json::json!({"time":crate::models::epoch_secs(),"model":model,"awake":awake,"source":"property_write","outcome":outcome}));
     if rows.len() > 64 {
         rows.drain(..rows.len() - 64);
     }
@@ -157,5 +376,130 @@ pub fn record(model: &str, did: &str, awake: bool, outcome: &str) {
     }
     if let Ok(bytes) = serde_json::to_vec(&rows) {
         let _ = std::fs::write(path, bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::tests::fixture_cloud;
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    fn panel() -> DevicePanel {
+        serde_json::from_value(json!({
+            "did":"fixture-device","model":"fixture.camera.power","name":"fixture",
+            "services":[{"siid":2,"name":"camera-control","description":"Camera Control",
+                "properties":[
+                    {"siid":2,"piid":1,"name":"on","description":"","format":"bool","access":["read"]},
+                    {"siid":2,"piid":2,"name":"privacy-mode","description":"","format":"bool","access":["read"]}
+                ],"actions":[]
+            }]
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_power_timeout_rechecks_only_the_matching_property_once() {
+        for (code, awake, privacy) in [
+            (0, Some(true), PrivacyState::Allowed),
+            (0, Some(false), PrivacyState::Blocked),
+            (PROPERTY_TIMEOUT, None, PrivacyState::Unknown),
+        ] {
+            let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = tries.clone();
+            let cloud = fixture_cloud(move |path, data| {
+                assert_eq!(path, "/miotspec/prop/get");
+                let data = data.unwrap();
+                assert_eq!(data["params"].as_array().unwrap().len(), 1);
+                let piid = &data["params"][0]["piid"];
+                if *piid == 2 {
+                    return Ok(json!([{"did":"fixture-device","siid":2,"piid":2,"code":0,"value":false}]));
+                }
+                let first = seen.fetch_add(1, Ordering::Relaxed) == 0;
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":1,
+                    "code":if first { PROPERTY_TIMEOUT } else { code }, "value":awake.unwrap_or(true)}]))
+            });
+            let reading = inspect(&cloud, &panel(), false, true).await.unwrap();
+            assert_eq!(tries.load(Ordering::Relaxed), 2);
+            assert_eq!(reading.snapshot.awake, awake);
+            assert_eq!(reading.privacy, privacy);
+            if awake.is_none() {
+                let prior = reading.prior.as_ref();
+                assert_eq!(prior.unwrap().camera_diagnostic.as_ref().unwrap().business_code, Some(PROPERTY_TIMEOUT));
+                assert!(allow_playback(privacy, prior, PlaybackIntent { manual: true }).is_ok());
+                assert!(allow_playback(privacy, prior, PlaybackIntent::default()).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn power_timeout_does_not_hide_a_lock_or_retry_a_denial() {
+        let cloud = fixture_cloud(|path, data| {
+            assert_eq!(path, "/miotspec/prop/get");
+            if data.unwrap()["params"][0]["piid"] == 1 {
+                return Err(AppError::cloud_rejected(PROPERTY_TIMEOUT));
+            }
+            Ok(json!([{"did":"fixture-device","siid":2,"piid":2,"code":0,"value":true}]))
+        });
+        assert_eq!(inspect(&cloud, &panel(), false, true).await.unwrap().privacy, PrivacyState::Blocked);
+        let seen = Arc::new(AtomicBool::new(false));
+        let cloud = fixture_cloud(move |_, _| {
+            assert!(!seen.swap(true, Ordering::Relaxed));
+            Ok(json!([{"did":"fixture-device","siid":2,"piid":1,"code":-704010000}]))
+        });
+        assert_eq!(inspect(&cloud, &panel(), false, true).await.err().unwrap().kind, "permissionDenied");
+    }
+
+    #[tokio::test]
+    async fn authoritative_privacy_can_block_even_if_the_main_switch_is_on() {
+        let panel = panel();
+        let cloud = fixture_cloud(|path, data| {
+            assert_eq!(path, "/miotspec/prop/get");
+            let piid = data.unwrap()["params"][0]["piid"].as_u64().unwrap();
+            Ok(json!([{"did":"fixture-device","siid":2,"piid":piid,"code":0,"value":true}]))
+        });
+        let reading = inspect(&cloud, &panel, false, true).await.unwrap();
+        assert_eq!(reading.privacy, PrivacyState::Blocked);
+        assert_eq!(reading.snapshot.awake, Some(true));
+        assert!(allow_playback(reading.privacy, None, PlaybackIntent { manual: true }).is_err());
+    }
+
+    #[test]
+    fn wrong_identity_code_and_duplicate_rows_do_not_supply_a_property() {
+        let panel = panel();
+        let property = binding(&panel).unwrap();
+        let good = json!({"did":"fixture-device","siid":2,"piid":1,"code":0,"value":true});
+        assert_eq!(read_value(&panel, property, &[good.clone()]).unwrap(), &json!(true));
+        for (key, bad) in [("did", json!("another-device")), ("siid", json!(8)), ("piid", json!(8)),
+            ("code", json!(-704010000)), ("value", Value::Null)] {
+            let mut row = good.clone();
+            row[key] = bad;
+            assert!(read_value(&panel, property, &[row]).is_err());
+        }
+        assert!(read_value(&panel, property, &[good.clone(), good]).is_err());
+        assert!(read_value(&panel, property, &[]).is_err());
+    }
+
+    #[test]
+    fn unknown_requires_explicit_view_intent_and_cannot_clear_a_confirmed_lock() {
+        let gate = PrivacyGate::default();
+        let before = gate.revision().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        gate.watch(before, &stop).unwrap();
+        let manual = PlaybackIntent { manual: true };
+        assert!(allow_playback(PrivacyState::Unknown, None, manual).is_ok());
+        assert!(allow_playback(PrivacyState::Unknown, None, PlaybackIntent::default()).is_err());
+
+        let (_, blocked) = gate.observe(PrivacyState::Blocked, before).unwrap();
+        assert!(stop.load(Ordering::Acquire));
+        assert!(gate.check(before).is_err());
+        assert!(gate.observe(PrivacyState::Allowed, before).is_err());
+        assert_eq!(gate.observe(PrivacyState::Unknown, blocked).unwrap().0, PrivacyState::Blocked);
+        let (_, current) = gate.observe(PrivacyState::Allowed, blocked).unwrap();
+        assert!(gate.check(current).is_ok());
+        assert!(gate.observe(PrivacyState::Allowed, before).is_err());
     }
 }

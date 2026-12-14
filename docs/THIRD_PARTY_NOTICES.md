@@ -25,7 +25,7 @@ MCHOSE HUB 插件标识使用 M HUB 1.0.0 自带的 `resources/icon.ico` 中原�
 认证和 MIoT 协议由 Rust 编写，开发中参考公开实现核对协议，不是隔离式 clean-room 开发：
 
 - Xiaomi-cloud-tokens-extractor，MIT，固定提交 `c4db715dace9806e905153c2977608873e8ab7c9`，参考二维码、STS 和 RC4 云信封；许可见 `licenses/references/xiaomi-cloud-tokens-extractor/`。
-- go2rtc，MIT，固定提交 `7c05066c90ab6ad1fccb506d5f0408aa31ebe60f`，参考签名顺序、认证及摄像机协议；许可见 `licenses/references/go2rtc/` 和 `licenses/camera/`。
+- go2rtc，MIT，固定提交 `7c05066c90ab6ad1fccb506d5f0408aa31ebe60f`，参考签名顺序、认证及摄像机协议。MISS/TUTK 会话和封装另参考 go2rtc v1.10.0；许可见 `licenses/references/go2rtc/` 和 `licenses/camera/`。
 - hass-xiaomi-miot，Apache-2.0，固定提交 `f78158257e19a21902adaf6bcc8440c3ba172a91`，参考家庭设备查询和 MIoT 接口；许可见 `licenses/references/hass-xiaomi-miot/`。该固定版本没有独立 NOTICE。
 - 摄像机 CS2/MISS 还参考 MIT 的 Xiaomi Camera Viewer；许可见 `licenses/camera/`。不分发 Go 或 Java 运行时。
 

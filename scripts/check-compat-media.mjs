@@ -105,7 +105,226 @@ try{
   await client.evaluate('compatFixture.stale()');await until(client,'compatFixture.state.leases===0');await check(`${render} stale context releases the failed surface and its last frame`,'compatFixture.errors.length===1&&!compatFixture.state.canvas&&compatFixture.state.ready===0');
   await check(`${render} cloud playback falls back when play rejects after metadata and produces a software frame`,'compatFixture.cloudFallback()');
   if(!render){
+   await check('an off-LAN camera starts one video-only preview with no extra action', 'compatFixture.automaticRemotePreview(false)');
+   await check('an unsuccessful off-LAN preview shows only the reason and sanitized diagnostic', 'compatFixture.automaticRemotePreview(true)');
+   await check('an incompatible v3 offer shows the negotiated protocol and diagnostic without a reconnect loop', "compatFixture.automaticRemotePreview('unsupported')");
    await check('monitor errors preserve their stage without showing raw backend data', 'compatFixture.cameraFailureStages()');
+   await check('diagnostic preview shows whitelisted stages and closes cleanly', "(async()=>{const {cameraReport}=await import('/src/camera-diagnostic.ts');const {previewCameraReport}=await import('/src/ui/camera-diagnostic-dialog.ts');const report=await cameraReport({device:'browser-fixture-private'},{timings:{requested:0},error:{kind:'videoCloudRejected',message:'fixture-secret',retryable:false,cameraDiagnostic:{stage:'negotiation',businessCode:-6},cameraPriorDiagnostic:{stage:'power',businessCode:-6}}});const close=previewCameraReport(JSON.stringify(report,null,2),report.summary,document.body);const dialog=document.querySelector('.camera-diagnostic-dialog');const visible=dialog.open&&dialog.textContent.includes('视频协商被拒绝（代码 -6）')&&dialog.textContent.includes('prior_error')&&!dialog.textContent.includes('fixture-secret')&&!dialog.textContent.includes('browser-fixture-private');await new Promise(resolve=>{dialog.addEventListener('close',resolve,{once:true});close();});return visible&&!document.querySelector('.camera-diagnostic-dialog');})()");
+   await check('TUTK status distinguishes the device generation and preserves the safe route', "(async()=>{const {cameraReport}=await import('/src/camera-diagnostic.ts');const {previewCameraReport}=await import('/src/ui/camera-diagnostic-dialog.ts');const report=await cameraReport({device:'fixture-private-camera'},{timings:{requested:0},evidence:{transport:'udp',protocolId:1,tutkVersion:16,route:'lan',sameSubnet:true,uid:'fixture-private-uid'},error:{kind:'videoProtocolUnsupported',retryable:false,cameraDiagnostic:{stage:'transport',protocolId:1,tutkVersion:16}}});const close=previewCameraReport(JSON.stringify(report,null,2),report.summary,document.body);const dialog=document.querySelector('.camera-diagnostic-dialog');const passed=dialog.open&&dialog.textContent.includes('TUTK/16')&&dialog.textContent.includes('same_subnet')&&report.negotiation.returned_vendor===1&&!dialog.textContent.includes('fixture-private');await new Promise(resolve=>{dialog.addEventListener('close',resolve,{once:true});close();});return passed;})()");
+   await check('CS2 reports the chosen route and decoder separately without exposing network details',`(async()=>{
+    const {CameraAttempt,cameraReport}=await import('/src/camera-diagnostic.ts');
+    const attempt=new CameraAttempt();
+    attempt.begin();attempt.mark('authenticated');
+    attempt.observeTransport({protocolId:4,transport:'udp',route:'relay',lanStatus:'offSubnet',ip:'192.0.2.17'});
+    attempt.mark('firstMedia');attempt.format('hevc');
+    attempt.playback.enter('system',1);attempt.playback.enter('opening',2);
+    attempt.playback.settled('system',1,true,true);
+    attempt.playback.worker('started');attempt.playback.worker('input');
+    attempt.playback.enter('software',2);attempt.playback.enter('failed',2);
+    attempt.decoderFailure('software','decodeFailed');
+    attempt.fail({kind:'videoDecode',message:'fixture-secret',retryable:true});
+    const report=await attempt.document({did:'fixture-secret',homeId:'fixture-secret'});
+    const malformed=await cameraReport({},{timings:{},decodeStage:'fixture-secret',
+     evidence:{protocolId:4,transport:'udp',route:'lan',lanStatus:'fixture-secret'}});
+    return report.transport?.route==='relay'&&report.transport.lan_status==='offSubnet'
+     &&report.media.decoder==='software'&&report.media.decode_stage==='decodeFailed'
+     &&report.media.playback.mode==='failed'&&report.media.playback.last_ignored_play.returned_in==='opening'
+     &&report.media.playback.ffmpeg_input&&!report.media.playback.ffmpeg_frame&&!report.media.playback.frame_presented
+     &&!JSON.stringify([report,malformed]).includes('fixture-secret')&&!JSON.stringify(report).includes('192.0.2.17');
+   })()`);
+   await check('distinct HD remains selectable in detail and monitor after same-size low frames',`(async()=>{
+    const {cameraMediaProfile}=await import('/src/camera-profiles.ts');
+    const {renderMonitorQuality,renderCameraQualityDialog}=await import('/src/ui/camera-control-view.ts');
+    const low={width:640,height:360},sizes={sd:low,hd:low};
+    for(const [model,wire] of [['mijia.camera.v3',2],['chuangmi.camera.ipc019',2],['chuangmi.camera.72ac1',3]]){
+     const qualities=cameraMediaProfile(model,true).qualities.map(q=>({id:q.id,label:q.label,wireValue:q.value}));
+     for(const render of [renderMonitorQuality,renderCameraQualityDialog]){
+      const host=document.createElement('div');
+      const selected=[];
+      const select=id=>selected.push(qualities.find(q=>q.id===id)?.wireValue);
+      render(host,qualities,'sd',select,sizes);
+      const buttons=[...host.querySelectorAll('[data-quality]')];
+      if(buttons.map(b=>b.textContent).join('')!=='高清流畅自动'||!buttons[1].matches('[aria-checked=true]'))return false;
+      buttons[0].click();
+      if(selected.length!==1||selected[0]!==wire)return false;
+      render(host,qualities,'hd',select,sizes);
+      if(!host.querySelector('[data-quality=hd][aria-checked=true]'))return false;
+     }
+    }
+    return true;
+   })()`);
+   await check('Legacy diagnostics record protocol, credentials mode and bounded transport evidence',`(async()=>{
+    const {cameraReport}=await import('/src/camera-diagnostic.ts');
+    const {normalizeError}=await import('/src/logic.ts');
+    const secret={pwd:'test-legacy-password',peer:'test-legacy-uid',ip:'203.0.113.29',auth:'test-legacy-key'};
+    const error=normalizeError({kind:'videoLegacyUnsupported',message:secret.pwd,retryable:false,
+     cameraDiagnostic:{stage:'transport',protocolId:1,tutkVersion:18,legacyMode:'password',...secret,
+      network:{transport:'udp',route:'punch',phase:'handshake',remoteEligibility:'eligible',...secret}},
+     cameraPriorDiagnostic:{stage:'negotiation',businessCode:-6}});
+    const report=await cameraReport({}, {timings:{requested:0},error});
+    return report.negotiation.branch==='legacy'&&report.negotiation.legacy_auth==='password'
+     &&report.negotiation.miss_business_code===-6&&report.negotiation.returned_vendor===undefined
+     &&report.transport.phase==='handshake'&&report.transport.tutk_version===18
+     &&report.transport.remote_eligibility==='eligible'&&report.timeline.length===1
+     &&Object.values(secret).every(value=>!JSON.stringify(report).includes(value));
+   })()`);
+   await check('MISS distinguishes an authenticated TUTK punch from a failed cloud playlist',`(async()=>{
+    const {cameraReport}=await import('/src/camera-diagnostic.ts');
+    const {previewCameraReport}=await import('/src/ui/camera-diagnostic-dialog.ts');
+    const {normalizeError}=await import('/src/logic.ts');
+    const privateData={did:'fixture-private',ip:'192.0.2.17',token:'canary-token',signedUrl:'https://fixture.invalid/video?sign=test'};
+    const timings={requested:0,authenticated:636};
+    const direct=await cameraReport({},{timings:{...timings,firstMedia:721},evidence:{...privateData,
+     protocolId:1,tutkVersion:25,transport:'udp',route:'punch',sameSubnet:false}});
+    const error=normalizeError({kind:'videoCloudLiveDenied',retryable:false,message:privateData.signedUrl,
+     cameraDiagnostic:{stage:'cloudPlaylist',protocolId:1,businessCode:403},
+     cameraPriorDiagnostic:{stage:'transport',protocolId:1,network:{...privateData,transport:'udp',route:'relay',
+      phase:'relayRequest',directPhase:'rendezvous',relayStatus:'pending',directorySource:'dns',directoryCount:2,
+      session:privateData.token,relayAddress:privateData.ip,path:'crossSubnet',sameSubnet:false,remoteProbe:{...privateData,
+       sent:3,sendErrors:0,receiveErrors:0,otherSources:0,changedPorts:1,prefixReplies:2,
+       matchingReplies:1,elapsedMs:1600,ioError:privateData.token}}}});
+    const evidence={...privateData,protocolId:1,transport:'https',route:'cloud',videoOnly:true,remoteOffer:'tutkOnly',
+     cloudRead:{...privateData,phase:'http',attempts:1,httpStatus:403,elapsedMs:2630}};
+    const report=await cameraReport({},{timings,error,evidence});
+    const forged=await cameraReport({},{timings,error,evidence:{...evidence,remoteOffer:privateData.token,
+     cloudRead:{phase:privateData.signedUrl,attempts:1,elapsedMs:100}}});
+    const close=previewCameraReport(JSON.stringify(report,null,2),report.summary,document.body);
+    const dialog=document.querySelector('.camera-diagnostic-dialog');
+    const ok=direct.timeline[1].stage==='authenticated'&&direct.transport.route==='punch'
+     &&direct.transport.tutk_version===25&&direct.negotiation.returned_vendor===1
+     &&dialog.open&&dialog.querySelector('.camera-diagnostic-copy')&&dialog.textContent.includes('云直播列表访问被拒绝（代码 403）')
+     &&report.timeline[1].stage==='cloudReceipt'&&report.timeline.length===2
+     &&report.transport.cloud_read.http_status===403&&report.transport.cloud_read.attempts===1
+     &&report.prior_error.transport.phase==='relayRequest'&&report.negotiation.remote_cs2_offer==='tutkOnly'
+     &&report.prior_error.transport.relay_status==='pending'&&report.prior_error.transport.direct_phase==='rendezvous'
+     &&report.prior_error.transport.directory_source==='dns'&&report.prior_error.transport.directory_count===2
+     &&report.prior_error.transport.remote_probe.sent===3&&report.prior_error.transport.remote_probe.prefix_replies===2
+     &&report.prior_error.transport.remote_probe.matching_replies===1&&!report.prior_error.transport.remote_probe.io_error
+     &&!forged.negotiation.remote_cs2_offer&&!forged.transport.cloud_read
+     &&Object.values(privateData).every(v=>!JSON.stringify([direct,report,forged]).includes(v)&&!dialog.textContent.includes(v));
+    await new Promise(resolve=>{dialog.addEventListener('close',resolve,{once:true});close();});
+    return ok;
+   })()`);
+   await check('the diagnostic Canary strips secrets from the preview and clipboard',`(async()=>{
+    const {cameraReport}=await import('/src/camera-diagnostic.ts');
+    const {previewCameraReport}=await import('/src/ui/camera-diagnostic-dialog.ts');
+    const {normalizeError}=await import('/src/logic.ts');
+    const {cameraViewMessage}=await import('/src/playback-error.ts');
+    const canary={ip:'192.0.2.17',mac:'aa:bb:cc:f0:01:17',did:'canary-device-17',token:'canary-token-17',
+     signedUrl:'https://fixture.invalid/video?sign=canary-signature-17',interfaceName:'canary-adapter-17',ruleName:'canary-rule-17'};
+    const network={...canary,transport:'udp',route:'lan',path:'onLink',phase:'discovery',sameSubnet:true,candidatesCount:1,
+     targetReplies:2,unrecognizedReplies:2,unrecognizedLengths:[1,0,1,0,0],unidentifiedHeaders:1,tutkHeaders:1,
+     udpPortUnreachable:false,arpReachable:false,firewallEnabled:true,firewallBlockRule:false,outboundDefaultBlocked:false};
+    const fixture={kind:'videoTutkDiscoveryMismatch',message:Object.values(canary).join(' '),retryable:false,
+     cameraDiagnostic:{stage:'transport',initialVendor:6,protocolId:1,...canary,network},
+     cameraPriorDiagnostic:{stage:'power',businessCode:-6,...canary}};
+    const report=await cameraReport({device:canary.did},{timings:{requested:0},error:normalizeError(fixture)});
+    const forged=await cameraReport({},{timings:{requested:0},error:{...fixture,kind:canary.token,
+     cameraDiagnostic:{...fixture.cameraDiagnostic,initialVendor:canary.signedUrl,network:{...network,phase:canary.ruleName,arpReachable:canary.ip,
+      unrecognizedLengths:[0,canary.signedUrl,0,0,0]}}}});
+    const text=JSON.stringify(report,null,2);
+    const dismiss=previewCameraReport(text,report.summary,document.body);
+    const dialog=document.querySelector('.camera-diagnostic-dialog');
+    const visible=dialog.querySelector('pre').textContent===text&&dialog.textContent.includes('无法识别 TUTK 发现格式')
+     &&Object.values(canary).every(secret=>!dialog.textContent.includes(secret)&&!JSON.stringify(forged).includes(secret));
+    const original=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+    let copied,copyFailed,success;
+    try{
+     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Mock denied');}}});
+     const action=dialog.querySelector('.camera-diagnostic-copy');
+     const status=dialog.querySelector('[role=status]');
+     action.click();await Promise.resolve();
+     copyFailed=dialog.open&&status.textContent.startsWith('复制失败');
+     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{copied=value;}}});
+     action.click();await Promise.resolve();
+     success=action.textContent==='复制 JSON'&&dialog.open&&status.textContent==='已复制';
+    }finally{
+     if(original)Object.defineProperty(navigator,'clipboard',original);else delete navigator.clipboard;
+     await new Promise(resolve=>{dialog.addEventListener('close',resolve,{once:true});dismiss();});
+    }
+    const exported=report.transport,invalid=forged.transport;
+    return visible&&copyFailed&&success&&copied===text
+     &&report.diagnostic.kind==='videoTutkDiscoveryMismatch'&&report.negotiation.returned_vendor===1
+     &&report.negotiation.initial_vendor===6&&report.negotiation.requested_support_vendors==='TUTK_CS2'
+     &&forged.negotiation.initial_vendor===undefined&&forged.negotiation.requested_support_vendors==='TUTK_CS2_MTP'
+     &&cameraViewMessage(normalizeError(fixture),'')===report.summary&&exported.target_replies===2
+     &&exported.unrecognized_lengths.join()===network.unrecognizedLengths.join()&&exported.arp_reachable===false
+     &&exported.firewall_enabled===true&&exported.firewall_block_rule===false&&exported.outbound_default_blocked===false
+     &&Object.values(canary).every(secret=>!copied.includes(secret))
+     &&!forged.diagnostic.kind&&invalid.phase===undefined&&invalid.unrecognized_lengths===undefined&&invalid.arp_reachable===undefined;
+   })()`);
+   await client.call('Emulation.setDeviceMetricsOverride',{width:360,height:480,deviceScaleFactor:1,mobile:false});
+   try{
+    await check('camera diagnostics use opaque theme surfaces and keep long reports scrollable on narrow windows',`(async()=>{
+     const {previewCameraReport}=await import('/src/ui/camera-diagnostic-dialog.ts');
+     const page=document.documentElement,previousTheme=page.getAttribute('data-theme');
+     const rgb=color=>color.match(/[\\d.]+/g)?.map(Number)??[];
+     const luminance=([r,g,b])=>[r,g,b].map(value=>value/255)
+      .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4)
+      .reduce((sum,value,index)=>sum+value*[.2126,.7152,.0722][index],0);
+     const contrast=(ink,background)=>{
+      const [low,high]=[luminance(rgb(ink)),luminance(rgb(background))].sort((a,b)=>a-b);
+      return (high+.05)/(low+.05);
+     };
+     const card=document.createElement('article');
+     card.className='device-page page-camera';
+     card.style.cssText='width:300px;height:412px;position:absolute;left:9px;top:14px;z-index:50;border-radius:22px;overflow:hidden';
+     const trigger=document.createElement('button');
+     trigger.textContent='脱敏诊断';
+     card.append(trigger);
+     document.body.append(card);
+     try{
+      for(const theme of ['light','dark']){
+       page.dataset.theme=theme;
+       trigger.focus();
+       previewCameraReport(JSON.stringify({stages:Array(60).fill('fixture'.repeat(50))},null,2),'视频传输连接失败。',card);
+       await Promise.resolve();
+       const backdrop=card.querySelector(':scope > .camera-diagnostic-backdrop');
+       const dialog=backdrop.querySelector('.camera-diagnostic-dialog[open]'),report=dialog.querySelector('pre');
+       const bounds=card.getBoundingClientRect(),shade=backdrop.getBoundingClientRect();
+       const scoped=!dialog.matches(':modal')&&['left','right','top','bottom'].every(edge=>Math.abs(bounds[edge]-shade[edge])<.5)
+        &&!backdrop.contains(document.elementFromPoint(bounds.right+8,bounds.top+24));
+       const actions=[...dialog.querySelectorAll('button')];
+       const panel=getComputedStyle(dialog),json=getComputedStyle(report);
+       const box=dialog.getBoundingClientRect(),footer=actions[1].getBoundingClientRect();
+       report.scrollTop=report.scrollHeight;
+       const valid=[panel.backgroundColor,json.backgroundColor,...actions.map(button=>getComputedStyle(button).backgroundColor)]
+        .every(color=>rgb(color).length===3)
+        &&panel.backgroundColor!==json.backgroundColor&&contrast(panel.color,panel.backgroundColor)>=4.5
+        &&contrast(json.color,json.backgroundColor)>=4.5&&actions.every(button=>{
+         const style=getComputedStyle(button);return contrast(style.color,style.backgroundColor)>=4.5;
+        })
+        &&box.left>=8&&box.right<=innerWidth-8&&box.top>=8&&box.bottom<=innerHeight-8
+        &&scoped&&document.activeElement===actions[0]&&box.width<=bounds.width-32
+        &&Math.abs(box.left+box.right-bounds.left-bounds.right)<1
+        &&Math.abs(box.top+box.bottom-bounds.top-bounds.bottom)<1
+        &&box.top>=bounds.top+15&&box.bottom<=bounds.bottom-15
+        &&footer.bottom<=box.bottom&&report.scrollTop>0&&report.scrollWidth<=report.clientWidth;
+       card.style.width='256px';
+       const followsCard=()=>dialog.getBoundingClientRect().width<=card.getBoundingClientRect().width-31.5;
+       for(let n=0;n<20&&!followsCard();n++)await new Promise(resolve=>setTimeout(resolve,16));
+       const resized=followsCard();
+       card.style.width='300px';
+       const key=(key,shiftKey=false)=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,shiftKey,cancelable:true,bubbles:true}));
+       key('Tab',true);
+       const trapped=document.activeElement===actions[1];
+       const closed=new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+       if(theme==='light')key('Escape');
+       else{
+        for(const type of ['pointerdown','pointerup','click'])backdrop.dispatchEvent(new PointerEvent(type,{isPrimary:true,pointerId:1,button:0,bubbles:true}));
+       }
+       if(dialog.open)return false;
+       await closed;
+       await new Promise(resolve=>requestAnimationFrame(resolve));
+       if(!valid||!resized||!trapped||backdrop.isConnected||document.activeElement!==trigger)return false;
+      }
+      return true;
+     }finally{
+      card.remove();
+      if(previousTheme===null)page.removeAttribute('data-theme');else page.setAttribute('data-theme',previousTheme);
+     }
+    })()`);
+   }finally{await client.call('Emulation.clearDeviceMetricsOverride');}
    await check('decoder capacity preserves the monitor route and resumes its original input', 'compatFixture.decoderCapacity()');
    await check('saturated software preview resumes at the next keyframe in the existing worker', 'compatFixture.keyframeAfterSaturation()');
    await check('at capacity monitor main lenses and recordings take priority over insets', 'compatFixture.decoderMainLensPriority()');

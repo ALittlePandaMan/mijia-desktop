@@ -267,6 +267,8 @@ pub enum EnergyPeriod {
     Week,
     Month,
     Year,
+    #[serde(rename = "currentMonth")]
+    CurrentMonth,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

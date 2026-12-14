@@ -9,6 +9,15 @@ const field=(id:string,value:Json,text:string,rest:Partial<HomeCardStatusField>=
 const status=(fields:HomeCardStatusField[]):HomeCardStatus=>({did:'d',text:fields.filter(f=>f.visible).map(f=>f.text).join(' '),revision:1,readStartedAt:Date.now(),fields});
 const numeric=(id:string,value:number,text:string,unit='%',writable=true)=>field(id,value,text,{writable,format:{kind:'number',label:'',options:[],unit,precision:0,min:0,max:100,integral:true,percentage:false}});
 describe('one display state for captions and controls',()=>{
+ it('never scales a raw meter baseline in place when the power gate changes',()=>{
+  const watts=numeric('5:6',1600,'','W',false);
+  Object.assign(watts.format,{max:6553500,precision:null,divisor:100});
+  watts.gates=[{enable:[{field:'2:1',value:true}],disable:null,unknown:false}];
+  const snapshot=status([field('2:1',false,'关'),watts]);
+  expect(projectCardStatus(snapshot,[{fieldId:'2:1',value:true,order:1}])).toBe('开 16W');
+  expect(watts.value).toBe(1600);
+  expect(projectCardStatus(snapshot,[])).toBe(snapshot.text);
+ });
  it('settles the group caption from the same live samples as the button without changing protected or missing fields',()=>{
   const original=status([field('2:1',true,'开'),field('3:1',true,'开'),field('4:1',true,'开')]);
   const card:HomeCardEntry={did:'d',kind:'power',selected:false,enabled:true,visible:true,highlight:false,reason:null,binding:{siid:2,piid:1},action:'on',cardType:1,group:{id:'group',revision:3,members:[{id:'2:1',selected:false},{id:'3:1',selected:null}]}};
@@ -35,7 +44,9 @@ describe('one display state for captions and controls',()=>{
  it('repeated passive failures cannot renew the last live reading',()=>{
   vi.useFakeTimers();try{
    const fresh=status([numeric('2:2',40,'40%')]);
-   const missing=(revision:number)=>({...status([field('2:2',null,'',{live:false})]),revision});
+   const missing=(revision:number)=>({...status([{...fresh.fields![0],value:null,text:'',live:false}]),revision});
+   expect(retainConfirmedStatus(fresh,status([field('2:2',null,'',{live:false})])).text).toBe('');
+   expect(retainConfirmedStatus(fresh,{...missing(2),did:'other'}).text).toBe('');
    vi.advanceTimersByTime(20000);
    const carried=retainConfirmedStatus(fresh,missing(2));expect(carried.text).toBe('40%');
    vi.advanceTimersByTime(10001);

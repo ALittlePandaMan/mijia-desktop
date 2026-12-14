@@ -1,3 +1,4 @@
+import {validReading} from './reading-units';
 import type {Device,DevicePanel,Property} from './types';
 import {detailProperty,detailServices,matchingPanel} from './appliance-details';
 import {propertyReading} from './panel-layout';
@@ -22,6 +23,7 @@ export function purifierReadings(device:Device,candidate:DevicePanel|undefined){
   if(property?.lastReported)property={...property,recentObservation:undefined};
   if(!device.online)return {value:undefined,source:'missing'} as const;
   const reading=propertyReading(property);
+  if(property && reading.value!=null && !validReading(property,reading.value))return {value:undefined,source:'missing'} as const;
   const value=reading.value??fallback;
   return typeof value==='number'&&Number.isFinite(value)&&valid(value)?
    {value,source:reading.source==='missing'?'live':reading.source}:{value:undefined,source:'missing'} as const;

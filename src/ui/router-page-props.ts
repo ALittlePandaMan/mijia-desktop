@@ -1,6 +1,6 @@
-import type {Device,DevicePanel} from '../types';
+import type {Device} from '../types';
 import type {RouterState} from '../router';
 
 export interface RouterPageProps {
- device:Device;panel?:DevicePanel;state:RouterState;artwork:()=>HTMLElement;back:()=>void;
+ device:Device;state:RouterState;back:()=>void;
 }

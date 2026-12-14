@@ -1,5 +1,95 @@
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {fryerModes,fryerMode,fryerDraft,fryerRange,fryerRemaining,fryerFinish,fryerClock,fryerReservationProblem,fryerSettingsProblem,projectFryer,fryerMatches,anchorFryerClock,FryerState,type FryerSnapshot,type FryerChange} from './fryer';
+import {cookingCommandAllowed,cookingPanel} from './cooking';
+import steamSpec from './fixtures/fryer-steam-spec.json';
+import originalSteamSpec from './fixtures/fryer-st701-v1-spec.json';
+import type {DevicePanel,Json} from './types';
+
+it.each([originalSteamSpec,steamSpec])('validates start and scheduled recipes with live guards on $type',spec=>{
+ const value:Record<string,Json>={'2:2':0,'2:3':0,'2:4':0,'2:5':15,'2:7':80,'9:9':false,'9:17':true,'10:1':true};
+ const name=(type:string)=>type.split(':')[3];
+ const panel:DevicePanel={did:'fixture',model:'xiaomi.fryer.st701',specType:spec.type,services:spec.services.map(s=>({
+   siid:s.iid,name:name(s.type),description:s.description,
+   properties:s.properties.map(p=>({siid:s.iid,piid:p.iid,name:name(p.type),description:'description' in p?p.description:name(p.type),format:p.format,access:p.access,
+     unit:'unit' in p?p.unit:undefined,valueRange:'value-range' in p?p['value-range']:undefined,
+     valueList:'value-list' in p?p['value-list']:undefined,value:value[`${s.iid}:${p.iid}`],code:0})),
+   actions:(s.actions??[]).map(a=>({siid:s.iid,aiid:a.iid,name:name(a.type),description:a.description,in:a.in,out:a.out})),
+ }))};
+ const state=cookingPanel(panel)!;
+ const recipe=state.fryerRecipe!(2)!;
+ expect(state.phase).toBe('ready');
+ expect(recipe.settings).toEqual({minutes:17,temperature:200,keepWarm:true});
+ const start=recipe.command(recipe.settings,0)!;
+ const reserve=recipe.command(recipe.settings,45)!;
+ expect(start.inputs).toEqual([17,200,'M2',true,0,500,0,0]);
+ expect(reserve.kind).toBe('reserve');
+ expect(cookingCommandAllowed(panel,start)).toBe(true);
+ expect(cookingCommandAllowed(panel,reserve)).toBe(true);
+ expect(cookingCommandAllowed(panel,{...start,inputs:[17,80,'M2',true,0,500,0,0]})).toBe(false);
+ const steak=state.fryerRecipe!(5)!;
+ for(const delay of [0,60]){
+  const request=steak.command(steak.settings,delay)!;
+  expect(request.inputs).toEqual([10,230,'M5',true,delay,500,1,0]);
+  expect(cookingCommandAllowed(panel,request)).toBe(true);
+ }
+ const fields=panel.services.flatMap(s=>s.properties);
+ const shrimp=state.fryerRecipe!(7)!;
+ expect(shrimp.settings).toEqual({minutes:10,temperature:200,keepWarm:true});
+ const guarded=fields.filter(p=>['fault','pot-switch',spec===originalSteamSpec?'authorized-switch':'remote-controllable'].includes(p.name));
+ expect(guarded).toHaveLength(3);
+ for(const p of guarded){
+  p.code=-704083036;
+  p.lastReported={value:p.value!,updatedAt:1,retrievedAt:2};
+ }
+ const unread=cookingPanel(panel)!.fryerRecipe!(7)!;
+ for(const delay of [0,45]){
+  expect(unread.canRecheck(shrimp.settings,delay)).toBe(true);
+  expect(unread.command(shrimp.settings,delay)).toBeUndefined();
+  expect(cookingCommandAllowed(panel,shrimp.command(shrimp.settings,delay)!)).toBe(false);
+ }
+ expect(unread.canRecheck(shrimp.settings,10)).toBe(false);
+ expect(unread.canRecheck({...shrimp.settings,temperature:300},0)).toBe(false);
+ for(const p of guarded)p.code=0;
+ const status=fields.find(p=>p.name==='status')!;
+ for(const code of [-704002000,-704083036,-704220043,-1,0]){
+  status.code=code;status.value=undefined;
+  status.lastReported={value:0,updatedAt:1,retrievedAt:2};
+  const retry=cookingPanel(panel)!.fryerRecipe!(7)!;
+  for(const delay of [0,45]){
+   expect(retry.canRecheck(shrimp.settings,delay)).toBe(true);
+   expect(retry.command(shrimp.settings,delay)).toBeUndefined();
+  }
+ }
+ status.code=-704010000;
+ expect(cookingPanel(panel)!.fryerRecipe!(7)!.canRecheck(shrimp.settings,0)).toBe(false);
+ status.code=0;
+ for(const value of [4,9,12,123]){
+  status.value=value;
+  const blocked=cookingPanel(panel)!.fryerRecipe!(7)!;
+  expect(blocked.canRecheck(shrimp.settings,0)).toBe(false);
+  expect(blocked.command(shrimp.settings,0)).toBeUndefined();
+ }
+ status.value=0;
+ for(const delay of [0,45]){
+  const refreshed=cookingPanel(panel)!.fryerRecipe!(7)!;
+  expect(refreshed.command(shrimp.settings,delay)?.inputs).toEqual([10,200,'M7',true,delay,500,1,0]);
+ }
+ for(const key of ['fault','pot-switch',spec===originalSteamSpec?'authorized-switch':'remote-controllable']){
+  const guard=fields.find(p=>p.name===key)!;
+  const saved=guard.value;
+  guard.code=-704083036;
+  expect(cookingCommandAllowed(panel,start)).toBe(false);
+  expect(cookingCommandAllowed(panel,reserve)).toBe(false);
+  guard.code=0;
+  guard.value=key==='fault'?1:!saved;
+  expect(cookingCommandAllowed(panel,start)).toBe(false);
+  expect(cookingPanel(panel)!.fryerRecipe!(7)!.canRecheck(shrimp.settings,0)).toBe(false);
+  guard.code=-704010000;
+  expect(cookingPanel(panel)!.fryerRecipe!(7)!.canRecheck(shrimp.settings,0)).toBe(false);
+  guard.code=0;
+  guard.value=saved;
+ }
+});
 const now=new Date(2026,10,7,0,7).getTime()/1000;
 const report=(patch:Partial<FryerSnapshot>={}):FryerSnapshot=>({did:'fixture',model:'xiaomi.fryer.maf16',revision:'original',fetchedAt:now,status:4,fault:0,mode:0,minutes:15,temperature:180,leftMinutes:15,autoKeepWarm:true,keepWarm:true,recipeId:'M0',reservationMinutes:0,...patch});
 afterEach(()=>vi.useRealTimers());

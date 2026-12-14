@@ -49,28 +49,24 @@ function windowControls(o:Props,rail:WindowOpenerRail,confirmed:WindowOpenerRail
     status,journey:curtainJourney(raw.journey),pending,paused:motorMeaning==='pause',
     revision:operation?.revision,outcome:operation?.outcome,
   });
-  if(motion.local&&!motion.moving&&!pending&&current!==undefined&&status!==1&&status!==2){
-    motion.reconcile(current);
-  }
   const projected=baseline!==undefined&&(pending||motion.moving&&(motion.local||status===1||status===2))
     &&motorMeaning!=='pause'?motion.target:undefined;
   const targetLabel=projected!==undefined&&projected!==current||current===undefined&&!!rail.target;
-  const slider=o.control({name:'Slider',props:{
+  cards.append(o.control({name:'Slider',props:{
     property,theme:'curtain',curtainOpening:'single-left',unit:'%',
     label:targetLabel?'目标开度':'开窗位置',locked:!rail.online||o.locked,
     valueProperty:openingPositionInput(rail.target,rail.position),previewLabel:'目标开度',liveReadout:projected??current,
-  }});
-  cards.append(slider);
-  const input=slider.querySelector<HTMLInputElement>('input');
-  if(baseline!==undefined&&input&&!input.hasAttribute('data-unread')){
-    const [min,max]=property.valueRange!;
-    motion.attachPosition(slider,value=>{
-      if(slider.dataset.interacting)return;
-      const position=Math.min(max,Math.max(min,value));
-      slider.dataset.displayPosition=position.toFixed(2);
-      slider.style.setProperty('--curtain-progress',`${100*(position-min)/(max-min)}%`);
-    });
-  }
+    attachTrack: (slider,input) => {
+      if(baseline===undefined||input.hasAttribute('data-unread'))return;
+      const [min,max]=property.valueRange!;
+      motion.attachPosition(slider,value=>{
+        if(slider.dataset.interacting)return;
+        const position=Math.min(max,Math.max(min,value));
+        slider.dataset.displayPosition=position.toFixed(2);
+        slider.style.setProperty('--curtain-progress',`${100*(position-min)/(max-min)}%`);
+      });
+    },
+  }}));
   return cards;
 }
 

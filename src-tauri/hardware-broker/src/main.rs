@@ -4,6 +4,7 @@
 use mijia_hardware_broker::{
     gpu, peer,
     protocol::{self, Fan, Recovery, Target},
+    wmi,
 };
 #[cfg(windows)]
 mod recovery;
@@ -197,7 +198,7 @@ async fn serve(id: uuid::Uuid, pid: u32) -> std::io::Result<()> {
                 Target::Wmi { channel } => {
                     let rule = rules.get(&channel).ok_or_else(denied)?.clone();
                     let out = execute(move || {
-                        mijia_hardware_broker::wmi::run(
+                        wmi::run(
                             &rule,
                             &request.value,
                             std::time::Instant::now() + Duration::from_secs(3),
@@ -233,7 +234,6 @@ fn admit(
     Vec<Target>,
     std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
 )> {
-    use mijia_hardware_broker::wmi;
     let inventory = if grant.targets.iter().any(|target| target.device().is_some()) {
         gpu::inventory()
     } else {
@@ -274,10 +274,7 @@ fn authorize(
     Vec<Target>,
     std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
 )> {
-    use mijia_plugin_contract::{
-        package::{Operation, Package},
-        system::InlineRule,
-    };
+    use mijia_plugin_contract::package::Package;
     use sha2::{Digest, Sha256};
     if !(1..=64).contains(&grant.targets.len())
         || grant.digest != format!("{:x}", Sha256::digest(bytes))
@@ -293,9 +290,21 @@ fn authorize(
         .find(|model| model.id == grant.model)?
         .system
         .as_ref()?;
+    let wmi_rules = authorize_targets(system, &grant.targets, inventory, machine)?;
+    Some((grant.targets, wmi_rules))
+}
+
+#[cfg(windows)]
+fn authorize_targets(
+    system: &mijia_plugin_contract::system::System,
+    targets: &[Target],
+    inventory: &[gpu::GpuDevice],
+    machine: Option<&mijia_plugin_contract::system::Identity>,
+) -> Option<std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>> {
+    use mijia_plugin_contract::{package::Operation, system::InlineRule};
     let mut wmi_rules = std::collections::BTreeMap::new();
     let approved_wmi = machine.is_some_and(|identity| system.matches(identity));
-    for target in &grant.targets {
+    for target in targets {
         let matched = system.operations.iter().any(|(id, rule)| {
             let Some(channel) = system.channels.get(id).filter(|channel| rule.matches(channel))
             else {
@@ -326,7 +335,7 @@ fn authorize(
                         && control == requested
                         && rule.gpu_device(inventory) == Some(device)
                 }
-                (InlineRule::WmiMethod { .. }, Target::Wmi { channel: target_id }) => {
+                (_, Target::Wmi { channel: target_id }) if rule.uses_wmi_broker() => {
                     if approved_wmi && id == target_id && rule.valid() {
                         wmi_rules.insert(id.clone(), rule.clone());
                         true
@@ -341,7 +350,7 @@ fn authorize(
             return None;
         }
     }
-    Some((grant.targets, wmi_rules))
+    Some(wmi_rules)
 }
 
 #[cfg(windows)]
@@ -446,48 +455,38 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the packaged native Legion example"]
-    fn legion_zip_only_authorizes_declared_wmi_channels_on_matching_machine() {
-        let bytes = package("MIJIA_TEST_LEGION_NATIVE_PACKAGE");
-        // Device discovery runs before UAC and may be unable to query Lenovo WMI instances.
+    fn wmi_grants_require_a_matching_machine_and_declared_channel() {
+        let system = serde_json::from_value(serde_json::json!({
+            "manufacturer": "Fixture", "models": ["Notebook"],
+            "channels": {
+                "mode-read": {"control":"mode", "capability":"wmi", "operation":"read"},
+                "mode-write": {"control":"mode", "capability":"wmi", "operation":"write"}
+            },
+            "operations": {
+                "mode-read": {"kind":"wmiMethod", "class":"Fixture_Controller",
+                    "method":"GetMode", "operation":"read", "output":"Value"},
+                "mode-write": {"kind":"wmiMethod", "class":"Fixture_Controller",
+                    "method":"SetMode", "operation":"write",
+                    "arguments":{"Mode":{"kind":"integer", "min":0, "max":2, "step":1}}}
+            }
+        })).unwrap();
         let machine = Identity {
-            manufacturer: "LENOVO".into(),
-            model: "82JU".into(),
-            version: "Lenovo Legion R7000P2021H".into(),
+            manufacturer: "Fixture".into(),
+            model: "Notebook".into(),
             ..Default::default()
         };
-        let authorize_method = |channel: &str, machine: &Identity| {
-            authorize(
-                grant(
-                    &bytes,
-                    "legion-zone-native",
-                    vec![Target::Wmi {
-                        channel: channel.into(),
-                    }],
-                ),
-                &bytes,
-                &[],
-                Some(machine),
-            )
-        };
-        for channel in [
-            "power-mode-read",
-            "power-mode-write",
-            "gpu-mode-write",
-            "overdrive-write",
-            "touchpad-write",
-        ] {
-            assert!(authorize_method(channel, &machine).is_some(), "{channel}");
-        }
-        for channel in ["spl-write", "fan-curve-write", "battery-care-write", "undeclared-channel"] {
-            assert!(authorize_method(channel, &machine).is_none(), "{channel}");
-        }
+        let target = |name: &str| Target::Wmi { channel: name.into() };
+        let allowed = [target("mode-read"), target("mode-write")];
+        let rules = authorize_targets(&system, &allowed, &[], Some(&machine)).unwrap();
+        assert_eq!(rules.len(), 2);
+        let mixed = [target("mode-read"), target("unknown")];
+        assert!(authorize_targets(&system, &mixed, &[], Some(&machine)).is_none());
+        assert!(authorize_targets(&system, &allowed, &[], None).is_none());
         for other in [
-            Identity::default(),
-            Identity { model: "83DE0009CD".into(), ..machine.clone() },
-            Identity { manufacturer: "Other manufacturer".into(), ..machine.clone() },
+            Identity { model: "Other".into(), ..machine.clone() },
+            Identity { manufacturer: "Other".into(), ..machine.clone() },
         ] {
-            assert!(authorize_method("power-mode-write", &other).is_none());
+            assert!(authorize_targets(&system, &allowed, &[], Some(&other)).is_none());
         }
     }
 }

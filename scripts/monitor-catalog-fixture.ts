@@ -43,7 +43,7 @@ async function checkAudio(MonitorWall:typeof import('../src/ui/monitor-wall').Mo
  const features={qualities:[{id:'sd',label:'流畅'}],listen:true,talk:true,talkFormat:{codec:'pcma',sampleRate:8000},ptz:false,playback:false};
  const packet:CameraEvent={state:'audio',codec:'pcm',sampleRate:8000,data:btoa('\x00\x20'.repeat(160))};
  const camera={...device('fixture-audio'),online:true};
- let audio:CameraEvent[]=[];
+ let audio:CameraEvent[]=[{state:'authenticated',evidence:{protocolId:1,tutkVersion:25,route:'lan',controls:{talk:true,ptz:false}}}];
  let connections=0,talkCommands=0,released=0,grant:((stream:MediaStream)=>void)|undefined;
  const track={stop:()=>{released++;}};
  const stream={getTracks:()=>[track]} as unknown as MediaStream;
@@ -93,6 +93,8 @@ async function checkAudio(MonitorWall:typeof import('../src/ui/monitor-wall').Mo
   finishListen!({state:'listening'});finishMute!({state:'muted'});
   rejectAudioStart=false;
   const talk=wall.root.querySelector<HTMLButtonElement>('.monitor-audio-button[aria-label="开始通话"]')!;
+  check('a TUTK 25 monitor session enables its microphone but adds no PTZ pad to the wall toolbar',
+   !talk.disabled&&!wall.root.querySelector('.monitor-tile-tools .camera-ptz-direction'));
   talk.click();await until(()=>!!grant);
   talk.click();grant!(stream);
   await until(()=>released===1);

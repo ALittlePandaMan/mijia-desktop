@@ -12,9 +12,9 @@ it('assigns gateway samples to the next hour without filling an incomplete curre
   const slots = historySlots(channel([{ time: end - 3600, low: 28, high: 28, gateway: true }, { time: end, low: 29, high: 29, gateway: true }]), end);
   expect(slots.at(-1)!.high).toBe(28); expect(historyExtremes(slots)?.count).toBe(1);
 });
-it('keeps zero and negative readings and marks extremes of the high-value curve', () => {
+it('keeps zero and negative readings and uses measured lows and highs for extremes', () => {
   const slots = historySlots(channel([{ time: end - 7200, low: -9, high: -4, gateway: false }, { time: end - 3600, low: -2, high: 0, gateway: false }]), end);
-  expect(historyExtremes(slots)).toEqual({ min: -4, max: 0, count: 2 });
+  expect(historyExtremes(slots)).toEqual({ min: -9, max: 0, count: 2 });
   expect(slots.at(-2)!.high).toBe(0); expect(slots.at(-1)!.high).toBeNull();
 });
 it('merges actual samples per channel without carrying values across missing hours', () => {
@@ -24,4 +24,10 @@ it('merges actual samples per channel without carrying values across missing hou
 it('validates leap dates and rejects invalid date keys',()=>{
   expect(dateKey(parseDateKey('2024-02-29'))).toBe('2024-02-29');
   for(const text of ['2026-02-29','2026-2-01','2026-10-26Z'])expect(()=>parseDateKey(text)).toThrow();
+});
+
+it('rejects future reports, non-percent humidity and implausible humidity before gap filling',()=>{
+  const samples=channel([{time:end,low:0,high:101,gateway:false},{time:end+1,low:0,high:10,gateway:false}]);
+  expect(historyExtremes(historySlots({...samples,name:'humidity',unit:'%'},end))).toBeUndefined();
+  expect(historyExtremes(historySlots({...samples,unit:'fahrenheit'},end))).toBeUndefined();
 });

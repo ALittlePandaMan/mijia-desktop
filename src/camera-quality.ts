@@ -5,8 +5,7 @@ type Qualities=CameraFeatures['qualities'];
 const manualQualityNames=Object.entries({sd:'流畅',hd:'高清',uhd:'超清'});
 export interface CameraDecodedSize{width:number;height:number}
 export type CameraQualitySizes=Readonly<Record<string,CameraDecodedSize|undefined>>;
-function sameStream(a:Qualities[number],b:Qualities[number],sizes:CameraQualitySizes):boolean{
-  if(a.wireValue!==undefined&&a.wireValue===b.wireValue)return true;
+function sameDimensions(a:Qualities[number],b:Qualities[number],sizes:CameraQualitySizes):boolean{
   const left=pixels(sizes[a.id]),right=pixels(sizes[b.id]);
   if(left&&right)return left===right;
   const low=a.id==='sd'?a:b.id==='sd'?b:undefined;
@@ -15,12 +14,23 @@ function sameStream(a:Qualities[number],b:Qualities[number],sizes:CameraQualityS
   const reading=sizes[low===a?b.id:a.id];
   return !!reading&&Math.min(reading.width,reading.height)===height&&Math.max(reading.width,reading.height)<=height*2;
 }
+/** A low stream after a confirmed switch can trigger one restart without removing HD from the menu. */
+export function lowStreamObserved(qualities:Qualities,id:string,sizes:CameraQualitySizes):boolean{
+  const low=qualities.find(q=>q.id==='sd'),selected=qualities.find(q=>q.id===id);
+  if(!low||!selected||low===selected)return false;
+  if(low.wireValue!==undefined&&low.wireValue===selected.wireValue)return false;
+  return sameDimensions(low,selected,sizes);
+}
 function tiers(qualities:Qualities,sizes:CameraQualitySizes={}){
-  // Prefer the actual low/high command when an extra native code aliases it.
   const manual:{mode:string;label:string;profile:Qualities[number];aliases:string[]}[]=[];
   for(const [mode,label] of manualQualityNames){
     const profile=qualities.find(q=>q.id===mode);if(!profile)continue;
-    const existing=manual.find(tier=>sameStream(tier.profile,profile,sizes));
+    // Distinct SD and HD commands can temporarily deliver the same dimensions.
+    // Keep both selectable. A redundant extra UHD tier can still fold as before.
+    const existing=manual.find(tier=>{
+      if(profile.wireValue!==undefined&&profile.wireValue===tier.profile.wireValue)return true;
+      return mode==='uhd'&&sameDimensions(tier.profile,profile,sizes);
+    });
     if(existing)existing.aliases.push(mode);else manual.push({mode,label,profile,aliases:[]});
   }
   manual.reverse();

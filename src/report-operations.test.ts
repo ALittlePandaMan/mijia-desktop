@@ -8,6 +8,17 @@ const deferred=<T>()=>{let resolve!:(v:T)=>void;let reject!:(e:unknown)=>void;co
 const tick=async()=>{for(let i=0;i<50;i++)await Promise.resolve();};
 function fixture(extra:Partial<ReportAdapter<R,C>>={}){const adapter:ReportAdapter<R,C>={read:vi.fn(async()=>raw()),send:vi.fn(async(_c,r)=>({report:r,confirmed:false})),validate:(r,c)=>{if(r.did!==c.did)throw {kind:'protocol',message:'wrong device'};},key:i=>i.field,project:(r,i)=>({...r,[i.field]:i.value}),matches:(r,i)=>r[i.field]===i.value,...extra};const s=new ReportOperations(adapter,vi.fn(),vi.fn());s.bind(c,'account');s.seed(raw());return {s,adapter};}
 afterEach(()=>{backgroundWork.setPaused(false);vi.useRealTimers();});
+it('a fresh observation on reopening supersedes a retained read error',async()=>{
+ const {s}=fixture({read:async()=>{throw {kind:'network',message:'',retryable:true};}});
+ await s.read();
+ expect(s.error?.kind).toBe('network');
+ s.close();
+ expect(s.bind(c,'account')).toBe(true);
+ s.observe(raw(12));
+ expect(s.error).toBeUndefined();
+ expect(s.actual?.a).toBe(12);
+ s.reset();
+});
 it('pauses automatic reads while preserving explicit control and readback',async()=>{vi.useFakeTimers();const{s,adapter}=fixture({interval:1000});backgroundWork.setPaused(true);await vi.advanceTimersByTimeAsync(10000);expect(adapter.read).not.toHaveBeenCalled();await s.read();expect(adapter.read).toHaveBeenCalledTimes(1);backgroundWork.setPaused(false);await vi.advanceTimersByTimeAsync(1000);expect(adapter.read).toHaveBeenCalledTimes(2);s.reset();});
 it('bounds inactive contexts across repeated inventory generations',()=>{const{s}=fixture();for(let n=2;n<102;n++){s.bind({...c,generation:n},'account');s.seed(raw());}expect(s.retainedContexts).toBeLessThanOrEqual(32);expect(s.report?.a).toBe(100);s.reset();});
 it('projects every field immediately without modifying the raw report or using it as a command baseline',async()=>{const one=deferred<{report:R;confirmed:boolean}>(),send=vi.fn().mockReturnValueOnce(one.promise).mockResolvedValue({report:raw(41,true),confirmed:true});const{s}=fixture({send});void s.change({field:'a',value:41});void s.change({field:'b',value:true});expect(s.report).toMatchObject({a:41,b:true});expect(s.actual).toEqual(raw());await tick();expect(send).toHaveBeenCalledTimes(1);one.resolve({report:raw(41),confirmed:true});await tick();expect(send).toHaveBeenCalledTimes(2);expect(send.mock.calls[1][1]).toEqual(raw(41));expect(s.report).toMatchObject({a:41,b:true});s.reset();});

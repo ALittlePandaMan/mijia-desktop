@@ -439,7 +439,7 @@ Rust：636 个第三方锁定软件包；Windows 目标 metadata 含 393 个。n
 | slab | 0.4.12 | MIT | transitive / 包含 | [LICENSE](../licenses/cargo/slab-0.4.12/LICENSE)；[上游源码](https://crates.io/api/v1/crates/slab/0.4.12/download) |
 | smallvec | 1.16.4 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/smallvec-1.16.4/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/smallvec-1.16.4/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/smallvec/1.16.4/download) |
 | smappservice-rs | 0.1.3 | MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/smappservice-rs-0.1.3/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/smappservice-rs/0.1.3/download) |
-| socket2 | 0.6.5 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/socket2-0.6.5/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/socket2-0.6.5/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/socket2/0.6.5/download) |
+| socket2 | 0.6.5 | MIT OR Apache-2.0 | normal / 包含 | [LICENSE-APACHE](../licenses/cargo/socket2-0.6.5/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/socket2-0.6.5/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/socket2/0.6.5/download) |
 | softbuffer | 0.4.8 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/softbuffer-0.4.8/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/softbuffer-0.4.8/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/softbuffer/0.4.8/download) |
 | soup3 | 0.5.0 | MIT | transitive / 不包含 | [LICENSE](../licenses/cargo/soup3-0.5.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/soup3/0.5.0/download) |
 | soup3-sys | 0.5.0 | MIT | transitive / 不包含 | [LICENSE](../licenses/cargo/soup3-sys-0.5.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/soup3-sys/0.5.0/download) |

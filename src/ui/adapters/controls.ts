@@ -1,5 +1,9 @@
+import {validReading,correctedReading,type Correction} from '../../reading-units';
+import {brightnessPercent} from '../../ui-kit/controls/brightness-value';
 import {readingCard} from '../../ui-kit/layout/readings';
 import {mountRange,rangeCardShell,rangeInput,type RangeState} from '../../ui-kit/controls/range-card';
+import type {ControlHeadingAction} from '../../ui-kit/controls/control-heading';
+import {inlineSwitch} from '../../ui-kit/controls/inline-switch';
 import {registerComponent} from '../../ui-kit/component-tree';
 import { bathModeIcon, icon, type IconName } from '../../icons';
 import { coercePropertyInput, missingReadingText, reportedTime } from '../../logic';
@@ -33,9 +37,11 @@ interface PowerProps extends BoundControl {
   values?: readonly [Json,Json];
   openLabel?: string;
   closeLabel?: string;
+  // Absolute light command when the power read failed. Keeps the single-button layout.
+  unreadTarget?: boolean;
 }
 interface SliderProps extends BoundControl {
-  style?: 'temperature';
+  style?: 'temperature'|'stepper';
   unit?: string;
   theme?: string;
   curtainOpening?: CurtainOpening;
@@ -45,19 +51,25 @@ interface SliderProps extends BoundControl {
   previewLabel?: string;
   liveReadout?: number;
   discrete?: boolean;
-  choiceLabel?: (description: string) => string;
+  roundTrack?: boolean;
+  choiceLabel?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string;
+  choiceOrder?: (choice: NonNullable<Property['valueList']>[number]) => number;
+  automatic?: Json;
+  headingAction?: ControlHeadingAction;
   previewValue?: (value: number | undefined) => void;
+  attachTrack?: (root: HTMLElement, input: HTMLInputElement) => void;
 }
 interface SelectorProps extends BoundControl {
   presentation?: 'options';
   choiceLabel?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string | undefined;
   choiceVisible?: (description: string) => boolean;
   choiceOrder?: (choice: NonNullable<Property['valueList']>[number]) => number;
-  choiceIcon?: (description: string, selected: boolean) => IconName | undefined;
-  choiceSymbol?: (description: string) => string | undefined;
+  choiceIcon?: (description: string, selected: boolean, choice?: NonNullable<Property['valueList']>[number]) => IconName | undefined;
+  choiceSymbol?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string | undefined;
   choiceGraphic?: (description: string) => Node | undefined;
 }
 export interface StatusProps {
+  correction?: Correction;
   property?: Property;
   label: string;
   unit?: string;
@@ -65,6 +77,7 @@ export interface StatusProps {
   style?: 'metric' | 'inline';
   serviceName?: string;
   displayValue?: string;
+  showReportedSource?: boolean;
 }
 
 export type ControlNode =
@@ -89,8 +102,11 @@ function reasonFor(props: BoundControl, env: ControlEnvironment): string | undef
 function renderPower(props: PowerProps, env: ControlEnvironment): HTMLElement {
   const reading=isReadableValue(props.property)?props.property.value:undefined;
   const state=props.values?reading===props.values[1]?true:reading===props.values[0]?false:undefined:booleanValue(props.property);
-  const reason = reasonFor(props, env);
-  const label = props.value !== undefined || state === undefined ? props.label : state ? props.closeLabel ?? props.label : props.openLabel ?? props.label;
+  const unread = state === undefined && props.value === undefined && !props.values &&
+    props.property?.code === -704220043 && props.unreadTarget !== undefined;
+  const reason = reasonFor(unread ? {...props,property:{...props.property!,code:undefined}} : props, env);
+  const target = state === undefined ? (unread ? props.unreadTarget : undefined) : props.value ?? !state;
+  const label = props.value !== undefined || target === undefined ? props.label : (target ? props.openLabel : props.closeLabel) ?? props.label;
   const wholeCard = !props.compact && (props.wholeCard || props.value !== undefined);
   const visual:PowerState={
     label,
@@ -100,8 +116,8 @@ function renderPower(props: PowerProps, env: ControlEnvironment): HTMLElement {
     pressed: props.value === undefined ? state ?? 'mixed' : undefined,
     className: props.className,
     wholeCard,
-    press: !reason && !props.locked && props.property && state !== undefined
-      ? () => env.write(props.property!, props.values ? props.values[state ? 0 : 1] : props.value ?? !state)
+    press: !reason && !props.locked && props.property && target !== undefined
+      ? () => env.write(props.property!, props.values ? props.values[target ? 1 : 0] : target)
       : undefined,
   };
   const handle=mountRoundPowerButton(visual);
@@ -119,14 +135,20 @@ function renderPower(props: PowerProps, env: ControlEnvironment): HTMLElement {
 
 function sliderBinding(props:SliderProps,env:ControlEnvironment) {
   const property=props.property,discrete=props.discrete===true;
+  const order=props.choiceOrder;
   const choices=(property?.valueList??[]).map((choice,index)=>({choice,index}))
-    .filter(({choice})=>!discrete||!modePlaceholder(choice.description)||!!deviceModeLabel(choice.localizedDescription));
+    .filter(({choice})=>!discrete||(order?order(choice)>=0:!modePlaceholder(choice.description)||!!deviceModeLabel(choice.localizedDescription)));
+  if(order)choices.sort((a,b)=>order(a.choice)-order(b.choice));
   const index=isReadableValue(property)?choices.findIndex(({choice})=>JSON.stringify(choice.value)===JSON.stringify(property.value)):-1;
   const value=discrete?(index>=0?index:undefined):numericValue(props.valueProperty??property);
   const text=(position:number):string=>{
+    if(!discrete && props.theme==='brightness' && props.unit==='%' && property?.valueRange){
+      const [min,max]=property.valueRange;
+      return brightnessPercent(position,min,max)+'%';
+    }
     if(!discrete)return String(position)+(['%','℃','°','档'].includes(props.unit??'')?'':props.unit?' ':'')+(props.unit??'');
     const item=choices[position]?.choice;
-    return item?deviceChoiceLabel(props.choiceLabel?.(item.description)??item.localizedDescription??item.description,'档位'+(position+1)):'';
+    return item?deviceChoiceLabel(props.choiceLabel?.(item.description,item)??item.localizedDescription??item.description,'档位'+(position+1)):'';
   };
   const inputValue=(position:number)=>discrete?String(choices[position]?.index??''):String(position);
   const range=property&&(discrete?choices.length>=2&&validChoices(property)?[0,choices.length-1,1] as const:undefined:
@@ -135,17 +157,24 @@ function sliderBinding(props:SliderProps,env:ControlEnvironment) {
   if(property&&range&&value!==undefined&&value>=range[0]&&value<=range[1]){
     try{coercePropertyInput(property,inputValue(value));usable=true;}catch{/* Retain the device reading without rounding it. */}
   }
-  return {property,range,value,text,inputValue,usable,reason:reasonFor(props,env)};
+  return {property,range,value,text,inputValue,usable,choices,reason:reasonFor(props,env)};
 }
 
 function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement {
-  const temperature=props.style==='temperature',illumination=props.theme==='illumination';
+  const temperature=props.style==='temperature'||props.style==='stepper',illumination=props.theme==='illumination';
+  const roundTrack=illumination||props.roundTrack===true;
   const theme=props.theme??(props.property&&['target-humidity','relative-humidity','humidity'].includes(props.property.name)?'humidity':'');
   const className=temperature?'air-temperature-card':'native-slider-card device-slider-card slider-'+(theme??'');
   const {root,heading}=rangeCardShell(className,props.label,{
     className:temperature?'air-temperature-heading':'native-slider-heading',
-    valueClass:temperature?'air-temperature-value':'native-slider-value',separator:!illumination,
+    valueClass:temperature?'air-temperature-value':'native-slider-value',
   });
+  const initial=sliderBinding(props,env);
+  const switchState={label:'自动风',focusKey:`automatic-${initial.property?.siid}-${initial.property?.piid}`};
+  const automatic=initial.property&&initial.range&&props.automatic!==undefined
+    ?inlineSwitch({...switchState,checked:undefined,change:()=>{}}):undefined;
+  automatic?.root.classList.add('slider-automatic');
+  const automaticAction=automatic&&{button:automatic.root,text:switchState.label};
   const sync=(next:SliderProps, caption?:string)=>{
     root.classList.toggle('control-off',!!next.disabledReason);
     delete root.dataset.pending;
@@ -154,36 +183,50 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     bound(root,'Slider',next.property);
     heading.setTitle(next.label);
     heading.setValue(caption);
+    heading.setAction(automaticAction??next.headingAction);
   };
-  const initial=sliderBinding(props,env);
   if(!initial.property||!initial.range){sync(props,props.liveReadout===undefined?undefined:initial.text(props.liveReadout)); return root;}
+  let lastManual:Json|undefined;
   const slider=rangeInput(temperature||props.theme==='curtain'?'':'native-slider'+
-    (props.discrete?' native-discrete-slider':'')+(illumination||props.theme==='temperature'?' round-thumb-slider':''));
+    (props.discrete?' native-discrete-slider':'')+(roundTrack||props.theme==='temperature'?' round-thumb-slider':''));
   const output=temperature?element('span','air-temperature-current'):null;
   let binding=initial;
   let currentProps=props,currentEnv=env;
   const stepper=temperature?temperatureSurface(slider,output,direction=>{
     if(!binding.property)return;
     try{currentEnv.write(binding.property,climateStepValue(binding.property,direction));}catch(error){currentEnv.error(error);}
-  }):undefined;
+  },props.style==='stepper'?['降低'+props.label,'升高'+props.label]:undefined):undefined;
   const outputTrack=output?.parentElement;
   if(stepper)root.append(stepper.root);
-  const track=illumination?element('div','illumination-track',slider):slider;
+  const track=roundTrack?element('div',illumination?'round-slider-track illumination-track':'round-slider-track',slider):slider;
   let initialProgress='';
   function rangeState(next:SliderProps,nextEnv:ControlEnvironment):RangeState {
     const resolved=sliderBinding(next,nextEnv);
-    const {property,range,value,text,inputValue,usable,reason}=resolved;
+    const {property,range,value,text,inputValue,usable,choices,reason}=resolved;
     const bounds=range??initial.range!;
     const [min,max,step]=bounds;
     const blocked=!usable||!!reason||!!next.locked;
+    const autoSelected=next.automatic!==undefined&&isReadableValue(property)&&property.value===next.automatic;
     const reading=(position:number)=>(illumination?'亮度':'')+text(position);
     const caption=next.liveReadout!==undefined?reading(next.liveReadout):usable&&value!==undefined?
-      temperature?String(min)+'-'+max+(next.unit??''):reading(value):undefined;
+      next.style==='temperature'?String(min)+'-'+max+(next.unit??''):reading(value):undefined;
     return {bounds:[min,max,step], position:usable?value:undefined,blocked,
       paint(input,preview){
         if(!preview){
           binding=resolved;currentProps=next;currentEnv=nextEnv;
-          sync(next,caption);
+          const manualIndex=autoSelected?Math.max(0,choices.findIndex(({choice})=>choice.value===lastManual)):undefined;
+          sync(next,manualIndex===undefined?caption:reading(manualIndex));
+          if(automatic&&property){
+            // Keep the manual setting in the view so automatic mode can display and restore it.
+            if(usable&&nextEnv.device.online&&!nextEnv.busy)lastManual=property.value;
+            const to=manualIndex===undefined?next.automatic:choices[manualIndex]?.choice.value;
+            automatic.update({
+              ...switchState,
+              checked:usable||autoSelected?autoSelected:undefined,
+              blocked:(!usable&&!autoSelected)||to===undefined||!!reason||!!next.locked,
+              change:()=>{if(to!==undefined)nextEnv.write(property,to);},
+            });
+          }
           input.setAttribute('aria-label',illumination?'照明亮度':next.label);
           if(property)input.id='slider-'+property.siid+'-'+property.piid;
           if(reason&&usable)input.setAttribute('aria-description',reason);else input.removeAttribute('aria-description');
@@ -198,19 +241,20 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
         }
         if(!usable){
           setRangeReadout(slider);
+          if(autoSelected)slider.setAttribute('aria-valuetext',switchState.label);
           slider.style.removeProperty('--fill');
-          track.style.removeProperty('--illumination-progress');
+          if(roundTrack)track.style.removeProperty('--round-slider-progress');
           stepper?.setFill(0);
           return;
         }
         const position=Number(input.value),displayed=preview?position:next.liveReadout??position;
         if(output)output.textContent=text(position);
-        if(next.previewLabel)heading.setTitle(preview?next.previewLabel:next.label);
-        if(!temperature)heading.setValue(reading(displayed));
+        if(next.previewLabel)heading.setTitle(preview||next.style==='stepper'&&property?.pending?next.previewLabel:next.label);
+        if(next.style!=='temperature')heading.setValue(reading(displayed));
         setRangeReadout(input,text(displayed));
         const progress=Math.max(0,Math.min(1,(displayed-min)/(max-min)));
         const percent=progress*100;
-        if(illumination)track.style.setProperty('--illumination-progress',String(progress));
+        if(roundTrack)track.style.setProperty('--round-slider-progress',String(progress));
         else if(stepper)stepper.setFill(percent);
         else input.style.setProperty('--fill',percent+'%');
         if(next.theme==='curtain')root.style.setProperty('--curtain-progress',percent+'%');
@@ -232,11 +276,16 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
   if(props.theme==='curtain')root.append(curtainSliderSurface(slider,handle.gesture.allowed,props.curtainOpening));
   else if(props.theme==='brightness')root.append(brightnessSurface(slider,props.brightnessTone,props.endpoints));
   else if(!temperature)root.append(track);
+  props.attachTrack?.(root,slider);
   type Settings={props:SliderProps;env:ControlEnvironment};
   return registerComponent({
-    root, update(next:Settings){ if(next.props!==currentProps||next.env!==currentEnv)handle.update(rangeState(next.props,next.env)); },
+    root,
+    update(next:Settings){
+      if(next.props!==currentProps||next.env!==currentEnv)handle.update(rangeState(next.props,next.env));
+      next.props.attachTrack?.(root,slider);
+    },
     destroy:handle.destroy,
-  },JSON.stringify(['slider',initial.property.siid,initial.property.piid,className,props.label,props.discrete,props.curtainOpening,props.brightnessTone,props.endpoints]),{props,env});
+  },JSON.stringify(['slider',initial.property.siid,initial.property.piid,className,props.label,props.discrete,props.curtainOpening,props.brightnessTone,props.endpoints,roundTrack,!!automatic]),{props,env});
 }
 
 function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElement {
@@ -247,8 +296,7 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
       ||/^(风速(?:档位|挡位)?|风量(?:档位|挡位)?|(?:换气|吹风|烘干)(?:档位|挡位))$/.test(props.label))){
     return renderSlider({property,label:props.label==='风速'?'风速档位':props.label,theme:'fan',discrete:true,
       disabledReason:props.disabledReason,locked:props.locked,
-      choiceLabel:description=>{
-        const choice=property.valueList!.find(item=>item.description===description);
+      choiceLabel:(description,choice)=>{
         return props.choiceLabel?.(description,choice)??choice?.localizedDescription??description;
       }},env);
   }
@@ -274,6 +322,7 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
     card.setAttribute('aria-description', reason ?? '设备描述未提供可用的选项。');
     return card;
   }
+  const valid=validChoices(property);
   const order=props.choiceOrder;
   const category=mode?capabilityCategory(env.device.specType):undefined;
   const choices=property.valueList.flatMap((option,index)=>{
@@ -283,8 +332,8 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
   if(order)choices.sort((a,b)=>order(a.option)-order(b.option));
   const options=choices.map(({option, caption}) => {
     const selected = option === current;
-    const glyph = props.choiceIcon?.(option.description, selected);
-    const symbol = props.choiceSymbol?.(option.description);
+    const glyph = props.choiceIcon?.(option.description, selected, option);
+    const symbol = props.choiceSymbol?.(option.description, option);
     return {
       label: caption,
       ariaLabel: `${props.label}：${caption}`,
@@ -292,7 +341,7 @@ function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElem
       graphic: props.choiceGraphic?.(option.description) ?? (glyph?.startsWith('bath:') ? bathModeIcon(glyph.split(':')[1], selected)
         : glyph ? icon(glyph) : symbol ? element('span', 'air-speed-symbol', symbol) : modeChoiceIcon(category, option.description, caption)),
       selected,
-      press: !current || reason || props.locked ? undefined : () => env.write(property, option.value),
+      press: !valid || !current || reason || props.locked ? undefined : () => env.write(property, option.value),
       description:current?reason:undefined,
     };
   });
@@ -315,8 +364,14 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
     case 'Slider': return renderSlider(node.props, env);
     case 'Selector': return renderSelector(node.props, env);
     case 'Status': {
-      const { property, label, unit, precision, style } = node.props;
-      const reading = propertyReading(property);
+      const { property, label, correction, precision, style } = node.props;
+      const unit = correction?.symbol ?? node.props.unit;
+      const raw = propertyReading(property);
+      const shown = property && correction ? correctedReading(property,raw.value,correction) : raw.value;
+      const invalid = property && raw.value != null && (correction ? shown===undefined :
+        !property.valueList?.length && /^(u?int(8|16|32|64)|float|double)$/.test(property.format) &&
+        !validReading(property,raw.value));
+      const reading = invalid ? {value:undefined,source:'missing' as const} : {value:shown,source:raw.source};
       let value = missingReadingText;
       if (typeof reading.value === 'number' && Number.isFinite(reading.value)) value = precision == null ? String(reading.value) : reading.value.toFixed(precision);
       else if (typeof reading.value === 'boolean') value = reading.value ? '开启' : '关闭';
@@ -329,13 +384,14 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
         else if(choice)value=deviceChoiceLabel(choice.localizedDescription??choice.description,`状态${property.valueList!.indexOf(choice)+1}`,['status','fault'].includes(property.name)?'state':undefined);
         else value=sensorStatusLabel(node.props.serviceName,property,reading.value)??(typeof reading.value==='string'&&['status','fault','mode','occupancy-status','contact-state','charging-state','playing-state'].includes(property.name)?deviceChoiceLabel(reading.value,undefined,['status','fault'].includes(property.name)?'state':undefined):value);
       }
-      const displayed = node.props.displayValue ?? value;
+      const displayed = invalid ? missingReadingText : node.props.displayValue ?? value;
       const missing = displayed === missingReadingText;
       const description=reading.source==='reported'&&property?`云端记录 · ${reportedTime(property)}`:reading.source==='recent'?'最近一次读取':undefined;
       const state={
         property, readingSource:reading.source,
         label:property?devicePropertyLabel(property,label):label,value:displayed,
         unit:typeof reading.value==='number'?unit:undefined,description,
+        sourceCaption:node.props.showReportedSource&&reading.source==='reported'?description:undefined,
         valueKind:typeof reading.value==='number'||missing&&!!unit?'number':'text',
       };
       const handle=readingCard(state,style?`reading-${style}`:undefined);

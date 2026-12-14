@@ -1,3 +1,5 @@
+import {deviceUnit,validReading} from './reading-units';
+import {localHour,pointBucket,validHistoryPoint} from './history';
 import type {AppError,Device,DeviceContext,DevicePanel,HomeCardEntry,HomeCardIntent,HomeSnapshot,Room,SensorHistory} from './types';
 import {miotCategory,propertyReading} from './panel-layout';
 import {normalizeError} from './logic';
@@ -6,7 +8,7 @@ export interface HomeScene {id:string;name:string;roomIds:string[];icon:string|n
 export interface HomeSceneReport {homeId:string;generation:number;scenes:HomeScene[]}
 export interface SceneRoom {id:string;name:string;devices:Device[]}
 export type EnvironmentMetric='temperature'|'humidity';
-export interface EnvironmentReading {device:Device;temperature:number|null;humidity:number|null;history?:SensorHistory;error?:AppError}
+export interface EnvironmentReading {device:Device;temperature:number|null;humidity:number|null;history?:SensorHistory;error?:AppError;sources?:Partial<Record<EnvironmentMetric,string>>}
 export function thermometer(device:Device):boolean {
  return miotCategory(device.specType)==='temperature-humidity-sensor'||['miaomiaoce.sensor_ht.t1','miaomiaoce.sensor_ht.t2'].includes(device.model);
 }
@@ -36,31 +38,50 @@ export function sceneShortcutGroups(scenes:readonly HomeScene[],rooms:readonly R
  }
  return [{id:'@home',name:'全屋',scenes:global},...rooms.map(room=>({...room,scenes:groups.get(room.id)??[]})),{id:'@unassigned',name:'未分配',scenes:unassigned}].filter(group=>group.scenes.length>0);
 }
-export function latestEnvironment(panel:DevicePanel,metric:EnvironmentMetric):number|null {
+function environmentSample(panel:DevicePanel,metric:EnvironmentMetric) {
+ if(panel.unsupportedReason)return;
  const names=metric==='humidity'?['relative-humidity','humidity']:['temperature'];
- const properties=panel.services.filter(s=>s.name==='temperature-humidity-sensor').flatMap(s=>s.properties).filter(p=>names.includes(p.name)&&p.access.includes('read'));
- if(properties.length!==1)return null;
- const value=propertyReading(properties[0]).value;
- return typeof value==='number'&&Number.isFinite(value)&&(metric==='humidity'?value>=0&&value<=100:value>=-80&&value<=100)?value:null;
+ for(const name of ['temperature-humidity-sensor','environment']){
+  const bindings=panel.services.filter(s=>s.name===name).flatMap(s=>s.properties
+    .filter(p=>names.includes(p.name)&&p.access.includes('read')).map(p=>({s,p})));
+  if(!bindings.length)continue;
+  if(bindings.length!==1)return;
+  const {s,p}=bindings[0];
+  if(!Number.isSafeInteger(s.siid)||s.siid<=0||s.siid!==p.siid||!Number.isSafeInteger(p.piid)||p.piid<=0||
+    panel.services.filter(other=>other.siid===s.siid).length!==1||s.properties.filter(other=>other.piid===p.piid).length!==1||
+    p.pending||p.valueList?.length||deviceUnit(p.unit)!==(metric==='humidity'?'%':'℃'))return;
+  const {value,source}=propertyReading(p);
+  if(!validReading(p,value)||(metric==='temperature'&&(value< -80||value>100)))return;
+  return {value,source};
+ }
+}
+export function latestEnvironment(panel:DevicePanel,metric:EnvironmentMetric):number|null {
+ return environmentSample(panel,metric)?.value??null;
 }
 export function environmentSeries(history:SensorHistory|undefined,metric:EnvironmentMetric):[number,number|null][]{
- const channel=history?.channels.find(c=>c.name===metric);if(!channel)return [];
+ return environmentHours(history,metric).map(p=>[p.time,p.value]);
+}
+export function environmentHours(history:SensorHistory|undefined,metric:EnvironmentMetric){
+ const channels=history?.channels.filter(c=>c.name===metric);
+ if(channels?.length!==1)return [];
+ const [channel]=channels;
  const interval=60*60*1000,buckets=new Map<number,{sum:number;count:number}>();
  for(const point of channel.points){
-  if(!Number.isFinite(point.time))continue;
-  const time=Math.floor(point.time*1000/interval)*interval,bucket=buckets.get(time)??{sum:0,count:0};
-  if(Number.isFinite(point.high)&&Number.isFinite(point.low)&&point.low<=point.high){bucket.sum+=(point.high+point.low)/2;++bucket.count;}
+  if(!validHistoryPoint(channel,point,history!.end))continue;
+  const time=localHour(pointBucket(point))*1000,bucket=buckets.get(time)??{sum:0,count:0};
+  bucket.sum+=point.low/2+point.high/2;
+  ++bucket.count;
   buckets.set(time,bucket);
  }
  const ordered=[...buckets].sort((a,b)=>a[0]-b[0]);if(!ordered.length)return [];
  const first=ordered[0][0],last=ordered.at(-1)![0];
- const end=Number.isFinite(history?.end)?Math.floor(history!.end*1000/interval)*interval:last;
- const start=Math.max(first,Number.isFinite(history?.start)?Math.floor(history!.start*1000/interval)*interval:first,end-31*24*interval);
- const series:[number,number|null][]=[];let prior:number|null=null;
- for(const [time,bucket]of ordered){if(time>=start)break;if(bucket.count)prior=Number((bucket.sum/bucket.count).toFixed(1));}
+ const end=Number.isFinite(history?.end)?localHour(history!.end)*1000:last;
+ const start=Math.max(first,Number.isFinite(history?.start)?localHour(history!.start)*1000:first,end-24*interval);
+ const series:{time:number;value:number|null;carried:boolean}[]=[];let prior:number|null=null;
+ for(const [time,bucket]of ordered){if(time>=start)break;if(time+interval<=history!.start*1000)continue;if(bucket.count)prior=Number((bucket.sum/bucket.count).toFixed(1));}
  for(let time=start;time<=end;time+=interval){
   const bucket=buckets.get(time);if(bucket?.count)prior=Number((bucket.sum/bucket.count).toFixed(1));
-  series.push([time,prior]);
+  series.push({time,value:prior,carried:!bucket?.count&&prior!==null});
  }
  return series;
 }
@@ -134,13 +155,23 @@ export class HomeScenesState {
   const targets=this.environmentDevices,context={...this.context},epoch=this.epoch;this.environmentLoading=true;if(!this.environment.size)this.changed();let cursor=0;
   const readings=new Map<string,EnvironmentReading>();
   const worker=async()=>{while(cursor<targets.length&&epoch===this.epoch&&!this.resourcePaused){const device=targets[cursor++],c={...context,did:device.did};const [panel,history]=await Promise.allSettled([this.transport.panel(c),this.transport.history(c)]);if(epoch!==this.epoch)return;
-   const reading:EnvironmentReading={device,temperature:panel.status==='fulfilled'?latestEnvironment(panel.value,'temperature'):null,humidity:panel.status==='fulfilled'?latestEnvironment(panel.value,'humidity'):null};
-   if(history.status==='fulfilled'&&history.value.did===device.did)reading.history=history.value;else if(history.status==='rejected')reading.error=normalizeError(history.reason);
+   const current=panel.status==='fulfilled' && panel.value.did===device.did && panel.value.model===device.model &&
+    (!device.specType||panel.value.specType===device.specType)?panel.value:undefined;
+   const temp=current&&environmentSample(current,'temperature'),hum=current&&environmentSample(current,'humidity');
+   const reading:EnvironmentReading={device,temperature:temp?.value??null,humidity:hum?.value??null,
+    sources:{temperature:temp?.source,humidity:hum?.source}};
+   if(history.status==='fulfilled'&&history.value.did===device.did&&history.value.model===device.model)
+    reading.history=history.value;
+   else if(history.status==='rejected')reading.error=normalizeError(history.reason);
    if(panel.status==='rejected'){const error=normalizeError(panel.reason);if(error.kind==='authExpired')this.sessionError(error);}
-   // Keep a last successful reading when one channel temporarily fails.
    const previous=this.environment.get(device.did);
-   if(panel.status==='rejected'&&previous){reading.temperature=previous.temperature;reading.humidity=previous.humidity;}
-   if(!reading.history&&previous?.history)reading.history=previous.history;
+   if(previous && previous.device.model===device.model && previous.device.specType===device.specType){
+    if(panel.status==='rejected'&&normalizeError(panel.reason).kind==='network'){
+     reading.temperature=previous.temperature;reading.humidity=previous.humidity;
+     reading.sources={temperature:'recent',humidity:'recent'};
+    }
+    if(history.status==='rejected' && reading.error?.kind==='network')reading.history=previous.history;
+   }
    readings.set(device.did,reading);
   }};
   const run=async()=>{try{await Promise.all([worker(),worker(),worker()]);}finally{if(epoch===this.epoch){if(this.resourcePaused){this.environmentHour=-1;for(const[id,old]of this.environment)if(!readings.has(id))readings.set(id,old);}this.environment=readings;this.environmentLoading=false;this.environmentRead=undefined;++this.environmentRevision;this.scheduleEnvironment();this.changed();}}};return this.environmentRead=run();

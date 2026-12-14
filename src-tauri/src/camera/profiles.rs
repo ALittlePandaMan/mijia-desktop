@@ -23,6 +23,16 @@ pub struct Doorbell {
 pub struct MediaTalk {
     pub codec: String,
     pub sample_rate: u32,
+    pub frame_duration_ms: Option<u32>,
+    pub frame_duration_firmware: Option<String>,
+}
+impl MediaTalk {
+    pub fn frame_duration_ms(&self, firmware: Option<&str>) -> Option<u32> {
+        self.frame_duration_ms.filter(|duration| {
+            self.codec == "opus" && matches!(duration, 20 | 40)
+                && self.frame_duration_firmware.as_deref().is_none_or(|version| Some(version) == firmware)
+        })
+    }
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct MediaQuality {
@@ -59,6 +69,51 @@ struct Profiles {
     sd: Vec<Sd>,
     media: Vec<Media>,
     cloud_doorbells: Vec<Doorbell>,
+    #[serde(default)]
+    battery_wake: Vec<BatteryWake>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BatteryWake {
+    model: String,
+    spec: String,
+    legacy: Option<String>,
+    codes: Vec<i64>,
+    service: String,
+    property: String,
+    siid: u32,
+    piid: u32,
+}
+
+pub(super) fn has_battery_wake(model: &str) -> bool {
+    registry().battery_wake.iter().any(|profile| profile.model == model)
+}
+
+pub(crate) fn wake_property(
+    panel: &crate::models::DevicePanel,
+    rejection: i64,
+) -> Option<&crate::models::Property> {
+    let profile = registry().battery_wake.iter().find(|profile| profile.model == panel.model)?;
+    if !profile.codes.contains(&rejection) || panel.unsupported_reason.is_some() {
+        return None;
+    }
+    // Reject duplicate addresses even when only one alias matches the profile.
+    let mut services = panel.services.iter().filter(|s| s.siid == profile.siid);
+    let service = services.next()?;
+    if services.next().is_some() || service.name != profile.service {
+        return None;
+    }
+    let mut fields = service.properties.iter().filter(|p| p.piid == profile.piid);
+    let p = fields.next()?;
+    let legacy = profile.legacy.as_deref() == Some(&p.name);
+    let matches_spec = match panel.spec_type.as_deref() {
+        Some(spec) => spec == profile.spec,
+        None => legacy,
+    };
+    (fields.next().is_none() && matches_spec && (p.name == profile.property || legacy)
+        && p.siid == profile.siid && p.format == "uint8" && p.unsupported_reason.is_none()
+        && ["read", "write"].iter().all(|capability| p.access.iter().any(|a| a == capability)))
+        .then_some(p)
 }
 fn registry() -> &'static Profiles {
     static DATA: OnceLock<Profiles> = OnceLock::new();
@@ -83,7 +138,7 @@ pub fn media(model: &str) -> Option<&'static Media> {
     media_for(model, None)
 }
 fn firmware_key(version: &str) -> Option<[u32; 4]> {
-    let (release, build) = version.split_once('_')?;
+    let (release, build) = version.split_once('_').unwrap_or((version, "0"));
     let mut segments = release.split('.');
     let number = |part: &str| {
         (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
@@ -176,4 +231,20 @@ mod tests {
         assert!(sd("unverified.camera.fixture").is_none());
         assert!(doorbell("linp.doorbell.g04").is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn v2_firmware_without_a_build_number_matches_build_zero() {
+    let model = "chuangmi.camera.v2";
+    for version in ["4.0.9", "4.0.9_0000", "4.0.9_0010"] {
+        assert_eq!(firmware_eligibility(model, Some(version)), Some(true));
+        assert!(media_for(model, Some(version)).is_some());
+    }
+    for version in ["3.4.5_0010", "4.0.9_", "4.0.9_00_1", "4.0.9.0"] {
+        assert_eq!(firmware_eligibility(model, Some(version)), Some(false));
+    }
+    assert_eq!(firmware_eligibility(model, None), Some(false));
+    assert_eq!(firmware_key("4.0.9"), firmware_key("4.0.9_0000"));
+    assert!(!meets_firmware(Some("4.0.9"), "4.0.9_0001"));
 }

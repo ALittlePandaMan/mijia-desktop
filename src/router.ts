@@ -1,65 +1,104 @@
-import type {AppError,Device,DeviceContext,DevicePanel,RouterReport} from './types';
-import {detailProperty,detailServices} from './appliance-details';
-import {normalizeError,sameContext} from './logic';
-import {capabilityCategory} from './device-capabilities';
-import {numericValue} from './panel-layout';
-export const routerModel='xiaomi.router.rn02';
-const rateUnits:ReadonlyMap<string,number>=new Map([
- ['B/s',1],['b/s',1],['byte/s',1],['Bps',1],['KB/s',1000],['kbyte/s',1000],['MB/s',1000000],['mbyte/s',1000000],
- ['Kbps',125],['kbps',125],['Mbps',125000],['mbps',125000],['bps',1/8],
+import {missingReadingText} from './logic';
+import type { AppError, Device, DeviceContext, DevicePanel, RouterRate, RouterReport } from './types';
+import { normalizeError, sameContext } from './logic';
+import { capabilityCategory } from './device-capabilities';
+
+export const routerRefreshInterval = 10_000;
+
+// Keep the case of B/b in abbreviations. The named byte/bit units are
+// case-insensitive and some MIoT models spell them KByte/s.
+const shortRateUnits = new Map([
+  ['B/s', 1], ['Bps', 1], ['KB/s', 1_000], ['kB/s', 1_000], ['KBps', 1_000], ['kBps', 1_000],
+  ['MB/s', 1_000_000], ['MBps', 1_000_000], ['GB/s', 1_000_000_000], ['GBps', 1_000_000_000],
+  ['KiB/s', 1024], ['MiB/s', 1024 ** 2], ['GiB/s', 1024 ** 3],
 ]);
-export function routerPageEligible(device:Device,panel?:DevicePanel):boolean {
- const type=panel?.did===device.did&&panel.model===device.model?panel.specType:undefined;
- return capabilityCategory(type??device.specType)==='router'||/^[^.]+\.router\.[^.]+$/.test(device.model);
+const rateUnits = new Map([
+  ['byte/s', 1], ['bytes/s', 1], ['kbyte/s', 1_000], ['mbyte/s', 1_000_000], ['gbyte/s', 1_000_000_000],
+  ['b/s', 1/8], ['bit/s', 1/8], ['bps', 1/8], ['kb/s', 125], ['kbit/s', 125], ['kbps', 125],
+  ['mb/s', 125_000], ['mbit/s', 125_000], ['mbps', 125_000], ['gb/s', 125_000_000], ['gbit/s', 125_000_000], ['gbps', 125_000_000],
+]);
+const displayUnits = [[1e12, 'TB/S'], [1e9, 'GB/S'], [1e6, 'MB/S'], [1e3, 'KB/S']] as const;
+const unknownRate = { value: missingReadingText, unit: '' };
+
+export function routerPageEligible(device: Device | undefined, panel?: DevicePanel): boolean {
+  if (!device) return false;
+  const type = panel?.did === device.did && panel.model === device.model ? panel.specType : undefined;
+  return capabilityCategory(type ?? device.specType) === 'router' || /^[^.]+\.router\.[^.]+$/.test(device.model);
 }
 
-function routerRate(panel:DevicePanel|undefined,direction:'up'|'down') {
- const routers=detailServices(panel).filter(service=>service.name==='router');
- if(routers.length!==1)return;
- const property=detailProperty(routers[0],direction==='up'?'upload-speed':'download-speed');
- if(!property||!/^(u?int(8|16|32|64)|float|double)$/.test(property.format))return;
- const value=numericValue(property);
- if(value===undefined||!Number.isFinite(value)||value<0||value>Number.MAX_SAFE_INTEGER)return;
- const unit=property.unit?.trim()??'';
- return {value,unit};
+export function routerSpeedReading(rate?: RouterRate | null): { value: string; unit: string } {
+  if (!rate || typeof rate.value !== 'number' || !Number.isFinite(rate.value) || rate.value < 0 || rate.value > Number.MAX_SAFE_INTEGER) {
+    return unknownRate;
+  }
+  const unit = typeof rate.unit === 'string' ? rate.unit.trim() : '';
+  const normalized = unit.replace(/\s*\/\s*[sS]$/, '/s');
+  const multiplier = shortRateUnits.get(normalized) ?? rateUnits.get(normalized.toLowerCase());
+  if (multiplier === undefined) return unknownRate;
+  const bytes = rate.value * multiplier;
+  if (bytes > Number.MAX_SAFE_INTEGER) return unknownRate;
+  const [divisor, displayUnit] = displayUnits.find(([divisor]) => bytes >= divisor)
+    ?? [1, rate.value === 0 ? 'KB/S' : 'B/S'];
+  const rounded = Math.round(bytes / divisor);
+  return { value: rounded === 0 && rate.value > 0 ? '<1' : String(rounded), unit: displayUnit };
 }
 
-export function routerPublicSpeed(panel:DevicePanel|undefined,direction:'up'|'down'):number|undefined {
- const rate=routerRate(panel,direction);
- if(!rate)return;
- const multiplier=rateUnits.get(rate.unit)??rateUnits.get(rate.unit.toLowerCase());
- if(multiplier===undefined)return;
- const bytes=Math.round(rate.value*multiplier);
- return Number.isSafeInteger(bytes)?bytes:undefined;
-}
-
-export function routerSpeedReading(gateway:number|null|undefined,panel:DevicePanel|undefined,direction:'up'|'down'){
- const wan=routerSpeed(gateway);
- if(wan.unit)return wan;
- const speed=routerSpeed(routerPublicSpeed(panel,direction));
- if(speed.unit)return speed;
- const raw=routerRate(panel,direction);
- // Several published models supply a number but omit the unit.
- return raw&&(!raw.unit||raw.unit.toLowerCase()==='none')?{value:String(raw.value),unit:''}:speed;
-}
-export function routerSpeed(value:number|null|undefined):{value:string;unit:string}{
- if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)return{value:'--',unit:''};
- if(value>0&&value<1000)return{value:String(value),unit:'B/S'};
- return value>=1000000?{value:(value/1000000).toFixed(0),unit:'MB/S'}:{value:(value/1000).toFixed(0),unit:'KB/S'};
-}
 export class RouterState {
- report?:RouterReport;error?:AppError;loading=false;
- private epoch=0;private context?:DeviceContext;private scope='';private timer?:ReturnType<typeof setTimeout>;
- constructor(private read:(context:DeviceContext)=>Promise<RouterReport>,private changed:()=>void,private failed:(error:AppError)=>void){}
- bind(context:DeviceContext,scope:string):void{if(!sameContext(context,this.context)||scope!==this.scope){this.close();this.context={...context};this.scope=scope;}}
- close():void{++this.epoch;if(this.timer)clearTimeout(this.timer);this.timer=undefined;this.context=undefined;this.report=undefined;this.error=undefined;this.loading=false;}
- async load(context:DeviceContext):Promise<void>{
-  if(this.loading||!sameContext(context,this.context))return;
-  if(this.timer)clearTimeout(this.timer);this.timer=undefined;
-  const epoch=this.epoch,current=()=>epoch===this.epoch&&sameContext(context,this.context);
-  this.loading=true;this.changed();
-  try{const report=await this.read({...context});if(!current())return;if(report.did!==context.did||report.model!==routerModel)throw{kind:'protocol',message:'路由器状态与当前设备不匹配。',retryable:false};this.report=report;this.error=undefined;}
-  catch(error){if(!current())return;this.error=normalizeError(error);this.failed(this.error);}
-  finally{if(current()){this.loading=false;this.changed();if(this.error?.kind!=='authExpired')this.timer=setTimeout(()=>{this.timer=undefined;void this.load(context);},10000);}}
- }
+  report?: RouterReport;
+  error?: AppError;
+  loading = false;
+  readAt = 0;
+  private epoch = 0;
+  private context?: DeviceContext;
+  private model?: string;
+  private scope = '';
+
+  constructor(private read: (context: DeviceContext) => Promise<RouterReport>,
+    private changed: () => void, private failed: (error: AppError) => void) {}
+
+  bind(context: DeviceContext, model: string, scope: string): void {
+    if (sameContext(context, this.context) && model === this.model && scope === this.scope) return;
+    this.close();
+    this.context = { ...context };
+    this.model = model;
+    this.scope = scope;
+  }
+
+  close(): void {
+    ++this.epoch;
+    this.context = undefined;
+    this.model = undefined;
+    this.scope = '';
+    this.report = undefined;
+    this.error = undefined;
+    this.loading = false;
+    this.readAt = 0;
+  }
+
+  async load(context: DeviceContext): Promise<void> {
+    if (this.loading || !sameContext(context, this.context)) return;
+    const epoch = this.epoch;
+    const current = () => epoch === this.epoch && sameContext(context, this.context);
+    this.loading = true;
+    if (!this.report) this.changed();
+    try {
+      const report = await this.read({ ...context });
+      if (!current()) return;
+      if (report.did !== context.did || report.model !== this.model) {
+        throw { kind: 'protocol', message: '路由器状态与当前设备不匹配。', retryable: false } satisfies AppError;
+      }
+      this.report = report;
+      this.error = undefined;
+    } catch (error) {
+      if (!current()) return;
+      this.report = undefined;
+      this.error = normalizeError(error);
+      this.failed(this.error);
+    } finally {
+      if (current()) {
+        this.loading = false;
+        this.readAt = Date.now();
+        this.changed();
+      }
+    }
+  }
 }

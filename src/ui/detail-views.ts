@@ -21,6 +21,8 @@ export { scalePage } from './scale-page';
 export { fridgePage, standardFridgePage } from './fridge-page';
 export { windowOpenerPage } from './window-opener-page';
 export { livingDetailPage } from './living-detail-page';
+export { bedPage } from './bed-page';
+export { BedPositionWatch,bedControls,bedCommandAvailable } from '../bed';
 export { cookingPage } from './cooking-page';
 export { waterHeatingPage } from './water-heating-page';
 export { hoodPage, kitchenCyclePage } from './kitchen-page';

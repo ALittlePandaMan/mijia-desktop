@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {SpecVacuumState, vacuumSettingEnabled} from './vacuum';
-import {specVacuumMapEligible, vacuumPreviewChoices, vacuumPrimaryAction, vacuumSpecReport, vacuumStartModes, vacuumStationActions, vacuumStationChoices} from './vacuum-spec';
+import {specVacuumMapEligible, vacuumPrimaryAction, vacuumSpecReport, vacuumStartModes, vacuumStationActions, vacuumStationChoices} from './vacuum-spec';
 import type {Action, DevicePanel, Json, Property} from './types';
 import lambotSpec from '../src-tauri/src/fixtures/catalog/vacuum--lambot.vacuum.lambot.json';
 
@@ -74,11 +74,10 @@ describe('vacuum model bindings', () => {
     expect(choices()).toEqual([['wash',false],['dry',false]]);
   });
 
-  it('picks supported preview defaults and still locks a confirmed fault', () => {
+  it('keeps the reported mode and locks a confirmed fault', () => {
     const panel = fixture(1,0);
-    const [status, fault, suction, mode, water] = panel.services[0].properties;
+    const [status, fault] = panel.services[0].properties;
     panel.services[0].properties[1] = property(2,2,'fault',[[0,'Err0','无故障'],[1,'Err1','请装回尘盒']],0,false);
-    expect(vacuumPreviewChoices(vacuumSpecReport(panel))).toEqual([[mode,1],[suction,1],[water,1]]);
     expect(vacuumSpecReport(panel).settings.mode?.value).toBe(0);
     expect(vacuumSpecReport(panel).blocked).toBe(false);
     panel.services[0].properties[1].value=1;

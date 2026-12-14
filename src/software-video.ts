@@ -2,6 +2,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {listen,type UnlistenFn} from '@tauri-apps/api/event';
 import {attachSurface,detachSurface,mediaContext,mediaIsInset,mediaLayout,type SoftwareSurface} from './media-surface';
 import {REPLAY_FORWARD_BYTES} from './camera-replay-buffer';
+import type {WorkerProgress} from './camera-playback-trace';
 
 interface Frame{kind:number;width:number;height:number;sourceWidth:number;sourceHeight:number;pts:number;duration:number;bytes:number;rate:number;droppedFrames?:number}
 interface SharedEvent extends Event{additionalData:{kind:string;id:string;sequence:number;frame:Frame};getBuffer():ArrayBuffer}
@@ -38,11 +39,15 @@ async function subscribe():Promise<void>{
   bridge()?.addEventListener('sharedbufferreceived',receive);
   listening=(async()=>{
    const removeError=await listen<{id:string;kind:string}>('camera-decoder-error',e=>active.get(e.payload.id)?.fail(e.payload.kind));
+   let removeProgress:UnlistenFn|undefined;
    try{
+    removeProgress=await listen<{id:string;stage:string}>('camera-decoder-progress',({payload:{id,stage}})=>{
+     if(stage==='input'||stage==='frame')active.get(id)?.progress(stage);
+    });
     const removeAvailable=await listen('camera-decoder-available',capacityChanged);
     mediaLayout.addEventListener('change',capacityChanged);
-    unlisten=()=>{removeError();removeAvailable();mediaLayout.removeEventListener('change',capacityChanged);};
-   }catch(error){removeError();throw error;}
+    unlisten=()=>{removeError();removeProgress?.();removeAvailable();mediaLayout.removeEventListener('change',capacityChanged);};
+   }catch(error){removeError();removeProgress?.();throw error;}
   })().catch(error=>{listening=undefined;bridge()?.removeEventListener('sharedbufferreceived',receive);throw error;});
  }
  await listening;
@@ -58,7 +63,7 @@ function waitForCapacity(revision:number,signal?:AbortSignal):Promise<void>{
  });
 }
 function base64(bytes:Uint8Array):string{let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(text);}
-interface Options{format:'mpegts'|'mp4';preserveSource?:boolean;replay?:boolean;size?:number;offset?:number;duration?:number;seek?:(time:number)=>void;signal?:AbortSignal;capacity?:(waiting:boolean)=>void;yielded?:()=>void;error:(message:string,kind:string)=>void}
+interface Options{format:'mpegts'|'mp4';preserveSource?:boolean;replay?:boolean;size?:number;offset?:number;duration?:number;seek?:(time:number)=>void;signal?:AbortSignal;capacity?:(waiting:boolean)=>void;yielded?:()=>void;progress?:(step:WorkerProgress)=>void;error:(message:string,kind:string)=>void}
 
 function previewViewport(width:number,height:number,dpr:number,focused:boolean):{width:number;height:number} {
  const pixels={width:Math.max(1,width*dpr),height:Math.max(1,height*dpr)};
@@ -152,7 +157,7 @@ export class CompatVideo implements SoftwareSurface{
     size=options.preserveSource?undefined:viewportSize(video,options.format,true);
     try{
      await invoke('camera_decode_open',{id,context,format:options.format,size:options.size??0,offset:options.offset??0,preserveSource:options.preserveSource,replay:options.replay,...size});
-     admitted=true;
+     admitted=true;options.progress?.('started');
      break;
     }catch(error){
      if((error as {kind?:string}|null)?.kind!=='decodeCapacity')throw error;
@@ -257,10 +262,12 @@ export class CompatVideo implements SoftwareSurface{
   this.chain=task.catch(()=>{if(!this.disposed)this.fail('decodeInput');}).finally(()=>{this.queued-=bytes.byteLength;});return task;
  }
  async finish():Promise<void>{await this.chain;if(!this.disposed)await invoke('camera_decode_finish',{id:this.id});}
+ progress(step:WorkerProgress):void{if(!this.disposed)this.options.progress?.(step);}
  frame(frame:Frame,buffer:ArrayBuffer,sequence:number):void{
   if(this.disposed){bridge()?.releaseBuffer(buffer);return;}
   if(frame.bytes!==buffer.byteLength||!Number.isFinite(frame.pts)||frame.bytes>3840*2160*4){bridge()?.releaseBuffer(buffer);this.fail('decodeProtocol');return;}
   if(this.pending){bridge()?.releaseBuffer(buffer);this.fail('decodeBackpressure');return;}
+  if(frame.kind===1&&!this.count)this.progress('frame');
   this.pending={frame,buffer,sequence};this.schedule();
  }
  private schedule(delay=0):void{

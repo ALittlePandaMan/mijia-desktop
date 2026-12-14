@@ -1,38 +1,210 @@
-//! Race transport acquisition only. Exactly one returned socket performs MISS auth/video start.
+//! Try a verified on-link route first. Only a fully authenticated session can start video.
 use super::{startup::Route, transport::Connection, *};
 use std::sync::mpsc;
 
-pub(super) fn transport_failure(error: AppError) -> AppError {
-    if matches!(error.kind.as_str(), "network" | "protocol") {
-        return at_stage(error, CameraStage::Transport);
+use crate::error::{CameraNetworkEvidence, CameraNetworkPath, CameraTutkRemote};
+
+fn connection_failure(mut error: AppError, protocol: u8) -> AppError {
+    if matches!(error.kind.as_str(), "staleContext" | "authExpired" | "permissionDenied" | "forbidden" | "offline") {
+        return error;
+    }
+    if let Some(diagnostic) = &mut error.camera_diagnostic {
+        diagnostic.protocol_id = Some(protocol);
+    } else {
+        error.camera_diagnostic = Some(CameraDiagnostic {
+            stage: CameraStage::Transport,
+            initial_vendor: None,
+            business_code: None,
+            protocol_id: Some(protocol),
+            tutk_version: None,
+            legacy_mode: None,
+            network: None,
+        });
     }
     error
 }
-pub(super) fn race(
+
+pub(super) fn transport_failure(error: AppError) -> AppError {
+    let error = if matches!(error.kind.as_str(), "network" | "protocol") {
+        at_stage(error, CameraStage::Transport)
+    } else {
+        error
+    };
+    connection_failure(error, 4)
+}
+
+pub(super) fn tutk_failure(error: AppError, network: CameraNetworkEvidence) -> AppError {
+    let mut error = connection_failure(error, 1);
+    if let Some(diagnostic) = &mut error.camera_diagnostic {
+        if matches!(diagnostic.stage, CameraStage::Transport) {
+            diagnostic.tutk_version = network.observed_version;
+            diagnostic.network = Some(Box::new(network));
+        }
+    }
+    error
+}
+
+pub(super) fn tutk(config: &Config, stop: &AtomicBool) -> Result<(tutk25::Connection, Route)> {
+    let dialect = match config.legacy() {
+        Some(auth) => tutk25::Dialect::Legacy {
+            username: auth.username(legacy::profile(&config.model, config.firmware.as_deref())),
+        },
+        None => tutk25::Dialect::Miss {
+            allow_18: tutk25::supports_miss18(&config.model, config.firmware.as_deref()),
+        },
+    };
+    let local = local_tutk(config, dialect, stop).map(|mut connection| {
+        connection.set_remote_eligibility(config.tutk_remote);
+        connection
+    });
+    prefer_tutk_lan(local, config.tutk_remote, |network| {
+        let uid = config.uid.as_deref().ok_or_else(invalid_negotiation)?;
+        let remote = tutk25::Connection::remote(uid, network, dialect, stop)?;
+        let route = if remote.is_relay() { Route::Relay } else { Route::Punch };
+        Ok((remote, route))
+    })
+}
+
+fn prefer_tutk_lan<T>(
+    local: Result<T>,
+    eligibility: Option<CameraTutkRemote>,
+    remote: impl FnOnce(CameraNetworkEvidence) -> Result<(T, Route)>,
+) -> Result<(T, Route)> {
+    let mut error = match local {
+        Ok(connection) => return Ok((connection, Route::Local)),
+        Err(error) => error,
+    };
+    let may_fallback = cloud_live::no_direct_path(&error);
+    if let Some(network) = error.camera_diagnostic.as_mut().and_then(|d| d.network.as_mut()) {
+        network.remote_eligibility = eligibility;
+    }
+    if may_fallback && eligibility == Some(CameraTutkRemote::Eligible) {
+        if let Some(network) = error.camera_diagnostic.as_mut().and_then(|d| d.network.take()) {
+            return remote(*network);
+        }
+    }
+    Err(error)
+}
+
+pub(super) fn can_try_alternate(error: &AppError) -> bool {
+    use crate::error::CameraTransportPhase::{Directory, Rendezvous, Punch, RelayRequest, RelaySession};
+    cloud_live::no_direct_path(error) || (error.kind == "videoTutkRemoteUnavailable"
+        && error.camera_diagnostic.as_ref().is_some_and(|d| d.protocol_id == Some(1)
+            && d.network.as_ref().is_some_and(|n| n.unrecognized_replies == 0 && matches!((n.route, n.phase),
+                ("punch", Directory | Rendezvous | Punch) | ("relay", RelayRequest | RelaySession)))))
+}
+
+fn local_tutk(config: &Config, dialect: tutk25::Dialect<'_>, stop: &AtomicBool) -> Result<tutk25::Connection> {
+    let host = config.host.ok_or_else(|| {
+        let mut network = CameraNetworkEvidence::tutk();
+        network.path = CameraNetworkPath::MissingHost;
+        tutk_failure(
+            AppError::new("videoTransportUnavailable", "此摄像机需要局域网连接。", false),
+            network,
+        )
+    })?;
+    let uid = config.uid.as_deref().ok_or_else(invalid_negotiation)?;
+    tutk25::Connection::local(host, uid, dialect, stop)
+}
+
+// A remote-capable camera should not pay the full 15 s discovery timeout
+// when two different sites use the same private subnet.
+const LAN_DISCOVERY: Duration = Duration::from_millis(1200);
+const LAN_AUTH: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum LanStatus {
+    Direct,
+    MissingHost,
+    OffSubnet,
+    NoRoute,
+    Ambiguous,
+    NoReply,
+    IdentityMismatch,
+    ConnectionFailed,
+    AuthenticationFailed,
+}
+
+pub(super) fn cs2(
     config: &Config,
     stop: &AtomicBool,
-    hint: Option<Route>,
-) -> Result<(Connection, Route)> {
-    race_routes(config, stop, hint, true)
+) -> Result<(session::Connection, Route, LanStatus)> {
+    if stop.load(Ordering::Acquire) {
+        return Err(AppError::stale());
+    }
+    let uid = config.uid.as_ref().map(|id| id.as_str());
+    // An invalid identifier is not a license to skip peer matching.
+    let expected = uid.map(relay::uid).transpose().map_err(|_| invalid_negotiation())?;
+    let has_remote = expected.is_some();
+    let target = transport::LocalTarget::resolve(config.host);
+    authenticated(
+        target,
+        |target| {
+            let budget = if has_remote { LAN_DISCOVERY } else { Duration::from_secs(15) };
+            Connection::connect(target, expected, budget, stop).map(Into::into)
+        },
+        || {
+            let uid = uid.ok_or_else(|| err("videoTransportUnavailable", "没有可用的视频连接路径。"))?;
+            let result = if let Some(startup) = config.startup.as_ref() {
+                race_remote(uid, &config.servers, startup.hint(), stop)
+            } else {
+                remote_ordered(
+                    || relay_list::connect(uid, &config.servers, stop),
+                    || relay::connect(uid, stop),
+                    stop,
+                ).and_then(|(peer, route)| Ok((Connection::from_relay(peer)?, route)))
+            };
+            result.map(|(connection, route)| (connection.into(), route))
+        },
+        |connection, route| {
+            if let Some(startup) = config.startup.as_ref() {
+                startup.mark(|t, ms| {
+                    t.connected_ms = Some(ms);
+                    t.route = Some(match route {
+                        Route::Local => "local",
+                        Route::Relay => "relay",
+                        Route::Punch => "punch",
+                    });
+                });
+            }
+            let budget = if route == Route::Local && has_remote {
+                LAN_AUTH
+            } else {
+                Duration::from_secs(15)
+            };
+            authenticate(connection, config, stop, budget)
+        },
+        has_remote,
+        stop,
+    )
 }
-pub(super) fn race_remote(config: &Config, stop: &AtomicBool) -> Result<(Connection, Route)> {
-    race_routes(config, stop, None, false)
-}
-fn race_routes(
-    config: &Config,
+
+// Keep the existing detail/card order. A failed relay may fall through to
+// peer-to-peer transport, never to a second video-start command.
+fn remote_ordered<T>(
+    relay: impl FnOnce() -> Result<T>,
+    punch: impl FnOnce() -> Result<T>,
     stop: &AtomicBool,
+) -> Result<(T, Route)> {
+    match relay() {
+        Ok(peer) => Ok((peer, Route::Relay)),
+        Err(_) if stop.load(Ordering::Acquire) => Err(AppError::stale()),
+        Err(error) => punch().map(|peer| (peer, Route::Punch)).map_err(|_| error),
+    }
+}
+
+// The monitor still races its two remote carriers. A previous remote win
+// cannot suppress a new on-link candidate after a network change.
+fn race_remote(
+    uid: &str,
+    servers: &[Ipv4Addr],
     hint: Option<Route>,
-    allow_local: bool,
+    stop: &AtomicBool,
 ) -> Result<(Connection, Route)> {
-    let routes = [Route::Local, Route::Relay, Route::Punch]
-        .into_iter()
-        .filter(|r| match r {
-            Route::Local => allow_local && config.host.is_some(),
-            _ => config.uid.is_some(),
-        })
-        .collect::<Vec<_>>();
-    race_candidates(&routes, stop, |route, cancel| {
-        let delay = if hint == Some(route) || hint.is_none() && route != Route::Punch {
+    let hint = hint.filter(|route| *route != Route::Local);
+    race_candidates(&[Route::Relay, Route::Punch], stop, |route, cancel| {
+        let delay = if hint == Some(route) || hint.is_none() && route == Route::Relay {
             0
         } else if hint.is_some() {
             250
@@ -49,42 +221,67 @@ fn race_routes(
         if cancel.load(Ordering::Acquire) {
             return Err(AppError::stale());
         }
-        match route {
-            Route::Local => Connection::connect(config.host.ok_or_else(AppError::stale)?, cancel),
-            Route::Relay => Connection::from_relay(super::relay_list::connect(
-                config.uid.as_ref().ok_or_else(AppError::stale)?,
-                &config.servers,
-                cancel,
-            )?),
-            Route::Punch => Connection::from_relay(super::relay::connect(
-                config.uid.as_ref().ok_or_else(AppError::stale)?,
-                cancel,
-            )?),
-        }
+        let peer = match route {
+            Route::Relay => relay_list::connect(uid, servers, cancel),
+            Route::Punch => relay::connect(uid, cancel),
+            Route::Local => unreachable!("local transport already resolved"),
+        }?;
+        Connection::from_relay(peer)
     })
 }
-/// A private address can belong to a different home on the current LAN.
-/// Validate one transport at a time; a rejected local peer never suppresses the signed remote route.
-pub(super) fn authenticated<T>(
-    primary: impl FnOnce() -> Result<(T, Route)>,
+
+/// Only transport and authentication happen here. Open media exactly once,
+/// on the winning authenticated socket. Cancellation always wins a fallback.
+fn authenticated<T, L>(
+    target: std::result::Result<L, LanStatus>,
+    local: impl FnOnce(L) -> Result<T>,
     remote: impl FnOnce() -> Result<(T, Route)>,
     mut validate: impl FnMut(&mut T, Route) -> Result<()>,
     has_remote: bool,
     stop: &AtomicBool,
-) -> Result<(T, Route)> {
-    let (mut value, route) = primary()?;
-    match validate(&mut value, route) {
-        Ok(()) => Ok((value, route)),
-        Err(error) => {
-            if route != Route::Local || !has_remote || stop.load(Ordering::Acquire) {
-                return Err(error);
+) -> Result<(T, Route, LanStatus)> {
+    let active = || {
+        if stop.load(Ordering::Acquire) { Err(AppError::stale()) } else { Ok(()) }
+    };
+    active()?;
+    let status = match target {
+        Ok(target) => {
+            let mut status = LanStatus::ConnectionFailed;
+            let result = local(target).and_then(|mut value| {
+                active()?;
+                status = LanStatus::AuthenticationFailed;
+                validate(&mut value, Route::Local)?;
+                active()?;
+                Ok(value)
+            });
+            match result {
+                Ok(value) => return Ok((value, Route::Local, LanStatus::Direct)),
+                Err(error) => {
+                    active()?;
+                    if !has_remote || matches!(error.kind.as_str(),
+                        "staleContext" | "authExpired" | "permissionDenied" | "forbidden" | "offline")
+                    {
+                        return Err(transport_failure(error));
+                    }
+                    match error.kind.as_str() {
+                        "videoLanMismatch" => LanStatus::IdentityMismatch,
+                        "videoConnectTimeout" => LanStatus::NoReply,
+                        _ => status,
+                    }
+                }
             }
-            drop(value);
-            let (mut value, route) = remote()?;
-            validate(&mut value, route)?;
-            Ok((value, route))
         }
+        Err(status) => status,
+    };
+    active()?;
+    if !has_remote {
+        return Err(transport_failure(err("videoTransportUnavailable", "没有可用的视频连接路径。")));
     }
+    let (mut value, route) = remote().map_err(transport_failure)?;
+    active()?;
+    validate(&mut value, route).map_err(transport_failure)?;
+    active()?;
+    Ok((value, route, status))
 }
 fn race_candidates<T: Send>(
     routes: &[Route],
@@ -140,11 +337,138 @@ fn race_candidates<T: Send>(
 mod tests {
     use super::*;
     #[test]
+    fn tutk_remote_requires_no_lan_response_and_an_eligible_protocol() {
+        for (eligibility, expected) in [
+            (CameraTutkRemote::Eligible, true),
+            (CameraTutkRemote::Firmware, false),
+            (CameraTutkRemote::Region, false),
+            (CameraTutkRemote::PeerFormat, false),
+        ] {
+            let mut network = CameraNetworkEvidence::tutk();
+            network.path = CameraNetworkPath::CrossSubnet;
+            network.same_subnet = Some(false);
+            let error = tutk_failure(err("videoTutkRemoteUnavailable", ""), network);
+            let route = prefer_tutk_lan(Err(error), Some(eligibility), |network| {
+                assert!(expected);
+                assert_eq!(network.remote_eligibility, Some(eligibility));
+                Ok(((), Route::Punch))
+            });
+            if expected {
+                assert_eq!(route.unwrap(), ((), Route::Punch));
+            } else {
+                let error = route.unwrap_err();
+                assert_eq!(error.camera_diagnostic.unwrap().network.unwrap().remote_eligibility, Some(eligibility));
+            }
+        }
+        let eligible = Some(CameraTutkRemote::Eligible);
+        assert_eq!(prefer_tutk_lan(Ok(()), eligible, |_| panic!("LAN worked")).unwrap(), ((), Route::Local));
+
+        for path in [CameraNetworkPath::MissingHost, CameraNetworkPath::NoOnLink] {
+            let mut network = CameraNetworkEvidence::tutk();
+            network.path = path;
+            let error = tutk_failure(err("videoTransportUnavailable", ""), network);
+            assert_eq!(prefer_tutk_lan(Err(error), eligible, |_| Ok(((), Route::Punch))).unwrap(), ((), Route::Punch));
+        }
+        let mut network = CameraNetworkEvidence::tutk();
+        network.phase = crate::error::CameraTransportPhase::Discovery;
+        network.path = CameraNetworkPath::OnLink;
+        network.same_subnet = Some(true);
+        for replies in [0, 1] {
+            network.target_replies = replies;
+            let error = tutk_failure(err("videoConnectTimeout", ""), network.clone());
+            assert_eq!(prefer_tutk_lan(Err(error), eligible, |_| Ok(((), Route::Relay))).is_ok(), replies == 0);
+        }
+        for kind in ["videoAuthRejected", "cameraOff", "offline", "staleContext", "permissionDenied"] {
+            let error = tutk_failure(err(kind, ""), network.clone());
+            assert!(prefer_tutk_lan::<()>(Err(error), eligible, |_| panic!("scoped failure")).is_err());
+        }
+    }
+
+    #[test]
+    fn cs2_pre_auth_failures_preserve_negotiated_vendor() {
+        for kind in ["network", "videoNetwork", "videoConnectTimeout", "videoAuthTimeout", "videoTransportUnavailable"] {
+            let error = transport_failure(err(kind, "fixture"));
+            let json = serde_json::to_value(error).unwrap();
+            assert_eq!(json["cameraDiagnostic"]["stage"], "transport");
+            assert_eq!(json["cameraDiagnostic"]["protocolId"], 4);
+        }
+        assert!(transport_failure(AppError::stale()).camera_diagnostic.is_none());
+    }
+
+    #[test]
+    fn route_evidence_contains_only_a_stable_status_code() {
+        for (status, code) in [
+            (LanStatus::Direct, "direct"),
+            (LanStatus::MissingHost, "missingHost"),
+            (LanStatus::OffSubnet, "offSubnet"),
+            (LanStatus::NoRoute, "noRoute"),
+            (LanStatus::Ambiguous, "ambiguous"),
+            (LanStatus::NoReply, "noReply"),
+            (LanStatus::IdentityMismatch, "identityMismatch"),
+            (LanStatus::ConnectionFailed, "connectionFailed"),
+            (LanStatus::AuthenticationFailed, "authenticationFailed"),
+        ] {
+            let evidence = MediaEvidence {
+                lan_status: Some(status),
+                ..Default::default()
+            };
+            assert_eq!(serde_json::to_value(evidence).unwrap()["lanStatus"], code);
+        }
+    }
+
+    #[test]
+    fn same_lan_authenticates_locally_without_opening_remote_paths() {
+        let result = authenticated(
+            Ok(7), |target| Ok(target), || panic!("unexpected remote probe"),
+            |value, route| {
+                assert_eq!((*value, route), (7, Route::Local));
+                Ok(())
+            },
+            true, &AtomicBool::new(false),
+        ).unwrap();
+        assert_eq!(result, (7, Route::Local, LanStatus::Direct));
+    }
+
+    #[test]
+    fn off_link_unknown_and_ambiguous_routes_skip_lan_even_with_a_private_address() {
+        for status in [LanStatus::OffSubnet, LanStatus::NoRoute, LanStatus::MissingHost, LanStatus::Ambiguous] {
+            let stop = AtomicBool::new(false);
+            let result = authenticated(
+                Err::<(), _>(status), |_| panic!("never probe"),
+                || remote_ordered(|| Ok(9), || panic!("relay already connected"), &stop),
+                |_, route| { assert_eq!(route, Route::Relay); Ok(()) },
+                true, &stop,
+            ).unwrap();
+            assert_eq!(result, (9, Route::Relay, status));
+        }
+    }
+
+    #[test]
+    fn unanswered_or_mismatched_lan_still_reaches_relay_then_punch() {
+        for (reason, status) in [
+            ("videoLanMismatch", LanStatus::IdentityMismatch),
+            ("videoConnectTimeout", LanStatus::NoReply),
+            ("videoNetwork", LanStatus::ConnectionFailed),
+        ] {
+            let stop = AtomicBool::new(false);
+            let mut calls = vec![];
+            let result = authenticated(
+                Ok(()), |_| Err(err(reason, "fixture")),
+                || remote_ordered(|| Err(AppError::protocol()), || Ok(2), &stop),
+                |_, route| { calls.push(route); Ok(()) },
+                true, &stop,
+            ).unwrap();
+            assert_eq!(result, (2, Route::Punch, status));
+            assert_eq!(calls, [Route::Punch]);
+        }
+    }
+
+    #[test]
     fn rejected_foreign_local_address_falls_back_to_signed_remote_once() {
         let stop = AtomicBool::new(false);
         let mut calls = vec![];
         let result = authenticated(
-            || Ok((0, Route::Local)),
+            Ok(()), |_| Ok(0),
             || Ok((1, Route::Relay)),
             |value, route| {
                 calls.push(route);
@@ -154,37 +478,50 @@ mod tests {
                     Ok(())
                 }
             },
-            true,
-            &stop,
-        )
-        .unwrap();
-        assert_eq!(result, (1, Route::Relay));
+            true, &stop,
+        ).unwrap();
+        assert_eq!(result, (1, Route::Relay, LanStatus::AuthenticationFailed));
         assert_eq!(calls, vec![Route::Local, Route::Relay]);
     }
+
     #[test]
     fn remote_auth_rejection_does_not_repeat_commands() {
         let stop = AtomicBool::new(false);
         let result = authenticated(
+            Err::<(), _>(LanStatus::OffSubnet), |_| panic!("off-subnet"),
             || Ok((1, Route::Relay)),
-            || panic!("no repeat"),
             |_, _| Err(err("videoAuthRejected", "rejected")),
-            true,
-            &stop,
+            true, &stop,
         );
         assert_eq!(result.unwrap_err().kind, "videoAuthRejected");
     }
+
     #[test]
     fn cancelled_local_auth_never_opens_a_remote_session() {
-        let stop = AtomicBool::new(true);
+        let stop = AtomicBool::new(false);
         let result = authenticated(
-            || Ok((1, Route::Local)),
+            Ok(()), |_| Ok(1),
             || panic!("cancelled"),
-            |_, _| Err(AppError::stale()),
-            true,
-            &stop,
+            |_, _| {
+                stop.store(true, Ordering::Release);
+                Err(err("videoAuthTimeout", "cancelled"))
+            },
+            true, &stop,
         );
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().kind, AppError::stale().kind);
     }
+
+    #[test]
+    fn no_device_grant_or_missing_remote_does_not_trigger_fallback() {
+        for (has_remote, kind) in [(true, "permissionDenied"), (true, "authExpired"), (false, "videoNetwork")] {
+            let result = authenticated(
+                Ok(()), |_| Ok(1), || panic!("no fallback"),
+                |_, _| Err(err(kind, "fixture")), has_remote, &AtomicBool::new(false),
+            );
+            assert_eq!(result.unwrap_err().kind, kind);
+        }
+    }
+
     #[test]
     fn fast_route_does_not_wait_for_slow_timeout() {
         let stop = AtomicBool::new(false);

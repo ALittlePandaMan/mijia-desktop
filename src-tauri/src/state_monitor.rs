@@ -211,12 +211,13 @@ impl AppState {
             &bytes,
         )
     }
-    pub async fn create_monitor(
+    pub(crate) async fn create_monitor(
         &self,
         home_id: String,
         generation: u64,
         dids: Vec<String>,
         split_lenses: bool,
+        intent: crate::camera::power::PlaybackIntent,
     ) -> Result<String> {
         if !crate::monitor::valid_selection(&dids) {
             return Err(AppError::invalid("摄像头列表无效。"));
@@ -266,7 +267,7 @@ impl AppState {
                     .ok_or_else(AppError::stale)
             })
             .collect::<Result<Vec<_>>>()?;
-        self.monitors.create(cloud, home, generation, devices, &preferred)
+        self.monitors.create(cloud, home, generation, devices, &preferred, intent)
     }
     pub async fn read_monitor(
         &self,
@@ -290,16 +291,17 @@ impl AppState {
         )
         .await
     }
-    pub async fn retry_monitor(
+    pub(crate) async fn retry_monitor(
         &self,
         home_id: String,
         generation: u64,
         viewer_id: String,
         did: String,
+        intent: crate::camera::power::PlaybackIntent,
     ) -> Result<()> {
         let (_, device) = self.device(&home_id, generation, &did).await?;
         self.monitors
-            .retry(&home_id, generation, &viewer_id, &did, &device)
+            .retry(&home_id, generation, &viewer_id, &did, &device, intent)
     }
     pub async fn stop_monitor(
         &self,

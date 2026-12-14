@@ -1,7 +1,7 @@
 import {curtainBindings} from './desktop/src/curtain-detail';
 import {capabilityCategory,validRange} from './desktop/src/device-capabilities';
 import {lightChannelBindings} from './desktop/src/light-bindings';
-import {booleanValue,climateBindings,climateChoiceIndex,isReadableValue,numericValue} from './desktop/src/panel-layout';
+import {booleanValue,climateBindings,isReadableValue,numericValue} from './desktop/src/panel-layout';
 import type {CardControl,Device,DevicePanel,HomeCardPresentation,Property} from './desktop/src/types';
 
 function rangeControl(property:Property|undefined,appearance:NonNullable<CardControl['appearance']>,label:string,unit:string,available:boolean):CardControl|undefined{
@@ -42,7 +42,7 @@ export function demoCardPresentation(device:Device,panel:DevicePanel):HomeCardPr
     }else if(climate){
       const mode=climate.mode;
       const selectedMode=isReadableValue(mode)?mode.valueList?.find(choice=>choice.value===mode.value):undefined;
-      const temperatureAllowed=!mode||(selectedMode!==undefined&&climateChoiceIndex(selectedMode,'mode')!==2);
+      const temperatureAllowed=!mode||(selectedMode!==undefined&&selectedMode.description!=='Fan');
       adjustment=rangeControl(climate.target,'temperature','目标温度','℃',enabled&&temperatureAllowed);
     }
   }

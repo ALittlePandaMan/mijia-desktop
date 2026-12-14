@@ -9,6 +9,7 @@ pub mod app_update;
 pub mod auth;
 pub mod bath_heater;
 mod bathroom;
+mod bed;
 pub mod camera;
 #[cfg(feature = "desktop")]
 pub mod camera_decode;
@@ -40,6 +41,7 @@ pub mod fridge;
 pub mod fryer;
 pub mod fryer_control;
 pub mod history;
+mod reading_units;
 pub mod home_cards;
 pub mod home_scenes;
 pub mod idle_policy;
@@ -452,9 +454,13 @@ mod desktop {
         generation: u64,
         did: String,
         quality: Option<String>,
+        manual: Option<bool>,
+        request_id: Option<String>,
     ) -> Result<String> {
         let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
-        state.start_camera(home_id, generation, did, quality).await
+        state.start_camera(home_id, generation, did, quality, crate::camera::power::PlaybackIntent {
+            manual: manual.unwrap_or(false),
+        }, request_id).await
     }
 
     #[tauri::command]
@@ -557,20 +563,25 @@ mod desktop {
     #[tauri::command]
     async fn change_monitor_selection(state:tauri::State<'_,AppState>,scope:String,home_id:String,did:String,excluded:bool)->Result<crate::monitor_catalog::View>{state.change_monitor_selection(scope,home_id,did,excluded).await}
     #[tauri::command]
-    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>, all_homes: Option<bool>, split_lenses: Option<bool>) -> Result<String> {
+    async fn create_monitor_all(window: tauri::WebviewWindow, generation: u64, dids: Vec<String>, home_id: Option<String>, all_homes: Option<bool>, split_lenses: Option<bool>, manual: Option<bool>) -> Result<String> {
         let app = window.app_handle();
         let state = media_state(app, window.label()).await?;
         let rt = app.state::<crate::app_runtime::Runtime>();
-        let split_lenses = split_lenses.unwrap_or_else(|| rt.settings.desktop_options().monitor_split_lenses);
+        let options = rt.settings.desktop_options();
+        let split_lenses = split_lenses.unwrap_or(options.monitor_split_lenses);
+        let mut intent = crate::camera::power::PlaybackIntent {
+            manual: manual.unwrap_or(false),
+        };
         if DetachedMonitor::is_label(window.label()) {
             let viewer = rt.detached_monitor.viewer(window.label())?;
             let home = viewer.catalog_home(home_id.as_deref(), all_homes.unwrap_or(false));
-            return Box::pin(state.create_monitor_for(generation, dids, home, split_lenses)).await;
+            intent.manual = viewer.take_manual_first_open();
+            return Box::pin(state.create_monitor_for(generation, dids, home, split_lenses, intent)).await;
         }
         rt.detached_monitor.check_inline(&rt)?;
         match home_id.as_deref() {
-            Some(home) => Box::pin(state.create_monitor_for(generation, dids, Some(home), split_lenses)).await,
-            None => Box::pin(state.create_monitor_all(generation, dids, split_lenses)).await,
+            Some(home) => Box::pin(state.create_monitor_for(generation, dids, Some(home), split_lenses, intent)).await,
+            None => Box::pin(state.create_monitor_all(generation, dids, split_lenses, intent)).await,
         }
     }
     #[tauri::command]
@@ -578,8 +589,9 @@ mod desktop {
         media_state(window.app_handle(), window.label()).await?.read_monitor_all(viewer_id, generation).await
     }
     #[tauri::command]
-    async fn retry_monitor_all(window: tauri::WebviewWindow, generation: u64, viewer_id: String, did: String) -> Result<()> {
-        media_state(window.app_handle(), window.label()).await?.retry_monitor_all(viewer_id, generation, did).await
+    async fn retry_monitor_all(window: tauri::WebviewWindow, generation: u64, viewer_id: String, did: String, manual: Option<bool>) -> Result<()> {
+        media_state(window.app_handle(), window.label()).await?.retry_monitor_all(viewer_id, generation, did,
+            crate::camera::power::PlaybackIntent { manual: manual.unwrap_or(false) }).await
     }
     #[tauri::command]
     async fn stop_monitor_all(window: tauri::WebviewWindow, generation: u64, viewer_id: String) -> Result<()> {
@@ -593,11 +605,15 @@ mod desktop {
         generation: u64,
         dids: Vec<String>,
         split_lenses: Option<bool>,
+        manual: Option<bool>,
     ) -> Result<String> {
         let runtime = window.state::<crate::app_runtime::Runtime>();
         runtime.detached_monitor.check_inline(&runtime)?;
-        let split_lenses = split_lenses.unwrap_or_else(|| runtime.settings.desktop_options().monitor_split_lenses);
-        state.create_monitor(home_id, generation, dids, split_lenses).await
+        let options = runtime.settings.desktop_options();
+        let split_lenses = split_lenses.unwrap_or(options.monitor_split_lenses);
+        state.create_monitor(home_id, generation, dids, split_lenses, crate::camera::power::PlaybackIntent {
+            manual: manual.unwrap_or(false),
+        }).await
     }
     #[tauri::command]
     async fn monitor_command(
@@ -641,10 +657,11 @@ mod desktop {
         generation: u64,
         viewer_id: String,
         did: String,
+        manual: Option<bool>,
     ) -> Result<()> {
-        state
-            .retry_monitor(home_id, generation, viewer_id, did)
-            .await
+        state.retry_monitor(home_id, generation, viewer_id, did, crate::camera::power::PlaybackIntent {
+            manual: manual.unwrap_or(false),
+        }).await
     }
     #[tauri::command]
     async fn stop_monitor(
@@ -1235,6 +1252,15 @@ mod desktop {
             .await
     }
     #[tauri::command]
+    async fn read_climate_mode(
+        state: tauri::State<'_, AppState>,
+        home_id: String,
+        generation: u64,
+        did: String,
+    ) -> Result<Property> {
+        Box::pin(state.read_climate_mode(home_id, generation, did)).await
+    }
+    #[tauri::command]
     async fn set_property(
         state: tauri::State<'_, AppState>,
         home_id: String,
@@ -1283,11 +1309,12 @@ mod desktop {
         aiid: u32,
         inputs: Vec<Value>,
         washer_intent: Option<String>,
+        cooking_mode: Option<Value>,
     ) -> Result<ControlResult> {
         state
             .with_ui_control(&home_id.clone(), generation, &did.clone(), Box::pin(async {
                 state
-                    .run_action(home_id, generation, did, siid, aiid, inputs, washer_intent)
+                    .run_action(home_id, generation, did, siid, aiid, inputs, washer_intent, cooking_mode)
                     .await
             }))
             .await
@@ -1314,6 +1341,7 @@ mod desktop {
                     crate::app_runtime::Runtime::show(app, "open");
                 }
             }))
+            .plugin(crate::camera_decode::playback_options())
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
                 Some(vec!["--autostart"]),
@@ -1515,6 +1543,7 @@ mod desktop {
                 change_ceiling_fan,
                 set_property,
                 confirm_property,
+                read_climate_mode,
                 run_action
             ])))
             .run(context)

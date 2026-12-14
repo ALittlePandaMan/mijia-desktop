@@ -4,6 +4,7 @@ import {button,element} from './dom';
 import {purifierWheel} from './purifier-wheel';
 
 interface Props {
+ startTime?:boolean;
  durationMinutes?:number;
  earliestAt:number;
  blocked:boolean;
@@ -33,7 +34,7 @@ export function reservationPicker(props:Props):HTMLElement {
  });
  const update=()=>{
   const end=at(),problem=props.problem(end);
-  title.textContent=problem??`预计${clock(end)} 完成`;
+  title.textContent=problem??('预计'+clock(end)+(props.startTime?' 开始':' 完成'));
   subtitle.textContent=!problem&&props.durationMinutes!==undefined?`开始时间${clock(end-props.durationMinutes*60)}`:'';
   confirm.disabled=!!problem||props.blocked;
  };
@@ -43,5 +44,5 @@ export function reservationPicker(props:Props):HTMLElement {
  dialog.append(element('div','fryer-wheels fryer-reservation-wheels',days.node,hours.node,minutes.node),
   dialogActions([button('取消','',props.close),confirm]));
  update();
- return mountModal({dialog,label:'预约完成时间',backdropClass:'fryer-backdrop',close:props.close}).root;
+ return mountModal({dialog,label:props.startTime?'预约开始时间':'预约完成时间',backdropClass:'fryer-backdrop',close:props.close}).root;
 }

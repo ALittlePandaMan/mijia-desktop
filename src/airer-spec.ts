@@ -49,7 +49,7 @@ const phaseNames: Record<string, AirerPhase> = {
   settingheight:'blocked', calibrating:'blocked', obstaclestop:'blocked', impede:'blocked', motorlock:'blocked', fault:'blocked', limitfault:'blocked', circuitfault:'blocked',
 };
 
-export function airerPhase(choice: Choice | undefined): AirerPhase {
+function airerPhase(choice: Choice | undefined): AirerPhase {
   if (!choice) return 'unknown';
   const label=choice.localizedDescription?.trim()??'';
   if (/校准|设限|设置高度|遇阻|保护|故障|过载|超重/.test(label)) return 'blocked';
@@ -68,6 +68,21 @@ function currentChoice(property?: Property): Choice | undefined {
   return property?.valueList?.find(choice=>choice.value===value);
 }
 
+function positionReading(property:Property|undefined):number|undefined {
+  const value=live(property),range=property?.valueRange;
+  if(range?.[0]===0&&range[1]===100&&typeof value==='number'&&value>=0&&value<=100)return value;
+}
+
+const positionExtensions:Readonly<Record<string,readonly [number,number,string,string]>>={
+  'hyd.airer.1s':[4,11,'set-night-light','uint8'],
+  'hyd.airer.1s1':[4,11,'set-night-light','uint8'],
+  'hyd.airer.pro':[4,11,'set-night-light','uint8'],
+  'hyd.airer.pro2':[4,11,'set-night-light','uint8'],
+  'xiaomi.airer.1sfun':[4,11,'user-defined','uint8'],
+  'xiaomi.airer.pro3':[6,6,'set-night-light','uint8'],
+  'gofull.airer.gflyj':[3,4,'function','uint32'],
+};
+
 export function standardAirerRails(panel: DevicePanel): AirerRail[] {
   const rails: AirerRail[] = [];
   for (const service of panel.services.filter(service=>service.name==='airer'&&service.siid>0)) {
@@ -81,14 +96,19 @@ export function standardAirerRails(panel: DevicePanel): AirerRail[] {
     const values=airerMotorValues(motor);
     if(!Object.keys(values).length)continue;
     const status=property('status'), faultProperty=property('fault');
-    const nightService=panel.model==='hyd.airer.1s1'&&service.siid===2?panel.services.filter(s=>s.siid===4&&s.name==='set-night-light'):[];
-    const extendedPosition=nightService.length===1?nightService[0].properties.filter(p=>p.siid===4&&p.piid===11&&p.name==='current-position'&&!p.unsupportedReason):[];
-    const positionProperty=extendedPosition.length===1?extendedPosition[0]:property('current-position');
+    const extension=Object.hasOwn(positionExtensions,panel.model)?positionExtensions[panel.model]:undefined;
+    const extensionService=extension&&service.siid===2&&panel.services.filter(s=>s.name==='airer').length===1
+      ?panel.services.filter(s=>s.siid===extension[0]):[];
+    const extended=extensionService.length===1&&extensionService[0].name===extension?.[2]
+      ?extensionService[0].properties.filter(p=>p.piid===extension?.[1]):[];
+    const positionProperty=property('current-position');
     const declared = airerPhase(currentChoice(status)), positionPhase=airerPhase(currentChoice(positionProperty));
     const still = declared==='unknown'||declared==='stopped'||declared==='pause';
     const phase = still&&(positionPhase==='top'||positionPhase==='bottom')?positionPhase:declared;
-    const rawPosition=live(positionProperty), range=positionProperty?.valueRange;
-    const position=range?.[0]===0&&range[1]===100&&typeof rawPosition==='number'&&rawPosition>=0&&rawPosition<=100?rawPosition:undefined;
+    const extra=extended[0];
+    const extraPosition=extended.length===1&&extra.siid===extension?.[0]&&extra.name==='current-position'
+      &&extra.format===extension?.[3]&&['percentage','percent'].includes(extra.unit??'')&&!extra.unsupportedReason?extra:undefined;
+    const position=positionReading(positionProperty)??positionReading(extraPosition);
     const faultValue=live(faultProperty), faultLabel=currentChoice(faultProperty);
     const fault = !faultProperty ? 'normal' : faultValue===undefined||faultValue===null ? 'unknown'
       : faultLabel ? /^(nofaults?|normal|faultfree|none|ok|upperlimit|lowerlimit)$/.test(key(faultLabel.description)) || /^(无故障|正常|无|上限位|下限位)$/.test(faultLabel.localizedDescription?.trim()??'') ? 'normal' : 'active'

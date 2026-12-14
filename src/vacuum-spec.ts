@@ -228,20 +228,6 @@ export function vacuumSpecReport(panel: DevicePanel): VacuumSpecReport {
   return {...report,startMode:vacuumStartModes(report)[0]?.value};
 }
 
-/** Starting values for a healthy catalog simulation. Real panels keep live readings. */
-export function vacuumPreviewChoices(report: VacuumSpecReport): [Property, Json][] {
-  const {mode,suction,water} = report.settings;
-  const preferred = [
-    [mode, mode?.choices.find(choice=>choice.mode==='both') ?? mode?.choices.find(choice=>choice.mode==='sweep') ?? mode?.choices[0]],
-    [suction, suction?.choices.find(choice=>choice.label==='标准') ?? suction?.choices.find(choice=>choice.label==='自动')
-      ?? suction?.choices.find(choice=>choice.label!=='关闭')],
-    [water, water?.choices.find(choice=>choice.label==='标准')
-      ?? (water?.choices.length ? water.choices[Math.floor(water.choices.length / 2)] : undefined)],
-  ] as const;
-  return preferred.flatMap(([binding,choice]) =>
-    binding?.property.code===0 && choice ? [[binding.property,choice.value]] : []);
-}
-
 export function selectedVacuumMode(report: VacuumSpecReport): VacuumChoice['mode'] {
   const mode = report.settings.mode;
   return mode?.choices.find(choice => choice.value === mode.value)?.mode;
@@ -317,11 +303,4 @@ export function vacuumStationChoices(report: VacuumSpecReport): VacuumStationCho
 
 export function vacuumStationActions(report: VacuumSpecReport): VacuumActionBinding[] {
   return vacuumStationChoices(report).filter(choice => choice.enabled);
-}
-
-export function vacuumPreviewStatus(panel: DevicePanel, phase: VacuumPhase, source: 'status'|'base-station-working-status' = 'status'): { property: Property; value: Json } | undefined {
-  const property = panel.services.find(service => service.name === 'vacuum')?.properties.find(property => property.name === source);
-  const choice = (phase === 'idle' ? property?.valueList?.find(choice => /^idle$/i.test(choice.description.trim())) : undefined)
-    ?? property?.valueList?.find(choice => vacuumPhase(choice) === phase);
-  return property && choice ? { property, value: choice.value } : undefined;
 }

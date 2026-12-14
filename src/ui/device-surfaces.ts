@@ -8,12 +8,12 @@ export function deviceInlineSwitch(label:string,checked:boolean|undefined,change
 /** Presentation-only layout roles. Existing nodes and their listeners are moved,
  * never cloned; property bindings and command callbacks remain unchanged. */
 const rows='.airer-night-link,.router-menu-row';
-const settings='.airer-night-row,.dispenser-setting-row,.dispenser-mode-row,.reminder-row';
+const settings='.airer-night-row,.dispenser-setting-row,.reminder-row';
 const regions='.outlet-page-content,.switch-page-content,.light-page-content,.fan-page-content,.air-conditioner-content,.curtain-page-content,.generic-functions,.sensor-page-content,.airer-content,.fridge-content,.washer-home-content,.dispenser-content,.reminder-content,.router-content';
 const cards='.native-card,.sensor-history-card,.router-tools,.router-password-card,.router-menu-row,.router-client,.router-details,.reminder-row';
 const groups='.detail-power-row,.schema-panel,.daily-actions,.router-toolbar,.router-menu';
 const listRows='.switch-key-row,.outlet-channel,.washer-more-row';
-const rowCopies='.switch-key-label,.dispenser-mode-label,.reminder-copy';
+const rowCopies='.switch-key-label,.reminder-copy';
 const standaloneSettings=settings.split(',').map(s=>`${s}:not(.device-row-card)`).join(',');
 
 /** Structural roles are declared by each existing control's markup. They do not
@@ -21,7 +21,7 @@ const standaloneSettings=settings.split(',').map(s=>`${s}:not(.device-row-card)`
  * row's semantic density. Longer content remains free to grow. */
 function rowRole(row:HTMLElement):'text'|'icon'|'two-line' {
  if(row.matches('.switch-key-row,.reminder-row')||row.querySelector('.device-row-copy > span'))return'two-line';
- if(row.matches('.dispenser-mode-row,.airer-night-link,.outlet-channel,.washer-more-row')||row.querySelector('.device-function-disc,.dispenser-mode-symbol,.dispenser-add-icon'))return'icon';
+ if(row.matches('.airer-night-link,.outlet-channel,.washer-more-row')||row.querySelector('.device-function-disc,.dispenser-mode-symbol'))return'icon';
  return'text';
 }
 
@@ -31,7 +31,7 @@ export function deviceSurfaces<T extends HTMLElement>(stage:T):T {
  page.classList.add('device-surfaces');
  const mark=(selector:string,name:string)=>page.querySelectorAll<HTMLElement>(selector).forEach(n=>n.classList.add(name));
  mark(regions,'device-controls-region');mark(rows,'device-row-card');
- mark('.curtain-page-content,.page-dispenser-home .dispenser-content,.page-router-home .router-content','device-backdrop-offset');
+ mark('.curtain-page-content,.page-router-home .router-content','device-backdrop-offset');
  mark('.sterilization-action,.selfcheck-action,.router-tool-action,.dispenser-dialog footer button,.router-confirm footer button','device-action');
  mark(standaloneSettings,'device-setting-row');
  mark(listRows,'device-list-row');mark(rowCopies,'device-row-copy');

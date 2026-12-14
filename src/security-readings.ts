@@ -1,7 +1,8 @@
 import {capabilityCategory} from './device-capabilities';
 import {deviceChoiceLabel} from './device-labels';
 import {missingReadingText} from './logic';
-import type {Device,DevicePanel,Property} from './types';
+import {propertyReading} from './panel-layout';
+import type {Device,DevicePanel,Json,Property} from './types';
 
 type Category='lock'|'alertor'|'intercom'|'door'|'safe-box'|'tracker';
 type Metric='battery'|'door'|'state';
@@ -16,19 +17,22 @@ export function securityCategory(device:Pick<Device,'model'|'specType'>):Categor
 }
 
 const valid=(p?:Property)=>p?.code===0&&p.value!=null;
-function valueLabel(property:Property|undefined):string|undefined {
- if(!valid(property)||!property)return;
- const choice=property.valueList?.find(c=>c.value===property.value);
+function valueLabel(property:Property|undefined,value:Json|undefined=valid(property)?property?.value:undefined):string|undefined {
+ if(value==null||!property)return;
+ const choice=property.valueList?.find(c=>c.value===value);
  if(!choice)return;
  const translated=choice.localizedDescription;
  if(translated&&/[\u3400-\u9fff]/.test(translated))return translated;
  const known:Record<string,string>={off:'关闭',busy:'工作中',error:'异常',idle:'待机',normal:'正常',open:'已打开',opened:'已打开',closed:'已关闭',close:'已关闭',
-  locked:'已上锁',unlocked:'已开锁',ajar:'门虚掩','door was ajar':'门虚掩','door opening':'正在开门','door closing':'正在关门','leaving the door open timed out':'门超时未关'};
+  locked:'已上锁',unlocked:'已开锁',ajar:'门虚掩','door was ajar':'门虚掩','door opening':'正在开门','door closing':'正在关门',
+  'leaving the door open timed out':'门超时未关','door closed properly after left ajar':'门已关好','door not close':'门未关好'};
  const key=choice.description.trim().toLowerCase();
  return Object.hasOwn(known,key)?known[key]:deviceChoiceLabel(choice.description,missingReadingText,'state');
 }
 
-export function securityReadings(category:Category,panel?:DevicePanel):{metric:Metric;label:string;value?:string;property?:Property}[] {
+export function securityReadings(category:Category,panel?:DevicePanel):{metric:Metric;label:string;value?:string;property?:Property;showReportedSource?:boolean}[] {
+ const m30=category==='lock'&&panel?.model==='xiaomi.lock.s20pro'&&
+  panel.specType==='urn:miot-spec-v2:device:lock:0000A038:xiaomi-s20pro:2';
  const property=(service:string,name:string,accept:(p:Property)=>boolean=()=>true)=>{
   const candidates=panel?.services.filter(s=>s.name===service&&s.siid>0&&panel.services.filter(other=>other.siid===s.siid).length===1)
    .flatMap(s=>s.properties.filter(p=>p.siid===s.siid&&p.piid>0&&p.name===name&&p.access.includes('read')&&!p.unsupportedReason
@@ -39,11 +43,22 @@ export function securityReadings(category:Category,panel?:DevicePanel):{metric:M
   const label=titles[metric];
   if(metric==='battery'){
    const percent=(p:Property)=>/^(u?int(8|16|32)|float|double)$/.test(p.format)&&!p.valueList&&(p.unit==='percentage'||p.valueRange?.[0]===0&&p.valueRange[1]===100);
+   if(m30){
+    const p=property('battery','battery-level',p=>p.siid===4&&p.piid===1003&&percent(p));
+    const {value}=propertyReading(p);
+    return {metric,label,property:typeof value==='number'&&value>=0&&value<=100?p:undefined,showReportedSource:true};
+   }
    const p=property('battery','battery-level',percent)??property('ble-battery','ble-battery-level',percent)??property('intercom','battery-level',percent);
    return {metric,label,property:valid(p)&&typeof p?.value==='number'&&p.value>=0&&p.value<=100?p:undefined};
   }
   if(metric==='door'){
    const states=(p:Property)=>!!p.valueList?.some(item=>/open|clos|lock|ajar|开|关|锁/.test((item.description+' '+(item.localizedDescription??'')).toLowerCase()));
+   if(m30){
+    const p=property('door','door-state',p=>p.siid===3&&p.piid===1021&&states(p));
+    const {value}=propertyReading(p);
+    const caption=valueLabel(p,value);
+    return {metric,label,property:caption?p:undefined,value:caption,showReportedSource:true};
+   }
    const p=property('door','door-state')??property('door','status',states)??(category==='door'?property('settings','door-status',states):undefined);
    return {metric,label,value:valueLabel(p)};
   }

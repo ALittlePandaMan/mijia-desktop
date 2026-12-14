@@ -5,6 +5,15 @@ use serde::{Deserialize,Serialize};
 use std::{collections::HashMap,io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Condvar,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering},mpsc::{sync_channel,SyncSender}},time::Duration};
 use tauri::{Emitter,Manager};
 
+// Process-local diagnostic launch option. No preferences, credentials or session IDs.
+pub(crate) fn playback_options<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+ let mut builder=tauri::plugin::Builder::new("camera-playback");
+ if std::env::args_os().skip(1).any(|arg|arg=="--camera-force-software"){
+  builder=builder.js_init_script("Object.defineProperty(globalThis,'__MIJIA_CAMERA_FORCE_SOFTWARE__',{value:true});");
+ }
+ builder.build()
+}
+
 #[derive(Clone,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Context{home_id:String,generation:u64,did:String,preview_lease_id:Option<String>,gallery_id:Option<String>}
@@ -269,7 +278,9 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let mut input=child.stdin.take().unwrap();let mut output=child.stdout.take().unwrap();let(tx,rx)=sync_channel::<Vec<u8>>(8);
  let viewport=admit_viewport(&map,&id,viewport);
  let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity:validated,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false)});map.insert(id.clone(),l.clone());drop(map);
+ let input_id=id.clone();
  let writer=l.clone();std::thread::Builder::new().name("preview-input".into()).spawn(move||{
+  let mut input_seen=false;
   let mut sent=None;
   let mut sent_pressure=0;
   while let Ok(bytes)=rx.recv(){
@@ -302,14 +313,23 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
     if input.write_all(&(bytes.len() as u32).to_le_bytes()).is_err(){break;}
    }
    if input.write_all(&bytes).is_err(){break;}
+   if !input_seen&&!bytes.is_empty(){
+    input_seen=true;
+    let _=writer.app.emit_to(&writer.owner,"camera-decoder-progress",serde_json::json!({"id":&input_id,"stage":"input"}));
+   }
   }
  }).map_err(|_|{remove(&id,&l);error("decodeWorker")})?;
  let app=window.app_handle().clone();let reader=l.clone();let task_id=id.clone();
  std::thread::Builder::new().name("preview-output".into()).spawn(move||{
+  let mut frame_seen=false;
   let mut sequence=0u64;let mut finished=false;let mut dropped=0;let mut missed=0;let mut good=0;let mut posted_at=std::time::Instant::now();let mut pixels=Vec::new();
   while !reader.stop.load(Ordering::Acquire){
    let mut header=[0;40];if output.read_exact(&mut header).is_err(){break;}
    let Some(mut frame)=parse_header(&header) else{break;};pixels.resize(frame.bytes as usize,0);if output.read_exact(&mut pixels).is_err(){break;}
+   if !frame_seen&&frame.kind==1{
+    frame_seen=true;
+    let _=app.emit_to(&reader.owner,"camera-decoder-progress",serde_json::json!({"id":&task_id,"stage":"frame"}));
+   }
    if realtime&&frame.kind==1&&*reader.ack.lock().unwrap()<sequence{
     if posted_at.elapsed()>Duration::from_secs(10){break;}
     dropped+=1;missed+=1;good=0;

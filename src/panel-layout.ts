@@ -1,6 +1,6 @@
 import type { Device, DevicePanel, Json, Property, Service } from './types';
 import { coercePropertyInput, writeUnsupportedReason } from './logic';
-import { capabilityBinding, capabilityCategory, resolveDeviceCapabilities, type DeviceCapabilities } from './device-capabilities';
+import { capabilityBinding, capabilityCategory, resolveDeviceCapabilities, speedNames, type DeviceCapabilities } from './device-capabilities';
 import {deviceChoiceLabel} from './device-labels';
 import {lightChannelBindings} from './light-bindings';
 import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,simpleClimateCategory,type SimpleClimateCategory} from './environment-controls';
@@ -61,15 +61,30 @@ export function climateBindings(panel: DevicePanel | undefined, capabilities = p
   const on = bound('air-conditioner.on', ['power']);
   if (!on) return;
   const fanKinds: DeviceCapabilities['properties'][number]['kind'][] = ['enum', 'range'];
+  const swing = (axis: 'horizontal' | 'vertical') => {
+    const role = `fan-control.${axis}-swing`;
+    if (serviceId == null && (
+      panel.model === 'xiaomi.airc.rr1r00' && panel.specType === 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-rr1r00:3' ||
+      panel.model === 'xiaomi.airc.1r04r1' && panel.specType === 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-1r04r1:2'
+    )) {
+      // 1r04r1 also publishes a fresh-air fan at 42, rr1r00 has individual
+      // louver switches. Neither is a substitute for the main fan pair.
+      const piid = axis === 'horizontal' ? 3 : 4;
+      const aggregate = capabilities.properties.find(binding =>
+        binding.role === role && binding.kind === 'toggle' && binding.siid === 3 && binding.piid === piid);
+      return aggregate && capabilityBinding(panel, aggregate);
+    }
+    return bound(role, ['toggle']) ?? bound(`air-conditioner.${axis}-swing`, ['toggle']);
+  };
   return {
     on,
     target: bound('air-conditioner.target-temperature', ['range', 'enum'], 'celsius'),
     mode: bound('air-conditioner.mode', ['enum']),
-    fan: bound('fan-control.fan-level', fanKinds) ?? bound('fan-control.speed-level', fanKinds)
-      ?? bound('air-conditioner.fan-level', fanKinds),
+    fan: ['fan-control','air-conditioner'].flatMap(service => speedNames.map(name =>
+      bound(service+'.'+name,fanKinds))).find(Boolean),
     indoor: bound('environment.temperature', ['reading'], 'celsius'),
-    horizontal: bound('fan-control.horizontal-swing',['toggle'])??bound('air-conditioner.horizontal-swing',['toggle']),
-    vertical: bound('fan-control.vertical-swing',['toggle'])??bound('air-conditioner.vertical-swing',['toggle']),
+    horizontal: swing('horizontal'),
+    vertical: swing('vertical'),
     relay: climateRelayBinding(panel,capabilities,serviceId),
   };
 }
@@ -151,23 +166,8 @@ export function fanModeLabel(description: string): string {
   return labels[name] ?? deviceChoiceLabel(description);
 }
 
-export function fanSpeedSteps(property: Property): { value: Json; label: string }[] {
-  return (property.valueList ?? []).map(choice => ({
-    value: choice.value,
-    label: choice.description.replace(/^Level\s*(\d+)$/i, '$1档'),
-  }));
-}
-
-export function fanSpeedIndex(property: Property): number {
-  if (!isReadableValue(property)) return -1;
-  return fanSpeedSteps(property).findIndex(choice => JSON.stringify(choice.value) === JSON.stringify(property.value));
-}
-
-export function fanSpeedProperty(panel: DevicePanel | undefined, kind: 'gear' | 'stepless'): Property | undefined {
-  const properties = (panel?.services ?? []).filter(service => service.name === 'fan').flatMap(service => service.properties);
-  return properties.find(property => ['fan-level','speed-level','stepless-fan-level'].includes(property.name) && (kind === 'gear'
-    ? !!property.valueList?.length && !property.valueRange
-    : !!property.valueRange && !property.valueList));
+export function fanSpeedLabel(description: string): string {
+  return description.replace(/^Level\s*(\d+)$/i, '$1档');
 }
 
 export function climateChoiceLabel(description: string): string {
@@ -176,18 +176,6 @@ export function climateChoiceLabel(description: string): string {
     auto: '自动', low: '低速', medium: '中速', high: '高速',
   };
   return labels[description.toLowerCase().trim()] ?? deviceChoiceLabel(description);
-}
-
-export function climateChoiceIndex(choice:NonNullable<Property['valueList']>[number],kind:'mode'|'fan'):number {
-  const choices=kind==='mode' ? [
-    /^(cool|cooling|制冷)(模式)?$/i,/^(heat|heating|制热)(模式)?$/i,
-    /^(fan|fan[ -]?only|ventilation|送风|通风)(模式)?$/i,/^(dry|dehumidify|dehumidification|除湿)(模式)?$/i,
-  ] : [
-    /^(low(?:[ -]?(?:speed|level))?|低速|低[档挡])$/i,
-    /^(mid|medium|middle|midium)(?:[ -]?(?:speed|level))?$|^(中速|中[档挡])$/i,
-    /^(high(?:[ -]?(?:speed|level))?|高速|高[档挡])$/i,/^(auto|automatic|自动)(?:[ -]?speed)?$/i,
-  ];
-  return choices.findIndex(pattern=>pattern.test(choice.description.trim())||pattern.test(choice.localizedDescription?.trim()??''));
 }
 
 export function climateStepValue(property: Property, direction: -1 | 1): Json {

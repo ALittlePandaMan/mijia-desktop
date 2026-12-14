@@ -9,6 +9,9 @@
 .device-card.peripheral-card[data-card-size="small"] .peripheral-artwork.has-product {
  width:100%;
 }
+.device-card.peripheral-card:is([data-card-size="medium"],[data-card-size="large"]) .peripheral-artwork.has-product[data-size="wide"] {
+ height:min(calc(var(--card-art,52px)*1.27),58cqh);
+}
 .device-card.peripheral-card[data-card-size] .peripheral-artwork > .peripheral-product-image,
 .peripheral-hero .peripheral-artwork > .peripheral-product-image {
  display:block;

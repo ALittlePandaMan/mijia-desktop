@@ -1,5 +1,5 @@
 import type {DeviceContext} from './types';
-import {cameraQualityOptions,type CameraDecodedSize,type CameraQualitySizes} from './camera-quality';
+import {lowStreamObserved,type CameraDecodedSize,type CameraQualitySizes} from './camera-quality';
 import type {CameraFeatures} from './camera-types';
 
 type LensSizes=Map<number,Record<string,CameraDecodedSize>>;
@@ -48,8 +48,7 @@ export class CameraQualityReadings {
  /** Once per acknowledged change, a stable low stream can justify a fresh live start. */
  takeLowQualityRetry(lens:number,profiles:CameraFeatures['qualities']):boolean{
   if(!this.checkForFallback||(this.samples.get(lens)?.count??0)<3)return false;
-  const low=cameraQualityOptions(profiles,this.sizes(lens)).find(option=>option.id==='sd');
-  if(!low?.aliases.includes(this.quality))return false;
+  if(!lowStreamObserved(profiles,this.quality,this.sizes(lens)))return false;
   this.checkForFallback=false;return true;
  }
 }

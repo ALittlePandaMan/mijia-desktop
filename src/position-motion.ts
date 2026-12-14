@@ -28,7 +28,13 @@ export class PositionMotion{
   }else if(this.owned){
    if(r.outcome==='rejected'&&r.revision===this.revision&&valid(r.position)){this.owned=false;this.held=false;this.move(r.position,400);}
    else if(newIntent&&r.revision!==undefined&&!r.pending&&valid(r.position)){this.revision=r.revision;this.owned=false;this.held=false;this.move(r.position,400);}
-   else if(!this.moving&&valid(r.position)&&Math.abs(r.position-this.to)<.5){this.owned=false;this.held=false;}
+   else if(valid(r.position)&&Math.abs(r.position-this.to)<.5&&
+    (!this.moving||r.outcome==='confirmed'&&r.revision===this.revision||r.position!==old?.position)){
+    if(this.moving)this.move(r.position,Math.min(400,Math.max(0,this.started+this.duration-this.now())));
+    this.owned=false;this.held=false;
+   }else if(this.held&&!r.pending&&r.outcome==='confirmed'&&r.revision===this.revision&&valid(r.position)&&r.position!==old?.position){
+    this.owned=false;this.held=false;this.move(r.position,400);
+   }
   }else if(!this.held){
    const changed=!old||old.position!==r.position||old.status!==r.status||old.target!==r.target;
    if((r.status===1||r.status===2)&&valid(r.target)&&changed&&(!this.moving||r.target!==this.to)){const seconds=r.journey&&r.journey>0?r.journey:8;this.move(r.target,seconds*1000*Math.abs(r.target-this.position())/100);}

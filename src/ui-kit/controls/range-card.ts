@@ -4,7 +4,7 @@ import {controlHeading} from './control-heading';
 import {deferDuringGesture} from '../component';
 
 export function rangeCardShell(classes:string,title:string,headingOptions:Parameters<typeof controlHeading>[1]) {
-  const heading=controlHeading(title,headingOptions);
+  const heading=controlHeading(title,{...headingOptions,inputCard:true});
   return {heading,root:element('section',`native-card ${classes}`,heading.root)};
 }
 

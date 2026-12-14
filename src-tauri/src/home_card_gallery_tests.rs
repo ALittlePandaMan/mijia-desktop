@@ -92,7 +92,10 @@ fn standard_layout_identity_and_unavailable_reads() {
     device.shared_read_only = true;
     let plan = compile(&config, &device, &panel).unwrap();
     let controls = describe_plan(&plan, &readings(&plan, true), &device.did, 1).controls;
-    assert!(controls.len() >= 2 && controls.iter().all(|c| c.kind == "reading" && !c.enabled && c.state.is_some()));
+    assert!(controls.len() >= 2 && controls.iter().all(|c| c.kind == "reading" && !c.enabled));
+    // This published monitor has no PM2.5 unit. Retain the slot, never infer a density.
+    assert!(controls.iter().any(|c|c.label=="PM2.5" && c.state.is_none()));
+    assert!(controls.iter().filter(|c|c.label!="PM2.5").all(|c|c.state.is_some()));
     let unplugged = describe_plan(&plan, &Values::new(), &device.did, 1);
     assert!(unplugged.controls.iter().all(|c| c.state.is_none()));
 

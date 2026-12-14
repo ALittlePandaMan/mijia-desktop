@@ -2,9 +2,11 @@ import {hasMediaFrame,mediaSource,mediaView,requestMediaFrame,cancelMediaFrame,s
 import {CloudVideoSequence} from './cloud-video-sequence';
 import {dismissCameraDatePicker} from './ui/camera-date-picker';
 import {PropertyOperations} from './property-operations';
+import {canMoveLens,sessionControls} from './camera-live-controls';
 import {CameraLensRecovery} from './camera-lens-recovery';
 import {nativeVideoPlayer,loadVideoEngine,nativeVideoSupported,type NativeVideoPlayer} from './native-video';
 import {cameraViewMessage,DECODER_WAITING,playbackIssue} from './playback-error';
+import {CameraAttempt} from './camera-diagnostic';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import {CameraFrameWatchdog} from './camera-frame-watchdog';
 import {CameraStreamRetry,isCameraInterruption} from './camera-stream-retry';
@@ -30,7 +32,7 @@ import {cameraConnectDots,cameraIcon,cameraTool as tool,cameraReplaySeek,cameraR
 import{isCloudDoorbell}from './doorbell';
 import type{AppError,Device,DeviceContext,DevicePanel,Property}from './types';
 import {CAMERA_READ_BATCH} from './camera-types';
-import type{CameraFeatures,CameraOperation,CameraClip,CameraPower,CameraAuxSnapshot,CameraEvent,SavedCameraMedia}from './camera-types';
+import type{CameraFeatures,CameraOperation,CameraClip,CameraPower,CameraAuxSnapshot,CameraEvent,CameraMediaEvidence,SavedCameraMedia}from './camera-types';
 export type CameraSource=Pick<typeof api,'cameraFeatures'|'startCamera'|'stopCamera'|'readCamera'|'cameraCommand'|'cameraMicrophone'|'cameraScreenshot'|
  'cameraPower'|'changeCameraPower'|'cameraAuxiliary'|'changeCameraAuxiliary'|
  'cameraCare'|'cameraCareVideo'|'cameraCareThumbnail'|'saveCloudVideo'>&Partial<Pick<typeof api,'focusCameraView'>>&{monitor?:boolean;reopenQuality?:()=>void};
@@ -91,6 +93,11 @@ export class CameraPlayer{
  private qualityHost?:HTMLElement;
  private alarmButton=tool('警报','warning',()=>{void this.changeAuxiliary('alarm');});private lightButton=tool('补光灯','light',()=>{void this.changeAuxiliary('light');});
  private playingElsewhere=false;
+ private attempt=new CameraAttempt();
+ private sharedViewing=false;
+ private cloudLive=false;
+ private closeDiagnostic?:()=>boolean;
+ private diagnosticButton=button('脱敏诊断','camera-retry camera-diagnostic-export',()=>{void this.previewDiagnostic();});
  private retry=button('重新连接','camera-retry',()=>{void this.retryConnection();});
  private powerButton=tool('休眠摄像机','power',()=>{void this.changePower();});private soundButton=tool('打开声音','volume-off',()=>{void this.toggleSound();});
  private wake=button('唤醒摄像机','camera-retry camera-wake',()=>{void this.changePower(true);});
@@ -115,13 +122,15 @@ export class CameraPlayer{
  private replayResult?:'ended'|'failed';
  private replayRecoveryOffset?:number;
  private seek=cameraReplaySeek(seconds=>{if(this.clip)void this.selectClip(this.clip,seconds);});private playbackPause=button('','camera-replay-pause',()=>{void this.togglePlayback();});private thumbnailKey='';
+ private sessionTutkVersion?:number;
+ private liveControls=sessionControls();
  private player?:NativeVideoPlayer;private primaryRecovery=new CameraLensRecovery();private context?:DeviceContext;private data:CameraPageData={};private features?:CameraFeatures;private featureLoad?:Promise<CameraFeatures|undefined>;private session?:string;private epoch=0;private timer?:ReturnType<typeof setTimeout>;
  private primaryRetryable=false;
  private powerOps=new PropertyOperations((_key,value)=>this.powerRequest(value===true,false),(_key,value)=>this.powerRequest(value===true,true),()=>{if(this.powerValue()===false&&this.busy){this.stop();this.setState('stopped','摄像机休眠中');}this.updateButtons();});
  private auxiliaryOps=new PropertyOperations((key,value)=>this.auxiliaryRequest(key as 'alarm'|'light',value===true,false),(key,value)=>this.auxiliaryRequest(key as 'alarm'|'light',value===true,true),()=>this.updateAuxiliary());
  private get powerChanging(){return this.powerOps.pendingCount>0;}
  private qualityOps=new PropertyOperations((_key,value)=>this.submitQuality(String(value)),async()=>({outcome:'pending',message:'画质切换待确认'}),()=>{this.renderQuality();this.updateButtons();});
- private frameRequest?:number;private busy=false;private online=false;private stopping?:Promise<void>;private starting?:Promise<string>;private autoAttempted=false;private operation=false;private listening=false;private soundPending=false;private soundEpoch=0;private soundTask?:Promise<void>;private talking=false;private recording=false;private audio=new CameraAudio();private quality='auto';private mounted=false;
+ private frameRequest?:number;private busy=false;private online=false;private stopping?:Promise<void>;private starting?:Promise<string>;private openingRequest?:string;private autoAttempted=false;private operation=false;private listening=false;private soundPending=false;private soundEpoch=0;private soundTask?:Promise<void>;private talking=false;private recording=false;private audio=new CameraAudio();private quality='auto';private mounted=false;
  constructor(private back:()=>void,private source:CameraSource,private failed:(issue?:AppError)=>void=()=>{}){
   this.viewport.tabIndex=0;this.viewport.setAttribute('aria-label','摄像机视频及播放工具');
   this.receiveRate.setAttribute('aria-description','当前视频会话的实际接收速率，双镜头合计，含音频和传输封装；不是带宽测速。');
@@ -129,7 +138,7 @@ export class CameraPlayer{
   this.alarmButton.replaceChildren(officialIcon('camera:alarm'));this.lightButton.replaceChildren(cameraFillLightIcon());this.alarmButton.hidden=this.lightButton.hidden=true;
   setMediaContext(this.video,()=>this.context);
   mediaView(this.video).muted=true;this.video.autoplay=true;this.video.playsInline=true;this.video.setAttribute('aria-label','摄像机实时画面');
-  this.retry.hidden=this.wake.hidden=true;this.overlay.append(this.dots,this.state,this.retry,this.wake);this.state.setAttribute('role','status');
+  this.retry.hidden=this.wake.hidden=this.diagnosticButton.hidden=true;this.overlay.append(this.dots,this.state,this.retry,this.wake,this.diagnosticButton);this.state.setAttribute('role','status');
   this.liveActions.append(this.powerButton,this.soundButton,this.qualityButton,this.fullscreenButton);this.viewport.append(this.video,this.overlay,this.liveActions);
   const page=element('section','device-page page-camera');page.dataset.presentationTemplate='camera';
   const backButton=tool('返回家庭','back',()=>{if(this.browser.closeAlbum())return;if(this.browserView!=='live'){void this.returnLive();}else this.back();});backButton.className='page-icon-button';
@@ -139,7 +148,17 @@ export class CameraPlayer{
   this.qualityPanel.hidden=this.ptzPanel.hidden=true;
   this.qualityButton.setAttribute('aria-haspopup','dialog');this.qualityButton.setAttribute('aria-expanded','false');
   dismissOnBackdrop(this.qualityPanel,()=>this.closeQuality());this.qualityPanel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();this.closeQuality();}});
-  const pad=element('div','camera-ptz-pad',officialIcon('camera:ptz-pad'));for(const[d,label]of[['up','向上'],['left','向左'],['right','向右'],['down','向下']]as const){const b=button('','camera-ptz-direction',()=>{b.setAttribute('aria-busy','true');b.classList.add('is-sending');this.setMessage('正在转动云台…');void this.command({kind:'ptz',direction:d}).finally(()=>{b.setAttribute('aria-busy','false');b.classList.remove('is-sending');});});b.dataset.direction=d;b.setAttribute('aria-label',label);pad.append(b);}
+  const pad=element('div','camera-ptz-pad',officialIcon('camera:ptz-pad'));
+  for(const [direction,label] of [['up','向上'],['left','向左'],['right','向右'],['down','向下']] as const){
+   const b=button('','camera-ptz-direction',()=>{
+    if(this.ptzButton.disabled||this.ptzPanel.hidden)return;
+    void this.command({kind:'ptz',direction},false,false);
+   });
+   b.addEventListener('keydown',event=>{
+    if(event.repeat&&(event.key==='Enter'||event.key===' '))event.preventDefault();
+   });
+   b.dataset.direction=direction;b.setAttribute('aria-label',label);pad.append(b);
+  }
   this.ptzPanel.append(pad);
   this.seek.hidden=true;
   const replayRecord=this.replayRecord;
@@ -160,6 +179,20 @@ export class CameraPlayer{
  }
  get primaryLensId():number{return this.splitMonitorHost?0:this.selectedLens;}
  get qualityProfiles():CameraFeatures['qualities']{return this.features?.qualities??[];}
+ get canSwitchLiveQuality():boolean{return !this.cloudLive&&this.sessionTutkVersion!==18;}
+ get videoOnly():boolean{return this.cloudLive;}
+ applySessionTransport(evidence?:CameraMediaEvidence):void{
+  const version=evidence?.protocolId===1?evidence.tutkVersion:undefined;
+  const cloudLive=evidence?.route==='cloud'&&evidence.videoOnly===true;
+  const controls=sessionControls(evidence);
+  if(this.sessionTutkVersion===version&&this.cloudLive===cloudLive&&this.liveControls.talk===controls.talk&&this.liveControls.ptz===controls.ptz)return;
+  this.liveControls=controls;
+  if(!controls.talk&&(this.talking||this.talkPending))void this.endTalk();
+  this.cloudLive=cloudLive;
+  this.sessionTutkVersion=version;
+  if(!this.canSwitchLiveQuality)this.closeQuality();
+  this.updateButtons();
+ }
  qualitySizes(lensId=this.selectedLens):CameraQualitySizes{return this.qualityReadings.sizes(lensId);}
  qualityButtonLabel(id=this.quality):string{return cameraQualityButtonLabel(this.qualityProfiles,id,this.qualitySizes());}
  beginQualityChange(quality:string):void{this.qualityReadings.begin(quality);this.updateQualityLabels();}
@@ -230,6 +263,17 @@ export class CameraPlayer{
  private renderLenses():void{
   const dual=this.dualLive();this.arrangeControls(dual);
   const splitHost=this.splitMonitorHost,selected=this.primaryLensId,secondary=this.secondary?.viewport;
+  // Both lenses are visible in a stacked detail view. Reordering them cannot
+  // change which physical lens the device's direction command moves.
+  const motorLens=dual&&!splitHost?0:selected;
+  const allowPtz=!this.monitorPresentation&&!!this.session&&this.busy&&!this.stopping&&!this.sharedViewing&&!this.cloudLive
+   &&!this.clip&&!this.cloudEvent&&canMoveLens(this.features,motorLens,this.liveControls);
+  this.ptzButton.disabled=!allowPtz;
+  if(!allowPtz&&!this.ptzPanel.hidden){
+   this.ptzPanel.hidden=true;
+   this.ptzButton.setAttribute('aria-pressed','false');
+  }
+  for(const direction of this.ptzPanel.querySelectorAll<HTMLButtonElement>('.camera-ptz-direction'))direction.disabled=!allowPtz;
   if(secondary){
    const host=splitHost??this.lensDeck;
    if(secondary.parentElement!==host){
@@ -290,6 +334,7 @@ export class CameraPlayer{
    return;
   }
   if(!this.secondary||this.cloudEvent){this.fail(message,issue);return;}
+  this.attempt.fail(issue);this.diagnosticButton.hidden=!issue;
   this.primaryRecovery.interrupted(allowRecovery);
   this.primaryMediaKey=undefined;this.releaseDecoder();this.clearHandoffFrame(0);
   this.frames.reset();this.setState('error',message);
@@ -429,7 +474,12 @@ export class CameraPlayer{
   if(this.clip||this.cloudEvent||this.browserView!=='live')await this.returnLive();
   this.ptzPanel.hidden=this.qualityPanel.hidden=true;
  }
- dismissPopup():boolean{if(dismissCameraDatePicker(this.stage)||this.care.dismissFilter())return true;if(!this.qualityPanel.hidden){this.closeQuality();return true;}if(!this.ptzPanel.hidden){this.ptzPanel.hidden=true;this.ptzButton.setAttribute('aria-pressed','false');this.ptzButton.focus({preventScroll:true});return true;}return false;}
+ dismissPopup():boolean{
+  if(this.closeDiagnostic?.()||dismissCameraDatePicker(this.stage)||this.care.dismissFilter())return true;
+  if(!this.qualityPanel.hidden){this.closeQuality();return true;}
+  if(!this.ptzPanel.hidden){this.ptzPanel.hidden=true;this.ptzButton.setAttribute('aria-pressed','false');this.ptzButton.focus({preventScroll:true});return true;}
+  return false;
+ }
  retryStream():void{this.autoAttempted=false;this.stop();}
  private switchingMedia=false;private modeTimer?:ReturnType<typeof setTimeout>;private mediaEpoch=0;private clipOffset=0;private clipPaused=false;private replayIntent=0;private talkEpoch=0;private talkPending=false;private talkRequested=false;
  private talkRevision?:number;
@@ -482,19 +532,20 @@ export class CameraPlayer{
    record.setAttribute('aria-description',recording?'结束录像':'开始录像');record.setAttribute('aria-label',(record.getAttribute('aria-description')??''));record.setAttribute('aria-pressed',String(recording));
    if(dual&&lensId!==undefined){const ready=hasMediaFrame(this.videoForLens(lensId)),other=this.recording&&!recording;
     shot.disabled=!active||!ready||this.operation;
-    record.disabled=!active||this.operation||this.recordingPending>0||other||!this.recording&&!ready;
+    record.disabled=this.sharedViewing||!active||this.operation||this.recordingPending>0||other||!this.recording&&!ready;
    }
   }
  }
  private updateButtons():void{
-  const active=!!this.session&&this.busy&&!this.stopping,power=this.powerValue();
+  const active=!!this.session&&this.busy&&!this.stopping,power=this.powerValue(),canControl=active&&!this.sharedViewing&&!this.cloudLive;
   const powerAllowed=!!this.data.power||!!this.powerSnapshot?.writable,powerDisabled=!this.online||!powerAllowed||power===undefined;
   this.powerButton.disabled=powerDisabled;this.powerButton.setAttribute('aria-label',power===false?'唤醒摄像机':'休眠摄像机');this.powerButton.setAttribute('aria-description',this.powerButton.getAttribute('aria-label')!);this.powerButton.setAttribute('aria-pressed',String(power===true));this.powerButton.setAttribute('aria-busy',String(this.powerChanging));
   this.wake.hidden=power!==false;this.wake.disabled=powerDisabled;
-  this.soundButton.disabled=this.soundPending||(this.cloudEvent?mediaView(this.video).playbackRate:this.clip?this.playbackRate:1)!==1||!this.cloudEvent&&(!active||!this.features?.listen);this.soundButton.setAttribute('aria-busy',String(this.soundPending));this.qualityButton.disabled=!active||!this.features?.qualities.length||this.recording||!!this.clip;
-  this.talkButton.disabled=!active||!this.features?.talk||!!this.clip||this.operation&&!this.talkPending&&!this.talking;this.shotButton.disabled=!active||!this.hasDecodedVideo||this.operation;this.recordButton.disabled=!active||this.operation||this.recordingPending>0||(!this.recording&&(!hasMediaFrame(this.primaryVideo)||!!this.clip));this.ptzButton.disabled=!active||!this.features?.ptz||!!this.clip;this.playbackButton.disabled=!active||!this.features?.playback||this.recordingOrTalking||this.operation;
+  this.soundButton.disabled=this.soundPending||(this.cloudEvent?mediaView(this.video).playbackRate:this.clip?this.playbackRate:1)!==1||!this.cloudEvent&&(!canControl||!this.features?.listen);this.soundButton.setAttribute('aria-busy',String(this.soundPending));this.qualityButton.disabled=!canControl||!this.canSwitchLiveQuality||!this.features?.qualities.length||this.recording||!!this.clip;
+  this.talkButton.disabled=!canControl||!this.liveControls.talk||!this.features?.talk||!this.features.talkFormat||!!this.clip||!!this.cloudEvent||this.operation&&!this.talkPending&&!this.talking;
+  this.shotButton.disabled=!active||!this.hasDecodedVideo||this.operation;this.recordButton.disabled=!canControl||this.operation||this.recordingPending>0||(!this.recording&&(!hasMediaFrame(this.primaryVideo)||!!this.clip));
+  this.playbackButton.disabled=!canControl||this.sessionTutkVersion!==undefined||!this.features?.playback||this.recordingOrTalking||this.operation;
   this.careButton.disabled=!this.context||this.recordingOrTalking||this.features?.care!==true;
-  for(const direction of this.ptzPanel.querySelectorAll<HTMLButtonElement>('.camera-ptz-direction'))direction.disabled=this.ptzButton.disabled;
   this.replayShot.disabled=!this.clip||!active||mediaView(this.video).readyState<2||this.operation;
   this.replaySound.disabled=!this.clip||this.soundButton.disabled;this.replayFullscreen.disabled=!this.clip;
   this.seek.disabled=!this.clip||this.operation||this.recording||this.recordingPending>0;
@@ -551,6 +602,9 @@ export class CameraPlayer{
   this.handoffFrame?.remove();this.handoffFrame=undefined;
  }
  private cleanup():void{
+  this.closeDiagnostic?.();this.closeDiagnostic=undefined;
+  this.sharedViewing=false;
+  this.cloudLive=false;
   this.streamRetry.cancel();
   this.clearHandoffFrame();
   this.cancelPlaybackSelection();
@@ -567,7 +621,9 @@ export class CameraPlayer{
   this.qualityOps.reset();
   ++this.epoch;if(this.timer)clearTimeout(this.timer);this.timer=undefined;
   ++this.soundEpoch;this.soundPending=false;this.soundTask=undefined;this.audio.dispose();++this.talkEpoch;this.talkPending=this.talkRequested=false;this.talkRevision=undefined;this.lastTalkStop=0;this.clipPaused=false;this.cloudEvent=undefined;mediaView(this.video).muted=true;this.cloudSequence.dispose();this.video.controls=false;this.talking=this.listening=false;this.setRecording(false);this.playbackRate=1;mediaView(this.video).playbackRate=1;this.renderRate();delete this.stage.dataset.playbackRate;this.renderSoundIcons();this.stage.dataset.audioFrames='0';delete this.stage.dataset.audioCodec;
-  const session=this.session,context=this.context;this.session=undefined;this.primaryLiveQuality=undefined;this.monitorFreshLenses=undefined;
+  const session=this.session,context=this.context;this.session=undefined;this.sessionTutkVersion=undefined;this.liveControls=sessionControls();this.primaryLiveQuality=undefined;this.monitorFreshLenses=undefined;
+  const request=this.openingRequest;this.openingRequest=undefined;
+  if(context&&request&&!session)void this.source.stopCamera(context,request).catch(()=>{});
   const closing=context?(session?this.source.stopCamera(context,session):this.starting?.then(id=>this.source.stopCamera(context,id))):undefined;
   if(closing){this.stopping=closing;void closing.then(()=>{if(this.stopping===closing){this.stopping=undefined;this.updateButtons();}},()=>{if(this.stopping===closing){this.stopping=undefined;this.updateButtons();}});}
   this.releaseDecoder();this.busy=false;this.operation=false;this.updateButtons();
@@ -647,7 +703,18 @@ export class CameraPlayer{
   this.video.loop=false;this.video.removeAttribute('src');this.video.load();
  }
  dispose():void{this.resourceResume=undefined;this.backgrounded=false;this.monitorPreviewPaused=false;++this.monitorPreviewVersion;this.leaveLensFullscreen();this.activatePower(false);this.stop();this.zoom.close();if(this.qualityHost)this.qualityHost.append(this.qualityPanel);this.secondary?.dispose();this.secondary?.viewport.remove();this.secondary=undefined;this.secondaryTools=undefined;this.qualityReturn=undefined;++this.auxiliaryVersion;this.auxiliaryBusy=false;this.care.clear();this.context=undefined;this.featureLoad=undefined;this.autoAttempted=false;window.removeEventListener('blur',this.blur);window.removeEventListener('desktop-fullscreen-state',this.fullscreenChanged);document.removeEventListener('fullscreenchange',this.fullscreenChanged);this.mounted=false;}
- private fail(message:string,issue?:AppError):void{this.cleanup();this.setState('error',message);if(issue?.retryable===false&&issue.kind!=='cameraInUse')this.retry.hidden=true;this.failed(issue);}
+ private async previewDiagnostic():Promise<void>{
+  const context=this.context,epoch=this.epoch;
+  if(!context)return;
+  try{
+   const report=await this.attempt.document(context,this.secondary?.playback);
+   const {previewCameraReport}=await import('./ui/camera-diagnostic-dialog');
+   const card=this.diagnosticButton.closest<HTMLElement>('.camera-video-viewport:fullscreen, .page-camera');
+   if(epoch!==this.epoch||!sameContext(context,this.context)||!card?.isConnected||card.querySelector('.camera-diagnostic-dialog[open]'))return;
+   this.closeDiagnostic=previewCameraReport(JSON.stringify(report,null,2),report.summary??'摄像机连接诊断',card);
+  }catch{if(epoch===this.epoch&&sameContext(context,this.context))this.setMessage('诊断暂不可用。');}
+ }
+ private fail(message:string,issue?:AppError):void{this.attempt.fail(issue);this.cleanup();this.setState('error',message);this.diagnosticButton.hidden=!issue;if(issue?.retryable===false&&issue.kind!=='cameraInUse')this.retry.hidden=true;this.failed(issue);}
  private attachPlayer(epoch:number):void{
   this.releaseDecoder();const media=this.mediaEpoch;
   this.frames.reset();this.updateQualityLabels();this.replayBuffer.reset();this.frameClock.reset();
@@ -663,7 +730,9 @@ export class CameraPlayer{
     if(this.clip&&this.replayTimer!==undefined)this.armPlaybackFrameTimeout();
    }
    this.updateMediaButtons(!!this.session&&this.busy&&!this.stopping);
-  },false,this.clip?undefined:this.primaryRecovery.preference);
+  },false,this.clip?undefined:this.primaryRecovery.preference,(decoder,stage)=>{
+   if(current())this.attempt.decoderFailure(decoder,stage);
+  },this.attempt.playback);
   if(epoch!==this.epoch||media!==this.mediaEpoch){player.destroy();return;}
   this.player=player;this.syncLensPresentation();this.watchFrames(epoch);
  }
@@ -684,7 +753,7 @@ export class CameraPlayer{
   if(this.browserView==='care'&&this.cloudEvent){await this.playCare(this.cloudEvent,true);return;}
   if(this.browserView==='playback'){await this.retryPlayback();return;}
   if(this.dualLive()&&this.session&&this.primaryRetryable&&this.stage.dataset.videoState==='error'){
-   this.primaryRecovery.retry();this.primaryRetryable=false;this.setState('waiting-frame','等待画面…');
+   this.primaryRecovery.retry();this.primaryRetryable=false;this.diagnosticButton.hidden=true;this.setState('waiting-frame','等待画面…');
    if(!this.primaryPresentationHidden)this.frames.data();
    return;
   }
@@ -692,11 +761,11 @@ export class CameraPlayer{
   if(this.playingElsewhere&&context&&this.source.focusCameraView){
    if(await this.source.focusCameraView(context).catch(()=>false)||epoch!==this.epoch)return;
   }
-  this.streamRetry.reset();await this.start();
+  this.streamRetry.reset();await this.start(true,true);
  }
  private streamFailure(error:unknown,allowRenewal:boolean):void{
   const failure=normalizeError(error);
-  const live=!this.source.monitor&&!isCloudDoorbell(this.model)&&this.browserView==='live'&&!this.clip&&!this.cloudEvent;
+  const live=!this.cloudLive&&!this.source.monitor&&!isCloudDoorbell(this.model)&&this.browserView==='live'&&!this.clip&&!this.cloudEvent;
   this.fail(cameraViewMessage(failure,'摄像机视频连接失败。'),failure);
   this.playingElsewhere=failure.kind==='cameraInUse'&&!!this.source.focusCameraView;
   if(this.playingElsewhere)this.retry.textContent='查看播放窗口';
@@ -712,14 +781,14 @@ export class CameraPlayer{
  private canRetryStream():boolean{
   return this.stage.isConnected&&!this.backgrounded&&this.browserView==='live'&&this.online&&this.powerValue()!==false;
  }
- private async start(allowRenewal=true):Promise<void>{
+ private async start(allowRenewal=true,manual=false):Promise<void>{
   const requested=this.context;
   if(!requested||this.busy||!this.online||this.backgrounded||this.powerValue()===false)return;
   if(this.stopping){
    await this.stopping.catch(()=>{});
    if(!sameContext(requested,this.context)||this.busy||!this.online||this.backgrounded||this.powerValue()===false)return;
   }
-  this.cleanup();this.playingElsewhere=false;this.primaryMediaKey=undefined;this.switchingMedia=false;this.clip=undefined;this.renderLenses();this.stage.dataset.videoMode=this.replayEmpty?'playback':'live';const context={...requested},epoch=this.epoch;
+  this.cleanup();this.attempt.begin();this.diagnosticButton.hidden=true;this.playingElsewhere=false;this.primaryMediaKey=undefined;this.switchingMedia=false;this.clip=undefined;this.renderLenses();this.stage.dataset.videoMode=this.replayEmpty?'playback':'live';const context={...requested},epoch=this.epoch;
   const handoff=this.data.handoff===this.usedHandoff?undefined:this.data.handoff;
   if(handoff){
    this.usedHandoff=handoff;
@@ -738,6 +807,8 @@ export class CameraPlayer{
     if(epoch!==this.epoch||!sameContext(context,this.context)){if(inherited)void this.source.stopCamera(context,inherited.id).catch(()=>{});return;}
     if(inherited){
      this.session=inherited.id;this.monitorFreshLenses=new Set();
+     if(inherited.transport)this.applySessionTransport(inherited.transport);
+     if(inherited.videoOnly)this.cloudLive=true;
      this.primaryRecovery=inherited.recoveries?.get(0)??this.primaryRecovery;
      if(this.secondary){
       this.secondary.recovery=inherited.recoveries?.get(this.secondary.lensId)??this.secondary.recovery;
@@ -755,17 +826,20 @@ export class CameraPlayer{
    const features=this.features??await this.loadFeatures(context);
    if(epoch!==this.epoch||!sameContext(context,this.context))return;
    const quality=features?.qualities.some(q=>q.id===this.quality)?this.quality:'auto';
-   const opening=this.source.startCamera(context,quality);this.starting=opening;const session=await opening;if(this.starting===opening)this.starting=undefined;
+   const request=this.source.monitor?undefined:crypto.randomUUID();this.openingRequest=request;
+   const opening=this.source.startCamera(context,quality,manual,request);this.starting=opening;const session=await opening;
+   if(this.starting===opening)this.starting=undefined;
+   if(this.openingRequest===request)this.openingRequest=undefined;
    if(epoch!==this.epoch){if(!this.stopping)void this.source.stopCamera(context,session).catch(()=>{});return;}this.session=session;this.updateButtons();
    void this.poll(context,session,epoch);
-  }catch(error){if(epoch===this.epoch){this.starting=undefined;this.streamFailure(error,allowRenewal);}}
+  }catch(error){if(epoch===this.epoch){this.starting=undefined;this.openingRequest=undefined;this.streamFailure(error,allowRenewal);}}
  }
  private updateVideoAspect():void{
   const {videoWidth,videoHeight}=mediaView(this.video);if(!videoWidth||!videoHeight)return;
   const aspect=`${videoWidth} / ${videoHeight}`;if(this.viewport.style.aspectRatio!==aspect)this.viewport.style.aspectRatio=aspect;
  }
  private observeQuality(lens:number,size:CameraDecodedSize,stream:string,quality?:string):boolean{
-  if(this.clip||this.cloudEvent||this.stage.dataset.videoMode!=='live')return false;
+  if(this.cloudLive||this.clip||this.cloudEvent||this.stage.dataset.videoMode!=='live')return false;
   const changed=this.qualityReadings.observe(lens,size,stream,quality);
   const mayReopen=()=>!!this.session&&this.canRetryStream()&&!this.protectedWork&&!this.monitorHidden;
   if(mayReopen()&&this.qualityReadings.takeLowQualityRetry(lens,this.qualityProfiles)){
@@ -787,6 +861,8 @@ export class CameraPlayer{
    if(media!==this.mediaEpoch){this.watchFrames(epoch);return;}
    if(this.player?.canPresent===false||metadata.width<=0||metadata.height<=0||metadata.presentedFrames<=0){this.watchFrames(epoch);return;}
    const view=mediaView(this.video),width=String(view.videoWidth),height=String(view.videoHeight);
+   this.attempt.rendered(metadata.width,metadata.height);
+   if(!this.diagnosticButton.hidden)this.diagnosticButton.hidden=true;
    const sizeChanged=this.stage.dataset.videoWidth!==width||this.stage.dataset.videoHeight!==height;
    if(sizeChanged){this.stage.dataset.videoWidth=width;this.stage.dataset.videoHeight=height;this.updateVideoAspect();}
    const qualityChanged=this.observeQuality(0,{width:view.videoWidth,height:view.videoHeight},this.primaryMediaKey??'initial',this.primaryLiveQuality);
@@ -813,6 +889,19 @@ export class CameraPlayer{
  }
  private consumeEvents(events:CameraEvent[],epoch:number):void{
   for(const event of events){
+   this.attempt.observeTransport(event.evidence);
+   if(event.state!=='authenticated'&&(event.evidence?.controls||event.evidence?.route==='cloud'))this.applySessionTransport(event.evidence);
+   if(event.state==='authenticated'){
+    this.attempt.mark('authenticated');this.attempt.retainPrior(event.prior);
+    this.applySessionTransport(event.evidence);
+   }
+   if(event.state==='shared-live'){
+    this.sharedViewing=true;
+    if(this.talking||this.talkPending)void this.endTalk();
+    this.updateButtons();continue;
+   }
+   if(event.state==='media'){this.attempt.mark('firstMedia');this.attempt.format(event.codec);}
+   if(event.state==='audio'&&event.sampleRate)this.attempt.format(undefined,event.sampleRate);
    if(event.state==='throughput'){const bytes=event.receiveBytesPerSecond;if(bytes!==undefined&&Number.isFinite(bytes)&&bytes>=0){const rate=bytes/1024;this.receiveRate.textContent=`${rate>=10?Math.round(rate):Number(rate.toFixed(1))} KB/S`;}continue;}
    if(event.state==='talk-stopped'){
     const revision=event.talkRevision;
@@ -912,7 +1001,7 @@ export class CameraPlayer{
    if(reply.features)this.applyFeatures(reply.features);
    return reply;
   }catch(error){
-   if(valid())this.showError(error);
+   if(valid()&&operation.kind!=='ptz'&&operation.kind!=='talk')this.showError(error);
    if(propagate)throw error;
   }
  }
@@ -962,11 +1051,11 @@ export class CameraPlayer{
  async toggleTalk():Promise<void>{
   if(this.talking||this.talkPending){await this.endTalk();return;}if(this.talkButton.disabled||!this.context||!this.session||!this.features?.talkFormat)return;
   const context={...this.context},session=this.session,attempt=++this.talkEpoch,current=()=>attempt===this.talkEpoch&&sameContext(context,this.context)&&session===this.session;
-  this.talkPending=true;this.operation=true;this.setMessage('正在申请麦克风权限并准备音频…');this.updateButtons();
+  this.talkPending=true;this.operation=true;this.updateButtons();
   try{
-   await this.audio.startMicrophone(this.features.talkFormat.sampleRate,packet=>current()&&this.talking?this.source.cameraMicrophone(context,session,packet):Promise.resolve(),message=>{if(current()){this.setMessage(message);void this.endTalk();}},this.features.talkFormat.codec,()=>{if(current())this.updateTalkActivity();});
+   await this.audio.startMicrophone(this.features.talkFormat.sampleRate,packet=>current()&&this.talking?this.source.cameraMicrophone(context,session,packet):Promise.resolve(),message=>{if(current()){this.setMessage(message);void this.endTalk();}},this.features.talkFormat.codec,()=>{if(current())this.updateTalkActivity();},this.features.talkFormat.frameDurationMs);
    if(!current())return;if(!this.audio.microphoneActive)throw Error('麦克风未能启动，请检查录音设备和权限。');
-   this.setMessage('正在等待摄像头确认通话…');this.talkRequested=true;const reply=await this.command({kind:'talk',enabled:true},true,false,current);
+   this.talkRequested=true;const reply=await this.command({kind:'talk',enabled:true},true,false,current);
    if(!current())return;
    if(reply?.state!=='talking')throw Error('摄像头未建立通话，请重试。');
    if(reply.talkRevision!==undefined&&reply.talkRevision<=this.lastTalkStop){
@@ -974,8 +1063,15 @@ export class CameraPlayer{
     throw Error('摄像头已结束通话，请重新开启。');
    }
    this.talkRevision=reply.talkRevision;
-   this.talking=true;this.setMessage('通话中');
-  }catch(error){if(current()){this.setMessage(normalizeError(error).message);await this.endTalk();}}
+   this.talking=true;
+  }catch(error){
+   if(current()){
+    // Preserve local microphone permission errors. A rejected camera command
+    // only releases capture and restores the inactive button.
+    if(!this.talkRequested)this.setMessage(normalizeError(error).message);
+    await this.endTalk();
+   }
+  }
   finally{if(current()){this.talkPending=false;this.operation=false;this.updateButtons();}}
  }
  private async endTalk():Promise<void>{
@@ -985,7 +1081,6 @@ export class CameraPlayer{
   this.talkPending=this.talkRequested=false;
   this.talkRevision=undefined;
   this.audio.stopMicrophone();this.talking=false;
-  if(/^(通话中|正在申请麦克风|正在等待摄像头确认通话)/.test(this.diagnostic))this.setMessage('');
   this.updateButtons();
   if(requested)await this.command({kind:'talk',enabled:false},false,false,()=>attempt===this.talkEpoch);
  }
@@ -1020,7 +1115,7 @@ export class CameraPlayer{
  }
  applyFeatures(features:CameraFeatures):void{
   if(JSON.stringify(this.features)===JSON.stringify(features))return;
-  if(!features.talk&&(this.talking||this.talkPending))void this.endTalk();
+  if((!features.talk||JSON.stringify(features.talkFormat)!==JSON.stringify(this.features?.talkFormat))&&(this.talking||this.talkPending))void this.endTalk();
   this.features=features;
   const preferred=!this.source.monitor&&!this.session?features.preferredQuality??this.quality:this.quality;
   const quality=features.qualities.some(q=>q.id===preferred)?preferred:'auto';
@@ -1033,7 +1128,7 @@ export class CameraPlayer{
   renderCameraQualityDialog(this.qualityPanel,this.qualityProfiles,this.displayedQuality,id=>{void this.changeQuality(id);},this.qualitySizes(lens));
   this.updateQualityLabels();
  }
- private async changeQuality(quality:string):Promise<void>{if(this.operation&&!this.qualityOps.pendingCount||!this.session||!this.features?.qualities.some(q=>q.id===quality))return;this.closeQuality();this.setMessage('正在切换画质…');this.qualityOps.write('quality',quality,this.quality);}
+ private async changeQuality(quality:string):Promise<void>{if(this.operation&&!this.qualityOps.pendingCount||!this.session||!this.canSwitchLiveQuality||!this.features?.qualities.some(q=>q.id===quality))return;this.closeQuality();this.setMessage('正在切换画质…');this.qualityOps.write('quality',quality,this.quality);}
  private async submitQuality(quality:string){
   const context=this.context,session=this.session,epoch=this.epoch;
   if(!context||!session)throw{kind:'staleContext',message:'视频会话已关闭。'};
@@ -1072,7 +1167,7 @@ export class CameraPlayer{
   this.renderLenses();
  }
  private async openPlayback():Promise<void>{
-  if(isCloudDoorbell(this.model)||!this.session||!this.features?.playback||this.operation||this.recordingOrTalking)return;
+  if(isCloudDoorbell(this.model)||!this.session||this.sessionTutkVersion!==undefined||!this.features?.playback||this.operation||this.recordingOrTalking)return;
   const attempt=++this.careEpoch,current=()=>attempt===this.careEpoch&&this.browserView==='playback';
   this.showView('playback');this.ptzPanel.hidden=this.qualityPanel.hidden=true;
   this.stage.querySelector('.device-page-scroll')?.scrollTo(0,0);this.browser.loading();

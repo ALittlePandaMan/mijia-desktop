@@ -99,7 +99,7 @@ export function washerPage(props:Props):HTMLElement {
  page.append(element('header','device-page-header',back,element('div','device-page-title',element('h2','',title),zone?element('p','',zone):null)));
  const scroll=element('div',props.view==='program'?'device-page-scroll washer-program-scroll':'device-page-scroll');
  const runtime=props.runtime?.active?props.runtime:undefined;
- const locked=washerProgramsLocked(props.runtime)||!props.device.online||!!props.device.sharedReadOnly||!!props.drums&&(!props.runtime||props.runtime.state==='unknown');
+ const locked=washerProgramsLocked(props.runtime)||!props.device.online||!!props.device.sharedReadOnly;
  const programTiles=props.programs.map(program=>({name:program.name,title:program.title,glyph:program.published?.glyph??program.name,
   select:()=>props.select(program),disabled:locked}));
  if(props.view==='home'){
@@ -115,7 +115,7 @@ export function washerPage(props:Props):HTMLElement {
    page.dataset.washerRunning='true';
    const mode=washerRuntimeMode(runtime,props.programs);
    const finish=washerRuntimeFinish(runtime,props.runtimeReadAt);
-   const time=finish?`预计${finish}完成`:['busy','paused'].includes(runtime.state)&&!runtime.weighing&&runtime.remainingMinutes!==null?`剩余${runtime.remainingMinutes}分钟`:undefined;
+   const time=finish?'预计'+finish+(runtime.state==='delay'&&runtime.reservationStart?'开始':'完成'):['busy','paused'].includes(runtime.state)&&!runtime.weighing&&runtime.remainingMinutes!==null?`剩余${runtime.remainingMinutes}分钟`:undefined;
    const description=[mode,time].filter(Boolean).join(' | ');
    controls.append(washerStatusCard(washerHomeStatus(runtime),description,runtime.state,props.openRuntime));
   }
@@ -145,11 +145,13 @@ export function washerPage(props:Props):HTMLElement {
   const footer=actionFooter('washer-program-footer');
   const needsRead=!!props.commands.requestId;
   const canStart=!locked&&props.commands.canStart;
-  const estimate=props.commands.preview?.estimatedMinutes??duration,lead=estimate+6;
+  const schedule=selected.reservation,startTime=schedule?.kind==='start';
+  const estimate=props.commands.preview?.estimatedMinutes??duration,lead=startTime?6:estimate+6;
+  const earliest=schedule?schedule.min+Math.max(0,Math.ceil((lead-schedule.min)/schedule.step))*schedule.step:lead;
   const order=footerButton('预约',()=>props.order?.());
   order.classList.add('washer-program-order');
   order.dataset.focusKey='washer-program-order';
-  order.disabled=!props.order||!selected.isOrder||!canStart||lead>=1440||dryer&&estimate<=0;
+  order.disabled=!props.order||!selected.isOrder||!canStart||earliest>(schedule?.max??1440)||dryer&&estimate<=0;
   const start=footerButton(needsRead?'刷新状态':'开始',needsRead?props.confirm:props.start,'primary');
   start.classList.add('washer-program-start');
   start.disabled=needsRead?props.commands.pending:!canStart;
@@ -165,8 +167,15 @@ export function washerPage(props:Props):HTMLElement {
   if(props.reservationOpen&&props.reserve&&props.cancelOrder){
    const now=Date.now()/1000;
    page.append(reservationPicker({
-    durationMinutes:estimate>0?estimate:undefined,earliestAt:now+lead*60,blocked:order.disabled,close:props.cancelOrder,
-    problem:at=>at>Date.now()/1000+86400?'预约时间不能超过24小时。':at<Date.now()/1000+lead*60?`完成时间须预留完整${dryer?'烘干':'洗涤'}时长。`:undefined,
+    startTime,durationMinutes:!startTime&&estimate>0?estimate:undefined,
+    earliestAt:(schedule?Math.floor(now/60)*60:now)+earliest*60,blocked:order.disabled,close:props.cancelOrder,
+    problem:at=>{
+     const seconds=at-Date.now()/1000,minutes=Math.ceil(seconds/60);
+     if(schedule){
+      if(minutes<earliest||minutes>schedule.max||(minutes-schedule.min)%schedule.step!==0)return '请选择设备支持的预约时间。';
+     }else if(seconds>86400)return '预约时间不能超过24小时。';
+     else if(seconds<lead*60)return dryer?'完成时间须预留完整烘干时长。':'完成时间须预留完整洗涤时长。';
+    },
     submit:at=>props.reserve?.(at*1000),
    }));
   }

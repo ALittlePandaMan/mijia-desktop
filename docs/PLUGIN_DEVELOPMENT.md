@@ -4,7 +4,6 @@ API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置�
 
 - [设置与操作示例](../plugins/example-tool)通过配置面板修改称呼，再运行一个本地操作。
 - [模拟外设示例](../plugins/example)用厂商自定义 HID 集合演示读取和设置指示灯。
-- [PC 硬件验证示例](../plugins/legion-zone)用 Mock 验证系统通道的档位、读数和参数写入。
 - [局域网设备示例](../plugins/wled-example)用两条独立配置的灯带演示局域网设备卡片、调色及后台周期。
 - [BLE 外设示例](../plugins/flydigi-cooler)通过独立适配器读取设备通知，演示通道声明、报文校验和实时读数。
 - [Rust SDK](../plugins/sdk)、[清单 Schema](../plugins/manifest-v2.schema.json)和[插件开发 Skill](skills/mijia-desktop-plugin-development/SKILL.md)随客户端源码维护。
@@ -13,7 +12,7 @@ API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置�
 
 将示例目录、`plugins/sdk`、`plugins/contract`、`plugins/package.py` 和 `plugins/manifest-v2.schema.json` 复制到自己的插件仓库。保留示例与 SDK 的相对位置，示例的 Cargo 配置引用 `../sdk`。将根目录的 `rust-toolchain.toml` 一并复制以选择同一 Rust 工具链。使用 Rust 1.98.1、`wasm32-unknown-unknown` 目标和 Python 3.11 或更高版本。
 
-为插件选择稳定的 `id`，填写 `pluginApi: 2`、名称、说明和 SemVer 版本。用 `host` 声明已核对的客户端版本范围，例如 `>=0.1.4, <0.2.0`。已发布的插件升级时沿用 ID。配置或工具插件可以省略 `devices`。各字段和权限见[声明式扩展规范](skills/mijia-desktop-plugin-development/references/extensions-v2.md)。
+为插件选择稳定的 `id`，填写 `pluginApi: 2`、名称、说明和 SemVer 版本。用 `host` 声明已核对的客户端版本范围，例如 `>=0.1.4, <0.2.0`。使用横向读数、电池页头、动态范围或扩展系统操作时，将 `host` 的最低版本设为 0.1.6 或更高。已发布的插件升级时沿用 ID。配置或工具插件可以省略 `devices`。各字段和权限见[声明式扩展规范](skills/mijia-desktop-plugin-development/references/extensions-v2.md)。
 
 ## 2. 适配设备和控件
 

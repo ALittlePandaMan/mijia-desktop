@@ -39,10 +39,11 @@ impl Binding<'_> {
     }
 }
 
-fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>; 2]> {
+fn channels_for<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Option<Binding<'a>>; 2]> {
     if device.did != panel.did
         || device.model != panel.model
-        || device.split_route.is_some()
+        || device.split_route.is_some() || device.control_service_id.is_some() || panel.route_did.is_some()
+        || device.spec_type.as_ref().is_some_and(|urn| panel.spec_type.as_ref() != Some(urn))
         || panel.unsupported_reason.is_some()
     {
         return None;
@@ -59,19 +60,23 @@ fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>;
         return None;
     }
     let find = |name: &str, unit: &str| {
+        let role = |p: &Property| p.name == name || (name == "relative-humidity" && p.name == "humidity");
+        let candidates = panel.services.iter().filter(|s|s.name == "temperature-humidity-sensor")
+            .flat_map(|s|&s.properties).filter(|p|role(p) && p.access.iter().any(|a| a=="read"));
+        if candidates.count()!=1 { return None; }
         let mut properties = panel
             .services
             .iter()
-            .filter(|s| s.name == "temperature-humidity-sensor")
+            .filter(|s| s.name == "temperature-humidity-sensor" && panel.services.iter().filter(|other| other.siid == s.siid).count() == 1)
             .flat_map(|service| {
                 service
                     .properties
                     .iter()
-                    .filter(move |property| property.siid == service.siid)
+                    .filter(move |property| property.siid == service.siid && service.properties.iter().filter(|p| p.piid == property.piid).count() == 1)
             })
             .filter(|p| {
-                p.name == name
-                    && p.unit.as_deref() == Some(unit)
+                role(p) && p.unsupported_reason.is_none() && p.value_list.is_none()
+                    && crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default()) == unit
                     && p.siid > 0
                     && p.piid > 0
                     && p.access.iter().any(|a| a == "read")
@@ -83,7 +88,7 @@ fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>;
                     })
                     && matches!(
                         p.format.as_str(),
-                        "float"
+                        "float" | "double"
                             | "int8"
                             | "int16"
                             | "int32"
@@ -111,14 +116,20 @@ fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>;
             Encoding::MiotNumber
         },
     };
-    Some([
-        binding(find("temperature", "celsius")?, "4100"),
-        binding(find("relative-humidity", "percentage")?, "4102"),
-    ])
+    let pair = [
+        find("temperature", "℃").map(|p| binding(p, "4100")),
+        find("relative-humidity", "%").map(|p| binding(p, "4102")),
+    ];
+    pair.iter().any(Option::is_some).then_some(pair)
+}
+
+fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>; 2]> {
+    let [temperature, humidity] = channels_for(device,panel)?;
+    Some([temperature?,humidity?])
 }
 
 pub fn supported(device: &Device, panel: &DevicePanel) -> bool {
-    bindings(device, panel).is_some()
+    channels_for(device, panel).is_some()
 }
 
 pub(crate) fn sensor_addresses(device: &Device, panel: &DevicePanel) -> Option<[(u32, u32); 2]> {
@@ -127,7 +138,7 @@ pub(crate) fn sensor_addresses(device: &Device, panel: &DevicePanel) -> Option<[
 
 pub(crate) fn valid_sensor_number(property: &Property, value: f64) -> bool {
     value.is_finite()
-        && (property.name != "relative-humidity" || (0.0..=100.0).contains(&value))
+        && (!matches!(property.name.as_str(),"relative-humidity"|"humidity") || (0.0..=100.0).contains(&value))
         && match property.value_range.as_deref() {
             Some([min, max, _]) => (*min..=*max).contains(&value),
             None => true,
@@ -213,7 +224,8 @@ pub(crate) fn payload(
 }
 
 fn decode_hex(value: &Value, temperature: bool) -> Option<f64> {
-    let text = value.as_array()?.first()?.as_str()?;
+    let [only] = value.as_array()?.as_slice() else { return None };
+    let text = only.as_str()?;
     if !matches!(text.len(), 2 | 4) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -231,7 +243,7 @@ fn decode_hex(value: &Value, temperature: bool) -> Option<f64> {
 }
 
 fn decode_number(value: &Value) -> Option<f64> {
-    let value = value.as_array()?.first()?;
+    let [value] = value.as_array()?.as_slice() else { return None };
     value
         .as_f64()
         .or_else(|| value.as_str()?.parse::<f64>().ok())
@@ -420,7 +432,10 @@ pub(crate) async fn card_hourly_readings(
     deadline: Instant,
 ) -> Result<[Option<HourlyReading>; 2]> {
     let history = load_with_budget(cloud, device, owner, panel, (1, deadline)).await?;
-    Ok(std::array::from_fn(|index| latest_hourly(&history.channels[index], history.end)))
+    Ok(["temperature","humidity"].map(|name| {
+        let channel = history.channels.iter().find(|c| c.name == name)?;
+        latest_hourly(channel,history.end)
+    }))
 }
 
 async fn load_with_budget(
@@ -430,7 +445,7 @@ async fn load_with_budget(
     panel: &DevicePanel,
     budget: (usize, Instant),
 ) -> Result<SensorHistory> {
-    let [temperature_binding, humidity_binding] = bindings(device, panel).ok_or_else(|| {
+    let [temperature_binding, humidity_binding] = channels_for(device, panel).ok_or_else(|| {
         AppError::new(
             "unsupported",
             "此设备没有可读取的标准温湿度历史能力。",
@@ -439,26 +454,16 @@ async fn load_with_budget(
     })?;
     let end = epoch_secs();
     let start = end.saturating_sub(30 * 3600);
+    let read = |key: Option<String>| async move {
+        match key {
+            Some(key) => pages(cloud,device,owner,&key,start,end,budget).await,
+            None => Ok(Pages::default()),
+        }
+    };
     let (common, temp, humidity) = tokio::join!(
         pages(cloud, device, owner, "historykey", start, end, budget),
-        pages(
-            cloud,
-            device,
-            owner,
-            &temperature_binding.key,
-            start,
-            end,
-            budget
-        ),
-        pages(
-            cloud,
-            device,
-            owner,
-            &humidity_binding.key,
-            start,
-            end,
-            budget
-        )
+        read(temperature_binding.as_ref().map(|b|b.key.clone())),
+        read(humidity_binding.as_ref().map(|b|b.key.clone())),
     );
     if let Some(error) = [&common, &temp, &humidity]
         .iter()
@@ -466,8 +471,9 @@ async fn load_with_budget(
     {
         return Err(error.clone());
     }
-    if common.is_err() && temp.is_err() && humidity.is_err() {
-        return Err(temp.err().unwrap());
+    if common.is_err() && (temperature_binding.is_none() || temp.is_err())
+        && (humidity_binding.is_none() || humidity.is_err()) {
+        return Err(common.err().unwrap());
     }
     let mut warnings = Vec::new();
     if [&common, &temp, &humidity]
@@ -482,10 +488,10 @@ async fn load_with_budget(
         start,
         end,
     };
-    let channels = vec![
-        channel(&input, &temperature_binding, true, &common, &temp),
-        channel(&input, &humidity_binding, false, &common, &humidity),
-    ];
+    let channels: Vec<_> = [
+        temperature_binding.map(|b|channel(&input,&b,true,&common,&temp)),
+        humidity_binding.map(|b|channel(&input,&b,false,&common,&humidity)),
+    ].into_iter().flatten().collect();
     if channels.iter().any(|channel| !channel.complete) && warnings.is_empty() {
         warnings.push("部分云端历史记录无法显示，缺测处保留空白。".into());
     }
@@ -547,6 +553,7 @@ mod tests {
         assert_eq!(decode_hex(&json!(["0080"]), true), Some(-3276.8));
         for data in [
             json!(["zzzz"]),
+            json!(["0000","0101"]),
             json!(["1"]),
             json!(["123456"]),
             json!([28.2]),
@@ -675,34 +682,43 @@ mod tests {
         assert!(!supported(&device, &wrong));
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].access.clear();
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].unit = Some("fahrenheit".into());
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         let duplicate = wrong.services[0].properties[0].clone();
         wrong.services[0].properties.push(duplicate);
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0]
             .properties
             .retain(|property| property.name != "relative-humidity");
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services.clear();
         assert!(!supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].piid = 0;
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].siid = 99;
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].format = "bool".into();
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
         let mut wrong = panel.clone();
         wrong.services[0].properties[0].value_range = Some(vec![100.0, -30.0, 0.1]);
-        assert!(!supported(&device, &wrong));
+        assert!(supported(&device, &wrong));
+        assert!(sensor_addresses(&device, &wrong).is_none());
     }
 
     #[test]
@@ -716,6 +732,7 @@ mod tests {
             (json!([true]), None),
             (json!([]), None),
             (json!(["NaN"]), None),
+            (json!([28.7, 20]), None),
         ] {
             assert_eq!(decode_number(&value), expected);
         }

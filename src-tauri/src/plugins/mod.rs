@@ -101,6 +101,8 @@ struct EndpointView {
     card_id: String,
     plugin_id: String,
     model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_product_name: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     bluetooth: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -125,8 +127,14 @@ pub(crate) struct PeripheralCard {
 }
 
 #[derive(Clone,Debug,Deserialize,Serialize,Eq,PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AssetRef { id:String, digest:String, path:String }
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct AssetRef {
+    id: String,
+    digest: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artwork_size: Option<mijia_plugin_contract::extensions::ArtworkSize>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +168,29 @@ enum ConnectedDevice {
 }
 
 impl ConnectedDevice {
+    fn product_name(&self, view: Option<&mijia_plugin_contract::extensions::DeviceView>) -> Option<String> {
+        let Self::System(identity) = self else { return None; };
+        if view?.system_product_name != Some(true) {
+            return None;
+        }
+        [&identity.version, &identity.family].into_iter().find_map(|candidate| {
+            if !mijia_plugin_contract::package::label(candidate, 112) {
+                return None;
+            }
+            let candidate = candidate.trim();
+            let product = candidate.split_once(' ')
+                .filter(|(manufacturer, _)| manufacturer.eq_ignore_ascii_case(identity.manufacturer.trim()))
+                .map_or(candidate, |(_, product)| product.trim());
+            if !mijia_plugin_contract::package::label(product, 96)
+                || [identity.model.trim(), identity.manufacturer.trim(), "Default string",
+                    "System Product Name", "To be filled by O.E.M.", "Unknown", "Not Applicable"]
+                    .iter().any(|placeholder| product.eq_ignore_ascii_case(placeholder)) {
+                return None;
+            }
+            Some(product.to_owned())
+        })
+    }
+
     fn path(&self) -> &str {
         match self {
             Self::Hid(device) => &device.path,
@@ -398,6 +429,7 @@ impl Page {
                             card_id: endpoint.card_id.clone(),
                             plugin_id: endpoint.plugin_id.clone(),
                             model_id: endpoint.model_id.clone(),
+                            system_product_name: device.product_name(manifest.extensions.views.get(&model.id)),
                             bluetooth,
                             system_broker,
                             system_access,
@@ -477,9 +509,14 @@ impl PluginHost {
         let connection = if connection_control.is_some() { PeripheralConnection::Reading } else { PeripheralConnection::Connected };
         Some(PeripheralCardTarget {
             card: PeripheralCard {
-                artwork:view.and_then(|v|v.image.as_ref()).map(|path|AssetRef{id:endpoint.plugin_id.clone(),digest:endpoint.digest.clone(),path:path.clone()}),
+                artwork: view.and_then(|v| Some(AssetRef {
+                    id: endpoint.plugin_id.clone(),
+                    digest: endpoint.digest.clone(),
+                    path: v.image.clone()?,
+                    artwork_size: v.artwork_size,
+                })),
                 id: id.to_owned(), plugin_id: endpoint.plugin_id.clone(), model_id: endpoint.model_id.clone(),
-                name: model.name.clone(), connection, has_battery, battery: None,
+                name: endpoint.device.product_name(view).unwrap_or_else(|| model.name.clone()), connection, has_battery, battery: None,
             },
             session: page.token, endpoint: endpoint.id, connection_control, expected, battery_control,
         })
@@ -918,6 +955,7 @@ impl PluginHost {
                 return Ok(Some(device::ControlResult::Reading(device::Observed {
                     value,
                     options: None,
+                    range: None,
                     scope: None,
                 })));
             }
@@ -960,7 +998,7 @@ impl PluginHost {
                 return Err(cancelled());
             }
             return Ok(Some(device::ControlResult::Reading(device::Observed {
-                value: value.ok_or_else(offline)?, options: None, scope: None,
+                value: value.ok_or_else(offline)?, options: None, range: None, scope: None,
             })));
         }
         let _serial = tokio::select! { biased; _ = cancel.cancelled() => return Err(cancelled()), guard = lock.lock() => guard };
@@ -974,7 +1012,7 @@ impl PluginHost {
             }
             let value = store.local_value(&plugin_id, &card_id, &control).ok_or_else(offline)?;
             return Ok(Some(device::ControlResult::Reading(device::Observed {
-                value, options: None, scope: None,
+                value, options: None, range: None, scope: None,
             })));
         }
         let configuration = if control.configuration.is_empty() { None } else {
@@ -1188,7 +1226,7 @@ pub(crate) async fn plugin_image(window:WebviewWindow, state:State<'_,PluginHost
     if window.label() != "main" {
         window.state::<Arc<crate::desktop_widgets::Widgets>>().check_plugin_image(&window,&asset).await?;
     }
-    let AssetRef {id,digest,path}=asset;
+    let AssetRef {id,digest,path,..}=asset;
     {
         let inner=state.loaded()?;
         let store=inner.store.as_ref().ok_or_else(storage_error)?;

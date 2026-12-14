@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { booleanValue, climateBindings, climateChoiceLabel, climateStepValue, controlReason, fanModeLabel, fanSpeedIndex, fanSpeedProperty, fanSpeedSteps, findProperty, lightGroupCounts, miotCategory, numericValue, panelLayout, propertyReading, splitChildren } from './panel-layout';
-import { coercePropertyInput } from './logic';
+import { booleanValue, climateBindings, climateChoiceLabel, climateStepValue, controlReason, fanModeLabel, fanSpeedLabel, findProperty, lightGroupCounts, miotCategory, numericValue, panelLayout, propertyReading, splitChildren } from './panel-layout';
+import { coercePropertyInput, initialInput } from './logic';
 import {environmentCategory,fanDetailBindings,simpleClimateBindings} from './environment-controls';
 import type { Device, DevicePanel, Property } from './types';
 
@@ -122,25 +122,25 @@ describe('原版布局的实际协议绑定', () => {
   });
   it('四档风速使用实际枚举值，滑杆索引不能冒充连续风速值', () => {
     const speed: Property = { ...p, name: 'fan-level', format: 'uint8', value: 4, valueRange: null, valueList: [1, 2, 3, 4].map(value => ({ value, description: `Level${value}` })) };
-    expect(fanSpeedSteps(speed).map(choice => choice.label)).toEqual(['1档', '2档', '3档', '4档']);
-    expect(fanSpeedIndex(speed)).toBe(3);
+    expect(speed.valueList!.map(choice => fanSpeedLabel(choice.description))).toEqual(['1档', '2档', '3档', '4档']);
+    expect(initialInput(speed)).toBe('3');
     expect(coercePropertyInput(speed, '3')).toBe(4);
     const nonContinuous = { ...speed, value: 30, valueList: [{ value: 10, description: '低速' }, { value: 30, description: '高速' }] };
-    expect(fanSpeedIndex(nonContinuous)).toBe(1);
+    expect(initialInput(nonContinuous)).toBe('1');
     expect(coercePropertyInput(nonContinuous, '1')).toBe(30);
-    expect(fanSpeedIndex({ ...speed, value: 8 })).toBe(-1);
-    expect(fanSpeedIndex({ ...speed, code: -1 })).toBe(-1);
+    expect(initialInput({ ...speed, value: 8 })).toBe('');
+    expect(initialInput({ ...speed, code: -1 })).toBe('');
   });
   it('p69按结构区分同名四档与无级风速，保留0开始的实际枚举值', () => {
-    const gear: Property = { ...p, name: 'fan-level', format: 'uint8', piid: 4, value: 3, valueList: [0, 1, 2, 3].map(value => ({ value, description: `Level${value + 1}` })) };
-    const stepless: Property = { ...p, name: 'fan-level', format: 'uint8', piid: 5, value: 100, valueRange: [1, 100, 1] };
+    const gear: Property = { ...p, name: 'fan-level', format: 'uint8', siid: 2, piid: 4, value: 3, valueRange: null, valueList: [0, 1, 2, 3].map(value => ({ value, description: `Level${value + 1}` })) };
+    const stepless: Property = { ...p, name: 'fan-level', format: 'uint8', siid: 2, piid: 5, value: 100, valueRange: [1, 100, 1] };
     const panel: DevicePanel = { did: 'fan', model: 'xiaomi.fan.p69', services: [{ siid: 2, name: 'fan', description: '', properties: [stepless, gear], actions: [] }] };
-    expect(fanSpeedProperty(panel, 'gear')).toEqual(gear);
-    expect(fanSpeedProperty(panel, 'stepless')).toEqual(stepless);
-    expect(fanSpeedIndex(gear)).toBe(3);
-    expect(fanSpeedSteps(gear)[3].label).toBe('4档');
+    const fan = { ...device(panel.did), model: panel.model };
+    expect(fanDetailBindings(fan, panel)).toMatchObject({ gear, continuous: stepless });
+    expect(initialInput(gear)).toBe('3');
+    expect(fanSpeedLabel(gear.valueList![3].description)).toBe('4档');
     expect(coercePropertyInput(gear, '3')).toBe(3);
-    expect(fanSpeedProperty({ ...panel, services: [{ ...panel.services[0], properties: [stepless] }] }, 'gear')).toBeUndefined();
+    expect(fanDetailBindings(fan, { ...panel, services: [{ ...panel.services[0], properties: [stepless] }] }).gear).toBeUndefined();
   });
   it('翻译真实风扇模式枚举，未识别含义保持明确的未知状态', () => {
     expect(['Straight Wind', 'Natural Wind', 'Smart', 'Sleep'].map(fanModeLabel)).toEqual(['直吹风', '自然风', '智能风', '睡眠风']);

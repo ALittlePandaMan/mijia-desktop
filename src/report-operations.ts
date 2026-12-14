@@ -2,7 +2,7 @@ import type {AppError,DeviceContext,DevicePanel,Json} from './types';
 import {isSessionError,normalizeError} from './logic';
 import {PropertyOperations} from './property-operations';
 import {backgroundWork} from './background-work';
-export interface ReportAdapter<R,C>{read:(c:DeviceContext)=>Promise<R>;send:(c:DeviceContext,actual:R,change:C)=>Promise<{report:R;confirmed:boolean}>;validate:(r:R,c:DeviceContext)=>void;key:(change:C)=>string;supersedes?:(change:C)=>string[];dependsOn?:(change:C,previous:C)=>boolean;verifyRead?:(r:R,c:C)=>boolean;project:(r:R,change:C)=>R;matches:(r:R,change:C)=>boolean;allowed?:(r:R,change:C)=>boolean;accepted?:(c:DeviceContext,r:R)=>void;interval?:number;}
+export interface ReportAdapter<R,C>{read:(c:DeviceContext)=>Promise<R>;send:(c:DeviceContext,actual:R,change:C)=>Promise<{report:R;confirmed:boolean}>;validate:(r:R,c:DeviceContext)=>void;key:(change:C)=>string;supersedes?:(change:C)=>string[];dependsOn?:(change:C,previous:C)=>boolean;verifyRead?:(r:R,c:C)=>boolean;project:(r:R,change:C)=>R;matches:(r:R,change:C)=>boolean;allowed?:(r:R,change:C)=>boolean;accepted?:(c:DeviceContext,r:R)=>void;interval?:number|(()=>number);}
 interface Entry<R>{context:DeviceContext;actual?:R;readVersion:number;error?:AppError;loading:boolean;alive:boolean;sequence:number;applied:number;readTask?:Promise<void>;tail:Promise<void>;ops:PropertyOperations;timer?:ReturnType<typeof setTimeout>;}
 /** Shared report controller for private-protocol devices. Raw reports are never
  * patched with predictions; the adapter projects only the visible settings. */
@@ -12,8 +12,8 @@ export class ReportOperations<R,C>{
  get retainedContexts(){return this.records.size;}
  private trimRecords():void{for(const[id,e]of this.records){if(this.records.size<=32)break;if(e!==this.active&&!e.ops.pendingCount&&!e.readTask)this.records.delete(id);}}
  constructor(private adapter:ReportAdapter<R,C>,private changed:()=>void,private failed:(e:AppError)=>void){}
- seed(report:R){const e=this.active;if(!e||e.actual)return;this.adapter.validate(report,e.context);e.actual=structuredClone(report);e.readVersion=e.ops.version;e.loading=false;}
- observe(report:R){const e=this.active;if(!e)return;this.adapter.validate(report,e.context);e.actual=structuredClone(report);e.readVersion=e.ops.version;e.applied=++e.sequence;}
+ seed(report:R){const e=this.active;if(!e||e.actual)return;this.adapter.validate(report,e.context);e.actual=structuredClone(report);e.readVersion=e.ops.version;e.loading=false;if(typeof this.adapter.interval==='function')this.schedule(e);}
+ observe(report:R){const e=this.active;if(!e)return;this.adapter.validate(report,e.context);e.actual=structuredClone(report);e.readVersion=e.ops.version;e.applied=++e.sequence;e.error=undefined;}
  get actual(){return this.active?.actual;}
  operation(key:string){return this.active?.ops.get(key);}
  get version(){return this.active?(this.active.ops.version+this.active.sequence):0;}
@@ -40,7 +40,7 @@ export class ReportOperations<R,C>{
  reset(){this.close();for(const e of this.records.values())e.ops.reset();this.records.clear();}
  redraw(){this.changed();}
  adopt(){const e=this.active;if(!e)return;e.readVersion=Infinity;for(const[key,c]of e.ops.entries())if(c.pending&&c.phase==='uncertain')e.ops.adopt(key);e.readVersion=e.ops.version;this.changed();}
- private schedule(e:Entry<R>){clearTimeout(e.timer);e.timer=undefined;if(this.active===e&&!backgroundWork.paused)e.timer=setTimeout(()=>void this.read(),this.adapter.interval??10000);}
+ private schedule(e:Entry<R>){clearTimeout(e.timer);e.timer=undefined;const interval=this.adapter.interval;if(this.active===e&&!backgroundWork.paused)e.timer=setTimeout(()=>void this.read(),typeof interval==='function'?interval():interval??10000);}
  private apply(e:Entry<R>,r:R,version:number,sequence:number){this.adapter.validate(r,e.context);if(sequence>=e.applied){e.actual=structuredClone(r);e.readVersion=version;e.applied=sequence;e.error=undefined;if(this.active===e)this.adapter.accepted?.(e.context,r);}}
  private async fetch(e:Entry<R>,sequence:number){
   const version=e.ops.version,report=await this.adapter.read(e.context);
@@ -68,7 +68,7 @@ export class ReportOperations<R,C>{
   for(const key of this.adapter.supersedes?.(change)??[])e.ops.cancel(key,false);
   const key=this.adapter.key(change);
   const dependencies=e.ops.entries().flatMap(([prior,op])=>prior!==key&&op.pending&&this.adapter.dependsOn?.(change,op.target as unknown as C)?[{key:prior,revision:op.revision}]:[]);
-  e.ops.write(key,change as unknown as Json,null,dependencies);const task=e.tail;await task;await Promise.resolve();
+  e.ops.write(key,change as unknown as Json,null,dependencies);if(typeof this.adapter.interval==='function')this.schedule(e);const task=e.tail;await task;await Promise.resolve();
  }
  private send(e:Entry<R>,key:string,change:C){
   const revision=e.ops.get(key)?.revision;

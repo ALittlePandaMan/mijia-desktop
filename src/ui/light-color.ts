@@ -9,7 +9,7 @@ import { controlReason, numericValue } from '../panel-layout';
 import type { Property } from '../types';
 import type { ControlEnvironment } from './controls';
 import { element } from './dom';
-import { controlHeading } from './control-heading';
+import { controlHeading, type ControlHeadingAction } from './control-heading';
 import { setRangeReadout } from './adjustment-surfaces';
 
 export interface LightColorProps {
@@ -18,6 +18,7 @@ export interface LightColorProps {
   mode?: Property;
   tab?: LightColorTab;
   heading?: 'all'|'temperature-only';
+  headingAction?: ControlHeadingAction;
   selectTab?: (tab: LightColorTab) => void;
   preview?: (property: Property, value: number) => void;
   disabledReason?: string;
@@ -60,14 +61,16 @@ export function renderLightColor(props: LightColorProps, env: Environment): HTML
     const commonReason = (env.device.sharedReadOnly?'此共享设备只有查看权限。':undefined) ?? controlReason(property, env.device.online, env.busy) ?? props.disabledReason;
     const initialColor = rgbValue(props.property), initialTemperature = numericValue(props.temperature);
     const heading = controlHeading(tab === 'color' ? '颜色' : '色温', {
-      className: 'native-slider-heading', valueClass: 'native-slider-value',
+      className: 'native-slider-heading', valueClass: 'native-slider-value', inputCard: true,
     });
+    heading.setAction(props.headingAction);
     const swatch = element('span', 'light-color-swatch');
     const showSwatch = (value: number): void => {
       swatch.style.backgroundColor = rgbHex(value === 0xffffff ? 16770533 : value);
       heading.setValue(swatch);
     };
-    card.replaceChildren(...(props.heading==='temperature-only'&&tab==='color'?[]:[heading.root]));
+    const showHeading=props.heading!=='temperature-only'||tab==='temperature'||!!props.headingAction;
+    card.replaceChildren(...(showHeading?[heading.root]:[]));
 
     if (hasColor && hasTemperature) {
       const select=(choice:LightColorTab,focus:boolean)=>{

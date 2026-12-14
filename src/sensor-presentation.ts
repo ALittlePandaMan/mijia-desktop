@@ -1,3 +1,4 @@
+import {deviceUnit,validReading} from './reading-units';
 import {capabilityCategory} from './device-capabilities';
 import {missingReadingText} from './logic';
 import {propertyReading} from './panel-layout';
@@ -55,7 +56,7 @@ const statusLabels:Record<string,string>={
 };
 const numeric=(p:Property)=>/^(u?int(8|16|32|64)|float|double)$/.test(p.format);
 const enumOrFlag=(p:Property)=>p.format==='bool'||!!p.valueList?.length;
-const level=(p:Property)=>numeric(p)&&!p.valueList?.length&&(p.unit==='percentage'||p.valueRange?.[0]===0&&p.valueRange[1]===100);
+const level=(p:Property)=>numeric(p)&&!p.valueList?.length;
 const batteryServices=['battery','single-use-battery','battery-service','ble-battery'];
 
 export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel):SensorReading[]{
@@ -70,7 +71,7 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
    const candidates=services.filter(s=>s.name===serviceName).flatMap(service=>property(service,name,accept)??[]);
    // The standard service at IID 2 is the device-wide reading, for example
    // on Xiaomi P1 where additional occupancy services report individual zones.
-   const binding=candidates.length===1?candidates[0]:candidates.find(p=>p.siid===2);
+   const binding=candidates.length===1?candidates[0]:serviceName==='occupancy-sensor'?candidates.find(p=>p.siid===2):undefined;
    if(binding)return {property:binding,serviceName};
   }
  };
@@ -91,8 +92,11 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
  const readings:SensorReading[]=[];
  if(category==='temperature-humidity-sensor'){
   for(const [metric,name,label,unit,precision] of [['temperature','temperature','温度','celsius',1],['humidity','relative-humidity','湿度','percentage',0]] as const){
-   const binding=find([category,'environment'],[name],p=>numeric(p)&&p.unit===unit);
-   if(binding)readings.push({metric,...binding,label,unit:unit==='celsius'?'℃':'%',precision});
+   const binding=find([category,'environment'],metric==='humidity'?[name,'humidity']:[name],p=>numeric(p)&&!p.valueList?.length);
+   if(binding)readings.push({metric,...binding,label,unit:deviceUnit(unit),precision,
+    displayValue:deviceUnit(binding.property.unit)===deviceUnit(unit)?undefined:missingReadingText});
+   else if(services.some(s=>[category,'environment'].includes(s.name)&&s.properties.some(p=>p.name===name&&p.access.includes('read'))))
+    readings.push({metric,label,unit:deviceUnit(unit),displayValue:missingReadingText});
   }
  }else if(category!=='illumination-sensor'){
   const names=stateNames[category]??[];
@@ -108,7 +112,7 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
  if(battery){
   const percent=level(battery.property);
   const {value}=propertyReading(battery.property);
-  const valid=typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100;
+  const valid=validReading(battery.property,value);
   if(percent&&!valid)readings.push({metric:'battery',label:'当前电量',unit:'%',displayValue:missingReadingText});
   else readings.push({metric:'battery',...battery,label:'当前电量',unit:percent?'%':undefined,displayValue:percent?undefined:format(battery)});
  }

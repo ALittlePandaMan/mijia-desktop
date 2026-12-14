@@ -308,7 +308,17 @@ fn compile_supplemental(device: &Device, panel: &DevicePanel, urn: &str, categor
         let mut fields = panel.services.iter().filter(|s| services.contains(&s.name.as_str()))
             .flat_map(|s| &s.properties).filter(|p| p.name == name && readable(p));
         let first = fields.next()?;
-        fields.next().is_none().then_some(first)
+        let Some(second) = fields.next() else { return Some(first) };
+        // Some fans publish a discrete gear and a continuous speed under the
+        // same name. Match the detail page, never choose between two gears.
+        if category != "fan" || name != "fan-level" || fields.next().is_some()
+            || first.siid != second.siid || first.piid == second.piid
+        { return None; }
+        match (first.value_list.is_some(), second.value_list.is_some()) {
+            (true, false) if crate::capabilities::valid_range(second) => Some(first),
+            (false, true) if crate::capabilities::valid_range(first) => Some(second),
+            _ => None,
+        }
     };
     let writable = |p: &Property| p.access.iter().any(|a| a == "write")
         && crate::capabilities::property_write_allowed(panel, p.siid, p.piid);
@@ -458,10 +468,11 @@ fn readable(p: &Property) -> bool {
 }
 
 fn display_unit(p: &Property) -> &'static str {
-    match p.unit.as_deref() {
-        Some("celsius") => "℃", Some("percentage" | "percent") => "%", Some("minutes") => " 分钟",
-        Some("seconds") => " 秒", Some("ppm") => " ppm", Some("mg/m3") => " mg/m³",
-        Some("microgram-per-cubic-meter") => " μg/m³", _ if matches!(p.name.as_str(), "tds-in" | "tds-out") => " ppm", _ => "",
+    match crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default()) {
+        "℃" => "℃", "℉" => "℉", "%" => "%", "分钟" => " 分钟", "毫秒" => " 毫秒",
+        "秒" => " 秒", "小时" => " 小时", "天" => " 天", "ppm" => " ppm",
+        "mg/m³" => " mg/m³", "μg/m³" => " μg/m³", "lx" => " lx",
+        _ => "",
     }
 }
 fn is_curtain_position(panel: &DevicePanel, p: &Property) -> bool {
@@ -722,6 +733,7 @@ fn label(text: &str) -> String {
 }
 fn valid_control_reading(c: &ControlPlan, value: &Value) -> bool {
     let property = &c.gate.primary;
+    if c.gate.card_type == READING && crate::reading_units::expected(property) && !crate::reading_units::valid(property,value) { return false; }
     if c.appearance == Some("sensor-reading") {
         return value.as_f64().is_some_and(|value| history::valid_sensor_number(property, value));
     }
@@ -1067,7 +1079,8 @@ impl HomeCardRepository {
                 }
             }
         }
-        let rows = if params.is_empty() { vec![] } else { cloud.read_observed(home, params).await? };
+        let compatible = gates.iter().flat_map(compatible_plan_reads).collect();
+        let rows = cloud.read_observed_card_controls(home, params, compatible).await?;
         let mut by_device: HashMap<String, Values> = HashMap::new();
         for (key, value) in plan_values(&seen, &rows) {
             by_device.entry(key.0.clone()).or_default().insert(key, value);
@@ -1158,7 +1171,7 @@ impl HomeCardRepository {
         Ok(readings)
     }
     pub async fn confirm_card_reading(
-        &self, cloud: &Cloud, specs: &SpecRepository, device: &Device, change: &CardControlChange,
+        &self, cloud: &Cloud, home: &str, specs: &SpecRepository, device: &Device, change: &CardControlChange,
     ) -> Result<CardConfirmation> {
         if !device.online || device.shared_read_only {
             return Err(AppError::device(if device.online { -704010000 } else { -704042011 }));
@@ -1173,7 +1186,7 @@ impl HomeCardRepository {
         let field = key(device, primary);
         let revision = self.presentation_clock.fetch_add(1, Ordering::AcqRel) + 1;
         let observed_at = observation_time();
-        let rows = cloud.read_panel_property(&panel, primary.siid, primary.piid).await?;
+        let rows = cloud.read_scoped_panel_property(home, &panel, primary.siid, primary.piid).await?;
         let values = plan_values(&HashSet::from([field.clone()]), &rows);
         let reading = values.get(&field).filter(|v| crate::spec::validate_value(primary, v).is_ok())
             .cloned().ok_or_else(|| AppError::new("readbackFailed", "", true))?;
@@ -1186,6 +1199,7 @@ impl HomeCardRepository {
     pub async fn prepare_card_control(
         &self,
         cloud: &Cloud,
+        home: &str,
         specs: &SpecRepository,
         device: &Device,
         change: &CardControlChange,
@@ -1230,7 +1244,7 @@ impl HomeCardRepository {
                 &change.value,
             )?));
         }
-        let mut values = Box::pin(read_plans(cloud, &[clone_gate(&c.gate)])).await?;
+        let mut values = Box::pin(read_plans(cloud, home, std::slice::from_ref(&c.gate))).await?;
         if !change.confirm_only {
             for target in crate::state::ui_control::targets().await {
                 for control in std::iter::once(c) {
@@ -1718,6 +1732,20 @@ mod tests {
         let (d, mut p) = fixture("light");
         p.services[0].properties.retain(|p| p.name != "brightness");
         assert!(compile(&config(), &d, &p).is_none());
+    }
+    #[test]
+    fn fan_1x_grid_binds_the_same_gear_and_power_as_the_detail() {
+        let specs: Vec<Value> = serde_json::from_str(include_str!("../../src/fixtures/fan-1x-specs.json")).unwrap();
+        for raw in specs {
+            let mut d = fixture("fan").0;
+            let urn = raw["type"].as_str().unwrap();
+            d.spec_type = Some(urn.into());
+            d.model = if urn.contains("-p5c:") { "dmaker.fan.p5c" } else { "dmaker.fan.p5" }.into();
+            let p = crate::spec::parse_panel(&d, &raw).unwrap();
+            let plan = compile_supplemental(&d, &p, urn, "fan").unwrap();
+            let fields = plan.controls.iter().map(|c| (c.gate.primary.siid, c.gate.primary.piid)).collect::<Vec<_>>();
+            assert_eq!(fields, [(2, 1), (2, if d.model.ends_with('c') {2} else {4})]);
+        }
     }
     #[test]
     fn purifier_tries_next_complete_main_variant() {

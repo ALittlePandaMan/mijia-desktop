@@ -165,19 +165,27 @@ pub fn snapshot(panel: &DevicePanel) -> Option<Snapshot> {
                 name: name.into(),
                 description: if siid==3 {"过滤精度可达0.01~0.1微米，有效地拦截水中的胶体、颗粒物、肉眼可见物和细菌等杂质。"} else {"理论过滤精度可达到0.0001微米，有效地过滤掉水中的重金属、细菌、水垢、有机物等物质。"}.into(),
                 percent: if anti_fake == Some(false) {
-                    number(panel, siid, "filter-life-level")
+                    number(panel, siid, "filter-life-level").filter(|v| property(panel,siid,"filter-life-level")
+                        .is_some_and(|p|crate::reading_units::valid(p,&serde_json::json!(v))))
                 } else {
                     None
                 },
-                days: number(panel, siid, "filter-left-time"),
+                days: property(panel,siid,"filter-left-time").and_then(|p| {
+                    let raw=live(panel,siid,"filter-left-time")?;
+                    let minutes=crate::reading_units::minutes(p,raw)?;
+                    Some(minutes / 1440)
+                }),
                 anti_fake,
             }
         })
         .collect();
     Some(Snapshot {
         status,
-        tds: tds.filter(|v| *v != 10000),
+        tds: tds.filter(|v| *v < 10000 && property(panel,4,"tds-out")
+            .is_some_and(|p| crate::reading_units::valid(p,&serde_json::json!(v)))) ,
         temperature: live(panel, 2, "temperature")
+            .filter(|v| property(panel,2,"temperature").is_some_and(|p| p.unit.as_deref()==Some("celsius")
+                && crate::reading_units::valid(p,v)))
             .and_then(Value::as_i64)
             .and_then(|v| i32::try_from(v).ok()),
         fault,

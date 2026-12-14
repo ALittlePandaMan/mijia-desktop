@@ -5,11 +5,154 @@ use serde::Serialize;
 pub(crate) enum CameraStage {
     Spec,
     Power,
+    Wake,
     HomeInventory,
     SharedInventory,
     Negotiation,
+    LegacyCredentials,
     Transport,
     MediaPacket,
+    CloudStart,
+    CloudReceipt,
+    CloudPlaylist,
+    CloudSegment,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CameraNetworkPath {
+    MissingHost,
+    CrossSubnet,
+    OnLink,
+    Ambiguous,
+    NoOnLink,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CameraTransportPhase {
+    Route,
+    Discovery,
+    Directory,
+    Rendezvous,
+    Punch,
+    RelayRequest,
+    RelaySession,
+    Handshake,
+    Authentication,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CameraNetworkHealth {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arp_reachable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firewall_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firewall_block_rule: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound_default_blocked: Option<bool>,
+}
+
+/// Only the last unsuccessful TUTK discovery stage. Never include peer
+/// addresses, OS error text, device identifiers or response bytes.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CameraRemoteProbe {
+    pub sent: u16,
+    pub send_errors: u16,
+    pub receive_errors: u16,
+    pub other_sources: u16,
+    pub changed_ports: u16,
+    pub prefix_replies: u16,
+    pub matching_replies: u16,
+    pub elapsed_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub io_error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_error: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CameraTutkRemote {
+    Eligible,
+    Region,
+    Firmware,
+    PeerFormat,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CameraNetworkEvidence {
+    pub transport: &'static str,
+    pub route: &'static str,
+    pub phase: CameraTransportPhase,
+    pub path: CameraNetworkPath,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_subnet: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidates_count: Option<u8>,
+    pub target_replies: u16,
+    pub unrecognized_replies: u16,
+    // Length buckets: <16, 16..64, 65..255, 256..1500, >1500.
+    pub unrecognized_lengths: [u16; 5],
+    pub unidentified_headers: u16,
+    pub tutk_headers: u16,
+    pub udp_port_unreachable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_probe: Option<CameraRemoteProbe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_count: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_phase: Option<CameraTransportPhase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_eligibility: Option<CameraTutkRemote>,
+    #[serde(flatten)]
+    pub health: CameraNetworkHealth,
+    #[serde(skip)]
+    pub observed_version: Option<u8>,
+}
+
+impl CameraNetworkEvidence {
+    pub fn tutk() -> Self {
+        Self {
+            transport: "udp",
+            route: "lan",
+            phase: CameraTransportPhase::Route,
+            path: CameraNetworkPath::Unknown,
+            same_subnet: None,
+            candidates_count: None,
+            target_replies: 0,
+            unrecognized_replies: 0,
+            unrecognized_lengths: [0; 5],
+            unidentified_headers: 0,
+            tutk_headers: 0,
+            udp_port_unreachable: false,
+            remote_probe: None,
+            directory_source: None,
+            directory_count: None,
+            direct_phase: None,
+            relay_status: None,
+            remote_eligibility: None,
+            health: CameraNetworkHealth::default(),
+            observed_version: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CameraLegacyMode {
+    Signed,
+    Password,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -17,9 +160,17 @@ pub(crate) enum CameraStage {
 pub(crate) struct CameraDiagnostic {
     pub stage: CameraStage,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_vendor: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub business_code: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol_id: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tutk_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_mode: Option<CameraLegacyMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<Box<CameraNetworkEvidence>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -32,6 +183,8 @@ pub struct AppError {
     pub(crate) cloud_business_code: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) camera_diagnostic: Option<CameraDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) camera_prior_diagnostic: Option<CameraDiagnostic>,
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -44,6 +197,7 @@ impl AppError {
             retryable,
             cloud_business_code: None,
             camera_diagnostic: None,
+            camera_prior_diagnostic: None,
         }
     }
     pub fn invalid(message: &str) -> Self {

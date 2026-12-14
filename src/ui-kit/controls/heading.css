@@ -1,4 +1,11 @@
 .control-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px; color:var(--text-primary,#222); font-size:var(--device-label-size,16px); font-weight:400; line-height:19px; }
 .control-heading > strong { color:inherit; font-weight:inherit; }
 .control-heading > span,.control-heading-divider { color:var(--text-secondary,#888); }
+.control-heading.input-card-heading { gap:4px 6px; width:100%; }
+.input-card-heading:has(> .control-heading-action) { flex-wrap:nowrap; }
+.input-card-heading > :is(strong,.control-heading-value) { min-width:0; overflow-wrap:anywhere; }
+.control-heading-action { display:inline-flex; flex:none; align-items:center; gap:6px; margin-inline-start:auto; }
+.input-card-heading > .control-heading-action { block-size:1lh; }
+.control-heading > .control-heading-action:has(> .slider-automatic) { color:inherit; }
+.control-heading-action-label { color:inherit; font:inherit; }
 :is(.device-page,.device-card) .reading-unavailable { color:var(--text-secondary,#888); }

@@ -1,5 +1,6 @@
+import {validNumericValue,validScalar} from './property-values';
 import rules from './device-capability-rules.json';
-import type { Action, DevicePanel, Json, Property, Service } from './types';
+import type { Action, DevicePanel, Property, Service } from './types';
 
 export type CapabilityKind = 'power' | 'toggle' | 'range' | 'enum' | 'reading' | 'command';
 export interface CapabilityProperty {
@@ -21,6 +22,7 @@ interface CategoryRule {
   family?: string; readOnly?: boolean; readings?:Record<string,string[]>;
   safeSettings?:Record<string,string[]>; events?:Record<string,string[]>;
 }
+export const speedNames:readonly string[] = rules.speedNames;
 const categories: Record<string, CategoryRule> = rules.categories;
 const aliases: Record<string, string> = rules.aliases;
 const labels: Record<string, string> = rules.labels;
@@ -41,20 +43,15 @@ export function hasCapabilityCategory(category: string | null | undefined): bool
 export function readOnlyCategory(type:string|null|undefined):boolean{
  const category=capabilityCategory(type);return !!category&&!!own(categories,category)?.readOnly;
 }
-function scalar(value: Json, format: string): boolean {
-  return format === 'bool' ? typeof value === 'boolean' : numbers.has(format)
-    ? typeof value === 'number' && Number.isFinite(value)
-    : format === 'string' && typeof value === 'string';
-}
 export function validChoices(property: Property): boolean {
   const choices = property.valueList;
-  return !!choices?.length && !property.valueRange && choices.every(choice => scalar(choice.value, property.format))
+  return !!choices?.length && !property.valueRange && choices.every(choice => validScalar(choice.value, property.format))
     && new Set(choices.map(choice => JSON.stringify(choice.value))).size === choices.length;
 }
 export function validRange(property: Property): boolean {
   const range = property.valueRange;
   return numbers.has(property.format) && !property.valueList && !!range && range.length === 3
-    && range.every(Number.isFinite) && range[1] > range[0] && range[2] > 0;
+    && range.every(value=>validNumericValue(value, property.format)) && range[1] > range[0] && range[2] > 0;
 }
 function propertyKind(property: Property): CapabilityKind | undefined {
   if (property.unsupportedReason || !['bool', 'string', ...numbers].includes(property.format)) return undefined;
@@ -107,6 +104,13 @@ export function resolveDeviceCapabilities(panel: DevicePanel): DeviceCapabilitie
     // Duplicate service IDs are ambiguous even if their property names differ.
     if (serviceIds.get(service.siid) !== 1) continue;
     const localProperties=frequencies(service.properties,p=>p.piid),eventIds=frequencies(service.events??[],e=>e.eiid);
+    const fields=own(rule.properties,service.name);
+    // An alternate speed endpoint only fills an absent slot. Never add a second dial.
+    const speedCandidates=category&&rules.speedServiceCategories.includes(category)&&
+      (service.name==='fan-control'||rule.primary.includes(service.name))
+      ?service.properties.filter(p=>speedNames.includes(p.name)&&['range','enum'].includes(propertyKind(p)??''))
+      :[];
+    const alternateSpeed=speedCandidates.length===1?speedCandidates[0]:undefined;
     for (const property of service.properties) {
       if (property.siid !== service.siid || !validIid(property.piid) || propertyIds.get(`${property.siid}.${property.piid}`) !== 1) continue;
       const kind = propertyKind(property)??(motionKind(panel,property)?'command':undefined);
@@ -116,7 +120,8 @@ export function resolveDeviceCapabilities(panel: DevicePanel): DeviceCapabilitie
         result.privateFeatures.push({ feature: 'movement-readback', reason: '此型号的升降或开合指令没有属性回读能力；需验证独立运动状态后才能提供可靠控制。' });
       }
       if (!kind) continue;
-      const retainedControl = (!rule.readOnly||!!own(rule.safeSettings??{},service.name)?.includes(property.name)) && (own(rule.properties, service.name)?.includes(property.name) ?? false);
+      const retainedControl = (!rule.readOnly || !!own(rule.safeSettings??{},service.name)?.includes(property.name))
+        && (fields?.includes(property.name) || property===alternateSpeed);
       const readingService = rule.primary.includes(service.name) || !!own(rule.properties, service.name) || rules.readingServices.includes(service.name);
       const retainedReading = property.access.includes('read') && ((own(rule.readings??{},service.name)?.includes(property.name)??false)||readingService && !property.access.includes('write') && rules.readings.includes(property.name));
       // Switches stay deliberately limited to independent relay power.
@@ -135,12 +140,14 @@ export function resolveDeviceCapabilities(panel: DevicePanel): DeviceCapabilitie
       if(category==='washer'&&panel.model!=='midjd8.washer.42'){
         const choices=(name:string)=>service.properties.find(p=>p.name===name&&p.access.includes('read'))?.valueList?.map(v=>v.description.trim().toLowerCase())??[];
         const status=choices('status'),fault=choices('fault');
-        if(!fault.some(v=>['no fault','no faults'].includes(v))||!status.includes(action.name==='start-wash'?'paused':'busy'))continue;
+        if(!fault.some(v=>['no fault','no faults'].includes(v))||!status.some(v=>action.name==='start-wash'?rules.washerPauseNames.includes(v):v==='busy'))continue;
       }
       if (action.siid !== service.siid || !validIid(action.aiid) || actionIds.get(`${action.siid}.${action.aiid}`) !== 1
         || action.unsupportedReason || rule.readOnly || !own(rule.actions, service.name)?.includes(action.name)) continue;
       if(action.in.length&&(!rules.parameterizedActions.includes(`${category}.${action.name}`)||new Set(action.in).size!==action.in.length||!action.in.every(iid=>{
-        const props=service.properties.filter(p=>p.piid===iid&&p.siid===service.siid);return props.length===1&&rules.actionInputNames.includes(props[0].name)&&(validChoices(props[0])||validRange(props[0]));
+        const props=service.properties.filter(p=>p.piid===iid);return validIid(iid)&&props.length===1&&props[0].siid===service.siid&&!props[0].unsupportedReason&&rules.actionInputNames.includes(props[0].name)
+          &&(category!=='air-fryer'||['target-temperature','target-time','mode','cook-mode'].includes(props[0].name))
+          &&(validChoices(props[0])||validRange(props[0]));
       })))continue;
       result.actions.push({ role: `${service.name}.${action.name}`, siid: action.siid, aiid: action.aiid,
         service: service.name, name: action.name, label: own(actionLabels, action.name) ?? action.description });
@@ -162,14 +169,20 @@ export function capabilityProperties(panel: DevicePanel, role: string): Property
   return resolveDeviceCapabilities(panel).properties.filter(binding => binding.role === role)
     .flatMap(binding => { const property = capabilityBinding(panel, binding); return property ? [property] : []; });
 }
+function bindingOwner(panel:DevicePanel,binding:CapabilityProperty|CapabilityAction):Service|undefined {
+  if(panel.unsupportedReason||!validIid(binding.siid))return;
+  const owners=panel.services.filter(service=>service.siid===binding.siid);
+  if(owners.length===1&&owners[0].name===binding.service)return owners[0];
+}
 export function capabilityBinding(panel: DevicePanel, binding: CapabilityProperty): Property | undefined {
-  const matches = panel.services.filter(service => service.siid === binding.siid && service.name === binding.service)
-    .flatMap(service => service.properties.filter(property => property.siid === binding.siid && property.piid === binding.piid && property.name === binding.name));
-  return matches.length === 1 ? matches[0] : undefined;
+  const owner=bindingOwner(panel,binding);
+  if(!owner||!validIid(binding.piid))return;
+  const matches=owner.properties.filter(property=>property.piid===binding.piid);
+  if(matches.length===1&&matches[0].siid===owner.siid&&matches[0].name===binding.name)return matches[0];
 }
 export function capabilityActionBinding(panel: DevicePanel, binding: CapabilityAction): { service: Service; action: Action } | undefined {
-  const matches = panel.services.filter(service => service.siid === binding.siid && service.name === binding.service)
-    .flatMap(service => service.actions.filter(action => action.siid === binding.siid && action.aiid === binding.aiid && action.name === binding.name).map(action => ({ service, action })));
-  return matches.length === 1 ? matches[0] : undefined;
+  const service=bindingOwner(panel,binding);
+  if(!service||!validIid(binding.aiid))return;
+  const matches=service.actions.filter(action=>action.aiid===binding.aiid);
+  if(matches.length===1&&matches[0].siid===service.siid&&matches[0].name===binding.name)return {service,action:matches[0]};
 }
-

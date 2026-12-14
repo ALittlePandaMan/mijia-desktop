@@ -5,7 +5,7 @@ use crate::{
     error::{AppError, Result},
     models::{Device, DevicePanel},
     spec,
-    washer_programs::{self, ProgramPlan},
+    washer_programs::{self, ProgramPlan, PublishedWasher},
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -76,7 +76,7 @@ impl Transport for CloudTransport<'_> {
         Ok(panel)
     }
     async fn power(&self) -> Result<()> {
-        let p = if crate::washer_zones::device_kind(self.device) {
+        let p = if !crate::washer_zones::drums(self.schema).is_empty() {
             crate::washer_zones::power(self.schema).ok_or_else(AppError::protocol)?
         } else if crate::dryer::panel_kind(self.schema) {
             crate::dryer::service(self.schema).and_then(|service|crate::dryer::property(service,"on")).ok_or_else(AppError::protocol)?
@@ -131,26 +131,28 @@ fn matches(panel: &DevicePanel, siid: u32, piid: u32, value: &Value) -> bool {
     })
 }
 fn started(panel: &DevicePanel, plan: &ProgramPlan) -> bool {
+    let expected = if plan.reservation_minutes.is_some() { "delay" } else { "busy" };
     if let Some((service,status))=crate::washer_runtime::drum_status(panel,plan.start_siid) {
         return crate::dryer::property(service,"mode").is_some_and(|p|matches(panel,p.siid,p.piid,&plan.mode))
-            && crate::washer_runtime::live_state(status)==Some("busy");
+            && crate::washer_runtime::live_state(status)==Some(expected);
     }
     if crate::dryer::panel_kind(panel) {
         let Some(service)=crate::dryer::service(panel) else {return false;};
         return service.siid==plan.start_siid && crate::dryer::property(service,"mode")
             .is_some_and(|p|matches(panel,p.siid,p.piid,&plan.mode))
-            && crate::dryer::property(service,"status").and_then(crate::dryer::state)==Some(if plan.reservation_minutes.is_some(){"delay"}else{"busy"});
+            && crate::dryer::property(service,"status").and_then(crate::dryer::state)==Some(expected);
+    }
+    if plan.published == Some(PublishedWasher::Single) {
+        return published_service(panel, plan).is_some_and(|(mode, status)| {
+            matches(panel, mode.siid, mode.piid, &plan.mode)
+                && crate::washer_runtime::live_state(status) == Some(expected)
+        });
     }
     let Ok(mode) = washer_programs::property(panel, "washer", "mode") else {
         return false;
     };
     let Ok(status) = washer_programs::property(panel, "washer", "status") else {
         return false;
-    };
-    let expected = if plan.reservation_minutes.is_some() {
-        "Delay"
-    } else {
-        "Busy"
     };
     let state = status.value_list.as_ref().and_then(|list| {
         list.iter()
@@ -164,8 +166,15 @@ pub(crate) fn live_program(device:&Device)->bool {
     crate::dryer::device_kind(device)||crate::washer_zones::device_kind(device)
 }
 
+fn published_service<'a>(panel: &'a DevicePanel, plan: &ProgramPlan) -> Option<(&'a crate::models::Property, &'a crate::models::Property)> {
+    let service = panel.services.iter().find(|s| s.name == "washer" && s.siid == plan.start_siid)?;
+    Some((crate::dryer::property(service,"mode")?, crate::dryer::property(service,"status")?))
+}
+
 pub(crate) fn ready(device:&Device,panel:&DevicePanel,plan:&ProgramPlan)->Result<bool> {
-    if crate::washer_zones::device_kind(device) { return crate::washer_zones::ready(device,panel,plan.start_siid); }
+    if let Some(kind) = plan.published {
+        return crate::washer_zones::ready(device,panel,plan.start_siid,kind == PublishedWasher::Single);
+    }
     washer_programs::ready(device,panel)
 }
 async fn read_until<T, F, Fut, P>(
@@ -213,7 +222,7 @@ where
 {
     check().await?;
     let on = ready(device, panel, plan)?;
-    if live_program(device) {
+    if live_program(device) || plan.published.is_some() {
         if !on {
             if let Err(error) = transport.power().await {
                 if fatal(&error) { return Err(error); }
@@ -345,16 +354,20 @@ where
     F: Fn() -> Fut + Sync,
     Fut: Future<Output = Result<()>> + Send,
 {
-    if live_program(device) {
+    if live_program(device) || plan.published.is_some() {
         return tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 check().await?;
                 let panel = transport.read().await?;
                 check().await?;
-                let readable=if crate::washer_zones::device_kind(device) {
+                let readable=if plan.published == Some(PublishedWasher::Drum) {
                     crate::washer_runtime::drum_status(&panel,plan.start_siid).is_some_and(|(s,status)|
                         crate::washer_runtime::live_state(status).is_some()&&crate::dryer::property(s,"mode").and_then(crate::washer_runtime::choice).is_some())
-                }else{crate::dryer::readable_run_state(&panel)};
+                } else if plan.published == Some(PublishedWasher::Single) {
+                    published_service(&panel, plan).is_some_and(|(mode, status)| {
+                        crate::washer_runtime::choice(mode).is_some() && crate::washer_runtime::live_state(status).is_some()
+                    })
+                } else {crate::dryer::readable_run_state(&panel)};
                 if !readable {
                     return Err(AppError::new("stateUnavailable", "当前运行状态无法确认。", true));
                 }
@@ -576,6 +589,132 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn published_single_drum_start_uses_only_the_selected_mode_and_live_lock_state() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+                let raw: Value = serde_json::from_str(include_str!("fixtures/compatibility/washer--minij.washer.v1.json")).unwrap();
+                let device: Device = serde_json::from_value(json!({"did":"washer","model":"minij.washer.v1",
+                    "specType":raw["type"],"name":"washing fixture","online":true,"roomId":"","roomName":""})).unwrap();
+                let mut panel=spec::parse_panel(&device,&raw).unwrap();
+                let draft=ProgramDraft{program:"published-2-3-3".into(),values:BTreeMap::new(),reservation_at:None};
+                let keys=crate::washer_zones::preflight_params(&panel,&draft).unwrap();
+                assert_eq!(keys.iter().map(|p|(p["siid"].as_u64().unwrap(),p["piid"].as_u64().unwrap())).collect::<Vec<_>>(),
+                    [(2,1),(2,2),(2,3),(3,1)]);
+                let row=|siid,piid,value|json!({"did":"washer","siid":siid,"piid":piid,"code":0,"value":value});
+                let mut readings=vec![row(2,1,json!(false)),row(2,2,json!(1)),row(2,3,json!(1)),row(3,1,json!(false))];
+                spec::apply_reads(&mut panel,&readings);
+                let plan=crate::washer_zones::prepare(&panel,&draft,0).unwrap();
+                assert_eq!(plan.writes.len(),1);
+                let transport=Fake::new(vec![],None);
+                let sent=Box::pin(commit(&transport,&device,&panel,&plan,&valid,Duration::ZERO)).await.unwrap();
+                assert_eq!(transport.events(),["power","parameters","start"]);
+                assert_eq!(sent.status,CommandStatus::Uncertain);
+                readings[3]["value"]=json!(true);
+                spec::apply_reads(&mut panel,&readings);
+                assert!(ready(&device,&panel,&plan).is_err());
+            });
+        }).unwrap().join().unwrap();
+    }
+    #[test]
+    fn published_single_washer_requires_explicit_schedule_fields_and_uses_its_own_values() {
+        let mut raw: Value = serde_json::from_str(include_str!("fixtures/compatibility/washer--minij.washer.v1.json")).unwrap();
+        let device: Device = serde_json::from_value(json!({"did":"single","model":"fixture.washer.single",
+            "specType":raw["type"],"name":"test","online":true,"roomId":"","roomName":""})).unwrap();
+        let draft = ProgramDraft {program:"published-2-3-3".into(),values:BTreeMap::new(),reservation_at:Some(3_600_000)};
+        let panel=spec::parse_panel(&device,&raw).unwrap();
+        assert!(crate::washer_zones::prepare(&panel,&draft,0).is_err());
+
+        let service=raw["services"].as_array_mut().unwrap().iter_mut().find(|s|s["iid"]==2).unwrap();
+        service["properties"].as_array_mut().unwrap().extend([
+            json!({"iid":51,"type":"urn:test:property:reservation-wash-status:","format":"uint8","access":["read","write"],
+                "value-list":[{"value":0,"description":"None"},{"value":9,"description":"Finish Wash"}]}),
+            json!({"iid":52,"type":"urn:test:property:reservation-left-time:","format":"uint16","access":["read","write"],
+                "unit":"minutes","value-range":[0,720,15]}),
+        ]);
+        let mut panel=spec::parse_panel(&device,&raw).unwrap();
+        let plan=crate::washer_zones::prepare(&panel,&draft,0).unwrap();
+        assert_eq!(plan.published,Some(PublishedWasher::Single));
+        assert_eq!(plan.writes[1].value,json!(9));
+        assert_eq!(plan.writes[2].value,json!(60));
+        assert!(crate::washer_zones::prepare(&panel,&draft,60_000).is_err());
+        let row=|piid,value|json!({"did":"single","siid":2,"piid":piid,"value":value,"code":0});
+        spec::apply_reads(&mut panel, &[row(2,2),row(3,3),row(51,9),row(52,60)]);
+        assert!(started(&panel,&plan));
+        let state = crate::washer_runtime::snapshot(&panel).unwrap();
+        assert_eq!(state.reservation_minutes,Some(60));
+        assert!(!state.reservation_start);
+    }
+
+    #[test]
+    fn x15_reservations_are_scoped_to_the_selected_drum_and_require_delay_confirmation() {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
+            tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(Box::pin(async {
+                let raw: Value = serde_json::from_str(include_str!("../../src/fixtures/washer-x15-spec.json")).unwrap();
+                let device: Device = serde_json::from_value(json!({"did":"x15","model":"mibx5.washer.x15",
+                    "specType":raw["type"],"name":"test","online":true,"roomId":"","roomName":""})).unwrap();
+                let mut panel = spec::parse_panel(&device, &raw).unwrap();
+                for p in panel.services.iter_mut().flat_map(|s| &mut s.properties) {
+                    p.code = Some(0);
+                    p.value = Some(match p.name.as_str() {
+                        "on" => json!(true),
+                        "status" | "reservation-wash-status" => json!(1),
+                        "mode" => json!(3),
+                        "door-state" => json!(2),
+                        "fault" | "reservation-left-time" => json!(0),
+                        _ => json!(false),
+                    });
+                }
+                let (mut other,mut other_panel)=(device.clone(),panel.clone());
+                other.model="fixture.washer.zones".into();
+                other_panel.model=other.model.clone();
+                assert!(!crate::washer_zones::device_kind(&other));
+                assert!(crate::washer_zones::ready(&other,&other_panel,12,false).is_ok());
+                for siid in [12,13,14] {
+                    let mut draft = ProgramDraft {program:format!("drum-{siid}-3-7"),values:BTreeMap::new(),reservation_at:Some(3_600_000)};
+                    let plan = crate::washer_zones::prepare(&panel, &draft, 0).unwrap();
+                    assert_eq!(plan.reservation_minutes, Some(60));
+                    assert_eq!((plan.start_siid,plan.start_aiid), (siid,2));
+                    assert_eq!(plan.writes.iter().map(|w|(w.siid,w.piid,w.value.clone())).collect::<Vec<_>>(),
+                        [(siid,3,json!(7)), (siid,16,json!(2)), (siid,17,json!(60))]);
+                    let failure = Fake::new(vec![],Some("parameters"));
+                    let failed = Box::pin(commit(&failure,&device,&panel,&plan,&valid,Duration::ZERO)).await.unwrap();
+                    assert_eq!(failed.phase,CommandPhase::Parameters);
+                    assert_eq!(failure.events(),["parameters"]);
+                    let transport = Fake::new(vec![],None);
+                    let submitted = Box::pin(commit(&transport,&device,&panel,&plan,&valid,Duration::ZERO)).await.unwrap();
+                    assert_eq!(transport.events(),["parameters","parameters","parameters","start"]);
+                    let mut scheduled = applied(&panel,&plan);
+                    let status = |p:&mut DevicePanel,id,v| {
+                        p.services.iter_mut().find(|s|s.siid==id).unwrap().properties.iter_mut()
+                            .find(|p|p.name=="status").unwrap().value=Some(json!(v));
+                    };
+                    status(&mut scheduled,siid,3);
+                    assert!(!started(&scheduled,&plan));
+                    status(&mut scheduled,siid,4);
+                    let snapshot=crate::washer_runtime::snapshot_for(&scheduled,siid).unwrap();
+                    assert!(snapshot.reservation_start);
+                    assert_eq!(snapshot.reservation_minutes,Some(60));
+                    let readback=Fake::new(vec![scheduled],None);
+                    let result=Box::pin(confirm(&readback,&device,&plan,submitted.phase,&valid,Duration::ZERO)).await.unwrap();
+                    assert_eq!(result.status,CommandStatus::Confirmed);
+                    assert_eq!(readback.events(),["read"]);
+                    for at in [0, 300_000, 86_400_001] {
+                        draft.reservation_at=Some(at);
+                        assert!(crate::washer_zones::prepare(&panel,&draft,0).is_err());
+                    }
+                    draft.reservation_at=None;
+                    let immediate=crate::washer_zones::prepare(&panel,&draft,0).unwrap();
+                    assert_eq!(immediate.writes.last().unwrap().value,json!(1));
+                    assert!(immediate.reservation_minutes.is_none());
+                }
+                let draft=ProgramDraft {program:"drum-12-3-7".into(),values:BTreeMap::new(),reservation_at:Some(3_600_000)};
+                panel.services.iter_mut().find(|s|s.siid==12).unwrap().properties.retain(|p|p.piid!=17);
+                assert!(crate::washer_zones::prepare(&panel,&draft,0).is_err());
+            }));
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn drum_start_and_runtime_bind_only_the_selected_service_on_a_windows_worker_stack() {
         std::thread::Builder::new().stack_size(1024 * 1024).spawn(|| {
             tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
@@ -603,10 +742,10 @@ mod tests {
                 spec::apply_reads(&mut panel,&rows);
                 assert_eq!(panel.washer_drums.len(),2);
                 let draft=ProgramDraft {program:"drum-4-19-1".into(),values:BTreeMap::new(),reservation_at:None};
-                let plan=crate::washer_zones::prepare(&panel,&draft).unwrap();
+                let plan=crate::washer_zones::prepare(&panel,&draft,0).unwrap();
                 assert_eq!((plan.start_siid,plan.start_aiid),(4,2));
                 assert!(plan.writes.iter().all(|w|w.siid==4));
-                assert!(crate::washer_zones::ready(&device,&panel,3).is_err());
+                assert!(crate::washer_zones::ready(&device,&panel,3,false).is_err());
                 assert!(crate::washer_runtime::validate_action(&panel,3,3).unwrap().is_some());
                 assert!(crate::washer_runtime::validate_action(&panel,4,3).is_err());
                 let transport=Fake::new(vec![],None);

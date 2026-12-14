@@ -3,6 +3,7 @@ import {nativeVideoPlayer,nativeVideoSupported,type NativeVideoPlayer} from './n
 import {cameraViewMessage,DECODER_WAITING,playbackIssue} from './playback-error';
 import {CameraFrameClock,type CameraRecordingPoint} from './camera-frame-clock';
 import {CameraLensRecovery} from './camera-lens-recovery';
+import {PlaybackTrace} from './camera-playback-trace';
 import {decodeCameraPacket} from './camera-packet';
 import type {CameraEvent} from './camera-types';
 import type {AppError} from './types';
@@ -16,6 +17,7 @@ const FRAME_TIMEOUT=15000;
 
 /** A decoder for one lens only. The owning camera session supplies every event. */
 export class CameraLensPlayer {
+ playback=new PlaybackTrace();
  readonly viewport=document.createElement('div');
  readonly video=document.createElement('video');
  private dots=cameraConnectDots();
@@ -105,6 +107,7 @@ export class CameraLensPlayer {
 
  /** A session restart resets its independent revision, buffers and frame counter. */
  reset(stoppedMessage?:string):void {
+  this.playback=new PlaybackTrace();
   if(this.disposed)return;
   this.clearDecoder();this.revision=-1;this.hasFrame=false;this.warned=false;
   this.lastRecordingPoint={};
@@ -157,7 +160,7 @@ export class CameraLensPlayer {
     if(waiting)this.hasFrame=false;
     this.show(waiting?'decoder-wait':'waiting-frame',waiting?DECODER_WAITING:'等待画面…');
     this.armMissing(epoch);
-   },this.preview,this.recovery.preference);
+   },this.preview,this.recovery.preference,undefined,this.playback);
    if(epoch!==this.epoch||this.disposed){player.destroy();return;}
    this.player=player;player.setPresentationHidden(this.presentationHidden);
    this.watchFrame(epoch);

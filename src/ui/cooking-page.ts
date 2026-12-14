@@ -1,4 +1,4 @@
-import {cookingPanel,fryerStyleCategory,type CookingCategory,type CookingCommand,type CookingPhase,type CookingView} from '../cooking';
+import {cookingPanel,fryerStyleCategory,type CookingCategory,type CookingCommand,type CookingPhase,type CookingView,type FryerRecipeSettings} from '../cooking';
 import {detailProperty,detailServices} from '../appliance-details';
 import type {Device,DevicePanel,Json,Property} from '../types';
 import {deviceUnit} from '../device-labels';
@@ -14,8 +14,9 @@ import {modeCard} from './mode-card';
 import {presetModeIcon} from './mode-icons';
 import {powerCard,powerCardRow,roundPowerButton} from './power-button';
 import {reservationPicker} from './reservation-picker';
+import {dialogPanel} from '../ui-kit/overlays/modal';
 
-export interface CookingEditor {picker?:FryerSetting;confirmStop?:boolean;reservation?:boolean}
+export interface CookingEditor {picker?:FryerSetting;confirmStop?:boolean;reservation?:boolean;recipe?:FryerRecipeSettings;recipeConfirmation?:'start'|'reserve';checkingRecipe?:boolean}
 
 const phaseLabels:Record<CookingPhase,string>={ready:'待机中',cooking:'烹饪中',warming:'保温中',scheduled:'预约中',paused:'已暂停'};
 const colors=['#39bdc5','#f3ac3e','#f48369','#4bb9ea','#8f74e4','#e77496'];
@@ -45,7 +46,8 @@ const settingText=(property:Property,value:number)=>property.unit==='seconds'&&v
 
 interface CookingPageProps {device:Device;panel?:DevicePanel;category:CookingCategory;
   view:CookingView;select:(view:CookingView)=>void;execute:(command:CookingCommand)=>void;
-  busy:boolean;actionBusy?:boolean;animationOwner:object;back:()=>void;editor:CookingEditor;changed:()=>void;
+  recheckRecipe?:(mode:Json,settings:FryerRecipeSettings,finishAt?:number)=>void;
+  busy:boolean;actionBusy?:boolean;retryNetwork?:boolean;animationOwner:object;back:()=>void;editor:CookingEditor;changed:()=>void;
   control:(node:ControlNode)=>HTMLElement;write:(property:Property,value:Json)=>void}
 
 function addStop(p:CookingPageProps,page:HTMLElement,footer:HTMLElement,stop:CookingCommand,label:string,reserved=false):void {
@@ -200,10 +202,12 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
   }else{
     const time=state.duration&&numericValue(state.duration);
     const shownMode=selected??state.selected;
+    const recipe=selected&&!running?state.fryerRecipe?.(selected.value):undefined;
+    const recipeSettings=recipe&&(p.editor.recipe??recipe.settings);
     const art=running&&state.phase&&['cooking','paused','warming'].includes(state.phase)?cookingBubbles(p.animationOwner,state.phase==='cooking'):
       shownMode?glyph(shownMode,state.modes.indexOf(shownMode),'image'):undefined;
     const minutes=selected&&state.programMinutes?.(selected.value);
-    const estimate=standard&&time!==undefined&&state.duration&&time>0?settingText(state.duration,time)
+    const estimate=recipeSettings?`${recipeSettings.minutes} 分钟`:standard&&time!==undefined&&state.duration&&time>0?settingText(state.duration,time)
       :minutes&&minutes>0?`${Math.ceil(minutes)} 分钟`:undefined;
     const headline=running&&state.phase?phaseLabels[state.phase]:estimate?`大约需要 ${estimate}`
       :selected?.label??(state.phase?phaseLabels[state.phase]:undefined);
@@ -213,7 +217,32 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
         element('span','fryer-field-value',`${state.temperature}℃`))));
     }
     const disabled=p.busy||!p.device.online||!!p.device.sharedReadOnly;
-    if(standard&&(selected||running)){
+    if(recipe&&recipeSettings){
+      const settings=element('section','fryer-fields ui-card');
+      const locked=disabled||state.phase!=='ready';
+      const edit=(patch:Partial<FryerRecipeSettings>)=>{
+        const next={...recipeSettings,...patch};
+        next.minutes=Math.min(next.minutes,recipe.timeLimit(next.temperature));
+        p.editor.recipe=next;
+        p.changed();
+      };
+      if(recipe.supportsWarm)settings.append(fryerWarmRow(recipeSettings.keepWarm,()=>edit({keepWarm:!recipeSettings.keepWarm}),locked));
+      for(const [kind,range,value] of [
+        ['temperature',recipe.temperatureRange,recipeSettings.temperature],
+        ['time',recipe.timeLimit(recipeSettings.temperature)>1&&selected?.value!==43&&selected?.value!==44
+          ?[1,recipe.timeLimit(recipeSettings.temperature),1] as const:undefined,recipeSettings.minutes],
+      ] as const){
+        const format=(value:number)=>`${value}${kind==='temperature'?'℃':'分钟'}`;
+        settings.append(fryerSettingRow(kind,format(value),()=>{p.editor.picker=kind;p.changed();},locked||!range));
+        if(p.editor.picker===kind&&range){
+          const close=()=>{p.editor.picker=undefined;p.changed();};
+          page.append(fryerValuePicker({kind,range,value,format,blocked:locked,close,apply:next=>{
+            p.editor.picker=undefined;edit(kind==='temperature'?{temperature:next}:{minutes:next});
+          }}));
+        }
+      }
+      body.append(settings);
+    }else if(standard&&(selected||running)){
       const settings=element('section','fryer-fields ui-card');
       const locked=disabled||state.phase!=='ready';
       const unavailable=(property:Property)=>locked||!!controlReason(property,p.device.online,p.busy);
@@ -252,7 +281,58 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
       }
       add('暂停',state.pause,true);add('继续',state.resume,true);
     }
-    else if(selected){
+    else if(recipe&&recipeSettings){
+      const command=recipe.command(recipeSettings,0);
+      const recheck=!!p.recheckRecipe&&(recipe.canRecheck(recipeSettings,0)||p.retryNetwork&&!!command);
+      const locked=!p.device.online||!!p.device.sharedReadOnly||!!p.actionBusy||
+        (p.busy&&!p.retryNetwork)||(!command&&!recheck);
+      const remaining=(at:number)=>Math.floor(at/60)-Math.floor(Date.now()/60_000);
+      const submit=(finishAt?:number)=>{
+        if(locked||!selected)return;
+        const delay=finishAt===undefined?0:remaining(finishAt);
+        if(finishAt!==undefined&&delay<=recipeSettings.minutes)return;
+        const next=recipe.command(recipeSettings,delay);
+        if(next&&!p.retryNetwork)p.execute(next);
+        else if(next||recipe.canRecheck(recipeSettings,delay))p.recheckRecipe?.(selected.value,recipeSettings,finishAt);
+      };
+      const choose=(kind:'start'|'reserve')=>{
+        if(locked)return;
+        if(recipe.confirmation)p.editor.recipeConfirmation=kind;
+        else if(kind==='reserve')p.editor.reservation=true;
+        else submit();
+        p.changed();
+      };
+      if(recipe.reservationLimit){
+        const reserve=footerButton('预约',()=>choose('reserve'));
+        reserve.disabled=locked||recipeSettings.minutes>=recipe.reservationLimit;
+        footer.append(reserve);
+      }
+      const start=footerButton('开始',()=>choose('start'),'primary');
+      start.disabled=locked;
+      footer.append(start);
+      if(p.editor.recipeConfirmation){
+        const next=p.editor.recipeConfirmation;
+        const close=()=>{p.editor.recipeConfirmation=undefined;p.changed();};
+        const confirm=footerButton('确定',()=>{
+          p.editor.recipeConfirmation=undefined;
+          if(!locked&&next==='reserve')p.editor.reservation=true;
+          else submit();
+          p.changed();
+        },'primary');
+        confirm.disabled=locked;
+        page.append(dialogPanel({label:recipe.confirmation==='water'?'请确认水箱已加水':'请确认烤架已放稳',
+          backdropClass:'fryer-backdrop',className:'fryer-dialog',close,actions:[footerButton('取消',close),confirm]}));
+      }
+      if(p.editor.reservation&&recipe.reservationLimit){
+        const duration=recipeSettings.minutes,limit=recipe.reservationLimit;
+        const close=()=>{p.editor.reservation=false;p.changed();};
+        page.append(reservationPicker({durationMinutes:duration,earliestAt:Math.floor(Date.now()/60_000)*60+(duration+1)*60,
+          blocked:locked,close,problem:at=>remaining(at)<=duration?'请选择更晚的完成时间。':
+            remaining(at)>limit?'请选择 24 小时内的完成时间。':undefined,
+          submit:at=>{close();submit(at);},
+        }));
+      }
+    }else if(selected){
       const reservation=state.reservation;
       if(reservation?.schedulable&&reservation.mode===selected.value){
         const locked=disabled||!!p.actionBusy||!reservation.available;
@@ -273,6 +353,10 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
       const start=state.start(selected.value);
       const field=state.modeSetting;
       if(start)add('开始',start,true);
+      else if(p.category==='air-fryer'&&state.hasStart){
+        const unavailable=footerButton('开始',()=>{},'primary');
+        unavailable.disabled=true;footer.append(unavailable);
+      }
       else if(field&&selected.value!==null&&selected.value!==state.selected?.value){
         const select=footerButton('设为当前模式',()=>{if(!select.disabled)p.write(field,selected.value);},'primary');
         select.disabled=disabled||!!p.actionBusy||state.phase!=='ready'||!!controlReason(field,p.device.online,p.busy);
@@ -283,7 +367,7 @@ export function cookingPage(p:CookingPageProps):HTMLElement {
         unavailable.disabled=true;footer.append(unavailable);
       }
     }
-    if(footer.childElementCount)body.append(footer);
+    if(footer.childElementCount)(p.category==='air-fryer'?page:body).append(footer);
   }
   return stage;
 }
