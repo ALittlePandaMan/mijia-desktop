@@ -21,7 +21,11 @@ try{
   await c.evaluate('(()=>{const n=document.querySelector("[data-device-id=a] input");n.dispatchEvent(new PointerEvent("pointerdown",{pointerId:7,button:0,bubbles:true}));n.value="67";n.dispatchEvent(new Event("input"));window.dispatchEvent(new PointerEvent("pointerup",{pointerId:7}));n.dispatchEvent(new Event("change"));})()');
   check(`${prefix} dependent brightness shows the local target before any cloud readback`,await c.evaluate('document.querySelector("[data-device-id=a] .card-control-value").textContent==="67%"'));
   await delay(370);const light=(await state()).executed.filter(w=>w.did==='a');check(`${prefix} submits power then brightness while cloud state is still old`,light.map(w=>w.controlId).join()==='power,brightness'&&light[1].value===67);
-  await c.evaluate('window.templateFixture.setValue("b","power",false)');await click(button('b'));await click('[data-device-id=b] .air-temperature-step:last-child');await click('[data-device-id=b] .air-temperature-step:last-child');
+  await c.evaluate('window.templateFixture.setValue("b","power",false)');
+  // Desktop host frames apply on the next animation frame. Wait only for the mock baseline.
+  const increase='[data-device-id=b] .air-temperature-step:last-child';
+  await until(c,`document.querySelector('${button('b')}')?.getAttribute('aria-pressed')==='false' && document.querySelector('${increase}')?.disabled`);
+  await click(button('b'));await click(increase);await click(increase);
   check(`${prefix} climate accepts a temperature change immediately after power on`,await c.evaluate('document.querySelector("[data-device-id=b] .card-control-value").textContent==="25℃"'));await delay(520);check(`${prefix} climate submits the latest temperature without state-readback gating`,(await state()).executed.filter(w=>w.did==='b').at(-1)?.value===25);
   check(`${prefix} power-off changes the background in the click frame`,await c.evaluate(`(()=>{
     const card=document.querySelector('[data-device-id=c]'), power=card.querySelector('.card-template-header button');
