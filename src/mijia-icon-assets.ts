@@ -1,3 +1,7 @@
+import feedbackConnection from './assets/mijia/library/4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33.svg?url&no-inline';
+import feedbackFunction from './assets/mijia/library/f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88.svg?url&no-inline';
+import feedbackMissing from './assets/mijia/library/816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525.svg?url&no-inline';
+import feedbackOther from './assets/mijia/library/61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df.svg?url&no-inline';
 import cameraGroupArtwork from './assets/mijia/library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp?url&no-inline';
 import deviceRefreshArtwork from './assets/mijia/library/299d6a20300f3d2e557e20c3e203a554ff02bd5c7c88f9e069fd6e5e6ef4c073.png?url&no-inline';
 import cardSizeOriginalLarge from './assets/mijia/library/f0039cdb0d53b4fbedc35d3c6220840118236a08207a776f95c3a539c383c487.svg?url&no-inline';
@@ -253,6 +257,10 @@ import asset233 from './assets/mijia/library/99c507f523288ad3d154af64d68d4c7a089
 import asset234 from './assets/mijia/library/361f9511fa30d64ae95e43fe105c0dd1cf88bef72b57fba1a68afb6e2d83557f.png?url&no-inline';
 import asset235 from './assets/mijia/library/e6a160d91a1372b7e81bcdc2fb594c915e5a5b156f0f5ec27abf4b48440b253b.png?url&no-inline';
 export const officialIconAssets:Record<string,{url:string;member:string;sha256:string;size:number[];literal?:boolean;rotate?:number;captureDerived?:boolean;viewBox?:number[]}>= {
+"feedback:connection":{url:feedbackConnection,member:"assets/fonts/misymbol_vf.ttf#link",sha256:"4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33",size:[1330,1330],literal:false},
+"feedback:function":{url:feedbackFunction,member:"assets/fonts/misymbol_vf.ttf#tune",sha256:"f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88",size:[1330,1330],literal:false},
+"feedback:missing":{url:feedbackMissing,member:"assets/fonts/misymbol_vf.ttf#add_circle",sha256:"816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525",size:[1330,1330],literal:false},
+"feedback:other":{url:feedbackOther,member:"assets/fonts/misymbol_vf.ttf#more",sha256:"61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df",size:[1330,1330],literal:false,rotate:90},
 "home:camera-group":{url:cameraGroupArtwork,member:"res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",sha256:"a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd",size:[168,168],literal:true},
 "card-size:large":{url:cardSizeOriginalLarge,member:"r/a0/a8w.xml",sha256:"f0039cdb0d53b4fbedc35d3c6220840118236a08207a776f95c3a539c383c487",size:[28,28],literal:false,captureDerived:false},
 "card-size:medium":{url:cardSizeOriginalMedium,member:"r/a0/a90.xml",sha256:"57ec45ca26c694cf4561d57ddff094ac2c0139cae4dd633c8920fe0df703b4d7",size:[28,28],literal:false,captureDerived:false},

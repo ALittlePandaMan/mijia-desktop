@@ -3233,6 +3233,63 @@
       ],
       "source": "Original Mi Home card-size menu Android vector; unchanged path, opacity and fill rule"
     },
+    "feedback:connection": {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#link",
+      "file": "library/4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33.svg",
+      "sha256": "4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "source": "Original MiSymbol link glyph at variable-font wght=500"
+    },
+    "feedback:function": {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#tune",
+      "file": "library/f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88.svg",
+      "sha256": "f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "source": "Original MiSymbol tune glyph at variable-font wght=500"
+    },
+    "feedback:missing": {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#add_circle",
+      "file": "library/816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525.svg",
+      "sha256": "816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "source": "Original MiSymbol add_circle glyph at variable-font wght=500"
+    },
+    "feedback:other": {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#more",
+      "file": "library/61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df.svg",
+      "sha256": "61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "source": "Original MiSymbol more glyph at variable-font wght=500",
+      "rotate": 90
+    },
     "home:camera-group": {
       "file": "library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp",
       "member": "res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",

@@ -55,8 +55,13 @@ try{
  assert.equal(await test("one('.fb-footer .primary').disabled"),true);
  await test("one('.fb-description textarea').focus()");
  assert.deepEqual(await test("(()=>{const s=getComputedStyle(document.activeElement);return [s.boxShadow,s.borderBottomWidth]})()"),['none','0px']);
+ const icons=await test(`Array.from(document.querySelectorAll('.fb-types .fb-disc svg[data-icon-source="mijia-original"]'),svg=>svg.dataset.iconName)`);
+ assert.deepEqual(icons,['feedback:connection','feedback:function','feedback:missing','feedback:other']);
+ await test(`Promise.all(Array.from(document.querySelectorAll('.fb-disc image'),node=>{
+  const image=new Image();image.src=node.href.baseVal;return image.decode();
+ }))`);
  const colors=`Array.from(document.querySelectorAll('.fb-types button'),button=>[
-   getComputedStyle(button).color,getComputedStyle(button.querySelector('svg')).stroke,
+   getComputedStyle(button).color,getComputedStyle(button.querySelector('rect')).fill,
    getComputedStyle(button.querySelector('.fb-disc')).backgroundColor
  ])`;
  const normal=await test(colors);
@@ -69,7 +74,8 @@ try{
   assert.deepEqual(await test(colors),normal);
  }
  await test("click('.fb-types button:nth-child(2)');type('.fb-description textarea','192.168.1.1')");
- assert.notDeepEqual((await test(colors))[1],normal[1]);
+ await until(client,"getComputedStyle(one('.fb-types [aria-pressed=true]')).color==='rgb(85, 142, 255)'");
+ assert.deepEqual((await test(colors))[1],['rgb(85, 142, 255)','rgb(255, 255, 255)','rgb(85, 142, 255)']);
  assert.equal(await test("one('.fb-footer .primary').disabled"),true);
  await test(`(async()=>{
   type('.fb-description textarea','灯具调到最低亮度时，读数未同步。');
@@ -117,12 +123,15 @@ try{
  await until(client,"!!one('.fb-confirm[open]')");
  await test("click('.fb-confirm .primary');click('.fb-confirm .primary')");
  await until(client,"one('.fb-confirm .fb-error').textContent.includes('失败')");
- assert.ok(await test("sent.length===1&&calls.length===1&&calls[0].did==='private-0'&&!one('.fb-confirm').textContent.includes('test.power.mini')"));
+ assert.ok(await test("!one('.camera-media-toast')&&sent.length===1&&calls.length===1&&calls[0].did==='private-0'&&!one('.fb-confirm').textContent.includes('test.power.mini')"));
  await test("click('.fb-confirm .primary')");
- await until(client,"document.body.innerText.includes('AB12CD34EF56')");
+ await until(client,"one('body > .camera-media-toast[role=status]')?.textContent==='反馈已提交'");
+ assert.ok(await test("document.querySelectorAll('.camera-media-toast').length===1&&!one('#app').inert&&!one('.feedback-dialog')"));
+ await until(client,"getComputedStyle(one('.camera-media-toast')).opacity==='1'");
+ await screen('success-toast');
  assert.ok(await test("!one('.fb-confirm')&&calls.length===1&&sent.length===2&&sent[0].requestId===sent[1].requestId&&sent[0].images[0].startsWith('/9j/')&&!JSON.stringify(sent).includes('private-')"));
- await test("click('.fb-footer button')");
- assert.ok(await test("!one('.feedback-dialog')&&cancels.length===1&&settingsPageErrors.length===0"));
+ await until(client,"!one('.camera-media-toast')",24);
+ assert.ok(await test("cancels.length===1&&settingsPageErrors.length===0"));
  await test(`(async()=>{
    const {api}=await import('/src/api.ts');
    api.previewFeedback=async()=>{throw Error('unavailable')};
@@ -142,5 +151,18 @@ try{
  await test("feedback.close();finishSnapshot({});");
  await delay(30);
  assert.ok(await test("!one('.feedback-dialog')&&!one('.fb-confirm')&&!one('#app').inert&&sent.length===2&&settingsPageErrors.length===0"));
- console.log('Device feedback passed · responsive layout, focus, hover, filters, drafts, local redaction, privacy, confirmation, cancellation, idempotent retry, teardown');
+ await test(`(async()=>{
+   const {api}=await import('/src/api.ts');
+   api.previewFeedback=async()=>({});
+   api.sendFeedback=()=>new Promise(resolve=>{window.finishSend=resolve});
+   click('[data-focus-key=device-feedback]');click('.fb-device');click('.fb-types button');
+   type('.fb-description textarea','设备状态未刷新');click('.fb-footer .primary');
+ })()`);
+ await until(client,"!!one('.fb-confirm[open]')");
+ await test("click('.fb-confirm .primary')");
+ await until(client,"!!window.finishSend");
+ await test("feedback.close();finishSend('AB12CD34EF56')");
+ await delay(30);
+ assert.ok(await test("!one('.camera-media-toast')&&!one('.feedback-dialog')&&!one('#app').inert&&settingsPageErrors.length===0"));
+ console.log('Device feedback passed · responsive layout, original icons, focus, hover, filters, drafts, local redaction, privacy, confirmation, cancellation, idempotent retry, success toast, teardown');
 }finally{client.close();}

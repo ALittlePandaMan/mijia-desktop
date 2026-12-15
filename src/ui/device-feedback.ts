@@ -1,6 +1,6 @@
 import {api} from '../api';
 import {feedbackCamera} from '../feedback-camera';
-import {icon} from '../icons';
+import {icon,officialIcon} from '../icons';
 import type {Device,Home,HomeSnapshot} from '../types';
 import {actionFooter,footerButton} from '../ui-kit/layout/action-footer';
 import {mountModal} from '../ui-kit/overlays/modal';
@@ -8,24 +8,12 @@ import {deviceArtwork} from './device-artwork';
 import {button,element as el} from './dom';
 import {dropdownSelect} from './dropdown';
 import {encodePicture,picture,readPicture,redactCanvas} from './feedback-images';
+import {showToast} from './toast';
 import './device-feedback.css';
 
 const categories={connection:'连接异常',function:'功能异常',missing:'功能缺失',other:'其他'};
 type Category=keyof typeof categories;
 type Draft={category?:Category;text:string;images:string[];requestId?:string};
-const paths:Record<Category,string>={
- connection:'M3 3l18 18M2 9q2-2 5-3m4-1q6-1 11 4M5 13q3-3 6-3m5 1 3 2M9 17q3-3 6 0M12 20h.01',
- function:'M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
- missing:'M6 4h12q2 0 2 2v12q0 2-2 2H6q-2 0-2-2V6q0-2 2-2M8 12h8',
- other:'M5 12h.5m6.25 0h.5m6.25 0h.5'
-};
-function categoryIcon(key:Category){
- const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
- svg.setAttribute('viewBox','0 0 24 24');
- const path=document.createElementNS(svg.namespaceURI,'path');
- path.setAttribute('d',paths[key]);svg.append(path);
- return el('span','fb-disc',svg);
-}
 function privateText(text:string){
  return /https?:\/\/|www\.|[\w.+-]+@[\w.-]+\.[a-z]+|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{2}[:-]){5}[a-f\d]{2}|\d{9,}|(?:token|password|ssid|cookie|signature|secret|(?:u|d)id|密码|密钥|手机号)\s*[:=：]|[a-z0-9_-]{32}/i.test(text);
 }
@@ -121,7 +109,7 @@ export function openDeviceFeedback(home:Home|undefined,snapshot:HomeSnapshot|und
   for(const key of Object.keys(categories) as Category[]){
    const control=button('','',()=>{draft.category=key;changed();});
    control.value=key;
-   control.append(categoryIcon(key),el('span','',categories[key]));
+   control.append(el('span','fb-disc',officialIcon('feedback:'+key)),el('span','',categories[key]));
    types.append(control);
   }
   function renderImages(){
@@ -197,13 +185,12 @@ export function openDeviceFeedback(home:Home|undefined,snapshot:HomeSnapshot|und
       preparing=false;
      }
      draft.requestId??=crypto.randomUUID();
-     const number=await api.sendFeedback({homeId:scope.homeId,generation:scope.generation,previewId,requestId:draft.requestId,
+     await api.sendFeedback({homeId:scope.homeId,generation:scope.generation,previewId,requestId:draft.requestId,
       description:draft.text.trim(),category:draft.category!,images:[...draft.images]});
      if(!valid(version))return;
-     drafts.clear();cancelPreview();prompt.close();
-     const result=stage('问题反馈');
-     result.content.append(el('div','fb-empty',icon('check'),el('h3','','反馈已提交'),el('p','','反馈编号 '+number)));
-     dialog.append(actionFooter('fb-footer',footerButton('完成',close,'primary')));
+     prompt.close();
+     close();
+     showToast(document.body,'反馈已提交');
     }catch(issue){
      if(!valid(version))return;
      if(preparing){

@@ -6950,6 +6950,78 @@
     },
     {
       "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#link",
+      "file": "library/4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33.svg",
+      "sha256": "4fbe80800116a582495e582bf6c721916ddaa3547a9c47d90318a1490169ce33",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "bytes": 1330,
+      "alphaBounds": null,
+      "fontSha256": "63b8cfc0c6189fcd625a8294ad4cb7b967852e8e3ae8472b16e94bc76cae53fb",
+      "codepoint": "0xf000b",
+      "conversion": "Original MiSymbol glyph instantiated at wght=500 with advance and ascent/descent retained"
+    },
+    {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#tune",
+      "file": "library/f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88.svg",
+      "sha256": "f5cd26764738f7f9c50031c0825ee406f35bb804482f35a437b461c9e8b48f88",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "bytes": 2270,
+      "alphaBounds": null,
+      "fontSha256": "63b8cfc0c6189fcd625a8294ad4cb7b967852e8e3ae8472b16e94bc76cae53fb",
+      "codepoint": "0xf007e",
+      "conversion": "Original MiSymbol glyph instantiated at wght=500 with advance and ascent/descent retained"
+    },
+    {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#add_circle",
+      "file": "library/816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525.svg",
+      "sha256": "816f559d37ccae4f61cf35648ff3fa82478a25cf429d6b1446e027aaf60e7525",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "bytes": 1788,
+      "alphaBounds": null,
+      "fontSha256": "63b8cfc0c6189fcd625a8294ad4cb7b967852e8e3ae8472b16e94bc76cae53fb",
+      "codepoint": "0xf0027",
+      "conversion": "Original MiSymbol glyph instantiated at wght=500 with advance and ascent/descent retained"
+    },
+    {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
+      "member": "assets/fonts/misymbol_vf.ttf#more",
+      "file": "library/61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df.svg",
+      "sha256": "61b7e64919813d849e1be25e4f3df628a3caac8cc0505b91766b7b22df6666df",
+      "size": [
+        1330,
+        1330
+      ],
+      "fontVariation": {
+        "wght": 500
+      },
+      "bytes": 1134,
+      "alphaBounds": null,
+      "fontSha256": "63b8cfc0c6189fcd625a8294ad4cb7b967852e8e3ae8472b16e94bc76cae53fb",
+      "codepoint": "0xf0003",
+      "conversion": "Original MiSymbol glyph instantiated at wght=500 with advance and ascent/descent retained"
+    },
+    {
+      "package": "65817a7fdc2228c74121336cf42e678c26ada2b6cac368f8d7b367c575409fbe",
       "member": "res/drawable-xxhdpi-v4/mj_icon_category_camera.webp",
       "file": "library/a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd.webp",
       "sha256": "a0ff608bf09c9bb263cafe4defad52aff668560c6a1c5e75ffc131feb3e997dd",
