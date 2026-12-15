@@ -47,6 +47,8 @@ let count = 2;
 let authorized = false;
 let approved = [];
 let lastReview;
+const revisions = new Map();
+const adminDetailGets = new Map();
 let privateOnly = false;
 let published = true;
 let serverError;
@@ -75,19 +77,27 @@ const server = createServer(async (request, response) => {
           let body = '';
           for await (const chunk of request) body += chunk;
           lastReview = JSON.parse(body);
+          const revision = revisions.get(report.number) ?? 0;
+          if (lastReview.revision !== revision) return json({}, 409);
+          revisions.set(report.number, revision + 1);
           approved = lastReview.publicImageIndices;
           published = lastReview.published;
           return json({ok: true});
         }
         if (request.method === 'DELETE') {
           privateOnly = url.searchParams.get('private') === 'true';
+          revisions.set(report.number, (revisions.get(report.number) ?? 0) + 1);
           return json({ok: true});
         }
         const images = report === reports[1] ? shots.slice(0, count) : [];
         if (!admin) return json({...report, images: privateOnly ? approved.map(slot => shots[slot]) : images});
         const snapshot = [privateSnapshots.curtain, privateSnapshots.outlet, privateSnapshots.camera,
           {schemaVersion: 1, model: 'vendor.sensor.v1', online: true, services: []}][reports.indexOf(report)];
-        return json({...report, revision: 0, published: Number(published), duplicateOf: '',
+        response.once('finish', () => {
+          adminDetailGets.set(report.number, (adminDetailGets.get(report.number) ?? 0) + 1);
+        });
+        return json({...report, revision: revisions.get(report.number) ?? 0,
+          published: Number(published), duplicateOf: '',
           ...(privateOnly ? {} : {description: '私有测试原文', snapshot, images: shots, notes: ''}),
           publicImages: approved.map(slot => ({slot, image: shots[slot]})),
         });
@@ -306,18 +316,34 @@ try {
   await wait('document.querySelectorAll(".review-image").length===3');
   assert.ok(await evaluate('![...document.querySelectorAll(".review-images input")].some(el=>el.checked)'));
   await evaluate('window.confirm = () => true');
+  const reviewNumber = reports[1].number;
+  async function refreshReview(action, ready) {
+    const before = adminDetailGets.get(reviewNumber) ?? 0;
+    await evaluate('void (window.previousReviewForm = document.querySelector(".admin-main form"))');
+    await action();
+    // React can re-enable the old form before the refresh effect replaces it.
+    for (let n = 0; n < 70; n++) {
+      if ((adminDetailGets.get(reviewNumber) ?? 0) > before
+          && await evaluate('Boolean(!window.previousReviewForm.isConnected && document.querySelector(".admin-main form") && (' + ready + '))')) {
+        return;
+      }
+      await delay(200);
+    }
+    throw Error('Admin review did not remount after refresh');
+  }
+
   await click('.review-image:first-child input');
-  await click('form .primary');
-  await wait('document.querySelector(".review-image input")?.checked && !document.querySelector("form .primary").disabled');
+  await refreshReview(() => click('form .primary'),
+    'document.querySelector(".review-image input")?.checked && document.querySelector(".review-image summary")');
   assert.deepEqual(lastReview.publicImageIndices, [0]);
   await click('.review-image summary');
   await evaluate('document.querySelector(".review-images").scrollIntoView()');
   await screenshot('08-admin-review');
-  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='清除原始资料').click()`);
-  await wait('document.querySelectorAll(".review-image").length===1 && !document.querySelector(".diagnostic-summary")');
+  await refreshReview(
+    () => evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='清除原始资料').click()`),
+    'document.querySelectorAll(".review-image").length===1 && !document.querySelector(".diagnostic-summary")');
   await click('.review-image input');
-  await click('form .primary');
-  await wait('!document.querySelector(".review-image")');
+  await refreshReview(() => click('form .primary'), '!document.querySelector(".review-image")');
   assert.deepEqual(lastReview.publicImageIndices, []);
   assert.equal(serverError, undefined);
   console.log('Feedback V3 browser checks passed using loopback fixtures.');
