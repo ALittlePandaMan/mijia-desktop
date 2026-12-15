@@ -105,7 +105,7 @@ export function openDeviceFeedback(home:Home|undefined,snapshot:HomeSnapshot|und
   const error=el('p','fb-error');error.setAttribute('role','alert');
   const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp';file.hidden=true;
   const plus=button('','fb-icon',()=>file.click(),'plus');plus.setAttribute('aria-label','添加截图');
-  const submit=footerButton('点击反馈',()=>{void preview();},'primary');
+  const submit=footerButton('点击反馈',confirmFeedback,'primary');
   let busy=false;
   function sync(){
    plus.disabled=busy||draft.images.length>=3;
@@ -167,49 +167,55 @@ export function openDeviceFeedback(home:Home|undefined,snapshot:HomeSnapshot|und
     el('div','fb-row',file,plus,counter),error));
   dialog.append(actionFooter('fb-footer',footerButton('取消',close),submit));
   renderImages();sync();
-  async function preview(){
-   if(submit.disabled||!snapshot||!valid(version))return;
-   busy=true;sync();content.inert=true;error.textContent='';
+  function confirmFeedback(){
+   if(submit.disabled||!snapshot||!valid(version)||dialog.querySelector('.fb-confirm'))return;
    const scope={homeId:snapshot.homeId,generation:snapshot.generation,did:d.did};
-   const id=crypto.randomUUID();previewId=id;
-   try{
-    const data=await api.previewFeedback(scope,id,feedbackCamera(scope));
-    if(!valid(version)){void api.cancelFeedback(id).catch(()=>{});return;}
-    review(d,draft,data);
-   }catch{error.textContent='无法获取设备参数，请重新选择设备。';}
-   finally{busy=false;content.inert=false;sync();}
-  }
- }
- function review(d:Device,draft:Draft,data:unknown){
-  const {content,version}=stage('确认反馈',()=>edit(d));
-  const summary=el('section','fb-card fb-summary',el('h3','',categories[draft.category!]),el('p','',draft.text),
-    el('div','fb-images',...draft.images.map(picture)));
-  const error=el('p','fb-error');error.setAttribute('role','alert');
-  const fields=el('details','fb-card',el('summary','','随附的设备参数'),el('pre','',JSON.stringify(data,null,2)));
-  content.append(el('p','fb-note','将向米家 Desktop 官网提交以下内容。请检查文字和截图，确保已遮挡隐私。原始反馈仅供审核，最多保存 90 天，官网仅展示审核后整理的摘要。'),summary,fields,error);
-  const submit=footerButton('确认提交',()=>{void send();},'primary');
-  const back=footerButton('返回修改',()=>edit(d));
-  dialog.append(actionFooter('fb-footer',back,submit));
-  async function send(){
-   if(!snapshot||!valid(version)||submit.disabled)return;
-   const arrow=dialog.querySelector<HTMLButtonElement>('header button')!;
-   submit.disabled=back.disabled=arrow.disabled=true;
-   submit.textContent='提交中…';error.textContent='';
-   draft.requestId??=crypto.randomUUID();
-   try{
-    const number=await api.sendFeedback({homeId:snapshot.homeId,generation:snapshot.generation,previewId,requestId:draft.requestId,
-     description:draft.text.trim(),category:draft.category!,images:[...draft.images]});
-    if(!valid(version))return;
-    drafts.clear();cancelPreview();
-    const result=stage('问题反馈');
-    result.content.append(el('div','fb-empty',icon('check'),el('h3','','反馈已提交'),el('p','','反馈编号 '+number)));
-    dialog.append(actionFooter('fb-footer',footerButton('完成',close,'primary')));
-   }catch(issue){
-    if(!valid(version))return;
-    const kind=(issue as {kind?:string})?.kind;
-    error.textContent=kind==='rateLimit'?'提交过于频繁，请稍后再试。':kind==='invalidInput'?'请检查描述、截图和隐私信息。':'提交失败，请稍后重试。';
-    error.scrollIntoView({block:'nearest'});
-    submit.disabled=back.disabled=arrow.disabled=false;submit.textContent='重新提交';
+   const title='向官网提交反馈和脱敏设备信息？';
+   const message=el('p','fb-error');message.setAttribute('role','alert');
+   const cancel=footerButton('取消',dismiss);
+   const confirm=footerButton('确认反馈',()=>{void send();},'primary');
+   const prompt=el('dialog','fb-confirm',el('h3','',title),message,actionFooter('',cancel,confirm));
+   mountModal({dialog:prompt,label:title,close:dismiss,dismissible:()=>!confirm.disabled,initial:()=>cancel});
+   dialog.append(prompt);
+   function dismiss(){
+    cancelPreview();
+    prompt.close();
+    prompt.remove();
+    submit.focus({preventScroll:true});
+   }
+   async function send(){
+    if(confirm.disabled||!prompt.open||!valid(version))return;
+    confirm.disabled=cancel.disabled=true;
+    confirm.textContent='提交中…';message.textContent='';
+    prompt.focus({preventScroll:true});
+    let preparing=!previewId;
+    try{
+     if(preparing){
+      const id=crypto.randomUUID();previewId=id;
+      await api.previewFeedback(scope,id,feedbackCamera(scope));
+      if(!valid(version)||previewId!==id){void api.cancelFeedback(id).catch(()=>{});return;}
+      preparing=false;
+     }
+     draft.requestId??=crypto.randomUUID();
+     const number=await api.sendFeedback({homeId:scope.homeId,generation:scope.generation,previewId,requestId:draft.requestId,
+      description:draft.text.trim(),category:draft.category!,images:[...draft.images]});
+     if(!valid(version))return;
+     drafts.clear();cancelPreview();prompt.close();
+     const result=stage('问题反馈');
+     result.content.append(el('div','fb-empty',icon('check'),el('h3','','反馈已提交'),el('p','','反馈编号 '+number)));
+     dialog.append(actionFooter('fb-footer',footerButton('完成',close,'primary')));
+    }catch(issue){
+     if(!valid(version))return;
+     if(preparing){
+      cancelPreview();
+      message.textContent='无法获取设备参数，请重新选择设备。';
+     }else{
+      const kind=(issue as {kind?:string})?.kind;
+      message.textContent=kind==='rateLimit'?'提交过于频繁，请稍后再试。':kind==='invalidInput'?'请检查描述、截图和隐私信息。':'提交失败，请稍后重试。';
+     }
+     confirm.disabled=cancel.disabled=false;confirm.textContent='确认反馈';
+     confirm.focus({preventScroll:true});
+    }
    }
   }
  }

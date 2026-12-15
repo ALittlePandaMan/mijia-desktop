@@ -53,7 +53,23 @@ try{
  assert.equal(await test("one('.fb-empty').textContent"),'暂无匹配设备');
  await test("type('.fb-search input','test.power');click('.fb-device')");
  assert.equal(await test("one('.fb-footer .primary').disabled"),true);
+ await test("one('.fb-description textarea').focus()");
+ assert.deepEqual(await test("(()=>{const s=getComputedStyle(document.activeElement);return [s.boxShadow,s.borderBottomWidth]})()"),['none','0px']);
+ const colors=`Array.from(document.querySelectorAll('.fb-types button'),button=>[
+   getComputedStyle(button).color,getComputedStyle(button.querySelector('svg')).stroke,
+   getComputedStyle(button.querySelector('.fb-disc')).backgroundColor
+ ])`;
+ const normal=await test(colors);
+ assert.equal(normal.length,4);
+ for(const point of await test(`Array.from(document.querySelectorAll('.fb-disc'),disc=>{
+  const r=disc.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};
+ })`)){
+  await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  assert.ok(await test("!!one('.fb-types button:hover')"));
+  assert.deepEqual(await test(colors),normal);
+ }
  await test("click('.fb-types button:nth-child(2)');type('.fb-description textarea','192.168.1.1')");
+ assert.notDeepEqual((await test(colors))[1],normal[1]);
  assert.equal(await test("one('.fb-footer .primary').disabled"),true);
  await test(`(async()=>{
   type('.fb-description textarea','灯具调到最低亮度时，读数未同步。');
@@ -74,6 +90,14 @@ try{
  assert.equal(await test("one('.fb-editor canvas').getContext('2d').getImageData(15,15,1,1).data[0]"),22);
  await test("click('.fb-footer .primary');click('.fb-header button');click('.fb-device')");
  assert.ok(await test("one('textarea').value.includes('亮度')&&one('.fb-images img')!==null"));
+ await test("window.draftText=one('.fb-description textarea');click('.fb-footer .primary')");
+ await until(client,"!!one('.fb-confirm[open]')");
+ assert.deepEqual(await test("Array.from(document.querySelectorAll('.fb-confirm button'),b=>b.textContent)"),['取消','确认反馈']);
+ assert.ok(await test("!one('.feedback-dialog :is(pre,details)')&&!one('.fb-confirm').textContent.includes('亮度')&&document.activeElement===one('.fb-confirm button')"));
+ await screen('confirm');
+ await test("click('.fb-confirm button')");
+ assert.ok(await test("!one('.fb-confirm')&&document.activeElement===one('.fb-footer .primary')&&draftText===one('.fb-description textarea')&&one('.fb-images img')!==null"));
+ assert.ok(await test("sent.length===0&&calls.length===0"));
  await size(600);
  assert.deepEqual(await test(geometry),[552,714,63]);
  await size(599,650);
@@ -83,15 +107,40 @@ try{
  assert.deepEqual(await test(geometry),[480,440,40]);
  await screen('narrow');
  assert.ok(await test("one('.fb-footer button').offsetHeight>=48&&one('.fb-content').scrollHeight>one('.fb-content').clientHeight"));
+ await test("one('.fb-content').scrollTop=100;window.beforeConfirm=one('.fb-content').scrollTop;click('.fb-footer .primary')");
+ await until(client,"!!one('.fb-confirm[open]')");
+ await screen('confirm-narrow');
+ await client.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ await until(client,"!one('.fb-confirm')");
+ assert.ok(await test("sent.length===0&&calls.length===0&&draftText===one('.fb-description textarea')&&one('.fb-content').scrollTop===beforeConfirm"));
  await test("click('.fb-footer .primary')");
- await until(client,"!!one('.fb-summary')");
- assert.ok(await test("sent.length===0&&calls.length===1&&calls[0].did==='private-0'"));
- await test("click('.fb-footer .primary')");
- await until(client,"one('.fb-error').textContent.includes('失败')");
- await test("click('.fb-footer .primary')");
+ await until(client,"!!one('.fb-confirm[open]')");
+ await test("click('.fb-confirm .primary');click('.fb-confirm .primary')");
+ await until(client,"one('.fb-confirm .fb-error').textContent.includes('失败')");
+ assert.ok(await test("sent.length===1&&calls.length===1&&calls[0].did==='private-0'&&!one('.fb-confirm').textContent.includes('test.power.mini')"));
+ await test("click('.fb-confirm .primary')");
  await until(client,"document.body.innerText.includes('AB12CD34EF56')");
- assert.ok(await test("sent.length===2&&sent[0].requestId===sent[1].requestId&&sent[0].images[0].startsWith('/9j/')&&!JSON.stringify(sent).includes('private-')"));
+ assert.ok(await test("!one('.fb-confirm')&&calls.length===1&&sent.length===2&&sent[0].requestId===sent[1].requestId&&sent[0].images[0].startsWith('/9j/')&&!JSON.stringify(sent).includes('private-')"));
  await test("click('.fb-footer button')");
  assert.ok(await test("!one('.feedback-dialog')&&cancels.length===1&&settingsPageErrors.length===0"));
- console.log('Device feedback passed · responsive layout, filters, drafts, local redaction, privacy, preview, idempotent retry, teardown');
+ await test(`(async()=>{
+   const {api}=await import('/src/api.ts');
+   api.previewFeedback=async()=>{throw Error('unavailable')};
+   click('[data-focus-key=device-feedback]');click('.fb-device');click('.fb-types button');
+   type('.fb-description textarea','设备状态未刷新');click('.fb-footer .primary');
+ })()`);
+ await until(client,"!!one('.fb-confirm[open]')");
+ await test("click('.fb-confirm .primary')");
+ await until(client,"one('.fb-confirm .fb-error').textContent.includes('无法获取')");
+ assert.ok(await test("sent.length===2&&!one('.fb-confirm button').disabled"));
+ await test(`(async()=>{
+   const {api}=await import('/src/api.ts');
+   api.previewFeedback=()=>new Promise(resolve=>{window.finishSnapshot=resolve});
+   click('.fb-confirm .primary');
+ })()`);
+ assert.ok(await test("one('.fb-confirm .primary').disabled&&one('.fb-confirm button').disabled"));
+ await test("feedback.close();finishSnapshot({});");
+ await delay(30);
+ assert.ok(await test("!one('.feedback-dialog')&&!one('.fb-confirm')&&!one('#app').inert&&sent.length===2&&settingsPageErrors.length===0"));
+ console.log('Device feedback passed · responsive layout, focus, hover, filters, drafts, local redaction, privacy, confirmation, cancellation, idempotent retry, teardown');
 }finally{client.close();}
