@@ -2,39 +2,34 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {createRoot} from 'react-dom/client';
 import ThemeToggle from '../app/theme-toggle';
 import {setSiteTheme,SITE_THEME_KEY} from '../app/site-theme';
+import FeedbackPublic from './feedback-public';
 import './style.css';
-
-const admin=location.pathname.startsWith('/feedback/admin');
-const en=!admin&&new URLSearchParams(location.search).get('lang')==='en';
-const t=(cn:string,english:string)=>en?english:cn;
-document.documentElement.lang=en?'en':'zh-CN';
-document.title=t('设备问题反馈','Device feedback')+' · 米家 Desktop';
 try{
  const value=localStorage.getItem(SITE_THEME_KEY);
  setSiteTheme(value==='light'||value==='dark'?value:'system');
 }catch{setSiteTheme('system');}
-const categories:Record<string,string>={connection:t('连接异常','Connection'),function:t('功能异常','Malfunction'),
- missing:t('功能缺失','Missing feature'),other:t('其他','Other')};
+const categories:Record<string,string> = {connection:'连接异常',function:'功能异常',missing:'功能缺失',other:'其他'};
 const published=['confirmed','processing','resolved','unsupported'];
-const statuses:Record<string,string>={pending:'待审核',confirmed:t('已确认','Confirmed'),processing:t('处理中','In progress'),
- resolved:t('已解决','Resolved'),unsupported:t('暂不支持','Unsupported'),duplicate:'重复反馈',rejected:'未采纳'};
-const date=(seconds:number)=>new Date(seconds*1000).toLocaleDateString(en?'en-GB':'zh-CN');
+const statuses:Record<string,string>={pending:'待审核',confirmed:'已确认',processing:'处理中',
+ resolved:'已解决',unsupported:'暂不支持',duplicate:'重复反馈',rejected:'未采纳'};
+const date=(seconds:number)=>new Date(seconds*1000).toLocaleDateString('zh-CN');
 interface Item {
  number:string;model:string;product:string;summary:string;category:string;status:string;reply:string;version:string;
  created:number;updated:number;published:number;duplicateOf:string;revision:number;
  history:{updated:number;status:string;version:string}[];
  notes?:string;description?:string;snapshot?:unknown;images?:string[];
+ publicImages?:{slot:number;image:string}[];
 }
 let csrf='';
 async function api<T>(path:string,method='GET',data?:unknown,signal?:AbortSignal):Promise<T>{
- const result=await fetch('/api/feedback/v1/'+(admin?'admin/':'public/')+path,{
-  method,body:data===undefined?undefined:JSON.stringify(data),signal:signal??AbortSignal.timeout(25000),
+ const result=await fetch('/api/feedback/v1/admin/'+path,{
+  method,body:data===undefined?undefined:JSON.stringify(data),signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(25000)]) : AbortSignal.timeout(25000),
   headers:method==='GET'?{}:{'Content-Type':'application/json','X-CSRF-Token':csrf},
-  cache:'no-store',credentials:admin?'same-origin':'omit',redirect:'error'
+  cache:'no-store',credentials:'same-origin',redirect:'error'
  });
  if(!result.ok){
-  if(admin&&result.status===401&&csrf){csrf='';location.reload();}
-  throw Error(({401:'密码错误',409:'记录已更新，请重新打开',422:'请检查公开内容、合并编号和敏感信息',429:'请求过于频繁，请稍后重试'} as Record<number,string>)[result.status]??t('暂时无法加载，请重试。','Unable to load. Please try again.'));
+  if(result.status===401&&csrf){csrf='';location.reload();}
+  throw Error(({401:'密码错误',409:'记录已更新，请重新打开',422:'请检查公开内容、合并编号和敏感信息',429:'请求过于频繁，请稍后重试'} as Record<number,string>)[result.status]??'暂时无法加载，请重试。');
  }
  return result.json();
 }
@@ -55,8 +50,8 @@ function History({item}:{item:Item}){
  return <article className="card stack"><div className="meta"><span className={'badge '+item.status}>{statuses[item.status]}</span>
   {categories[item.category]} · {item.model} · #{item.number}</div>
   <h2>{item.product||item.model}</h2><p>{item.summary}</p>
-  {item.reply&&<div className="reply"><b>{t('处理回复','Maintainer reply')}</b><p>{item.reply}</p></div>}
-  {item.history.length>0&&<><h3>{t('处理进度','Progress')}</h3>
+  {item.reply&&<div className="reply"><b>处理回复</b><p>{item.reply}</p></div>}
+  {item.history.length>0&&<><h3>处理进度</h3>
    <ol>{item.history.map((entry,i)=><li key={i}>{date(entry.updated)} · {statuses[entry.status]} {entry.version&&'v'+entry.version}</li>)}</ol></>}
  </article>;
 }
@@ -103,32 +98,52 @@ function DiagnosticSummary({data:d}:{data:Brief}){
 function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
  const [status,set]=useState(item.status),[error,fail]=useState(''),[busy,setBusy]=useState(false);
  const [search,query]=useState(''),[copy,setCopy]=useState('');
+ const [selected, setSelected] = useState(() => new Set(item.publicImages?.map(image => image.slot)));
+ const shots = new Map(item.publicImages?.map(image => [image.slot, image.image]));
+ item.images?.forEach((image, slot) => shots.set(slot, image));
  const raw=JSON.stringify(item.snapshot,null,2)??'';
  const isPublic=published.includes(status);
  async function save(e:FormEvent<HTMLFormElement>){
   e.preventDefault();
   const form=new FormData(e.currentTarget);
-  if(form.has('published')&&!confirm('确认公开产品名、型号、分类、摘要、回复、进度和版本？请再次核对隐私。'))return;
+  if (form.has('published')) {
+   const message = selected.size
+    ? '确认发布正文和 ' + selected.size + ' 张截图？请核对图中可见的个人信息。'
+    : '确认发布这条反馈？';
+   if (!confirm(message)) return;
+  }
   setBusy(true);
   try{
    await api('reports/'+item.number,'PATCH',{
     product:form.get('product'),summary:form.get('summary'),reply:form.get('reply'),version:form.get('version'),
-    notes:form.get('notes')??'',duplicateOf:form.get('duplicateOf')??'',status,published:form.has('published'),revision:item.revision
+    notes:form.get('notes')??'',duplicateOf:form.get('duplicateOf')??'',status,published:form.has('published'),
+    revision:item.revision,publicImageIndices:[...selected].sort((a,b) => a-b)
    });
    refresh();
   }catch(err){fail((err as Error).message);}finally{setBusy(false);}
  }
  async function remove(privateOnly:boolean){
-  if(!confirm(privateOnly?'永久删除该条原文、截图、参数和内部备注？':'永久删除整条反馈及其公开记录？'))return;
+  if(!confirm(privateOnly?'永久删除原文、原始截图、参数和内部备注？已审核图片将保留。':'永久删除整条反馈及其公开记录？'))return;
   setBusy(true);
   try{await api('reports/'+item.number+'?private='+privateOnly,'DELETE',{});privateOnly?refresh():back();}
   catch(err){fail((err as Error).message);}finally{setBusy(false);}
  }
  return <>
  <section className="card stack"><h2>原始反馈 · 仅管理员可见</h2>
-  {item.snapshot?<><p>{item.description}</p><div className="images">{item.images?.map((s,i)=>
-   <details key={i}><summary>截图 {i+1}</summary><img src={'data:image/jpeg;base64,'+s} alt={'截图 '+(i+1)}/></details>)}</div>
-   <DiagnosticSummary data={item.snapshot as Brief}/>
+  {item.description && <p>{item.description}</p>}
+  {!!shots.size && <div className="review-images">{[...shots].sort(([a],[b]) => a-b).map(([slot,image]) =>
+   <div className="review-image" key={slot}>
+    <details><summary>截图 {slot+1}</summary>
+      <img src={'data:image/jpeg;base64,'+image} alt={'截图 '+(slot+1)}/>
+    </details>
+    <label><input type="checkbox" checked={selected.has(slot)} disabled={busy} onChange={event => {
+     const next = new Set(selected);
+     if (event.target.checked) next.add(slot);
+     else next.delete(slot);
+     setSelected(next);
+    }}/> 允许随公开详情展示</label>
+   </div>)}</div>}
+  {item.snapshot?<><DiagnosticSummary data={item.snapshot as Brief}/>
    <div className="bar"><input type="search" placeholder="筛选参数行" aria-label="筛选参数行" value={search} onChange={e=>query(e.target.value)}/>
     <button onClick={async()=>{try{await navigator.clipboard.writeText(raw);setCopy('已复制');}catch{setCopy('请手动复制');}}}>{copy||'复制 JSON'}</button></div>
     <pre>{search?raw.split('\n').filter(line=>line.toLowerCase().includes(search.toLowerCase())).join('\n')||'无匹配参数':raw}</pre>
@@ -140,7 +155,7 @@ function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
   {item.snapshot!==undefined&&<label>内部备注<textarea name="notes" maxLength={2000} defaultValue={item.notes}/></label>}
   <h3>公开信息</h3>
   <label>产品名称<input name="product" maxLength={80} defaultValue={item.product}/></label>
-  <label>问题摘要<textarea name="summary" maxLength={240} defaultValue={item.summary}/></label>
+  <label>公开正文<textarea name="summary" maxLength={500} defaultValue={item.summary}/></label>
   <label>处理回复<textarea name="reply" maxLength={1200} defaultValue={item.reply}/></label>
   <label>修复版本<input name="version" placeholder="例如 0.1.6" defaultValue={item.version}/></label>
   {isPublic&&<label><input name="published" type="checkbox" defaultChecked={!!item.published}/> 在官网公开</label>}
@@ -150,58 +165,112 @@ function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
  </form></>;
 }
 const options=(values:Record<string,string>)=>Object.entries(values).map(([id,s])=><option key={id} value={id}>{s}</option>);
-function App(){
- const [auth,setAuth]=useState<boolean|null>(admin?null:true);
- const [q,query]=useState(''),[category,group]=useState(''),[status,filter]=useState(''),[page,setPage]=useState(1);
- const [data,setData]=useState<{items:Item[];total:number}>(),[id,select]=useState(location.hash.slice(1));
- const [item,setItem]=useState<Item>(),[error,fail]=useState(''),[seq,bump]=useState(0);
- const refresh=()=>bump(n=>n+1);
- useEffect(()=>{
-  if(admin)api<{csrf:string}>('session').then(r=>{csrf=r.csrf;setAuth(true);}).catch(()=>setAuth(false));
-  const update=()=>{select(location.hash.slice(1));window.scrollTo(0,0);};
+
+function FeedbackAdmin() {
+ const [auth,setAuth] = useState<boolean|null>(null);
+ const [q,query] = useState('');
+ const [category,setCategory] = useState('');
+ const [status,setStatus] = useState('');
+ const [page,setPage] = useState(1);
+ const [id,setId] = useState(location.hash.slice(1));
+ const [data,setData] = useState<{items:Item[];total:number;counts?:Record<string,number>}>();
+ const [item,setItem] = useState<Item>();
+ const [error,fail] = useState('');
+ const [sequence,setSequence] = useState(0);
+ const refresh = () => setSequence(n => n+1);
+ const back = () => { location.hash = ''; };
+
+ useEffect(() => {
+  api<{csrf:string}>('session').then(result => { csrf = result.csrf; setAuth(true); }).catch(() => setAuth(false));
+  const update = () => { setId(location.hash.slice(1)); window.scrollTo(0,0); };
   window.addEventListener('hashchange',update);
-  return ()=>window.removeEventListener('hashchange',update);
- },[]);
- useEffect(()=>{
-  if(!auth)return;
-  const abort=new AbortController();
-  fail('');setItem(undefined);setData(undefined);
-  const timer=setTimeout(()=>{
-   const load=id?api<Item>('reports/'+encodeURIComponent(id),'GET',undefined,abort.signal).then(setItem)
-    :api<{items:Item[];total:number}>('reports?'+new URLSearchParams({q,category,status,page:String(page)}),'GET',undefined,abort.signal).then(setData);
-   load.catch(err=>{if(!abort.signal.aborted)fail(err.message);});
+  return () => window.removeEventListener('hashchange',update);
+ }, []);
+
+ useEffect(() => {
+  if (!auth) return;
+  const abort = new AbortController();
+  fail('');
+  setItem(undefined);
+  setData(undefined);
+  const timer = setTimeout(async () => {
+   try {
+    if (id) {
+     const detail = await api<Item>('reports/'+encodeURIComponent(id),'GET',undefined,abort.signal);
+     if (!abort.signal.aborted) setItem(detail);
+    } else {
+     const parameters = new URLSearchParams({q,category,status,page:String(page)});
+     const result = await api<NonNullable<typeof data>>('reports?'+parameters,'GET',undefined,abort.signal);
+     if (abort.signal.aborted) return;
+     if (page > 1 && (page-1)*20 >= result.total) setPage(Math.max(1,Math.ceil(result.total/20)));
+     else setData(result);
+    }
+   } catch(err) {
+    if (!abort.signal.aborted) fail((err as Error).message);
+   }
   },q&&!id?200:0);
-  return ()=>{clearTimeout(timer);abort.abort();};
- },[auth,id,q,category,status,page,seq]);
- const back=()=>{location.hash='';};
- return <><header><nav><a href={en?'/en/':'/'} className="logo"><img src="/app-icon.png" width="32" height="32" alt=""/>米家 Desktop</a>
-  {!admin&&<a href={(en?'?lang=zh':'?lang=en')+location.hash}>{en?'简体中文':'English'}</a>}
-  <ThemeToggle locale={en?'en':'zh-CN'}/>
-  {admin&&auth&&<button onClick={async()=>{try{await api('session','DELETE',{});location.replace('/feedback/admin/');}catch{fail('退出失败，请重试');}}}>退出</button>}</nav></header>
- <main>{auth===false?<Login ready={()=>setAuth(true)}/>:auth&&
-  <>{id?<button onClick={back}>← {t('全部反馈','All feedback')}</button>:<>
-  <div className="intro"><span>{admin?'站点管理':t('米家 Desktop 支持','MiJia Desktop support')}</span>
-   <h1>{admin?'反馈管理':t('设备问题反馈','Device feedback')}</h1>
-   <p>{admin?'原始资料仅供审核，保留不超过 90 天。':t('在客户端「设置 → 关于 → 问题反馈」提交设备问题。这里仅展示审核后公开的摘要和处理进度。',
-   'Submit an issue in the desktop app under Settings → About → Feedback. Only reviewed summaries and progress appear here.')}</p></div>
-  <div className="bar filters">
-   <input type="search" value={q} placeholder={t('搜索产品、型号或反馈编号','Search product, model or report number')} aria-label={t('搜索反馈','Search reports')} onChange={e=>{query(e.target.value);setPage(1);}}/>
-   <select value={category} aria-label={t('问题类型','Category')} onChange={e=>{group(e.target.value);setPage(1);}}><option value="">{t('全部类型','All categories')}</option>{options(categories)}</select>
-   <select value={status} aria-label={t('处理状态','Status')} onChange={e=>{filter(e.target.value);setPage(1);}}><option value="">{t('全部状态','All statuses')}</option>{options(Object.fromEntries(Object.entries(statuses).filter(([k])=>admin||published.includes(k))))}</select>
-  </div></>}
-  {error?<div role="alert">{error} <button onClick={refresh}>{t('重试','Retry')}</button></div>:id?
-   item&&item.number===id?<><History item={item}/>{admin&&<Review item={item} refresh={refresh} back={back}/>}</>:<Loading/>:
-   data?<><div className="meta">{t('共 '+data.total+' 条反馈',data.total+' reports')}</div>
-    {data.items.map(row=><a key={row.number} href={'#'+row.number} className="card result">
-     <div><h3>{row.product||row.model}</h3><p>{row.summary||categories[row.category]}</p>
-     <div className="meta">{row.model} · {categories[row.category]} · {date(row.updated)} · #{row.number} {row.version&&'· v'+row.version}</div></div>
-     <aside><span className={'badge '+row.status}>{statuses[row.status]}</span>{admin&&<small>{row.published?'已公开':'未公开'}</small>}</aside>
-    </a>)}
-    {!data.total&&<div className="card empty"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M10 6h28q4 0 4 4v21q0 4-4 4H23L12 43v-8h-2q-4 0-4-4V10q0-4 4-4Z"/><path d="M15 16h18m-18 8h12"/></svg>
-     <h3>{q||category||status?t('暂无匹配结果','No matching reports'):t('暂无反馈','No reports yet')}</h3></div>}
-    {data.total>20&&<div className="bar"><button disabled={page<=1} onClick={()=>setPage(page-1)}>{t('上一页','Previous')}</button>{page} / {Math.ceil(data.total/20)}
-      <button disabled={page*20>=data.total} onClick={()=>setPage(page+1)}>{t('下一页','Next')}</button></div>}</>:<Loading/>}
-  </>}</main></>;
+  return () => {clearTimeout(timer);abort.abort();};
+ },[auth,id,q,category,status,page,sequence]);
+
+ async function logout(){
+  try {
+   await api('session','DELETE',{});
+   location.replace('/feedback/admin/');
+  } catch {
+   fail('退出失败，请重试');
+  }
+ }
+
+ const loading = <p role="status">加载中…</p>;
+ return <div className="feedback-admin">
+  <header className="site-header"><nav className="feedback-shell nav-shell">
+   <a href="/" className="logo"><img src="/app-icon.png" width="30" height="30" alt=""/>米家 Desktop</a>
+   <ThemeToggle/>
+   {auth&&<button type="button" onClick={logout}>退出</button>}
+  </nav></header>
+  <main className="feedback-shell admin-main">
+   {auth===false ? <Login ready={() => setAuth(true)}/> : auth===null ? loading : <>
+    {id ? <button className="back-link" type="button" onClick={back}>← 全部反馈</button> : <>
+     <h1>反馈管理</h1>
+     <div className="bar filters">
+      <input type="search" value={q} maxLength={100} placeholder="搜索产品、型号或编号" aria-label="搜索反馈"
+       onChange={e => {query(e.target.value);setPage(1);}}/>
+      <select value={category} aria-label="问题类型" onChange={e => {setCategory(e.target.value);setPage(1);}}>
+       <option value="">全部类型</option>{options(categories)}
+      </select>
+      <select value={status} aria-label="处理状态" onChange={e => {setStatus(e.target.value);setPage(1);}}>
+       <option value="">全部状态{data?.counts ? ' ('+data.counts.all+')' : ''}</option>
+       {Object.entries(statuses).map(([value,label]) => <option key={value} value={value}>
+        {label}{data?.counts ? ' ('+(data.counts[value]??0)+')' : ''}
+       </option>)}
+      </select>
+     </div>
+    </>}
+    {error ? <div role="alert">{error} <button onClick={refresh}>重试</button></div> : id
+     ? item?.number===id ? <><History item={item}/><Review key={item.number+':'+item.revision}
+       item={item} refresh={refresh} back={back}/></> : loading
+     : data ? <>
+      {data.items.map(row => <a key={row.number} href={'#'+row.number} className="card result">
+       <div><h2>{row.product||row.model}</h2><p>{row.summary||categories[row.category]}</p>
+        <div className="meta">{row.model} · {categories[row.category]} · {date(row.updated)} · #{row.number}
+         {row.version&&' · v'+row.version}</div>
+       </div>
+       <aside><span className={'badge '+row.status}>{statuses[row.status]}</span><small>{row.published?'已公开':'未公开'}</small></aside>
+      </a>)}
+      {!data.items.length&&<p className="card empty">暂无匹配结果</p>}
+      {data.total>20&&<div className="bar">
+       <button disabled={page<=1} onClick={()=>setPage(page-1)}>上一页</button>
+       {page} / {Math.ceil(data.total/20)}
+       <button disabled={page*20>=data.total} onClick={()=>setPage(page+1)}>下一页</button>
+      </div>}
+     </> : loading}
+   </>}
+  </main>
+ </div>;
 }
-function Loading(){return <p role="status">{t('加载中…','Loading…')}</p>;}
-createRoot(document.getElementById('root')!).render(<App/>);
+
+const adminRoute = /^\/feedback\/admin(?:\/|$)/.test(location.pathname);
+const english = !adminRoute && new URLSearchParams(location.search).get('lang') === 'en';
+document.documentElement.lang = english ? 'en' : 'zh-CN';
+document.title = (adminRoute ? '反馈管理' : english ? 'Device feedback' : '设备问题反馈') + ' · 米家 Desktop';
+createRoot(document.getElementById('root')!).render(adminRoute ? <FeedbackAdmin/> : <FeedbackPublic/>);

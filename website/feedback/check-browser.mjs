@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {access, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {connect, delay, pages, until} from '../../scripts/perf/cdp.mjs';
+import rules from './device-icons.json' with {type: 'json'};
+
+const base = new URL('./', import.meta.url);
+const reports = [];
+const extra = [];
+const time = Date.UTC(2026, 11, 12) / 1000;
+const rows = [
+  ['chuangmi.camera.046c04', '小米智能摄像机 云台版 SE+', '切换清晰度后，直播画面偶发黑屏', 'function', 'processing', undefined],
+  ['yeelink.light.dnlight2', 'Yeelight LED 筒灯', '调节亮度后，首页卡片仍短暂显示旧值', 'function', 'resolved', undefined],
+  ['zhimi.airp.mp4a', '米家空气净化器 4', '设备实际在线，但列表刷新后偶发显示离线', 'connection', 'confirmed', undefined],
+  ['dmaker.fan.p5', '米家直流变频落地扇 1X', '希望在电脑端直接设定左右摆风角度', 'missing', 'unsupported', undefined],
+];
+
+function row(index, [model, product, summary, category, status, deviceIcon]) {
+  const created = time - index * 172800;
+  return {
+    number: (index + 1).toString(16).toUpperCase().padStart(12, 'A'),
+    model, product, summary, category, status, deviceIcon,
+    created, updated: created + 172800, replyUpdated: created + 172800,
+    reply: index === 1 ? '已修复首页卡片亮度显示滞后的问题。' : '',
+    history: [0, 1, 2, 3].map((step) => ({
+      status: ['confirmed', 'processing', status, status][step],
+      updated: created + step * 3600,
+      version: '8.99.99',
+    })),
+    version: '8.99.99',
+  };
+}
+
+reports.push(...rows.map((fields, n) => row(n, fields)));
+extra.push(...rules.icons.map((kind, n) => row(n + 4, [
+  'demo.' + kind + '.fixture', kind, '设备图标示例', 'other', 'confirmed', kind,
+])));
+const privateSnapshots = Object.fromEntries(await Promise.all(['curtain', 'outlet', 'camera'].map(async name =>
+  [name, JSON.parse(await readFile(new URL('fixtures/' + name + '.json', base), 'utf8'))]
+)));
+let shots = [];
+let dataset = reports;
+let count = 2;
+let authorized = false;
+let approved = [];
+let lastReview;
+let privateOnly = false;
+let published = true;
+let serverError;
+
+const server = createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const pathname = url.pathname;
+    const json = (data, status = 200) => {
+      response.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
+      response.end(JSON.stringify(data));
+    };
+    if (pathname === '/api/feedback/v1/admin/session') {
+      if (request.method === 'POST') authorized = true;
+      return authorized ? json({csrf: 'fixture'}) : json({}, 401);
+    }
+    const match = pathname.match(/^\/api\/feedback\/v1\/(public|admin)\/reports(?:\/([A-F0-9]{12}))?$/);
+    if (match) {
+      const admin = match[1] === 'admin';
+      if (admin && !authorized) return json({}, 401);
+      if (match[2]) {
+        const report = [...reports, ...extra].find(item => item.number === match[2]);
+        if (!report || (!admin && !published)) return json({}, 404);
+        if (request.method === 'PATCH') {
+          assert.equal(request.headers['x-csrf-token'], 'fixture');
+          let body = '';
+          for await (const chunk of request) body += chunk;
+          lastReview = JSON.parse(body);
+          approved = lastReview.publicImageIndices;
+          published = lastReview.published;
+          return json({ok: true});
+        }
+        if (request.method === 'DELETE') {
+          privateOnly = url.searchParams.get('private') === 'true';
+          return json({ok: true});
+        }
+        const images = report === reports[1] ? shots.slice(0, count) : [];
+        if (!admin) return json({...report, images: privateOnly ? approved.map(slot => shots[slot]) : images});
+        const snapshot = [privateSnapshots.curtain, privateSnapshots.outlet, privateSnapshots.camera,
+          {schemaVersion: 1, model: 'vendor.sensor.v1', online: true, services: []}][reports.indexOf(report)];
+        return json({...report, revision: 0, published: Number(published), duplicateOf: '',
+          ...(privateOnly ? {} : {description: '私有测试原文', snapshot, images: shots, notes: ''}),
+          publicImages: approved.map(slot => ({slot, image: shots[slot]})),
+        });
+      }
+      const q = url.searchParams.get('q')?.toLowerCase();
+      const category = url.searchParams.get('category');
+      const status = url.searchParams.get('status');
+      const matches = dataset.filter(item => (!q || [item.product, item.model, item.summary, item.number]
+        .some(text => text.toLowerCase().includes(q))) && (!category || item.category === category));
+      const counts = {all: matches.length, processing: 0, confirmed: 0, resolved: 0, unsupported: 0};
+      for (const item of matches) counts[item.status] += 1;
+      const items = status ? matches.filter(item => item.status === status) : matches;
+      const offset = (Number(url.searchParams.get('page') ?? 1) - 1) * 20;
+      return json({items: items.slice(offset, offset + 20), total: items.length, counts});
+    }
+    if (pathname === '/app-icon.png') {
+      response.setHeader('Content-Type', 'image/png');
+      return response.end(await readFile(new URL('../public/app-icon.png', base)));
+    }
+    if (/^\/feedback\/(?:admin\/|assets\/[a-zA-Z0-9_-]+\.(css|js))?$/.test(pathname)) {
+      const name = pathname.slice(10) + (pathname.endsWith('/') ? 'index.html' : '');
+      response.setHeader('Content-Type', pathname.endsWith('/') ? 'text/html; charset=utf-8'
+        : pathname.endsWith('.js') ? 'text/javascript' : 'text/css');
+      response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'");
+      return response.end(await readFile(new URL('dist/' + name, base)));
+    }
+    response.writeHead(404).end();
+  } catch (err) {
+    serverError = err;
+    response.writeHead(500).end();
+  }
+});
+
+const browsers = [
+  process.env.FEEDBACK_CHROME,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+].filter(Boolean);
+let browser;
+for (const app of browsers) {
+  try { await access(app); browser = app; break; } catch {}
+}
+assert.ok(browser, 'Set FEEDBACK_CHROME to the Chromium executable');
+const output = process.env.FEEDBACK_SCREENSHOTS ? resolve(process.env.FEEDBACK_SCREENSHOTS) : undefined;
+if (output) await mkdir(output, {recursive: true});
+const profile = await mkdtemp(join(tmpdir(), 'feedback-v3-chromium-'));
+const child = spawn(browser, ['--headless=new', '--remote-debugging-port=0', '--disable-background-networking',
+  '--disable-component-update', '--no-first-run', '--no-default-browser-check',
+  '--user-data-dir=' + profile, 'about:blank'], {windowsHide: true, stdio: 'ignore'});
+let client;
+try {
+  const portFile = join(profile, 'DevToolsActivePort');
+  for (let retry = 0; retry < 100 && !client; retry++) {
+    try {
+      const port = Number((await readFile(portFile, 'utf8')).split('\n')[0]);
+      client = await connect((await pages(port))[0]);
+    } catch {
+      await delay(100);
+    }
+  }
+  assert.ok(client, 'Chromium did not expose a test page');
+  const {call, evaluate} = client;
+  await call('Page.enable');
+  await call('Network.enable');
+  await call('Network.setBlockedURLs', {urls: ['https://*']});
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const open = (path = '') => call('Page.navigate', {url: origin + '/feedback/' + path});
+  const wait = expr => until(client, 'Boolean(' + expr + ')', 70);
+  const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const type = (selector, value) => evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el,${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  const viewport = (width, height) => call('Emulation.setDeviceMetricsOverride', {
+    width, height, deviceScaleFactor: 1, mobile: false,
+  });
+  const screenshot = async name => {
+    if (!output) return;
+    await evaluate('document.fonts.ready.then(() => true)');
+    const {data} = await call('Page.captureScreenshot', {format: 'png'});
+    await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
+  };
+
+  shots = await evaluate(`Array.from({length:3}, (_,i) => {
+    const c=document.createElement('canvas'),ctx=c.getContext('2d');
+    c.width=640;c.height=400;
+    ctx.fillStyle=['#eef3fc','#e2eafe','#e2f3ec'][i];ctx.fillRect(0,0,640,400);
+    ctx.fillStyle='#ffffff';ctx.beginPath();ctx.roundRect(42,42,556,316,20);ctx.fill();
+    ctx.fillStyle='#28364f';ctx.font='600 28px system-ui';ctx.fillText('Yeelight LED',75,103);
+    ctx.fillStyle='#eff3fa';ctx.beginPath();ctx.roundRect(75,145,490,140,12);ctx.fill();
+    ctx.fillStyle='#28364f';ctx.font='20px system-ui';ctx.fillText('Brightness',97,190);
+    ctx.fillText(['30%','85%','100%'][i],460,190);
+    ctx.fillStyle='#ffd273';ctx.beginPath();ctx.roundRect(97,221,130+i*112,25,12);ctx.fill();
+    ctx.fillStyle='#94a4ba';ctx.font='16px system-ui';ctx.fillText('Offline test screenshot',75,329);
+    return c.toDataURL('image/jpeg',0.88).split(',')[1];
+  })`);
+
+  await viewport(1280, 822);
+  await open();
+  await wait('document.querySelectorAll(".report-row").length===4');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".site-links a")].map(a=>a.getAttribute("href"))'),
+    ['/', '/#features', '/demo/', '/feedback/']);
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".report-row [data-device-icon]")].map(el=>el.dataset.deviceIcon)'),
+    ['camera', 'light', 'air-purifier', 'fan']);
+  assert.ok(await evaluate('!document.body.innerText.includes("8.99.99")'));
+  await screenshot('01-public-light');
+  await click('.status-tabs .resolved');
+  await wait('document.querySelectorAll(".report-row").length===1 && document.querySelector(".status-tabs .all .status-count").textContent==="4"');
+  await click('.status-tabs .all');
+  await wait('document.querySelectorAll(".report-row").length===4');
+  await click('.theme-toggle');
+  await click('.category-tabs button:nth-child(3)');
+  await wait('document.querySelectorAll(".report-row").length===2 && document.querySelector(".status-count").textContent==="2"');
+  assert.equal(await evaluate('document.documentElement.dataset.siteTheme'), 'dark');
+  await screenshot('02-public-dark-filtered');
+  await type('.feedback-search input', 'NO-MATCH');
+  await wait('document.querySelector(".feedback-empty")?.textContent.includes("暂无匹配结果")');
+  dataset = [];
+  await open('?empty=1');
+  await wait('document.querySelector(".feedback-empty")?.textContent.includes("暂无公开反馈")');
+  await click('.theme-toggle');
+  await screenshot('03-empty');
+  dataset = reports;
+
+  await open('?detail=1');
+  await wait('document.querySelectorAll(".report-row").length===4');
+  await click('.category-tabs button:nth-child(3)');
+  await wait('document.querySelectorAll(".report-row").length===2');
+  await click('a[href="#' + reports[1].number + '"]');
+  await wait('document.querySelectorAll(".screenshot-grid button").length===2');
+  assert.ok(await evaluate('!document.body.innerText.includes("8.99.99") && document.querySelectorAll(".feedback-progress li").length===3'));
+  await screenshot('04-detail');
+  assert.equal(await evaluate('document.querySelector(".language-link").getAttribute("href")'),
+    '/feedback/?lang=en#' + reports[1].number);
+  await click('.screenshot-grid button');
+  await wait('document.querySelector(".feedback-lightbox").open');
+  await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
+  await wait('document.querySelector(".lightbox-bar span").textContent==="2 / 2"');
+  await screenshot('05-lightbox');
+  await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+  await wait('!document.querySelector(".feedback-lightbox").open && document.activeElement.matches(".screenshot-grid button")');
+  await click('.back-link');
+  await wait('document.querySelectorAll(".report-row").length===2 && document.activeElement.matches(".report-row")');
+  for (const size of [0, 1, 3]) {
+    count = size;
+    await open('?shots=' + size + '#' + reports[1].number);
+    await wait('document.querySelector(".detail-body p") && document.querySelectorAll(".screenshot-grid button").length===' + size);
+  }
+  await open('?#' + reports[0].number);
+  await wait('document.querySelector(".feedback-progress") && !document.querySelector(".detail-reply")');
+  await screenshot('09-detail-no-image');
+
+  for (const width of [390, 320, 640, 641, 768]) {
+    await viewport(width, 855);
+    await open('?lang=' + (width === 390 ? 'zh' : 'en') + '&width=' + width);
+    await wait('document.querySelectorAll(".report-row").length===4');
+    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+    if (width === 390) {
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".site-links")).display'), 'none');
+      assert.ok(await evaluate('document.querySelector(".compact-category").getBoundingClientRect().width>0'));
+      await screenshot('06-mobile-390');
+    }
+    if (width === 641) assert.deepEqual(
+      await evaluate('[...document.querySelectorAll(".site-links a")].map(a=>a.getAttribute("href"))'),
+      ['/en/', '/en/#features', '/demo/', '/feedback/?lang=en']);
+  }
+  await viewport(1280, 900);
+  dataset = extra;
+  await open('?icons=1');
+  await wait('document.querySelectorAll(".report-row [data-device-icon]").length===20');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".report-row [data-device-icon]")].map(el=>el.dataset.deviceIcon).sort()'),
+    [...rules.icons].sort());
+  for (const theme of ['light', 'dark']) {
+    if (theme === 'dark') await click('.theme-toggle');
+    if (output) {
+      await evaluate(`(() => {
+        const section = document.createElement('section');
+        section.className = 'feedback-panel';
+        const layout = document.createElement('div');
+        Object.assign(layout.style,{display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:'18px',padding:'24px'});
+        for (const original of document.querySelectorAll('.report-row [data-device-icon]')) {
+          const swatch=document.createElement('div');
+          Object.assign(swatch.style,{display:'grid',justifyItems:'center',gap:'8px'});
+          const label=document.createElement('code');label.textContent=original.dataset.deviceIcon;
+          swatch.append(original.cloneNode(true),label);layout.append(swatch);
+        }
+        section.append(layout);document.querySelector('.feedback-main').replaceChildren(section);
+      })()`);
+      await screenshot('07-icons-' + theme);
+      await open('?icons=' + theme);
+      await wait('document.querySelectorAll(".report-row").length===20');
+    }
+  }
+  await click('.theme-toggle');
+  await open('admin/#' + reports[0].number);
+  await wait('document.querySelector("input[name=password]")');
+  await type('input[name=password]', 'offline-demo');
+  await click('.login .primary');
+  await wait('document.querySelector(".diagnostic-summary")?.textContent.includes("lumi.curtain.acn006")');
+  await type('.admin-main input[type=search]', 'target-position');
+  await wait('document.querySelector("pre").textContent.includes("target-position") && !document.querySelector("pre").textContent.includes("current-position")');
+  await evaluate(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+    writeText:async text=>{window.fixtureCopy=text;}
+  }}) && true`);
+  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='复制 JSON').click()`);
+  await wait('window.fixtureCopy?.includes("current-position")');
+  assert.deepEqual(await evaluate('JSON.parse(window.fixtureCopy)'), privateSnapshots.curtain);
+  for (const [index, expected] of [[2, 'cloudPlaylist'], [3, 'vendor.sensor.v1']]) {
+    await open('admin/#' + reports[index].number);
+    await wait('document.querySelector(".diagnostic-summary")?.textContent.includes(' + JSON.stringify(expected) + ')');
+  }
+
+  await open('admin/#' + reports[1].number);
+  await wait('document.querySelectorAll(".review-image").length===3');
+  assert.ok(await evaluate('![...document.querySelectorAll(".review-images input")].some(el=>el.checked)'));
+  await evaluate('window.confirm = () => true');
+  await click('.review-image:first-child input');
+  await click('form .primary');
+  await wait('document.querySelector(".review-image input")?.checked && !document.querySelector("form .primary").disabled');
+  assert.deepEqual(lastReview.publicImageIndices, [0]);
+  await click('.review-image summary');
+  await evaluate('document.querySelector(".review-images").scrollIntoView()');
+  await screenshot('08-admin-review');
+  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='清除原始资料').click()`);
+  await wait('document.querySelectorAll(".review-image").length===1 && !document.querySelector(".diagnostic-summary")');
+  await click('.review-image input');
+  await click('form .primary');
+  await wait('!document.querySelector(".review-image")');
+  assert.deepEqual(lastReview.publicImageIndices, []);
+  assert.equal(serverError, undefined);
+  console.log('Feedback V3 browser checks passed using loopback fixtures.');
+} finally {
+  client?.close();
+  if (child.exitCode === null) {
+    await new Promise(done => {
+      child.once('exit', done);
+      child.kill();
+    });
+  }
+  server.closeAllConnections();
+  await new Promise(done => server.close(done));
+  await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 300}).catch(error => {
+    console.warn('Temporary Chromium profile cleanup:', error.code);
+  });
+}

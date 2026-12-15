@@ -156,14 +156,22 @@ class Report(Record):
 class Edit(Record):
     status: Status
     product: str = Field(max_length=80)
-    summary: str = Field(max_length=240)
+    summary: str = Field(max_length=500)
     reply: str = Field(max_length=1200)
     version: str = Field(pattern=r"^(\d{1,4}\.\d{1,4}\.\d{1,4})?$")
     notes: str = Field(max_length=2000)
     duplicateOf: str = Field(pattern=r"^([A-F0-9]{12})?$")
     published: bool
     revision: int = Field(ge=0)
+    publicImageIndices: list[Annotated[int, Field(ge=0, le=2)]] | None = Field(default=None, max_length=3)
     _check = field_validator("product","summary","reply","notes")(check_text)
+
+    @field_validator("publicImageIndices")
+    @classmethod
+    def unique_public_image_indices(cls, indices):
+        if indices is None or len(set(indices)) != len(indices):
+            raise ValueError("invalid selection")
+        return indices
 
 
 def sanitize(raw):
