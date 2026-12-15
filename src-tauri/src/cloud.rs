@@ -1327,6 +1327,8 @@ impl Cloud {
         let mut values = Vec::new();
         // APK ho4 explicitly admits at most 90 properties per request.
         for batch in params.chunks(batch_size) {
+            #[cfg(feature = "desktop")]
+            if datasource == 2 { crate::state::feedback::note_batch(batch); }
             let result = match self
                 .request(
                     "/miotspec/prop/get",
@@ -1337,6 +1339,8 @@ impl Cloud {
                 Err(error) if partial && error.retryable && error.kind != "protocol" => continue,
                 Err(error) => return Err(error),
             };
+            #[cfg(feature = "desktop")]
+            if datasource == 2 { crate::state::feedback::note_result(batch, &result); }
             values.extend(
                 result
                     .as_array()

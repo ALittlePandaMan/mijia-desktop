@@ -1,3 +1,5 @@
+import {watchCamera} from './feedback-camera';
+import {CameraAttempt} from './camera-diagnostic';
 import {mediaView,setMediaContext} from './media-surface';
 import {CloudVideoSequence} from './cloud-video-sequence';
 import type {api} from './api';
@@ -18,6 +20,7 @@ export class DoorbellPlayer {
  private title=element('h2');private caption=element('p','doorbell-player-caption');private viewport=element('div','doorbell-player-viewport');private video=element('video');
  private overlay=element('div','doorbell-player-overlay');private loading=deviceLoading('云端录像',true);private message=element('p');private retry=button('重试','doorbell-player-retry',()=>{if(this.context&&this.device&&this.event)void this.load(this.context,this.date,this.event);});
  private list=element('div','doorbell-detail-list');private eventsKey='';private sequence=new CloudVideoSequence(this.video,message=>this.failure(message),waiting=>{this.message.textContent=waiting?DECODER_WAITING:'';this.loading.hidden=waiting;this.overlay.hidden=false;});private controls=new CloudVideoControls(this.video,this.viewport,message=>this.page.setAttribute('aria-description',message),async()=>{if(this.context&&this.event)return this.source.saveCloudVideo(this.context,this.date,this.event.id);},this.sequence,message=>this.failure(message));
+ private finishObservation?:()=>void;private attempt=new CameraAttempt();
  private context?:DeviceContext;private device?:Device;private event?:DoorbellEvent;private date='';private key='';private epoch=0;private pending=false;
  constructor(back:()=>void,private source:Pick<typeof api,'cameraCareVideo'|'saveCloudVideo'>){
   const backButton=button('','page-icon-button',back,'back');backButton.setAttribute('aria-label','返回门铃事件');
@@ -33,12 +36,18 @@ export class DoorbellPlayer {
   if(key!==this.key){this.dispose();this.key=key;this.context={...context};this.device=device;this.date=date;this.event=event;void this.load(context,date,event);}
   const listKey=JSON.stringify(events.map(e=>[e.id,e.kind,e.time]));if(listKey!==this.eventsKey){this.eventsKey=listKey;this.list.replaceChildren();for(const item of events){const row=button('','doorbell-detail-event',()=>{if(select)select(item.id);});row.dataset.doorbellEvent=item.id;row.disabled=item.playbackAvailable===false;const stay=item.type.split(':').includes('Stay'),preview=element('span','doorbell-detail-thumbnail'),image=element('img'),badge=element('span','doorbell-detail-playing','播放中');image.alt='';preview.append(image,badge);if(thumbnail)void thumbnail(item.id).then(src=>{if(src&&image.isConnected)image.src=src;});row.append(officialIcon('doorbell:'+(stay?'stay':item.type.split(':').includes('Bell')?'bell':'pass')),element('span','doorbell-detail-copy',element('strong','',item.kind),element('span','',new Date(item.time*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}))),preview);this.list.append(row);}}this.updateControls();return this.stage;
  }
- dispose():void{if(!this.key)return;++this.epoch;this.key='';this.context=undefined;this.event=undefined;mediaView(this.video).pause();this.video.removeAttribute('src');this.video.load();this.sequence.dispose();this.pending=false;this.eventsKey='';this.list.replaceChildren();}
+ dispose():void{if(!this.key)return;this.finishObservation?.();++this.epoch;this.key='';this.context=undefined;this.event=undefined;mediaView(this.video).pause();this.video.removeAttribute('src');this.video.load();this.sequence.dispose();this.pending=false;this.eventsKey='';this.list.replaceChildren();}
  private async load(context:DeviceContext,date:string,event:DoorbellEvent):Promise<void>{
+  this.finishObservation?.();this.attempt.begin();
+  this.finishObservation=watchCamera({target:{...context}},this.attempt);
   const epoch=++this.epoch;this.pending=true;mediaView(this.video).pause();this.sequence.dispose();this.video.removeAttribute('src');this.video.load();mediaView(this.video).muted=true;this.overlay.hidden=false;this.loading.hidden=false;this.message.textContent='';this.retry.hidden=true;this.page.dataset.mediaState='loading';this.updateControls();
   try{const media=await this.source.cameraCareVideo({...context},date,event.id);if(epoch!==this.epoch||!sameContext(context,this.context)){media.close();return;}
+   this.attempt.mark('authenticated');
+   this.video.requestVideoFrameCallback?.((_,frame)=>{
+    if(epoch===this.epoch){this.attempt.mark('firstMedia');this.attempt.rendered(frame.width,frame.height);}
+   });
    mediaView(this.video).playbackRate=1;await this.sequence.load(media,true);if(epoch===this.epoch&&sameContext(context,this.context))this.updateControls();
-  }catch(error){if((error as {name?:string}|null)?.name!=='AbortError'&&epoch===this.epoch)this.failure(normalizeError(error).message);}
+  }catch(error){if((error as {name?:string}|null)?.name!=='AbortError'&&epoch===this.epoch){this.attempt.fail(normalizeError(error));this.failure(normalizeError(error).message);}}
  }
  private failure(message:string):void{this.sequence.dispose();this.pending=false;this.loading.hidden=true;this.message.textContent=message;this.overlay.hidden=false;this.retry.hidden=false;this.page.dataset.mediaState='error';this.updateControls();}
  private updateControls():void{

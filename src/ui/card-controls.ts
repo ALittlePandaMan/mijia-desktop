@@ -1,5 +1,6 @@
 import type {CardControl,HomeCardPresentation,HomeCardStatus,Json} from '../types';
 import {icon} from '../icons';
+import {reportCardLayout} from './card-metrics';
 import {updateCardControls as paint,type CardReading} from '../ui-kit/cards/card-controls';
 export {fitCardControls,cancelCardControls} from '../ui-kit/cards/card-controls';
 
@@ -25,4 +26,5 @@ export function updateCardControls(card:HTMLElement,presentation:HomeCardPresent
  const status=reported?.did===presentation?.did?reported:undefined;
  const readings=new Map(presentation?.controls.filter(control=>control.kind==='reading').map(control=>[control.id,cardReading(control,status)]));
  paint(card,presentation,activate,icon,interactive,id=>readings.get(id));
+ reportCardLayout(card);
 }

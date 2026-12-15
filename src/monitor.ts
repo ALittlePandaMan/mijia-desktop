@@ -33,6 +33,7 @@ export function monitorRetryDelay(error:AppError|undefined,state:string,attempt:
 /** Group ownership survives rendering. Every asynchronous result is scoped to
  * one epoch; a late create is explicitly stopped without touching a newer group. */
 export class MonitorConnection {
+ get viewerId(){return this.id;}
  private epoch=0;private context?:MonitorContext;private id?:string;private timer?:ReturnType<typeof setTimeout>;
  private starting?:Promise<string>;private retries=new Map<string,ReturnType<typeof setTimeout>>();private attempts=new Map<string,number>();private retrying=new Set<string>();private revisions=new Map<string,number>();
  private stopped:Promise<unknown>=Promise.resolve();private decoderFailures=new Map<string,AppError|undefined>();private readFailures=0;

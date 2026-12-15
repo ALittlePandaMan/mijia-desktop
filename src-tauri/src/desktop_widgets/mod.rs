@@ -31,6 +31,7 @@ pub fn guard(
                     | "desktop_widget_switch_group"
                     | "desktop_widget_unpin"
                     | "desktop_widget_open"
+                    | "feedback_observation"
                     | "camera_card_preview_open"
                     | "camera_card_preview_read"
                     | "camera_card_preview_listen"

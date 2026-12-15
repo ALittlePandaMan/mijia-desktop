@@ -107,7 +107,8 @@ export class CameraLensPlayer {
 
  /** A session restart resets its independent revision, buffers and frame counter. */
  reset(stoppedMessage?:string):void {
-  this.playback=new PlaybackTrace();
+  const changed=this.playback.changed;
+  this.playback=new PlaybackTrace();this.playback.changed=changed;
   if(this.disposed)return;
   this.clearDecoder();this.revision=-1;this.hasFrame=false;this.warned=false;
   this.lastRecordingPoint={};

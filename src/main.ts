@@ -26,7 +26,7 @@ import {monitorEligible} from './monitor';
 import {MonitorCatalogController,MonitorOrdering,adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,readMonitorCatalog,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderContext,type MonitorOrderUpdate} from './monitor-catalog';
 import {monitorCameraSelected} from './monitor-panes';
 import type {MonitorReorder} from './ui/monitor-reorder';
-import {clearFeedbackCamera} from './feedback-camera';
+import {clearFeedbackCamera,observeFeedback} from './feedback-camera';
 import {ApplicationSettingsController} from './ui/application-settings';
 import type {StartupMonitorTarget} from './application-settings';
 import {showAppUpdateResult} from './ui/app-update-result';
@@ -238,9 +238,20 @@ export class App {
     });
   }
 
+  private readonly reportedPages=new WeakSet<HTMLElement>();
   constructor() {
     this.transport = api;
     this.root = document.querySelector<HTMLDivElement>('#app')!;
+    this.root.addEventListener('rendered-large-card',event=>{
+      const card=event.target as HTMLElement;
+      const did=card.dataset.deviceId;
+      const snapshot=this.snapshot;
+      if(snapshot&&did&&card.closest('.home-screen')){
+        const {homeId,generation}=snapshot;
+        void observeFeedback({target:{homeId,generation,did},layout:(event as CustomEvent).detail});
+      }
+    });
+
     this.scenes = new HomeScenesState({list:this.transport.homeScenes,run:this.transport.runHomeScene,panel:this.transport.devicePanel,history:this.transport.sensorHistory,write:(device,intent)=>this.writeSceneDevice(device,intent),refresh:()=>this.refreshVisibleState()},()=>this.updateHomeScenes(),error=>this.handleSessionError(error));
   }
 
@@ -1372,6 +1383,13 @@ export class App {
     const homeScrollView=this.root.querySelector('.home-screen');if(homeScrollView)homeScrollView.scrollTop=homeScroll;
     const roomStrip=this.root.querySelector('.room-tabs');if(roomStrip)roomStrip.scrollLeft=roomsScroll;
     const devicePage=this.root.querySelector<HTMLElement>('.device-page');
+    if(this.context&&devicePage&&!this.reportedPages.has(devicePage)&&!devicePage.classList.contains('device-page-loading')){
+      const name=devicePage.dataset.presentationTemplate??(devicePage.matches('.page-washer')?'washer':undefined);
+      const template=name==='unavailable'||devicePage.querySelector('.device-unavailable-content')?'unsupported':name==='doorbell-cloud-playback'?'doorbell-cloud':
+        devicePage.querySelector('[data-reference-kind="standard-capability"]')?'category-page':
+        devicePage.querySelector('.generic-functions .schema-panel')?'schema-panel':name;
+      if(template){this.reportedPages.add(devicePage);void observeFeedback({target:{...this.context},template});}
+    }
     if(devicePage){devicePage.setAttribute('role','dialog');devicePage.setAttribute('aria-modal','true');devicePage.tabIndex=-1;}
     if (this.accountOpen) this.root.append(this.renderAccount());
     if (this.deviceMenu&&!this.context&&!this.settingsOpen) this.root.append(this.renderDeviceMenu());

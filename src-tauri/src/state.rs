@@ -107,6 +107,8 @@ struct Inner {
     state_revision: u64,
     #[cfg(feature = "desktop")]
     feedback: Option<feedback::Preview>,
+    #[cfg(feature="desktop")]
+    diagnostics: feedback::History,
     property_versions: HashMap<String, u64>,
 }
 #[derive(Clone)]
@@ -155,7 +157,7 @@ impl Inner {
     }
     fn clear_home(&mut self) {
         #[cfg(feature = "desktop")]
-        self.feedback.take();
+        { self.feedback.take(); self.diagnostics = Default::default(); }
         self.state_revision += 1;
         self.property_versions.clear();
         self.generation += 1;
@@ -357,6 +359,8 @@ impl AppState {
             state_revision: parent.state_revision,
             #[cfg(feature = "desktop")]
             feedback: None,
+            #[cfg(feature="desktop")]
+            diagnostics: Default::default(),
             property_versions: if copy_panels {
                 parent.property_versions.clone()
             } else {
@@ -531,6 +535,8 @@ impl AppState {
                 state_revision: 0,
                 #[cfg(feature = "desktop")]
                 feedback: None,
+                #[cfg(feature="desktop")]
+                diagnostics: Default::default(),
                 property_versions: HashMap::new(),
             })),
             specs: Arc::new(SpecRepository::new()?),
@@ -1585,7 +1591,7 @@ impl AppState {
             order_notice,
         })
     }
-    async fn device(
+    pub(crate) async fn device(
         &self,
         home_id: &str,
         generation: u64,
@@ -1672,9 +1678,13 @@ impl AppState {
         };
         let result = flight
             .get_or_init(|| async {
-                let panel = self.specs.panel(&device).await?;
-                self.read_panel(&cloud, &home_id, generation, panel, true)
-                    .await
+                let work = Box::pin(async {
+                    let panel = self.specs.panel(&device).await?;
+                    self.read_panel(&cloud, &home_id, generation, panel, true).await
+                });
+                #[cfg(feature = "desktop")]
+                let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Panel, work);
+                work.await
             })
             .await
             .clone();
@@ -1688,6 +1698,14 @@ impl AppState {
         result
     }
     pub(crate) async fn observed_device_panel(
+        &self,home_id:String,generation:u64,did:String,
+    )->Result<DevicePanel>{
+        let work = Box::pin(self.perform_observed_device_panel(home_id.clone(), generation, did.clone()));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Panel, work);
+        work.await
+    }
+    async fn perform_observed_device_panel(
         &self,home_id:String,generation:u64,did:String,
     )->Result<DevicePanel>{
         let (cloud,device)=self.device(&home_id,generation,&did).await?;
@@ -1823,6 +1841,17 @@ impl AppState {
         generation: u64,
         did: String,
     ) -> Result<SensorHistory> {
+        let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone()));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Sensor, work);
+        work.await
+    }
+    async fn perform_sensor_history(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+    ) -> Result<SensorHistory> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let owner = self.device_history_owner(&home_id, generation, &device).await?;
         let panel = self.specs.panel(&device).await?;
@@ -1842,6 +1871,18 @@ impl AppState {
         Ok(history)
     }
     pub async fn outlet_energy(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+        selection: EnergySelection,
+    ) -> Result<EnergyReport> {
+        let work = Box::pin(self.perform_outlet_energy(home_id.clone(), generation, did.clone(), selection));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Energy, work);
+        work.await
+    }
+    async fn perform_outlet_energy(
         &self,
         home_id: String,
         generation: u64,
@@ -2887,6 +2928,17 @@ impl AppState {
         Box::pin(self.read_panel_with_mode(cloud, home_id, generation, panel, display_records, false)).await
     }
     async fn read_panel_with_mode(
+        &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,panel:DevicePanel,
+        display_records:bool,observed:bool,
+    )->Result<DevicePanel>{
+        #[cfg(feature = "desktop")]
+        let did=panel.did.clone();
+        let work = Box::pin(self.perform_read_panel_with_mode(cloud, home_id, generation, panel, display_records, observed));
+        #[cfg(feature = "desktop")]
+        let work = Box::pin(feedback::track_panel_reads(self,home_id,generation,&did,work));
+        work.await
+    }
+    async fn perform_read_panel_with_mode(
         &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,mut panel:DevicePanel,
         display_records:bool,observed:bool,
     )->Result<DevicePanel>{
@@ -2901,7 +2953,7 @@ impl AppState {
             .then(|| crate::fridge::detail_read_params(&panel))
             .flatten();
         let fridge_detail = fridge_params.is_some();
-        if let Some(params) = fridge_params {
+        let rows = if let Some(params) = fridge_params {
             let result = if observed {
                 cloud.read_observed(home_id, params).await
             } else {
@@ -2909,6 +2961,7 @@ impl AppState {
             };
             let rows = self.handle(cloud, result).await?;
             spec::apply_reads(&mut panel, &rows);
+            rows
         } else if !spec::read_params(&panel).is_empty() {
             let result = if display_records {
                 Box::pin(cloud.read_display_panel(&panel, home_id, observed, allow_compatible)).await
@@ -2917,7 +2970,8 @@ impl AppState {
             };
             let rows=self.handle(cloud,result).await?;
             spec::apply_reads(&mut panel, &rows);
-        }
+            rows
+        } else { Vec::new() };
         // Fridge detail uses live values. Missing readings remain unavailable.
         if display_records && !fridge_detail {
             self.inner
@@ -2948,6 +3002,8 @@ impl AppState {
         }
         let mut inner = self.inner.lock().await;
         inner.check_panel(home_id, generation, &panel)?;
+        #[cfg(feature = "desktop")]
+        feedback::capture_reads(&mut inner, &panel, &rows, None, read_version);
         if let Some(current) = inner.panels.get(&panel.did) {
             merge_newer_properties(&mut panel, current, read_version, &inner.property_versions);
         }
@@ -2992,6 +3048,22 @@ impl AppState {
         result
     }
     pub(crate) async fn set_property_ticket(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+        siid: u32,
+        piid: u32,
+        value: Value,
+        ticket: crate::mcp_core::intent::Ticket,
+        intent_key: String,
+    ) -> Result<ControlResult> {
+        let work = Box::pin(self.perform_set_property_ticket(home_id.clone(), generation, did.clone(), siid, piid, value, ticket, intent_key));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Property(siid, piid), work);
+        work.await
+    }
+    async fn perform_set_property_ticket(
         &self,
         home_id: String,
         generation: u64,
@@ -3460,6 +3532,20 @@ impl AppState {
         siid: u32,
         piid: u32,
     ) -> Result<DevicePanel> {
+        let work = Box::pin(self.perform_read_property_panel(cloud, home_id, generation, schema, siid, piid));
+        #[cfg(feature = "desktop")]
+        let work = Box::pin(feedback::track_panel_reads(self,home_id,generation,&schema.did,work));
+        work.await
+    }
+    async fn perform_read_property_panel(
+        &self,
+        cloud: &Arc<Cloud>,
+        home_id: &str,
+        generation: u64,
+        schema: &DevicePanel,
+        siid: u32,
+        piid: u32,
+    ) -> Result<DevicePanel> {
         let (read_version, allow_compatible) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, schema)?;
@@ -3495,6 +3581,8 @@ impl AppState {
             .get(&version_key)
             .is_none_or(|version| *version <= read_version)
         {
+            #[cfg(feature = "desktop")]
+            feedback::capture_reads(&mut inner, &panel, &rows, Some((siid, piid)), read_version);
             spec::apply_property_read(&mut panel, &rows, siid, piid);
             inner.state_revision += 1;
             let revision = inner.state_revision;
@@ -3554,6 +3642,22 @@ impl AppState {
         })
     }
     pub async fn run_action(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+        siid: u32,
+        aiid: u32,
+        inputs: Vec<Value>,
+        washer_intent: Option<String>,
+        cooking_mode: Option<Value>,
+    ) -> Result<ControlResult> {
+        let work = Box::pin(self.perform_run_action(home_id.clone(), generation, did.clone(), siid, aiid, inputs, washer_intent, cooking_mode));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Action(siid, aiid), work);
+        work.await
+    }
+    async fn perform_run_action(
         &self,
         home_id: String,
         generation: u64,
@@ -3752,7 +3856,7 @@ mod tests {
         crate::dispenser_config::refresh(&mut incoming);
         assert_eq!(incoming.dispenser.unwrap().modes[1].temperature, 55);
     }
-    fn inner() -> Inner {
+    pub(super) fn inner() -> Inner {
         Inner {
             auth_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             auth_version: 0,
@@ -3770,6 +3874,8 @@ mod tests {
             state_revision: 0,
             #[cfg(feature = "desktop")]
             feedback: None,
+            #[cfg(feature="desktop")]
+            diagnostics: Default::default(),
             property_versions: HashMap::new(),
         }
     }
@@ -3788,7 +3894,7 @@ mod tests {
         assert!(state.panel_updated_at.is_empty());
         assert!(state.property_versions.is_empty());
     }
-    fn light_modes_context() -> (Inner, Arc<Cloud>, Device) {
+    pub(super) fn light_modes_context() -> (Inner, Arc<Cloud>, Device) {
         let cloud = Arc::new(
             Cloud::new(auth::Credentials {
                 user_id: "0".into(),

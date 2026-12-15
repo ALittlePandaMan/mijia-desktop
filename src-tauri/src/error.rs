@@ -181,6 +181,13 @@ pub struct AppError {
     pub retryable: bool,
     #[serde(skip)]
     pub(crate) cloud_business_code: Option<i64>,
+    #[serde(skip)]
+    pub(crate) device_business_code: Option<i64>,
+    // A single failure can travel through a coalesced panel read and several
+    // nested confirmation scopes. Only the originating scope reports it.
+    #[cfg(feature = "desktop")]
+    #[serde(skip)]
+    pub(crate) feedback_handled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) camera_diagnostic: Option<CameraDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +203,9 @@ impl AppError {
             message: message.into(),
             retryable,
             cloud_business_code: None,
+            device_business_code: None,
+            #[cfg(feature = "desktop")]
+            feedback_handled: false,
             camera_diagnostic: None,
             camera_prior_diagnostic: None,
         }
@@ -246,7 +256,9 @@ impl AppError {
             -704220043 => ("invalidValue", "设备拒绝此属性值。"),
             _ => ("deviceError", "设备返回异常状态，请核实实际效果。"),
         };
-        Self::new(kind, format!("{message}（设备代码 {code}）"), false)
+        let mut error = Self::new(kind, format!("{message}（设备代码 {code}）"), false);
+        error.device_business_code = Some(code);
+        error
     }
 }
 

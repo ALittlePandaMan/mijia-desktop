@@ -355,6 +355,7 @@ export class MonitorWall {
    fullscreenInWall:view=>this.toggleFullscreenInWall(tile,view),
    command:(revision,operation)=>this.connection.command(device.did,revision,operation),
    screenshot:(revision,png)=>this.connection.screenshot(device.did,revision,png),
+   viewerId:()=>this.connection.viewerId,
    context:this.context?{homeId:this.context.memberHomes?.[device.did]??this.context.homeId,generation:this.context.generation,did:device.did}:undefined,
    label:this.context?.homeNames?`${device.name} · ${this.context.homeNames[this.context.memberHomes?.[device.did]??'']} · ${device.roomName||'未分配房间'}`:undefined,
    open:view=>{if(this.detail?.tile===tile)void this.closeDetail();else void this.openDetail(tile,view);},

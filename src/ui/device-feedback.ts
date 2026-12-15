@@ -1,5 +1,4 @@
 import {api} from '../api';
-import {feedbackCamera} from '../feedback-camera';
 import {icon,officialIcon} from '../icons';
 import type {Device,Home,HomeSnapshot} from '../types';
 import {actionFooter,footerButton} from '../ui-kit/layout/action-footer';
@@ -180,7 +179,7 @@ export function openDeviceFeedback(home:Home|undefined,snapshot:HomeSnapshot|und
     try{
      if(preparing){
       const id=crypto.randomUUID();previewId=id;
-      await api.previewFeedback(scope,id,feedbackCamera(scope));
+      await api.previewFeedback(scope,id);
       if(!valid(version)||previewId!==id){void api.cancelFeedback(id).catch(()=>{});return;}
       preparing=false;
      }

@@ -16,6 +16,7 @@ interface PlayResult {
 
 /** Only fixed player states and counters. Never retain a source, exception, or decoder ID. */
 export class PlaybackTrace{
+ changed?:()=>void;
  private generation=0;
  private mode:PlayerMode='system';
  private last?:PlayResult;
@@ -32,6 +33,7 @@ export class PlaybackTrace{
    this.started=this.input=this.output=this.presented=false;
    this.forced=forceCameraSoftware();
   }
+  if(this.mode!==mode||this.generation!==generation)this.changed?.();
   this.mode=mode;this.generation=generation;
  }
  settled(mode:PlayerMode,generation:number,rejected:boolean,ignored:boolean):void{
@@ -39,13 +41,15 @@ export class PlaybackTrace{
    returned_generation:this.generation,rejected,ignored};
   if(ignored){this.stale=result;this.ignored++;}
   else this.last=result;
+  this.changed?.();
  }
  worker(progress:WorkerProgress):void{
+  if(!this.started||progress==='input'&&!this.input||progress==='frame'&&!this.output)this.changed?.();
   if(progress==='started')this.started=true;
   if(progress==='input'||progress==='frame')this.started=this.input=true;
   if(progress==='frame')this.output=true;
  }
- rendered():void{this.presented=true;}
+ rendered():void{if(!this.presented)this.changed?.();this.presented=true;}
  snapshot(){
   if(!this.generation)return;
   return {

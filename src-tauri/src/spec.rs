@@ -40,7 +40,7 @@ impl SpecRepository {
     }
     /// Feedback must never fetch a description or poll the device on selection.
     #[cfg(feature = "desktop")]
-    pub(crate) async fn cached_panel(&self, device: &Device) -> Option<DevicePanel> {
+    pub(crate) async fn feedback_spec(&self, device: &Device) -> Option<Arc<Value>> {
         let typ = match &device.spec_type {
             Some(typ) => typ.clone(),
             None => {
@@ -48,8 +48,7 @@ impl SpecRepository {
                 released_models(&registry).ok()?.remove(&device.model)?.1
             }
         };
-        let body = self.metadata.peek(&Key::Instance(typ)).await?;
-        parse_panel(device, &body).ok()
+        self.metadata.peek(&Key::Instance(typ)).await
     }
 
     pub async fn panel(&self, device: &Device) -> Result<DevicePanel> {

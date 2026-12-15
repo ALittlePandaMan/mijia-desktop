@@ -4,7 +4,7 @@ import {connect, delay, pages, until} from './perf/cdp.mjs';
 
 const address='http://127.0.0.1:1421';
 const out=process.argv[2]??'.cache/monitor-catalog-browser.json';
-const client=await connect((await pages(9444))[0]);
+const client=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444)))[0]);
 
 function cameraPackets(bytes,lensId){
  const packets=[],chunkSize=188*200;
@@ -647,7 +647,7 @@ async function checkWindows(checks){
   'monitorFixture.calls.some(c=>c.command==="open_detached_monitor"&&c.args.target.homeId==="a")&&!monitorFixture.calls.some(c=>c.command==="monitor_window")&&!!document.querySelector(".settings-page")');
 
  const {targetId}=await client.call('Target.createTarget',{url:'about:blank'});
- const child=await connect((await pages(9444)).find(page=>page.id===targetId));
+ const child=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444))).find(page=>page.id===targetId));
  try{
   await child.call('Page.enable');
   const viewport=(...dimensions)=>setViewport(child,...dimensions);
@@ -1043,7 +1043,7 @@ async function checkWindows(checks){
  })()`);
 
  const widgetTab=(await client.call('Target.createTarget',{url:'about:blank'})).targetId;
- const widget=await connect((await pages(9444)).find(page=>page.id===widgetTab));
+ const widget=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444))).find(page=>page.id===widgetTab));
  try{
   await widget.call('Page.enable');
   await widget.call('Page.bringToFront');
@@ -1574,7 +1574,7 @@ async function checkWindows(checks){
  const wallOrder='[...document.querySelectorAll(".monitor-tile:not(.monitor-secondary-tile)")].sort((a,b)=>Number(a.style.order)-Number(b.style.order)).map(tile=>tile.dataset.did).join()';
  await until(client,settingsOrder+'==="camera-a,camera-b"');
  const {targetId:orderTab}=await client.call('Target.createTarget',{url:'about:blank'});
- const orderWindow=await connect((await pages(9444)).find(page=>page.id===orderTab));
+ const orderWindow=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444))).find(page=>page.id===orderTab));
  const holdAndDrag=async(peer,source,target,refresh=false)=>{
   await peer.call('Page.bringToFront');
   const points=await peer.evaluate(`(()=> {

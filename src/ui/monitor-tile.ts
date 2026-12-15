@@ -28,6 +28,7 @@ interface MonitorTileActions {
  screenshot:(revision:number,png:string)=>Promise<SavedCameraMedia|null>;
  open:(view?:HTMLElement)=>void;
  context?:DeviceContext;
+ viewerId?:()=>string|undefined;
  detailCommand?:(revision:number,operation:CameraOperation)=>Promise<CameraReply>;
  microphone?:(revision:number,packet:string)=>Promise<void>;
  beforeTalk?:()=>Promise<void>;
@@ -40,6 +41,7 @@ export class Tile {
  private label=element('span','monitor-name');private state=element('div','monitor-state');private spinner=element('i','monitor-spinner');private text=element('span');private retry:HTMLButtonElement;
  private footer=element('div','monitor-tile-footer');
  private secondView?:{root:HTMLElement;label:HTMLElement;shot:HTMLButtonElement;record:HTMLButtonElement;fullscreen:HTMLButtonElement;zoom:CameraFullscreenZoom;toolsActivity:ReturnType<typeof monitorToolsActivity>};
+ private lastFeedbackError?:string;
  private revision=-1;private failed=false;private disposed=false;
  private tools=element('div','monitor-tile-tools camera-toolbar-motion');private qualityMenu=element('div','monitor-quality-menu');private recordingMark=element('span','monitor-recording-mark','正在录制');
  private closeQualityListeners?:()=>void;
@@ -92,6 +94,10 @@ export class Tile {
  private qualityButton=button('流畅','monitor-tile-button monitor-quality-button',()=>{if(!this.qualityMenu.hidden){this.hideQuality();return;}this.qualityMenu.hidden=false;this.renderQuality();this.closeQualityListeners=dismissOutsideMenu(this.tools,this.qualityMenu,()=>this.hideQuality());this.qualityMenu.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus();});
  constructor(public device:Device,private reconnect:()=>void,private decoderFailed:(issue?:AppError)=>void,private actions:MonitorTileActions){
   this.page=new CameraPlayer(()=>this.actions.open(),{
+   feedbackMonitor:()=>{
+    const viewerId=this.actions.viewerId?.();
+    return viewerId&&this.revision>=0?{viewerId,revision:this.revision}:undefined;
+   },
    monitor:true,reopenQuality:()=>{if(!this.isBorrowed&&!this.protectedWork)this.reconnect();},
    cameraPower:api.cameraPower,changeCameraPower:api.changeCameraPower,
    cameraAuxiliary:api.cameraAuxiliary,changeCameraAuxiliary:api.changeCameraAuxiliary,
@@ -340,7 +346,15 @@ export class Tile {
   if(row.timings)this.root.dataset.startupTimings=JSON.stringify(row.timings);
   const unavailable=['offline','closed','error'].includes(row.state),context=this.actions.context??{homeId:'monitor',generation:1,did:this.device.did};
   const viewKey=JSON.stringify([this.revision,this.device.name,this.device.online,unavailable]);if(this.viewKey!==viewKey){this.viewKey=viewKey;this.page.update(context,this.device,{loading:unavailable});}this.page.syncControls(this.quality,this.recording);
-  if(unavailable){this.disposePlayer();const issue=row.error??undefined;this.page.unavailable(row.state,issue);this.status(row.state,issue);return;}
+  if(unavailable){
+   this.disposePlayer();
+   const issue=row.error??undefined;
+   const stamp=JSON.stringify([row.revision,row.state,issue?.kind,issue?.cameraDiagnostic?.stage,issue?.cameraDiagnostic?.businessCode]);
+   this.page.unavailable(row.state,issue,this.lastFeedbackError!==stamp);
+   this.lastFeedbackError=stamp;
+   this.status(row.state,issue);return;
+  }
+  this.lastFeedbackError=undefined;
   if(this.failed)return;
   const cloud=this.page.controls.mode==='cloud';
   if(cloud)this.events.length=0;

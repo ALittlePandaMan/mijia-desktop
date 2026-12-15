@@ -53,6 +53,17 @@ impl AppState {
         generation: u64,
         did: String,
     ) -> Result<vacuum::Map> {
+        let work = Box::pin(self.perform_vacuum_map(home_id.clone(), generation, did.clone()));
+        #[cfg(feature = "desktop")]
+        let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Map, work);
+        work.await
+    }
+    async fn perform_vacuum_map(
+        &self,
+        home_id: String,
+        generation: u64,
+        did: String,
+    ) -> Result<vacuum::Map> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let panel = if device.model == vacuum::MODEL { None } else { Some(self.specs.panel(&device).await?) };
         self.ensure_vacuum_context(&home_id, generation, &did, &cloud, &device, false).await?;

@@ -1,3 +1,4 @@
+import {observeFeedback} from './feedback-camera';
 import './ui/widget-base.css';
 import './theme.css';
 import './ui/home-card-motion.css';
@@ -95,6 +96,9 @@ class LiveCard {
  private press=new CardPress();private drag:WidgetDrag;private operations:PropertyOperations;private templateControls:CardControlSession;
  private switchGroup:SwitchGroupSession;
  constructor(readonly id:string){
+  this.root.addEventListener('rendered-large-card',event=>{
+   void observeFeedback({widgetId:id,layout:(event as CustomEvent).detail});
+  });
   this.root.dataset.widgetId=id;this.drag=new WidgetDrag(id);
   const request=async(_key:string,value:unknown,confirm=false)=>{const r=await desktopWidgets.control(value as HomeCardIntent,confirm,undefined,id);return{outcome:r.verified?'confirmed' as const:'pending' as const,actual:r.actual??undefined,message:r.message};};
   this.operations=new PropertyOperations((k,v)=>request(k,v),(k,v)=>request(k,v,true),()=>this.render());root.append(this.root);

@@ -1503,6 +1503,7 @@ mod desktop {
                 cancel_assistant_authorization,
                 revoke_assistant_authorization,
                 logout,
+                crate::state::feedback::observations::feedback_observation,
                 crate::state::feedback::preview_device_feedback,
                 crate::state::feedback::send_device_feedback,
                 crate::state::feedback::cancel_device_feedback,

@@ -19,6 +19,11 @@ pub(super) fn retain_matching_panels(inner: &mut Inner, devices: &[Device]) {
         .filter(|(id, fp)| valid.get(*id) != Some(*fp))
         .map(|(id, _)| (*id).clone())
         .collect();
+    #[cfg(feature="desktop")]
+    for did in &changed {
+        inner.diagnostics.remove(did);
+        if inner.feedback.as_ref().is_some_and(|p| p.device.did == *did) {inner.feedback.take();}
+    }
     inner.panels.retain(|did, _| !changed.contains(did));
     inner
         .panel_updated_at

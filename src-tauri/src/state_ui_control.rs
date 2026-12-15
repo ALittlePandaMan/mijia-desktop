@@ -236,8 +236,14 @@ impl AppState {
             }
             Ok(live)
         };
-        let result = tokio::time::timeout(Duration::from_secs(10), Box::pin(read))
-            .await.unwrap_or_else(|_| Err(AppError::new("timeout", "", true)));
+        let confirmation = Box::pin(async {
+            tokio::time::timeout(Duration::from_secs(10), Box::pin(read))
+                .await.unwrap_or_else(|_| Err(AppError::new("timeout", "", true)))
+        });
+        #[cfg(feature = "desktop")]
+        let confirmation = self.observe_failure(&home, generation, &did,
+            feedback::Operation::Action(drum_id.unwrap_or_default(), 0), confirmation);
+        let result = confirmation.await;
         if let Some((key,target)) = target {
             if result.as_ref().is_err() || result.as_ref().ok().and_then(|p| drum_id.and_then(|id|p.washer_drums.iter().find(|s|s.service_id==Some(id))).or(p.washer_runtime.as_ref()))
                 .is_some_and(|r| Some(r.state.as_str()) == expected.as_deref()
@@ -285,6 +291,30 @@ impl AppState {
             })
             .cloned()
             .collect();
+        #[cfg(feature = "desktop")]
+        let read = {
+            let (siid, piid) = fields.first().filter(|_| fields.len() == 1)
+                .and_then(|f| f.split_once(':'))
+                .and_then(|(s,p)| Some((s.parse().ok()?, p.parse().ok()?)))
+                .unwrap_or_default();
+            // The UI rollback below owns the targets. A replaced target cannot
+            // contribute a failure to the current command's diagnostic history.
+            let observed = Box::pin(async {
+                let mut result = read.await;
+                if let Err(err) = &mut result {
+                    if !targets.is_empty() && !err.feedback_handled {
+                        let records = self.ui_controls.targets.lock().await;
+                        err.feedback_handled = !records.get(&scope).is_some_and(|current| {
+                            targets.iter().any(|old| current.iter().any(|t| {
+                                old.siid == t.siid && old.piid == t.piid && old.sequence == t.sequence
+                            }))
+                        });
+                    }
+                }
+                result
+            });
+            Box::pin(self.observe_failure(home, generation, did, feedback::Operation::Property(siid, piid), observed))
+        };
         let result = read.await;
         if result.as_ref().is_err_and(|error| error.kind != "stateSuperseded") && !targets.is_empty() {
             if let Ok((current, _)) = self.device(home, generation, did).await {

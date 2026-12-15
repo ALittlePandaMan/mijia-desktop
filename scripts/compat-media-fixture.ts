@@ -29,6 +29,7 @@ window.setInterval=(fn,ms,...args)=>{
 const data:any={scope:'mock',settings:{},desktopOptions:{autoCheckUpdates:false,monitorSeparateWindow:false},update:{revision:1,state:'idle',currentVersion:'1.0.0',latestVersion:null,notes:null,checkedAt:null,downloadedBytes:0,totalBytes:null,message:'',packageKind:'portable',supported:true,canInstall:false,canDownload:false}};
 const invoke=async(command:string,args:any={})=>{
  calls.push({command,args});
+ if(command==='feedback_observation')return;
  if(command==='plugin:event|listen'){subscriptions.set(args.handler,args.event);return args.handler;}
  if(command==='plugin:event|unlisten'){subscriptions.delete(args.eventId);callbacks.delete(args.eventId);return;}
  if(command==='camera_decode_open'){if(leases.size>=decoderLimit)throw{kind:'decodeCapacity'};leases.set(args.id,{acked:0,next:0});return;}

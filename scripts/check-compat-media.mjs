@@ -1,6 +1,6 @@
 import {pages,connect,until,delay} from './perf/cdp.mjs';
 import fs from 'node:fs/promises';
-const client=await connect((await pages(9444))[0]),checks=[];const output=process.argv[2]??'.tools/compat-media-browser.json';
+const client=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444)))[0]),checks=[];const output=process.argv[2]??'.tools/compat-media-browser.json';
 const check=async(name,expression)=>{const passed=!!await client.evaluate(expression);checks.push({name,passed});if(!passed)throw Error(name);};
 try{
  await client.call('Page.enable');await client.call('Page.bringToFront');await client.call('Emulation.setFocusEmulationEnabled',{enabled:true});await client.call('Runtime.enable');
@@ -16,6 +16,26 @@ try{
   }
   const fixtureErrors=await client.evaluate('window.fixtureErrors??[]');
   if(fixtureErrors.length)throw Error(`Offline media fixture failed to start: ${fixtureErrors.join("; ")}`);
+  await check(`${render} camera feedback captures a stalled secondary without identifiers or per-frame reports`,`(async()=>{
+   const {CameraAttempt}=await import('/src/camera-diagnostic.ts');
+   const {PlaybackTrace}=await import('/src/camera-playback-trace.ts');
+   const {watchCamera}=await import('/src/feedback-camera.ts');
+   const source=new CameraAttempt(),second=new PlaybackTrace();
+   source.begin();
+   const offset=compatFixture.calls.length;
+   const end=watchCamera({target:{homeId:'CANARY-HOME',did:'CANARY-DID',generation:1}},source,()=>[source.playback,second]);
+   const tick=()=>new Promise(done=>setTimeout(done,0));
+   await tick();source.mark('authenticated');source.mark('firstMedia');
+   source.observeTransport({transport:'udp',route:'relay',protocolId:1,uid:'CANARY',firstPacketMs:10});
+   second.enter('software',2);second.worker('input');
+   source.playback.enter('system',1);source.playback.rendered();source.rendered(640,360);await tick();
+   for(let n=0;n<100;n++)source.rendered(640,360);
+   await tick();end();await tick();
+   const updates=compatFixture.calls.slice(offset).filter(c=>c.command==='feedback_observation');
+   const info=updates.at(-1)?.args.camera;
+   return updates.length===3&&info.playback.framePresented&&info.secondaryPlayback.ffmpegInput&&
+    !info.secondaryPlayback.framePresented&&info.route==='relay'&&!/CANARY|identities|summary/.test(JSON.stringify(info));
+  })()`);
   await check(`${render} auto-update label matches the footer links and uses the compact switch`,`(()=>{
    const label=document.querySelector('.settings-about-auto-check .settings-row-label');
    const link=document.querySelector('.settings-about-link');
@@ -332,7 +352,7 @@ try{
   }
   if(!render)await check('unavailable or silent system decoding reuses the paused 4x stream in one software worker','compatFixture.systemStartupTimeout()');
   await until(client,'compatFixture.state.leases===0');
-  await check(`${render} all commands are local decoder, preferences, or update checks`,"compatFixture.calls.every(c=>c.command.startsWith('camera_decode_')||c.command.startsWith('plugin:event|')||['home_preferences','change_home_preferences','check_app_update','change_desktop_option'].includes(c.command))");
+  await check(`${render} all commands are local decoder, diagnostics, preferences, or update checks`,"compatFixture.calls.every(c=>c.command.startsWith('camera_decode_')||c.command.startsWith('plugin:event|')||['feedback_observation','home_preferences','change_home_preferences','check_app_update','change_desktop_option'].includes(c.command))");
   await check(`${render} no browser errors`,'fixtureErrors.length===0');
  }
  console.log(JSON.stringify({passed:checks.length,mockOnly:true,nativeAcceptance:false}));

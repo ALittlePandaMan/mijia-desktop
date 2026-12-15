@@ -85,7 +85,7 @@ struct BatteryWake {
     piid: u32,
 }
 
-pub(super) fn has_battery_wake(model: &str) -> bool {
+pub(crate) fn has_battery_wake(model: &str) -> bool {
     registry().battery_wake.iter().any(|profile| profile.model == model)
 }
 

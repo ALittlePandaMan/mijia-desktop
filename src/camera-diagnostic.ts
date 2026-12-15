@@ -284,7 +284,7 @@ function transportReport(value:CameraMediaEvidence|undefined,diagnostic:CameraDi
 }
 
 export async function cameraReport(identity:CameraReportIdentity,sample:CameraReportSample,playback?:PlaybackTrace,secondary?:PlaybackTrace){
- const primaryTrace=playback?.snapshot(),secondaryTrace=secondary?.snapshot();
+ const report=projectReport(sample,playback,secondary);
  const key=await crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256'},false,['sign']);
  const encoder=new TextEncoder();
  const identities:CameraReportIdentity={};
@@ -294,6 +294,12 @@ export async function cameraReport(identity:CameraReportIdentity,sample:CameraRe
   const signature=await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify([name,id])));
   identities[name]=Array.from(new Uint8Array(signature).slice(0,16),item=>item.toString(16).padStart(2,'0')).join('');
  }
+ return {...report,identities};
+}
+
+// This projection never needs identity input or a clipboard document.
+function projectReport(sample:CameraReportSample,playback?:PlaybackTrace,secondary?:PlaybackTrace){
+ const primaryTrace=playback?.snapshot(),secondaryTrace=secondary?.snapshot();
  const evidence=parseCameraDiagnostic(sample.error?.cameraDiagnostic);
  const transportEvidence=transportReport(sample.evidence,evidence);
  const timeline=timings.flatMap(stage=>{
@@ -347,7 +353,6 @@ export async function cameraReport(identity:CameraReportIdentity,sample:CameraRe
  return {
   schema_version:1,
   summary,
-  identities,
   timeline,
   negotiation:sample.negotiated||vendor!==undefined||diagnostic?.stage==='negotiation'||legacy
    ?{requested_support_vendors:firstVendor===undefined?'TUTK_CS2_MTP':firstVendor===1?'CS2':'TUTK_CS2',
@@ -365,56 +370,94 @@ export async function cameraReport(identity:CameraReportIdentity,sample:CameraRe
  };
 }
 
+function camelKeys(value:unknown):unknown{
+ if(Array.isArray(value))return value.map(camelKeys);
+ if(!value||typeof value!=='object')return value;
+ return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined)
+  .map(([k,v])=>[k.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()),camelKeys(v)]));
+}
 export class CameraAttempt {
+ changed?:()=>void;
+ feedback(secondary?:PlaybackTrace,primary=this.playback):unknown{
+  const {negotiation:n,diagnostic:d,transport:t,media,counters,timeline,prior_error:prior}=projectReport(this.current(),primary,secondary);
+  const legacy=n&&'legacy_auth' in n?n:undefined;
+  const transport=(row:ReturnType<typeof transportReport>)=>{
+   if(!row)return;
+   const {type,...rest}=row;
+   return {...rest,transport:type};
+  };
+  const previous=prior&&{stage:prior.stage,protocol:prior.protocolId,businessCode:prior.businessCode,
+   tutkVersion:prior.tutkVersion,...transport('transport' in prior?prior.transport:undefined)};
+  return camelKeys({timeline,stage:d?.stage,kind:d?.kind,businessCode:d?.businessCode,
+   protocol:n?.returned_vendor??d?.protocolId??positiveByte(this.sample.evidence?.protocolId),branch:n?.branch,initialVendor:n?.initial_vendor,
+   legacyAuth:legacy?.legacy_auth,missBusinessCode:legacy?.miss_business_code,fallbackReason:legacy?.fallback_reason,
+   remoteCs2Offer:n?.remote_cs2_offer,tutkVersion:d?.tutkVersion,priorError:previous,
+   ...transport(t),...media,...counters});
+ }
  playback=new PlaybackTrace();
+ private failedLens?:number;
  private started=0;
  private sample:CameraReportSample={timings:{}};
  private prior?:CameraDiagnostic;
  begin():void{
   this.playback=new PlaybackTrace();
-  this.started=performance.now();
+  this.started=performance.now();this.failedLens=undefined;
   this.sample={timings:{requested:0}};this.prior=undefined;
  }
  mark(stage:CameraReportTiming):void{
   if(this.sample.timings.requested===undefined)this.begin();
   if(stage==='authenticated')this.sample.negotiated=true;
-  this.sample.timings[stage]??=Math.max(0,Math.round(performance.now()-this.started));
+  if(this.sample.timings[stage]!==undefined)return;
+  this.changed?.();
+  this.sample.timings[stage]=Math.max(0,Math.round(performance.now()-this.started));
  }
  format(codec?:string,sampleRate?:number):void{
+  if(codec&&!this.sample.codec||sampleRate&&!this.sample.sampleRate)this.changed?.();
   if(codec)this.sample.codec??=codec;
   if(sampleRate)this.sample.sampleRate??=sampleRate;
  }
- rendered(width:number,height:number):void{
-  this.sample.error=undefined;
-  this.sample.decoder=undefined;this.sample.decodeStage=undefined;
+ rendered(width:number,height:number,lens=0):void{
+  if(this.failedLens===undefined||this.failedLens===lens){
+   if(this.sample.error)this.changed?.();
+   this.sample.error=undefined;this.failedLens=undefined;
+   this.sample.decoder=undefined;this.sample.decodeStage=undefined;
+  }
   this.mark('firstRendered');this.sample.width??=width;this.sample.height??=height;
  }
  decoderFailure(decoder:PlayerMode,stage:string):void{
-  this.sample.decoder=decoder;
+  this.changed?.();this.sample.decoder=decoder;
   this.sample.decodeStage=decoderStages.find(value=>value===stage);
  }
  observeTransport(evidence?:CameraMediaEvidence):void{
   if(!evidence)return;
+  const last=this.sample.evidence;
+  if(!last||last.route!==evidence.route||last.tutkVersion!==evidence.tutkVersion||last.protocolId!==evidence.protocolId
+    ||last.firstKeyframeMs!==evidence.firstKeyframeMs)this.changed?.();
   this.sample.evidence=evidence;
   this.sample.counters={...this.sample.counters,networkPackets:evidence.networkPackets,
    reassemblyDrops:evidence.reassemblyDrops,queueDrops:evidence.queueDrops};
  }
  retainPrior(prior:unknown):void{this.prior=parseCameraDiagnostic(prior)??this.prior;}
- fail(error?:AppError):void{
-  if(!error)return;
+ fail(error?:AppError,lens?:number):void{
+  if(!error||error===this.sample.error&&lens===this.failedLens)return;
+  this.failedLens=lens;
   this.retainPrior(error.cameraPriorDiagnostic);
-  this.sample.error=error;
+  this.sample.error=error;this.changed?.();
   if(error.kind==='videoDecode'){
    this.sample.counters??={};
    this.sample.counters.decodeFailures=(this.sample.counters.decodeFailures??0)+1;
   }
  }
- document(context:DeviceContext,secondary?:PlaybackTrace):Promise<Awaited<ReturnType<typeof cameraReport>>>{
+ private current():CameraReportSample{
   const snapshot=structuredClone(this.sample);
   if(this.prior){
    snapshot.error??={kind:'',retryable:false,message:''};
    snapshot.error.cameraPriorDiagnostic=this.prior;
   }
+  return snapshot;
+ }
+ document(context:DeviceContext,secondary?:PlaybackTrace):Promise<Awaited<ReturnType<typeof cameraReport>>>{
+  const snapshot=this.current();
   return cameraReport({device:context.did,home:context.homeId},snapshot,this.playback,secondary);
  }
 }

@@ -1,20 +1,46 @@
+import {invoke} from '@tauri-apps/api/core';
 import type {CameraAttempt} from './camera-diagnostic';
+import type {PlaybackTrace} from './camera-playback-trace';
 import type {DeviceContext} from './types';
 
-// Only retain recent enum/counter data, never the diagnostic document or its identities.
-const samples=new Map<string,{scope:DeviceContext;data?:unknown}>();
-export function clearFeedbackCamera():void {samples.clear();}
-export function rememberCameraFailure(context:DeviceContext,attempt:CameraAttempt):void {
- const entry:{scope:DeviceContext;data?:unknown}={scope:{...context}};
- if(samples.size>=32)samples.delete(samples.keys().next().value!);
- samples.set(context.did,entry);
- void attempt.document(context).then(({diagnostic,negotiation,transport,media,counters})=>{
-  entry.data={protocol:negotiation?.returned_vendor,stage:diagnostic?.stage,businessCode:diagnostic?.businessCode,
-   codec:media.codec,decoder:media.decoder,route:transport?.route,transport:transport?.type,
-   decodeFailures:counters.decode_failures,queueDrops:counters.queue_drops,reassemblyDrops:counters.reassembly_drops};
- }).catch(()=>{});
+let epoch=0;
+export function clearFeedbackCamera():void {++epoch;}
+
+type Scope={target:DeviceContext;previewId?:string}|{monitor:DeviceContext&{viewerId:string;revision:number}};
+export function observeFeedback(data:Record<string,unknown>):Promise<void>{
+ if(!('__TAURI_INTERNALS__' in window))return Promise.resolve();
+ return invoke<void>('feedback_observation',data).catch(()=>{});
 }
-export function feedbackCamera(context:DeviceContext):unknown {
- const entry=samples.get(context.did);
- return entry?.scope.homeId===context.homeId&&entry.scope.generation===context.generation?entry.data:undefined;
+
+// One pending snapshot per playback attempt. Media samples never schedule a timer or a read.
+export function watchCamera(scope:Scope,source:CameraAttempt,lenses:()=>[PlaybackTrace?,PlaybackTrace?]=()=>[]){
+ const attempt=crypto.randomUUID(),owner=epoch;
+ let sequence=0,queued=false,busy=false,dirty=false,finished=false;
+ let final:unknown;
+ function flush(){
+  queued=false;
+  if(owner!==epoch||busy||!dirty)return;
+  const [primary,secondary]=lenses();
+  if(!finished&&primary)primary.changed=changed;
+  if(!finished&&secondary)secondary.changed=changed;
+  busy=true;dirty=false;
+  void observeFeedback({...scope,attempt,sequence:sequence++,camera:final??source.feedback(secondary,primary)})
+   .finally(()=>{busy=false;if(dirty)flush();});
+ }
+ function changed(){
+  if(finished||owner!==epoch)return;
+  dirty=true;
+  if(!busy&&!queued){queued=true;queueMicrotask(flush);}
+ }
+ source.changed=source.playback.changed=changed;
+ changed();
+ return ()=>{
+  if(finished)return;
+  const [primary,secondary]=lenses();
+  final=source.feedback(secondary,primary);
+  finished=true;dirty=true;
+  if(source.changed===changed)source.changed=undefined;
+  for(const trace of [source.playback,primary,secondary])if(trace?.changed===changed)trace.changed=undefined;
+  flush();
+ };
 }

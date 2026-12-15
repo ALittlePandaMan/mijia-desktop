@@ -375,6 +375,10 @@ where
     // seed a control after the recovery budget has been spent.
     for (&address, row) in &mut rows {
         if row["code"] == 0 && needs_panel_recovery(panel, (address, Some(row))) {
+            #[cfg(feature = "desktop")]
+            if let Some((_,p))=binding(panel,address) {
+                crate::state::feedback::note_invalid(p,&row["value"]);
+            }
             row["value"] = Value::Null;
         }
     }

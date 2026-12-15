@@ -1,3 +1,5 @@
+import {watchCamera} from './feedback-camera';
+import {CameraAttempt} from './camera-diagnostic';
 import {invoke} from '@tauri-apps/api/core';
 import {CameraAudio} from './camera-audio';
 import {CameraLensPlayer} from './camera-lens-player';
@@ -85,6 +87,8 @@ interface PreviewViewer {
 
 /** One scoped device stream feeds whichever of its lens cards are playing. */
 class CameraPreviewSession {
+ private attempt=new CameraAttempt();
+ private finishObservation?:()=>void;
  private readonly id=crypto.randomUUID();
  private readonly audio=new CameraAudio();
  private readonly viewers=new Set<PreviewViewer>();
@@ -112,6 +116,11 @@ class CameraPreviewSession {
   if(this.retired)throw new DOMException('Preview closed','AbortError');
   const result=await invoke<OpenedPreview>('camera_card_preview_open',{id:this.id,...this.source,allLenses,manual});
   if(this.retired){await this.release();throw new DOMException('Preview closed','AbortError');}
+  this.attempt.begin();
+  this.finishObservation=watchCamera({target:result.context,previewId:this.id},this.attempt,()=>{
+   const players=[...this.viewers].map(item=>item.player);
+   return [players.find(player=>player?.lensId===0)?.playback,players.find(player=>player?.lensId===10)?.playback];
+  });
   this.quality=result.quality;
   this.qualityReadings.bind(result.context,result.model);this.qualityReadings.reset(this.quality);
   return result;
@@ -137,12 +146,14 @@ class CameraPreviewSession {
     }
     clearTimeout(viewer.deadline);viewer.deadline=undefined;
     const size=mediaView(player.video);
+    this.attempt.rendered(size.videoWidth,size.videoHeight,lensId);
     const qualityChanged=this.qualityReadings.observe(lensId,{width:size.videoWidth,height:size.videoHeight},String(player.streamRevision),player.liveQuality);
     view.frame(!this.videoOnly&&result.listen,qualityChanged);
     if(!this.videoOnly&&!this.qualityTask&&this.qualityReadings.takeLowQualityRetry(lensId,result.qualities??[])){
      this.finishViews({kind:'videoQualityRestore',message:'未收到所选画质的画面。',retryable:true});
     }
    },issue=>{
+    this.attempt.fail(issue,lensId);
     if(shared&&recovery.canRecover){
      if(viewer.recoveryDeadline!==undefined)return;
      view.waiting(issue);
@@ -156,7 +167,7 @@ class CameraPreviewSession {
     }else view.fail(shared?{...issue,retryable:false}:issue);
    },true,recovery);
    player.setStatusVisible(false);
-   viewer.player=player;
+   viewer.player=player;player.playback.changed=this.attempt.changed;
    setMediaContext(player.video,()=>({...result.context,previewLeaseId:this.id}));
    if('widgetId' in this.source){
     player.viewport.classList.add('camera-card-source');
@@ -190,6 +201,11 @@ class CameraPreviewSession {
    const events=await request;
    for(const event of events){
     if(this.retired)return;
+    this.attempt.observeTransport(event.evidence);
+    if(event.state==='authenticated'){this.attempt.mark('authenticated');this.attempt.retainPrior(event.prior);}
+    if(event.state==='media'){this.attempt.mark('firstMedia');this.attempt.format(event.codec);}
+    if(event.state==='audio')this.attempt.format(undefined,event.sampleRate);
+    if(event.error&&event.lensId!==undefined)this.attempt.fail(event.error,event.lensId);
     if(event.state==='authenticated'||event.evidence?.controls){
      const {protocolId,tutkVersion,route,controls,videoOnly}=event.evidence??{};
      this.transport={protocolId,tutkVersion,route,controls,videoOnly};
@@ -233,6 +249,7 @@ class CameraPreviewSession {
  }
 
  private finishViews(failure?:AppError):void {
+  if(failure)this.attempt.fail(failure);
   for(const {view} of [...this.viewers])failure?view.fail(failure):view.ended();
  }
 
@@ -244,6 +261,7 @@ class CameraPreviewSession {
  }
 
  private unsubscribe(viewer:PreviewViewer):Promise<void>{
+  if(this.viewers.size===1&&this.viewers.has(viewer))this.finishObservation?.();
   if(!this.viewers.delete(viewer))return this.closing??Promise.resolve();
   this.detach(viewer);
   if(this.viewers.size)return viewer.audible?this.setSound(viewer,false).catch(()=>{}):Promise.resolve();
@@ -253,6 +271,7 @@ class CameraPreviewSession {
  }
 
  private retire():void{
+  this.finishObservation?.();this.finishObservation=undefined;
   this.retired=true;
   clearTimeout(this.timer);
   this.audio.dispose();
