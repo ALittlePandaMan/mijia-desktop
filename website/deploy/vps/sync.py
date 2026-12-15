@@ -82,6 +82,20 @@ def extract(archive, destination):
     validate_export(destination)
 
 
+def link_feedback(directory):
+    """Keep the VPS feedback link on older homepage exports until their next release."""
+    old = 'href="https://github.com/ALittlePandaMan/mijia-desktop/issues"'
+    for name, url in [("index.html", "/feedback/"), ("en/index.html", "/feedback/?lang=en")]:
+        page = directory / name
+        if not page.is_file():
+            continue
+        html = page.read_text(encoding="utf-8")
+        if old in html:
+            html = html.replace(old, f'href="{url}"')
+            html = html.replace("</head>", '<script defer src="/feedback/entry.js"></script></head>', 1)
+            page.write_text(html, encoding="utf-8")
+
+
 def validate_export(directory):
     homepage = directory / "index.html"
     if not homepage.is_file() or not (directory / "demo/index.html").is_file():
@@ -141,6 +155,7 @@ def update(root, download=fetch):
             extracted = staging / "site"
             extracted.mkdir()
             extract(archive, extracted)
+            link_feedback(extracted)
             (extracted / RECEIPT).write_text(json.dumps(next_release) + "\n", encoding="utf-8")
             extracted.rename(target)
         elif target.is_symlink() or read_receipt(target) != next_release:

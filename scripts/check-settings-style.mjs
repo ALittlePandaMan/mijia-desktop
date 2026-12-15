@@ -1,7 +1,7 @@
 // Isolated browser and mocked IPC only. Never use this runner on the signed-in app.
 import{pages,connect,until,delay}from'./perf/cdp.mjs';
 import{writeFile,mkdir,readFile}from'node:fs/promises';
-const client=await connect((await pages(9444))[0]),checks=[],errors=[];
+const client=await connect((await pages(Number(process.env.SETTINGS_CDP??9444)))[0]),checks=[],errors=[];
 const output=process.argv[2]??'.tools/assistant-concise';await mkdir(output,{recursive:true});
 const check=async(name,expression)=>{const passed=!!await client.evaluate(expression);checks.push({name,passed});if(!passed)throw Error(name);};
 const click=key=>client.evaluate(`(()=>{const node=document.querySelector('[data-focus-key="${key}"]');node.focus();node.click();})()`);

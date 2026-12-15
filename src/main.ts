@@ -26,6 +26,7 @@ import {monitorEligible} from './monitor';
 import {MonitorCatalogController,MonitorOrdering,adoptCatalogOrder,cameraGroupMembers,catalogOrderContext,readMonitorCatalog,selectedMonitorMembers,snapshotOrderContext,type MonitorCatalog,type MonitorOrderContext,type MonitorOrderUpdate} from './monitor-catalog';
 import {monitorCameraSelected} from './monitor-panes';
 import type {MonitorReorder} from './ui/monitor-reorder';
+import {clearFeedbackCamera} from './feedback-camera';
 import {ApplicationSettingsController} from './ui/application-settings';
 import type {StartupMonitorTarget} from './application-settings';
 import {showAppUpdateResult} from './ui/app-update-result';
@@ -743,7 +744,16 @@ export class App {
   private linkedErrors = new Map<string, string>();
   private accountOpen = false;
   private accountMenuOpen = false;
-  private application=new ApplicationSettingsController(()=>this.applicationChanged());
+  private feedback?:ReturnType<typeof import('./ui/device-feedback').openDeviceFeedback>;
+  private application=new ApplicationSettingsController(()=>this.applicationChanged(),()=>{void this.showFeedback();});
+  private async showFeedback():Promise<void>{
+    const id=this.selectedHomeId,generation=this.snapshot?.generation,epoch=this.loginEpoch;
+    const {openDeviceFeedback}=await import('./ui/device-feedback');
+    if(!this.settingsOpen||this.disposed||this.feedback||this.loginEpoch!==epoch||this.selectedHomeId!==id||this.snapshot?.generation!==generation)return;
+    this.feedback=openDeviceFeedback(this.currentHome(),this.snapshot,
+      ()=>this.settingsOpen&&!this.disposed&&this.loginEpoch===epoch&&this.selectedHomeId===id&&this.snapshot?.generation===generation,
+      ()=>{this.feedback=undefined;});
+  }
   private settingsRefreshPending=false;
   private startupMonitorTicket?:string|null;
   private startupRetry?:ReturnType<typeof setTimeout>;
@@ -828,7 +838,7 @@ export class App {
     const applicationRead=isTauri()?this.application.load():undefined;
     if(isTauri())void this.plugins.loadInstalled();
     window.addEventListener('pagehide',()=>{
-      this.disposed=true;this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
+      this.disposed=true;this.feedback?.close();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
       this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
@@ -887,6 +897,7 @@ export class App {
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
       }
       if (event.key === 'Escape') {
+        if(this.feedback)return;
         if(this.currentDevice()?.model===dispenserModel){
           if(this.dispenserReminderView.picker||this.dispenserReminderView.confirmation){this.dispenserReminderView.picker=undefined;this.dispenserReminderView.confirmation=undefined;this.render(true);return;}if(this._dispenserSelfCheck?.confirming){this._dispenserSelfCheck.confirming=false;this.render(true);return;}if(this._dispenserSterilization?.confirming){this._dispenserSterilization.confirming=false;this.render(true);return;}
           if(this.dispenserView.picker||this.dispenserView.discard){this.dispenserView.picker=undefined;this.dispenserView.discard=false;this.render(true);return;}
@@ -1010,7 +1021,7 @@ export class App {
     if (this.homeRefreshTimer) clearTimeout(this.homeRefreshTimer);
     this.loginTimer = undefined; this.homeRefreshTimer = undefined;
     this.clearPanel(); this.panelRefreshTimer = undefined;
-    void this.application.load();this.session = undefined; this.accountProfile=undefined;this.profileError=false;this.homes = []; this.snapshot = undefined; this.selectedHomeId = '';
+    void this.application.load();this.session = undefined; this.accountProfile=undefined;this.profileError=false;this.homes = []; this.feedback?.close();clearFeedbackCamera();this.snapshot = undefined; this.selectedHomeId = '';
     this.homesLoading = false; this.homeBusy = false; this.homeError = undefined;
     this.roomId = '*'; this.homeMenuOpen = false; this.resetLocalView();
     this.accountOpen = false; this.logoutBusy = false; this.uiNotice = undefined;
@@ -1212,6 +1223,7 @@ export class App {
   }
 
   private render(deviceOnly=false): void {
+    if(this.feedback&&!this.feedback.current())this.feedback.close();
     if(this.disposed)return;
     if(this.monitorSettingsReorder?.engaged&&this.settingsOpen&&this.settingsView.category==='monitor'){
       this.settingsRefreshPending=true;return;
@@ -1536,7 +1548,7 @@ export class App {
       this.homes = homes; this.homesLoading = false;
       const homeId=preferredHome(homes,this.session,this.selectedHomeId,this.startupMonitorTicket?startupHome:undefined);
       if (homeId) await this.selectHome(homeId);
-      else { this.selectedHomeId = ''; this.snapshot = undefined; this.render(); }
+      else { this.selectedHomeId = ''; this.feedback?.close();clearFeedbackCamera();this.snapshot = undefined; this.render(); }
     } catch (error) {
       if (epoch !== this.homeEpoch || signal.aborted) return;
       const failure = normalizeError(error);
@@ -1558,7 +1570,7 @@ export class App {
     const preserveSettings=!userChoice&&this.settingsOpen&&(!this.selectedHomeId||this.selectedHomeId===homeId);
     // Local devices can already be open while the first household is still being discovered.
     const preserveDeviceRoom=!userChoice&&!this.selectedHomeId&&this.deviceRoomOpen;
-    this.widgetIntents.clear();this.selectedHomeId = homeId; this.snapshot = undefined; this.homeBusy = true;
+    this.widgetIntents.clear();this.selectedHomeId = homeId; this.feedback?.close();clearFeedbackCamera();this.snapshot = undefined; this.homeBusy = true;
     this.resetLocalView(preserveSettings); this.homeContentLoading = true; this.homeScrollTop=0;
     this.deviceRoomOpen=preserveDeviceRoom;
     this.homeError = undefined; this.roomId = '*'; this.clearPanel(); this.render();
@@ -4477,7 +4489,7 @@ export class App {
       this.cancelHomeInventoryRead();
       if (this.loginTimer) clearTimeout(this.loginTimer);
       if (this.homeRefreshTimer) clearTimeout(this.homeRefreshTimer);
-      this.session = undefined;this.accountProfile=undefined;this.profileError=false;this.homes = []; this.selectedHomeId = ''; this.snapshot = undefined;
+      this.session = undefined;this.accountProfile=undefined;this.profileError=false;this.homes = []; this.selectedHomeId = ''; this.feedback?.close();clearFeedbackCamera();this.snapshot = undefined;
       this.clearPanel(); this.resetLocalView(); this.homeError = undefined; this.loginError = undefined; this.loginState = 'idle'; this.homesLoading = false; this.homeBusy = false;
     } catch (error) { this.homeError = normalizeError(error); }
     this.logoutBusy = false; this.render();

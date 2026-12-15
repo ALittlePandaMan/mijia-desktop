@@ -26,6 +26,10 @@ Website 工作流在 PR 中执行检查，合并到 main 后发布到 GitHub Pag
 
 静态首页先显示构建快照中的星标数、累计下载量和下载链接。浏览器加载后读取 GitHub 的仓库统计、正式版 Windows 安装包与便携版的累计下载量及最新正式版链接。遇到限流、离线或超时时保留快照。使用 `npm run stats:sync` 更新源码快照，也可用 `npm run stats:sync -- --use-gh` 走本地 GitHub CLI。网盘入口位于 `app/promo.tsx` 的下载区，各网盘文件由维护者更新。
 
+### 设备问题反馈
+
+官网的[设备反馈页](https://mijia.panda626.site/feedback/)只展示审核后公开的设备问题。客户端提交、审核后台及独立服务的配置见[反馈服务部署说明](feedback/README.md)。
+
 ### VPS 自动同步
 
 Website 工作流同时打包根路径版本，随 GitHub Pages 发布。在使用 systemd 的 Linux VPS 上一次性以管理员权限运行 `sh website/deploy/vps/install.sh`。现有 Caddy 站点需使用 `/srv/mijia-website/current`，且该路径应为指向现有发布目录的符号链接。

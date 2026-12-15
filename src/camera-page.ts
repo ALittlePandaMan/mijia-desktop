@@ -7,6 +7,7 @@ import {CameraLensRecovery} from './camera-lens-recovery';
 import {nativeVideoPlayer,loadVideoEngine,nativeVideoSupported,type NativeVideoPlayer} from './native-video';
 import {cameraViewMessage,DECODER_WAITING,playbackIssue} from './playback-error';
 import {CameraAttempt} from './camera-diagnostic';
+import {rememberCameraFailure} from './feedback-camera';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import {CameraFrameWatchdog} from './camera-frame-watchdog';
 import {CameraStreamRetry,isCameraInterruption} from './camera-stream-retry';
@@ -334,7 +335,7 @@ export class CameraPlayer{
    return;
   }
   if(!this.secondary||this.cloudEvent){this.fail(message,issue);return;}
-  this.attempt.fail(issue);this.diagnosticButton.hidden=!issue;
+  this.attempt.fail(issue);if(issue&&this.context)rememberCameraFailure(this.context,this.attempt);this.diagnosticButton.hidden=!issue;
   this.primaryRecovery.interrupted(allowRecovery);
   this.primaryMediaKey=undefined;this.releaseDecoder();this.clearHandoffFrame(0);
   this.frames.reset();this.setState('error',message);
@@ -714,7 +715,7 @@ export class CameraPlayer{
    this.closeDiagnostic=previewCameraReport(JSON.stringify(report,null,2),report.summary??'摄像机连接诊断',card);
   }catch{if(epoch===this.epoch&&sameContext(context,this.context))this.setMessage('诊断暂不可用。');}
  }
- private fail(message:string,issue?:AppError):void{this.attempt.fail(issue);this.cleanup();this.setState('error',message);this.diagnosticButton.hidden=!issue;if(issue?.retryable===false&&issue.kind!=='cameraInUse')this.retry.hidden=true;this.failed(issue);}
+ private fail(message:string,issue?:AppError):void{this.attempt.fail(issue);if(issue&&this.context)rememberCameraFailure(this.context,this.attempt);this.cleanup();this.setState('error',message);this.diagnosticButton.hidden=!issue;if(issue?.retryable===false&&issue.kind!=='cameraInUse')this.retry.hidden=true;this.failed(issue);}
  private attachPlayer(epoch:number):void{
   this.releaseDecoder();const media=this.mediaEpoch;
   this.frames.reset();this.updateQualityLabels();this.replayBuffer.reset();this.frameClock.reset();

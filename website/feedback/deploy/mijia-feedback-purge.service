@@ -1,0 +1,17 @@
+[Unit]
+Description=Remove expired private feedback
+
+[Service]
+Type=oneshot
+User=mijia-feedback
+WorkingDirectory=/opt/mijia-feedback
+Environment=PYTHONPATH=/opt/mijia-feedback/deps
+ExecStart=/usr/bin/python3 -B service.py purge
+StateDirectory=mijia-feedback
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

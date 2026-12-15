@@ -78,6 +78,7 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-version = "0.1.7"
 windows-collections = "=0.3.2"
 hidapi = { version = "=2.6.6", default-features = false, features = ["windows-native"], optional = true }
 webview2-com = { version = "=0.39.1", optional = true }

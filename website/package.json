@@ -11,6 +11,7 @@
     "build": "npm run demo:build && next build",
     "preview": "vite preview --outDir out",
     "check": "npm run demo:sync && tsc --noEmit --incremental false && tsc -p demo --noEmit",
+    "feedback:build": "node feedback/build.mjs",
     "demo:sync": "node ../scripts/export-showcase.mjs demo/desktop",
     "demo:build": "npm run demo:sync && node scripts/build-demo.mjs",
     "demo:check": "node scripts/check-demo.mjs",

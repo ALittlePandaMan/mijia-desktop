@@ -1,0 +1,23 @@
+    redir /feedback /feedback/ 308
+    handle_path /feedback/* {
+        root * /srv/mijia-feedback
+        header {
+            Cache-Control "no-store"
+            Content-Security-Policy "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+            Referrer-Policy "no-referrer"
+            X-Robots-Tag "noindex"
+        }
+        file_server
+    }
+    handle /api/feedback/* {
+        request_body {
+            max_size 10MB
+        }
+        reverse_proxy 127.0.0.1:18763 {
+            header_up X-Feedback-Peer {remote_host}
+            header_up -Authorization
+            transport http {
+                response_header_timeout 20s
+            }
+        }
+    }

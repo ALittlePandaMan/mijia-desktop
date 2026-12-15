@@ -21,7 +21,7 @@ const STAR_DISMISSAL_KEY = 'mijia.about.star-dismissed.';
 
 export class ApplicationSettingsController{
  data?:ApplicationSettingsView;private queue=Promise.resolve();private version=0;private pending=0;private error='';
-  constructor(private changed:()=>void){}
+  constructor(private changed:()=>void,private feedback?:()=>void){}
  private readonly assistant=new AssistantAuthorizationController(api,()=>this.changed());
  private updateBusy=false;private updateError='';private aboutNotesOpen=false;
  private disposed=false;
@@ -125,7 +125,10 @@ export class ApplicationSettingsController{
    card.append(element('div','settings-about-update',updateRow.childElementCount>0&&updateRow,!result.hidden&&result,notes));
   }
   const links=element('div','settings-about-links');
-  for(const [label,page,glyph]of [['GitHub','github','github'],['问题反馈','issues','info']]as const){const action=button(label,'settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject(page));});action.prepend(icon(glyph));links.append(action);}
+  const github=button('GitHub','settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppProject('github'));},'github');
+  const feedback=button('问题反馈','settings-action settings-about-link',()=>this.feedback?.(),'info');
+  feedback.dataset.focusKey='device-feedback';
+  links.append(github,feedback);
   const history=button('更新日志','settings-action settings-about-link',()=>{void this.updateAction(()=>api.openAppReleaseNotes());});history.prepend(icon('records'));history.dataset.focusKey='app-update-history';links.append(history);
   const autoCheck=settingsSwitch('自动检查更新',this.data!.desktopOptions.autoCheckUpdates,value=>this.changeDesktopOption('autoCheckUpdates',value));
   autoCheck.dataset.focusKey='app-update-auto';

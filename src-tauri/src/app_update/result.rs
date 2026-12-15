@@ -87,7 +87,6 @@ pub fn open_app_release_notes() -> Result<()> {
 pub fn open_app_project(page: String) -> Result<()> {
     open_project_url(match page.as_str() {
         "github" => "https://github.com/ALittlePandaMan/mijia-desktop",
-        "issues" => "https://github.com/ALittlePandaMan/mijia-desktop/issues",
         _ => return Err(issue("无效的项目链接。")),
     })
 }

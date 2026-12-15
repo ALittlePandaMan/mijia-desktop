@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import sys
 
-from sync import manifest, RECEIPT, update
+from sync import manifest, RECEIPT, update, link_feedback
 
 
 def fixture(run, prefix="", extras=()):
@@ -53,6 +53,18 @@ class WebsiteSyncTest(unittest.TestCase):
             return json.dumps(metadata).encode() if file == "manifest.json" else body
 
         return update(self.root, download)
+
+    def test_feedback_entry_is_local_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as build:
+            root = Path(build)
+            (root / "en").mkdir()
+            for page in (root / "index.html", root / "en/index.html"):
+                page.write_text('<head></head><a href="https://github.com/ALittlePandaMan/mijia-desktop/issues">')
+            link_feedback(root)
+            link_feedback(root)
+            self.assertIn('href="/feedback/"', (root / "index.html").read_text())
+            self.assertIn('href="/feedback/?lang=en"', (root / "en/index.html").read_text())
+            self.assertEqual((root / "index.html").read_text().count("entry.js"), 1)
 
     def test_switch_keeps_existing_site_on_failures_and_skips_old_publishes(self):
         metadata, data = fixture(2)

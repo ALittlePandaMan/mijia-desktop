@@ -9,6 +9,9 @@ use crate::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OnceCell};
+#[cfg(feature = "desktop")]
+#[path = "state_feedback.rs"]
+pub(crate) mod feedback;
 #[path = "state_control.rs"]
 mod control_state;
 #[path = "state_ui_control.rs"]
@@ -102,6 +105,8 @@ struct Inner {
     panels: HashMap<String, DevicePanel>,
     panel_updated_at: HashMap<String, u64>,
     state_revision: u64,
+    #[cfg(feature = "desktop")]
+    feedback: Option<feedback::Preview>,
     property_versions: HashMap<String, u64>,
 }
 #[derive(Clone)]
@@ -149,6 +154,8 @@ impl Inner {
         Ok(())
     }
     fn clear_home(&mut self) {
+        #[cfg(feature = "desktop")]
+        self.feedback.take();
         self.state_revision += 1;
         self.property_versions.clear();
         self.generation += 1;
@@ -348,6 +355,8 @@ impl AppState {
                 HashMap::new()
             },
             state_revision: parent.state_revision,
+            #[cfg(feature = "desktop")]
+            feedback: None,
             property_versions: if copy_panels {
                 parent.property_versions.clone()
             } else {
@@ -520,6 +529,8 @@ impl AppState {
                 panels: HashMap::new(),
                 panel_updated_at: HashMap::new(),
                 state_revision: 0,
+                #[cfg(feature = "desktop")]
+                feedback: None,
                 property_versions: HashMap::new(),
             })),
             specs: Arc::new(SpecRepository::new()?),
@@ -3757,6 +3768,8 @@ mod tests {
             panels: HashMap::new(),
             panel_updated_at: HashMap::new(),
             state_revision: 0,
+            #[cfg(feature = "desktop")]
+            feedback: None,
             property_versions: HashMap::new(),
         }
     }

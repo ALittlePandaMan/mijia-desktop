@@ -1,0 +1,86 @@
+// Run only on an isolated CDP browser with a local Vite server.
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import {pages,connect,until,delay} from './perf/cdp.mjs';
+const client=await connect((await pages(Number(process.env.FEEDBACK_CDP??19466)))[0]);
+const test=(expr)=>client.evaluate(expr);
+const size=async(width,height=840)=>{await client.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(130);};
+async function screen(name){
+ if(!process.argv[2])return;
+ const {data}=await client.call('Page.captureScreenshot',{format:'png'});
+ await writeFile(process.argv[2]+'/'+name+'.png',Buffer.from(data,'base64'));
+}
+try{
+ await client.call('Page.enable');await client.call('Runtime.enable');
+ await size(1050);
+ await client.call('Page.addScriptToEvaluateOnNewDocument',{source:"window.settingsPageErrors=[];addEventListener('error',e=>settingsPageErrors.push(e.message));addEventListener('unhandledrejection',e=>settingsPageErrors.push(String(e.reason)));"});
+ await client.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/settings-style-fixture.html'});
+ await until(client,'!!window.settingsFixture?.controller.data');
+ await test(`(async()=>{
+   settingsFixture.select('about');
+   const {api}=await import('/src/api.ts'),{openDeviceFeedback}=await import('/src/ui/device-feedback.ts');
+   window.sent=[];window.cancels=[];window.calls=[];
+   api.previewFeedback=async(ctx,id)=>{calls.push(ctx);return {model:'test.power.mini',online:false,services:[]};};
+   api.sendFeedback=async body=>{sent.push(body);if(sent.length===1)throw Error('offline');return 'AB12CD34EF56';};
+   api.cancelFeedback=async id=>cancels.push(id);
+   const devices=Array.from({length:9},(_,i)=>({did:'private-'+i,name:['米家 LED 射灯','小米米家智能摄像机','米家加湿器'][i%3],model:'test.power.mini',roomName:['客厅','卧室','共享设备'][i%3],roomId:String(i%3),online:!!i}));
+   settingsFixture.controller.feedback=()=>{window.feedback=openDeviceFeedback({id:'fake-home',name:'我的家'},{homeId:'fake-home',generation:3,devices},()=>true,()=>{});};
+   window.one=s=>document.querySelector(s);
+   window.click=s=>one(s).click();
+   window.type=(s,v)=>{const n=one(s);n.value=v;n.dispatchEvent(new Event('input'));};
+   click('[data-focus-key=device-feedback]');
+ })()`);
+ await until(client,"document.querySelectorAll('.fb-device').length===9");
+ const geometry="(()=>{const r=one('.feedback-dialog').getBoundingClientRect();return [r.width,r.height,r.top]})()";
+ assert.deepEqual(await test(geometry),[580,714,63]);
+ await screen('choose');
+ await test("click('.fb-row .dropdown-select')");
+ await until(client,"!!one('.dropdown-popup')");
+ await test("click('.dropdown-popup .dropdown-item:nth-child(2)')");
+ assert.equal(await test("document.querySelectorAll('.fb-device').length"),3);
+ await test("type('.fb-search input','未找到')");
+ assert.equal(await test("one('.fb-empty').textContent"),'暂无匹配设备');
+ await test("type('.fb-search input','test.power');click('.fb-device')");
+ assert.equal(await test("one('.fb-footer .primary').disabled"),true);
+ await test("click('.fb-types button:nth-child(2)');type('.fb-description textarea','192.168.1.1')");
+ assert.equal(await test("one('.fb-footer .primary').disabled"),true);
+ await test(`(async()=>{
+  type('.fb-description textarea','灯具调到最低亮度时，读数未同步。');
+  const c=document.createElement('canvas');c.width=100;c.height=60;
+  const ctx=c.getContext('2d');ctx.fillStyle='#6496ed';ctx.fillRect(0,0,100,60);
+  const blob=await new Promise(r=>c.toBlob(r));
+  const clipboardData=new DataTransfer();clipboardData.items.add(new File([blob],'private-name.png',{type:'image/png'}));
+  one('textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true}));
+ })()`);
+ await until(client,"!!one('.fb-images img')");
+ await screen('edit');
+ await test("click('.fb-images button')");
+ await until(client,"!!one('.fb-editor canvas')");
+ const rect=await test("one('.fb-editor canvas').getBoundingClientRect().toJSON()");
+ for(const [type,n] of [['mousePressed',4],['mouseMoved',35],['mouseReleased',35]]){
+  await client.call('Input.dispatchMouseEvent',{type,x:rect.x+n,y:rect.y+n,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+ }
+ assert.equal(await test("one('.fb-editor canvas').getContext('2d').getImageData(15,15,1,1).data[0]"),22);
+ await test("click('.fb-footer .primary');click('.fb-header button');click('.fb-device')");
+ assert.ok(await test("one('textarea').value.includes('亮度')&&one('.fb-images img')!==null"));
+ await size(600);
+ assert.deepEqual(await test(geometry),[552,714,63]);
+ await size(599,650);
+ assert.deepEqual(await test(geometry),[599,650,0]);
+ await test("document.documentElement.dataset.theme='dark';document.documentElement.style.setProperty('--desktop-title-height','40px')");
+ await size(480,480);
+ assert.deepEqual(await test(geometry),[480,440,40]);
+ await screen('narrow');
+ assert.ok(await test("one('.fb-footer button').offsetHeight>=48&&one('.fb-content').scrollHeight>one('.fb-content').clientHeight"));
+ await test("click('.fb-footer .primary')");
+ await until(client,"!!one('.fb-summary')");
+ assert.ok(await test("sent.length===0&&calls.length===1&&calls[0].did==='private-0'"));
+ await test("click('.fb-footer .primary')");
+ await until(client,"one('.fb-error').textContent.includes('失败')");
+ await test("click('.fb-footer .primary')");
+ await until(client,"document.body.innerText.includes('AB12CD34EF56')");
+ assert.ok(await test("sent.length===2&&sent[0].requestId===sent[1].requestId&&sent[0].images[0].startsWith('/9j/')&&!JSON.stringify(sent).includes('private-')"));
+ await test("click('.fb-footer button')");
+ assert.ok(await test("!one('.feedback-dialog')&&cancels.length===1&&settingsPageErrors.length===0"));
+ console.log('Device feedback passed · responsive layout, filters, drafts, local redaction, privacy, preview, idempotent retry, teardown');
+}finally{client.close();}

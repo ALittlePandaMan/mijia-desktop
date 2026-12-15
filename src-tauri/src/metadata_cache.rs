@@ -153,6 +153,11 @@ impl MetadataCache {
             ))
         })
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn peek(&self, key: &Key) -> Option<Arc<Value>> {
+        self.cached(key).await.map(|entry| entry.value)
+    }
+
     async fn cached(&self, key: &Key) -> Option<Entry> {
         let identity = key.identity();
         let now = epoch_secs();

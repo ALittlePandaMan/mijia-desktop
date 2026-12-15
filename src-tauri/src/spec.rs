@@ -38,6 +38,20 @@ impl SpecRepository {
         }
         self.metadata.get(Key::Instance(typ.to_owned())).await
     }
+    /// Feedback must never fetch a description or poll the device on selection.
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn cached_panel(&self, device: &Device) -> Option<DevicePanel> {
+        let typ = match &device.spec_type {
+            Some(typ) => typ.clone(),
+            None => {
+                let registry = self.metadata.peek(&Key::Registry).await?;
+                released_models(&registry).ok()?.remove(&device.model)?.1
+            }
+        };
+        let body = self.metadata.peek(&Key::Instance(typ)).await?;
+        parse_panel(device, &body).ok()
+    }
+
     pub async fn panel(&self, device: &Device) -> Result<DevicePanel> {
         crate::mcp_core::metrics::count("specAccesses");
         if let Some(reason) = &device.unsupported_reason {

@@ -1,0 +1,33 @@
+[Unit]
+Description=MiJia Desktop feedback API
+After=network.target
+
+[Service]
+User=mijia-feedback
+Group=mijia-feedback
+WorkingDirectory=/opt/mijia-feedback
+EnvironmentFile=/etc/mijia-feedback.env
+Environment=PYTHONPATH=/opt/mijia-feedback/deps
+ExecStart=/usr/bin/python3 -B -m uvicorn service:app --host 127.0.0.1 --port 18763 --no-access-log --no-proxy-headers --no-server-header --limit-concurrency 12 --timeout-keep-alive 5
+StateDirectory=mijia-feedback
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=480M
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
