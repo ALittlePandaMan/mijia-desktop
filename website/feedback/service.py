@@ -16,8 +16,9 @@ from argon2.exceptions import VerificationError
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import Field
-from schema import PUBLIC, Record, Report, Edit, sanitize
+from pydantic import Field, ValidationError
+from schema import PUBLIC, Record, Report, Edit, sanitize, SnapshotV2
+from device_icons import device_icon, UNKNOWN_ICON
 
 DB = os.environ.get("FEEDBACK_DB", "/var/lib/mijia-feedback/reports.sqlite")
 ORIGIN = "https://mijia.panda626.site"
@@ -56,7 +57,9 @@ def initialize():
           model TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
           published INTEGER NOT NULL DEFAULT 0, product TEXT NOT NULL DEFAULT '',
           summary TEXT NOT NULL DEFAULT '', reply TEXT NOT NULL DEFAULT '',
-          version TEXT NOT NULL DEFAULT '', duplicateOf TEXT NOT NULL DEFAULT '');
+          version TEXT NOT NULL DEFAULT '', duplicateOf TEXT NOT NULL DEFAULT '',
+          everPublished INTEGER NOT NULL DEFAULT 0,
+          deviceIcon TEXT NOT NULL DEFAULT 'device', replyUpdated INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS public_time ON reports(published,updated);
         CREATE TABLE IF NOT EXISTS originals(
           number TEXT PRIMARY KEY REFERENCES reports(number) ON DELETE CASCADE,
@@ -64,7 +67,39 @@ def initialize():
         CREATE TABLE IF NOT EXISTS timeline(
           number TEXT NOT NULL REFERENCES reports(number) ON DELETE CASCADE,
           updated INTEGER NOT NULL, status TEXT NOT NULL, version TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS public_images(
+          number TEXT NOT NULL REFERENCES reports(number) ON DELETE CASCADE,
+          slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 2), image TEXT NOT NULL,
+          PRIMARY KEY(number,slot));
         """)
+        # Check and migrate under the same writer lock as the daily cleanup job.
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(reports)")}
+        if "everPublished" not in columns:
+            db.execute("ALTER TABLE reports ADD COLUMN everPublished INTEGER NOT NULL DEFAULT 0")
+            db.execute("""UPDATE reports SET everPublished=1 WHERE published=1 OR EXISTS
+                       (SELECT 1 FROM timeline WHERE timeline.number=reports.number)""")
+        if "deviceIcon" not in columns:
+            db.execute("ALTER TABLE reports ADD COLUMN deviceIcon TEXT NOT NULL DEFAULT 'device'")
+            backfill_device_icons(db)
+        if "replyUpdated" not in columns:
+            db.execute("ALTER TABLE reports ADD COLUMN replyUpdated INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE reports SET replyUpdated=updated WHERE reply!=''")
+
+
+def backfill_device_icons(db):
+    rows = db.execute("""SELECT reports.number,model,originals.snapshot FROM reports
+                         LEFT JOIN originals ON originals.number=reports.number AND created>?
+                         """, (int(time.time()) - TTL,))
+    for row in rows:
+        snapshot = None
+        if row["snapshot"]:
+            try:
+                snapshot = SnapshotV2.model_validate_json(row["snapshot"])
+            except ValidationError:
+                pass  # A v1 or outdated snapshot can still use the public model.
+        icon = device_icon(row["model"], snapshot=snapshot)
+        db.execute("UPDATE reports SET deviceIcon=? WHERE number=?", (icon, row["number"]))
 
 
 def purge():
@@ -72,9 +107,10 @@ def purge():
     with database(True) as db:
         db.execute("DELETE FROM originals WHERE number IN (SELECT number FROM reports WHERE created<=?)", (cutoff,))
         db.execute("UPDATE reports SET request=NULL,fingerprint=NULL WHERE created<=? AND request IS NOT NULL", (cutoff,))
+        expired = "published=0 AND everPublished=0 AND created<=?"
         db.execute("""UPDATE reports SET duplicateOf='',status='pending',revision=revision+1
-            WHERE duplicateOf IN (SELECT number FROM reports WHERE published=0 AND created<=?)""",(cutoff,))
-        db.execute("DELETE FROM reports WHERE published=0 AND created<=?", (cutoff,))
+            WHERE duplicateOf IN (SELECT number FROM reports WHERE """ + expired + ")", (cutoff,))
+        db.execute("DELETE FROM reports WHERE " + expired, (cutoff,))
 
 
 @asynccontextmanager
@@ -186,8 +222,10 @@ def create(report:Report):
             db.execute("PRAGMA page_count").fetchone()[0]-db.execute("PRAGMA freelist_count").fetchone()[0]
         ) >= 4*1024**3:
             raise HTTPException(507)
-        db.execute("""INSERT INTO reports(number,request,fingerprint,created,updated,model,category)
-                      VALUES(?,?,?,?,?,?,?)""",(number, report.requestId, fingerprint,now,now,report.snapshot.model,report.category))
+        icon = device_icon(report.snapshot.model, snapshot=report.snapshot)
+        db.execute("""INSERT INTO reports(number,request,fingerprint,created,updated,model,category,deviceIcon)
+                      VALUES(?,?,?,?,?,?,?,?)""",
+                   (number,report.requestId,fingerprint,now,now,report.snapshot.model,report.category,icon))
         db.execute("INSERT INTO originals(number,description,snapshot,images) VALUES(?,?,?,?)",
                    (number,report.description,snapshot,json.dumps(images)))
     return {"number":number}
@@ -226,9 +264,16 @@ def logout(request:Request,response:Response):
 
 
 # Strictly separate projections. Originals are never joined to a public query.
-COLUMNS = "number,created,updated,model,category,status,product,summary,reply,version"
-INTERNAL = COLUMNS + ",published,duplicateOf,revision"
+COLUMNS = "number,created,updated,model,category,status,product,summary,reply,replyUpdated,deviceIcon"
+INTERNAL = COLUMNS + ",version,published,duplicateOf,revision"
 VISIBLE = "published=1 AND status IN ('confirmed','processing','resolved','unsupported')"
+
+
+def report_fields(row):
+    report = dict(row)
+    if report["deviceIcon"] == UNKNOWN_ICON:
+        report["deviceIcon"] = device_icon(report["model"], product=report["product"])
+    return report
 
 
 def listing(admin, q, category, status, page):
@@ -239,16 +284,27 @@ def listing(admin, q, category, status, page):
     if q.strip():
         where.append("instr(lower(product||' '||model||' '||summary||' '||number),lower(?))>0")
         params.append(q.strip())
-    for column,value in [("category",category),("status",status)]:
-        if value:
-            where.append(column+"=?")
-            params.append(value)
-    source = " FROM reports WHERE "+" AND ".join(where)
+    if category:
+        where.append("category=?")
+        params.append(category)
+    source = " FROM reports WHERE " + " AND ".join(where)
     fields = INTERNAL if admin else COLUMNS
+    statuses = (*PUBLIC, "pending", "duplicate", "rejected") if admin else PUBLIC
     with database() as db:
-        total = db.execute("SELECT count(*)"+source,params).fetchone()[0]
-        items = db.execute("SELECT "+fields+source+" ORDER BY updated DESC,number LIMIT 20 OFFSET ?",[*params,20*(page-1)])
-        return {"total":total,"items":[dict(row) for row in items]}
+        db.execute("BEGIN")
+        counts = dict.fromkeys(statuses, 0)
+        for row in db.execute("SELECT status,count(*) AS count" + source + " GROUP BY status", params):
+            if row["status"] in counts:
+                counts[row["status"]] = row["count"]
+        counts["all"] = sum(counts.values())
+        total = counts["all"]
+        if status:
+            total = counts.get(status, 0) if status in statuses else 0
+            source += " AND status=?"
+            params.append(status)
+        items = db.execute("SELECT " + fields + source + " ORDER BY updated DESC,number LIMIT 20 OFFSET ?",
+                           [*params, 20*(page-1)])
+        return {"total": total, "items": [report_fields(row) for row in items], "counts": counts}
 
 
 @app.get(PREFIX+"/public/reports")
@@ -264,11 +320,20 @@ def admin_list(q:str="",category:str="",status:str="",page:int=1):
 def detail(number,admin):
     fields = INTERNAL if admin else COLUMNS
     with database() as db:
+        db.execute("BEGIN")
         row=db.execute("SELECT "+fields+" FROM reports WHERE number=?"+("" if admin else " AND "+VISIBLE),(number,)).fetchone()
         if not row:
             raise HTTPException(404)
-        result=dict(row)
-        result["history"]=[dict(h) for h in db.execute("SELECT updated,status,version FROM timeline WHERE number=? ORDER BY rowid",(number,))]
+        result = report_fields(row)
+        history_fields = "updated,status,version" if admin else "updated,status"
+        result["history"] = [dict(h) for h in db.execute(
+            "SELECT " + history_fields + " FROM timeline WHERE number=? ORDER BY rowid", (number,)
+        ) if admin or h["status"] in PUBLIC]
+        reviewed = db.execute("SELECT slot,image FROM public_images WHERE number=? ORDER BY slot", (number,)).fetchall()
+        if admin:
+            result["publicImages"] = [dict(image) for image in reviewed]
+        else:
+            result["images"] = [image["image"] for image in reviewed]
         if admin and row["created"]+TTL>time.time():
             raw=db.execute("SELECT * FROM originals WHERE number=?",(number,)).fetchone()
             if raw:
@@ -287,6 +352,21 @@ def admin_detail(number:str):
     return detail(number,True)
 
 
+def save_public_images(db, number, slots, originals_available):
+    """Select already-sanitized images from this report within the review transaction."""
+    reviewed = {row["slot"] for row in db.execute("SELECT slot FROM public_images WHERE number=?", (number,))}
+    new_slots = set(slots) - reviewed
+    if new_slots:
+        raw = db.execute("SELECT images FROM originals WHERE number=?", (number,)).fetchone() if originals_available else None
+        originals = json.loads(raw["images"]) if raw else []
+        if max(new_slots) >= len(originals):
+            raise HTTPException(422)
+        db.executemany("INSERT INTO public_images(number,slot,image) VALUES(?,?,?)",
+                       ((number, slot, originals[slot]) for slot in new_slots))
+    db.executemany("DELETE FROM public_images WHERE number=? AND slot=?",
+                   ((number, slot) for slot in reviewed - set(slots)))
+
+
 @app.patch(PREFIX+"/admin/reports/{number}")
 def edit(number:str, data:Edit):
     if data.published and (data.status not in PUBLIC or not data.product or not data.summary):
@@ -295,16 +375,22 @@ def edit(number:str, data:Edit):
         raise HTTPException(422)
     now=int(time.time())
     with database(True) as db:
-        old=db.execute("SELECT status,version,published,revision FROM reports WHERE number=?",(number,)).fetchone()
+        old=db.execute("SELECT status,version,published,revision,created,reply,replyUpdated FROM reports WHERE number=?",
+                       (number,)).fetchone()
         if not old or old["revision"]!=data.revision:
             raise HTTPException(409)
         if data.duplicateOf and not db.execute("SELECT 1 FROM reports WHERE number=? AND duplicateOf='' AND status!='rejected'",(data.duplicateOf,)).fetchone():
             raise HTTPException(422)
         if data.duplicateOf and db.execute("SELECT 1 FROM reports WHERE duplicateOf=?",(number,)).fetchone():
             raise HTTPException(422)
+        if data.publicImageIndices is not None:
+            save_public_images(db, number, data.publicImageIndices, old["created"] + TTL > time.time())
+        reply_updated = now if old["reply"] != data.reply else old["replyUpdated"]
         db.execute("""UPDATE reports SET status=?,product=?,summary=?,reply=?,version=?,published=?,
-            duplicateOf=?,updated=?,revision=revision+1 WHERE number=?""",
-            (data.status,data.product,data.summary,data.reply,data.version,data.published,data.duplicateOf,now,number))
+            duplicateOf=?,updated=?,revision=revision+1,everPublished=MAX(everPublished,?),
+            replyUpdated=? WHERE number=?""",
+            (data.status,data.product,data.summary,data.reply,data.version,data.published,
+             data.duplicateOf,now,data.published,reply_updated,number))
         db.execute("UPDATE originals SET notes=? WHERE number=?",(data.notes,number))
         if data.published and (not old["published"] or old["status"]!=data.status or old["version"]!=data.version):
             db.execute("INSERT INTO timeline VALUES(?,?,?,?)",(number,now,data.status,data.version))
