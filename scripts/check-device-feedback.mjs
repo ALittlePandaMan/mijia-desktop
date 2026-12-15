@@ -32,8 +32,19 @@ try{
  })()`);
  await until(client,"document.querySelectorAll('.fb-device').length===9");
  const geometry="(()=>{const r=one('.feedback-dialog').getBoundingClientRect();return [r.width,r.height,r.top]})()";
- assert.deepEqual(await test(geometry),[580,714,63]);
+ assert.deepEqual(await test(geometry),[800,714,63]);
  await screen('choose');
+ for(const [width,columns] of [[1920,4],[800,4],[799,3],[600,3],[599,2],[480,2],[375,2]]){
+  await size(width);
+  const layout=await test(`(()=>{
+   const cards=Array.from(document.querySelectorAll('.fb-device'));
+   const content=one('.fb-content');
+   return [cards.filter(card=>card.offsetTop===cards[0].offsetTop).length,content.scrollWidth<=content.clientWidth];
+  })()`);
+  assert.deepEqual(layout,[columns,true],`Device grid at ${width}px`);
+  if(width===599||width===600)await screen('choose-'+width);
+ }
+ await size(1050);
  await test("click('.fb-row .dropdown-select')");
  await until(client,"!!one('.dropdown-popup')");
  await test("click('.dropdown-popup .dropdown-item:nth-child(2)')");
