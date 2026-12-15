@@ -1,0 +1,74 @@
+{
+  "arch": "x86_64",
+  "build": 22621,
+  "capabilities": {
+    "actions": 0,
+    "category": "outlet",
+    "events": 0,
+    "family": "switch",
+    "privateFeatures": [],
+    "profile": "none",
+    "properties": 0,
+    "readOnly": false,
+    "standard": false,
+    "version": 2
+  },
+  "controlServiceId": null,
+  "didKind": "standard",
+  "firmware": "4.0.9_0010.0012",
+  "groupMemberCount": null,
+  "hasDispenser": false,
+  "hasPartner": true,
+  "hasPurifier": false,
+  "homeShared": false,
+  "individuallyShared": false,
+  "isSplitChannel": false,
+  "largeCardLayout": null,
+  "model": "chuangmi.plug.212a01",
+  "online": true,
+  "os": "windows",
+  "panelAgeBucket": "fresh",
+  "panelSource": "live",
+  "recentErrors": [],
+  "region": "cn",
+  "schemaVersion": 2,
+  "services": [
+    {
+      "actions": [],
+      "events": [],
+      "id": 5,
+      "name": "power-consumption",
+      "properties": [
+        {
+          "access": [
+            "read"
+          ],
+          "cachedValue": 1625,
+          "choices": [],
+          "format": "uint32",
+          "hasReportedFallback": false,
+          "id": 6,
+          "meter": {
+            "divisor": 100.0,
+            "unit": "W"
+          },
+          "name": "electric-power",
+          "range": null,
+          "readStatus": "ok",
+          "supported": true,
+          "unit": "watt",
+          "valueState": "present",
+          "vendorExtension": false
+        }
+      ],
+      "vendorExtension": false
+    }
+  ],
+  "sharedReadOnly": false,
+  "specType": "urn:miot-spec-v2:device:outlet:0000A002:chuangmi-212a01:1",
+  "truncated": false,
+  "uiTemplate": "outlet",
+  "version": "0.1.6",
+  "virtualShared": false,
+  "washerDrumsCount": 0
+}

@@ -60,6 +60,46 @@ function History({item}:{item:Item}){
    <ol>{item.history.map((entry,i)=><li key={i}>{date(entry.updated)} · {statuses[entry.status]} {entry.version&&'v'+entry.version}</li>)}</ol></>}
  </article>;
 }
+type Playback = {mode?:string;ffmpegFrame?:boolean;framePresented?:boolean};
+type Brief = {
+ washerDrumsCount?:number;hasPurifier?:boolean;hasDispenser?:boolean;
+ schemaVersion:number;model:string;specType?:string;firmware?:string;region?:string;online:boolean;
+ sharedReadOnly?:boolean;individuallyShared?:boolean;homeShared?:boolean;virtualShared?:boolean;
+ didKind?:string;isSplitChannel?:boolean;groupMemberCount?:number;hasPartner?:boolean;controlServiceId?:number;
+ panelSource?:string;panelAgeBucket?:string;uiTemplate?:string;largeCardLayout?:string;truncated:boolean;
+ services?:{properties:{readStatus?:string;valueState?:string;code?:number}[]}[];
+ recentErrors?:{op:string;siid?:number;piid?:number;aiid?:number;verified?:boolean;kind:string;businessCode?:number;ageBucket:string}[];
+ camera?:{stage?:string;kind?:string;businessCode?:number;protocol?:number;route?:string;codec?:string;
+   playback?:Playback;secondaryPlayback?:Playback;decoder?:string;decodeStage?:string;timeline?:{stage:string}[];priorError?:{stage?:string}};
+};
+function DiagnosticSummary({data:d}:{data:Brief}){
+ const props=d.services?.flatMap(s=>s.properties)??[];
+ const age=(s?:string)=>({fresh:'1 分钟内',recent:'1～5 分钟',stale:'超过 5 分钟'}[s??'']);
+ const joined=(items:unknown[])=>items.filter(x=>x!==undefined&&x!==null&&x!==false&&x!=='').join(' · ')||'—';
+ const flags=joined([d.region,d.online?'在线':'离线',d.homeShared&&'共享家庭',d.virtualShared&&'虚拟家庭',
+  d.individuallyShared&&'单独共享',d.sharedReadOnly&&'共享只读',d.didKind,d.isSplitChannel&&'拆分通道',
+  d.controlServiceId!=null&&'服务 '+d.controlServiceId,d.groupMemberCount!=null&&'成员 '+d.groupMemberCount,d.hasPartner&&'合作设备']);
+ const camera=d.camera;
+ const video=(p?:Playback)=>p&&joined([p.mode,p.ffmpegFrame&&'软解已输出',
+  p.framePresented==null?undefined:p.framePresented?'已呈现':'未呈现']);
+
+ const rows=[
+  ['型号与固件',joined([d.model,d.firmware])],['公开规格',d.specType],['环境与权限',flags],
+  ['面板与布局',joined([d.panelSource,age(d.panelAgeBucket),d.uiTemplate,d.largeCardLayout,
+   d.washerDrumsCount!=null&&'洗衣筒 '+d.washerDrumsCount,d.hasPurifier&&'净水器',d.hasDispenser&&'饮水机' ])],
+  ['属性诊断',joined([d.schemaVersion===2?'未读 '+props.filter(p=>p.readStatus==='unread').length:undefined,
+   d.schemaVersion===2?'回退 '+props.filter(p=>p.readStatus==='reportedFallback').length:undefined,
+   d.schemaVersion===2||props.some(p=>p.code!=null)?'异常 '+props.filter(p=>p.code!=null||p.readStatus==='error'||['typeMismatch','outOfRange'].includes(p.valueState??'')).length:undefined,
+   d.truncated&&'已截断'])],
+  ['最近异常',d.recentErrors?.map(e=>joined([e.op,e.siid&&[e.siid,e.piid??e.aiid].join('/'),
+   e.kind,e.businessCode,e.verified===false&&'未确认',age(e.ageBucket)])).join('\n')],
+  ['摄像机',camera&&joined([camera.protocol!=null&&'协议 '+camera.protocol,camera.route,camera.codec,camera.decoder,
+   camera.priorError?.stage,camera.stage??camera.timeline?.at(-1)?.stage,camera.kind,camera.businessCode,camera.decodeStage,
+   video(camera.playback),camera.secondaryPlayback&&'副路 '+video(camera.secondaryPlayback)])],
+ ];
+ return <section className="diagnostic-summary"><h3>诊断摘要</h3><dl>{rows.map(([label,value])=>
+  <div key={label}><dt>{label}</dt><dd>{value||'—'}</dd></div>)}</dl></section>;
+}
 function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
  const [status,set]=useState(item.status),[error,fail]=useState(''),[busy,setBusy]=useState(false);
  const [search,query]=useState(''),[copy,setCopy]=useState('');
@@ -88,6 +128,7 @@ function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
  <section className="card stack"><h2>原始反馈 · 仅管理员可见</h2>
   {item.snapshot?<><p>{item.description}</p><div className="images">{item.images?.map((s,i)=>
    <details key={i}><summary>截图 {i+1}</summary><img src={'data:image/jpeg;base64,'+s} alt={'截图 '+(i+1)}/></details>)}</div>
+   <DiagnosticSummary data={item.snapshot as Brief}/>
    <div className="bar"><input type="search" placeholder="筛选参数行" aria-label="筛选参数行" value={search} onChange={e=>query(e.target.value)}/>
     <button onClick={async()=>{try{await navigator.clipboard.writeText(raw);setCopy('已复制');}catch{setCopy('请手动复制');}}}>{copy||'复制 JSON'}</button></div>
     <pre>{search?raw.split('\n').filter(line=>line.toLowerCase().includes(search.toLowerCase())).join('\n')||'无匹配参数':raw}</pre>

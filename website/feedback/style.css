@@ -62,3 +62,9 @@ p {white-space:pre-wrap}
  h3 {font-size:17px}
  .logo {font-size:16px;gap:8px}
 }
+
+.diagnostic-summary {background:var(--muted);border-radius:12px;padding:14px 16px;font-size:14px}
+.diagnostic-summary h3,.diagnostic-summary dl,.diagnostic-summary dd {margin:0}
+.diagnostic-summary dl>div {display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;margin-top:6px}
+.diagnostic-summary dt {color:var(--secondary)}
+.diagnostic-summary dd {white-space:pre-line;overflow-wrap:anywhere}

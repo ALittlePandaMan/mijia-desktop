@@ -1,0 +1,213 @@
+{
+  "arch": "x86_64",
+  "build": 22621,
+  "capabilities": {
+    "actions": 0,
+    "category": "curtain",
+    "events": 0,
+    "family": "personal",
+    "privateFeatures": [],
+    "profile": "standard",
+    "properties": 6,
+    "readOnly": false,
+    "standard": true,
+    "version": 2
+  },
+  "controlServiceId": null,
+  "didKind": "standard",
+  "firmware": "4.0.9_0010.0012",
+  "groupMemberCount": null,
+  "hasDispenser": false,
+  "hasPartner": true,
+  "hasPurifier": false,
+  "homeShared": false,
+  "individuallyShared": false,
+  "isSplitChannel": false,
+  "largeCardLayout": "compact",
+  "model": "lumi.curtain.acn006",
+  "online": true,
+  "os": "windows",
+  "panelAgeBucket": "fresh",
+  "panelSource": "live",
+  "recentErrors": [],
+  "region": "cn",
+  "schemaVersion": 2,
+  "services": [
+    {
+      "actions": [],
+      "events": [],
+      "id": 2,
+      "name": "curtain",
+      "properties": [
+        {
+          "access": [
+            "read",
+            "write"
+          ],
+          "binding": "range",
+          "cachedValue": 60,
+          "choices": [],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 2,
+          "name": "target-position",
+          "range": [
+            0.0,
+            100.0,
+            1.0
+          ],
+          "readStatus": "ok",
+          "role": "curtain.target-position",
+          "supported": true,
+          "unit": "percentage",
+          "valueState": "present",
+          "vendorExtension": false
+        },
+        {
+          "access": [
+            "read"
+          ],
+          "binding": "reading",
+          "cachedValue": 0,
+          "choices": [],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 6,
+          "name": "current-position",
+          "range": [
+            0.0,
+            100.0,
+            1.0
+          ],
+          "readStatus": "ok",
+          "role": "curtain.current-position",
+          "supported": true,
+          "unit": "percentage",
+          "valueState": "present",
+          "vendorExtension": false
+        },
+        {
+          "access": [
+            "read"
+          ],
+          "binding": "reading",
+          "cachedValue": 1,
+          "choices": [
+            {
+              "name": "idle",
+              "value": 0
+            },
+            {
+              "value": 1
+            }
+          ],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 3,
+          "name": "status",
+          "range": null,
+          "readStatus": "ok",
+          "role": "curtain.status",
+          "supported": true,
+          "unit": "none",
+          "valueState": "present",
+          "vendorExtension": false
+        },
+        {
+          "access": [
+            "read"
+          ],
+          "binding": "reading",
+          "cachedValue": 0,
+          "choices": [
+            {
+              "name": "idle",
+              "value": 0
+            },
+            {
+              "value": 1
+            }
+          ],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 4,
+          "name": "fault",
+          "range": null,
+          "readStatus": "ok",
+          "role": "curtain.fault",
+          "supported": true,
+          "unit": "none",
+          "valueState": "present",
+          "vendorExtension": false
+        }
+      ],
+      "vendorExtension": false
+    },
+    {
+      "actions": [],
+      "events": [],
+      "id": 5,
+      "name": "battery",
+      "properties": [
+        {
+          "access": [
+            "read"
+          ],
+          "binding": "reading",
+          "cachedValue": 87,
+          "choices": [],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 1,
+          "name": "battery-level",
+          "range": [
+            0.0,
+            100.0,
+            1.0
+          ],
+          "readStatus": "ok",
+          "role": "battery.battery-level",
+          "supported": true,
+          "unit": "percentage",
+          "valueState": "present",
+          "vendorExtension": false
+        },
+        {
+          "access": [
+            "read"
+          ],
+          "binding": "reading",
+          "cachedValue": 0,
+          "choices": [
+            {
+              "name": "idle",
+              "value": 0
+            },
+            {
+              "value": 1
+            }
+          ],
+          "format": "uint8",
+          "hasReportedFallback": false,
+          "id": 2,
+          "name": "charging-state",
+          "range": null,
+          "readStatus": "ok",
+          "role": "battery.charging-state",
+          "supported": true,
+          "unit": "none",
+          "valueState": "present",
+          "vendorExtension": false
+        }
+      ],
+      "vendorExtension": false
+    }
+  ],
+  "sharedReadOnly": false,
+  "specType": "urn:miot-spec-v2:device:curtain:0000A00C:lumi-acn006:1",
+  "truncated": false,
+  "uiTemplate": "curtain",
+  "version": "0.1.6",
+  "virtualShared": false,
+  "washerDrumsCount": 0
+}

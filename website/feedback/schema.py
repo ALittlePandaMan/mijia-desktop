@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from snapshot_v2 import SnapshotV2, VOC
+
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True)
@@ -82,7 +84,17 @@ class Camera(Record):
     decoder: Literal["system","software","opening","failed","keyframe"] | None = None
     codec: Literal["h264","hevc"] | None = None
     route: Literal["lan","relay","punch","cloud"] | None = None
-    stage: Literal["description","power","inventory","negotiation","transport","auth","media","cloudPlaylist","decode","vendor","protocol"] | None = None
+    stage: str | None = None
+
+    @field_validator("stage")
+    @classmethod
+    def valid_stage(cls, value):
+        # Older clients sent these historical labels before stages were unified.
+        legacy = {"description", "inventory", "auth", "media", "decode", "vendor", "protocol"}
+        if value is not None and value not in VOC["camera"]["stage"] and value not in legacy:
+            raise ValueError("invalid diagnostic")
+        return value
+
     transport: Literal["tcp","udp","https"] | None = None
     protocol: Code | None = None
     businessCode: Code | None = None
@@ -130,8 +142,15 @@ class Report(Record):
     category: Category
     description: str = Field(min_length=1, max_length=500)
     images: list[Annotated[str, Field(max_length=2_800_000)]] = Field(max_length=3)
-    snapshot: Snapshot
+    snapshot: Annotated[Snapshot | SnapshotV2, Field(discriminator="schemaVersion")]
     _check = field_validator("description")(check_text)
+
+    @field_validator("snapshot", mode="before")
+    @classmethod
+    def check_version(cls, value):
+        if not isinstance(value, dict) or type(value.get("schemaVersion")) is not int:
+            raise ValueError("invalid diagnostic")
+        return value
 
 
 class Edit(Record):

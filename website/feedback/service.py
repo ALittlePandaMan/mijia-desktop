@@ -165,8 +165,10 @@ def health():
 @app.post(PREFIX+"/reports")
 def create(report:Report):
     fingerprint = sha256(report.model_dump_json().encode()).hexdigest()
+    if report.snapshot.schemaVersion == 2 and len(report.snapshot.model_dump_json(exclude_unset=True).encode("utf-8")) > 512_000:
+        raise HTTPException(413)
     snapshot = report.snapshot.model_dump_json(exclude_none=True)
-    if len(snapshot)>512_000:
+    if len(snapshot.encode("utf-8")) > 512_000:
         raise HTTPException(413)
     try:
         images = [sanitize(s) for s in report.images]

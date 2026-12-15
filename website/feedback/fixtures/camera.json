@@ -1,0 +1,65 @@
+{
+  "arch": "x86_64",
+  "build": 22621,
+  "camera": {
+    "batteryWake": false,
+    "branch": "miss",
+    "businessCode": 403,
+    "cloudRead": {
+      "attempts": 1,
+      "elapsedMs": 320,
+      "httpStatus": 403,
+      "phase": "http"
+    },
+    "kind": "videoCloudLiveDenied",
+    "mediaProfile": false,
+    "networkPackets": 0,
+    "priorError": {
+      "networkPath": "crossSubnet",
+      "phase": "directory",
+      "protocol": 1,
+      "route": "punch",
+      "stage": "transport"
+    },
+    "protocol": 1,
+    "route": "cloud",
+    "sdProfile": true,
+    "stage": "cloudPlaylist",
+    "timeline": [
+      {
+        "ms": 0,
+        "stage": "requested"
+      },
+      {
+        "ms": 420,
+        "stage": "cloudReceipt"
+      }
+    ],
+    "transport": "https",
+    "videoOnly": true
+  },
+  "controlServiceId": null,
+  "didKind": "standard",
+  "firmware": "4.0.9_0010.0012",
+  "groupMemberCount": null,
+  "hasPartner": true,
+  "homeShared": false,
+  "individuallyShared": false,
+  "isSplitChannel": false,
+  "largeCardLayout": null,
+  "model": "mijia.camera.v3",
+  "online": true,
+  "os": "windows",
+  "panelAgeBucket": "none",
+  "panelSource": "none",
+  "recentErrors": [],
+  "region": "cn",
+  "schemaVersion": 2,
+  "services": [],
+  "sharedReadOnly": false,
+  "specType": "urn:miot-spec-v2:device:camera:0000A01C:mijia-v3:1",
+  "truncated": false,
+  "uiTemplate": "camera",
+  "version": "0.1.6",
+  "virtualShared": false
+}
