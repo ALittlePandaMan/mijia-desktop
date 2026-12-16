@@ -14,7 +14,7 @@
   <a href="https://mijia.panda626.site/">Website</a> ·
   <a href="https://mijia.panda626.site/demo/">Live demo</a> ·
   <a href="docs/MCP.md">MCP guide</a> ·
-  <a href="https://github.com/ALittlePandaMan/mijia-desktop/issues">Issues</a>
+  <a href="https://mijia.panda626.site/feedback/?lang=en">Feedback</a>
 </p>
 
 Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi Home, also known as Mi Home. Scan the sign-in QR code with the mobile app to access the homes and devices on your Xiaomi account. The built-in Model Context Protocol (MCP) server also connects compatible AI assistants to your smart home.
@@ -29,6 +29,8 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 - **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe`. The app can use an installed telemetry service, or fall back to Windows user-mode APIs and AIDA64 shared memory when enabled.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
+
+On restricted networks, open **Settings → Network (设置 → 网络)** and choose **System (跟随系统)**, **Direct (直接连接)** or **Custom proxy (自定义代理)** for Xiaomi Home sign-in and cloud requests. For a custom proxy, enter an HTTP or HTTPS address with a port and select **Save (保存)**. Local devices still connect directly. You can open Settings from the system tray before signing in.
 
 ## Features
 
@@ -67,6 +69,10 @@ npm run tauri -- dev
 To build the Windows installer, use .NET SDK 10.0.404 and run `pwsh -File scripts/stage-windows-telemetry.ps1` to stage the telemetry service before running the Tauri bundler.
 
 ## Feedback and license
+
+If a device displays incorrect information or a control fails, go to **Settings → About → Feedback (设置 → 关于 → 问题反馈)**. Select the device, describe the issue and attach up to three screenshots. Remove personal information from your text and images before selecting **Send feedback (点击反馈)** and **Confirm (确认反馈)**.
+
+The app includes redacted device specifications, readings and diagnostic details. Only administrators can see the original submission. Visit the [feedback page](https://mijia.panda626.site/feedback/?lang=en) to see reports and screenshots approved for publication and track their progress.
 
 Read the [changelog](CHANGELOG.md) or report an issue with the app version, Windows version and steps to reproduce. Remove personal information before posting. [GitHub Issues](https://github.com/ALittlePandaMan/mijia-desktop/issues)
 

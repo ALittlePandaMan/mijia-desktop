@@ -40,6 +40,16 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.status_code,200)
         self.http.headers["x-csrf-token"]=r.json()["csrf"]
 
+    def test_health_reports_only_the_accepted_snapshot_version(self):
+        response = self.http.get("health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True, "snapshotSchemaVersion": 2})
+        version = response.json()["snapshotSchemaVersion"]
+        self.assertIs(type(version), int)
+        self.assertEqual(self.http.post("reports", json=dict(self.data,
+            snapshot=dict(self.data["snapshot"], schemaVersion=version))).status_code, 200)
+        self.assertEqual(self.http.get("health").json(), response.json())
+
     def test_visibility(self):
         r=self.http.post("reports",json=self.data)
         self.assertEqual(r.status_code,200,r.text)

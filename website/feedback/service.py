@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import time
 from threading import Lock
+from typing import get_args
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
@@ -24,6 +25,7 @@ from device_icons import device_icon, UNKNOWN_ICON
 DB = os.environ.get("FEEDBACK_DB", "/var/lib/mijia-feedback/reports.sqlite")
 ORIGIN = "https://mijia.panda626.site"
 PREFIX = "/api/feedback/v1"
+SNAPSHOT_SCHEMA_VERSION, = get_args(SnapshotV2.model_fields["schemaVersion"].annotation)
 TTL = 90 * 86400
 SESSION = "__Host-feedback"
 lock = Lock()
@@ -197,7 +199,7 @@ async def guard(request: Request, call_next):
 def health():
     with database() as db:
         db.execute("SELECT 1 FROM reports LIMIT 1")
-    return {"ok":True}
+    return {"ok": True, "snapshotSchemaVersion": SNAPSHOT_SCHEMA_VERSION}
 
 
 @app.post(PREFIX+"/reports")

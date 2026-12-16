@@ -14,7 +14,7 @@
   <a href="https://mijia.panda626.site/">官网</a> ·
   <a href="https://mijia.panda626.site/demo/">在线演示</a> ·
   <a href="docs/MCP.md">MCP 指南</a> ·
-  <a href="https://github.com/ALittlePandaMan/mijia-desktop/issues">反馈</a>
+  <a href="https://mijia.panda626.site/feedback/">问题反馈</a>
 </p>
 
 米家 Desktop 是为 Xiaomi Home（Mi Home）用户开发的第三方开源米家客户端。用手机米家 App 扫码，就能在电脑上管理同一账号的家庭和设备，也可以通过内置的 MCP 服务连接 AI 助手。
@@ -31,6 +31,8 @@
 打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 
 [设备适配](docs/DEVICE_COVERAGE.md)
+
+在受限网络中，可打开 **设置 → 网络**，为米家登录和云端请求选择 **跟随系统**、**直接连接** 或 **自定义代理**。使用自定义代理时，填写包含端口的 HTTP 或 HTTPS 地址并点击 **保存**。局域网设备仍直接连接。尚未登录时也可从系统托盘打开设置。
 
 ## 核心功能
 
@@ -69,6 +71,10 @@ npm run tauri -- dev
 构建 Windows 安装包时，先用 .NET SDK 10.0.404 运行 `pwsh -File scripts/stage-windows-telemetry.ps1` 准备遥测服务，再运行 Tauri 打包。
 
 ## 反馈与许可
+
+遇到设备显示或控制问题时，打开 **设置 → 关于 → 问题反馈**，选择设备并描述问题。可添加最多三张截图。请先遮挡截图和描述中的个人信息，再点击 **点击反馈 → 确认反馈**。
+
+客户端会一并提交脱敏的设备规格、读数和异常诊断。原始反馈仅管理员可见。可在[官网问题反馈页](https://mijia.panda626.site/feedback/)查看经审核公开的内容、截图和处理进度。
 
 查看 [更新日志](CHANGELOG.md)，或在 [GitHub Issues](https://github.com/ALittlePandaMan/mijia-desktop/issues) 提交版本号、系统版本和脱敏后的复现步骤。
 

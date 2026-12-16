@@ -1,4 +1,4 @@
-import {deviceCardView} from './desktop/src/ui/device-card-view';
+import {deviceCardView,updateDeviceCaption} from './desktop/src/ui/device-card-view';
 import {sizeDeviceGrid} from './desktop/src/ui/device-grid';
 import {DeviceDrag} from './desktop/src/ui/device-drag';
 import {CardPress} from './desktop/src/ui/card-press';
@@ -60,7 +60,7 @@ export class DemoCards{
    this.changed();
   });
  }
- refresh(){let resized=false;for(const device of devices){const id=device.did,card=this.cards.get(id)!,size=this.store.cardSize(id),shortcut=this.store.shortcut(id);if(card.dataset.cardSize!==size){card.dataset.cardSize=size;resized=true;}card.querySelector('.device-room')!.textContent=this.store.caption(id);card.classList.toggle('is-active',cardActive(shortcut,device));const status=card.querySelector('.device-status');if(status)updateHomeShortcut(status,device,shortcut,false,()=>this.store.toggle(id));updateCardControls(card,demoCardPresentation(device,this.store.panel(id)),(control,value)=>this.write(id,control,value));}if(resized||this.store.cardOrder(this.room).some((id,index)=>id!==this.renderedOrder[index]))this.layout(true);}
+ refresh(){let resized=false;for(const device of devices){const id=device.did,card=this.cards.get(id)!,size=this.store.cardSize(id),shortcut=this.store.shortcut(id);if(card.dataset.cardSize!==size){card.dataset.cardSize=size;resized=true;}updateDeviceCaption(card,this.store.caption(id));card.classList.toggle('is-active',cardActive(shortcut,device));const status=card.querySelector('.device-status');if(status)updateHomeShortcut(status,device,shortcut,false,()=>this.store.toggle(id));updateCardControls(card,demoCardPresentation(device,this.store.panel(id)),(control,value)=>this.write(id,control,value));}if(resized||this.store.cardOrder(this.room).some((id,index)=>id!==this.renderedOrder[index]))this.layout(true);}
  selectRoom(room:RoomId|'all'){this.cancelInteraction();this.room=room;for(const device of devices){const card=this.cards.get(device.did)!;if(room==='all'||device.roomId===room){if(!card.isConnected)this.grid.append(card);}else{cancelCardControls(card);cancelCardMetrics(card);card.remove();}}this.refresh();this.layout();}
  private openMenu(id:DeviceId,x:number,y:number){
   if(!this.drag.settleLanding())return;

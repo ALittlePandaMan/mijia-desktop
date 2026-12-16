@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "cargoLock": "0a7eb5fdc72e408f1995234f69a5ca5b7d06d08712644b2f8f6aae4e51f43dff",
-    "packageLock": "4d9510a420abf9de1c441f93565b97bde2dc7cccb29f4de6a987f8ca22ba3594",
+    "cargoLock": "be2bf22aade9dc56994538fcb57f5429c98b0f7803da24f5e3edeb9a5f5f68e3",
+    "packageLock": "59f0326f696de0eee5a4781a85bc86768a5f160660fd91cdd3218a1255cf5a05",
     "telemetryNuGetLock": "d537363af352d5cfbbc58c9cfc813e9be4b9edb482dfefe097250361a3966ed6",
     "platform": "x86_64-pc-windows-msvc"
   },
@@ -10377,7 +10377,7 @@
       "name": "windows-version",
       "version": "0.1.7",
       "license": "MIT OR Apache-2.0",
-      "dependencyKind": "transitive",
+      "dependencyKind": "normal",
       "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/windows-version/0.1.7/download",
       "texts": [
