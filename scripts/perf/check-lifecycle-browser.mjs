@@ -51,6 +51,15 @@ async function homeSelection(checks){
     {siid:2,piid:4,name:'target-temperature',description:'目标温度',format:'float',access:['read','write'],value:climateMock.target,code:0,unit:'celsius',valueRange:[16,31,0.5]},
    ]},
   ]});
+  const kettle={...outlet,did:'mock-kettle',model:'xiaomi.kettle.mek02',specType:'urn:miot-spec-v2:device:kettle:0000A009:xiaomi-mek02:1',name:'米家电热水瓶'};
+  const kettlePanel=()=>({did:kettle.did,model:kettle.model,specType:kettle.specType,services:[
+   {siid:2,name:'kettle',description:'热水瓶',actions:[],properties:[
+    {siid:2,piid:1,name:'status',description:'状态',format:'uint8',access:['read'],value:0,code:0,valueList:[{value:0,description:'Power Off'},{value:1,description:'Standby'}]},
+    {siid:2,piid:4,name:'fault',description:'故障',format:'uint8',access:['read'],value:0,code:0},
+    {siid:2,piid:19,name:'on',description:'电源',format:'bool',access:['read','write'],value:false,code:0},
+    {siid:2,piid:7,name:'auto-keep-warm',description:'自动保温',format:'bool',access:['read','write'],value:false,code:0}
+   ]}
+  ]});
   const station={...outlet,did:'mock-station',model:'njcuk.enstor.ap01',specType:'urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3',name:'充电站'};
   const stationPanel=()=>({did:station.did,model:station.model,specType:station.specType,services:[
    {siid:4,name:'charger',description:'充电站',actions:[],properties:[
@@ -58,8 +67,8 @@ async function homeSelection(checks){
     {siid:4,piid:17,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}
    ]}
   ]});
-  const device=params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
-  const detailPanel=()=>device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const device=params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   if(params.has('shared'))homes[1].shared=true;
   const sharedDevices=[
@@ -417,6 +426,16 @@ async function homeSelection(checks){
  await record('changed device permissions update detail without replacing the home behind it',
   "retainedOutletHome===document.querySelector('.home-screen')");
  await c.call('Emulation.setDeviceMetricsOverride',{width:390,height:810,deviceScaleFactor:1,mobile:false});
+ await open('kettle&restore','second');
+ await c.evaluate("document.querySelector('.device-card-open').click()");
+ await until(c,"document.querySelector('.page-kettle .category-product .device-artwork')",40);
+ await record('MEK02 keeps one title above the centered artwork and only power enabled while off',
+  `(()=>{const page=document.querySelector('.page-kettle'),body=page.querySelector('.device-page-scroll');
+    const art=body.querySelector('.device-artwork').getBoundingClientRect(),bounds=body.getBoundingClientRect();
+    const buttons=body.querySelectorAll('button');
+    return page.querySelector('.device-page-title h2')?.textContent==='米家电热水瓶'&&
+      !body.textContent.includes('米家电热水瓶')&&Math.abs(art.left+art.right-bounds.left-bounds.right)<2&&
+      buttons.length===2&&!buttons[0].disabled&&buttons[1].disabled;})()`);
  await open('station&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelectorAll('.device-stage .charging-port').length===4",40);
@@ -425,8 +444,9 @@ async function homeSelection(checks){
   `[...document.querySelectorAll('.charging-port h3')].map(n=>n.textContent).join()==='C1,C2,C3,A'&&
    !document.querySelector('.device-stage .outlet-energy-card,.device-stage .device-page-scroll button')&&
    document.querySelectorAll('.charging-port .reading-unavailable').length===4&&!mockCommands.includes('outlet_energy')`);
- await record('AP01 uses the shared product title and all five reading cards',
-  `document.querySelector('.page-charging-station .product-header h1')?.textContent==='充电站'&&
+ await record('AP01 shows its name only in the detail header above all five readings',
+  `document.querySelector('.page-charging-station .device-page-title h2')?.textContent==='充电站'&&
+   !document.querySelector('.page-charging-station .device-page-scroll').textContent.includes('充电站')&&
    document.querySelectorAll('.charging-ports > .reading-card.device-control-unit').length===5&&
    document.querySelector('.charging-total h3')?.textContent==='总功率'&&
    [...document.querySelectorAll('.charging-ports .reading-card')].every(card=>{
@@ -438,11 +458,12 @@ async function homeSelection(checks){
   `(()=>{const [a,b,c,d]=[...document.querySelectorAll('.charging-port')].map(card=>card.getBoundingClientRect());
     const rect=selector=>document.querySelector(selector).getBoundingClientRect();
     const body=rect('.page-charging-station .device-page-scroll'),row=rect('.charging-total');
-    const product=rect('.page-charging-station .product-header'),art=rect('.page-charging-station .device-artwork');
+    const product=rect('.page-charging-station .category-product'),art=rect('.page-charging-station .device-artwork');
     return Math.abs(product.top-body.top)<1&&art.left>=body.left&&art.right<=body.right&&
-      parseFloat(getComputedStyle(document.querySelector('.charging-product h1')).fontSize)===
+      parseFloat(getComputedStyle(document.querySelector('.page-charging-station .device-page-title h2')).fontSize)===
         parseFloat(getComputedStyle(document.querySelector('.page-charging-station')).getPropertyValue('--device-title-size'))&&
-      art.bottom<=rect('.page-charging-station .product-header h1').top&&
+      rect('.page-charging-station .device-page-header').bottom<=art.top&&
+      Math.abs(art.left+art.right-body.left-body.right)<2&&art.bottom<=row.top&&
       product.bottom<=row.top&&row.bottom<a.top&&Math.abs(row.left-a.left)<1&&Math.abs(row.right-b.right)<1&&
       body.bottom>d.bottom&&body.bottom-d.bottom<=28&&
       a.top===b.top&&c.top===d.top&&a.left===c.left&&b.left===d.left&&

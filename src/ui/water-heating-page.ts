@@ -41,5 +41,5 @@ export function waterHeatingPage(p:{device:Device;panel?:DevicePanel;category:Wa
   };
   addTemperature(target,p.category==='teabar'?'沸点设置':'目标温度');
   addTemperature(warm,'保温温度');
-  return waterHeatingFrame(p,p.category,cards);
+  return waterHeatingFrame({...p,artworkOnly:p.category==='kettle'},p.category,cards);
 }
