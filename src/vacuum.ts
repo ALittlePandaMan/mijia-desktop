@@ -2,7 +2,7 @@ import type {AppError,ControlResult,DeviceContext,DevicePanel,Json} from './type
 import {ReportOperations} from './report-operations';
 import {VacuumMapViewport} from './vacuum-map-view';
 import {backgroundWork} from './background-work';
-import {isVacuumPanel, selectedVacuumMode, vacuumActionMatches, vacuumSettingAllows, vacuumSpecReport, vacuumStartModes, vacuumStationPhase, type VacuumActionBinding, type VacuumSetting, type VacuumSpecReport} from './vacuum-spec';
+import {usesObjectMap, isVacuumPanel, selectedVacuumMode, vacuumActionMatches, vacuumSettingAllows, vacuumSpecReport, vacuumStartModes, vacuumStationPhase, type VacuumActionBinding, type VacuumSetting, type VacuumSpecReport} from './vacuum-spec';
 export const vacuumModel='xiaomi.vacuum.d103cn';
 export interface VacuumMap{floorId?:number;timestampMs?:number|null;empty?:boolean;width:number;height:number;gridSize:number;origin:[number,number];cells:string;rooms:{id:number;name:string;x:number;y:number}[];robot?:{x:number;y:number;angle:number}|null;dock?:{x:number;y:number;angle:number}|null;rotation:number;path?:{x:number;y:number;isLine:boolean}[]}
 export interface VacuumReport{did:string;model:string;baseline:string;status:number;battery:number;mode:number;suction:number;water:number;inStation:boolean;cleaning:boolean;paused:boolean;washStation:number;dustStatus:number;dustEnable:number;childLock:boolean;map?:VacuumMap|null;mapReason?:string|null}
@@ -33,28 +33,54 @@ class MapRefresh{
   };
   this.unsubscribe=backgroundWork.subscribe(update);update();
  }
+ private jobActive?:boolean;
+ private jobRevision=0;
+ setJob(report:VacuumSpecReport){
+  if(!usesObjectMap(report.model))return;
+  const active=report.phaseRead && !report.blocked && !report.batteryDocked && ['cleaning','paused'].includes(report.phase);
+  if(active===this.jobActive)return;
+  this.jobActive=active;
+  ++this.jobRevision;
+  if(!active)this.clearMotion();
+ }
+ private clearMotion(){
+  if(!this.current || !(this.current.robot || this.current.path?.length))return;
+  this.current={...this.current,robot:null,path:[]};
+  this.signature=undefined;
+  this.changed();
+ }
  private async refresh(context:DeviceContext,epoch:number){
   if(this.inFlight)await this.inFlight;
   if(epoch!==this.epoch)return;
   const work=(async()=>{
    try{
+    const revision=this.jobRevision;
     const frame=await this.read(context);
     if(epoch!==this.epoch)return;
     validateVacuumMap(frame);
     if(frame.timestampMs&&frame.timestampMs<this.latestTime)return;
     if(frame.timestampMs)this.latestTime=frame.timestampMs;
-    const next=frame.empty?undefined:frame;
+    const hideMotion=this.jobActive===false || revision!==this.jobRevision;
+    const next=frame.empty?undefined:hideMotion?{...frame,robot:null,path:[]}:frame;
     const floor=next?.floorId;
     if(!next||this.floor!==undefined&&floor!==undefined&&floor!==this.floor)this.view.reset();
     this.floor=floor;
     const signature=next&&JSON.stringify({...next,timestampMs:undefined});
-    if(signature!==this.signature){this.signature=signature;this.current=next;this.changed();}
-   }catch(error){if(epoch===this.epoch&&typeof error==='object'&&error&&'kind'in error&&error.kind==='authExpired')this.failed(error as AppError);}
+    if(signature!==this.signature || !next && this.current){this.signature=signature;this.current=next;this.changed();}
+   }catch(error){
+    if(epoch!==this.epoch)return;
+    const kind=error && typeof error==='object' && 'kind' in error ? error.kind : undefined;
+    if(kind==='authExpired')this.failed(error as AppError);
+    else if(kind==='vacuumMapChanged'){
+     this.current=undefined;this.floor=undefined;this.signature=undefined;this.latestTime=0;
+     this.view.reset();this.changed();
+    }else if(this.jobActive!==undefined)this.clearMotion();
+   }
    finally{if(epoch===this.epoch)this.timer=setTimeout(()=>void this.refresh(context,epoch),15000);}
   })();
   this.inFlight=work;await work;if(this.inFlight===work)this.inFlight=undefined;
  }
- close(){++this.epoch;clearTimeout(this.timer);this.unsubscribe?.();this.unsubscribe=undefined;this.current=undefined;this.signature=undefined;this.floor=undefined;this.latestTime=0;}
+ close(){++this.epoch;clearTimeout(this.timer);this.unsubscribe?.();this.unsubscribe=undefined;this.current=undefined;this.signature=undefined;this.floor=undefined;this.latestTime=0;this.jobActive=undefined;}
 }
 export class VacuumState{
  stationOpen=false;manualOpen=false;manualWater?:number;readonly viewport=new VacuumMapViewport();private contextKey='';private state:ReportOperations<VacuumReport,VacuumChange>;
@@ -145,6 +171,7 @@ export class SpecVacuumState {
    },
    dependsOn: (change, prior) => 'setting' in change ? change.setting !== 'mode' && 'setting' in prior && prior.setting === 'mode'
     : 'setting' in prior ? change.role === 'start' : true,
+   accepted: (_,report) => this.maps.setJob(report),
    interval: 15000,
   }, changed, failed);
  }
@@ -154,13 +181,15 @@ export class SpecVacuumState {
  get pending() { return this.state.pending; }
  get error() { return this.state.error; }
  bind(context: DeviceContext, scope: string, panel: DevicePanel, readMap: boolean) {
-  const key = JSON.stringify([context, scope]);
+  const key = JSON.stringify([context, scope, panel.model, readMap]);
   if (this.key === key) return;
   this.close();
   this.key = key;
   this.model = panel.model;
   this.state.bind(context, scope);
-  this.state.seed(vacuumSpecReport(panel));
+  const seed=vacuumSpecReport(panel);
+  this.state.seed(seed);
+  this.maps.setJob(seed);
   if (readMap) this.maps.bind(context);
  }
  close() {

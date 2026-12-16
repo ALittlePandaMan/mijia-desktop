@@ -225,3 +225,49 @@ it.each([1,2])('binds ov81cn v%i actions independently of object map availabilit
   p.services.push(p.services[2]);
   expect(specVacuumMapEligible(p)).toBe(false);
 });
+
+describe('object-map live motion',()=>{
+  const panel=(status:number)=>({...fixture(status), model:'xiaomi.vacuum.ov81cn',
+    specType:'urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-ov81cn:2'});
+  const frame={width:1,height:1,cells:'AA==',rooms:[],path:[{x:0,y:0,isLine:false}],
+    robot:{x:0,y:0,angle:0},gridSize:50,origin:[0,0] as [number,number],floorId:4294967295,rotation:0};
+  it.each([5,1,99])('clears motion but keeps the base when status becomes %i',async status=>{
+    const state=new SpecVacuumState({read:async()=>panel(status),readMap:async()=>frame,send:vi.fn()},()=>{},()=>{});
+    try{
+      state.bind(context,'a',panel(3),true);
+      await vi.waitFor(()=>expect(state.displayedMap?.path).toHaveLength(1));
+      await state.read();
+      expect(state.displayedMap).toMatchObject({floorId:4294967295,path:[],robot:null});
+      expect(frame.path).toHaveLength(1);
+    }finally{state.close();}
+  });
+  it('clears the remaining base when an idle vacuum reports an empty map',async()=>{
+    vi.useFakeTimers();
+    const readMap=vi.fn().mockResolvedValueOnce(frame).mockResolvedValue({...frame,empty:true});
+    const state=new SpecVacuumState({read:async()=>panel(5),readMap,send:vi.fn()},()=>{},()=>{});
+    try{
+      state.bind(context,'a',panel(3),true);
+      await vi.advanceTimersByTimeAsync(0);
+      await state.read();
+      expect(state.displayedMap?.robot).toBeNull();
+      await vi.advanceTimersByTimeAsync(15001);
+      expect(state.displayedMap).toBeUndefined();
+    }finally{state.close();vi.useRealTimers();}
+  });
+  it('rejects motion from the previous job and clears a switched floor',async()=>{
+    vi.useFakeTimers();
+    let resolve!:(value:typeof frame)=>void;
+    const readMap=vi.fn().mockImplementationOnce(()=>new Promise(done=>{resolve=done})).mockRejectedValue({kind:'vacuumMapChanged'});
+    const read=vi.fn().mockResolvedValueOnce(panel(5)).mockResolvedValue(panel(3));
+    const state=new SpecVacuumState({read,readMap,send:vi.fn()},()=>{},()=>{});
+    try{
+      state.bind(context,'a',panel(3),true);
+      await state.read();await state.read();
+      resolve(frame);await vi.advanceTimersByTimeAsync(0);
+      expect(state.displayedMap).toMatchObject({path:[],robot:null});
+      await vi.advanceTimersByTimeAsync(15001);
+      expect(state.displayedMap).toBeUndefined();
+      expect(state.report?.phase).toBe('cleaning');
+    }finally{state.close();vi.useRealTimers();}
+  });
+});

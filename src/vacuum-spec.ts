@@ -38,6 +38,10 @@ export function isVacuumPanel(panel: DevicePanel): boolean {
   return !panel.unsupportedReason && capabilityCategory(panel.specType) === 'vacuum' && panel.services.some(s => s.name === 'vacuum');
 }
 
+export function usesObjectMap(model:string):boolean {
+  return Object.hasOwn(mapProfiles, model);
+}
+
 export function specVacuumMapEligible(panel: DevicePanel): boolean {
   if (!isVacuumPanel(panel)) return false;
   const id = (mapProfiles as Record<string,number>)[panel.model];

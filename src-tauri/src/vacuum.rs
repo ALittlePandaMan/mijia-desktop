@@ -39,7 +39,7 @@ pub struct PathPoint {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Map {
-    pub floor_id: i16,
+    pub floor_id: i64,
     pub timestamp_ms: Option<u64>,
     pub empty: bool,
     pub width: u16,
@@ -930,7 +930,7 @@ fn decode_map_for_model(source: &str, d103: bool) -> Result<Map> {
         pen_down = true;
     }
     Ok(Map {
-        floor_id: saved.map_id,
+        floor_id: i64::from(saved.map_id),
         timestamp_ms: current.extra["timestamp_ms"]
             .as_u64()
             .filter(|time| *time > 0),

@@ -7,6 +7,7 @@ use aes::cipher::BlockEncryptMut;
 pub(super) struct Binding {
     service: u32,
     fields: Vec<u32>,
+    status: Option<crate::models::Property>,
 }
 
 pub(super) fn binding(d: &Device, p: &DevicePanel) -> Option<Binding> {
@@ -67,6 +68,7 @@ pub(super) fn binding(d: &Device, p: &DevicePanel) -> Option<Binding> {
     fields.contains(&1).then_some(Binding {
         service: id,
         fields,
+        status: status_property(p).cloned(),
     })
 }
 
@@ -101,38 +103,127 @@ fn object(uid: &str, did: &str, raw: &Value) -> Option<String> {
     Some(format!("{root}{name}"))
 }
 
+// Status belongs to the vacuum service, not the map service. A docked robot
+// may keep reporting the previous job's trajectory and last position.
+fn status_property(panel: &DevicePanel) -> Option<&crate::models::Property> {
+    let mut services = panel.services.iter().filter(|s| s.name == "vacuum");
+    let s = services.next()?;
+    let mut fields = s.properties.iter().filter(|p| p.name == "status");
+    let p = fields.next()?;
+    (services.next().is_none()
+        && fields.next().is_none()
+        && s.siid != 0
+        && s.siid == p.siid
+        && p.piid != 0
+        && panel
+            .services
+            .iter()
+            .filter(|other| other.siid == s.siid)
+            .count()
+            == 1
+        && s.properties
+            .iter()
+            .filter(|other| other.piid == p.piid)
+            .count()
+            == 1
+        && p.unsupported_reason.is_none()
+        && p.format == "uint8"
+        && p.access.iter().any(|a| a == "read")
+        && p.value_list.is_some())
+    .then_some(p)
+}
+
+fn live_value<'a>(rows: &'a [Value], did: &str, siid: u32, piid: u32) -> Option<&'a Value> {
+    let mut matches = rows
+        .iter()
+        .filter(|v| crate::models::id(&v["did"]) == did && v["siid"] == siid && v["piid"] == piid);
+    let row = matches.next()?;
+    if row["code"] != 0 || matches.next().is_some() {
+        return None;
+    }
+    row.get("value")
+}
+
+impl Binding {
+    fn params(&self, did: &str, verify: bool) -> Vec<Value> {
+        let mut params: Vec<_> = self
+            .fields
+            .iter()
+            .filter(|&&piid| !verify || piid != 4)
+            .map(|piid| json!({"did":did,"siid":self.service,"piid":piid}))
+            .collect();
+        if let Some(p) = &self.status {
+            params.push(json!({"did":did,"siid":p.siid,"piid":p.piid}));
+        }
+        params
+    }
+    fn field<'a>(&self, rows: &'a [Value], did: &str, piid: u32) -> Option<&'a Value> {
+        if !self.fields.contains(&piid) {
+            return None;
+        }
+        live_value(rows, did, self.service, piid)
+    }
+    fn active_id(&self, rows: &[Value], did: &str) -> Result<Option<u32>> {
+        self.field(rows, did, 6)
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .ok_or_else(AppError::protocol)
+            })
+            .transpose()
+    }
+    fn active_job(&self, rows: &[Value], did: &str) -> bool {
+        let Some(p) = &self.status else { return false };
+        let Some(value) = live_value(rows, did, p.siid, p.piid) else {
+            return false;
+        };
+        if crate::spec::validate_value(p, value).is_err() {
+            return false;
+        }
+        let mut matches = p.value_list.iter().flatten().filter(|o| o.value == *value);
+        let Some(o) = matches.next() else {
+            return false;
+        };
+        matches.next().is_none()
+            && matches!(
+                o.description.trim().to_ascii_lowercase().as_str(),
+                "sweeping" | "cleaning" | "sweeping and mopping" | "mopping" | "paused" | "busy"
+            )
+    }
+}
+
+fn changed_map() -> AppError {
+    AppError::new("vacuumMapChanged", "当前地图已切换。", true)
+}
+
 pub(super) async fn load(c: &Cloud, d: &Device, b: Binding) -> Result<Map> {
     let did = d.control_did();
-    let params = b
-        .fields
-        .iter()
-        .map(|piid| json!({"did":did,"siid":b.service,"piid":piid}))
-        .collect();
-    let rows = c.read(params).await?;
-    let read = |piid: u32| -> Option<&Value> {
-        if !b.fields.contains(&piid) {
-            return None;
-        }
-        let mut matches = rows.iter().filter(|v| {
-            crate::models::id(&v["did"]) == did && v["siid"] == b.service && v["piid"] == piid
-        });
-        let row = matches.next()?;
-        if row["code"] != 0 || matches.next().is_some() {
-            return None;
-        }
-        row.get("value")
-    };
-    let path = |i| object(&c.credentials.user_id, did, read(i)?);
-    let name = path(1).ok_or_else(|| AppError::new("unavailable", "地图尚未生成。", true))?;
+    let rows = c.read(b.params(did, false)).await?;
+    let path = |rows: &[Value], i| object(&c.credentials.user_id, did, b.field(rows, did, i)?);
+    let name =
+        path(&rows, 1).ok_or_else(|| AppError::new("unavailable", "地图尚未生成。", true))?;
+    let active = b.active_id(&rows, did)?;
+    let job = b.active_job(&rows, did);
     let key = derive_key(&d.model, did)?;
     let bytes = download(c, &name).await?;
-    let mut map = decode(&bytes, &key, read(4), read(6).and_then(Value::as_u64))?;
-    if let Some(track) = path(2).filter(|s| s != &name) {
-        if let Ok(Ok(data)) =
-            tokio::time::timeout(Duration::from_secs(3), download(c, &track)).await
+    let mut map = decode(&bytes, &key, b.field(&rows, did, 4), active)?;
+    let track = path(&rows, 2).filter(|s| job && s != &name);
+    if let Some(track) = &track {
+        if let Ok(Ok(data)) = tokio::time::timeout(Duration::from_secs(3), download(c, track)).await
         {
             map.path = trajectory(&map, &data, &key).unwrap_or_default();
         }
+    }
+    // A download can outlive a floor change or the end of a cleaning job.
+    let after = c.read(b.params(did, true)).await?;
+    if path(&after, 1).as_ref() != Some(&name) || b.active_id(&after, did)? != active {
+        return Err(changed_map());
+    }
+    if !job || !b.active_job(&after, did) {
+        map.robot = None;
+        map.path.clear();
+    } else if track != path(&after, 2) {
+        map.path.clear();
     }
     Ok(map)
 }
@@ -214,7 +305,7 @@ fn decode(
     bytes: &[u8],
     key: &[u8; 16],
     position: Option<&Value>,
-    active: Option<u64>,
+    active: Option<u32>,
 ) -> Result<Map> {
     let v: Value =
         serde_json::from_slice(&payload(bytes, key, MAX_MAP)?).map_err(|_| AppError::protocol())?;
@@ -234,11 +325,14 @@ fn decode(
     if count > 2_000_000 {
         return Err(AppError::protocol());
     }
-    let id = v["map_id"].as_u64().ok_or_else(AppError::protocol)?;
+    let id = v["map_id"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(AppError::protocol)?;
     if active.is_some_and(|a| a != id) {
-        return Err(AppError::stale());
+        return Err(changed_map());
     }
-    let floor_id = i16::try_from(id).map_err(|_| AppError::protocol())?;
+    let floor_id = i64::from(id);
     let origin = |name: &str| {
         v[name]
             .as_f64()
@@ -368,6 +462,20 @@ mod tests {
             let mut p:DevicePanel=serde_json::from_value(json!({"did":d.did,"model":d.model,"specType":format!("urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-ov81cn:{version}"),
           "services":[{"siid":10,"name":"vacuum-map","description":"","properties":[{"siid":10,"piid":1,"name":"map-obj-name","format":"string","description":"","access":["read"]}],"actions":[]}]})).unwrap();
             assert_eq!(binding(&d, &p).unwrap().fields, vec![1]);
+            p.services.push(serde_json::from_value(json!({"siid":2,"name":"vacuum","description":"","actions":[],"properties":[
+                {"siid":2,"piid":2,"name":"status","format":"uint8","description":"","access":["read"],"valueList":[
+                  {"value":1,"description":"Idle"},{"value":2,"description":"Charging"},{"value":4,"description":"Sweeping"},
+                  {"value":5,"description":"Paused"},{"value":9,"description":"Charged"}]}]})).unwrap());
+            let b = binding(&d, &p).unwrap();
+            for value in [1, 2, 4, 5, 9, 99] {
+                let row = json!({"did":"123","siid":2,"piid":2,"code":0,"value":value});
+                assert_eq!(
+                    b.active_job(std::slice::from_ref(&row), "123"),
+                    matches!(value, 4 | 5)
+                );
+                assert!(!b.active_job(&[row.clone(), row], "123"));
+            }
+            assert!(!b.active_job(&[], "123"));
             p.services.push(p.services[0].clone());
             assert!(binding(&d, &p).is_none());
         }
@@ -379,6 +487,30 @@ mod tests {
         let key = derive_key("xiaomi.vacuum.ov81cn", "123").unwrap();
         let m = decode(data, &key, Some(&json!({"position":[0,0,1571]})), Some(1)).unwrap();
         assert_eq!(m.rooms.len(), 2);
+        let mut fixture: Value =
+            serde_json::from_slice(&payload(data, &key, MAX_MAP).unwrap()).unwrap();
+        for id in [
+            32767_u64,
+            32768,
+            65535,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+        ] {
+            fixture["map_id"] = json!(id);
+            let bytes = flate2::read::ZlibEncoder::new(
+                serde_json::to_vec(&fixture).unwrap().as_slice(),
+                flate2::Compression::fast(),
+            )
+            .bytes()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+            let result = decode(&bytes, &key, None, None);
+            if id > u64::from(u32::MAX) {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().floor_id, id as i64);
+            }
+        }
         assert_eq!(m.robot.as_ref().unwrap().angle, 90);
         let pts = trajectory(&m, track, &key).unwrap();
         assert_eq!((pts[1].x, pts[1].y, pts[1].is_line), (2., 1., true));
