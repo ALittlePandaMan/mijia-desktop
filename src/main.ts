@@ -30,8 +30,11 @@ import {clearFeedbackCamera,observeFeedback} from './feedback-camera';
 import {ApplicationSettingsController} from './ui/application-settings';
 import type {StartupMonitorTarget} from './application-settings';
 import {showAppUpdateResult} from './ui/app-update-result';
+import {FeedbackGuideController} from './ui/feedback-guide';
+import type {GuideContext} from './feedback-guide-state';
 import {isTauri,invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
+import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import {deviceSurfaces} from './ui/device-surfaces';
@@ -442,6 +445,7 @@ export class App {
     }
     const request={homeId,did,fullscreen,session};
     this.widgetOpening=request;
+    this.feedbackGuide?.interrupt();
     const current=()=>this.widgetOpening===request&&this.session===session&&!this.disposed&&!this.logoutBusy;
     try{
       this.cancelStartupMonitor();this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
@@ -469,6 +473,7 @@ export class App {
       await opening;
     }finally{
       if(this.widgetOpening===request)this.widgetOpening=undefined;
+      this.feedbackGuide?.refresh();
     }
   }
   private disposed=false;
@@ -756,6 +761,8 @@ export class App {
   private accountOpen = false;
   private accountMenuOpen = false;
   private feedback?:ReturnType<typeof import('./ui/device-feedback').openDeviceFeedback>;
+  private feedbackGuide?:FeedbackGuideController;
+  private updateResultCleared=false;
   private application=new ApplicationSettingsController(()=>this.applicationChanged(),()=>{void this.showFeedback();});
   private async showFeedback():Promise<void>{
     const id=this.selectedHomeId,generation=this.snapshot?.generation,epoch=this.loginEpoch;
@@ -764,6 +771,33 @@ export class App {
     this.feedback=openDeviceFeedback(this.currentHome(),this.snapshot,
       ()=>this.settingsOpen&&!this.disposed&&this.loginEpoch===epoch&&this.selectedHomeId===id&&this.snapshot?.generation===generation,
       ()=>{this.feedback=undefined;});
+    this.feedbackGuide?.complete(false);
+  }
+  private feedbackGuideContext():GuideContext{
+    const common={
+      version:this.application.data?.update.currentVersion,
+      login:this.session?.loggedIn===true?this.loginEpoch:undefined,
+      updateCleared:this.updateResultCleared,
+      foreground:!this.backgroundPaused()&&document.hasFocus(),
+    };
+    if(this.disposed||this.starting||this.logoutBusy||this.startupMonitorTicket!==null||
+      this.monitorRunning||this.monitorWall?.active||this.detachedMonitorBusy||this.detachedMonitor||
+      this.cameraGallery||this.context||this.pluginDeviceId||this.widgetOpening||this.openingDevice||
+      this.accountOpen||this.deviceRoomOpen||this.deviceMenu||this.homeMenuOpen||hasOpenDropdown()||
+      this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.scenePicker?.open||
+      this.feedback||this.root.querySelector('.room-tabs[data-tab-gesture]')||
+      document.querySelector('[aria-modal="true"],dialog[open]')){
+      return {...common,screen:'busy'};
+    }
+    if(this.settingsOpen){
+      const category=this.settingsView.category;
+      return {...common,screen:category==='about'?'about':category==='application'?'settings':'busy'};
+    }
+    if(this.homesLoading||this.homeContentLoading||this.homeBusy||this.controlBusy||
+      document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')){
+      return {...common,screen:'busy'};
+    }
+    return {...common,screen:this.accountMenuOpen?'accountMenu':'home'};
   }
   private settingsRefreshPending=false;
   private startupMonitorTicket?:string|null;
@@ -844,12 +878,23 @@ export class App {
 
   async start(startupMonitorTicket:Promise<string|null>=Promise.resolve(null)): Promise<void> {
     this.render();
+    if(isTauri()&&getCurrentWebviewWindow().label==='main'){
+      this.feedbackGuide=new FeedbackGuideController({
+        root:this.root,context:()=>this.feedbackGuideContext(),
+        closeAccountMenu:()=>{
+          if(this.accountMenuOpen){this.accountMenuOpen=false;if(!this.disposed)this.render();}
+        },
+        read:api.feedbackGuideStatus,write:api.completeFeedbackGuide,
+      });
+      for(const event of ['focus','blur','resize'])window.addEventListener(event,()=>this.feedbackGuide?.refresh(),{signal:this.lifetime.signal});
+      for(const event of ['pointerup','pointercancel','focusout','keyup'])document.addEventListener(event,()=>this.feedbackGuide?.refresh(),{signal:this.lifetime.signal});
+    }
     // Start the two independent local reads while native event listeners bind.
     const sessionRead=this.transport.session().then(session=>({session}),error=>({error}));
     const applicationRead=isTauri()?this.application.load():undefined;
     if(isTauri())void this.plugins.loadInstalled();
     window.addEventListener('pagehide',()=>{
-      this.disposed=true;this.feedback?.close();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
+      this.disposed=true;this.feedbackGuide?.dispose();this.feedback?.close();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
       this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
@@ -880,7 +925,10 @@ export class App {
       void this.refreshWidgetSupport();
       void invoke<ResourceState>('desktop_resource_snapshot').then(state=>this.acceptResourceState(state)).catch(()=>{});
       void this.refreshDetachedMonitor();
-      void showAppUpdateResult();
+      void showAppUpdateResult().then(()=>{
+        this.updateResultCleared=true;
+        this.feedbackGuide?.refresh();
+      });
     }
     document.addEventListener('click',event=>{if(this.startupMonitorTicket&&this.session?.loggedIn&&(event.target as Element)?.closest('.home-topbar,.room-tabs,.settings-page,.device-card,.home-monitor-card'))this.cancelStartupMonitor();},{capture:true,signal:this.lifetime.signal});
     document.addEventListener('click',()=>{this.motionFromInteraction=true;queueMicrotask(()=>{this.motionFromInteraction=false;});},{capture:true,signal:this.lifetime.signal});
@@ -894,6 +942,7 @@ export class App {
     window.addEventListener('resize',()=>{this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);},{signal:this.lifetime.signal});
     document.addEventListener('click',event=>{
       const target=event.target;if(!(target instanceof Element))return;
+      if(this.feedbackGuide?.contains(target))return;
       if(this.deviceMenu&&!target.closest('.device-context-menu')){this.closeDeviceMenu();return;}
       if(this.accountMenuOpen&&!target.closest('.account-menu,.home-account')){this.accountMenuOpen=false;this.render();return;}
       if(this.homeMenuOpen&&!target.closest('.home-menu,.home-title')){this.homeMenuOpen=false;this.render();return;}
@@ -1023,6 +1072,7 @@ export class App {
 
   private handleSessionError(error: AppError): void {
     if (!this.session?.loggedIn || !isSessionError(error)) return;
+    this.feedbackGuide?.interrupt();
     this.cancelStartupMonitor();
     const wasMonitoring=this.monitorRunning||this.monitorWall?.active;
     this.region = this.session?.region ?? this.region;
@@ -1234,6 +1284,7 @@ export class App {
   }
 
   private render(deviceOnly=false): void {
+    this.feedbackGuide?.refresh();
     if(this.feedback&&!this.feedback.current())this.feedback.close();
     if(this.disposed)return;
     if(this.monitorSettingsReorder?.engaged&&this.settingsOpen&&this.settingsView.category==='monitor'){
@@ -1478,11 +1529,15 @@ export class App {
   private cancelStartupMonitor():void{
     if(this.startupMonitorTicket===null)return;
     this.startupMonitorTicket=null;
+    this.feedbackGuide?.refresh();
     clearTimeout(this.startupRetry);this.startupRetry=undefined;
     if(isTauri())void invoke('desktop_cancel_startup_monitor').catch(()=>{});
   }
   private finishStartupMonitor(ticket:string):void{
-    if(this.startupMonitorTicket===ticket)this.startupMonitorTicket=null;
+    if(this.startupMonitorTicket===ticket){
+      this.startupMonitorTicket=null;
+      this.feedbackGuide?.refresh();
+    }
   }
   private async loadStartupHomes(ticket:string,target:StartupMonitorTarget):Promise<void>{
     await this.loadHomes('homeId' in target?target.homeId:undefined);
@@ -1533,6 +1588,7 @@ export class App {
     if(wasBackground)this.syncWindowPolling();
     if(action==='settings'){this.cancelStartupMonitor();this.settingsView=createSettingsViewState();this.monitorSettingsReturn=undefined;this.settingsOpen=true;this.clearPanel();this.render();await this.application.load();return;}
     if(action==='monitor'){
+      this.feedbackGuide?.interrupt();
       this.cancelStartupMonitor();
       const session=this.session,epoch=++this.monitorStartEpoch;
       await this.application.load();
@@ -1716,6 +1772,8 @@ export class App {
   }
   private syncWindowPolling():void{
     const paused=this.backgroundPaused();
+    if(paused)this.feedbackGuide?.interrupt();
+    else this.feedbackGuide?.refresh();
     if(paused!==this.workPaused){
       this.workPaused=paused;setVisualWorkPaused(this.root,paused);backgroundWork.setPaused(paused);
       this.scheduleCardPresentations();this.scheduleCameraCards();
@@ -1746,6 +1804,7 @@ export class App {
 
   private applicationChanged():void{
     if(this.disposed)return;
+    this.feedbackGuide?.refresh();
     this.syncMonitorOrderAccount();
     if(this.monitorWall?.active)this.monitorWall.setSplitLenses(this.application.data?.desktopOptions.monitorSplitLenses===true);
     if(!this.settingsOpen)return;
@@ -2346,6 +2405,7 @@ export class App {
       if(this.disposed||request!==this.detachedMonitorRequest||label===this.detachedMonitor)return;
       if(!label&&this.detachedMonitor)this.cancelStartupMonitor();
       this.detachedMonitor=label;
+      this.feedbackGuide?.refresh();
       if(this.settingsOpen&&this.settingsView.category==='monitor')this.render();
     }catch{/* A failed status read leaves the last confirmed window state visible. */}
   }
@@ -2449,6 +2509,7 @@ export class App {
   private async launchDetachedMonitor(target:StartupMonitorTarget,explicitTarget=false,ticket?:string):Promise<'opened'|'unavailable'|'handled'>{
     if(this.detachedMonitorBusy)return 'handled';
     this.detachedMonitorBusy=true;
+    this.feedbackGuide?.interrupt();
     if(this.settingsOpen)this.render();
     try{
       const opened=await api.openDetachedMonitor(target,explicitTarget,ticket);
@@ -2462,6 +2523,7 @@ export class App {
       return 'handled';
     }finally{
       this.detachedMonitorBusy=false;
+      this.feedbackGuide?.refresh();
       if(!this.disposed&&this.settingsOpen)this.render();
     }
   }
@@ -2475,6 +2537,7 @@ export class App {
   }
   private async beginMonitor(allHomes=this.preferences.view?.monitorAllHomes??false,
     {ticket,fullscreen=false,explicitTarget=false}:{ticket?:string;fullscreen?:boolean;explicitTarget?:boolean}={}):Promise<void>{
+    this.feedbackGuide?.interrupt();
     if(!ticket)this.cancelStartupMonitor();
     const epoch=++this.monitorStartEpoch;
     const session=this.session;
@@ -2740,6 +2803,7 @@ export class App {
     menu.querySelector('button')?.focus({preventScroll:true});
   }
   private closeDeviceMenu(restoreFocus=false):void{
+    const wasOpen=!!this.deviceMenu;
     if(this.deviceMenu?.kind==='room'){
       const tab=this.roomTab(this.deviceMenu.did);
       tab?.setAttribute('aria-expanded','false');
@@ -2750,6 +2814,7 @@ export class App {
     }
     if(restoreFocus&&this.deviceMenu?.kind==='home-monitor')this.root.querySelector<HTMLButtonElement>('.home-monitor-card')?.focus({preventScroll:true});
     this.deviceMenu=undefined;this.root.querySelector('.device-context-menu')?.remove();
+    if(wasOpen)this.feedbackGuide?.refresh();
   }
   private renderDeviceMenu():HTMLElement{
     const current=this.deviceMenu!,menu=element('div','device-context-menu');menu.setAttribute('role','menu');menu.setAttribute('aria-label','设备选项');
@@ -4499,6 +4564,7 @@ export class App {
 
   private async logout(): Promise<void> {
     if (this.logoutBusy) return;
+    this.feedbackGuide?.interrupt();
     this.cancelStartupMonitor();
     this.logoutBusy = true; this.render();
     try {

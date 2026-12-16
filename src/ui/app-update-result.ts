@@ -29,9 +29,11 @@ export async function showAppUpdateResult():Promise<void>{
  dialog.append(content);
  const error=element('p','app-update-result-error');error.hidden=true;error.setAttribute('role','alert');
  let pending=false;
+ let resolveClosed:()=>void=()=>{};
+ const closed=new Promise<void>(resolve=>{resolveClosed=resolve;});
  const dismiss=async()=>{
   if(pending)return;pending=true;ack.disabled=true;
-  try{await api.acknowledgeAppUpdate(result.id);overlay.remove();if(root)root.inert=wasInert;if(previous instanceof HTMLElement&&previous.isConnected)previous.focus({preventScroll:true});}
+  try{await api.acknowledgeAppUpdate(result.id);overlay.remove();if(root)root.inert=wasInert;if(previous instanceof HTMLElement&&previous.isConnected)previous.focus({preventScroll:true});resolveClosed();}
   catch{error.textContent='暂时无法保存已读状态，请重试。';error.hidden=false;}
   finally{pending=false;ack.disabled=false;}
  };
@@ -40,4 +42,5 @@ export async function showAppUpdateResult():Promise<void>{
  dialog.append(element('footer','app-update-result-footer',error,dialogActions([details,ack],'app-update-result-actions','div')));
  mountModal({dialog,backdrop:overlay,close:()=>{void dismiss();},labelledBy:title.id,dismissBackdrop:false,dismissible:()=>!pending});
  document.body.append(overlay);
+ return closed;
 }

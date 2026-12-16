@@ -22,6 +22,8 @@ pub mod ceiling_fan;
 pub mod cloud;
 mod cooking;
 mod observed_properties;
+#[cfg(feature = "desktop")]
+mod onboarding;
 pub mod cloud_assistant;
 pub mod crypto;
 #[cfg(feature = "desktop")]
@@ -1427,6 +1429,8 @@ mod desktop {
                 crate::desktop_widgets::desktop_widget_viewport,
                 crate::desktop_widgets::desktop_widget_menu,
                 crate::app_runtime::application_settings,
+                crate::onboarding::feedback_guide_status,
+                crate::onboarding::complete_feedback_guide,
                 crate::app_runtime::desktop_bootstrap,
                 crate::app_runtime::desktop_claim_startup_monitor,
                 crate::app_runtime::desktop_cancel_startup_monitor,
