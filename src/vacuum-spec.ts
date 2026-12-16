@@ -275,7 +275,8 @@ export function vacuumPrimaryAction(report: VacuumSpecReport): VacuumActionBindi
 
 export function vacuumActionMatches(report: VacuumSpecReport, action: VacuumActionBinding): boolean {
   const primary = vacuumPrimaryAction(report);
-  const candidates = [primary, ...vacuumStationActions(report), ...vacuumDockChoices(report).filter(c => c.enabled)];
+  const candidates = [primary, vacuumStopAction(report), ...vacuumStationActions(report)];
+  if (!report.station) candidates.push(...vacuumDockChoices(report).filter(c => c.enabled));
   if (primary?.role === 'start' && !(report.phase === 'paused' && report.actions['vacuum.continue-sweep'])) {
     candidates.push(...vacuumStartModes(report).map(choice => ({role:'start',action:choice.action,target:'cleaning'} as const)));
   }
@@ -294,6 +295,14 @@ export function vacuumAtStation(report: VacuumSpecReport): boolean {
     || report.batteryDocked && ['idle','unknown'].includes(report.phase);
 }
 
+// Stopping a cleaning job is independent of the dock and of mop washing.
+export function vacuumStopAction(report: VacuumSpecReport): VacuumActionBinding | undefined {
+  const stop = report.actions['vacuum.stop-sweeping'];
+  if (!stop || !report.phaseRead || report.blocked || !['cleaning','paused'].includes(report.phase)
+      || stationWork.includes(report.stationPhase ?? 'unknown') || vacuumPrimaryAction(report)?.role === 'stop') return;
+  return {role:'stop', action:stop, target:'idle'};
+}
+
 export function vacuumDockChoices(report: VacuumSpecReport): VacuumStationChoice[] {
   const { actions, phase } = report;
   const dock = actions['battery.start-charge'] ?? actions['vacuum.start-charge'] ?? actions['vacuum.stop-and-gocharge'];
@@ -303,15 +312,12 @@ export function vacuumDockChoices(report: VacuumSpecReport): VacuumStationChoice
 
 export function vacuumStationChoices(report: VacuumSpecReport): VacuumStationChoice[] {
   if (!report.station) return [];
-  const { actions, phase } = report;
+  const { actions } = report;
   const current = vacuumStationPhase(report);
   const atStation = vacuumAtStation(report);
   const canRun = report.phaseRead && !report.blocked;
   const ready = canRun && atStation && (current === undefined || current === 'idle');
   const available: [VacuumActionRole, Action | undefined, VacuumPhase, boolean][] = [];
-  if (['cleaning','paused'].includes(phase) && vacuumPrimaryAction(report)?.role !== 'stop') {
-    available.push(['stop',actions['vacuum.stop-sweeping'],'idle',canRun]);
-  }
   for (const d of vacuumDockChoices(report)) available.push([d.role,d.action,d.target,d.enabled]);
   available.push(
     current === 'washing' && actions['vacuum.stop-mop-wash']

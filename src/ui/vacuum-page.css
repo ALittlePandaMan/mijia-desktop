@@ -12,6 +12,9 @@
 .vacuum-map-empty{font-size:var(--device-description-size,14px);color:var(--text-secondary,#999);text-align:center}
 .vacuum-main-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--device-gap,14px)}
 .vacuum-main-action{display:flex;align-items:center;justify-content:flex-start;gap:14px;width:100%;min-height:64px;padding:12px 18px;border:0;background:var(--surface-card,#fff);color:var(--text-primary,#333);border-radius:var(--device-card-radius,14px);font-size:var(--device-label-size,16px);line-height:24px;text-align:left}
+.vacuum-stop-icon{display:grid;place-items:center}
+.vacuum-stop-icon::before{content:"";width:16px;height:16px;border-radius:3px;background:currentColor}
+.vacuum-main-actions>.vacuum-main-action:nth-child(3):last-child,
 .vacuum-main-actions>.vacuum-main-action:only-child{grid-column:1/-1;justify-content:center}
 .vacuum-main-action>.vacuum-icon{width:32px;height:32px;object-fit:contain;flex:none}
 .vacuum-main-action>.vacuum-base-arrow{margin-left:auto;width:16px;height:16px;color:var(--text-muted,#b7b7b7);transform:rotate(-90deg)}

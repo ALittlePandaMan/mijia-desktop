@@ -12,7 +12,7 @@ export function isChargingStation(device:Device,panel?:DevicePanel) {
 export function chargingStationPage(device:Device,back:()=>void) {
   const exit=button('','page-icon-button',back,'back');
   exit.setAttribute('aria-label','返回家庭');
-  const grid=element('div','charging-ports');
+  const grid=element('div','device-card-stack charging-ports');
   // 4:4,7,9,11 are opaque port-info words. Only 4:16 is a documented watt value.
   for(const name of ['C1','C2','C3','A']){
     const icon=element('span','charging-port-icon');

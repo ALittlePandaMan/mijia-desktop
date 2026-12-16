@@ -421,6 +421,10 @@ async function homeSelection(checks){
   `[...document.querySelectorAll('.charging-port h3')].map(n=>n.textContent).join()==='C1,C2,C3,A'&&
    !document.querySelector('.device-stage .outlet-energy-card,.device-stage .device-page-scroll button')&&
    [...document.querySelectorAll('.charging-port')].every(n=>n.textContent.includes('—'))&&!mockCommands.includes('outlet_energy')`);
+ await record('AP01 uses two equal columns and two rows after shared detail layout',
+  `(()=>{const [a,b,c,d]=[...document.querySelectorAll('.charging-port')].map(card=>card.getBoundingClientRect());
+    return a.top===b.top&&c.top===d.top&&a.left===c.left&&b.left===d.left&&
+      a.right<b.left&&a.bottom<c.top&&Math.abs(a.width-b.width)<1&&d.right<=innerWidth;})()`);
  await climateRecoveryChecks(c,open,record);
  await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');

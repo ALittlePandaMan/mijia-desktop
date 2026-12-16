@@ -1,4 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
+import {vacuumStopAction} from './vacuum-spec';
 import {SpecVacuumState, vacuumSettingEnabled} from './vacuum';
 import {vacuumDockChoices, vacuumActionMatches, specVacuumMapEligible, vacuumPrimaryAction, vacuumSpecReport, vacuumStartModes, vacuumStationActions, vacuumStationChoices} from './vacuum-spec';
 import type {Action, DevicePanel, Json, Property} from './types';
@@ -175,6 +176,26 @@ describe('vacuum model bindings', () => {
       expect(send).toHaveBeenCalledTimes(2);
     } finally { state.close();vi.useRealTimers(); }
   });
+});
+
+it.each([2,3])('offers stop separately from pause or resume with a plain dock in state %i', status=>{
+  const p=fixture(status);
+  p.services[0].actions.push(action(2,2,'stop-sweeping'),action(2,9,'continue-sweep'));
+  const report=vacuumSpecReport(p);
+  expect(report.station).toBe(false);
+  expect(vacuumPrimaryAction(report)?.action.name).toBe(status===3?'pause':'continue-sweep');
+  const stop=vacuumStopAction(report)!;
+  expect(stop).toMatchObject({role:'stop',target:'idle',action:{siid:2,aiid:2}});
+  expect(vacuumActionMatches(report,stop)).toBe(true);
+  expect(vacuumActionMatches({...report,phase:'idle'},stop)).toBe(false);
+  expect(vacuumStopAction({...report,blocked:true})).toBeUndefined();
+  expect(vacuumStopAction({...report,phaseRead:false})).toBeUndefined();
+  expect(vacuumStopAction({...report,stationPhase:'washing'})).toBeUndefined();
+  p.services[0].actions=p.services[0].actions.filter(a=>a.name!=='pause');
+  if(status===3){
+    expect(vacuumPrimaryAction(vacuumSpecReport(p))?.role).toBe('stop');
+    expect(vacuumStopAction(vacuumSpecReport(p))).toBeUndefined();
+  }
 });
 
 it('keeps plain docking without station features and refuses an unknown state',()=>{
