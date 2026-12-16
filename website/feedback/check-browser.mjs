@@ -6,28 +6,30 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {connect, delay, pages, until} from '../../scripts/perf/cdp.mjs';
 import rules from './device-icons.json' with {type: 'json'};
+import glyphs from './device-glyphs.json' with {type: 'json'};
 
 const base = new URL('./', import.meta.url);
 const reports = [];
 const extra = [];
 const time = Date.UTC(2026, 11, 12) / 1000;
+const sampleNumbers = ['A1B2C3D4E5F6', 'B2C3D4E5F6A7', 'C3D4E5F6A7B8', 'D4E5F6A7B8C9'];
 const rows = [
-  ['chuangmi.camera.046c04', '小米智能摄像机 云台版 SE+', '切换清晰度后，直播画面偶发黑屏', 'function', 'processing', undefined],
-  ['yeelink.light.dnlight2', 'Yeelight LED 筒灯', '调节亮度后，首页卡片仍短暂显示旧值', 'function', 'resolved', undefined],
+  ['chuangmi.camera.046c04', '小米智能摄像机 云台版SE+', '切换清晰度后，直播画面偶发黑屏', 'function', 'processing', undefined],
+  ['yeelink.light.dnlight2', 'Yeelight LED筒灯', '调节亮度后，首页卡片仍短暂显示旧值', 'function', 'resolved', undefined],
   ['zhimi.airp.mp4a', '米家空气净化器 4', '设备实际在线，但列表刷新后偶发显示离线', 'connection', 'confirmed', undefined],
-  ['dmaker.fan.p5', '米家直流变频落地扇 1X', '希望在电脑端直接设定左右摆风角度', 'missing', 'unsupported', undefined],
+  ['dmaker.fan.p5', '米家直流变频落地扇1X', '希望在电脑端直接设定左右摆风具体角度', 'missing', 'unsupported', undefined],
 ];
 
 function row(index, [model, product, summary, category, status, deviceIcon]) {
   const created = time - index * 172800;
   return {
-    number: (index + 1).toString(16).toUpperCase().padStart(12, 'A'),
+    number: sampleNumbers[index] ?? index.toString(16).toUpperCase().padStart(12, '0'),
     model, product, summary, category, status, deviceIcon,
     created, updated: created + 172800, replyUpdated: created + 172800,
-    reply: index === 1 ? '已修复首页卡片亮度显示滞后的问题。' : '',
+    reply: index === 1 ? '已修复首页卡片亮度显示滞后的问题。更新后调节亮度，卡片会立即显示新的亮度值。' : '',
     history: [0, 1, 2, 3].map((step) => ({
       status: ['confirmed', 'processing', status, status][step],
-      updated: created + step * 3600,
+      updated: created + Math.min(step, 2) * 86400,
       version: '8.99.99',
     })),
     version: '8.99.99',
@@ -162,6 +164,8 @@ try {
   const {call, evaluate} = client;
   await call('Page.enable');
   await call('Network.enable');
+  await call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  await call('Emulation.setTimezoneOverride', {timezoneId: 'Asia/Shanghai'});
   await call('Network.setBlockedURLs', {urls: ['https://*']});
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -178,9 +182,24 @@ try {
   });
   const screenshot = async name => {
     if (!output) return;
-    await evaluate('document.fonts.ready.then(() => true)');
+    await evaluate(`Promise.all([document.fonts.ready, ...[...document.images].map(img => img.decode())]).then(() => true)`);
     const {data} = await call('Page.captureScreenshot', {format: 'png'});
     await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const checkStyles = async (selector, expected) => {
+    const actual = await evaluate(`(() => {
+      const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+      return Object.fromEntries(${JSON.stringify(Object.keys(expected))}.map(k => [k, style[k]]));
+    })()`);
+    assert.deepEqual(actual, expected, selector);
+  };
+  const checkDates = async () => {
+    const dates = await evaluate('[...document.querySelectorAll(".public-feedback time")].map(t => [t.dateTime, t.textContent])');
+    assert.ok(dates.length);
+    for (const [stamp, label] of dates) {
+      assert.match(label, /^\d{4}-\d{2}-\d{2}$/);
+      assert.equal(label, stamp);
+    }
   };
 
   shots = await evaluate(`Array.from({length:3}, (_,i) => {
@@ -205,6 +224,13 @@ try {
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".report-row [data-device-icon]")].map(el=>el.dataset.deviceIcon)'),
     ['camera', 'light', 'air-purifier', 'fan']);
   assert.ok(await evaluate('!document.body.innerText.includes("8.99.99")'));
+  await checkDates();
+  await checkStyles('.feedback-main h1', {fontSize: '36px', fontWeight: '700'});
+  await checkStyles('.status-tabs .all', {color: 'rgb(15, 23, 42)', fontWeight: '600'});
+  await checkStyles('.status-count', {borderRadius: '999px', padding: '1px 6px'});
+  await checkStyles('.report-meta .category-label', {borderWidth: '1px', borderRadius: '5px', fontSize: '11.5px'});
+  assert.ok(await evaluate(`[...document.querySelectorAll('.feedback-search, .category-tabs button')].every(
+    el => el.offsetHeight === 42 && el.offsetTop === document.querySelector('.feedback-search').offsetTop)`));
   await screenshot('01-public-light');
   await click('.status-tabs .resolved');
   await wait('document.querySelectorAll(".report-row").length===1 && document.querySelector(".status-tabs .all .status-count").textContent==="4"');
@@ -214,16 +240,25 @@ try {
   await click('.category-tabs button:nth-child(3)');
   await wait('document.querySelectorAll(".report-row").length===2 && document.querySelector(".status-count").textContent==="2"');
   assert.equal(await evaluate('document.documentElement.dataset.siteTheme'), 'dark');
+  await viewport(1280, 588);
   await screenshot('02-public-dark-filtered');
+  await viewport(1280, 822);
   await type('.feedback-search input', 'NO-MATCH');
   await wait('document.querySelector(".feedback-empty")?.textContent.includes("暂无匹配结果")');
+  await screenshot('03-empty-search');
   dataset = [];
   await open('?empty=1');
   await wait('document.querySelector(".feedback-empty")?.textContent.includes("暂无公开反馈")');
   await click('.theme-toggle');
+  await viewport(1280, 569);
+  await checkStyles('.feedback-empty h2', {fontSize: '18px', fontWeight: '700', color: 'rgb(15, 23, 42)'});
+  for (const selector of ['.compact-category', '.empty-status']) {
+    await checkStyles(selector, {height: '42px', minWidth: '136px', borderRadius: '11px'});
+  }
   await screenshot('03-empty');
   dataset = reports;
 
+  await viewport(1280, 807);
   await open('?detail=1');
   await wait('document.querySelectorAll(".report-row").length===4');
   await click('.category-tabs button:nth-child(3)');
@@ -231,6 +266,17 @@ try {
   await click('a[href="#' + reports[1].number + '"]');
   await wait('document.querySelectorAll(".screenshot-grid button").length===2');
   assert.ok(await evaluate('!document.body.innerText.includes("8.99.99") && document.querySelectorAll(".feedback-progress li").length===3'));
+  await checkDates();
+  await checkStyles('.detail-device .device-glyph', {width: '54px', height: '54px', borderRadius: '14px'});
+  await checkStyles('.detail-device .device-glyph svg', {width: '26px'});
+  await checkStyles('.detail-device .resolved svg', {width: '14px'});
+  await checkStyles('.detail-reply h2 svg', {width: '15px'});
+  await checkStyles('.feedback-progress', {width: '340px'});
+  await checkStyles('.step-marker', {width: '22px', height: '22px'});
+  await checkStyles('.step-marker svg', {width: '12px'});
+  await checkStyles('.step-marker .status-dot', {width: '7px'});
+  assert.ok(await evaluate(`document.querySelector('.feedback-progress').offsetHeight === document.querySelector('.detail-reply').offsetHeight
+    && document.querySelector('.detail-body').offsetWidth < document.querySelector('.report-detail').offsetWidth`));
   await screenshot('04-detail');
   assert.equal(await evaluate('document.querySelector(".language-link").getAttribute("href")'),
     '/feedback/?lang=en#' + reports[1].number);
@@ -247,20 +293,57 @@ try {
     count = size;
     await open('?shots=' + size + '#' + reports[1].number);
     await wait('document.querySelector(".detail-body p") && document.querySelectorAll(".screenshot-grid button").length===' + size);
+    if (size) await screenshot('04-detail-' + size);
+    else assert.equal(await evaluate('document.querySelectorAll(".screenshot-grid, .feedback-lightbox").length'), 0);
   }
   await open('?#' + reports[0].number);
   await wait('document.querySelector(".feedback-progress") && !document.querySelector(".detail-reply")');
+  await checkStyles('.detail-device .status-dot', {width: '6px'});
+  assert.ok(await evaluate('document.querySelector(".feedback-progress").offsetWidth === document.querySelector(".report-detail").offsetWidth'));
   await screenshot('09-detail-no-image');
 
   for (const width of [390, 320, 640, 641, 768]) {
-    await viewport(width, 855);
+    await viewport(width, width === 320 ? 1024 : 855);
     await open('?lang=' + (width === 390 ? 'zh' : 'en') + '&width=' + width);
     await wait('document.querySelectorAll(".report-row").length===4');
     assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+    await checkDates();
+    if (width <= 640) {
+      await checkStyles('.feedback-main h1', {fontSize: '26px'});
+      await checkStyles('.status-tabs .all', {borderRadius: '999px', backgroundColor: 'rgb(37, 99, 235)'});
+      await checkStyles('.report-row .device-glyph', {width: '48px', height: '48px', borderRadius: '12px'});
+      await checkStyles('.report-row .device-glyph svg', {width: '24px'});
+      assert.ok(await evaluate(`(() => {
+        const rect = s => document.querySelector(s).getBoundingClientRect();
+        const search = rect('.feedback-search'), category = rect('.compact-category');
+        return search.top === category.top && search.height === 40 && category.height === 40
+          && search.bottom <= rect('.status-tabs').top && rect('.report-meta').top > rect('.report-copy').bottom;
+      })()`));
+    }
     if (width === 390) {
       assert.equal(await evaluate('getComputedStyle(document.querySelector(".site-links")).display'), 'none');
       assert.ok(await evaluate('document.querySelector(".compact-category").getBoundingClientRect().width>0'));
       await screenshot('06-mobile-390');
+      await click('.theme-toggle');
+      await checkStyles('.status-tabs .all .status-count', {color: 'rgb(219, 234, 254)'});
+      await screenshot('06-mobile-390-dark');
+      await click('.theme-toggle');
+      await evaluate(`(() => {
+        const select = document.querySelector('.compact-category');
+        select.value = 'missing';
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+      })()`);
+      await wait('document.querySelectorAll(".report-row").length===1 && document.querySelector(".report-state .unsupported")');
+    }
+    if (width === 320) await screenshot('06-mobile-320-en');
+    if (width === 390 || width === 320) {
+      await open('?lang=' + (width === 390 ? 'zh' : 'en') + '#' + reports[1].number);
+      await wait('document.querySelectorAll(".screenshot-grid button").length===3');
+      assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
+        document.querySelector('.detail-reply').getBoundingClientRect().bottom <
+        document.querySelector('.feedback-progress').getBoundingClientRect().top`));
+      await checkDates();
+      await screenshot('06-detail-' + width);
     }
     if (width === 641) assert.deepEqual(
       await evaluate('[...document.querySelectorAll(".site-links a")].map(a=>a.getAttribute("href"))'),
@@ -274,6 +357,21 @@ try {
     [...rules.icons].sort());
   for (const theme of ['light', 'dark']) {
     if (theme === 'dark') await click('.theme-toggle');
+    const icons = await evaluate(`[...document.querySelectorAll('.report-row .device-glyph')].map(el => {
+      const svg = el.querySelector('svg'), style = getComputedStyle(el);
+      return {icon: el.dataset.deviceIcon, path: svg.querySelector('path').getAttribute('d'),
+        stroke: getComputedStyle(svg).stroke, background: style.backgroundColor, border: style.borderTopColor,
+        width: el.offsetWidth, height: el.offsetHeight, size: svg.getBoundingClientRect().width};
+    })`);
+    for (const {icon, path, ...style} of icons) {
+      assert.equal(path, glyphs[icon]);
+      assert.deepEqual(style, {
+        stroke: theme === 'dark' ? 'rgb(220, 231, 250)' : 'rgb(15, 23, 42)',
+        background: theme === 'dark' ? 'rgb(32, 46, 69)' : 'rgb(241, 245, 252)',
+        border: theme === 'dark' ? 'rgb(42, 59, 87)' : 'rgb(237, 242, 250)',
+        width: 60, height: 60, size: 30,
+      }, icon);
+    }
     if (output) {
       await evaluate(`(() => {
         const section = document.createElement('section');

@@ -5,7 +5,13 @@ import {DeviceCategoryIcon} from './device-category-icon';
 
 const en = new URLSearchParams(location.search).get('lang') === 'en';
 const t = (zh: string, english: string) => en ? english : zh;
-const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(en ? 'en-GB' : 'zh-CN');
+function ReportDate({seconds}: {seconds: number}) {
+  const date = new Date(seconds * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return <time dateTime={day}>{day}</time>;
+}
+
 const categoryLabels = {
   connection: t('连接异常', 'Connection'),
   function: t('功能异常', 'Malfunction'),
@@ -63,11 +69,16 @@ async function read<T>(path: string, abort: AbortSignal): Promise<T> {
 
 const glyphs = {
   globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20',
-  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm5-2 4 4',
+  search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm6-2 4 4',
+  github: 'M9 22v-3c-4 1.2-4-2-6-2.5M15 22v-3.9c0-1.1-.3-1.8-.9-2.3 3-.3 6-1.5 6-6.6 0-1.4-.5-2.5-1.3-3.4.1-.4.6-1.8-.1-3.6 0 0-1.1-.4-3.7 1.3a13 13 0 0 0-6 0C6.4 1.8 5.3 2.2 5.3 2.2c-.7 1.8-.2 3.2-.1 3.6A4.9 4.9 0 0 0 4 9.2c0 5.1 3 6.3 6 6.6-.6.5-1 1.2-1 2.3V19',
+  down: 'm6 9 6 6 6-6',
+  check: 'm4 12 5 5L20 6',
+  message: 'M21 16a2 2 0 0 1-2 2H7l-5 4V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2z',
+  expand: 'M14 4h6v6m0-6-6 6M4 14v6h6m-6 0 6-6',
   right: 'm9 6 6 6-6 6',
-  left: 'm12 6-6 6 6 6M6 12h13',
+  left: 'm12 5-7 7 7 7M5 12h14',
   close: 'm6 6 12 12M18 6 6 18',
-  inbox: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 5h8m-8 4h5',
+  inbox: 'M2 12l4-8h12l4 8v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 12h6l2 3h4l2-3h6',
 };
 
 function Glyph({name}: {name: keyof typeof glyphs}) {
@@ -92,25 +103,29 @@ function Header({number}: {number: string}) {
       </a>
       <ThemeToggle locale={en ? 'en' : 'zh-CN'}/>
       <a className="github-link" href={repository} aria-label="GitHub">
-        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48V19.3c-2.78.61-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.9-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.57 9.57 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.02 1.6 1.02 2.69 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.6c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
+        <Glyph name="github"/>
       </a>
     </div>
   </div></header>;
 }
 
-function Badge({status}: {status: ReportStatus}) {
-  return <span className={'feedback-status ' + status}><span aria-hidden="true"/>{statusLabels[status]}</span>;
+function Badge({status, detail = false}: {status: ReportStatus; detail?: boolean}) {
+  return <span className={'feedback-status ' + status}>
+    {detail && status === 'resolved' ? <Glyph name="check"/> : <span className="status-dot" aria-hidden="true"/>}
+    {statusLabels[status]}
+  </span>;
 }
 
 function ReportRow({item, onOpen}: {item: Report; onOpen: (event: MouseEvent) => void}) {
   return <li><a className="report-row" href={'#' + item.number} onClick={onOpen}>
-    <div className="report-thumb"><DeviceCategoryIcon model={item.model} product={item.product} icon={item.deviceIcon}/></div>
+    <DeviceCategoryIcon model={item.model} product={item.product} icon={item.deviceIcon}/>
     <div className="report-copy">
       <p className="report-excerpt">{item.summary}</p>
       <div className="report-device"><span>{item.product || item.model}</span><code>{item.model}</code></div>
     </div>
     <div className="report-meta">
-      <span>{categoryLabels[item.category]}</span><span>{date(item.created)}</span><code>#{item.number}</code>
+      <span className="category-label">{categoryLabels[item.category]}</span>
+      <ReportDate seconds={item.created}/><code>#{item.number}</code>
     </div>
     <div className="report-state"><Badge status={item.status}/><Glyph name="right"/></div>
   </a></li>;
@@ -137,6 +152,7 @@ function Screenshots({images}: {images: string[]}) {
         dialog.current?.showModal();
       }} aria-label={t('放大' + label(i), 'Enlarge ' + label(i))}>
         <img src={imageSrc(image)} alt={label(i)}/>
+        <span className="expand-icon"><Glyph name="expand"/></span>
       </button>)}
     </div>
     <dialog className="feedback-lightbox" ref={dialog} aria-label={t('查看截图', 'View screenshot')}
@@ -172,9 +188,9 @@ function ReportDetail({item, back}: {item: Detail; back: ReactNode}) {
       <div className="detail-device">
         <DeviceCategoryIcon model={item.model} product={item.product} icon={item.deviceIcon}/>
         <div className="detail-name"><h1>{item.product || item.model}</h1>
-          <div className="report-device"><code>{item.model}</code><span>{date(item.created)}</span></div>
+          <div className="report-device"><code>{item.model}</code><ReportDate seconds={item.created}/></div>
         </div>
-        <Badge status={item.status}/>
+        <Badge status={item.status} detail/>
       </div>
       <div className="detail-body">
         {!!item.images?.length && <Screenshots images={item.images}/>}
@@ -183,13 +199,19 @@ function ReportDetail({item, back}: {item: Detail; back: ReactNode}) {
     </article>
     <div className={'detail-lower' + (item.reply ? ' has-reply' : '')}>
       {item.reply && <section className="feedback-panel detail-reply">
-        <div><h2>{t('处理回复', 'Reply')}</h2><time>{date(item.replyUpdated || item.updated)}</time></div>
+        <div>
+          <h2><span><Glyph name="message"/></span>{t('处理回复', 'Reply')}</h2>
+          <ReportDate seconds={item.replyUpdated || item.updated}/>
+        </div>
         <p>{item.reply}</p>
       </section>}
       <section className="feedback-panel feedback-progress">
         <h2>{t('处理进度', 'Progress')}</h2>
         <ol>{timeline.map(({status, updated}, i) => <li key={i} className={status}>
-          <span>{statusLabels[status]}</span><time>{date(updated)}</time>
+          <span className="step-marker" aria-hidden="true">
+            {status === 'resolved' ? <Glyph name="check"/> : <span className="status-dot"/>}
+          </span>
+          <span>{statusLabels[status]}</span><ReportDate seconds={updated}/>
         </li>)}</ol>
       </section>
     </div>
@@ -290,7 +312,7 @@ export default function FeedbackPublic() {
   const errorMessage = <div className="feedback-loading" role="alert">{error}{' '}
     <button type="button" onClick={() => retry(n => n + 1)}>{t('重试', 'Retry')}</button></div>;
 
-  return <div className="public-feedback">
+  return <div className={'public-feedback' + (number ? ' showing-detail' : '')} lang={en ? 'en' : 'zh-CN'}>
     <Header number={number}/>
     <main className="feedback-shell feedback-main">
       {number ? error ? <>{back}{errorMessage}</> : item ? <ReportDetail key={number} item={item} back={back}/>
@@ -314,17 +336,23 @@ export default function FeedbackPublic() {
                 <input type="search" value={query} maxLength={100} placeholder={t('搜索产品、型号或编号', 'Search product, model or number')}
                   aria-label={t('搜索反馈', 'Search feedback')} onChange={event => { setQuery(event.target.value); setPage(1); }}/>
               </label>
-              <select className="compact-category" value={category} aria-label={t('问题类型', 'Category')}
-                onChange={event => { setCategory(event.target.value); setPage(1); }}>
-                <option value="">{t('全部类型', 'All categories')}</option>
-                {Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              {emptyBoard ? <select className="empty-status" value={status} aria-label={t('状态', 'Status')}
-                onChange={event => { setStatus(event.target.value as Status); setPage(1); }}>
-                {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>
-                  {value === 'all' ? t('全部状态', 'All statuses') : label}
-                </option>)}
-              </select> : <div className="category-tabs" role="group" aria-label={t('问题类型', 'Category')}>
+              <div className="filter-select">
+                <select className="compact-category" value={category} aria-label={t('问题类型', 'Category')}
+                  onChange={event => { setCategory(event.target.value); setPage(1); }}>
+                  <option value="">{t('全部类型', 'All categories')}</option>
+                  {Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <Glyph name="down"/>
+              </div>
+              {emptyBoard ? <div className="filter-select">
+                <select className="empty-status" value={status} aria-label={t('状态', 'Status')}
+                  onChange={event => { setStatus(event.target.value as Status); setPage(1); }}>
+                  {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>
+                    {value === 'all' ? t('全部状态', 'All statuses') : label}
+                  </option>)}
+                </select>
+                <Glyph name="down"/>
+              </div> : <div className="category-tabs" role="group" aria-label={t('问题类型', 'Category')}>
                 {Object.entries({'': t('全部类型', 'All categories'), ...categoryLabels}).map(([value, label]) =>
                   <button type="button" key={value} aria-pressed={category === value} onClick={() => {
                     setCategory(value); setPage(1);

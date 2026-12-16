@@ -27,9 +27,9 @@ function iconFor(model: string, product: string, stored?: string): CategoryIcon 
 
 export function DeviceCategoryIcon({model, product, icon}: {model: string; product: string; icon?: string}) {
   const kind = iconFor(model, product, icon);
-  return <span className="device-glyph" data-device-icon={kind}>
+  return <span className="device-glyph" data-device-icon={kind} aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      strokeLinecap="round" strokeLinejoin="round">
       <path d={glyphs[kind]}/>
     </svg>
   </span>;
