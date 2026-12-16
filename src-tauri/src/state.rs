@@ -3211,7 +3211,8 @@ impl AppState {
         }
         spec::validate_value(property, &value)?;
         if crate::capabilities::category(schema.spec_type.as_deref()).as_deref()==Some("kettle") {
-            Box::pin(crate::kettle::preflight(&cloud,&schema,false)).await?;
+            let operation = crate::kettle::Operation::Set { siid, piid, turn_on: value == true };
+            Box::pin(crate::kettle::preflight(&cloud,&schema,operation)).await?;
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
         }
         if crate::bed::bed(&schema) {
@@ -3756,7 +3757,7 @@ impl AppState {
             Box::pin(crate::bed::preflight(&cloud, &panel)).await?;
         }
         if crate::capabilities::category(panel.spec_type.as_deref()).as_deref()==Some("kettle") {
-            Box::pin(crate::kettle::preflight(&cloud,&panel,true)).await?;
+            Box::pin(crate::kettle::preflight(&cloud,&panel,crate::kettle::Operation::Cancel)).await?;
         }
         crate::cooking::validate_command(&panel, service, action, &inputs)?;
         if let Some(mode) = cooking_mode.as_ref() {

@@ -12,7 +12,7 @@ const teaModes:Record<string,string>={'keep warm':'保温',boiled:'烧水','stro
 
 export function waterHeatingPage(p:{device:Device;panel?:DevicePanel;category:WaterHeatingCategory;
   cancel?:(action:Action)=>void;artwork:()=>HTMLElement;back:()=>void;control:(node:ControlNode)=>HTMLElement}):HTMLElement {
-  const {power,target,warm,mode,locked,automatic,cancel}=waterHeatingBindings(p.panel,p.category);
+  const {power,target,warm,mode,locked,powerLocked,automatic,cancel}=waterHeatingBindings(p.panel,p.category);
   const healthPot=p.category==='health-pot';
   const cards:HTMLElement[]=[];
   if(cancel&&p.cancel){
@@ -21,7 +21,7 @@ export function waterHeatingPage(p:{device:Device;panel?:DevicePanel;category:Wa
     stop.disabled=!p.device.online||!!p.device.sharedReadOnly;
     cards.push(stop);
   }
-  if(power)cards.push(p.control({name:'Power',props:{...power,locked,label:'电源',openLabel:'开启',closeLabel:'关闭'}}));
+  if(power)cards.push(p.control({name:'Power',props:{...power,locked:powerLocked,label:'电源',openLabel:'开启',closeLabel:'关闭'}}));
   if(automatic)cards.push(p.control({name:'Power',props:{property:automatic,label:'自动保温',locked}}));
   if(mode)cards.push(p.control({name:'Selector',props:{property:mode,locked,label:'模式',choiceLabel:(description,choice)=>
     p.category==='kettle'?choice?.localizedDescription??({'tap water':'自来水','purified water':'纯净水','cooled boiled water':'凉白开','heat':'加热','keep warm':'保温','custom':'自定义'} as Record<string,string>)[description.toLowerCase()]??description:
