@@ -230,6 +230,7 @@
     "dryer": "干燥",
     "sleep-mode": "睡眠模式",
     "soft-wind": "柔风",
+    "list-soft-wind": "柔风",
     "alarm": "提示音",
     "ringtone": "铃声",
     "night-shot": "夜视模式",
@@ -469,13 +470,16 @@
           "dryer",
           "sleep-mode",
           "soft-wind",
-          "target-humidity"
+          "list-soft-wind",
+          "target-humidity",
+          "off-delay-time"
         ],
         "fan-control": [
           "fan-level",
           "speed-level",
           "vertical-swing",
-          "horizontal-swing"
+          "horizontal-swing",
+          "soft-wind"
         ],
         "physical-controls-locked": [
           "physical-controls-locked"

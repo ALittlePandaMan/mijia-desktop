@@ -1226,9 +1226,14 @@ impl Cloud {
             return Ok(rows);
         }
         let params = crate::spec::read_params(panel);
-        if matches!(crate::capabilities::category(panel.spec_type.as_deref()).as_deref(), Some("air-fryer" | "washer"))
-            && panel_read_batch_size(&panel.model) == 90
-            || matches!(panel.model.as_str(), "xiaomi.airer.pro3" | "lumi.curtain.acn006")
+        if matches!(
+            crate::capabilities::category(panel.spec_type.as_deref()).as_deref(),
+            Some("air-fryer" | "washer")
+        ) && panel_read_batch_size(&panel.model) == 90
+            || matches!(
+                panel.model.as_str(),
+                "xiaomi.airer.pro3" | "lumi.curtain.acn006"
+            )
         {
             // Safety preflights and washer confirmation read the live transport
             // once, with smaller groups for these firmware profiles.
@@ -2021,6 +2026,202 @@ fn parse_split_route(raw: &Value) -> (Option<SplitRoute>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn air_conditioner_test_panel() -> DevicePanel {
+        let property = |siid, piid, name: &str, format: &str, access: &[&str], unit: Option<&str>, range: Value, list: Value| {
+            json!({"siid":siid,"piid":piid,"name":name,"description":name,"format":format,
+                "access":access,"unit":unit,"valueRange":range,"valueList":list})
+        };
+        let rw = &["read", "write"][..];
+        let choices = json!([{"value":0,"description":"Auto"},{"value":2,"description":"High"}]);
+        let mut panel: DevicePanel = serde_json::from_value(json!({
+            "did":"logical-ac","model":"mock.airc.variant",
+            "specType":"urn:miot-spec-v2:device:air-conditioner:0000A004:mock:1",
+            "services":[
+                {"siid":13,"name":"air-conditioner","description":"AC","actions":[],"properties":[
+                    property(13,9,"on","bool",rw,None,Value::Null,Value::Null),
+                    property(13,6,"target-temperature","float",rw,Some("celsius"),json!([16,32,0.5]),Value::Null),
+                    property(13,4,"mode","uint8",rw,None,Value::Null,choices.clone()),
+                    property(13,17,"eco","bool",rw,None,Value::Null,Value::Null),
+                    property(13,19,"heater","bool",rw,None,Value::Null,Value::Null),
+                    property(13,21,"sleep-mode","bool",rw,None,Value::Null,Value::Null),
+                    property(13,10,"dryer","bool",rw,None,Value::Null,Value::Null),
+                    property(13,14,"target-humidity","uint8",rw,Some("percentage"),json!([0,100,1]),Value::Null),
+                    property(13,18,"off-delay-time","uint16",rw,Some("minutes"),json!([0,720,1]),Value::Null)
+                ]},
+                {"siid":27,"name":"fan-control","description":"Fan","actions":[],"properties":[
+                    property(27,8,"fan-level","uint8",rw,None,Value::Null,choices.clone()),
+                    property(27,5,"horizontal-swing","bool",rw,None,Value::Null,Value::Null),
+                    property(27,11,"vertical-swing","bool",rw,None,Value::Null,Value::Null),
+                    property(27,15,"soft-wind","uint8",rw,None,Value::Null,choices.clone())
+                ]},
+                {"siid":42,"name":"environment","description":"Indoor","actions":[],"properties":[
+                    property(42,3,"temperature","float",&["read"],Some("celsius"),json!([-40,125,0.1]),Value::Null)
+                ]},
+                {"siid":77,"name":"outlet","description":"Unrelated relay","actions":[],"properties":[
+                    property(77,6,"on","bool",rw,None,Value::Null,Value::Null)
+                ]}
+            ]
+        })).unwrap();
+        panel.route_did = Some("physical-ac".into());
+        panel
+    }
+
+    fn air_conditioner_test_value(row: &Value) -> Value {
+        match (row["siid"].as_u64().unwrap(), row["piid"].as_u64().unwrap()) {
+            (13, 9) | (13, 17) | (13, 19) | (13, 21) | (13, 10) | (27, 5) => json!(false),
+            (13, 6) => json!(24.5),
+            (13, 4) | (27, 8) | (27, 15) => json!(2),
+            (13, 14) => json!(45),
+            (13, 18) => json!(30),
+            (42, 3) => json!(20.05),
+            (27, 11) | (77, 6) => json!(true),
+            other => panic!("unverified single read: {other:?}"),
+        }
+    }
+
+    fn air_conditioner_test_rows(request: &Value, code: i64) -> Value {
+        Value::Array(request["params"].as_array().unwrap().iter().map(|param| {
+            let mut row = param.clone();
+            row["code"] = json!(code);
+            if code == 0 { row["value"] = air_conditioner_test_value(param); }
+            row
+        }).collect())
+    }
+
+    fn assert_air_conditioner_recovered(panel: &DevicePanel, rows: &[Value]) {
+        let mut applied = panel.clone();
+        crate::spec::apply_reads(&mut applied, rows);
+        for (siid, piid) in [
+            (13, 9),
+            (13, 6),
+            (13, 4),
+            (27, 8),
+            (42, 3),
+            (27, 5),
+            (27, 11),
+            (13, 17),
+            (13, 19),
+            (13, 21),
+            (13, 10),
+            (27, 15),
+            (13, 14),
+            (13, 18),
+        ] {
+            let property = applied
+                .services
+                .iter()
+                .flat_map(|service| &service.properties)
+                .find(|p| p.siid == siid && p.piid == piid)
+                .unwrap();
+            assert_eq!(property.code, Some(0), "{siid}:{piid}, rows={rows:?}");
+            assert_eq!(
+                property.value,
+                Some(air_conditioner_test_value(
+                    &json!({"siid":siid,"piid":piid})
+                )),
+                "{siid}:{piid}, rows={rows:?}"
+            );
+        }
+        // Unrelated display-only fields may remain in the panel; they are never
+        // included in the climate control bindings.
+    }
+
+    fn air_conditioner_test_cloud(
+        reply: impl Fn(&Value, usize) -> Result<Value> + Send + Sync + 'static,
+    ) -> (Cloud, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = log.clone();
+        let cloud = Cloud::new(Credentials {
+            user_id: "1".into(), security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+            service_token: "mock-only".into(), region: "cn".into(), device_id: "fixture".into(),
+            service_id: "mijia".into(), c_user_id: "fixture".into(),
+        }).unwrap().with_test_request(move |path, request| {
+            assert_eq!(path, "/miotspec/prop/get", "mock reads must not issue device writes");
+            let request = request.unwrap();
+            let index = { let mut requests = requests.lock().unwrap(); requests.push(request.clone()); requests.len() - 1 };
+            reply(&request, index)
+        });
+        (cloud, log)
+    }
+
+    #[tokio::test]
+    async fn air_conditioner_failed_controls_recover_on_detail_path() {
+        let panel = air_conditioner_test_panel();
+        let (cloud, log) = air_conditioner_test_cloud(|request, _| {
+            let code = if request["params"].as_array().unwrap().len() == 1 {
+                0
+            } else {
+                -704083036
+            };
+            Ok(air_conditioner_test_rows(request, code))
+        });
+        let rows = cloud
+            .read_display_panel(&panel, "home", false, false)
+            .await
+            .unwrap();
+        assert_air_conditioner_recovered(&panel, &rows);
+        let requests = log.lock().unwrap();
+        assert!(requests.iter().all(|request| request["datasource"] == 2));
+        assert!(
+            panel_reads::climate_fields_for_test(&panel)
+                .iter()
+                .all(|&(siid, _)| siid != 77)
+        );
+    }
+
+    #[tokio::test]
+    async fn air_conditioner_confirmation_keeps_device_read_independent() {
+        let panel = air_conditioner_test_panel();
+        let (cloud, log) = air_conditioner_test_cloud(|request, _| {
+            Ok(air_conditioner_test_rows(request, if request["params"].as_array().unwrap()
+                .iter().any(|p| p["siid"] == 77) { -704083036 } else { 0 }))
+        });
+        let rows = cloud.read_panel_properties(&panel).await.unwrap();
+        assert!(rows.iter().all(|row| row["code"] == -704083036));
+        let requests = log.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["datasource"], 2);
+    }
+
+    #[tokio::test]
+    async fn air_conditioner_outlet_recovery_never_selects_the_relay() {
+        let mut panel = air_conditioner_test_panel();
+        panel.spec_type = Some("urn:miot-spec-v2:device:air-condition-outlet:0000A043:mock:1".into());
+        panel.services.push(serde_json::from_value(json!({
+            "siid":2,"name":"air-condition-outlet","description":"Socket","actions":[],
+            "properties":[{"siid":2,"piid":1,"name":"on","description":"Relay","format":"bool","access":["read","write"]}]
+        })).unwrap());
+        let params = panel_reads::display_params(&panel);
+        assert!(panel_reads::is_climate(&panel));
+        assert!(params.iter().any(|p| p["siid"] == 2 && p["piid"] == 1)); // Relay stays an independent display-only read.
+        assert!(
+            panel_reads::climate_fields_for_test(&panel)
+                .iter()
+                .all(|&(siid, _)| siid != 2)
+        );
+        assert_eq!(panel_reads::core_batch_size(&panel), 5);
+        assert!(params.iter().any(|p| p["siid"] == 13 && p["piid"] == 9));
+        assert!(params.iter().any(|p| p["siid"] == 42 && p["piid"] == 3));
+    }
+
+    #[test]
+    fn air_conditioner_sensor_precision_is_not_a_write_step() {
+        let panel = air_conditioner_test_panel();
+        let (core, extra) =
+            panel_reads::partition_for_test(&panel, crate::spec::read_params(&panel));
+        assert!(
+            core.iter().any(|row| row["siid"] == 42 && row["piid"] == 3),
+            "core={core:?}, extra={extra:?}"
+        );
+        let indoor = &panel.services[2].properties[0];
+        let target = &panel.services[0].properties[1];
+        assert!(crate::spec::validate_value(indoor, &json!(20.05)).is_err());
+        assert!(panel_reads::valid_reading(indoor, &json!(20.05)));
+        assert!(!panel_reads::valid_reading(indoor, &json!(130.0)));
+        assert!(!panel_reads::valid_reading(indoor, &json!("20.05")));
+        assert!(!panel_reads::valid_reading(target, &json!(20.05)));
+    }
 
     #[test]
     fn camera_inventory_exports_resolved_firmware_eligibility_only() {

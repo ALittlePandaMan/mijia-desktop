@@ -4162,7 +4162,8 @@ export class App {
       if(bindings?.favorite&&bindings.mode&&same(bindings.fan))prerequisites.push(bindings.mode);
     }else if(device&&(category==='air-conditioner'||category==='air-condition-outlet')){
       const bindings=climateBindings(panel,undefined,device.controlServiceId);
-      if(bindings&&[bindings.mode,bindings.target,bindings.fan,bindings.horizontal,bindings.vertical].some(same))
+      if(bindings&&[bindings.mode,bindings.target,bindings.fan,bindings.fanAutomatic,bindings.horizontal,bindings.vertical,
+        bindings.eco,bindings.heater,bindings.dryer,bindings.sleep,bindings.softWind,bindings.humidity,bindings.offDelay].some(same))
         prerequisites.push(bindings.on);
     }else if(device&&(appliance==='hood'||appliance==='integrated-stove'||appliance==='ceiling-fan')){
         const bindings=kitchenFanBindings(device,panel,appliance);
@@ -4256,14 +4257,14 @@ export class App {
   }
   private projectPanel(panel:DevicePanel,readVersion:number):DevicePanel{return {...panel,services:panel.services.map(service=>({...service,properties:service.properties.map(property=>{
       const key=this.operationKey(panel.did,property.siid,property.piid),view=this.propertyOps.display(key,property.value,readVersion);
-      if(view.phase)return{...property,value:view.value,code:0,pending:view.phase};
+      if(view.phase)return{...property,value:view.value,code:0,pending:view.phase,pendingRevision:this.propertyOps.get(key)?.revision};
       if(this.propertyOps.get(key)?.settledRevision&&this.propertyOps.get(key)!.settledRevision>readVersion)return{...property,value:view.value,code:0,pending:undefined};
       return property;
     })}))};}
   private propertyOperationChanged():void{
     const update=(panel:DevicePanel)=>({...panel,services:panel.services.map(service=>({...service,properties:service.properties.map(property=>{
       const key=this.operationKey(panel.did,property.siid,property.piid),cell=this.propertyOps.get(key);if(!cell)return property;
-      if(cell.pending)return{...property,value:cell.target,code:0,pending:cell.phase};
+      if(cell.pending)return{...property,value:cell.target,code:0,pending:cell.phase,pendingRevision:cell.revision};
       return property.pending||cell.settledRevision>(this.confirmedPanelVersions.get(panel.did)??0)?{...property,value:cell.confirmed,pending:undefined}:property;
     })}))});
     if(this.panel)this.panel=update(this.confirmedPanels.get(this.panel.did)??this.panel);for(const[did,panel]of this.linkedPanels)this.linkedPanels.set(did,update(this.confirmedPanels.get(did)??panel));

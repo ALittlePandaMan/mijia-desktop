@@ -909,6 +909,16 @@
             "unit": null
           },
           {
+            "role": "air-conditioner.list-soft-wind",
+            "siid": 2,
+            "piid": 18,
+            "service": "air-conditioner",
+            "name": "list-soft-wind",
+            "label": "柔风",
+            "kind": "enum",
+            "unit": null
+          },
+          {
             "role": "fan-control.fan-level",
             "siid": 3,
             "piid": 2,
@@ -1026,6 +1036,16 @@
             "name": "vertical-swing",
             "label": "上下摇头",
             "kind": "toggle",
+            "unit": null
+          },
+          {
+            "role": "fan-control.soft-wind",
+            "siid": 42,
+            "piid": 5,
+            "service": "fan-control",
+            "name": "soft-wind",
+            "label": "柔风",
+            "kind": "enum",
             "unit": null
           }
         ],

@@ -398,11 +398,136 @@ button.washer-home-status:hover { background:#0085df; }
 
 .page-air-conditioner { background:var(--surface-page,#f0f0f0); color:var(--text-primary,#111); }
 .page-air-conditioner .device-page-title h2 { font-size: var(--device-title-size); }
-.air-conditioner-hero { display:flex; flex-direction:column; align-items:center; min-height:243px; padding-block:49px 12px; text-align:center; }
+.air-conditioner-content { display:block; }
+.air-conditioner-overview { display:flex; flex-direction:column; gap:var(--device-gap); }
+.device-page.device-surfaces .air-conditioner-overview { padding-top:0; padding-bottom:0; }
+.air-conditioner-hero { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:220px; padding:30px 18px 24px; border-radius:var(--device-card-radius); text-align:center;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--power-active,#fd723f) 20%,var(--surface-page,#f0f0f0)),var(--surface-card,#fff)); }
 .air-conditioner-hero > p { margin:0; font-size:var(--device-description-size); line-height:19px; }
 .air-conditioner-temperature { display:inline-flex; align-items:flex-start; height:107px; }
 .air-conditioner-temperature strong { font-size:90px; font-weight:400; line-height:107px; letter-spacing:-4px; }
 .air-conditioner-temperature > span { margin-top:15px; font-size:var(--device-aux-size); line-height:19px; }
+.air-temperature-range-labelled .air-temperature-controls { margin-bottom:18px; }
+.air-temperature-bound { position:absolute; top:calc(100% + 2px); color:var(--text-secondary,#777); font-size:var(--device-aux-size); line-height:16px; white-space:nowrap; pointer-events:none; }
+.air-temperature-bound-min { left:0; }
+.air-temperature-bound-max { right:0; }
+.air-conditioner-mode-summary { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:8px; color:var(--power-active,#fd723f); font-size:var(--device-label-size); line-height:24px; }
+.air-conditioner-mode-summary .icon { width:19px; height:19px; }
+.air-conditioner-indoor-card { display:flex; flex-direction:column; align-items:center; gap:7px; padding:16px var(--device-control-inset); text-align:center; }
+.air-conditioner-indoor-card h3,.air-conditioner-function-card h3 { color:var(--text-secondary,#777); font-size:var(--device-label-size); font-weight:400; line-height:24px; }
+.air-conditioner-indoor-reading { display:flex; flex-direction:column; align-items:center; }
+.air-conditioner-indoor-reading strong { font-size:42px; font-weight:400; line-height:1.2; }
+.air-conditioner-indoor-reading span { color:var(--text-secondary,#777); font-size:var(--device-description-size); line-height:20px; }
+.air-conditioner-adjustment-card { --switch-inset:calc(var(--device-control-inset) - var(--adjustment-card-inset)); display:flex; flex-direction:column; padding:var(--adjustment-card-padding); }
+.air-conditioner-adjustment-section { position:relative; min-width:0; padding-block:var(--device-gap); }
+.air-conditioner-adjustment-section:first-child { padding-top:0; }
+.air-conditioner-adjustment-section:last-child { padding-bottom:0; }
+.air-conditioner-adjustment-section + .air-conditioner-adjustment-section::before { position:absolute; top:0; left:0; right:0; border-top:1px solid var(--border-subtle,#e8e8e8); content:''; }
+.air-conditioner-composite-control.native-card { min-height:0; padding:0; border-radius:0; background:transparent; }
+.page-air-conditioner .air-conditioner-adjustment-card .air-conditioner-composite-control.native-card { min-height:0; padding:0; border-radius:0; background:transparent; }
+.air-conditioner-composite-control.air-choices-card .air-choices { margin-top:0; }
+@container (width >= 310px) {
+  .air-conditioner-mode-control .air-choices:has(> .air-choice:nth-child(5)):not(:has(> .air-choice:nth-child(6))) { grid-template-columns:repeat(5,minmax(0,1fr)); }
+}
+.air-conditioner-adjustment-card:has(> :last-child > .air-conditioner-feature-switch-row) { padding-bottom:0; }
+.air-conditioner-adjustment-section:has(> .air-conditioner-feature-switch-row) { padding-block:0; }
+.air-conditioner-adjustment-card .air-conditioner-feature-switch-row { padding-inline:var(--switch-inset); }
+.air-conditioner-adjustment-card .control-heading-action:has(.slider-automatic) { margin-inline-end:var(--switch-inset); }
+.air-conditioner-content .ui-switch-track { --ui-switch-track:color-mix(in srgb,var(--secondary) 90%,var(--surface)); }
+.device-page.device-surfaces .air-conditioner-swing-card:has(> .air-conditioner-feature-switch-row) { padding-block:0; }
+.air-conditioner-feature-switch-row { display:flex; align-items:center; justify-content:space-between; gap:var(--device-row-gap); width:100%; min-height:var(--device-row-height); padding:0; border:0; border-radius:var(--device-option-radius); background:transparent; color:var(--text-primary,#111); font:400 var(--device-label-size)/24px var(--app-font); text-align:left; }
+.air-conditioner-switch-copy { display:grid; grid-template-columns:var(--device-function-disc) minmax(0,1fr); align-items:center; gap:var(--device-row-gap); min-width:0; }
+.air-conditioner-switch-copy > span { min-width:0; overflow-wrap:anywhere; }
+.air-conditioner-switch-copy > .icon { justify-self:center; width:var(--device-function-icon); height:var(--device-function-icon); color:var(--mode-accent,#558eff); }
+.air-conditioner-switch-track { --ui-switch-accent:var(--mode-accent,#558eff); }
+.air-conditioner-function-card { padding:var(--adjustment-card-padding); }
+.air-conditioner-function-card h3 { margin-bottom:12px; }
+.air-conditioner-option-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--device-gap); }
+.page-air-conditioner .air-conditioner-feature-tile.air-choices-card { min-height:0; padding:0; background:transparent; }
+.air-conditioner-feature-tile .air-choices { margin-top:0; }
+.air-conditioner-content .slider-timer { margin-top:0; }
+.slider-automatic { display:inline-flex; align-items:center; justify-content:center; width:var(--device-function-disc,40px); height:var(--device-function-disc,40px); min-width:var(--device-function-disc,40px); padding:0; border:0; border-radius:50%; background:rgb(204,216,225); color:rgb(137,137,137); font:400 18px/1 var(--app-font); }
+.slider-fan-adjustment { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--device-gap); margin-top:var(--device-slider-gap,25px); }
+.slider-fan-adjustment .round-slider-track { --slider-fill-color:rgb(255,188,57); margin:0; overflow:hidden; }
+.slider-fan-adjustment .round-slider-track::before { inset-inline-end:auto; width:max(12px,calc(100% * var(--round-slider-progress,0))); border-radius:0; }
+.slider-fan-adjustment .round-slider-track:has(input[data-unread])::before { content:none; }
+.slider-fan-adjustment .native-slider.round-thumb-slider { padding:0; --round-slider-thumb-size:16px; }
+.slider-fan-adjustment .native-slider.round-thumb-slider::-webkit-slider-thumb { background:transparent; }
+.slider-fan-adjustment .native-slider.round-thumb-slider::-moz-range-thumb { background:transparent; }
+.slider-fan-adjustment .round-slider-track:has(input:focus-visible) { outline:2px solid var(--focus-color,#558eff); outline-offset:2px; }
+.slider-fan-adjustment .slider-automatic { width:var(--device-track-height,44px); height:var(--device-track-height,44px); }
+.slider-fan-bound { position:absolute; inset-block-start:50%; transform:translateY(-50%); pointer-events:none; color:var(--text-primary); font-size:var(--device-aux-size,12px); }
+.slider-fan-bound-min { inset-inline-start:12px; }
+.slider-fan-bound-max { inset-inline-end:12px; }
+.slider-automatic[aria-pressed="true"] { background:var(--mode-accent,#558eff); color:var(--on-color,#fff); }
+.slider-automatic:disabled { background:rgb(204,216,225); color:rgb(137,137,137); cursor:default; }
+.slider-automatic:focus-visible { outline:2px solid var(--focus-color,#558eff); outline-offset:2px; }
+.air-conditioner-delay-card { display:flex; align-items:center; min-height:var(--device-row-height); padding:0 var(--device-control-inset); }
+.air-conditioner-feature-links { display:flex; flex-direction:column; padding:0 var(--device-control-inset); }
+.air-conditioner-link-card { position:relative; display:grid; grid-template-columns:var(--device-function-disc) minmax(0,1fr) auto; align-items:center; gap:var(--device-row-gap); width:100%; min-height:var(--device-row-height); padding:0; border:0; background:transparent; color:var(--text-primary,#111); font:400 var(--device-label-size)/24px var(--app-font); text-align:left; }
+.air-conditioner-link-card + .air-conditioner-link-card::before { position:absolute; top:0; left:0; right:0; border-top:1px solid var(--border-subtle,#e8e8e8); content:''; }
+.air-conditioner-link-icon { display:flex; align-items:center; justify-content:center; color:var(--mode-accent,#558eff); }
+.air-conditioner-link-icon .icon { width:var(--device-function-icon); height:var(--device-function-icon); }
+.air-conditioner-link-copy { display:flex; flex-direction:column; min-width:0; }
+.air-conditioner-link-copy strong { font-weight:400; }
+.air-conditioner-link-copy > span { color:var(--text-secondary,#777); font-size:var(--device-description-size); line-height:20px; }
+.air-conditioner-link-chevron .icon { width:14px; height:14px; color:var(--text-muted,#aaa); }
+.air-conditioner-link-card:focus-visible { outline:2px solid var(--focus-color,#558eff); outline-offset:-2px; border-radius:var(--device-option-radius); }
+.air-feature-backdrop { position:fixed; inset:0; z-index:var(--ui-dialog-layer,30); display:flex; align-items:center; justify-content:center; padding:24px; background:#0006; }
+.air-feature-dialog { display:flex; flex-direction:column; width:min(100%,420px); max-height:min(760px,calc(100vh - 48px)); padding:20px var(--device-control-inset) 24px; border-radius:var(--device-card-radius,20px); background:var(--surface-card,#fff); color:var(--text-primary,#111); box-shadow:0 18px 60px #0003; }
+.air-feature-header { display:flex; align-items:center; justify-content:space-between; min-height:32px; }
+.air-feature-back,.air-feature-edit { width:32px; height:32px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--text-primary,#111); }
+.air-feature-back .icon,.air-feature-edit .icon { width:20px; height:20px; }
+.air-feature-back[hidden],.air-feature-edit[hidden] { display:none; }
+.air-feature-title { margin:8px 0 16px; font-size:var(--device-title-size,20px); font-weight:500; line-height:28px; text-align:center; }
+.air-feature-body { flex:1; min-height:0; overflow-y:auto; }
+.air-feature-footer { margin-top:18px; }
+.air-feature-dialog button { border:0; background:transparent; color:inherit; font:inherit; }
+.air-feature-dialog button:focus-visible,.air-feature-input:focus-visible,.air-feature-select:focus-visible,.purifier-wheel:focus-visible { outline:2px solid var(--focus-color,#558eff); outline-offset:2px; }
+.air-feature-empty { display:flex; flex-direction:column; align-items:center; gap:12px; padding:48px 16px; color:var(--text-secondary,#888); font-size:var(--device-description-size); }
+.air-feature-empty-icon .icon { width:40px; height:40px; color:var(--text-muted,#bbb); }
+.air-feature-entries { display:flex; flex-direction:column; }
+.air-feature-entry { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--border-subtle,#e8e8e8); }
+.air-feature-entry-main { display:flex; flex:1; align-items:center; gap:12px; min-width:0; min-height:56px; padding:0 4px; border-radius:var(--device-option-radius); text-align:left; }
+.air-feature-entry-icon { display:flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; background:var(--surface-raised,#f2f2f2); color:var(--mode-accent,#558eff); }
+.air-feature-entry-icon .icon { width:18px; height:18px; }
+.air-feature-entry-copy { display:flex; flex:1; flex-direction:column; min-width:0; }
+.air-feature-entry-copy strong { font-size:var(--device-label-size); font-weight:400; }
+.air-feature-entry-copy > span { color:var(--text-secondary,#888); font-size:var(--device-description-size); }
+.air-feature-switch { position:relative; flex:none; width:40px; height:24px; border-radius:12px; background:var(--surface-disabled,#c9c9c9); transition:background .18s ease; }
+.air-feature-switch::after { position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:var(--surface-card,#fff); content:''; transition:transform .18s ease; }
+.air-feature-switch.on { background:var(--mode-accent,#558eff); }
+.air-feature-switch.on::after { transform:translateX(16px); }
+.air-feature-delete { width:40px; height:40px; border-radius:50%; color:var(--status-error,#c6423d); }
+.air-feature-delete .icon { width:20px; height:20px; }
+.air-feature-add { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:44px; border-radius:22px; background:var(--surface-raised,#f2f2f2); }
+.air-feature-add .icon { width:18px; height:18px; }
+.air-feature-sheet { display:flex; flex-direction:column; border-radius:var(--device-option-radius); background:var(--surface-raised,#f6f6f6); overflow:hidden; }
+.air-feature-sheet > strong { padding:12px 16px; color:var(--text-secondary,#888); font-size:var(--device-description-size); font-weight:400; }
+.air-feature-sheet-item { min-height:52px; padding:0 16px; border-top:1px solid var(--border-subtle,#e8e8e8); text-align:left; }
+.air-feature-form,.air-feature-field { display:flex; min-width:0; }
+.air-feature-form { flex-direction:column; gap:18px; padding:4px 0; }
+.air-feature-field { flex-direction:column; gap:8px; }
+.air-feature-field-label { color:var(--text-secondary,#777); font-size:var(--device-description-size); }
+.air-feature-input,.air-feature-select { width:100%; min-height:44px; padding:0 14px; border:1px solid var(--border-subtle,#ddd); border-radius:var(--device-option-radius); background:var(--surface-card,#fff); color:inherit; font:inherit; }
+.air-feature-option-row { display:flex; flex-direction:column; gap:8px; }
+.air-feature-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.air-feature-option { min-height:40px; border-radius:20px; background:var(--surface-raised,#f2f2f2); }
+.air-feature-option.selected { background:var(--surface-selected,#e5f2ff); color:var(--mode-accent,#558eff); }
+.air-feature-time { display:flex; justify-content:center; gap:24px; }
+.air-feature-time .purifier-wheel { width:88px; }
+.air-feature-actions { display:flex; gap:12px; }
+.air-feature-actions button { flex:1; min-height:44px; border-radius:22px; background:var(--surface-raised,#f2f2f2); }
+.air-feature-actions .primary { background:var(--mode-accent,#558eff); color:var(--on-color,#fff); }
+.air-feature-cancel,.air-feature-save { min-height:44px; padding:0 18px; border-radius:22px; }
+.air-feature-cancel { background:var(--surface-raised,#f2f2f2); }
+.air-feature-save { background:var(--mode-accent,#558eff); color:var(--on-color,#fff); }
+.air-clean-art { display:flex; align-items:center; justify-content:center; height:190px; }
+.air-clean-art .icon { width:96px; height:96px; color:var(--mode-accent,#558eff); }
+.air-clean-progress { width:100%; height:6px; border-radius:3px; background:var(--surface-raised,#eee); overflow:hidden; }
+.air-clean-progress.running::before { display:block; width:40%; height:100%; border-radius:3px; background:var(--mode-accent,#558eff); content:''; animation:air-clean-sweep 1.6s ease-in-out infinite; }
+@keyframes air-clean-sweep { from { transform:translateX(-100%); } to { transform:translateX(250%); } }
+@media(prefers-reduced-motion:reduce) { .air-clean-progress.running::before { animation:none; width:100%; } }
 /* Shared detail modes retain each category's palette and use the climate card geometry. */
 .air-speed-symbol { font-size: 23px; line-height: 1; font-weight: 400; }
 
