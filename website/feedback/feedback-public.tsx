@@ -103,6 +103,42 @@ function ReportRow({item, onOpen}: {item: Report; onOpen: (event: MouseEvent) =>
   </a></li>;
 }
 
+function StatusTabs({status, counts, onSelect}: {
+  status: Status;
+  counts?: Page['counts'];
+  onSelect: (value: Status) => void;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const indicator = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const group = track.current!;
+    const pill = indicator.current!;
+    const selected = group.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')!;
+    const align = () => {
+      const {left, width} = selected.getBoundingClientRect();
+      pill.style.transform = `translateX(${left - group.getBoundingClientRect().left}px)`;
+      pill.style.width = width + 'px';
+    };
+    align();
+    // A new font or a wider count on an earlier tab also moves the selection.
+    const observer = new ResizeObserver(align);
+    group.querySelectorAll('button').forEach(button => observer.observe(button));
+    return () => observer.disconnect();
+  }, [status]);
+
+  return <div className="status-scroll">
+    <div ref={track} className="status-tabs" role="group" aria-label={t('状态', 'Status')}>
+      {Object.entries(statusLabels).map(([value, label]) =>
+        <button type="button" key={value} className={value} aria-pressed={status === value}
+          onClick={() => onSelect(value as Status)}>
+          {value !== 'all' && <span className="status-dot" aria-hidden="true"/>}
+          {label}<span className="status-count">{counts?.[value as Status] ?? '—'}</span>
+        </button>)}
+      <span ref={indicator} className="status-indicator" aria-hidden="true"/>
+    </div>
+  </div>;
+}
+
 function Empty({filtered}: {filtered: boolean}) {
   return <div className="feedback-empty">
     <span><Glyph name="inbox"/></span>
@@ -295,17 +331,9 @@ export default function FeedbackPublic() {
         : <>{back}{loading}</> : <>
         <section className="feedback-panel feedback-board" aria-busy={refreshing}>
           <div ref={filters} className={'public-filters' + (emptyBoard ? ' filters-empty' : '')}>
-            {!emptyBoard && <div className="status-scroll">
-              <div className="status-tabs" role="group" aria-label={t('状态', 'Status')}>
-                {Object.entries(statusLabels).map(([value, label]) =>
-                  <button type="button" key={value} className={value} aria-pressed={status === value} onClick={() => {
-                    setStatus(value as Status); setPage(1);
-                  }}>
-                    {value !== 'all' && <span className="status-dot" aria-hidden="true"/>}
-                    {label}<span className="status-count">{counts?.[value as Status] ?? '—'}</span>
-                  </button>)}
-              </div>
-            </div>}
+            {!emptyBoard && <StatusTabs status={status} counts={counts} onSelect={value => {
+              setStatus(value); setPage(1);
+            }}/>}
             <div className="search-filters">
               <label className="feedback-search"><Glyph name="search"/>
                 <input type="search" value={query} maxLength={100} placeholder={t('搜索产品、型号或编号', 'Search product, model or number')}

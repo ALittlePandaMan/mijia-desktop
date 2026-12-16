@@ -70,8 +70,8 @@ body {
   color: var(--fbv3-ink);
   background: radial-gradient(ellipse 780px 280px at 50% 0, var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat, var(--fbv3-page);
 }
-/* The browser paints the reserved scrollbar gutter with the plain page color. */
-:root:has(.public-feedback) { scrollbar-gutter: stable; }
+/* Center the public board in the window even when filtering removes the scrollbar. */
+:root:has(.public-feedback) { scrollbar-gutter: stable both-edges; }
 body:has(.public-feedback) {
   background: radial-gradient(ellipse 42% clamp(220px, 32vw, 310px) at 57% 28px,
     var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat var(--fbv3-page);
@@ -138,6 +138,8 @@ button, .back-link, select {
   margin: -5px;
 }
 .status-tabs {
+  position: relative;
+  isolation: isolate;
   width: max-content;
   display: flex;
   align-items: center;
@@ -167,9 +169,14 @@ button, .back-link, select {
   border: 0;
   border-radius: 9px;
 }
-.status-tabs button[aria-pressed="true"] {
+.status-tabs button[aria-pressed="true"] { color: var(--fbv3-ink); }
+.status-indicator {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: 4px auto 4px 0;
+  border-radius: 9px;
   background: var(--fbv3-surface);
-  color: var(--fbv3-ink);
   box-shadow: 0 2px 6px var(--fbv3-shadow-sm);
 }
 .status-dot {
@@ -537,7 +544,7 @@ button, .back-link, select {
     background-color: var(--fbv3-surface);
     box-shadow: 0 0 0 5px var(--fbv3-accent-bg);
   }
-  .status-tabs button[aria-pressed="true"] .status-count { animation: count-in .24s var(--ease-out); }
+  .status-indicator { transition: transform .24s var(--ease-out), width .24s var(--ease-out); }
   .report-row { transition: background-color .15s; }
   .report-state > svg { transition: transform .2s var(--ease-out), color .15s; }
   .report-row .device-glyph, .back-link svg, .screenshot-grid img { transition: transform .2s var(--ease-out); }
@@ -552,7 +559,7 @@ button, .back-link, select {
     .back-link:hover svg { transform: translateX(-2px); }
     .screenshot-grid button:hover img { transform: scale(1.025); }
   }
-  .feedback-main :is(button:enabled, .back-link):active { transform: scale(.97); transition-duration: .08s; }
+  .feedback-main :is(button:enabled:not(.status-tabs button), .back-link):active { transform: scale(.97); transition-duration: .08s; }
   .report-row:active { background-color: var(--fbv3-accent-bg); }
   .report-row:active .device-glyph { transform: scale(.94); }
 
@@ -570,7 +577,6 @@ button, .back-link, select {
     from { opacity: var(--start-opacity, .68); transform: translateY(var(--rise, 6px)); }
     to { opacity: 1; transform: none; }
   }
-  @keyframes count-in { 45% { transform: scale(1.12); } }
   @keyframes backdrop-in { from { opacity: 0; } }
   @keyframes picture-in { from { opacity: .6; transform: scale(.96); } }
 }
@@ -652,23 +658,33 @@ button, .back-link, select {
   .filters-empty .feedback-search { grid-column: 1 / -1; }
   .status-tabs { gap: 2px; background: none; padding: 0; }
   .status-tabs button {
+    position: relative;
     gap: 4px;
     border-radius: 999px;
-    padding: 6px;
+    padding: 6px 4px;
     font-size: 12px;
     line-height: 15px;
     letter-spacing: normal;
+    border: 1px solid transparent;
+  }
+  .status-tabs button::before {
+    content: "";
+    position: absolute;
+    z-index: -2;
+    inset: -1px;
+    border-radius: inherit;
     background: var(--fbv3-surface);
     border: 1px solid var(--fbv3-border);
   }
   .status-tabs .status-dot { display: none; }
-  .status-tabs button[aria-pressed="true"] {
+  .status-tabs button[aria-pressed="true"] { color: #fff; }
+  .status-indicator {
+    inset-block: 0;
+    border-radius: 999px;
     background: var(--fbv3-accent);
-    border-color: transparent;
-    color: #fff;
     box-shadow: none;
   }
-  :root[data-site-theme="dark"] .status-tabs button[aria-pressed="true"] { background: #1D4ED8; }
+  :root[data-site-theme="dark"] .status-indicator { background: #1D4ED8; }
   .status-count { background: none; min-width: 2ch; padding: 0; }
   .status-tabs button[aria-pressed="true"] .status-count { color: #DBEAFE; background: none; }
   .report-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }

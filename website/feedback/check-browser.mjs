@@ -205,7 +205,7 @@ try {
     assert.deepEqual(actual, expected, selector);
   };
   const checkGutter = async () => {
-    const {width, edge} = await evaluate('({width: innerWidth, edge: document.body.clientWidth})');
+    const {width, edge} = await evaluate('({width: innerWidth, edge: document.body.getBoundingClientRect().right})');
     if (edge === width) return; // Overlay scrollbars do not reserve a gutter.
     const {data} = await call('Page.captureScreenshot', {format: 'png',
       clip: {x: edge - 2, y: 8, width: width - edge + 2, height: 1, scale: 1}});
@@ -218,6 +218,19 @@ try {
       const pixels = context.getImageData(0, 0, image.width, 1).data;
       return pixels.every((value, index) => Math.abs(value - pixels[index % 4]) <= 2);
     })()`), 'The header background must fade to the gutter color');
+  };
+  const checkCenter = async () => {
+    const bounds = await evaluate(`['.nav-shell', '.feedback-main', '.feedback-board', '.report-detail', '.detail-lower']
+      .flatMap(selector => {
+        const node = document.querySelector(selector);
+        if (!node) return [];
+        const {left, right} = node.getBoundingClientRect();
+        return [{selector, left, right: innerWidth - right}];
+      })`);
+    for (const {selector, left, right} of bounds) {
+      assert.ok(Math.abs(left - right) <= 0.5, `${selector} margins differ: ${left} / ${right}`);
+    }
+    return bounds[0].left;
   };
   const checkDates = async () => {
     const dates = await evaluate('[...document.querySelectorAll(".public-feedback time")].map(t => [t.dateTime, t.textContent])');
@@ -260,8 +273,34 @@ try {
       assert.equal(await evaluate(`document.querySelector('${nav} [aria-current="page"]').textContent`), en ? 'Feedback' : '问题反馈');
     }
   };
+  const checkSelection = async () => {
+    await settle();
+    assert.ok(await evaluate(`(() => {
+      const pill = document.querySelector('.status-indicator').getBoundingClientRect();
+      const tab = document.querySelector('.status-tabs button[aria-pressed=true]').getBoundingClientRect();
+      return ['left', 'right', 'top', 'bottom'].every(edge => Math.abs(pill[edge] - tab[edge]) < .5);
+    })()`), 'Status indicator should fit the selected button');
+  };
+  const clickStatus = async selector => {
+    assert.ok(await evaluate(`(async () => {
+      const pill = document.querySelector('.status-indicator');
+      const target = document.querySelector(${JSON.stringify(selector)});
+      const start = pill.getBoundingClientRect().left;
+      const end = target.getBoundingClientRect().left;
+      target.click();
+      await Promise.resolve();
+      const slide = pill.getAnimations().find(a => a.transitionProperty === 'transform');
+      if (!slide) return false;
+      // Sample the animation directly, independent of browser rendering speed.
+      slide.currentTime = slide.effect.getTiming().duration / 2;
+      const middle = pill.getBoundingClientRect().left;
+      return Math.min(start, end) < middle && middle < Math.max(start, end);
+    })()`), 'Status indicator should slide towards ' + selector);
+  };
   const checkAlignment = async () => {
     await evaluate('document.fonts.ready.then(() => true)');
+    await checkCenter();
+    await checkSelection();
     assert.ok(await evaluate(`(() => {
       const rect = s => document.querySelector(s).getBoundingClientRect();
       const nav = rect('.nav-shell'), board = rect('.feedback-board');
@@ -291,14 +330,17 @@ try {
   assert.ok(await evaluate(`[...document.querySelectorAll('.feedback-search, .category-tabs button')].every(
     el => el.offsetHeight === 42 && el.offsetTop === document.querySelector('.feedback-search').offsetTop)`));
   await screenshot('01-public-light');
-  await viewport(1700, 847);
+  await viewport(1699, 847);
   await checkAlignment();
+  assert.equal(await checkCenter(), 129.5);
   await checkGutter();
   await click('.theme-toggle');
   await settle();
   await checkGutter();
   await click('.theme-toggle');
   await screenshot('01-public-wide');
+  await viewport(1699, 655);
+  assert.equal(await checkCenter(), 129.5);
   await viewport(1510, 655);
   await evaluate('window.scrollTo(0, 78)');
   const filterPositions = () => evaluate(`[...document.querySelectorAll('.status-tabs button, .category-tabs button')]
@@ -310,7 +352,8 @@ try {
     const gate = Promise.withResolvers();
     publicListGate = gate.promise;
     try {
-      await click(selector);
+      if (selector.startsWith('.status-tabs')) await clickStatus(selector);
+      else await click(selector);
       await wait('document.querySelector(".feedback-board[aria-busy=true] .report-list[inert]")');
       assert.equal(await evaluate('document.querySelector(".feedback-board").innerText'), before);
       assert.deepEqual(await filterPositions(), initialPositions);
@@ -322,11 +365,12 @@ try {
       && document.querySelectorAll(".report-row").length===${rows}
       && document.querySelector(".status-count").textContent==="${total}"`);
     assert.deepEqual(await filterPositions(), initialPositions);
+    await checkCenter();
+    await checkSelection();
   };
   await checkFilter('.status-tabs .resolved', 1, 4);
-  await checkStyles('.status-tabs .resolved .status-count', {animationName: 'count-in'});
   await checkStyles('.report-list', {animationName: 'feedback-enter'});
-  await click('.status-tabs .all');
+  await clickStatus('.status-tabs .all');
   await wait('document.querySelectorAll(".report-row").length===4');
   await click('.theme-toggle');
   await checkFilter('.category-tabs button:nth-child(3)', 2, 2);
@@ -360,6 +404,7 @@ try {
   await checkStyles('.report-detail', {animationName: 'feedback-enter'});
   await checkStyles('.detail-lower', {animationDelay: '0.06s'});
   await settle();
+  await checkCenter();
   await evaluate(`document.querySelector('.report-detail').addEventListener('animationstart', event => {
     if (event.target === event.currentTarget) window.detailReplayed = true;
   })`);
@@ -389,6 +434,7 @@ try {
   await screenshot('05-lightbox');
   await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
   await wait('!document.querySelector(".feedback-lightbox").open && document.activeElement.matches(".screenshot-grid button")');
+  await checkCenter();
   await evaluate("document.querySelector('.back-link').focus()");
   await settle();
   assert.equal(await evaluate('!!window.detailReplayed'), false, 'Changing focus must not replay detail entry');
@@ -421,7 +467,7 @@ try {
     await checkAlignment();
     await checkDates();
     if (width <= 640) {
-      await checkStyles('.status-tabs .all', {borderRadius: '999px', backgroundColor: 'rgb(37, 99, 235)'});
+      await checkStyles('.status-indicator', {borderRadius: '999px', backgroundColor: 'rgb(37, 99, 235)'});
       await checkStyles('.report-row .device-glyph', {width: '48px', height: '48px', borderRadius: '12px'});
       await checkStyles('.report-row .device-glyph svg', {width: '24px'});
       assert.ok(await evaluate(`(() => {
@@ -459,6 +505,7 @@ try {
     if (width === 390 || width === 320) {
       await open('?lang=' + (width === 390 ? 'zh' : 'en') + '#' + reports[1].number);
       await wait('document.querySelectorAll(".screenshot-grid button").length===3');
+      await checkCenter();
       assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
         document.querySelector('.detail-reply').getBoundingClientRect().bottom <
         document.querySelector('.feedback-progress').getBoundingClientRect().top`), 'Detail at ' + width);
@@ -480,7 +527,8 @@ try {
   await checkStyles('.category-tabs button', {transitionDuration: '0s'});
   await click('.status-tabs .resolved');
   await wait('document.querySelectorAll(".report-row").length===1');
-  await checkStyles('.status-tabs .resolved .status-count', {animationName: 'none'});
+  await checkStyles('.status-indicator', {transitionDuration: '0s'});
+  await checkSelection();
   await click('.report-row');
   await wait('document.querySelector(".screenshot-grid img")');
   await checkStyles('.report-detail', {animationName: 'none'});
