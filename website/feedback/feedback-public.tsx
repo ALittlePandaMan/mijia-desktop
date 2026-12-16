@@ -1,6 +1,5 @@
 import {useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode} from 'react';
-import ThemeToggle from '../app/theme-toggle';
-import {repository} from '../app/windows-release';
+import SiteHeader from '../app/site-header';
 import {DeviceCategoryIcon} from './device-category-icon';
 
 const en = new URLSearchParams(location.search).get('lang') === 'en';
@@ -48,7 +47,6 @@ type Detail = Report & {
 };
 type Page = {items: Report[]; total: number; counts: Record<Status, number>};
 
-const home = en ? '/en/' : '/';
 const feedback = en ? '/feedback/?lang=en' : '/feedback/';
 const readNumber = () => /^#[A-F0-9]{12}$/.test(location.hash) ? location.hash.slice(1) : '';
 const imageSrc = (image: string) => 'data:image/jpeg;base64,' + image;
@@ -68,9 +66,7 @@ async function read<T>(path: string, abort: AbortSignal): Promise<T> {
 }
 
 const glyphs = {
-  globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20',
   search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm6-2 4 4',
-  github: 'M9 22v-3c-4 1.2-4-2-6-2.5M15 22v-3.9c0-1.1-.3-1.8-.9-2.3 3-.3 6-1.5 6-6.6 0-1.4-.5-2.5-1.3-3.4.1-.4.6-1.8-.1-3.6 0 0-1.1-.4-3.7 1.3a13 13 0 0 0-6 0C6.4 1.8 5.3 2.2 5.3 2.2c-.7 1.8-.2 3.2-.1 3.6A4.9 4.9 0 0 0 4 9.2c0 5.1 3 6.3 6 6.6-.6.5-1 1.2-1 2.3V19',
   down: 'm6 9 6 6 6-6',
   check: 'm4 12 5 5L20 6',
   message: 'M21 16a2 2 0 0 1-2 2H7l-5 4V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2z',
@@ -84,29 +80,6 @@ const glyphs = {
 function Glyph({name}: {name: keyof typeof glyphs}) {
   return <svg className="feedback-icon" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.75"
     fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={glyphs[name]}/></svg>;
-}
-
-function Header({number}: {number: string}) {
-  return <header className="site-header"><div className="feedback-shell nav-shell">
-    <a href={home} className="logo"><img src="/app-icon.png" width="30" height="30" alt=""/>米家 Desktop</a>
-    <nav className="site-links" aria-label={t('主导航', 'Main navigation')}>
-      <a href={home}>{t('首页', 'Home')}</a>
-      <a href={home + '#features'}>{t('功能亮点', 'Features')}</a>
-      <a href="/demo/">{t('在线演示', 'Live Demo')}</a>
-      <a href={feedback} aria-current="page">{t('问题反馈', 'Feedback')}</a>
-    </nav>
-    <div className="nav-actions">
-      <a className="language-link" href={(en ? '/feedback/' : '/feedback/?lang=en') + (number ? '#' + number : '')}
-        hrefLang={t('en', 'zh-CN')} aria-label={t('English', '简体中文')}>
-        <Glyph name="globe"/><span className="language-full">{t('English', '简体中文')}</span>
-        <span className="language-short" aria-hidden="true">{t('EN', '中')}</span>
-      </a>
-      <ThemeToggle locale={en ? 'en' : 'zh-CN'}/>
-      <a className="github-link" href={repository} aria-label="GitHub">
-        <Glyph name="github"/>
-      </a>
-    </div>
-  </div></header>;
 }
 
 function Badge({status, detail = false}: {status: ReportStatus; detail?: boolean}) {
@@ -219,6 +192,7 @@ function ReportDetail({item, back}: {item: Detail; back: ReactNode}) {
 }
 
 export default function FeedbackPublic() {
+  const [menu, setMenu] = useState(false);
   const [number, setNumber] = useState(readNumber);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -313,11 +287,11 @@ export default function FeedbackPublic() {
     <button type="button" onClick={() => retry(n => n + 1)}>{t('重试', 'Retry')}</button></div>;
 
   return <div className={'public-feedback' + (number ? ' showing-detail' : '')} lang={en ? 'en' : 'zh-CN'}>
-    <Header number={number}/>
-    <main className="feedback-shell feedback-main">
+    <SiteHeader locale={en ? 'en' : 'zh-CN'} feedbackHref={feedback} onFeedback menu={menu} setMenu={setMenu}
+      languageHref={(en ? '/feedback/' : '/feedback/?lang=en') + (number ? '#' + number : '')}/>
+    <main className="shell feedback-main" inert={menu} aria-label={t('问题反馈', 'Feedback')}>
       {number ? error ? <>{back}{errorMessage}</> : item ? <ReportDetail key={number} item={item} back={back}/>
         : <>{back}{loading}</> : <>
-        <h1>{t('设备问题反馈', 'Device feedback')}</h1>
         <section className="feedback-panel feedback-board">
           <div className={'public-filters' + (emptyBoard ? ' filters-empty' : '')}>
             {!emptyBoard && <div className="status-scroll">

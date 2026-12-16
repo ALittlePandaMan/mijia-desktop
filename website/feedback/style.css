@@ -1,3 +1,10 @@
+@font-face {
+  font-family: MiSans;
+  src: url("/demo/fonts/MiSansVF.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root:has(.public-feedback) { scrollbar-gutter: stable; }
 :root {
   color-scheme: light;
   --fbv3-page: #F4F7FD;
@@ -86,44 +93,28 @@ button, .back-link, select {
   min-height: 38px;
 }
 .feedback-shell { width: min(1080px, 100% - 64px); margin-inline: auto; }
-.site-header { background: var(--fbv3-nav); border-bottom: 1px solid var(--fbv3-border-soft); }
-.nav-shell { height: 67px; display: flex; align-items: center; gap: 28px; }
+.feedback-admin .site-header { background: var(--fbv3-nav); border-bottom: 1px solid var(--fbv3-border-soft); }
+.feedback-admin .nav-shell { height: 67px; display: flex; align-items: center; gap: 28px; }
 .logo { display: inline-flex; align-items: center; gap: 9px; font-weight: 750; white-space: nowrap; }
-.public-feedback .nav-shell { gap: 32px; }
-.public-feedback .logo { gap: 10px; font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
-.site-links, .nav-actions { display: flex; align-items: center; gap: 6px; }
-.site-links a, .language-link { white-space: nowrap; font-weight: 500; color: var(--fbv3-sub); }
-.site-links a { padding: 6px 12px; border-radius: 8px; font-size: 14px; line-height: 20px; }
-.site-links a[aria-current] { color: var(--fbv3-accent); background: var(--fbv3-accent-bg); font-weight: 600; }
-.site-links a:hover { color: var(--fbv3-accent); }
-.nav-actions { margin-left: auto; gap: 8px; }
 .feedback-admin .logo { margin-right: auto; }
-.language-link, .theme-toggle, .github-link {
+.feedback-admin .theme-toggle {
   min-width: 34px;
   min-height: 34px;
   padding: 5px 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   gap: 6px;
   background: var(--fbv3-surface-soft);
   border: 1px solid var(--fbv3-border-soft);
   border-radius: 8px;
 }
-.theme-toggle { display: grid; place-items: center; }
-.theme-toggle > span { grid-area: 1/1; }
-.theme-toggle[aria-pressed="true"] .theme-moon,
-.theme-toggle[aria-pressed="false"] .theme-sun { visibility: hidden; }
-.theme-toggle svg { width: 17px; height: 17px; }
-.language-short { display: none; }
+.feedback-admin .theme-toggle > span { grid-area: 1/1; }
+.feedback-admin .theme-toggle[aria-pressed="true"] .theme-moon,
+.feedback-admin .theme-toggle[aria-pressed="false"] .theme-sun { visibility: hidden; }
+.feedback-admin .theme-toggle svg { width: 17px; height: 17px; }
 .feedback-icon { flex: none; width: 18px; height: 18px; }
-.nav-actions > * { border-color: var(--fbv3-border); padding: 0; color: var(--fbv3-sub); }
-.nav-actions .language-link { font-size: 13px; padding-inline: 12px; }
-.nav-actions svg { width: 16px; height: 16px; stroke-width: 1.75; }
-.language-link svg { width: 14px; height: 14px; }
-.feedback-main { padding-block: 34px 45px; }
+.feedback-main { padding-block: 16px 45px; }
 .showing-detail .feedback-main { padding-block: 28px 48px; }
-.feedback-main > h1 { font-size: 36px; line-height: 43px; font-weight: 700; letter-spacing: -.9px; margin-bottom: 24px; }
 .feedback-panel {
   background: var(--fbv3-surface);
   border: 1px solid var(--fbv3-border);
@@ -592,17 +583,11 @@ button, .back-link, select {
 .review-image details img { max-height: 460px; margin-block: 10px; object-fit: contain; }
 .review-image label { display: block; margin-top: 8px; font-size: 14px; }
 @media (max-width: 890px) {
-  .nav-shell, .public-feedback .nav-shell { gap: 12px; }
-  .site-links { gap: 2px; }
-  .site-links a { padding-inline: 6px; }
+  .feedback-admin .nav-shell { gap: 12px; }
   .category-tabs { display: none; }
   .filter-select { display: block; }
 }
 @media (max-width: 760px) {
-  .public-feedback .nav-shell { gap: 6px; }
-  .site-links a { font-size: 13px; padding-inline: 4px; }
-  .language-full, .language-link svg { display: none; }
-  .language-short { display: block; }
   .detail-lower.has-reply { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
@@ -611,17 +596,11 @@ button, .back-link, select {
     background: radial-gradient(ellipse 400px 240px at 75% 8%, var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat top / 100% 264px, var(--fbv3-page);
   }
   .feedback-shell { width: calc(100% - 32px); }
-  .nav-shell { height: 57px; }
+  .feedback-admin .nav-shell { height: 57px; }
   .logo { font-size: 15px; }
-  .public-feedback .logo { font-size: 15.5px; letter-spacing: -.2px; gap: 8px; }
   .logo img { width: 26px; height: 26px; }
-  .site-links, .github-link { display: none; }
-  .nav-actions { gap: 6px; }
-  .nav-actions > * { min-height: 32px; min-width: 32px; }
-  .nav-actions .language-link { padding-inline: 9px; font-size: 12.5px; font-weight: 600; }
-  .nav-actions svg { width: 15px; height: 15px; }
-  .feedback-main, .showing-detail .feedback-main { padding-block: 18px 28px; }
-  .feedback-main > h1 { font-size: 26px; line-height: 38px; letter-spacing: -.5px; margin-bottom: 14px; }
+  .feedback-main { padding-block: 8px 28px; }
+  .showing-detail .feedback-main { padding-block: 18px 28px; }
   .feedback-board { background: none; border: 0; box-shadow: none; }
   .public-filters { padding: 0 0 14px; gap: 10px; border: none; reading-flow: grid-rows; }
   .search-filters { order: -1; gap: 6px; flex-wrap: nowrap; }

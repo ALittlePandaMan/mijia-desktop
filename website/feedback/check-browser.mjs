@@ -119,6 +119,10 @@ const server = createServer(async (request, response) => {
       response.setHeader('Content-Type', 'image/png');
       return response.end(await readFile(new URL('../public/app-icon.png', base)));
     }
+    if (pathname === '/demo/fonts/MiSansVF.ttf') {
+      response.setHeader('Content-Type', 'font/ttf');
+      return response.end(await readFile(new URL('../../src/assets/fonts/MiSansVF.ttf', base)));
+    }
     if (/^\/feedback\/(?:admin\/|assets\/[a-zA-Z0-9_-]+\.(css|js))?$/.test(pathname)) {
       const name = pathname.slice(10) + (pathname.endsWith('/') ? 'index.html' : '');
       response.setHeader('Content-Type', pathname.endsWith('/') ? 'text/html; charset=utf-8'
@@ -219,19 +223,51 @@ try {
   await viewport(1280, 822);
   await open();
   await wait('document.querySelectorAll(".report-row").length===4');
-  assert.deepEqual(await evaluate('[...document.querySelectorAll(".site-links a")].map(a=>a.getAttribute("href"))'),
-    ['/', '/#features', '/demo/', '/feedback/']);
+  const checkNavigation = async en => {
+    const home = en ? '/en/' : '/';
+    const repo = 'https://github.com/ALittlePandaMan/mijia-desktop/blob/main/';
+    const expected = [home, home + '#features', '/demo/', home + '#mcp',
+      repo + (en ? 'README.en.md#download-and-get-started' : 'README.md#下载与使用'),
+      repo + 'CHANGELOG.md', '/feedback/' + (en ? '?lang=en' : ''), home + '#download'];
+    assert.equal(await evaluate('document.querySelector(".header-actions .language-link").getAttribute("href")'),
+      en ? '/feedback/' : '/feedback/?lang=en');
+    for (const nav of ['.desktop-nav', '.mobile-menu-nav']) {
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll('${nav} a:not(.mobile-menu-github)')].map(a=>a.getAttribute('href'))`), expected);
+      assert.equal(await evaluate(`document.querySelector('${nav} [aria-current="page"]').textContent`), en ? 'Feedback' : '问题反馈');
+    }
+  };
+  const checkAlignment = async () => {
+    await evaluate('document.fonts.ready.then(() => true)');
+    assert.ok(await evaluate(`(() => {
+      const rect = s => document.querySelector(s).getBoundingClientRect();
+      const nav = rect('.nav-shell'), board = rect('.feedback-board');
+      const width = Math.min(1440, document.body.clientWidth - (innerWidth <= 600 ? 32 : 64));
+      const language = rect('.header-actions .language-link'), theme = rect('.theme-toggle');
+      return !document.querySelector('.feedback-main > h1, footer .language-link')
+        && board.top - nav.bottom <= 16 && board.top >= nav.bottom
+        && language.width >= 40 && language.right <= theme.left && language.top === theme.top
+        && rect('.header-actions').right === nav.right
+        && nav.left === board.left && nav.right === board.right && nav.width === width
+        && (innerWidth < 1024 || (rect('.desktop-nav').right < rect('.header-actions').left
+          && rect('.desktop-nav').height <= 44 && rect('.desktop-nav').height > 40));
+    })()`), 'Navigation and board alignment at ' + await evaluate('innerWidth'));
+  };
+  await checkNavigation(false);
+  await checkAlignment();
   assert.deepEqual(await evaluate('[...document.querySelectorAll(".report-row [data-device-icon]")].map(el=>el.dataset.deviceIcon)'),
     ['camera', 'light', 'air-purifier', 'fan']);
   assert.ok(await evaluate('!document.body.innerText.includes("8.99.99")'));
   await checkDates();
-  await checkStyles('.feedback-main h1', {fontSize: '36px', fontWeight: '700'});
   await checkStyles('.status-tabs .all', {color: 'rgb(15, 23, 42)', fontWeight: '600'});
   await checkStyles('.status-count', {borderRadius: '999px', padding: '1px 6px'});
   await checkStyles('.report-meta .category-label', {borderWidth: '1px', borderRadius: '5px', fontSize: '11.5px'});
   assert.ok(await evaluate(`[...document.querySelectorAll('.feedback-search, .category-tabs button')].every(
     el => el.offsetHeight === 42 && el.offsetTop === document.querySelector('.feedback-search').offsetTop)`));
   await screenshot('01-public-light');
+  await viewport(1700, 847);
+  await checkAlignment();
+  await screenshot('01-public-wide');
+  await viewport(1280, 822);
   await click('.status-tabs .resolved');
   await wait('document.querySelectorAll(".report-row").length===1 && document.querySelector(".status-tabs .all .status-count").textContent==="4"');
   await click('.status-tabs .all');
@@ -301,15 +337,20 @@ try {
   await checkStyles('.detail-device .status-dot', {width: '6px'});
   assert.ok(await evaluate('document.querySelector(".feedback-progress").offsetWidth === document.querySelector(".report-detail").offsetWidth'));
   await screenshot('09-detail-no-image');
+  await click('.header-actions .language-link');
+  await wait('document.documentElement.lang==="en" && document.querySelector(".feedback-progress")');
+  assert.equal(await evaluate('location.hash'), '#' + reports[0].number);
+  assert.equal(await evaluate('document.querySelector(".header-actions .language-link").getAttribute("href")'),
+    '/feedback/#' + reports[0].number);
 
-  for (const width of [390, 320, 640, 641, 768]) {
+  for (const width of [390, 320, 640, 641, 768, 1024, 1101, 1160, 1280]) {
     await viewport(width, width === 320 ? 1024 : 855);
     await open('?lang=' + (width === 390 ? 'zh' : 'en') + '&width=' + width);
     await wait('document.querySelectorAll(".report-row").length===4');
-    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+    assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Horizontal overflow at ' + width);
+    await checkAlignment();
     await checkDates();
     if (width <= 640) {
-      await checkStyles('.feedback-main h1', {fontSize: '26px'});
       await checkStyles('.status-tabs .all', {borderRadius: '999px', backgroundColor: 'rgb(37, 99, 235)'});
       await checkStyles('.report-row .device-glyph', {width: '48px', height: '48px', borderRadius: '12px'});
       await checkStyles('.report-row .device-glyph svg', {width: '24px'});
@@ -318,12 +359,19 @@ try {
         const search = rect('.feedback-search'), category = rect('.compact-category');
         return search.top === category.top && search.height === 40 && category.height === 40
           && search.bottom <= rect('.status-tabs').top && rect('.report-meta').top > rect('.report-copy').bottom;
-      })()`));
+      })()`), 'Search and filters at ' + width);
     }
     if (width === 390) {
-      assert.equal(await evaluate('getComputedStyle(document.querySelector(".site-links")).display'), 'none');
+      await checkStyles('.desktop-nav', {display: 'none'});
       assert.ok(await evaluate('document.querySelector(".compact-category").getBoundingClientRect().width>0'));
       await screenshot('06-mobile-390');
+      await click('.nav-toggle');
+      await wait('document.querySelector("main").inert && document.activeElement.matches(".mobile-menu-link")');
+      await wait('getComputedStyle(document.querySelector(".mobile-menu-footer")).opacity==="1"');
+      await screenshot('06-mobile-menu');
+      await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+      await wait('!document.querySelector("main").inert && document.activeElement.matches(".nav-toggle")');
+      await wait('getComputedStyle(document.querySelector(".mobile-menu")).visibility==="hidden"');
       await click('.theme-toggle');
       await checkStyles('.status-tabs .all .status-count', {color: 'rgb(219, 234, 254)'});
       await screenshot('06-mobile-390-dark');
@@ -341,13 +389,11 @@ try {
       await wait('document.querySelectorAll(".screenshot-grid button").length===3');
       assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth &&
         document.querySelector('.detail-reply').getBoundingClientRect().bottom <
-        document.querySelector('.feedback-progress').getBoundingClientRect().top`));
+        document.querySelector('.feedback-progress').getBoundingClientRect().top`), 'Detail at ' + width);
       await checkDates();
       await screenshot('06-detail-' + width);
     }
-    if (width === 641) assert.deepEqual(
-      await evaluate('[...document.querySelectorAll(".site-links a")].map(a=>a.getAttribute("href"))'),
-      ['/en/', '/en/#features', '/demo/', '/feedback/?lang=en']);
+    if (width === 641) await checkNavigation(true);
   }
   await viewport(1280, 900);
   dataset = extra;

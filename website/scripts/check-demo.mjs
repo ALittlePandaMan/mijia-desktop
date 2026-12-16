@@ -95,6 +95,11 @@ assert.ok(page.includes('<html lang="zh-CN"') && enPage.includes('<html lang="en
 const headSection = page.match(/<head>[\s\S]*?<\/head>/)?.[0] ?? '';
 assert.ok(headSection.includes('name="baidu-site-verification" content="codeva-guo2VT4FLW"'), 'Baidu verification tag in static homepage head');
 for (const html of [page, enPage]) {
+  const feedback = (base ? homepage : '/') + 'feedback/' + (html === enPage ? '?lang=en' : '');
+  const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0] ?? '';
+  assert.equal(header.split('href="' + feedback + '"').length - 1, 2, 'Feedback in desktop and mobile navigation');
+  const language = base + (html === enPage ? '/' : '/en/');
+  assert.ok(header.includes('class="language-link" href="' + language + '"'), 'Language switch in the header');
   assert.ok(html.includes(`hrefLang="zh-CN" href="${homepage}"`), 'zh-CN hreflang alternate');
   assert.ok(html.includes(`hrefLang="en" href="${enUrl}"`), 'en hreflang alternate');
   assert.ok(html.includes(`hrefLang="x-default" href="${homepage}"`), 'x-default hreflang alternate');
