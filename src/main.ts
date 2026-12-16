@@ -3334,9 +3334,12 @@ export class App {
       if (epoch !== this.panelEpoch || !sameContext(context, this.context)) return;
       this.panelLoading = false;
       const failure=normalizeError(error);this.handleSessionError(failure);
-      if(automatic||isSessionError(failure))return;
+      if(isSessionError(failure))return;
       const device=this.currentDevice();
-      if(stateOnly&&(!device||applianceDetailCategory(device,this.panel)!=='water-purifier'))return;
+      // A failed refresh invalidates the station's live watts until the next successful read.
+      if(!device||!isChargingStation(device,this.panel)){
+        if(automatic||stateOnly&&(!device||applianceDetailCategory(device,this.panel)!=='water-purifier'))return;
+      }else if(automatic&&this.panelError)return;
       this.panelError=failure;this.render(true);
     } finally {
       if (epoch === this.panelEpoch && sameContext(context, this.context)) this.schedulePanelRefresh();
@@ -3482,7 +3485,7 @@ export class App {
     const panel=washer?matchingPanel(washer,this.panel):undefined;
     const appliance=washer&&applianceDetailCategory(washer,panel);
     if(washer&&isChargingStation(washer,panel))
-      return this.withUiResourceMetadata(chargingStationPage(washer,()=>this.closePanel()));
+      return this.withUiResourceMetadata(chargingStationPage(washer,this.panelIsCached||this.panelError?undefined:panel,()=>this.closePanel()));
     if(washer&&unavailableApplianceDetail(appliance,washer.model))
       return this.withUiResourceMetadata(deviceUnavailablePage(washer,()=>this.closePanel()));
     if(this.detailViewsFailed)

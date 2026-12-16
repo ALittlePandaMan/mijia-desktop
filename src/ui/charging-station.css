@@ -1,9 +1,23 @@
+.page-charging-station .device-controls-region {
+  display:flex;
+  flex-direction:column;
+  min-height:100%;
+}
+.page-charging-station .category-product { flex:none; }
+.page-charging-station .category-product .device-artwork { margin-inline:0; }
 .device-page.device-surfaces .device-card-stack.charging-ports {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
+  flex:none;
+  margin-top:auto;
 }
-.charging-port.native-card { padding:19px 15px 15px; font-size:var(--device-title-size); }
-.charging-port h3 { display:flex; align-items:center; gap:8px; margin:0 0 22px; font-size:var(--device-label-size); font-weight:500; }
-.charging-port-icon { width:19px; height:10px; border:2px solid currentColor; border-radius:10px; opacity:.7; }
-.charging-port:last-child .charging-port-icon { border-radius:2px; }
-.charging-port .reading-unit { color:var(--text-secondary); }
+.charging-total { grid-column:1 / -1; }
+.charging-port h3 { display:flex; align-items:center; gap:var(--space-2); }
+.charging-port h3::before {
+  content:'';
+  width:1.2em;
+  height:.6em;
+  border:1.5px solid currentColor;
+  border-radius:1em;
+}
+.charging-port:last-child h3::before { border-radius:2px; }

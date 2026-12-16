@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {climateMeter,energySupported,meterRows,hasMeter,meterBindings,meterValue,detailEnergySelection} from './energy';
+import {chargingStationPower,climateMeter,energySupported,meterRows,hasMeter,meterBindings,meterValue,detailEnergySelection} from './energy';
 import {powerReading} from './ui/energy-page';
 import type {Device,DevicePanel} from './types';
 it('verified adapters and standard unit aliases expose the same statistics capability',()=>{
@@ -82,7 +82,21 @@ it('exposes only AP01 total power, never a guessed reading on a changed binding'
  expect(hasMeter(device,panel)).toBe(true);
  expect(energySupported(device,panel)).toBe(false);
  expect(powerReading(panel).value).toBe(85);
+ expect(chargingStationPower(device,panel)).toBe(85);
+ expect(chargingStationPower(device)).toBeNull();
+ expect(chargingStationPower({...device,online:false},panel)).toBeNull();
+ expect(chargingStationPower({...device,did:'another'},panel)).toBeNull();
+ expect(chargingStationPower(device,{...panel,specType:panel.specType!.slice(0,-1)+'1'})).toBeNull();
+ property.value=0;
+ expect(chargingStationPower(device,panel)).toBe(0);
+ property.code=-1;
+ expect(chargingStationPower(device,panel)).toBeNull();
+ property.code=0;
+ property.unit='kilowatt';
+ expect(chargingStationPower(device,panel)).toBeNull();
+ property.unit='watt';
  property.value=256;
+ expect(chargingStationPower(device,panel)).toBeNull();
  expect(powerReading(panel).value).toBeNull();
  property.piid=9;
  expect(hasMeter(device,panel)).toBe(false);

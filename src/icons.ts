@@ -42,6 +42,7 @@ const ceilingModePaths = {
 } as const;
 
 const peripheralPaths = {
+  'charging-station':'M5 14V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9M13 5.5l-3 3.4h4l-3 3M4 14h16a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2ZM5 17.5h1.5m2.5 0h1.5m2.5 0h1.5m2.5 0H19',
   waves:'M2 6q2.5 2.5 5 0t5 0 5 0 5 0M2 12q2.5 2.5 5 0t5 0 5 0 5 0M2 18q2.5 2.5 5 0t5 0 5 0 5 0',
   'rotate-cw':'M21 4v5h-5m5 0a9 9 0 1 0 .3 5',
   'circle-off':'M2 2l20 20M9.5 3.4a9 9 0 0 1 11.1 11.1M5.6 5.6a9 9 0 0 0 12.8 12.8',
@@ -157,6 +158,7 @@ export function bathModeIcon(name:string,selected:boolean):SVGSVGElement {
 }
 
 export function deviceIcon(model: string): IconName {
+  if (model === 'njcuk.enstor.ap01') return 'charging-station';
   if (/light|lamp|bulb/.test(model)) return 'light';
   if (/plug|outlet|switch/.test(model)) return 'plug';
   if (/air|humid|heater|fan|thermostat/.test(model)) return 'climate';

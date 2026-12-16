@@ -128,6 +128,13 @@ export function meterOnlyCandidate(category: string | undefined, model: string):
 export function hasMeter(device: Device, panel: DevicePanel | undefined): boolean {
   return meterContext(device,panel) && (meterRows(panel).size > 0 || energySupported(device,panel));
 }
+export function chargingStationPower(device: Device, panel?: DevicePanel): number | null {
+  if (!device.online || device.model !== 'njcuk.enstor.ap01' || !meterContext(device,panel)) return null;
+  const power = meterRows(panel).get('power');
+  if (!power || power.property.name !== 'total-power' || power.property.code !== 0) return null;
+  return meterValue(power,power.property.value);
+}
+
 export function climateMeter(device: Device, panel: DevicePanel | undefined): boolean {
   return hasMeter(device,panel) && ['air-conditioner','air-condition-outlet'].includes(capabilityCategory(panel?.specType) ?? '');
 }

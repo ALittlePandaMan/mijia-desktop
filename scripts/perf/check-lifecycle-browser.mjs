@@ -54,7 +54,7 @@ async function homeSelection(checks){
   const station={...outlet,did:'mock-station',model:'njcuk.enstor.ap01',specType:'urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3',name:'充电站'};
   const stationPanel=()=>({did:station.did,model:station.model,specType:station.specType,services:[
    {siid:4,name:'charger',description:'充电站',actions:[],properties:[
-    {siid:4,piid:16,name:'total-power',description:'总功率',format:'uint8',access:['read','notify'],unit:'watt',value:85,code:0},
+    {siid:4,piid:16,name:'total-power',description:'总功率',format:'uint8',access:['read','notify'],unit:'watt',value:window.fixtureWatts??85,code:0},
     {siid:4,piid:17,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}
    ]}
   ]});
@@ -128,7 +128,9 @@ async function homeSelection(checks){
     case 'home_scenes':return {...args,scenes:[]};
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
-    case 'device_panel':case 'read_properties':return detailPanel();
+    case 'device_panel':case 'read_properties':
+     if(device===station&&window.stationUnavailable)throw {kind:'network',message:'Mock refresh error',retryable:true};
+     return detailPanel();
     case 'router_overview':{
      const router=routers.find(router=>router.did===args.did);
      if(!params.has('routers')||!router||args.homeId!==activeHome||args.generation!==activeGeneration)throw Error('Incorrect router scope');
@@ -414,17 +416,42 @@ async function homeSelection(checks){
  await until(c,"unchangedOutlet!==document.querySelector('.device-stage .device-page')");
  await record('changed device permissions update detail without replacing the home behind it',
   "retainedOutletHome===document.querySelector('.home-screen')");
+ await c.call('Emulation.setDeviceMetricsOverride',{width:390,height:810,deviceScaleFactor:1,mobile:false});
  await open('station&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelectorAll('.device-stage .charging-port').length===4",40);
- await record('AP01 has only four passive ports, without invented watts, total or history',
+ await until(c,"document.querySelector('.charging-total .reading-value')?.textContent==='85W'",40);
+ await record('AP01 shows the live total and four passive ports without guessed readings or history',
   `[...document.querySelectorAll('.charging-port h3')].map(n=>n.textContent).join()==='C1,C2,C3,A'&&
    !document.querySelector('.device-stage .outlet-energy-card,.device-stage .device-page-scroll button')&&
-   [...document.querySelectorAll('.charging-port')].every(n=>n.textContent.includes('—'))&&!mockCommands.includes('outlet_energy')`);
- await record('AP01 uses two equal columns and two rows after shared detail layout',
+   document.querySelectorAll('.charging-port .reading-unavailable').length===4&&!mockCommands.includes('outlet_energy')`);
+ await record('AP01 uses the shared product title and all five reading cards',
+  `document.querySelector('.page-charging-station .product-header h1')?.textContent==='充电站'&&
+   document.querySelectorAll('.charging-ports > .reading-card.device-control-unit').length===5&&
+   document.querySelector('.charging-total h3')?.textContent==='总功率'&&
+   [...document.querySelectorAll('.charging-ports .reading-card')].every(card=>{
+    const style=getComputedStyle(card);
+    return style.paddingLeft===style.getPropertyValue('--device-control-inset').trim()&&
+      getComputedStyle(card.querySelector('h3')).fontSize===style.getPropertyValue('--device-description-size').trim();
+   })`);
+ await record('AP01 keeps the artwork at the top and the full-width total and two port rows at the bottom',
   `(()=>{const [a,b,c,d]=[...document.querySelectorAll('.charging-port')].map(card=>card.getBoundingClientRect());
-    return a.top===b.top&&c.top===d.top&&a.left===c.left&&b.left===d.left&&
+    const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+    const body=rect('.page-charging-station .device-page-scroll'),row=rect('.charging-total');
+    const product=rect('.page-charging-station .category-product'),art=rect('.page-charging-station .device-artwork');
+    return Math.abs(art.left+art.width/2-body.left-body.width/2)<1&&Math.abs(product.top-body.top)<1&&
+      product.bottom<row.top&&row.bottom<a.top&&Math.abs(row.left-a.left)<1&&Math.abs(row.right-b.right)<1&&
+      body.bottom>d.bottom&&body.bottom-d.bottom<=28&&
+      a.top===b.top&&c.top===d.top&&a.left===c.left&&b.left===d.left&&
       a.right<b.left&&a.bottom<c.top&&Math.abs(a.width-b.width)<1&&d.right<=innerWidth;})()`);
+ for(const [unavailable,watts] of [[true,85],[false,0]]){
+  await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(12_000);
+   window.stationUnavailable=${unavailable};window.fixtureWatts=${watts};setFixtureBackground(false);`);
+  const check=`document.querySelector('.charging-total .reading-value')?.textContent==='${unavailable?'—':'0W'}'`;
+  await until(c,check,30);
+  await record(unavailable?'AP01 hides stale watts after a failed refresh':'AP01 restores a verified zero after recovery',check);
+ }
+ await c.call('Emulation.clearDeviceMetricsOverride');
  await climateRecoveryChecks(c,open,record);
  await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
