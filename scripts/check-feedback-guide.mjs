@@ -122,12 +122,15 @@ try {
   const step = n => wait(guide + '?.dataset.step===' + JSON.stringify(n) + '&&!' + query('.feedback-guide-bubble') + '.hidden')
     .catch(async error => { throw Error(await evaluate('JSON.stringify({step:document.querySelector(".feedback-guide")?.dataset.step,errors:fixtureErrors,calls:guideCalls,text:document.body.innerText.slice(0,400)})'), { cause: error }); });
   const click = selector => evaluate(query(selector) + '.click()');
-  async function pointClick(selector, index = 0) {
-    const { x, y, hit } = await evaluate('(()=>{const el=document.querySelectorAll(' + JSON.stringify(selector)
-      + ')[' + index + '],r=el.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;return{x,y,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(x,y))};})()');
-    if (!hit) return false;
+  async function clickAt(x, y) {
     await browser.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', x, y, clickCount: 1 });
     await browser.call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x, y, clickCount: 1 });
+  }
+  async function pointClick(selector) {
+    const { x, y, hit } = await evaluate('(()=>{const el=' + query(selector)
+      + ',r=el.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;return{x,y,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(x,y))};})()');
+    if (!hit) return false;
+    await clickAt(x, y);
     return true;
   }
   const key = (key, code, modifiers = 0) => browser.call('Input.dispatchKeyEvent', {
@@ -156,10 +159,30 @@ try {
   };
   const next = '.feedback-guide-primary';
   const targetSelectors = ['.home-account', '[data-focus-key="account-menu-settings"]', '#settings-nav-about', '[data-focus-key="device-feedback"]'];
-  const fit = (target, frame = '.feedback-guide') => evaluate('(()=>{const b=document.querySelector(".feedback-guide-bubble").getBoundingClientRect(), t='
-    + query(target) + '.getBoundingClientRect(), f=' + query(frame) + '.getBoundingClientRect();'
-    + 'return b.left>=f.left+11&&b.top>=f.top+11&&b.right<=f.right-11&&b.bottom<=f.bottom-11'
-    + '&&(b.right<=t.left||b.left>=t.right||b.bottom<=t.top||b.top>=t.bottom)})()');
+  async function checkSpotlight(index) {
+    await delay(350);
+    const result = await evaluate(`(() => {
+      const cue = document.querySelector('.feedback-guide-bubble');
+      const mask = document.querySelector('.feedback-guide-shade');
+      const path = document.querySelector('.feedback-guide-arrow path');
+      const target = ${query(targetSelectors[index])};
+      const b = cue.getBoundingClientRect(), f = mask.getBoundingClientRect(), t = target.getBoundingClientRect();
+      const arrow = path.getBoundingClientRect();
+      const tip = new DOMPoint(0, 0).matrixTransform(path.getScreenCTM());
+      const distance = Math.hypot(Math.max(0,t.left-tip.x,tip.x-t.right), Math.max(0,t.top-tip.y,tip.y-t.bottom));
+      const fits = r => r.left>=f.left && r.top>=f.top && r.right<=f.right && r.bottom<=f.bottom;
+      const separate = (a,c) => a.right<=c.left || a.left>=c.right || a.bottom<=c.top || a.top>=c.bottom;
+      return {
+        mask: f.left===0 && f.right===innerWidth && f.bottom===innerHeight && f.top===document.querySelector('.desktop-titlebar').getBoundingClientRect().bottom
+          && getComputedStyle(mask).backgroundColor!=='rgba(0, 0, 0, 0)' && getComputedStyle(mask).clipPath!=='none',
+        target: target.contains(document.elementFromPoint(t.x+t.width/2,t.y+t.height/2)),
+        cue: fits(b) && separate(b,t) && cue.scrollHeight<=cue.clientHeight && cue.scrollWidth<=cue.clientWidth,
+        arrow: fits(arrow) && separate(arrow,b) && separate(arrow,t) && path.getTotalLength()>60 && distance>=8 && distance<=18,
+        frame: !!document.elementFromPoint(innerWidth-20,20)?.closest('.desktop-window-close'),
+      };
+    })()`);
+    assert.deepEqual(result, {mask:true, target:true, cue:true, arrow:true, frame:true}, 'Spotlight at step ' + (index+1));
+  }
 
   await resize(1050, 680);
   await open('version=0.1.6');
@@ -186,15 +209,17 @@ try {
   await noGuide();
   await evaluate('finishStatus()');
   await step('1');
+  await checkSpotlight(0);
   await click(next);
   await step('2');
+  await checkSpotlight(1);
   for (const selector of ['.feedback-guide-bubble', '#feedback-guide-title', '#feedback-guide-description', '.feedback-guide-progress']) {
     await click(selector);
     assert.ok(await evaluate('!!' + query('.account-menu')));
   }
-  for (let i = 0; i < 4; i++) {
-    await evaluate('document.querySelectorAll(".feedback-guide-shade")[' + i + '].click()');
-    await pointClick('.feedback-guide-shade', i);
+  for (const [x,y] of [[928,72], [415,152], [1035,152], [930,630]]) {
+    assert.ok(await evaluate(`document.elementFromPoint(${x},${y}).matches(".feedback-guide-shade")`));
+    await clickAt(x, y);
     assert.ok(await evaluate('!!' + query('.account-menu')));
   }
   await key('Tab', 9);
@@ -203,8 +228,10 @@ try {
   assert.ok(await evaluate('document.activeElement.matches(".feedback-guide-primary")'));
   await click(next);
   await step('3');
+  await checkSpotlight(2);
   await click(next);
   await step('4');
+  await checkSpotlight(3);
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".feedback-guide-actions button"),b=>b.textContent)'), ['完成']);
   await click(next);
   await finished();
@@ -224,8 +251,7 @@ try {
   await evaluate('setTheme("dark")');
   for (let i = 0; i < targetSelectors.length; i++) {
     await step(String(i + 1));
-    await delay(240);
-    assert.ok(await fit(targetSelectors[i]), 'Bubble fits at narrow dark step ' + (i + 1));
+    await checkSpotlight(i);
     assert.ok(await pointClick(targetSelectors[i]), 'Real target is clickable at step ' + (i + 1));
   }
   await wait('!!' + query('.feedback-dialog'));

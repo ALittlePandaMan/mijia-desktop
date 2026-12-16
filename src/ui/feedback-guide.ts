@@ -3,10 +3,10 @@ import { button, element } from './dom';
 import './feedback-guide.css';
 
 const steps = [
-  { selector: '.home-screen .home-account', title: '设备问题反馈', text: '设备控制异常或未适配？点这里打开菜单。' },
-  { selector: '.account-menu [data-focus-key="account-menu-settings"]', title: '打开设置', text: '点击「设置」，进入应用设置页面。' },
-  { selector: '#settings-nav-about', title: '进入关于', text: '在设置中找到「关于」。' },
-  { selector: '[data-focus-key="device-feedback"]', title: '问题反馈', text: '遇到设备显示或控制异常时，点这里选择设备即可反馈。' },
+  { selector: '.home-screen .home-account', title: '如何反馈设备问题？', text: '点击右上角的头像，打开账号菜单。' },
+  { selector: '.account-menu [data-focus-key="account-menu-settings"]', title: '打开设置', text: '点击账号菜单中的「设置」。' },
+  { selector: '#settings-nav-about', title: '进入关于页', text: '点击左侧导航栏中的「关于」。' },
+  { selector: '[data-focus-key="device-feedback"]', title: '设备问题反馈', text: '点这里选择设备，描述你遇到的问题。' },
 ] as const;
 
 interface GuideHost {
@@ -22,14 +22,62 @@ const width = (rect: Rect) => rect.right - rect.left;
 const height = (rect: Rect) => rect.bottom - rect.top;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high));
 
+// Keep the cue offset toward the middle of the window, with room for the curve.
 function placeBubble(target: Rect, viewport: Rect, w: number, h: number) {
-  const gap = 10;
-  const x = clamp((target.left + target.right - w) / 2, viewport.left, viewport.right - w);
-  const y = clamp((target.top + target.bottom - h) / 2, viewport.top, viewport.bottom - h);
-  if (target.bottom + gap + h <= viewport.bottom) return { x, y: target.bottom + gap };
-  if (target.right + gap + w <= viewport.right) return { x: target.right + gap, y };
-  if (target.left - gap - w >= viewport.left) return { x: target.left - gap - w, y };
-  if (target.top - gap - h >= viewport.top) return { x, y: target.top - gap - h };
+  const cx = (target.left + target.right) / 2;
+  const cy = (target.top + target.bottom) / 2;
+  const dx = cx > (viewport.left + viewport.right) / 2 ? -1 : 1;
+  const dy = cy > (viewport.top + viewport.bottom) / 2 ? -1 : 1;
+  const below = viewport.bottom - target.bottom - h;
+  const above = target.top - viewport.top - h;
+  const right = viewport.right - target.right - w;
+  const left = target.left - viewport.left - w;
+  const vertical = Math.max(above, below);
+  const horizontal = Math.max(left, right);
+  if ((vertical >= 84 && target.left > viewport.left + 24) || vertical >= horizontal) {
+    if (vertical < 32) return;
+    const gap = Math.min(104, vertical);
+    const x = clamp(cx + dx * 174 - w / 2, viewport.left, viewport.right - w);
+    const y = below >= above ? target.bottom + gap : target.top - gap - h;
+    return { x, y, side: below >= above ? 'below' : 'above' } as const;
+  }
+  if (horizontal < 32) return;
+  const gap = Math.min(106, horizontal);
+  const x = right >= left ? target.right + gap : target.left - gap - w;
+  const y = clamp(cy + dy * 96 - h / 2, viewport.top, viewport.bottom - h);
+  return { x, y, side: right >= left ? 'right' : 'left' } as const;
+}
+
+// One continuous cutout also handles hit testing, including at fractional display scales.
+function cutout(w: number, h: number, rect: Rect, radius: number): string {
+  const { left, top, right, bottom } = rect;
+  const r = Math.min(radius, width(rect) / 2, height(rect) / 2);
+  const arc = `A ${r} ${r} 0 0 1`;
+  return `path(evenodd, "M 0 0 H ${w} V ${h} H 0 Z M ${left + r} ${top} `
+    + `H ${right - r} ${arc} ${right} ${top + r} V ${bottom - r} ${arc} ${right - r} ${bottom} `
+    + `H ${left + r} ${arc} ${left} ${bottom - r} V ${top + r} ${arc} ${left + r} ${top} Z")`;
+}
+
+function drawArrow(path: SVGPathElement, target: Rect, cue: Rect, side: 'above' | 'below' | 'left' | 'right'): void {
+  // Place the tip at the origin and mirror the curve to point at the highlighted control.
+  const vertical = side === 'below' || side === 'above';
+  const sign = side === 'below' || side === 'right' ? 1 : -1;
+  const cx = (target.left + target.right) / 2;
+  const cy = (target.top + target.bottom) / 2;
+  const tipX = vertical ? cx : cx + sign * (width(target) / 2 + 10);
+  const tipY = vertical ? cy + sign * (height(target) / 2 + 10) : cy;
+  const offset = vertical ? (cue.left + cue.right) / 2 - cx : (cue.top + cue.bottom) / 2 - cy;
+  const x = Math.sign(offset || 1) * clamp(Math.abs(offset), 58, 148);
+  const y = vertical ? (sign > 0 ? cue.top - tipY : tipY - cue.bottom) - 10
+    : (sign > 0 ? cue.left - tipX : tipX - cue.right) - 6;
+  path.setAttribute('transform', `translate(${tipX} ${tipY}) `
+    + (vertical ? `scale(1 ${sign})` : `matrix(0 1 ${sign} 0 0 0)`));
+  // The head follows the last tangent even when a short window flattens the arc.
+  const dx = x * .18, dy = y * .84;
+  const length = Math.hypot(dx, dy);
+  const u = dx / length, v = dy / length;
+  path.setAttribute('d', `M ${x} ${y} C ${x * .54} ${y} ${dx} ${dy} 0 0 `
+    + `M ${15 * u - 9 * v} ${15 * v + 9 * u} L 0 0 L ${15 * u + 9 * v} ${15 * v - 9 * u}`);
 }
 
 interface GuideView {
@@ -38,7 +86,8 @@ interface GuideView {
   resize: ResizeObserver;
   bubble: HTMLElement;
   border: HTMLElement;
-  shades: HTMLElement[];
+  shade: HTMLElement;
+  arrow: SVGPathElement;
   skip?: HTMLButtonElement;
   primary?: HTMLButtonElement;
   step?: GuideStep;
@@ -109,21 +158,25 @@ export class FeedbackGuideController {
     const lifetime = new AbortController();
     const { signal } = lifetime;
     const resize = new ResizeObserver(() => this.refresh());
-    const shades = Array.from({ length: 4 }, () => element('div', 'feedback-guide-shade'));
+    const shade = element('div', 'feedback-guide-shade');
+    shade.setAttribute('aria-hidden', 'true');
     const border = element('div', 'feedback-guide-outline');
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'feedback-guide-arrow');
+    svg.setAttribute('aria-hidden', 'true');
+    const arrow = document.createElementNS(ns, 'path');
+    svg.append(arrow);
     const bubble = element('section', 'feedback-guide-bubble');
     bubble.setAttribute('role', 'region');
     bubble.setAttribute('aria-labelledby', 'feedback-guide-title');
     bubble.setAttribute('aria-describedby', 'feedback-guide-description');
-    const portal = element('div', 'feedback-guide', ...shades, border, bubble);
+    const portal = element('div', 'feedback-guide', shade, border, svg, bubble);
     portal.tabIndex = -1;
-    const view: GuideView = { portal, lifetime, resize, bubble, border, shades, settlingUntil: 0, openedAccountMenu: false };
+    const view: GuideView = { portal, lifetime, resize, bubble, border, shade, arrow, settlingUntil: 0, openedAccountMenu: false };
     this.view = view;
     portal.addEventListener('click', event => event.stopPropagation(), { signal });
-    for (const shade of shades) {
-      shade.setAttribute('aria-hidden', 'true');
-      shade.addEventListener('pointerdown', event => event.preventDefault(), { signal });
-    }
+    shade.addEventListener('pointerdown', event => event.preventDefault(), { signal });
     portal.addEventListener('contextmenu', event => event.preventDefault(), { signal });
     document.body.append(portal);
     resize.observe(bubble);
@@ -169,8 +222,9 @@ export class FeedbackGuideController {
     view.skip = step === 3 ? undefined : button('跳过', 'feedback-guide-skip', () => {
       if (this.state.current(this.host.context())) this.complete();
     });
-    view.bubble.replaceChildren(element('div', 'feedback-guide-progress', (step + 1) + ' / 4'),
-      title, summary, element('div', 'feedback-guide-actions', view.skip, view.primary));
+    const progress = element('div', 'feedback-guide-progress', (step + 1) + ' / 4');
+    view.bubble.replaceChildren(element('div', 'feedback-guide-heading', progress, title),
+      summary, element('div', 'feedback-guide-actions', view.skip, view.primary));
   }
 
   private position(step: GuideStep): void {
@@ -187,7 +241,7 @@ export class FeedbackGuideController {
         view.targetDescription = target.getAttribute('aria-describedby');
         target.setAttribute('aria-describedby', [view.targetDescription, 'feedback-guide-description'].filter(Boolean).join(' '));
         view.resize.observe(target);
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        target.scrollIntoView({ block: step === 2 ? 'center' : 'nearest', inline: 'nearest', behavior: 'instant' });
         view.settlingUntil = performance.now() + 320;
       }
     }
@@ -197,7 +251,7 @@ export class FeedbackGuideController {
       view.targetDeadline = undefined;
       if (newStep || replaced || document.activeElement === view.portal) this.focusCurrent(view);
     } else {
-      this.cover(view, frame);
+      this.cover(view);
       view.targetDeadline ??= setTimeout(() => this.interrupt(), 5000);
     }
     if (performance.now() < view.settlingUntil) this.refresh();
@@ -213,49 +267,43 @@ export class FeedbackGuideController {
       bottom: Math.min(frame.bottom, clip.bottom, rect.bottom),
     };
     if (width(area) <= 4 || height(area) <= 4) return false;
-    const hole = { left: Math.max(frame.left, area.left - 6), top: Math.max(frame.top, area.top - 6),
-      right: Math.min(frame.right, area.right + 6), bottom: Math.min(frame.bottom, area.bottom + 6) };
-    const bounds = { left: frame.left + 12, top: frame.top + 12, right: frame.right - 12, bottom: frame.bottom - 12 };
+    const hole = { left: Math.max(1, area.left - frame.left - 5), top: Math.max(1, area.top - frame.top - 5),
+      right: Math.min(width(frame) - 1, area.right - frame.left + 5), bottom: Math.min(height(frame) - 1, area.bottom - frame.top + 5) };
+    const bounds = { left: 12, top: 12, right: width(frame) - 12, bottom: height(frame) - 12 };
     view.bubble.hidden = false;
     view.bubble.style.removeProperty('max-height');
-    const bubbleWidth = view.bubble.offsetWidth;
-    let location = placeBubble(hole, bounds, bubbleWidth, view.bubble.offsetHeight);
+    const w = view.bubble.offsetWidth;
+    let h = view.bubble.offsetHeight;
+    let location = placeBubble(hole, bounds, w, h);
     if (!location) {
-      const verticalSpace = Math.floor(Math.max(bounds.bottom - hole.bottom, hole.top - bounds.top) - 10);
+      const verticalSpace = Math.floor(Math.max(bounds.bottom - hole.bottom, hole.top - bounds.top) - 32);
       if (verticalSpace >= 96) {
         view.bubble.style.maxHeight = verticalSpace + 'px';
-        location = placeBubble(hole, bounds, bubbleWidth, view.bubble.offsetHeight);
+        h = view.bubble.offsetHeight;
+        location = placeBubble(hole, bounds, w, h);
       }
     }
     if (!location) return false;
+    const { x, y, side } = location;
+    const radius = view.step === 0 ? width(hole) / 2 : 13;
+    view.shade.style.clipPath = cutout(width(frame), height(frame), hole, radius);
     view.border.hidden = false;
-    view.bubble.style.left = (location.x - frame.left) + 'px';
-    view.bubble.style.top = (location.y - frame.top) + 'px';
-    this.draw(view, frame, hole);
+    view.border.style.left = hole.left + 'px';
+    view.border.style.top = hole.top + 'px';
+    view.border.style.width = width(hole) + 'px';
+    view.border.style.height = height(hole) + 'px';
+    view.border.style.borderRadius = radius + 'px';
+    view.bubble.style.left = x + 'px';
+    view.bubble.style.top = y + 'px';
+    drawArrow(view.arrow, hole, { left: x, top: y, right: x + w, bottom: y + h }, side);
     return true;
   }
 
-  private draw(view: GuideView, frame: Rect, hole: Rect): void {
-    const shades = [
-      { ...frame, bottom: hole.top },
-      { ...frame, top: hole.top, bottom: hole.bottom, right: hole.left },
-      { ...frame, top: hole.top, bottom: hole.bottom, left: hole.right },
-      { ...frame, top: hole.bottom },
-    ];
-    const setRect = (node: HTMLElement, rect: Rect) => {
-      node.style.left = (rect.left - frame.left) + 'px';
-      node.style.top = (rect.top - frame.top) + 'px';
-      node.style.width = width(rect) + 'px';
-      node.style.height = height(rect) + 'px';
-    };
-    view.shades.forEach((shade, index) => setRect(shade, shades[index]));
-    setRect(view.border, hole);
-  }
-
-  private cover(view: GuideView, frame = view.portal.getBoundingClientRect()): void {
+  private cover(view: GuideView): void {
     view.bubble.hidden = true;
     view.border.hidden = true;
-    this.draw(view, frame, { ...frame, bottom: frame.top, right: frame.left });
+    view.shade.style.removeProperty('clip-path');
+    view.arrow.removeAttribute('d');
   }
 
   private focusCurrent(view: GuideView): void {
