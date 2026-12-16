@@ -144,10 +144,6 @@ pub(crate) fn category(typ: Option<&str>) -> Option<String> {
             .to_owned(),
     )
 }
-pub(crate) fn is_speed_name(name: &str) -> bool {
-    rules().speed_names.iter().any(|n| n == name)
-}
-
 pub fn read_only_category(typ: Option<&str>) -> bool {
     category(typ)
         .and_then(|category| rules().categories.get(&category))

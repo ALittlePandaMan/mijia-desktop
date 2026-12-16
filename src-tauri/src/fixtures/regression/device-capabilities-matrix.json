@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-12T04:55:31.983Z",
+  "generatedAt": "2026-12-15T08:22:39.548Z",
   "passed": true,
   "verificationScope": "Public real model structure and daily capability binding only; no physical device claims.",
-  "policySha256": "88aace9f0dbef9da20dddb565e59f5e5a210f2122a9c21500953cf1df9abc0d1",
+  "policySha256": "5fa5fa6a58dd34f35facd7e051254bdcbcad01af37c9dd192a0c140256b1e27c",
   "resolverSha256": "06a23c6c21325262f53b4f31c386a76922dbdf5e5bdc3a9a6141484f29bfd284",
   "models": 74,
   "categories": [
@@ -803,6 +803,16 @@
             "unit": null
           },
           {
+            "role": "air-conditioner.list-soft-wind",
+            "siid": 2,
+            "piid": 18,
+            "service": "air-conditioner",
+            "name": "list-soft-wind",
+            "label": "柔风",
+            "kind": "enum",
+            "unit": null
+          },
+          {
             "role": "fan-control.fan-level",
             "siid": 3,
             "piid": 2,
@@ -920,6 +930,16 @@
             "name": "vertical-swing",
             "label": "上下摇头",
             "kind": "toggle",
+            "unit": null
+          },
+          {
+            "role": "fan-control.soft-wind",
+            "siid": 42,
+            "piid": 5,
+            "service": "fan-control",
+            "name": "soft-wind",
+            "label": "柔风",
+            "kind": "enum",
             "unit": null
           }
         ],

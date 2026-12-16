@@ -4,7 +4,7 @@ import {notice,type Notice} from './notice';
  * The host binds existing desktop behavior or an isolated browser simulation. */
 import type {Device,DevicePanel,Property,Json,DeviceContext,HomeSnapshot,SensorHistory,AppError,EnergyReport} from '../types';
 import {button,element} from './dom';
-import type {IconName} from '../icons';
+import {icon,type IconName} from '../icons';
 import {booleanValue,numericValue,findProperty,isReadableValue,propertyReading,climateBindings,climateChoiceLabel,fanModeLabel,fanSpeedLabel,lightGroupCounts,splitChildren,switchServices,panelLayout} from '../panel-layout';
 import {missingReadingText,normalizeError,reportedValueText,sameContext} from '../logic';
 import {deviceChoiceLabel,deviceServiceLabel,deviceUnit} from '../device-labels';
@@ -24,7 +24,8 @@ import {powerCardRow} from './power-button';
 import {sensorDetailReadings} from '../sensor-presentation';
 import {deviceUnavailablePage} from './device-unavailable';
 import {fanSwingControl} from './swing-control';
-import {airConditionerChoices,airConditionerFanControl,airConditionerPower,targetTemperatureControl} from './air-conditioner-controls';
+import {airConditionerChoices,airConditionerDelayControl,airConditionerFanControl,airConditionerFunctionControl,airConditionerModeKind,airConditionerModeLayout,airConditionerModeSummary,airConditionerPower,targetTemperatureControl} from './air-conditioner-controls';
+import {airConditionerLinkCard,openAirConditionerScenes,openAirConditionerSelfClean,openAirConditionerTimers} from './air-conditioner-extras';
 import {cardStack,controlRegion} from '../ui-kit/layout/detail';
 export interface DevicePresenterHost {
  panel?:DevicePanel;context?:DeviceContext;panelEpoch:number;controlBusy:boolean;panelIsCached:boolean;panelNotice?:Notice;
@@ -124,47 +125,106 @@ function appendMeter(host: DevicePresenterHost, view: HTMLElement, device: Devic
 
 export function renderAirConditionerPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const core=climateBindings(this.panel,undefined,device.controlServiceId);
-    const {on,mode,target,fan,indoor,horizontal,vertical}=core??{};
-    const state = booleanValue(on);
-    const locked = state !== true;
+    const {on,mode,target,fan,fanAutomatic,indoor,horizontal,vertical,eco,heater,sleep,softWind,humidity,offDelay}=core??{};
+    const modeKind = this.panelIsCached ? undefined : airConditionerModeKind(mode);
+    const layout = airConditionerModeLayout(modeKind);
+    const locked = booleanValue(on) !== true;
     const value = numericValue(target);
     const hero = element('div', 'air-conditioner-hero');
     const degrees = element('strong');
     const unit = element('span', '', '℃');
+    const targetCaption = element('p', 'air-conditioner-target-caption');
     const displayTemperature = (preview?: number) => {
       const setting = preview ?? value;
+      const isTarget = !!target?.pending || preview !== undefined && preview !== value;
+      targetCaption.textContent = isTarget ? '目标温度' : '';
+      targetCaption.hidden = !isTarget;
       degrees.textContent = String(setting ?? missingReadingText);
       degrees.classList.toggle('reading-unavailable', setting === undefined);
       unit.hidden = setting === undefined;
     };
     if (target) {
       displayTemperature();
-      hero.append(element('div', 'air-conditioner-temperature', degrees, unit));
+      hero.append(element('div', 'air-conditioner-temperature', degrees, unit), targetCaption);
     }
-    if (target) hero.append(element('p', '', '目标温度'));
+    const modeSummary = airConditionerModeSummary(mode);
+    if (modeSummary) hero.append(element('div', 'air-conditioner-mode-summary', icon(modeSummary.icon),
+      element('span', '', modeSummary.label)));
+    if(!core)hero.append(element('div','category-product',this.deviceArtwork(device,'',3,true)));
+    const overview = cardStack('air-conditioner-overview');
+    if (hero.childElementCount) overview.append(hero);
     const indoorValue = device.online && !this.panelIsCached ? numericValue(indoor) : undefined;
     if (indoor && validReading(indoor,indoorValue)) {
-      hero.append(element('p', '', `室内温度 ${indoorValue}℃`));
+      overview.append(element('section', 'native-card air-conditioner-indoor-card',
+        element('h3', '', '室内环境信息'),
+        element('div', 'air-conditioner-indoor-reading', element('strong', '', String(indoorValue)),
+          element('span', '', '温度(℃)'))));
     }
-    if(!core)hero.append(element('div','category-product',this.deviceArtwork(device,'',3,true)));
+
     const stack = cardStack();
-    const controls: (ControlNode | undefined)[] = [
-      on && airConditionerPower(on),
-      target && (target.valueRange ? targetTemperatureControl(target, locked, '目标温度', displayTemperature) :
-        { name: 'Selector', props: { property: target, label: '目标温度', locked } }),
-      mode && airConditionerChoices(mode, 'mode', locked),
-      fan && airConditionerFanControl(fan, locked),
-      horizontal && fanSwingControl(horizontal, 'horizontal', locked),
-      vertical && fanSwingControl(vertical, 'vertical', locked),
-    ];
-    for (const node of controls) {
-      if (!node) continue;
+    if (on) stack.append(this.control(airConditionerPower(on), device));
+
+    const adjustment = element('section', 'native-card air-conditioner-adjustment-card');
+    const addAdjustment = (node?: ControlNode, modeChoices = false) => {
+      if (!node) return;
+      const section = element('div', 'air-conditioner-adjustment-section');
       const control = this.control(node, device);
-      control.classList.add('device-control-unit');
-      stack.append(control);
+      control.classList.add('air-conditioner-composite-control');
+      if (modeChoices) {
+        control.classList.add('air-conditioner-mode-control');
+        control.querySelector('.control-heading')?.remove();
+      }
+      section.append(control);
+      adjustment.append(section);
+    };
+    addAdjustment(mode && airConditionerChoices(mode, 'mode', locked), true);
+    addAdjustment(target && layout.target ? (target.valueRange
+      ? targetTemperatureControl(target, locked, '温度调节', displayTemperature)
+      : { name: 'Selector', props: { property: target, label: '温度调节', locked } }) : undefined);
+    addAdjustment(fan && layout.fan ? airConditionerFanControl(fan, locked, fanAutomatic) : undefined);
+    addAdjustment(heater && layout.heater ? airConditionerFunctionControl(heater, '辅助加热', 'sun', locked, 'row') : undefined);
+    if (adjustment.childElementCount) stack.append(adjustment);
+
+    for (const [property, label, glyph] of [
+      [vertical, '上下摆风', 'swing-vertical'], [horizontal, '左右摆风', 'swing-horizontal'],
+    ] as const) {
+      if (property) stack.append(element('section', 'native-card device-row-card air-conditioner-swing-card',
+        this.control(airConditionerFunctionControl(property, label, glyph, locked, 'row'), device)));
     }
+
+    const functionControls: ControlNode[] = [];
+    if (eco && layout.eco) functionControls.push(airConditionerFunctionControl(eco, '节能模式', 'leaf', locked));
+    if (sleep && layout.sleep) functionControls.push(airConditionerFunctionControl(sleep, '睡眠模式', 'moon', locked));
+    if (softWind && layout.softWind) functionControls.push(airConditionerFunctionControl(softWind, '柔风', 'wind', locked));
+    if (functionControls.length) {
+      const options = element('div', 'air-conditioner-option-grid', ...functionControls.map(node => this.control(node, device)));
+      stack.append(element('section', 'native-card air-conditioner-function-card',
+        element('h3', '', '模式选项'), options));
+    }
+    if (humidity) stack.append(this.control(humidity.valueRange ? { name: 'Slider', props: {
+      property: humidity, label: '目标湿度', unit: deviceUnit(humidity.unit), locked,
+    } } : { name: 'Selector', props: {
+      property: humidity, label: '目标湿度', locked,
+      choiceLabel: (description, choice) => choice?.localizedDescription ?? deviceChoiceLabel(description),
+    } }, device));
+    if (offDelay) {
+      const delayLabel = booleanValue(on) === true ? '延时关闭' : '延时打开';
+      const delayNode: ControlNode = airConditionerDelayControl(offDelay, delayLabel, false) ?? (offDelay.valueRange
+        ? { name: 'Slider', props: {
+          property: offDelay, label: delayLabel, unit: deviceUnit(offDelay.unit) || '分钟', theme: 'timer', locked: false,
+        } } : { name: 'Selector', props: {
+          property: offDelay, label: delayLabel, locked: false,
+          choiceLabel: (description, choice) => choice?.localizedDescription ?? deviceChoiceLabel(description),
+        } });
+      stack.append(element('section', 'native-card device-row-card air-conditioner-delay-card',
+        this.control(delayNode, device)));
+    }
+    stack.append(element('section', 'native-card air-conditioner-feature-links',
+      airConditionerLinkCard('timer', '定时', undefined, 'clock', () => openAirConditionerTimers(device, this.context)),
+      airConditionerLinkCard('scenes', '智能场景', '体验更多设备联动场景', 'device', () => openAirConditionerScenes(device, this.context, this.snapshot?.devices ?? [])),
+      airConditionerLinkCard('self-clean', '自清洁', undefined, 'droplet', () => openAirConditionerSelfClean(device, this.context))));
     appendMeter(this, stack, device);
-    const view = controlRegion(hero.childElementCount ? hero : null, stack);
+    const view = controlRegion(overview.childElementCount ? overview : null, stack);
     view.classList.add('air-conditioner-content');
     view.classList.toggle('device-is-off', locked);
     return view;

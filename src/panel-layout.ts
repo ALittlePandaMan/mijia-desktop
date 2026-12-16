@@ -61,6 +61,12 @@ export function climateBindings(panel: DevicePanel | undefined, capabilities = p
   const on = bound('air-conditioner.on', ['power']);
   if (!on) return;
   const fanKinds: DeviceCapabilities['properties'][number]['kind'][] = ['enum', 'range'];
+  const ma2Fan = on.siid === 2 && panel.specType === 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-ma2:3';
+  const fanAt = (piid: number, kind: 'range' | 'enum') => {
+    const match = capabilities.properties.find(p => p.role === 'fan-control.fan-level' && p.siid === 3 && p.piid === piid && p.kind === kind);
+    return match && capabilityBinding(panel, match);
+  };
+  const steplessFan = ma2Fan ? fanAt(3, 'range') : undefined;
   const swing = (axis: 'horizontal' | 'vertical') => {
     const role = `fan-control.${axis}-swing`;
     if (serviceId == null && (
@@ -80,11 +86,20 @@ export function climateBindings(panel: DevicePanel | undefined, capabilities = p
     on,
     target: bound('air-conditioner.target-temperature', ['range', 'enum'], 'celsius'),
     mode: bound('air-conditioner.mode', ['enum']),
-    fan: ['fan-control','air-conditioner'].flatMap(service => speedNames.map(name =>
-      bound(service+'.'+name,fanKinds))).find(Boolean),
+    fan: steplessFan ?? (ma2Fan ? fanAt(1, 'enum') : undefined) ??
+      ['fan-control','air-conditioner'].flatMap(service => speedNames.map(name =>
+        bound(service+'.'+name,fanKinds))).find(Boolean),
+    fanAutomatic: steplessFan ? fanAt(1, 'enum') : undefined,
     indoor: bound('environment.temperature', ['reading'], 'celsius'),
     horizontal: swing('horizontal'),
     vertical: swing('vertical'),
+    eco: bound('air-conditioner.eco', ['toggle']),
+    heater: bound('air-conditioner.heater', ['toggle']),
+    dryer: bound('air-conditioner.dryer', ['toggle']),
+    sleep: bound('air-conditioner.sleep-mode', ['toggle']),
+    softWind: bound('air-conditioner.soft-wind', ['enum']) ?? bound('air-conditioner.list-soft-wind', ['enum']) ?? bound('fan-control.soft-wind', ['enum']),
+    humidity: bound('air-conditioner.target-humidity', ['range', 'enum'], 'percentage'),
+    offDelay: bound('air-conditioner.off-delay-time', ['range', 'enum'], 'minutes'),
     relay: climateRelayBinding(panel,capabilities,serviceId),
   };
 }

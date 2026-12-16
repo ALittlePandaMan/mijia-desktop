@@ -9,7 +9,7 @@ import { bathModeIcon, icon, type IconName } from '../../icons';
 import { coercePropertyInput, missingReadingText, reportedTime } from '../../logic';
 import { booleanValue, climateStepValue, controlReason, isReadableValue, numericValue, propertyReading } from '../../panel-layout';
 import type { CurtainOpening, Device, Json, Property } from '../../types';
-import { element } from '../dom';
+import { button, element } from '../dom';
 import { modeCard,mountModeCard } from '../mode-card';
 import { modeChoiceIcon } from '../mode-icons';
 import { powerCard,mountRoundPowerButton,type PowerState } from '../power-button';
@@ -52,9 +52,12 @@ interface SliderProps extends BoundControl {
   liveReadout?: number;
   discrete?: boolean;
   roundTrack?: boolean;
+  rangeLabels?: boolean;
   choiceLabel?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string;
   choiceOrder?: (choice: NonNullable<Property['valueList']>[number]) => number;
   automatic?: Json;
+  automaticProperty?: Property;
+  rangeMaximum?: number;
   headingAction?: ControlHeadingAction;
   previewValue?: (value: number | undefined) => void;
   attachTrack?: (root: HTMLElement, input: HTMLInputElement) => void;
@@ -67,6 +70,13 @@ interface SelectorProps extends BoundControl {
   choiceIcon?: (description: string, selected: boolean, choice?: NonNullable<Property['valueList']>[number]) => IconName | undefined;
   choiceSymbol?: (description: string, choice?: NonNullable<Property['valueList']>[number]) => string | undefined;
   choiceGraphic?: (description: string) => Node | undefined;
+}
+interface SwitchProps extends BoundControl {
+  appearance?: 'row' | 'tile';
+  glyph?: IconName;
+  values?: readonly [Json, Json];
+  state?: (property: Property | undefined) => boolean | undefined;
+  writeValue?: (checked: boolean) => Json;
 }
 export interface StatusProps {
   correction?: Correction;
@@ -84,6 +94,7 @@ export type ControlNode =
   | { name: 'Power'; props: PowerProps }
   | { name: 'Slider'; props: SliderProps }
   | { name: 'Selector'; props: SelectorProps }
+  | { name: 'Switch'; props: SwitchProps }
   | { name: 'Status'; props: StatusProps }
   | { name: 'Container'; props: { className?: string }; items: ControlNode[] };
 
@@ -151,8 +162,10 @@ function sliderBinding(props:SliderProps,env:ControlEnvironment) {
     return item?deviceChoiceLabel(props.choiceLabel?.(item.description,item)??item.localizedDescription??item.description,'档位'+(position+1)):'';
   };
   const inputValue=(position:number)=>discrete?String(choices[position]?.index??''):String(position);
-  const range=property&&(discrete?choices.length>=2&&validChoices(property)?[0,choices.length-1,1] as const:undefined:
+  const publishedRange=property&&(discrete?choices.length>=2&&validChoices(property)?[0,choices.length-1,1] as const:undefined:
     validRange(property)?property.valueRange:undefined);
+  const range=publishedRange&&props.rangeMaximum!==undefined&&props.rangeMaximum<publishedRange[1]
+    ? [publishedRange[0], props.rangeMaximum, publishedRange[2]] as const : publishedRange;
   let usable=false;
   if(property&&range&&value!==undefined&&value>=range[0]&&value<=range[1]){
     try{coercePropertyInput(property,inputValue(value));usable=true;}catch{/* Retain the device reading without rounding it. */}
@@ -170,11 +183,15 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     valueClass:temperature?'air-temperature-value':'native-slider-value',
   });
   const initial=sliderBinding(props,env);
-  const switchState={label:'自动风',focusKey:`automatic-${initial.property?.siid}-${initial.property?.piid}`};
+  const automaticLabel='自动风';
+  const automaticCaption='自动';
+  let automaticChange=()=>{};
   const automatic=initial.property&&initial.range&&props.automatic!==undefined
-    ?inlineSwitch({...switchState,checked:undefined,change:()=>{}}):undefined;
-  automatic?.root.classList.add('slider-automatic');
-  const automaticAction=automatic&&{button:automatic.root,text:switchState.label};
+    ?button('A','slider-automatic',()=>automaticChange()):undefined;
+  automatic?.setAttribute('aria-label',automaticLabel);
+  automatic?.setAttribute('aria-pressed','false');
+  if(automatic&&initial.property)automatic.dataset.focusKey=`automatic-${initial.property.siid}-${initial.property.piid}`;
+  const automaticAction=automatic&&!props.automaticProperty?{button:automatic,text:undefined}:undefined;
   const sync=(next:SliderProps, caption?:string)=>{
     root.classList.toggle('control-off',!!next.disabledReason);
     delete root.dataset.pending;
@@ -197,6 +214,12 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     try{currentEnv.write(binding.property,climateStepValue(binding.property,direction));}catch(error){currentEnv.error(error);}
   },props.style==='stepper'?['降低'+props.label,'升高'+props.label]:undefined):undefined;
   const outputTrack=output?.parentElement;
+  if(temperature&&props.rangeLabels&&initial.property&&validRange(initial.property)&&outputTrack){
+    const [minimum,maximum]=initial.property.valueRange!;
+    root.classList.add('air-temperature-range-labelled');
+    outputTrack.append(element('span','air-temperature-bound air-temperature-bound-min',String(minimum)+(props.unit??'')),
+      element('span','air-temperature-bound air-temperature-bound-max',String(maximum)+(props.unit??'')));
+  }
   if(stepper)root.append(stepper.root);
   const track=roundTrack?element('div',illumination?'round-slider-track illumination-track':'round-slider-track',slider):slider;
   let initialProgress='';
@@ -205,27 +228,36 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     const {property,range,value,text,inputValue,usable,choices,reason}=resolved;
     const bounds=range??initial.range!;
     const [min,max,step]=bounds;
-    const blocked=!usable||!!reason||!!next.locked;
-    const autoSelected=next.automatic!==undefined&&isReadableValue(property)&&property.value===next.automatic;
+    const automaticProperty=next.automaticProperty??property;
+    const separateAutomatic=!!next.automaticProperty;
+    const manualIsNewer=separateAutomatic&&!!property?.pending&&
+      (property.pendingRevision??0)>(automaticProperty?.pendingRevision??0);
+    const autoSelected=!manualIsNewer&&next.automatic!==undefined&&isReadableValue(automaticProperty)&&automaticProperty.value===next.automatic;
+    // The published protocol range extends past the manual percentage track.
+    // A confirmed Auto state still allows the user to pick a manual percentage.
+    const autoOutsideManualRange=separateAutomatic&&autoSelected&&value!==undefined&&
+      value>max&&value===property?.valueRange?.[1];
+    const blocked=(!usable&&!autoOutsideManualRange)||!!reason||!!next.locked;
     const reading=(position:number)=>(illumination?'亮度':'')+text(position);
     const caption=next.liveReadout!==undefined?reading(next.liveReadout):usable&&value!==undefined?
-      next.style==='temperature'?String(min)+'-'+max+(next.unit??''):reading(value):undefined;
+      next.style==='temperature'&&!next.rangeLabels?String(min)+'-'+max+(next.unit??''):reading(value):undefined;
     return {bounds:[min,max,step], position:usable?value:undefined,blocked,
       paint(input,preview){
         if(!preview){
           binding=resolved;currentProps=next;currentEnv=nextEnv;
           const manualIndex=autoSelected?Math.max(0,choices.findIndex(({choice})=>choice.value===lastManual)):undefined;
-          sync(next,manualIndex===undefined?caption:reading(manualIndex));
+          sync(next,autoSelected?automaticCaption:caption);
           if(automatic&&property){
             // Keep the manual setting in the view so automatic mode can display and restore it.
             if(usable&&nextEnv.device.online&&!nextEnv.busy)lastManual=property.value;
-            const to=manualIndex===undefined?next.automatic:choices[manualIndex]?.choice.value;
-            automatic.update({
-              ...switchState,
-              checked:usable||autoSelected?autoSelected:undefined,
-              blocked:(!usable&&!autoSelected)||to===undefined||!!reason||!!next.locked,
-              change:()=>{if(to!==undefined)nextEnv.write(property,to);},
-            });
+            const destination=separateAutomatic&&!autoSelected?automaticProperty:property;
+            const to=separateAutomatic&&autoSelected ? (usable?value:autoOutsideManualRange?lastManual??min:undefined)
+              : manualIndex===undefined?next.automatic:choices[manualIndex]?.choice.value;
+            const automaticReason=separateAutomatic?reasonFor({...next,property:destination},nextEnv):reason;
+            automatic.disabled=(!separateAutomatic&&!usable&&!autoSelected)||to===undefined||
+              !isReadableValue(destination)||!!automaticReason||!!next.locked;
+            automatic.setAttribute('aria-pressed',String(autoSelected));
+            automaticChange=()=>{if(destination&&to!==undefined)nextEnv.write(destination,to);};
           }
           input.setAttribute('aria-label',illumination?'照明亮度':next.label);
           if(property)input.id='slider-'+property.siid+'-'+property.piid;
@@ -239,9 +271,9 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
             if(stepper)stepper.buttons[index].disabled=blocked||atLimit;
           }
         }
-        if(!usable){
+        if(!usable&&!(autoOutsideManualRange&&preview)){
           setRangeReadout(slider);
-          if(autoSelected)slider.setAttribute('aria-valuetext',switchState.label);
+          if(autoSelected)slider.setAttribute('aria-valuetext',automaticCaption);
           slider.style.removeProperty('--fill');
           if(roundTrack)track.style.removeProperty('--round-slider-progress');
           stepper?.setFill(0);
@@ -250,8 +282,9 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
         const position=Number(input.value),displayed=preview?position:next.liveReadout??position;
         if(output)output.textContent=text(position);
         if(next.previewLabel)heading.setTitle(preview||next.style==='stepper'&&property?.pending?next.previewLabel:next.label);
-        if(next.style!=='temperature')heading.setValue(reading(displayed));
+        if(next.style!=='temperature'||next.rangeLabels)heading.setValue(autoSelected&&!preview?automaticCaption:reading(displayed));
         setRangeReadout(input,text(displayed));
+        if(autoSelected)slider.setAttribute('aria-valuetext',automaticCaption);
         const progress=Math.max(0,Math.min(1,(displayed-min)/(max-min)));
         const percent=progress*100;
         if(roundTrack)track.style.setProperty('--round-slider-progress',String(progress));
@@ -275,7 +308,12 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
   const handle=mountRange(root,slider,rangeState(props,env));
   if(props.theme==='curtain')root.append(curtainSliderSurface(slider,handle.gesture.allowed,props.curtainOpening));
   else if(props.theme==='brightness')root.append(brightnessSurface(slider,props.brightnessTone,props.endpoints));
-  else if(!temperature)root.append(track);
+  else if(automatic&&props.automaticProperty&&initial.range){
+    const [min,max]=initial.range;
+    track.append(element('span','slider-fan-bound slider-fan-bound-min',initial.text(min)),
+      element('span','slider-fan-bound slider-fan-bound-max',initial.text(max)));
+    root.append(element('div','slider-fan-adjustment',track,automatic));
+  }else if(!temperature)root.append(track);
   props.attachTrack?.(root,slider);
   type Settings={props:SliderProps;env:ControlEnvironment};
   return registerComponent({
@@ -285,7 +323,91 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
       next.props.attachTrack?.(root,slider);
     },
     destroy:handle.destroy,
-  },JSON.stringify(['slider',initial.property.siid,initial.property.piid,className,props.label,props.discrete,props.curtainOpening,props.brightnessTone,props.endpoints,roundTrack,!!automatic]),{props,env});
+  },JSON.stringify(['slider',initial.property.siid,initial.property.piid,className,props.label,props.discrete,props.curtainOpening,props.brightnessTone,props.endpoints,props.rangeLabels,roundTrack,!!automatic,props.automaticProperty?.piid]),{props,env});
+}
+
+function renderSwitch(props: SwitchProps, env: ControlEnvironment): HTMLElement {
+  const read = (next: SwitchProps): boolean | undefined => {
+    if (!isReadableValue(next.property)) return undefined;
+    if (next.state) return next.state(next.property);
+    if (!next.values) return booleanValue(next.property);
+    const value = JSON.stringify(next.property.value);
+    if (value === JSON.stringify(next.values[0])) return false;
+    if (value === JSON.stringify(next.values[1])) return true;
+    return undefined;
+  };
+  const written = (next: SwitchProps, checked: boolean): Json =>
+    next.writeValue?.(checked) ?? (next.values ? next.values[checked ? 1 : 0] : checked);
+  if (props.appearance === 'tile') {
+    const settings = (next: SwitchProps, nextEnv: ControlEnvironment) => {
+      const checked = read(next);
+      return { property: next.property, checked, current: null, options: [{
+        label: next.label,
+        graphic: next.glyph ? icon(next.glyph) : undefined,
+        selected: checked,
+        focusKey: next.property ? `switch-${next.property.siid}-${next.property.piid}` : undefined,
+        press: checked === undefined || reasonFor(next, nextEnv) || next.locked || !next.property ? undefined
+          : () => nextEnv.write(next.property!, written(next, !checked)),
+      }] };
+    };
+    const next = settings(props, env);
+    const handle = mountModeCard(props.label, next);
+    // 由外层功能卡提供标题，选项保留共享模式卡的几何与交互。
+    handle.root.querySelector('.control-heading')?.remove();
+    handle.root.classList.add('air-conditioner-feature-tile');
+    const update = (state: typeof next) => {
+      handle.update(state);
+      const toggle = handle.root.querySelector<HTMLButtonElement>('.air-choice')!;
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-checked', String(state.checked === true));
+      toggle.removeAttribute('aria-pressed');
+      bound(toggle, 'Switch', state.property);
+    };
+    update(next);
+    return registerComponent({ root: handle.root, update },
+      JSON.stringify(['switch-tile', props.property?.siid, props.property?.piid, props.label, props.glyph, props.values, !!props.state]), next);
+  }
+  const content = element('span', 'air-conditioner-switch-copy',
+    props.glyph ? icon(props.glyph) : null, element('span', '', props.label));
+  let currentProps = props;
+  let currentEnv = env;
+  const handle = inlineSwitch({
+    label: props.label,
+    checked: read(props),
+    blocked: true,
+    focusKey: props.property ? `switch-${props.property.siid}-${props.property.piid}` : undefined,
+    change: checked => {
+      const property = currentProps.property;
+      if (!property || read(currentProps) === undefined) return;
+      currentEnv.write(property, written(currentProps, checked));
+    },
+  }, {
+    className: `air-conditioner-feature-switch air-conditioner-feature-switch-${props.appearance ?? 'row'}`,
+    trackClass: 'ui-switch-track air-conditioner-switch-track',
+    content,
+  });
+  const update = (next: SwitchProps, nextEnv: ControlEnvironment) => {
+    currentProps = next;
+    currentEnv = nextEnv;
+    const state = read(next);
+    handle.update({
+      label: next.label,
+      checked: state,
+      blocked: state === undefined || !!reasonFor(next, nextEnv) || !!next.locked,
+      focusKey: next.property ? `switch-${next.property.siid}-${next.property.piid}` : undefined,
+      change: checked => {
+        const property = currentProps.property;
+        if (!property || read(currentProps) === undefined) return;
+        currentEnv.write(property, written(currentProps, checked));
+      },
+    });
+    bound(handle.root, 'Switch', next.property);
+  };
+  update(props, env);
+  return registerComponent({
+    root: handle.root,
+    update(next) { update(next.props, next.env); },
+  }, JSON.stringify(['switch', props.property?.siid, props.property?.piid, props.label, props.appearance, props.values, !!props.state]), { props, env });
 }
 
 function renderSelector(props: SelectorProps, env: ControlEnvironment): HTMLElement {
@@ -363,6 +485,7 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
     case 'Power': return renderPower(node.props, env);
     case 'Slider': return renderSlider(node.props, env);
     case 'Selector': return renderSelector(node.props, env);
+    case 'Switch': return renderSwitch(node.props, env);
     case 'Status': {
       const { property, label, correction, precision, style } = node.props;
       const unit = correction?.symbol ?? node.props.unit;

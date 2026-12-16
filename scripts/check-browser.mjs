@@ -17,6 +17,7 @@ import {pages,connect} from './perf/cdp.mjs';
 const filters=new Set((process.env.MIJIA_BROWSER_SCRIPTS??'').split(',').filter(Boolean));
 const entries=[
  ['scripts/check-production-ui.mjs',path.join(out,'production-ui.json'),path.join(out,'production-ui.json')],
+ ['scripts/check-air-conditioner.mjs',path.join(out,'air-conditioner.json'),path.join(out,'air-conditioner.json')],
  ['scripts/check-compat-media.mjs',path.join(out,'compat-media-browser.json'),path.join(out,'compat-media-browser.json')],
  ['scripts/check-monitor-catalog.mjs',path.join(out,'monitor-catalog-browser.json'),path.join(out,'monitor-catalog-browser.json')],
  ['scripts/check-assistant.mjs','.tools/assistant-browser-results.json'],

@@ -133,7 +133,14 @@ try{
  check('a late large template moves its existing title without jumping or restarting on readback',close(header.before,header.inserted)&&header.inserted>header.mid&&header.mid>header.end&&header.stable);
  const small=await c.evaluate(`new Promise(resolve=>{const frames=[],fixture=window.cardFixture;fixture.setSize('f','small',true);const at=performance.now();function tick(){const card=fixture.snapshot().cards.find(c=>c.id==='f');frames.push({ms:performance.now()-at,font:card.font,art:card.art});if(performance.now()-at<340)requestAnimationFrame(tick);else resolve(frames);}requestAnimationFrame(tick);})`);
  const monotonic=key=>{const direction=Math.sign(small.at(-1)[key]-small[0][key]);return small.every((v,i)=>!i||direction*(v[key]-small[i-1][key])>=-.05);};check('small-size title and artwork transitions are monotonic',monotonic('font')&&monotonic('art'));
- await c.evaluate("window.cardFixture.setSize('f','medium',true)");await delay(70);const reversing=(await state()).cards[5];await c.evaluate("window.cardFixture.setSize('f','small',true)");const resumed=(await state()).cards[5];check('reverse resize starts from the currently displayed font and image',Math.abs(resumed.font-reversing.font)<1&&Math.abs(resumed.art-reversing.art)<2);
+ await c.evaluate("window.cardFixture.setSize('f','medium',true)");await delay(70);
+ const [reversing,resumed]=await c.evaluate(`(()=>{
+  const current=()=>cardFixture.snapshot().cards.find(card=>card.id==='f');
+  const before=current();
+  cardFixture.setSize('f','small',true);
+  return [before,current()];
+ })()`);
+ check('reverse resize starts from the currently displayed font and image',Math.abs(resumed.font-reversing.font)<1&&Math.abs(resumed.art-reversing.art)<2);
  await c.evaluate(`(()=>{
   cardFixture.setSize('f','medium',true);
   const card=document.querySelector('[data-device-id=f]');

@@ -91,6 +91,7 @@ export interface SwitchGroupResult {readback?:boolean;homeId:string;requestId:st
 
 export interface Property {
   pending?:'sending'|'uncertain';
+  pendingRevision?: number;
   siid: number;
   piid: number;
   name: string;

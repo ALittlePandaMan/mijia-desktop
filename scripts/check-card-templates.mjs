@@ -149,7 +149,15 @@ try{
  check('insufficient space falls back as a whole instead of clipping buttons',await c.evaluate('!document.querySelector("[data-device-id=c]").classList.contains("has-card-template")&&document.querySelector("[data-device-id=c] .card-template-controls").hidden'));
  await load(false);
  await c.evaluate('window.templateFixture.detail("climate")');
- const adjustmentPadding=await c.evaluate('getComputedStyle(document.querySelector("#template-detail .air-temperature-card")).padding');
+ const adjustmentPadding=await c.evaluate(`(()=>{
+   const controls=document.querySelector('#template-detail .air-temperature-controls');
+   const card=controls.closest('.air-conditioner-adjustment-card');
+   const outer=card.getBoundingClientRect(),inner=controls.getBoundingClientRect();
+   const style=getComputedStyle(card),zoom=card.currentCSSZoom??outer.width/card.offsetWidth;
+   return Math.abs(inner.left-outer.left-parseFloat(style.paddingLeft)*zoom)<=1&&
+     Math.abs(outer.right-inner.right-parseFloat(style.paddingRight)*zoom)<=1?style.padding:null;
+ })()`);
+ check('温度控件与组合卡的左右内边距一致',!!adjustmentPadding);
  check('temperature detail and large card use the same circular controls and track',await c.evaluate('(()=>{const d=document.querySelector("#template-detail .air-temperature-controls"),c=document.querySelector("[data-device-id=b] .air-temperature-controls");return [d,c].every(control=>control.querySelectorAll(".air-temperature-step").length===2&&control.querySelector("input.air-temperature-slider")&&getComputedStyle(control.querySelector("button")).borderRadius==="50%")})()'));
  check('air-conditioner temperature, mode and fan speed use the common blue selection',await c.evaluate('(()=>{const n=document.querySelector("#template-detail");return getComputedStyle(n.querySelector(".air-temperature-slider")).backgroundImage.includes("rgb(85, 142, 255)")&&[...n.querySelectorAll(".air-choice.selected .air-choice-symbol")].length===2&&[...n.querySelectorAll(".air-choice.selected .air-choice-symbol")].every(b=>getComputedStyle(b).backgroundColor==="rgb(85, 142, 255)")&&n.textContent.includes("风速|低速")})()'));
  check('detail and large-card captions share mode text colors at their respective sizes',await c.evaluate(`(()=>{
