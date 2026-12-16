@@ -31,6 +31,11 @@ try{
    click('[data-focus-key=device-feedback]');
  })()`);
  await until(client,"document.querySelectorAll('.fb-device').length===9");
+ const titleStyle=await test(`['.fb-header h2','.fb-picker > .fb-row > h3'].map(selector=>{
+  const style=getComputedStyle(one(selector));
+  return [style.fontSize,style.fontWeight,style.lineHeight];
+ })`);
+ assert.deepEqual(titleStyle[1],titleStyle[0],'The device list and dialog titles use the same typography');
  const geometry="(()=>{const r=one('.feedback-dialog').getBoundingClientRect();return [r.width,r.height,r.top]})()";
  assert.deepEqual(await test(geometry),[800,714,63]);
  await screen('choose');
@@ -45,8 +50,24 @@ try{
   if(width===599||width===600)await screen('choose-'+width);
  }
  await size(1050);
- await test("click('.fb-row .dropdown-select')");
+ const roomButton='.fb-picker .dropdown-select';
+ const roomBackground=()=>test(`getComputedStyle(one('${roomButton}')).backgroundColor`);
+ const restingBackground=await roomBackground();
+ const roomPoint=await test(`(()=>{
+  const r=one('${roomButton}').getBoundingClientRect();
+  return {x:r.x+r.width/2,y:r.y+r.height/2};
+ })()`);
+ await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',...roomPoint});
+ assert.ok(await test(`one('${roomButton}').matches(':hover')`));
+ await delay(180);
+ assert.equal(await roomBackground(),restingBackground,'Hover keeps the room button background');
+ await client.call('Input.dispatchMouseEvent',{type:'mousePressed',...roomPoint,button:'left',buttons:1,clickCount:1});
+ await delay(180);
+ assert.equal(await roomBackground(),restingBackground,'Pressing keeps the room button background');
+ await client.call('Input.dispatchMouseEvent',{type:'mouseReleased',...roomPoint,button:'left',buttons:0,clickCount:1});
  await until(client,"!!one('.dropdown-popup')");
+ await delay(180);
+ assert.equal(await roomBackground(),restingBackground,'Opening keeps the room button background');
  await test("click('.dropdown-popup .dropdown-item:nth-child(2)')");
  assert.equal(await test("document.querySelectorAll('.fb-device').length"),3);
  await test("type('.fb-search input','未找到')");
