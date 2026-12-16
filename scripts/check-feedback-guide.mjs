@@ -139,7 +139,10 @@ try {
     }
     await evaluate('window.oldFixture = true');
     await browser.call('Page.navigate', { url: base + '?' + params + '&fixture=' + Math.random() });
-    await wait('!window.oldFixture&&window.guideCalls?.includes("session")');
+    await wait('!window.oldFixture&&window.guideCalls?.includes("session")').catch(async error => {
+      const details = await evaluate('JSON.stringify({errors:window.fixtureErrors,calls:window.guideCalls,text:document.body?.innerText.slice(0,700)})');
+      throw Error('App did not start: ' + details, { cause: error });
+    });
   }
   const resize = (width, height, deviceScaleFactor = 1) => browser.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
   const noGuide = async () => {
