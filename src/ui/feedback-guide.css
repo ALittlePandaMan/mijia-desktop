@@ -69,8 +69,8 @@ body #app button[aria-describedby~="feedback-guide-description"]:focus-visible {
   justify-content: center;
   align-items: center;
   gap: 12px;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 18px;
+  line-height: 24px;
   font-variant-numeric: tabular-nums;
   opacity: .86;
 }
