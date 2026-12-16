@@ -6,7 +6,6 @@ import {deviceArtwork} from './device-artwork';
 import {deviceDetailHeader} from './device-loading';
 import {element} from './dom';
 import {productHeader} from './product-header';
-import './category-page.css';
 import './charging-station.css';
 
 export function isChargingStation(device:Device,panel?:DevicePanel) {
@@ -22,7 +21,7 @@ function powerCard(label:string,watts:number|null,className:string) {
 }
 
 export function chargingStationPage(device:Device,panel:DevicePanel|undefined,back:()=>void) {
-  const product=productHeader(deviceArtwork(device,'',3,true),device.name,'category-product');
+  const product=productHeader(deviceArtwork(device,'',3,true),device.name,'charging-product');
   // 4:4,7,9,11 are opaque port-info words. Only 4:16 is a documented watt value.
   const grid=cardStack('charging-ports',
     powerCard('总功率',chargingStationPower(device,panel),'charging-total'),

@@ -438,9 +438,10 @@ async function homeSelection(checks){
   `(()=>{const [a,b,c,d]=[...document.querySelectorAll('.charging-port')].map(card=>card.getBoundingClientRect());
     const rect=selector=>document.querySelector(selector).getBoundingClientRect();
     const body=rect('.page-charging-station .device-page-scroll'),row=rect('.charging-total');
-    const product=rect('.page-charging-station .category-product'),art=rect('.page-charging-station .device-artwork');
-    return Math.abs(art.left+art.width/2-body.left-body.width/2)<1&&Math.abs(product.top-body.top)<1&&
-      product.bottom<row.top&&row.bottom<a.top&&Math.abs(row.left-a.left)<1&&Math.abs(row.right-b.right)<1&&
+    const product=rect('.page-charging-station .product-header'),art=rect('.page-charging-station .device-artwork');
+    return Math.abs(product.top-body.top)<1&&art.left>=body.left&&art.right<=body.right&&
+      art.bottom<=rect('.page-charging-station .product-header h1').top&&
+      product.bottom<=row.top&&row.bottom<a.top&&Math.abs(row.left-a.left)<1&&Math.abs(row.right-b.right)<1&&
       body.bottom>d.bottom&&body.bottom-d.bottom<=28&&
       a.top===b.top&&c.top===d.top&&a.left===c.left&&b.left===d.left&&
       a.right<b.left&&a.bottom<c.top&&Math.abs(a.width-b.width)<1&&d.right<=innerWidth;})()`);
