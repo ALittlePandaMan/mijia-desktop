@@ -6,6 +6,7 @@ export const settingsCategories=[
  {id:'display',title:'显示与排列',home:true},
  {id:'desktop',title:'桌面卡片',home:false},
  {id:'monitor',title:'监控设置',home:false},
+ {id:'network',title:'网络',home:false},
  {id:'mcp',title:'MCP',home:false},
  {id:'plugins',title:'插件',home:false},
  {id:'hidden',title:'隐藏页面',home:true},

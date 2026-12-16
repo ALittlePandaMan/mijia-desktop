@@ -51,7 +51,7 @@ import {nativeFullscreen} from './desktop-fullscreen';
 export {cameraPageEligible} from './camera-eligibility';
 import type {CameraCardHandoff} from './ui/camera-card';
 
-export interface CameraPageData{panel?:DevicePanel;loading?:boolean;cached?:boolean;busy?:boolean;error?:string;power?:(property:Property,value:boolean)=>Promise<void>;handoff?:CameraCardHandoff}
+export interface CameraPageData{takeGesture?:()=>boolean;panel?:DevicePanel;loading?:boolean;cached?:boolean;busy?:boolean;error?:string;power?:(property:Property,value:boolean)=>Promise<void>;handoff?:CameraCardHandoff}
 export interface CameraFrameNotice{lensId:number;count:number}
 type CameraView='live'|'playback'|'care';
 /** One owner keeps video, overlays and audio alive across state polling. */
@@ -533,7 +533,8 @@ export class CameraPlayer{
   if(!this.source.monitor&&!isCloudDoorbell(this.model))queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))this.activatePower(true);});
   this.updateButtons();
   const guard=import.meta.env.DEV?(window as Window&{__MIJIA_UI_TEST_GUARD?:{allowCameraAutoplay?:boolean}}).__MIJIA_UI_TEST_GUARD:undefined;
-  if(!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start();});}
+  const gesture=!data.loading&&!!data.takeGesture?.()&&!this.source.monitor&&!data.handoff;
+  if(!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start(true,false,gesture);});}
   return this.stage;
  }
  private powerProperty():Property|undefined{return isCloudDoorbell(this.model)?undefined:capabilityProperty(this.data.panel,'camera-control.on');}
@@ -797,7 +798,7 @@ export class CameraPlayer{
  private canRetryStream():boolean{
   return this.stage.isConnected&&!this.backgrounded&&this.browserView==='live'&&this.online&&this.powerValue()!==false;
  }
- private async start(allowRenewal=true,manual=false):Promise<void>{
+ private async start(allowRenewal=true,manual=false,singleWake=manual):Promise<void>{
   const requested=this.context;
   if(!requested||this.busy||!this.online||this.backgrounded||this.powerValue()===false)return;
   if(this.stopping){
@@ -843,7 +844,7 @@ export class CameraPlayer{
    if(epoch!==this.epoch||!sameContext(context,this.context))return;
    const quality=features?.qualities.some(q=>q.id===this.quality)?this.quality:'auto';
    const request=this.source.monitor?undefined:crypto.randomUUID();this.openingRequest=request;
-   const opening=this.source.startCamera(context,quality,manual,request);this.starting=opening;const session=await opening;
+   const opening=this.source.startCamera(context,quality,manual,request,singleWake);this.starting=opening;const session=await opening;
    if(this.starting===opening)this.starting=undefined;
    if(this.openingRequest===request)this.openingRequest=undefined;
    if(epoch!==this.epoch){if(!this.stopping)void this.source.stopCamera(context,session).catch(()=>{});return;}this.session=session;this.updateButtons();

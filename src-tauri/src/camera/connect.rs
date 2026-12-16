@@ -11,7 +11,7 @@ fn connection_failure(mut error: AppError, protocol: u8) -> AppError {
     if let Some(diagnostic) = &mut error.camera_diagnostic {
         diagnostic.protocol_id = Some(protocol);
     } else {
-        error.camera_diagnostic = Some(CameraDiagnostic {
+        error.camera_diagnostic = Some(CameraDiagnostic { battery_wake: None,
             stage: CameraStage::Transport,
             initial_vendor: None,
             business_code: None,

@@ -24,7 +24,7 @@ type PropertyReadFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Value>>> + 
 
 pub struct Cloud {
     pub credentials: Credentials,
-    client: Client,
+    client: crate::network::Pool,
     artwork: tokio::sync::Mutex<HashMap<String, (u64, Option<String>)>>,
     device_artwork: tokio::sync::Mutex<crate::device_artwork::Catalog>,
     profile: tokio::sync::Mutex<Option<AccountProfile>>,
@@ -178,9 +178,8 @@ impl Cloud {
         *cached = Some(profile.clone());
         Ok(profile)
     }
-    pub fn new(credentials: Credentials) -> Result<Self> {
-        credentials.validate()?;
-        let client = Client::builder()
+    fn http(&self)->Result<Client>{
+        self.client.get(|builder|builder
             .user_agent(USER_AGENT)
             // Mutations are tracked and independently confirmed by AppState.
             // Never let transport policy replay them outside that state machine.
@@ -189,7 +188,11 @@ impl Cloud {
             .timeout(Duration::from_secs(35))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(AppError::network)?;
+            .map_err(AppError::network))
+    }
+    pub fn new(credentials: Credentials) -> Result<Self> {
+        credentials.validate()?;
+        let client = crate::network::Pool::default();
         Ok(Self {
             credentials,
             client,
@@ -374,7 +377,7 @@ impl Cloud {
             self.credentials.service_token
         );
         let response = self
-            .client
+            .http()?
             .get(format!("https://{host}{path}"))
             .query(&fields)
             .header(reqwest::header::COOKIE, cookie)
@@ -405,7 +408,7 @@ impl Cloud {
             key,
         )?;
         let response = self
-            .client
+            .http()?
             .get(url)
             .header("Accept-Encoding", "identity")
             .send()
@@ -527,7 +530,7 @@ impl Cloud {
         )?;
         let cookie = format!("userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}; locale=zh_CN; timezone=GMT%2B08%3A00; is_daylight=0; dst_offset=0; channel=MI_APP_STORE; deviceId={}", self.credentials.user_id,self.credentials.c_user_id, self.credentials.service_token, self.credentials.service_token, self.credentials.device_id);
         let request = self
-            .client
+            .http()?
             .request(
                 method.clone(),
                 format!("https://{host}{}{path}", if camera { "" } else { "/app" }),

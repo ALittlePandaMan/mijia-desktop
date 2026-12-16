@@ -118,7 +118,7 @@ pub struct HomeCardRepository {
     reading_flight: Mutex<()>,
     invalidated_readings: Mutex<HashSet<String>>,
     display_plans: Mutex<HashMap<String, CachedDisplayPlan>>,
-    client: std::sync::OnceLock<reqwest::Client>,
+    client: crate::network::Pool,
     config: Mutex<Option<Arc<ConfigBundle>>>,
     config_flight: Mutex<()>,
     config_retry_after: Mutex<Option<std::time::Instant>>,
@@ -151,25 +151,20 @@ impl HomeCardRepository {
             reading_flight: Mutex::new(()),
             invalidated_readings: Default::default(),
             display_plans: Default::default(),
-            client: std::sync::OnceLock::new(),
+            client: Default::default(),
             config: Mutex::new(config),
             config_flight: Mutex::new(()),
             config_retry_after: Default::default(),
             cache_path,
         })
     }
-    fn client(&self) -> Result<&reqwest::Client> {
-        if let Some(client) = self.client.get() {
-            return Ok(client);
-        }
-        let built = reqwest::Client::builder()
+    fn client(&self) -> Result<reqwest::Client> {
+        self.client.get(|builder| builder
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(AppError::network)?;
-        let _ = self.client.set(built);
-        Ok(self.client.get().unwrap())
+            .map_err(AppError::network))
     }
     async fn fetch_config(&self, name: &str, version: &str, lang: &str) -> Result<Value> {
         // AppConfigHelper.OooO00o: this is an unsigned public GET, not Cloud RC4.
@@ -849,6 +844,9 @@ async fn compile_device(
     {
         return Ok(None);
     }
+    if crate::capabilities::climate_partner(&device.model,device.spec_type.as_deref()) {
+        return compile_panel(config,device,&specs.panel(device).await?);
+    }
     // p49.OooO0oO gives exact legacy model profiles priority. Its RPC methods
     // are not compatible with MIoT set_property; do not synthesize a substitute.
     if config
@@ -922,6 +920,24 @@ fn compile_panel(
     let Some(urn) = panel.spec_type.as_deref() else {
         return Ok(None);
     };
+    if device.model=="njcuk.enstor.ap01" || urn_name(urn)==Some("kettle") { return Ok(None); }
+    if crate::capabilities::climate_partner(&device.model,Some(urn)) {
+        if device.model!=panel.model || device.did!=panel.did || panel.route_did.is_some()
+            || device.split_route.is_some() || device.spec_type.as_deref().is_some_and(|v| v!=urn) {
+            return Ok(None);
+        }
+        let mut targets=panel.services.iter().filter(|s|s.name=="air-conditioner")
+            .flat_map(|s| s.properties.iter().filter(move |p|p.siid==s.siid && p.name=="on"));
+        let Some(on)=targets.next() else {return Ok(None)};
+        if targets.next().is_some() || on.format!="bool" || on.unsupported_reason.is_some()
+            || !on.access.iter().any(|v|v=="read") || !on.access.iter().any(|v|v=="write")
+            || device.control_service_id.is_some_and(|id|id!=on.siid)
+            || !crate::capabilities::property_write_allowed(panel,on.siid,on.piid) {
+            return Ok(None);
+        }
+        return Ok(Some(CardPlan {device:device.clone(),kind:"power",card_type:1,primary:on.clone(),
+            target:on.clone(),operations:vec![],dependencies:vec![],unresolved_dependency:false,urn:urn.into()}));
+    }
     let entry = urn_name(urn).and_then(|name| category_entry(config, name));
     if entry.is_some_and(|entry| contains_urn(&entry["disable_type"], urn)) {
         return Ok(None);

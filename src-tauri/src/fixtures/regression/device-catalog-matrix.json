@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-12T04:55:35.605Z",
+  "generatedAt": "2026-12-16T10:53:20.491Z",
   "passed": true,
   "verificationScope": "Public real model structure and daily capability binding only; no physical device claims.",
-  "policySha256": "88aace9f0dbef9da20dddb565e59f5e5a210f2122a9c21500953cf1df9abc0d1",
+  "policySha256": "b0ee47dce400bea8bfd4f59251209e724881697f397860b888a57f7ab9fece6a",
   "resolverSha256": "06a23c6c21325262f53b4f31c386a76922dbdf5e5bdc3a9a6141484f29bfd284",
   "models": 303,
   "categories": [

@@ -88,7 +88,7 @@ struct Envelope {
     value: Value,
 }
 struct Inner {
-    client: std::sync::OnceLock<Client>,
+    client: crate::network::Pool,
     base: String,
     directory: Option<PathBuf>,
     memory: Mutex<HashMap<String, Entry>>,
@@ -96,17 +96,12 @@ struct Inner {
     failures: Mutex<HashMap<String, (u64, AppError)>>,
 }
 impl Inner {
-    fn client(&self) -> Result<&Client> {
-        if let Some(client) = self.client.get() {
-            return Ok(client);
-        }
-        let built = Client::builder()
+    fn client(&self) -> Result<Client> {
+        self.client.get(|builder| builder
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(AppError::network)?;
-        let _ = self.client.set(built);
-        Ok(self.client.get().unwrap())
+            .map_err(AppError::network))
     }
 }
 #[derive(Clone)]
@@ -136,7 +131,7 @@ impl MetadataCache {
     fn configured(base: String, directory: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
-                client: std::sync::OnceLock::new(),
+                client: Default::default(),
                 base,
                 directory,
                 memory: Mutex::new(HashMap::new()),

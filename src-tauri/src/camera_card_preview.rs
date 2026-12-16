@@ -333,6 +333,7 @@ pub(crate) async fn camera_card_preview_open(
                 Some(quality.clone()),
                 camera::power::PlaybackIntent {
                     manual: manual.unwrap_or(false),
+                    single_wake: manual.unwrap_or(false),
                 },
                 Arc::new(AtomicBool::new(false)),
             )

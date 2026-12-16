@@ -128,7 +128,7 @@ export const api = {
   cameraMicrophone:(c:DeviceContext,sessionId:string,packet:string)=>call<void>('camera_microphone',{...c,sessionId,packet}),
   cameraScreenshot:(c:DeviceContext,sessionId:string,png:string)=>call<import('./camera-types').SavedCameraMedia|null>('camera_screenshot',{...c,sessionId,png}),
   cameraMediaFolder:(c:DeviceContext,exportId:string)=>call<void>('camera_media_folder',{...c,exportId}),
-  startCamera:(c:DeviceContext,quality?:string,manual=false,requestId?:string)=>call<string>('start_camera',{...c,quality,manual,requestId}),
+  startCamera:(c:DeviceContext,quality?:string,manual=false,requestId?:string,singleWake=false)=>call<string>('start_camera',{...c,quality,manual,requestId,singleWake}),
   readCamera:(c:DeviceContext,sessionId:string)=>call<import('./camera-types').CameraEvent[]>('read_camera',{...c,sessionId}),
   stopCamera:(c:DeviceContext,sessionId:string)=>call<void>('stop_camera',{...c,sessionId}),
   irRemote:(c:DeviceContext)=>call<import('./ir-remote').IrReport>('ir_remote',{...c}),

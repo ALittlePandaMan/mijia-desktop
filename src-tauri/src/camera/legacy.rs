@@ -329,7 +329,7 @@ mod tests {
             panel,
             None,
             &reading,
-            PlaybackIntent { manual: true },
+            PlaybackIntent { manual: true, single_wake:true },
             gate.clone(),
             gate.revision().unwrap(),
             current,

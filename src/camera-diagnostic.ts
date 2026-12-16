@@ -106,6 +106,8 @@ export function parseCameraDiagnostic(value:unknown):CameraDiagnostic|undefined 
  if(typeof stage!=='string'||!Object.hasOwn(labels,stage))return;
  const result:CameraDiagnostic={stage:stage as CameraDiagnostic['stage']};
  if(typeof businessCode==='number'&&Number.isSafeInteger(businessCode)&&businessCode!==0)result.businessCode=businessCode;
+ const wake=(value as Record<string,unknown>).batteryWake;
+ if(wake==='profile'||wake==='submitted'||wake==='acknowledged'||wake==='renegotiated')result.batteryWake=wake;
  const vendor=positiveByte(protocolId);
  if(vendor!==undefined&&(stage==='negotiation'||stage==='transport'||stage==='mediaPacket'||stage.startsWith('cloud')&&vendor===1))result.protocolId=vendor;
  const mode=legacyMode(rawMode);
@@ -294,7 +296,8 @@ export async function cameraReport(identity:CameraReportIdentity,sample:CameraRe
   const signature=await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify([name,id])));
   identities[name]=Array.from(new Uint8Array(signature).slice(0,16),item=>item.toString(16).padStart(2,'0')).join('');
  }
- return {...report,identities};
+ const phase=parseCameraDiagnostic(sample.error?.cameraPriorDiagnostic)?.batteryWake??parseCameraDiagnostic(sample.error?.cameraDiagnostic)?.batteryWake;
+ return {...report,identities,...(phase?{battery_wake:{phase,submitted:phase!=='profile',acknowledged:phase==='acknowledged'||phase==='renegotiated',renegotiated:phase==='renegotiated'}}:{})};
 }
 
 // This projection never needs identity input or a clipboard document.

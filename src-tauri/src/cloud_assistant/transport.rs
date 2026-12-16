@@ -93,26 +93,22 @@ pub trait Wire: Send + Sync {
     ) -> Io<'a, ()>;
 }
 pub struct Http {
-    client: std::sync::OnceLock<Client>,
+    client: crate::network::Pool,
 }
 impl Http {
     pub fn new() -> Result<Self> {
         Ok(Self {
-            client: std::sync::OnceLock::new(),
+            client: Default::default(),
         })
     }
-    fn client(&self) -> Result<&Client> {
-        if let Some(client) = self.client.get() {
-            return Ok(client);
-        }
-        let built = Client::builder()
+    fn client(&self) -> Result<Client> {
+        self.client.get(|builder| builder
+            .retry(reqwest::retry::never())
             .user_agent(protocol::USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
-            .map_err(|_| error("assistantNetwork"))?;
-        let _ = self.client.set(built);
-        Ok(self.client.get().unwrap())
+            .map_err(|_| error("assistantNetwork")))
     }
     async fn request(
         &self,

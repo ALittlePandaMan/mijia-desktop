@@ -98,7 +98,15 @@ pub(crate) enum PrivacyState {
 
 
 #[derive(Default)]
-pub(crate) struct PrivacyGate(std::sync::Mutex<GateState>);
+pub(crate) struct PrivacyGate(std::sync::Mutex<GateState>, pub(super) tokio::sync::Mutex<Option<WakeAttempt>>);
+
+pub(super) struct WakeAttempt {
+    pub home:String,
+    pub model:String,
+    pub revision:u64,
+    pub when:std::time::Instant,
+    pub acknowledged:bool,
+}
 
 #[derive(Default)]
 struct GateState {
@@ -164,6 +172,7 @@ fn blocked() -> AppError {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PlaybackIntent {
     pub(crate) manual: bool,
+    pub(crate) single_wake: bool,
 }
 
 pub(crate) struct Reading {
@@ -429,7 +438,7 @@ mod tests {
             if awake.is_none() {
                 let prior = reading.prior.as_ref();
                 assert_eq!(prior.unwrap().camera_diagnostic.as_ref().unwrap().business_code, Some(PROPERTY_TIMEOUT));
-                assert!(allow_playback(privacy, prior, PlaybackIntent { manual: true }).is_ok());
+                assert!(allow_playback(privacy, prior, PlaybackIntent { manual: true, single_wake:true }).is_ok());
                 assert!(allow_playback(privacy, prior, PlaybackIntent::default()).is_err());
             }
         }
@@ -464,7 +473,7 @@ mod tests {
         let reading = inspect(&cloud, &panel, false, true).await.unwrap();
         assert_eq!(reading.privacy, PrivacyState::Blocked);
         assert_eq!(reading.snapshot.awake, Some(true));
-        assert!(allow_playback(reading.privacy, None, PlaybackIntent { manual: true }).is_err());
+        assert!(allow_playback(reading.privacy, None, PlaybackIntent { manual: true, single_wake:true }).is_err());
     }
 
     #[test]
@@ -489,7 +498,7 @@ mod tests {
         let before = gate.revision().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         gate.watch(before, &stop).unwrap();
-        let manual = PlaybackIntent { manual: true };
+        let manual = PlaybackIntent { manual: true, single_wake:true };
         assert!(allow_playback(PrivacyState::Unknown, None, manual).is_ok());
         assert!(allow_playback(PrivacyState::Unknown, None, PlaybackIntent::default()).is_err());
 

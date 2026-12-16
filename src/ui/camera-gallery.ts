@@ -201,7 +201,7 @@ export class CameraGallery {
       if(!current())return;
       this.suspendCards(selected);
       handoff=prepare();
-      const detailStage=player.update(lease.context,item.member.device,{handoff});
+      const detailStage=player.update(lease.context,item.member.device,{handoff,takeGesture:()=>true});
       this.detail={player,item,selected,context:lease.context,handoff,release:lease.release};
       this.opening=undefined;
       stage.replaceWith(detailStage);

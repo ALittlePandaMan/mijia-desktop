@@ -78,6 +78,7 @@ const callbacks=new Map<number,(event:unknown)=>void>(),listeners=new Map<string
 const signal=(event:string,payload:unknown)=>{const id=listeners.get(event);if(id!==undefined)callbacks.get(id)?.({event,id,payload});};
 const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;};
 const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
+let route={mode:'system'};
 const invoke=async(command:string,args:any={})=>{
  calls.push({command,args:structuredClone(args)});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
@@ -267,6 +268,8 @@ const invoke=async(command:string,args:any={})=>{
    }
    throw Error('Mock denied plugin action: '+action.type);
   }
+  case'network_settings':return structuredClone(route);
+  case'save_network_settings':route=structuredClone(args.settings);return;
   case'application_settings':return structuredClone(storedData);
   case'start_app_update':return{...controller.data!.update,revision:controller.data!.update.revision+1,state:'downloading',downloadedBytes:1048576,totalBytes:2097152,message:'正在下载更新…'};
   case'change_application_settings':if(failSave){failSave=false;throw{message:'模拟保存失败'};}storedData.settings=structuredClone(args.value);if(typeof args.autostart==='boolean')storedData.autostart=args.autostart;return structuredClone(storedData);

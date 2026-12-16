@@ -3210,6 +3210,10 @@ impl AppState {
             return Err(AppError::new("unsupported", reason.clone(), false));
         }
         spec::validate_value(property, &value)?;
+        if crate::capabilities::category(schema.spec_type.as_deref()).as_deref()==Some("kettle") {
+            Box::pin(crate::kettle::preflight(&cloud,&schema,false)).await?;
+            self.inner.lock().await.check_control(&home_id,generation,&schema)?;
+        }
         if crate::bed::bed(&schema) {
             Box::pin(crate::bed::preflight(&cloud, &schema)).await?;
         }
@@ -3750,6 +3754,9 @@ impl AppState {
         }
         if crate::bed::bed(&panel) {
             Box::pin(crate::bed::preflight(&cloud, &panel)).await?;
+        }
+        if crate::capabilities::category(panel.spec_type.as_deref()).as_deref()==Some("kettle") {
+            Box::pin(crate::kettle::preflight(&cloud,&panel,true)).await?;
         }
         crate::cooking::validate_command(&panel, service, action, &inputs)?;
         if let Some(mode) = cooking_mode.as_ref() {

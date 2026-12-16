@@ -134,3 +134,7 @@
  --ui-checkbox-glyph:url('../assets/rounded-check.svg');--ui-checkbox-accent:var(--settings-control);
 }
 .settings-page .settings-monitor-device:hover .ui-checkbox:not(:disabled){border-color:var(--settings-control)}
+
+.settings-network .settings-row[hidden]{display:none}
+.settings-network .settings-number{width:320px;max-width:68%}
+.settings-network [role=status]{color:var(--settings-secondary)}

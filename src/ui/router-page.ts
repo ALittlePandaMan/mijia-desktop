@@ -37,6 +37,9 @@ export function routerPage(p:Props):HTMLElement {
    speeds.append(row);
  }
  hero.append(speeds);
+ const count=report?.connectedDeviceCount;
+ if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0&&count<=65535)
+   hero.append(element('p','router-features',`连接设备数 ${count}`));
  if(report?.wifi7)hero.append(element('p','router-features','Wi-Fi 7'));
  hero.append(networkIllustration());
  body.append(hero);

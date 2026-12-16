@@ -972,6 +972,7 @@
         "vacuum": [
           "start-sweep",
           "stop-sweeping",
+          "stop-and-gocharge",
           "pause-sweeping",
           "pause",
           "continue-sweep",

@@ -49,6 +49,14 @@ try{
  await client.evaluate('settingsFixture.controller.load(true)');
  await check('silent launch preference survives a settings reload',
   'document.querySelector("[data-focus-key=app-silent-autostart]").getAttribute("aria-checked")==="true"');
+ await client.evaluate("settingsFixture.select('network')");
+ await until(client,"document.querySelector('.settings-network .settings-select:enabled')?.value==='system'");
+ await click('network-mode');
+ await client.evaluate("[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes('自定义代理')).click()");
+ await client.evaluate("const proxy=document.querySelector('.settings-network input');proxy.value='https://127.0.0.1:9443';proxy.dispatchEvent(new Event('input'))");
+ await click('network-save');
+ await until(client,"document.querySelector('.settings-network [role=status]')?.textContent==='已保存'");
+ await check('custom proxy is stored by the settings IPC', "settingsFixture.calls.some(c=>c.command==='save_network_settings'&&c.args.settings.address==='https://127.0.0.1:9443')");
  await client.evaluate("settingsFixture.select('mcp')");
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");
  await check('MCP has three groups and actual selected household count',"document.querySelectorAll('.settings-mcp-layout>.settings-group,.settings-mcp-layout>.settings-mcp-families').length===3&&document.querySelector('.settings-mcp-family-heading').textContent.includes('已选择 2 / 3')");

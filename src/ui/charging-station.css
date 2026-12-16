@@ -1,0 +1,9 @@
+.charging-ports {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--device-gap);
+  padding-block-start:var(--device-edge);
+}
+.charging-port.native-card { padding:19px 15px 15px; font-size:var(--device-title-size); }
+.charging-port h3 { display:flex; align-items:center; gap:8px; margin:0 0 22px; font-size:var(--device-label-size); font-weight:500; }
+.charging-port-icon { width:19px; height:10px; border:2px solid currentColor; border-radius:10px; opacity:.7; }
+.charging-port:last-child .charging-port-icon { border-radius:2px; }
+.charging-port .reading-unit { color:var(--text-secondary); }

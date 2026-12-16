@@ -120,6 +120,7 @@ import {visibleSceneShortcuts,addSceneShortcuts,removeSceneShortcuts,type SceneS
 import {sceneShortcutPicker,updateSceneShortcutPicker} from './ui/scene-shortcut-picker';
 import type { DirectCommand, AppError, Device, DeviceContext, DevicePanel, Home, HomeSnapshot, Json, Property, QrView, Service, SessionView, SensorHistory } from './types';
 
+import {chargingStationPage,isChargingStation} from './ui/charging-station';
 import { button, element, emptyState } from './ui/dom';
 import {enter,leave} from './ui/motion';
 import { deviceLoading,deviceOpeningStage,deviceUnavailableStage } from './ui/device-loading';
@@ -287,6 +288,7 @@ export class App {
   private cameraCards=new Map<string,CameraCard>();
   private cameraGallery?:CameraGallery;
   private cameraHandoff?:CameraCardHandoff;
+  private cameraOpenGesture=false;
   private prepareOpeningCameraHandoff?:()=>CameraCardHandoff|undefined;
   private cameraCardsScheduled=false;
   private scheduleCameraCards():void {
@@ -3145,6 +3147,7 @@ export class App {
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
     this.clearPanel();
     this.prepareOpeningCameraHandoff=prepareHandoff;
+    this.cameraOpenGesture=cameraPageEligible(device);
     const context = { homeId: this.snapshot.homeId, generation: this.snapshot.generation, did: device.did };
     const epoch = this.panelEpoch;
     const readVersion=this.propertyOps.version;
@@ -3478,6 +3481,8 @@ export class App {
     if(this.openingDevice)return deviceOpeningStage(washer?.name??'设备',()=>this.closePanel());
     const panel=washer?matchingPanel(washer,this.panel):undefined;
     const appliance=washer&&applianceDetailCategory(washer,panel);
+    if(washer&&isChargingStation(washer,panel))
+      return this.withUiResourceMetadata(chargingStationPage(washer,()=>this.closePanel()));
     if(washer&&unavailableApplianceDetail(appliance,washer.model))
       return this.withUiResourceMetadata(deviceUnavailablePage(washer,()=>this.closePanel()));
     if(this.detailViewsFailed)
@@ -3575,7 +3580,7 @@ export class App {
     if(washer&&this.context&&cameraPageEligible(washer)){
       if(!this.cameraPlayer)return this.loadMediaDrawer('camera',washer);
       this.cameraPlayer.setWidgetFullscreen(this.widgetCameraFullscreen?()=>this.exitWidgetCameraFullscreen():undefined);
-      return this.withUiResourceMetadata(this.cameraPlayer.update({...this.context},washer,{panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
+      return this.withUiResourceMetadata(this.cameraPlayer.update({...this.context},washer,{takeGesture:()=>{const gesture=this.cameraOpenGesture;this.cameraOpenGesture=false;return gesture;},panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
     }
     const pinnedLayout=this.presentationRoute.choose(washer,this.panel);
     if(this.presentationRoute.changed){
@@ -3634,8 +3639,14 @@ export class App {
         return this.withUiResourceMetadata(element('div','device-stage',page));
       }
       const kitchenProps={device:washer,panel,back,artwork:()=>this.deviceArtwork(washer,'',3,true),control:(node:ControlNode)=>this.control(node,washer)};
-      if(appliance==='kettle'||appliance==='health-pot'||appliance==='teabar'||appliance==='water-dispenser'&&washer.model!==dispenserModel)
-        return this.withUiResourceMetadata(waterHeatingPage({...kitchenProps,category:appliance}));
+      if(appliance==='kettle'||appliance==='health-pot'||appliance==='teabar'||appliance==='water-dispenser'&&washer.model!==dispenserModel){
+        const context={...this.context},epoch=this.panelEpoch;
+        return this.withUiResourceMetadata(waterHeatingPage({...kitchenProps,category:appliance,
+          cancel:this.panelIsCached?undefined:action=>{
+            if(epoch===this.panelEpoch&&sameContext(context,this.context))
+              void this.submitDirectAction(context,epoch,{action,inputs:[]});
+          }}));
+      }
       if(appliance==='hood'||appliance==='integrated-stove')return this.withUiResourceMetadata(hoodPage(kitchenProps,appliance));
       if(appliance==='dishwasher'||appliance==='sterilizer'){
         const context={...this.context},epoch=this.panelEpoch;
@@ -3977,7 +3988,7 @@ export class App {
     const page = stage.querySelector<HTMLElement>('.device-page');
     if (!page) return stage;
     const device=this.currentDevice();
-    if (device && cachedDetailViews && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
+    if (device && cachedDetailViews && !page.classList.contains('page-charging-station') && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
       const scroll=page.querySelector('.device-page-scroll');
       const empty=scroll?.querySelector('.device-unavailable-card');
       const stack=scroll?.querySelector('.device-card-stack') ?? scroll?.querySelector('.device-controls-region') ?? scroll;

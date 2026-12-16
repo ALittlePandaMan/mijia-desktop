@@ -59,7 +59,7 @@ fn timed_out() -> AppError {
 }
 
 fn staged(mut error: AppError, stage: CameraStage) -> AppError {
-    error.camera_diagnostic = Some(CameraDiagnostic {
+    error.camera_diagnostic = Some(CameraDiagnostic { battery_wake: None,
         stage,
         initial_vendor: None,
         protocol_id: Some(1),

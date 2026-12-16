@@ -158,6 +158,8 @@ pub(crate) enum CameraLegacyMode {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CameraDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery_wake: Option<&'static str>,
     pub stage: CameraStage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_vendor: Option<u8>,

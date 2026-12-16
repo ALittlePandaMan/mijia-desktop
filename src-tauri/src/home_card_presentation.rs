@@ -200,13 +200,15 @@ fn compile(config: &ConfigBundle, device: &Device, panel: &DevicePanel) -> Optio
     let category = urn_name(urn)?;
     if device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
         || device.hidden_on_home && !device.split_display_available
-        || category_entry(config, category).is_some_and(|entry| contains_urn(&entry["disable_type"], urn))
+        || category=="kettle" || device.model=="njcuk.enstor.ap01"
+        || (!crate::capabilities::climate_partner(&device.model,Some(urn)) &&
+        (category_entry(config, category).is_some_and(|entry| contains_urn(&entry["disable_type"], urn))
         || config.profiles.as_array().into_iter().flatten()
-            .any(|r| array_strings(&r["models"]).any(|m| m == device.model))
+            .any(|r| array_strings(&r["models"]).any(|m| m == device.model))))
     { return None; }
     // The outlet's legacy template can select its physical relay as the header.
     // Climate shortcuts must instead target the same AC service as the detail page.
-    let apk = category != "air-condition-outlet" && has_apk_layout(config, category)
+    let apk = !crate::capabilities::climate_partner(&device.model,Some(urn)) && has_apk_layout(config, category)
         && !crate::capabilities::read_only_category(Some(urn));
     if let Some(plan) = apk.then(|| compile_apk(config, device, panel)).flatten() {
         let has_header = plan.rows.first().is_some_and(|r| r.len() == 1 && plan.controls.iter()

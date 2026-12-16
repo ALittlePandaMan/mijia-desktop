@@ -170,10 +170,29 @@ fn numeric(format: &str) -> bool {
     )
 }
 
+pub(crate) fn climate_partner(model:&str, spec:Option<&str>) -> bool {
+    match category(spec).as_deref() {
+        Some("air-condition-outlet") => true,
+        Some("air-conditioner") => model.contains(".acpartner.") || matches!(model,
+            "line.airc.ktbl"|"line.airc.fktbl"|"line.airc.air02"|"fawad.airc.5001"|"fawad.airc.5101"),
+        _ => false,
+    }
+}
+
 /// A partial settings adapter never grants access to the remaining private
 /// commands on a lock or stove. This check is independent of the renderer.
 pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
+    if panel.model=="njcuk.enstor.ap01" { return false; }
+    if caps.category.as_deref()==Some("kettle") {
+        return crate::kettle::writable(panel,siid,piid);
+    }
+    if climate_partner(&panel.model,panel.spec_type.as_deref()) {
+        return !caps.read_only && panel.route_did.is_none() && panel.unsupported_reason.is_none()
+            && panel.services.iter().filter(|s|s.name=="air-conditioner").count()==1
+            && caps.properties.iter().any(|b|b.siid==siid && b.piid==piid && b.kind!="reading"
+                && (b.role.starts_with("air-conditioner.")|| b.role.starts_with("fan-control.")));
+    }
     if caps.category.as_deref() == Some("washer") && panel.model != crate::washer::MODEL {
         return caps
             .properties
@@ -192,6 +211,8 @@ pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool
 
 pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
+    if panel.model=="njcuk.enstor.ap01" || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
+    if caps.category.as_deref()==Some("kettle") { return !caps.read_only && crate::kettle::cancellation(panel,_siid,_aiid); }
     !caps.read_only
         && !matches!(
             caps.category.as_deref(),

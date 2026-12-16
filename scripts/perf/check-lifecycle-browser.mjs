@@ -416,9 +416,11 @@ async function homeSelection(checks){
   "retainedOutletHome===document.querySelector('.home-screen')");
  await open('station&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
- await until(c,"document.querySelector('.device-stage .outlet-energy-card [data-siid=\"4\"][data-piid=\"16\"] strong')?.textContent==='85.0'",40);
- await record('AP01 offers a single read-only total power without unverified controls or history',
-  `document.querySelectorAll('.device-stage .energy-metric').length===1&&!document.querySelector('.device-stage .device-unavailable-card,.device-stage .device-page-scroll button')&&!mockCommands.includes('outlet_energy')`);
+ await until(c,"document.querySelectorAll('.device-stage .charging-port').length===4",40);
+ await record('AP01 has only four passive ports, without invented watts, total or history',
+  `[...document.querySelectorAll('.charging-port h3')].map(n=>n.textContent).join()==='C1,C2,C3,A'&&
+   !document.querySelector('.device-stage .outlet-energy-card,.device-stage .device-page-scroll button')&&
+   [...document.querySelectorAll('.charging-port')].every(n=>n.textContent.includes('—'))&&!mockCommands.includes('outlet_energy')`);
  await climateRecoveryChecks(c,open,record);
  await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');

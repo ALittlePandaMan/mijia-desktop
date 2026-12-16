@@ -587,7 +587,7 @@ impl Registry {
             .cloned()
             .collect();
         for did in dids {
-            group.launch(&did, true, intent)?;
+            group.launch(&did, true, camera::power::PlaybackIntent { single_wake:false, ..intent })?;
         }
         group.watch_shared_members();
         Ok(group.id.clone())

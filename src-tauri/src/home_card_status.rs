@@ -98,6 +98,19 @@ pub(super) async fn compile(
         }
         return Ok(result);
     }
+    if live_summary(device, device.spec_type.as_deref()) && device.unsupported_reason.is_none() {
+        if device.online {
+            let panel = specs.panel(device).await?;
+            result.items = compile_items(config,device,&panel);
+        }
+        return Ok(result);
+    }
+    if device.unsupported_reason.is_none()
+        && crate::capabilities::climate_partner(&device.model, device.spec_type.as_deref()) {
+        let panel=specs.panel(device).await?;
+        result.shortcut=compile_panel(config,device,&panel)?;
+        return Ok(result);
+    }
     if device.unsupported_reason.is_some()
         || config
             .profiles
@@ -153,6 +166,11 @@ pub(super) async fn compile(
     }
     Ok(result)
 }
+fn live_summary(device:&Device, urn:Option<&str>)->bool {
+    urn.and_then(urn_name)==Some("router") || device.model=="njcuk.enstor.ap01"
+        || urn.is_none() && device.model.contains(".router.")
+}
+
 fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) -> Vec<TextItem> {
     if battery_only_cleaner(&device.model,panel.spec_type.as_deref()) {
         return cleaner_battery(panel).map(|property| {
@@ -167,6 +185,31 @@ fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) ->
     let Some(urn) = panel.spec_type.as_deref() else {
         return vec![];
     };
+    if live_summary(device,Some(urn)) {
+        if panel.did!=device.did || panel.route_did.is_some() || panel.unsupported_reason.is_some() || panel.model!=device.model
+            || device.split_route.is_some() || device.control_service_id.is_some() { return vec![]; }
+        let item = |p:&Property, label:&str, meter| {
+            let mut primary=p.clone();
+            primary.access.retain(|a| a=="read");
+            primary.description=label.to_owned();
+            TextItem { correction:None, unavailable:false, meter, item:Value::Null,
+                gate:CardPlan { device:device.clone(),kind:"text",card_type:7,
+                    primary:primary.clone(),target:primary,operations:vec![],dependencies:vec![],
+                    unresolved_dependency:false,urn:urn.to_owned() } }
+        };
+        if device.model=="njcuk.enstor.ap01" {
+            return panel.services.iter().flat_map(|s|&s.properties)
+                .filter(|p|(p.siid,p.piid)==(4,16)&&p.name=="total-power")
+                .filter_map(|p|Some(item(p,"总功率",Some(crate::energy::meter::display(panel,p)??)))).collect();
+        }
+        if let Some(p)=crate::router::count_property(panel) { return vec![item(p,"连接设备数",None)]; }
+        return [("download-speed","下载"),("upload-speed","上传")].into_iter()
+            .filter_map(|(name,label)| {
+                let p=crate::router::public_property(panel,name)?;
+                let unit=p.unit.as_deref()?;
+                matches!(unit,"B/s"|"KB/s"|"MB/s"|"KByte/s"|"Mbps"|"kbps").then(||item(p,label,None))
+            }).collect();
+    }
     let Some(entry) = urn_name(urn).and_then(|name| category_entry(config, name)) else {
         return vec![];
     };
@@ -255,7 +298,8 @@ pub(super) async fn read(cloud: &Cloud, home:&str, plans: &[std::sync::Arc<Displ
     let mut live_only = HashSet::new();
     let mut dispenser = HashMap::<String, Vec<Value>>::new();
     for plan in plans.iter().filter(|plan| plan.device.online) {
-        if battery_only_cleaner(&plan.device.model,plan.device.spec_type.as_deref())
+        if live_summary(&plan.device,plan.device.spec_type.as_deref()) || plan.items.iter().any(|item|live_summary(&plan.device,Some(&item.gate.urn)))
+            || battery_only_cleaner(&plan.device.model,plan.device.spec_type.as_deref())
             || plan.items.iter().any(|item|battery_only_cleaner(&plan.device.model,Some(&item.gate.urn))) {
             live_only.extend(plan.items.iter().map(|item|key(&plan.device,&item.gate.primary)));
         }
@@ -355,6 +399,9 @@ pub(super) fn describe(plan: &DisplayPlan, readings: &Readings) -> Option<HomeCa
         })
         .collect::<Vec<_>>()
         .join(" ");
+    let text = if text.is_empty() && live_summary(&plan.device, plan.device.spec_type.as_deref()) {
+        "在线".to_owned()
+    } else { text };
     (!text.is_empty() || !fields.is_empty()).then(|| HomeCardStatus {
         did: plan.device.did.clone(),
         text,
@@ -613,6 +660,9 @@ fn render_item(item: &TextItem, language: &Value, values: &Values) -> Option<Str
     }
     let p = &gate.primary;
     let observed = values.get(&key(&gate.device, p));
+    if live_summary(&gate.device,Some(&gate.urn)) && observed.is_none_or(|v|numeric(item,v).is_none()) {
+        return Some(format!("{} —",label(item,language)));
+    }
     if item.unavailable || ((item.meter.is_some() || crate::reading_units::expected(p))
         && observed.is_none_or(|v| numeric(item,v).is_none())) {
         let name = label(item, language);
@@ -665,6 +715,9 @@ fn render_item(item: &TextItem, language: &Value, values: &Values) -> Option<Str
     })
 }
 fn numeric_unit(item: &TextItem) -> &str {
+    if matches!(item.gate.primary.name.as_str(),"download-speed"|"upload-speed") && urn_name(&item.gate.urn)==Some("router") {
+        return item.gate.primary.unit.as_deref().unwrap_or_default();
+    }
     let p = &item.gate.primary;
     let unit = crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default());
     if unit.is_empty() && !crate::reading_units::expected(p) {
@@ -682,7 +735,10 @@ fn wide_brightness(p: &Property) -> Option<(f64,f64)> {
 fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     if item.unavailable { return None; }
     let p = &item.gate.primary;
+    if urn_name(&item.gate.urn)==Some("router") && p.name=="connected-device-number"
+        && !value.as_u64().is_some_and(|v|v<=u16::MAX.into()) {return None}
     let mut number = value.as_f64()?;
+    if urn_name(&item.gate.urn)==Some("router") && number < 0. {return None}
     if !number.is_finite()
         || ((p.format.starts_with("uint") || p.format.starts_with("int")) && number.fract() != 0.0)
         || p.value_range
@@ -945,7 +1001,24 @@ mod tests {
         assert_eq!(describe(&plan, &readings(&plan, &[(6,3,json!(95))])).unwrap().text,"常温温度 —");
     }
     #[test]
-    fn router_zero_is_valid_and_bad_or_missing_values_are_omitted() {
+    fn station_summary_has_only_the_confirmed_total_and_never_scales_a_port() {
+        let mut panel:DevicePanel=serde_json::from_value(json!({
+            "model":"njcuk.enstor.ap01","did":"fixture","specType":"urn:miot-spec-v2:device:electric-power:0000A0BA:njcuk-ap01:3",
+            "services":[{"siid":4,"name":"charger","description":"","actions":[],"properties":[
+                {"siid":4,"piid":16,"name":"total-power","description":"","access":["read","notify"],"format":"uint8","unit":"watt"},
+                {"siid":4,"piid":4,"name":"port-info","description":"","access":["read"],"format":"uint32"}]}]
+        })).unwrap();
+        let display=plan(panel.clone(),Value::Null);
+        assert!(display.shortcut.is_none());
+        assert_eq!(display.items.len(),1);
+        for (v,expected) in [(json!(0),"总功率 0W"),(json!(85),"总功率 85W"),(json!(256),"总功率 —")] {
+            assert_eq!(describe(&display,&readings(&display,&[(4,16,v)])).unwrap().text,expected);
+        }
+        panel.services[0].properties[0].unit=Some("milliwatt".into());
+        assert!(plan(panel,Value::Null).items.is_empty());
+    }
+    #[test]
+    fn router_zero_is_valid_and_bad_or_missing_values_use_dash() {
         let panel = simple(
             "router",
             json!([property(
@@ -976,9 +1049,9 @@ mod tests {
             json!(false),
         ] {
             assert!(describe(&plan, &readings(&plan, &[(2, 3, value)]))
-                .is_none_or(|s| s.text.is_empty()));
+                .is_some_and(|s| s.text=="连接设备数 —"));
         }
-        assert!(describe(&plan, &readings(&plan, &[])).is_none_or(|s| s.text.is_empty()));
+        assert!(describe(&plan, &readings(&plan, &[])).is_some_and(|s| s.text=="连接设备数 —"));
         plan.device.online = false;
         assert!(describe(&plan, &readings(&plan, &[(2, 3, json!(35))]))
             .is_none_or(|s| s.text.is_empty()));

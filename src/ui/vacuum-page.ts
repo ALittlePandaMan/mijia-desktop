@@ -1,6 +1,6 @@
 import type {Device, Json, Property} from '../types';
 import {SpecVacuumState, vacuumSettingEnabled, vacuumSettingsLocked, type VacuumState, type VacuumChange, type VacuumReport} from '../vacuum';
-import {vacuumAtStation, vacuumPhaseLabels, vacuumPrimaryAction, vacuumSettingTitles, vacuumStartModes, vacuumStationChoices, type VacuumActionRole, type VacuumSetting} from '../vacuum-spec';
+import {vacuumDockChoices, vacuumAtStation, vacuumPhaseLabels, vacuumPrimaryAction, vacuumSettingTitles, vacuumStartModes, vacuumStationChoices, type VacuumActionRole, type VacuumSetting} from '../vacuum-spec';
 import {vacuumIcon, vacuumModeIcon} from '../vacuum-icons';
 import {icon} from '../icons';
 import {button, element} from './dom';
@@ -30,7 +30,7 @@ type NativeVacuumViewState = Pick<VacuumState, 'report' | 'change' | 'showManual
   | 'showStation' | 'stationOpen' | 'loading' | 'pending' | 'error' | 'read' | 'displayedMap' | 'viewport' | 'redraw'>;
 const mapFrames = new WeakMap<HTMLElement, object>();
 const stationLabels: Partial<Record<VacuumActionRole, [string, string]>> = {
-  dock: ['返回基站','icon_left_back_station'], wash: ['清洗拖布','icon_wash_rag'], stopWash: ['停止清洗拖布','icon_wash_rag'],
+  stop: ['停止清洁','pause'], dock: ['返回基站','icon_left_back_station'], wash: ['清洗拖布','icon_wash_rag'], stopWash: ['停止清洗拖布','icon_wash_rag'],
   dry: ['烘干拖布','icon_dry_mop'], stopDry: ['停止烘干','icon_dry_mop'], collect: ['集尘','icon_collect_dust'],
 };
 const nativeModes = [[2,'只扫地','sweep'],[0,'扫拖同步','both'],[1,'只拖地','mop'],[3,'先扫后拖','after']] as const;
@@ -113,13 +113,15 @@ function standardView(state: SpecVacuumState): VacuumView | undefined {
     const [label,art] = stationLabels[binding.role]!;
     return {key:binding.role,label,art,disabled:!binding.enabled,run:() => void state.run(binding)};
   });
+  const [dock] = vacuumDockChoices(report);
   const atStation = vacuumAtStation(report);
   const stationWorking = report.stationPhase && ['washing','drying','collecting'].includes(report.stationPhase);
   return {status:stationWorking ? vacuumPhaseLabels[report.stationPhase!] : report.status ?? vacuumPhaseLabels[report.phase],disabled:report.blocked || !report.phaseRead,locked:report.phase === 'cleaning',
     cleaning:clean ? {key:clean.role, label:clean.role === 'pause' ? '暂停' : clean.role === 'stop' ? '停止清洁' : paused ? '继续清洁' : '开始清洁',
       art:clean.role === 'start' ? paused ? 'continue_clean' : 'start_clean' : 'pause',run:() => void state.run(clean)} : undefined,
     station:report.station ? {key:'base',label:'基站',art:atStation ? 'icon_left_station' : 'icon_left_back_station',
-      disabled:!stationActions.length,run:() => state.showStation(true)} : undefined,
+      disabled:!stationActions.length,run:() => state.showStation(true)}
+      : dock ? {key:'dock',label:'回充',art:'icon_left_back_station',disabled:!dock.enabled,run:() => void state.run(dock)} : undefined,
     stationActions,settings};
 }
 
@@ -168,13 +170,13 @@ export function vacuumPage(o: {device: Device; state: NativeVacuumViewState | Sp
     b.append(vacuumIcon(action.art),element('span','',action.label));
     b.disabled = disabled || !!action.disabled;
     b.dataset.vacuumAction = action.key;
-    b.dataset.focusKey = station ? 'vacuum-station-' + action.key : action.key === 'base' ? 'vacuum-base' : 'vacuum-cleaning';
+    b.dataset.focusKey = station ? 'vacuum-station-' + action.key : action.key === 'dock' ? 'vacuum-dock' : action.key === 'base' ? 'vacuum-base' : 'vacuum-cleaning';
     return b;
   };
   const actions = element('div','vacuum-main-actions');
   if (view.station) {
     const base = renderAction(view.station);
-    base.append(icon('chevron','vacuum-base-arrow'));
+    if (view.station.key === 'base') base.append(icon('chevron','vacuum-base-arrow'));
     actions.append(base);
   }
   if (view.cleaning) actions.append(renderAction(view.cleaning));

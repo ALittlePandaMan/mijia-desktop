@@ -36,7 +36,7 @@ pub(crate) fn is_miwifi_model(model: &str) -> bool {
     })
 }
 
-fn public_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<&'a Property> {
+pub(crate) fn public_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<&'a Property> {
     if panel.route_did.is_some() || panel.unsupported_reason.is_some() {
         return None;
     }
@@ -270,6 +270,7 @@ pub struct RouterReport {
     pub upload: Option<RouterRate>,
     pub download: Option<RouterRate>,
     pub wifi7: Option<bool>,
+    pub connected_device_count: Option<u16>,
 }
 
 impl RouterReport {
@@ -282,6 +283,7 @@ impl RouterReport {
             upload: None,
             download: None,
             wifi7: None,
+            connected_device_count: None,
         }
     }
 }
@@ -455,6 +457,12 @@ async fn read_gateway(
     Ok(())
 }
 
+pub(crate) fn count_property(panel: &DevicePanel) -> Option<&Property> {
+    let p = public_property(panel, "connected-device-number")?;
+    (p.value_list.is_none() && (matches!(p.format.as_str(), "uint8"|"uint16"|"uint32"|"int8"|"int16"|"int32")
+        || (panel.model == "isa.router.mr01hl" && p.format=="string" && (p.siid,p.piid)==(2,3)))).then_some(p)
+}
+
 async fn fill_public_rates(
     cloud: &Cloud,
     panel: &mut DevicePanel,
@@ -464,6 +472,7 @@ async fn fill_public_rates(
         .into_iter()
         .filter(|(_, current)| current.is_none())
         .filter_map(|(name, _)| rate_property(panel, name))
+        .chain(count_property(panel))
         .map(|property| json!({"did":panel.did,"siid":property.siid,"piid":property.piid}))
         .collect::<Vec<_>>();
     if params.is_empty() {
@@ -471,6 +480,11 @@ async fn fill_public_rates(
     }
     let rows = cloud.read_router_rates(panel, params).await?;
     spec::apply_reads(panel, &rows);
+    report.connected_device_count = count_property(panel).filter(|p|p.code==Some(0)).and_then(|p| {
+        let v = p.value.as_ref()?;
+        if p.format != "string" && !crate::reading_units::valid(p,v) { return None; }
+        u16::try_from(v.as_u64()?).ok()
+    });
     report.upload = report.upload.take().or_else(|| public_rate(panel, UPLOAD));
     report.download = report
         .download
@@ -497,7 +511,7 @@ pub async fn load(cloud: &Cloud, specs: &SpecRepository, device: &Device) -> Res
             }
         }
     }
-    if report.upload.is_none() || report.download.is_none() {
+    if report.upload.is_none() || report.download.is_none() || report.connected_device_count.is_none() {
         let public = match specs.panel(device).await {
             Ok(mut panel) if is_router(&panel.model, panel.spec_type.as_deref()) => {
                 fill_public_rates(cloud, &mut panel, &mut report).await
@@ -553,6 +567,18 @@ mod tests {
         })
         .unwrap()
         .with_test_request(move |path, body| mock(path, body.unwrap()))
+    }
+
+    #[tokio::test]
+    async fn rd15_reads_zero_count_without_client_ids() {
+        let d = device("xiaomi.router.rd15", "miot-fixture");
+        let specs = specs(&d, vec![property(3,"connected-device-number",None),property(20,"connect-device-ids",None)]).await;
+        let mock = cloud(|path,body| {
+            assert_eq!(path,"/miotspec/prop/get");
+            assert_eq!(body["params"],json!([{"did":"miot-fixture","siid":2,"piid":3}]));
+            Ok(json!([{"did":"miot-fixture","siid":2,"piid":3,"code":0,"value":0}]))
+        });
+        assert_eq!(load(&mock,&specs,&d).await.unwrap().connected_device_count,Some(0));
     }
 
     #[test]
@@ -656,12 +682,13 @@ mod tests {
             assert_eq!(
                 body["params"],
                 json!([
-                    {"did":"miot-fixture","siid":2,"piid":2},{"did":"miot-fixture","siid":2,"piid":1}
+                    {"did":"miot-fixture","siid":2,"piid":2},{"did":"miot-fixture","siid":2,"piid":1},{"did":"miot-fixture","siid":2,"piid":3}
                 ])
             );
             Ok(json!([
                 {"did":"miot-fixture","siid":2,"piid":2,"code":0,"value":0},
-                {"did":"miot-fixture","siid":2,"piid":1,"code":0,"value":1281}
+                {"did":"miot-fixture","siid":2,"piid":1,"code":0,"value":1281},
+                {"did":"miot-fixture","siid":2,"piid":3,"code":0,"value":1}
             ]))
         });
         let report = load(&cloud, &specs, &device).await.unwrap();

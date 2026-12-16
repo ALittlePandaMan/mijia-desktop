@@ -11,6 +11,7 @@ import {settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import {deviceArtwork} from './device-artwork';
 import {desktopGridSettings} from './settings-desktop-grid';
 import './settings-page.css';
+import {networkSettings} from './network-settings';
 import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
 import type {PluginsController} from '../plugins';
 import {monitorMembers,type MonitorCatalogController} from '../monitor-catalog';
@@ -77,6 +78,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  };
  if(!props.loading&&props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
+ if(category==='network'){section(category,'网络',networkSettings(view));return page;}
  if(category==='plugins'){
   section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));
   const title=content.querySelector<HTMLElement>('.settings-section-heading');

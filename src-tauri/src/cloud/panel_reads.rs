@@ -26,6 +26,7 @@ const CARD_RETRY_BATCH: usize = 4;
 fn rank(service: &str, name: &str) -> Option<u8> {
     match (service, name) {
         ("air-conditioner" | "washer" | "water-heater" | "light" | "fan" | "ceiling-fan", "on")
+        | ("vacuum" | "kettle", "status" | "fault")
         | ("washer", "status" | "fault" | "door-state" | "child-protected-enabled" | "child-protected-status")
         | ("air-fryer", "status" | "fault" | "pan-status" | "lid-status" | "door-state")
         | ("custom", "authorized-switch" | "pot-switch")
@@ -58,6 +59,8 @@ fn rank(service: &str, name: &str) -> Option<u8> {
         | ("bed" | "mattress", "mode" | "lumbar-angle" | "leg-rest-angle" | "backrest-angle")
         | ("backrest-control", "backrest-angle" | "mode")
         | ("leg-rest-control", "leg-rest-angle" | "mode") => Some(1),
+        ("kettle","target-temperature"|"keep-warm-temperature"|"auto-keep-warm"|"mode"|"temperature")
+        | ("charger","total-power") => Some(1),
         ("fan-control", "horizontal-swing" | "vertical-swing") => Some(2),
         (
             _,
@@ -77,6 +80,14 @@ fn rank(service: &str, name: &str) -> Option<u8> {
 /// existing schema so dedicated or generic settings keep their read bindings.
 pub(crate) fn display_params(panel: &DevicePanel) -> Vec<Value> {
     let params = crate::router::display_read_params(panel, spec::read_params(panel));
+    if crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
+        return detail_fields(panel,params,true);
+    }
+    // Object names, tracks and positions belong to the scoped map request.
+    if crate::capabilities::category(panel.spec_type.as_deref()).as_deref()==Some("vacuum") {
+        return params.into_iter().filter(|r|key(r).and_then(|k|binding(panel,k))
+            .is_some_and(|(service,_)|service!="vacuum-map")).collect();
+    }
     if crate::bed::bed(panel) {
         // Keep position updates independent of firmware info, lamps and sensors.
         return params.into_iter().filter(|row| {
@@ -319,7 +330,8 @@ where
     // the live power gate, even when their entire request fails.
     let independent = core.iter().take_while(|row| {
         key(row).and_then(|k| binding(panel, k)).is_some_and(|(service, p)| {
-            matches!(service, "fan" | "ceiling-fan") && p.name == "on" && p.format == "bool"
+            (matches!(service, "fan" | "ceiling-fan") || service=="air-conditioner" &&
+                crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref())) && p.name == "on" && p.format == "bool"
         })
     }).count();
     let (power, controls) = core.split_at(independent);
@@ -345,7 +357,8 @@ where
     // A confirmation read never uses this recovery path.
     let missing = core.iter()
         .filter(|row| key(row).is_some_and(|address| {
-            !attempted.contains(&Some(address)) && needs_panel_recovery(panel, (address, rows.get(&address)))
+            (!attempted.contains(&Some(address)) || (crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref())
+                && binding(panel,address).is_some_and(|(s,p)|s=="air-conditioner" && p.name=="on"))) && needs_panel_recovery(panel, (address, rows.get(&address)))
         }))
         .take(CORE_SINGLE_READS)
         .cloned()
@@ -503,6 +516,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    #[tokio::test]
+    async fn companion_retries_only_a_transient_ac_read_without_touching_the_relay() {
+        let raw:Value=serde_json::from_str(include_str!("../fixtures/catalog/air-condition-outlet--cuco.acpartner.cp6.json")).unwrap();
+        let d=serde_json::from_value(json!({"did":"fixture","name":"AC","model":"cuco.acpartner.cp6","online":true,"specType":raw["type"],"roomId":"","roomName":""})).unwrap();
+        let panel=spec::parse_panel(&d,&raw).unwrap();
+        let params=display_params(&panel);
+        assert!(!params.iter().any(|p|p["siid"]==2&&p["piid"]==1));
+        for denial in [false,true]{
+            let count=std::cell::Cell::new(0);
+            let rows=read_display(&panel,params.clone(),|batch|{
+                let mut response=vec![];
+                for mut param in batch{
+                    if param["siid"]==3 && param["piid"]==1{
+                        count.set(count.get()+1);
+                        if denial{return std::future::ready(Err(AppError::new("permissionDenied","",false)))}
+                        if count.get()==1{return std::future::ready(Err(AppError::new("network","",true)))}
+                        param["code"]=json!(0);param["value"]=json!(true);
+                    }else{param["code"]=json!(-704010000)}
+                    response.push(param);
+                }
+                std::future::ready(Ok(response))
+            }).await;
+            if denial{assert_eq!(rows.unwrap_err().kind,"permissionDenied");assert_eq!(count.get(),1)}
+            else{assert_eq!(count.get(),2);assert!(rows.unwrap().iter().any(|p|p["siid"]==3&&p["piid"]==1&&p["value"]==true));}
+        }
+    }
 
     #[tokio::test]
     async fn fan_1x_power_survives_a_failed_settings_batch_and_modes_recover_by_iid() {

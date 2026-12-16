@@ -10,6 +10,8 @@ pub mod auth;
 pub mod bath_heater;
 mod bathroom;
 mod bed;
+mod kettle;
+mod network;
 pub mod camera;
 #[cfg(feature = "desktop")]
 pub mod camera_decode;
@@ -457,10 +459,12 @@ mod desktop {
         did: String,
         quality: Option<String>,
         manual: Option<bool>,
+        single_wake: Option<bool>,
         request_id: Option<String>,
     ) -> Result<String> {
         let state = crate::camera_gallery::camera_state(window.app_handle(), window.label(), gallery_id.as_deref()).await?;
         state.start_camera(home_id, generation, did, quality, crate::camera::power::PlaybackIntent {
+            single_wake: single_wake.unwrap_or(false) && request_id.is_some(),
             manual: manual.unwrap_or(false),
         }, request_id).await
     }
@@ -572,6 +576,7 @@ mod desktop {
         let options = rt.settings.desktop_options();
         let split_lenses = split_lenses.unwrap_or(options.monitor_split_lenses);
         let mut intent = crate::camera::power::PlaybackIntent {
+            single_wake: false,
             manual: manual.unwrap_or(false),
         };
         if DetachedMonitor::is_label(window.label()) {
@@ -593,7 +598,7 @@ mod desktop {
     #[tauri::command]
     async fn retry_monitor_all(window: tauri::WebviewWindow, generation: u64, viewer_id: String, did: String, manual: Option<bool>) -> Result<()> {
         media_state(window.app_handle(), window.label()).await?.retry_monitor_all(viewer_id, generation, did,
-            crate::camera::power::PlaybackIntent { manual: manual.unwrap_or(false) }).await
+            crate::camera::power::PlaybackIntent { manual: manual.unwrap_or(false), single_wake: manual.unwrap_or(false) }).await
     }
     #[tauri::command]
     async fn stop_monitor_all(window: tauri::WebviewWindow, generation: u64, viewer_id: String) -> Result<()> {
@@ -614,6 +619,7 @@ mod desktop {
         let options = runtime.settings.desktop_options();
         let split_lenses = split_lenses.unwrap_or(options.monitor_split_lenses);
         state.create_monitor(home_id, generation, dids, split_lenses, crate::camera::power::PlaybackIntent {
+            single_wake: false,
             manual: manual.unwrap_or(false),
         }).await
     }
@@ -662,6 +668,7 @@ mod desktop {
         manual: Option<bool>,
     ) -> Result<()> {
         state.retry_monitor(home_id, generation, viewer_id, did, crate::camera::power::PlaybackIntent {
+            single_wake: manual.unwrap_or(false),
             manual: manual.unwrap_or(false),
         }).await
     }
@@ -1429,6 +1436,8 @@ mod desktop {
                 crate::desktop_widgets::desktop_widget_viewport,
                 crate::desktop_widgets::desktop_widget_menu,
                 crate::app_runtime::application_settings,
+                crate::network::network_settings,
+                crate::network::save_network_settings,
                 crate::onboarding::feedback_guide_status,
                 crate::onboarding::complete_feedback_guide,
                 crate::app_runtime::desktop_bootstrap,

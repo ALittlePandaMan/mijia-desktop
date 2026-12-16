@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 import {SpecVacuumState, vacuumSettingEnabled} from './vacuum';
-import {specVacuumMapEligible, vacuumPrimaryAction, vacuumSpecReport, vacuumStartModes, vacuumStationActions, vacuumStationChoices} from './vacuum-spec';
+import {vacuumDockChoices, vacuumActionMatches, specVacuumMapEligible, vacuumPrimaryAction, vacuumSpecReport, vacuumStartModes, vacuumStationActions, vacuumStationChoices} from './vacuum-spec';
 import type {Action, DevicePanel, Json, Property} from './types';
 import lambotSpec from '../src-tauri/src/fixtures/catalog/vacuum--lambot.vacuum.lambot.json';
 
@@ -175,4 +175,32 @@ describe('vacuum model bindings', () => {
       expect(send).toHaveBeenCalledTimes(2);
     } finally { state.close();vi.useRealTimers(); }
   });
+});
+
+it('keeps plain docking without station features and refuses an unknown state',()=>{
+  const report=vacuumSpecReport(fixture());
+  const [dock]=vacuumDockChoices(report);
+  expect(dock.enabled && vacuumActionMatches(report,dock)).toBe(true);
+  const unknown=fixture();
+  unknown.services[0].properties.shift();
+  const unread=vacuumSpecReport(unknown);
+  expect(unread.phaseRead).toBe(false);
+  expect(vacuumPrimaryAction(unread)).toBeUndefined();
+  expect(vacuumActionMatches(unread,dock)).toBe(false);
+});
+
+it.each([1,2])('binds ov81cn v%i actions independently of object map availability',version=>{
+  const p=fixture(2);
+  p.model='xiaomi.vacuum.ov81cn';
+  p.specType='urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-ov81cn:'+version;
+  p.services[0].actions.push(action(2,8,'continue-sweep'),action(2,2,'stop-sweeping'));
+  p.services[0].actions[2].aiid=5;
+  expect(vacuumPrimaryAction(vacuumSpecReport(p))?.action.name).toBe('continue-sweep');
+  expect(specVacuumMapEligible(p)).toBe(false);
+  p.services.push({siid:10,name:'vacuum-map',description:'',actions:[],properties:[
+    {siid:10,piid:1,description:'',name:'map-obj-name',format:'string',access:['read']},
+  ]});
+  expect(specVacuumMapEligible(p)).toBe(true);
+  p.services.push(p.services[2]);
+  expect(specVacuumMapEligible(p)).toBe(false);
 });

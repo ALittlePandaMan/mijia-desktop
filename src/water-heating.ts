@@ -1,5 +1,5 @@
 import {capabilityCategory,validChoices,validRange} from './device-capabilities';
-import {detailProperty,detailServices} from './appliance-details';
+import {detailProperty,detailPropertyAt,detailServices} from './appliance-details';
 import type {DevicePanel,Json,Property} from './types';
 
 export type WaterHeatingCategory='kettle'|'health-pot'|'water-dispenser'|'teabar';
@@ -27,17 +27,35 @@ export function waterHeatingBindings(panel:DevicePanel|undefined,category:WaterH
   const target=healthPot?undefined:waterTemperature(get(category==='teabar'?'boiling-point':'target-temperature'));
   if(category==='water-dispenser')return {target};
   let warm=waterTemperature(get('keep-warm-temperature'));
-  if(!warm&&panel?.model==='xiaomi.kettle.mek21'&&panel.specType==='urn:miot-spec-v2:device:kettle:0000A009:xiaomi-mek21:3'){
-    const verified=service?.properties.filter(p=>p.name==='keep-warm-temperature'&&p.piid===29&&p.siid===service.siid&&p.access.includes('read')&&!p.unsupportedReason);
-    if(verified?.length===1&&service?.properties.filter(p=>p.piid===29).length===1)warm=waterTemperature(verified[0]);
+  const kettle=category==='kettle';
+  const spec=panel?.specType??'';
+  const known=(model:string,versions:string[])=>panel?.model==='xiaomi.kettle.'+model&&versions.some(v=>spec==='urn:miot-spec-v2:device:kettle:0000A009:xiaomi-'+model+':'+v);
+  if(kettle&&service?.siid===2&&!warm){
+    const id=known('mek01',['1','2'])||known('mek02',['1'])?8:known('mek21',['1','2','3'])?29:undefined;
+    const exact=id&&detailPropertyAt(service,id,'keep-warm-temperature');
+    if(exact&&exact.access.includes('read'))warm=waterTemperature(exact);
   }
+  const auto=get('auto-keep-warm');
+  const guards=services.flatMap(s=>s.properties.filter(p=>s===service&&['fault','status'].includes(p.name)||p.name==='remote-controllable'));
+  const checkGuards=(cancel:boolean)=>guards.some(p=>p.code!==0||!!p.unsupportedReason||
+    (p.name==='remote-controllable'?p.value!==true:p.name==='fault'?p.value!==0&&p.value!==false:
+      !p.valueList?.some(o=>o.value===p.value&&(cancel?p.value===2&&/^heating$/i.test(o.description):/^(standby|heat finished|idle|off|keep warm|keeping warm|ready)$/i.test(o.description)))))||
+    !!panel?.model.startsWith('xiaomi.kettle.mek')&&(!get('status')||!get('fault')||
+      (panel.model==='xiaomi.kettle.mek101'||known('mek21',['3','4']))&&!guards.some(p=>p.name==='remote-controllable'));
+  const locked=kettle&&checkGuards(false);
+  const stopId=known('mek01',['1','2'])||known('mek02',['1'])?2:known('mek21',['1','2','3','4'])?1:undefined;
+  const stops=service?.actions.filter(a=>a.aiid===stopId||a.name==='cancel-cooking');
+  const stop=stops?.length===1?stops[0]:undefined;
+  const cancel=kettle&&stopId&&service?.siid===2&&stop?.siid===2&&stop.aiid===stopId&&stop.name==='cancel-cooking'&&
+    !stop.in.length&&!stop.out.length&&!stop.unsupportedReason&&!checkGuards(true)?stop:undefined;
   const mode=healthPot?get(panel?.model==='xiaomi.health_pot.p1pro'?'cook-mode':'mode')??get('cook-mode')
-    :category==='teabar'?get('cook-mode'):undefined;
+    :category==='teabar'?get('cook-mode'):kettle?get('mode'):undefined;
   if(healthPot&&panel?.model==='viomi.health_pot.c2'){
     const custom=services.filter(s=>s.name==='custom-keep-warm');
     if(custom.length===1)warm??=waterTemperature(detailProperty(custom[0],'keep-warm'));
   }
-  return {power:powerSwitchBinding(get('on')),target,warm,
+  return {power:powerSwitchBinding(get('on')),target:kettle&&known('mek21',['4'])?undefined:target,warm,locked,cancel,
+    automatic:kettle&&auto?.format==='bool'&&auto.access.includes('write')?auto:undefined,
     mode:mode&&validChoices(mode)&&(healthPot||mode.access.includes('write'))?mode:undefined};
 }
 

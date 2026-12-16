@@ -364,3 +364,15 @@ it('shows gated remote eligibility independently from directory reply failures',
   expect(cameraViewMessage(issue,'fallback')).toBe(expected);
  }
 });
+
+it('allows only wake phases in the local camera report',async()=>{
+ const {cameraReport}=await import('./camera-diagnostic');
+ for(const phase of ['profile','submitted','acknowledged','renegotiated','canary']){
+  const error=normalizeError({kind:'videoCloudRejected',retryable:false,message:'canary',
+   cameraPriorDiagnostic:{stage:'negotiation',businessCode:-3,batteryWake:phase}});
+  const report=await cameraReport({},{timings:{requested:0},error});
+  if(phase==='canary')expect(report.battery_wake).toBeUndefined();
+  else expect(report.battery_wake).toEqual({phase,submitted:phase!=='profile',
+    acknowledged:['acknowledged','renegotiated'].includes(phase),renegotiated:phase==='renegotiated'});
+ }
+});

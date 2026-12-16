@@ -42,6 +42,9 @@ fn climate_partner_large_card_never_writes_or_depends_on_the_socket_relay() {
     let spec: Value = serde_json::from_str(include_str!("fixtures/catalog/air-condition-outlet--cuco.acpartner.cp6.json")).unwrap();
     let (device, panel) = sample("cuco.acpartner.cp6", &spec);
     let config = config();
+    let small = crate::home_cards::compile_panel(&config,&device,&panel).unwrap().unwrap();
+    assert_eq!((small.target.siid,small.target.piid),(3,1));
+    assert!(!crate::capabilities::property_write_allowed(&panel,2,1));
     let plan = compile(&config, &device, &panel).unwrap();
     assert_eq!(plan.controls[0].gate.primary.siid, 3);
     assert_eq!(plan.controls[0].gate.target.siid, 3);

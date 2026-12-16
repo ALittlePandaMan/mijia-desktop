@@ -277,6 +277,7 @@ pub struct LoginAttempt {
     pub expires_at: u64,
     pub region: String,
     client: Client,
+    route:crate::network::Route,
     jar: Arc<Jar>,
     polling_url: Url,
     device_id: String,
@@ -319,7 +320,8 @@ impl LoginAttempt {
             &format!("deviceId={device_id}; Path=/; Secure"),
             &Url::parse("https://account.xiaomi.com").unwrap(),
         );
-        let client = Client::builder()
+        let route=crate::network::route()?;
+        let client = route.configure(Client::builder())?
             .user_agent(if service_id=="oauth2.0"{crate::cloud_assistant::protocol::USER_AGENT}else{USER_AGENT})
             .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(15))
@@ -390,6 +392,7 @@ impl LoginAttempt {
             expires_at,
             region: region.into(),
             client,
+            route,
             jar,
             polling_url,
             device_id,
@@ -483,7 +486,8 @@ impl LoginAttempt {
         if !["mijia","oauth2.0"].contains(&sid){return Err(AppError::auth());}
         let jar=Arc::new(Jar::default());let base=Url::parse("https://account.xiaomi.com/").unwrap();
         for cookie in [Zeroizing::new(format!("userId={}; Path=/; Secure",c.user_id)),Zeroizing::new(format!("passToken={}; Path=/; Secure",pass.as_str())),Zeroizing::new(format!("deviceId={}; Path=/; Secure",c.device_id))]{jar.add_cookie_str(&cookie,&base);}
-        let client=Client::builder().user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
+        let route=crate::network::route()?;
+        let client=route.configure(Client::builder())?.user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
         let response=client.get("https://account.xiaomi.com/pass/serviceLogin").query(&[("sid",sid),("_json","true"),("_locale","zh_CN")]).send().await.map_err(AppError::network)?;
         if response.status().as_u16()==401{return Err(AppError::new("assistantSsoVerificationRequired","请重新验证当前小米账号。",false));}
         if !response.status().is_success(){return Err(AppError::new("assistantAuthorizationNetwork","助手连接暂不可用，请稍后重试。",true));}
@@ -492,8 +496,8 @@ impl LoginAttempt {
         drop(client);drop(jar);drop(pass);
         let jar=Arc::new(Jar::default());
         jar.add_cookie_str(&format!("deviceId={}; Path=/; Secure",c.device_id),&base);
-        let client=Client::builder().user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
-        let attempt=Self{id:uuid::Uuid::new_v4().to_string(),expires_at:epoch_secs()+30,region:"cn".into(),client,jar,polling_url:base,device_id:c.device_id.clone(),service_id:sid.into(),poll_lock:Mutex::new(())};
+        let client=route.configure(Client::builder())?.user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
+        let attempt=Self{id:uuid::Uuid::new_v4().to_string(),expires_at:epoch_secs()+30,region:"cn".into(),client,route,jar,polling_url:base,device_id:c.device_id.clone(),service_id:sid.into(),poll_lock:Mutex::new(())};
         attempt.finish_parts(&data).await
     }
     async fn finish_parts(&self, data: &Value) -> Result<(String, Zeroizing<String>, String, String)> {
@@ -519,7 +523,7 @@ impl LoginAttempt {
             if self.service_id=="mijia"{location.query_pairs_mut().append_pair("_userIdNeedEncrypt", "true");}
         }
         // APK STS exchange accepts 200/302 and reads this response's cookies without following redirects.
-        let sts_client = Client::builder()
+        let sts_client = self.route.configure(Client::builder())?
             .user_agent(if self.service_id=="oauth2.0"{crate::cloud_assistant::protocol::USER_AGENT}else{USER_AGENT})
             .cookie_provider(self.jar.clone())
             .timeout(Duration::from_secs(30))

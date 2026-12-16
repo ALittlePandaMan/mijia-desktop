@@ -8,7 +8,7 @@ pub(super) const PLAYLIST_LIMIT: usize = 64 * 1024;
 pub(super) const SEGMENT_LIMIT: usize = 2 * 1024 * 1024;
 
 pub(super) fn client() -> Result<Client> {
-    Client::builder()
+    crate::network::builder()?
         .https_only(true)
         .user_agent(concat!("MijiaDesktop/", env!("CARGO_PKG_VERSION")))
         .referer(false)

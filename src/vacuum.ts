@@ -79,7 +79,7 @@ type SpecChange = {setting: VacuumSetting; siid: number; piid: number; value: Js
 
 export function vacuumSettingEnabled(report: VacuumSpecReport, setting: VacuumSetting): boolean {
  const mode = selectedVacuumMode(report);
- return !report.blocked && report.phaseRead && ['idle','paused','charging','charged','unknown'].includes(report.phase)
+ return !report.blocked && report.phaseRead && ['idle','paused','charging','charged'].includes(report.phase)
   && (!report.stationPhase || !['washing','drying','collecting'].includes(report.stationPhase))
   && report.settings[setting]?.value !== undefined && !(setting === 'water' && mode === 'sweep' || setting === 'suction' && mode === 'mop');
 }

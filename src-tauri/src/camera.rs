@@ -111,7 +111,7 @@ pub(crate) fn at_stage(mut error: AppError, stage: CameraStage) -> AppError {
     if matches!(error.kind.as_str(), "protocol" | "videoProtocol" | "videoMediaPacketInvalid") {
         error.retryable = false;
     }
-    error.camera_diagnostic = Some(CameraDiagnostic { stage, business_code, protocol_id: None, initial_vendor: None, tutk_version: None, legacy_mode: None, network: None });
+    error.camera_diagnostic = Some(CameraDiagnostic { battery_wake: None, stage, business_code, protocol_id: None, initial_vendor: None, tutk_version: None, legacy_mode: None, network: None });
     error
 }
 
@@ -139,7 +139,7 @@ fn protocol(response: &serde_json::Value) -> Result<Protocol> {
         Some(4) => Ok(Protocol::Cs2),
         Some(protocol @ 1..=255) => {
             let mut error = err("videoProtocolUnsupported", &format!("视频传输协议尚未接入（协议 {protocol}）。"));
-            error.camera_diagnostic = Some(CameraDiagnostic {
+            error.camera_diagnostic = Some(CameraDiagnostic { battery_wake: None,
                 stage: CameraStage::Negotiation,
                 initial_vendor: None,
                 business_code: None,
@@ -324,22 +324,59 @@ pub(crate) async fn open_live(
         {
             // An automatic open can offer manual retry but must never wake a camera.
             // videoCloudRejected is excluded from automatic stream retries.
-            if !intent.manual {
+            if !intent.single_wake {
                 error.retryable = true;
             } else if let Some(code) = code {
-                let prior = error.camera_diagnostic.clone();
-                if wake_battery_camera(cloud, device, panel, code, started, &check).await
-                    .map_err(|mut failure| {
+                let mut prior = error.camera_diagnostic.clone();
+                let mark = |prior:&mut Option<CameraDiagnostic>,stage| if let Some(d) = prior.as_mut() { d.battery_wake = Some(stage); };
+                mark(&mut prior,"profile");
+                // The gate belongs to one signed-in device. Other viewers may join
+                // the boot wait, but must not repeat a write with an unknown result.
+                let mut wake = gate.1.lock().await;
+                check()?;
+                let mut ready = false;
+                if let Some(attempt) = wake.as_ref() {
+                    if attempt.home==home.id && attempt.revision==revision && attempt.model==device.model &&
+                        (attempt.when.elapsed() < Duration::from_secs(9) || attempt.when >= started) {
+                        ready = attempt.acknowledged;
+                        mark(&mut prior,if ready { "acknowledged" } else { "submitted" });
+                    } else { *wake = None; }
+                }
+                if wake.is_none() {
+                    let mut submitted = false;
+                    ready = wake_battery_camera(cloud, device, panel, code, started, &check, || {
+                        submitted = true;
+                        *wake = Some(power::WakeAttempt { home:home.id.clone(), model:device.model.clone(), revision,
+                            when:Instant::now(), acknowledged:false });
+                    }).await.map_err(|mut failure| {
+                        if submitted { mark(&mut prior,"submitted"); }
                         failure.camera_prior_diagnostic = prior.clone();
                         failure
-                    })?
-                {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    check()?;
-                    result = negotiate_with_host(cloud, device, host, &check).await;
-                    if let Err(failure) = &mut result {
-                        failure.camera_prior_diagnostic = prior;
+                    })?;
+                    if let Some(attempt)=wake.as_mut() {
+                        attempt.acknowledged=ready;
+                        attempt.when=Instant::now();
                     }
+                }
+                let sent = wake.as_ref().map(|attempt|attempt.when);
+                drop(wake);
+                if ready {
+                    let elapsed = sent.map(|t|t.elapsed()).unwrap_or_default();
+                    let delay = Duration::from_secs(5).saturating_sub(elapsed);
+                    let deadline = tokio::time::Instant::now() + delay;
+                    while tokio::time::Instant::now() < deadline {
+                        check()?;
+                        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now()+Duration::from_millis(100))).await;
+                    }
+                    check()?;
+                    if let Some(d) = prior.as_mut() { d.battery_wake=Some("renegotiated"); }
+                    result = negotiate_with_host(cloud, device, host, &check).await;
+                    match &mut result {
+                        Err(failure) => failure.camera_prior_diagnostic = prior,
+                        Ok(config) => config.prior = prior,
+                    }
+                } else {
+                    error.camera_diagnostic = prior;
                 }
             }
         }
@@ -390,6 +427,7 @@ async fn wake_battery_camera(
     code: i64,
     started: Instant,
     check: impl Fn() -> Result<()>,
+    on_submit:impl FnOnce(),
 ) -> Result<bool> {
     // Reserve the boot delay and another negotiation within the 18 s opening budget.
     if started.elapsed() >= Duration::from_secs(9) || device.model != panel.model
@@ -416,6 +454,7 @@ async fn wake_battery_camera(
     if started.elapsed() >= Duration::from_secs(9) {
         return Ok(false);
     }
+    on_submit();
     let code = Box::pin(cloud.write_panel_property(panel, property.siid, property.piid, value.clone())).await
         .map_err(|e| at_stage(e, CameraStage::Wake))?;
     if code != 0 {
@@ -1932,7 +1971,7 @@ mod tests {
                 _ => panic!("unexpected wake request"),
             }
         });
-        for (privacy, manual, code) in [
+        for (privacy, single_wake, code) in [
             (PrivacyState::Allowed, false, -3), (PrivacyState::Unknown, true, -3),
             (PrivacyState::Allowed, true, -5), (PrivacyState::Allowed, true, -6)
         ] {
@@ -1942,9 +1981,9 @@ mod tests {
             });
             let reading = Reading { privacy, prior: None, snapshot: power::snapshot(&panel, false, true) };
             let gate = Arc::new(PrivacyGate::default());
-            let error = open_live(&denied, &home, &device, &panel, None, &reading, PlaybackIntent { manual },
+            let error = open_live(&denied, &home, &device, &panel, None, &reading, PlaybackIntent { manual:true, single_wake },
                 gate.clone(), gate.revision().unwrap(), || true).await.err().unwrap();
-            assert_eq!(error.retryable, !manual);
+            assert_eq!(error.retryable, !single_wake);
             assert_eq!(error.cloud_business_code, Some(code));
         }
         home.shared = true;
@@ -1954,17 +1993,28 @@ mod tests {
         assert!(!owns_battery_camera(&cloud, &home, &device, &panel));
         device.owner_id = None;
         assert!(!wake_battery_camera(&cloud, &device, &panel, -3,
-            Instant::now() - Duration::from_secs(10), || Ok(())).await.unwrap());
+            Instant::now() - Duration::from_secs(10), || Ok(()), || panic!()).await.unwrap());
         let duplicate = panel.services[0].properties[0].clone();
         panel.services[0].properties.push(duplicate);
         assert!(profiles::wake_property(&panel, -3).is_none());
         panel.services[0].properties.pop();
         let reading = Reading { privacy: PrivacyState::Allowed, prior: None, snapshot: power::snapshot(&panel, false, true) };
         let gate = Arc::new(PrivacyGate::default());
-        let config = open_live(&cloud, &home, &device, &panel, None, &reading, PlaybackIntent { manual: true },
+        let config = open_live(&cloud, &home, &device, &panel, None, &reading, PlaybackIntent { manual: true, single_wake:true },
             gate.clone(), gate.revision().unwrap(), || true).await.unwrap();
         assert_eq!(config.protocol, Protocol::Cs2);
+        assert_eq!(config.prior.as_ref().and_then(|p| p.battery_wake), Some("renegotiated"));
         assert_eq!(requests.load(Ordering::Relaxed), 4);
+        let again=fixture_cloud(|path,_|{
+            assert_eq!(path,"/v2/device/miss_get_vendor");
+            Err(AppError::cloud_rejected(-3))
+        });
+        let intent=PlaybackIntent{manual:false,single_wake:true};
+        let revision=gate.revision().unwrap();
+        let failure=open_live(&again,&home,&device,&panel,None,&reading,intent,gate.clone(),revision,||true).await.err().unwrap();
+        assert_eq!(failure.camera_prior_diagnostic.unwrap().battery_wake,Some("renegotiated"));
+        let cancelled=open_live(&cloud,&home,&device,&panel,None,&reading,intent,gate,revision,||false).await.err().unwrap();
+        assert_eq!(cancelled.kind,"staleContext");
     }
 
     #[tokio::test]
@@ -2021,19 +2071,19 @@ mod tests {
             }
             Ok(json!([{"did":"fixture-device","siid":12,"piid":1,"code":0,"value":2}]))
         });
-        assert!(wake_battery_camera(&cloud, &device, &panel, -3, Instant::now(), || Ok(())).await.unwrap());
+        assert!(wake_battery_camera(&cloud, &device, &panel, -3, Instant::now(), || Ok(()), || {}).await.unwrap());
         assert_eq!(writes.load(Ordering::Relaxed), 1);
         let checks = std::cell::Cell::new(0);
         assert!(wake_battery_camera(&cloud, &device, &panel, -3, Instant::now(), || {
             if checks.replace(checks.get()+1)==0 { Ok(()) } else { Err(AppError::stale()) }
-        }).await.is_err());
+        }, || panic!()).await.is_err());
         let invalid = fixture_cloud(|path, _| {
             assert_eq!(path, "/miotspec/prop/get");
             Ok(json!([{"did":"fixture-device","siid":12,"piid":1,"code":0,"value":99}]))
         });
-        assert!(wake_battery_camera(&invalid, &device, &panel, -3, Instant::now(), || Ok(())).await.is_err());
+        assert!(wake_battery_camera(&invalid, &device, &panel, -3, Instant::now(), || Ok(()), || {}).await.is_err());
         device.model = "midr.camera.bw400g".into();
-        assert!(!wake_battery_camera(&cloud, &device, &panel, -3, Instant::now(), || Ok(())).await.unwrap());
+        assert!(!wake_battery_camera(&cloud, &device, &panel, -3, Instant::now(), || Ok(()), || {}).await.unwrap());
         assert_eq!(writes.load(Ordering::Relaxed), 1);
     }
 

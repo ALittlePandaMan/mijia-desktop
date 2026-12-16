@@ -486,7 +486,12 @@ fn map_request(device: &Device, panel: Option<&DevicePanel>) -> Option<MapReques
     })
 }
 
+mod object_map;
+
 pub(crate) async fn map(c: &Cloud, d: &Device, panel: Option<&DevicePanel>) -> Result<Map> {
+    if let Some(binding) = panel.and_then(|p| object_map::binding(d, p)) {
+        return Box::pin(object_map::load(c, d, binding)).await;
+    }
     let binding = map_request(d, panel)
         .ok_or_else(|| AppError::new("unsupported", "此型号暂无法读取地图。", false))?;
     let request = json!({"did":d.control_did(),"siid":binding.service,"aiid":binding.action,"in":[{"piid":binding.input,"value":json!({"req_type":1,"frame_type":"I","force_type":1}).to_string()}]});
@@ -559,6 +564,16 @@ async fn file(c: &Cloud, descriptor: &str) -> Result<String> {
     {
         return Err(AppError::protocol());
     }
+    let bytes = download(c, name).await?;
+    let mut text = String::from_utf8(bytes).map_err(|_| AppError::protocol())?;
+    if let Some(s) = seed {
+        text.push(',');
+        text.push_str(s);
+    }
+    Ok(text)
+}
+async fn download(c: &Cloud, name: &str) -> Result<Vec<u8>> {
+    if !safe_object(name) { return Err(AppError::protocol()); }
     let v = c
         .request(
             "/v2/home/get_interim_file_url_pro",
@@ -569,19 +584,13 @@ async fn file(c: &Cloud, descriptor: &str) -> Result<String> {
     // Share the download connection pool across updates. This client never
     // receives account cookies/credentials and every URL is checked above.
     // A page refresh therefore does not create a new client/TCP/TLS connection.
-    static CLIENT: OnceLock<Result<reqwest::Client>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .retry(reqwest::retry::never())
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(20))
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(AppError::network)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    static CLIENT: OnceLock<crate::network::Pool> = OnceLock::new();
+    let client = CLIENT.get_or_init(Default::default).get(|builder| builder
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(10))
+        .build().map_err(AppError::network))?;
     let mut res = client.get(url).send().await.map_err(AppError::network)?;
     if !res.status().is_success() || res.content_length().is_some_and(|l| l > MAX_FILE as u64) {
         return Err(AppError::protocol());
@@ -593,13 +602,9 @@ async fn file(c: &Cloud, descriptor: &str) -> Result<String> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    let mut text = String::from_utf8(bytes).map_err(|_| AppError::protocol())?;
-    if let Some(s) = seed {
-        text.push(',');
-        text.push_str(s);
-    }
-    Ok(text)
+    Ok(bytes)
 }
+
 struct Frame {
     map_id: i16,
     width: u16,
