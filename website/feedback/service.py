@@ -17,7 +17,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import Field, ValidationError
-from schema import PUBLIC, Record, Report, Edit, sanitize, SnapshotV2
+from schema import PUBLIC, Record, Report, Edit, sanitize
+from snapshot_v2 import SnapshotV2, public_model
 from device_icons import device_icon, UNKNOWN_ICON
 
 DB = os.environ.get("FEEDBACK_DB", "/var/lib/mijia-feedback/reports.sqlite")
@@ -37,6 +38,7 @@ logging.getLogger("uvicorn.access").disabled = True
 def database(write=False):
     db = sqlite3.connect(DB, timeout=5)
     db.row_factory = sqlite3.Row
+    db.create_function("public_model", 1, public_model, deterministic=True)
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA secure_delete=ON")
     try:
@@ -97,7 +99,7 @@ def backfill_device_icons(db):
             try:
                 snapshot = SnapshotV2.model_validate_json(row["snapshot"])
             except ValidationError:
-                pass  # A v1 or outdated snapshot can still use the public model.
+                pass  # Historical records may have no usable snapshot.
         icon = device_icon(row["model"], snapshot=snapshot)
         db.execute("UPDATE reports SET deviceIcon=? WHERE number=?", (icon, row["number"]))
 
@@ -201,7 +203,7 @@ def health():
 @app.post(PREFIX+"/reports")
 def create(report:Report):
     fingerprint = sha256(report.model_dump_json().encode()).hexdigest()
-    if report.snapshot.schemaVersion == 2 and len(report.snapshot.model_dump_json(exclude_unset=True).encode("utf-8")) > 512_000:
+    if len(report.snapshot.model_dump_json(exclude_unset=True).encode("utf-8")) > 512_000:
         raise HTTPException(413)
     snapshot = report.snapshot.model_dump_json(exclude_none=True)
     if len(snapshot.encode("utf-8")) > 512_000:
@@ -264,8 +266,9 @@ def logout(request:Request,response:Response):
 
 
 # Strictly separate projections. Originals are never joined to a public query.
-COLUMNS = "number,created,updated,model,category,status,product,summary,reply,replyUpdated,deviceIcon"
-INTERNAL = COLUMNS + ",version,published,duplicateOf,revision"
+# Apply the same projection to historical rows and search, without rewriting originals.
+COLUMNS = "number,created,updated,public_model(model) AS model,category,status,product,summary,reply,replyUpdated,deviceIcon"
+INTERNAL = "number,created,updated,model,category,status,product,summary,reply,replyUpdated,deviceIcon,version,published,duplicateOf,revision"
 VISIBLE = "published=1 AND status IN ('confirmed','processing','resolved','unsupported')"
 
 
@@ -282,7 +285,8 @@ def listing(admin, q, category, status, page):
     where = ["1" if admin else VISIBLE]
     params=[]
     if q.strip():
-        where.append("instr(lower(product||' '||model||' '||summary||' '||number),lower(?))>0")
+        model = "model" if admin else "public_model(model)"
+        where.append(f"instr(lower(product||' '||{model}||' '||summary||' '||number),lower(?))>0")
         params.append(q.strip())
     if category:
         where.append("category=?")

@@ -272,6 +272,65 @@ async fn no_projection_or_unverified_reading_and_no_receipt_from_cache() {
     assert_eq!(property(&v, 2, 2)["vendorExtension"], true);
 }
 #[test]
+fn embedded_addresses_are_never_sent_in_models_or_spec_types() {
+    for address in [
+        "AaBbCcDdEeFf",
+        "aa-bb-cc-dd-ee-ff",
+        "AA_BB_CC_DD_EE_FF",
+        "aa-bb_cc-dd_ee-ff",
+        "aabb-ccdd-eeff",
+    ] {
+        let model = format!("test.camera.cam_{address}_pro");
+        let urn = format!("urn:miot-spec-v2:device:camera:0000A01C:cam-{address}:1");
+        let d = device(&model, &urn);
+        let result = snapshot(&d, None, None, Context::default());
+        assert_eq!(result["model"], "unknown");
+        assert!(result["specType"].is_null());
+        assert!(!result.to_string().contains(address));
+    }
+    assert!(!snapshot::public_model("test.camera.camaabbccddeeffpro"));
+    assert!(!snapshot::public_model("aabb.ccdd.eeff"));
+}
+
+#[test]
+fn draft_previews_are_isolated_and_released_on_identity_or_home_change() {
+    let (mut state, _, a) = crate::state::tests::light_modes_context();
+    let mut b = a.clone();
+    b.did = "second-device".into();
+    state.devices.push(b.clone());
+    let reserve = |state: &mut Inner, d: &Device, id: &str| {
+        reserve_preview(state, d, id).unwrap();
+        let entry = state.feedback.get_mut(id).unwrap();
+        entry.snapshot = json!({"online": d.online});
+        entry.cancel.clone()
+    };
+    let old = reserve(&mut state, &a, "first");
+    let other = reserve(&mut state, &b, "other");
+    assert!(!old.is_cancelled());
+    assert!(reserve_preview(&mut state, &b, "first").is_err());
+    assert_eq!(state.feedback.len(), 2);
+    let mut offline = a.clone();
+    offline.online = false;
+    inventory_state::retain_matching_panels(&mut state, &[offline, b.clone()]);
+    assert_eq!(state.feedback["first"].snapshot["online"], a.online);
+    let new = reserve(&mut state, &a, "next");
+    assert!(old.is_cancelled());
+    assert!(!other.is_cancelled());
+    let mut replaced = a.clone();
+    replaced.owner_id = Some("different-owner".into());
+    inventory_state::retain_matching_panels(&mut state, &[replaced, b.clone()]);
+    assert!(new.is_cancelled());
+    assert!(!other.is_cancelled());
+    let mut shared = b.clone();
+    shared.room_id = crate::models::SHARED_DEVICES_ROOM_ID.into();
+    inventory_state::retain_matching_panels(&mut state, &[a, shared]);
+    assert!(other.is_cancelled());
+    let last = reserve(&mut state, &b, "last");
+    state.clear_home();
+    assert!(state.feedback.is_empty() && last.is_cancelled());
+}
+
+#[test]
 fn models_and_public_versions() {
     for m in [
         "qushui.bed.001",

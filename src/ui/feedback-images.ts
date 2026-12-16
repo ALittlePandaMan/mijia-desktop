@@ -27,7 +27,7 @@ export function picture(data:string):HTMLImageElement{
  image.src='data:image/jpeg;base64,'+data;
  return image;
 }
-export async function redactCanvas(data:string):Promise<HTMLCanvasElement>{
+export async function redactCanvas(data:string){
  const source=picture(data);
  await source.decode();
  const canvas=document.createElement('canvas');
@@ -40,6 +40,7 @@ export async function redactCanvas(data:string):Promise<HTMLCanvasElement>{
   return [(e.clientX-rect.left)*canvas.width/rect.width,(e.clientY-rect.top)*canvas.height/rect.height];
  };
  let start:number[]|undefined,base:ImageData|undefined;
+ let edited=false;
  canvas.onpointerdown=e=>{
   if(e.button!==0||start)return;
   canvas.setPointerCapture(e.pointerId);
@@ -51,8 +52,9 @@ export async function redactCanvas(data:string):Promise<HTMLCanvasElement>{
   ctx.putImageData(base,0,0);
   const [x,y]=point(e);
   ctx.fillStyle='#16181d';
+  if(x!==start[0]&&y!==start[1])edited=true;
   ctx.fillRect(start[0],start[1],x-start[0],y-start[1]);
  };
  canvas.onlostpointercapture=()=>{start=base=undefined;};
- return canvas;
+ return {canvas,edited:()=>edited};
 }

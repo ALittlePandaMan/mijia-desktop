@@ -25,8 +25,10 @@ class Tests(unittest.TestCase):
         Image.new("RGB",(10,10)).save(buffer,"JPEG",comment=b"SECRET")
         self.data=dict(requestId=str(uuid.uuid4()),category="connection",description="private text",
             images=[b64encode(buffer.getvalue()+b"SECRET").decode()],
-            snapshot=dict(schemaVersion=1,model="vendor.test.device",os="windows",build=22621,
-                version="0.1.6",arch="x86_64",online=False,firmware=None,services=[],truncated=False))
+            snapshot=dict(schemaVersion=2,model="vendor.test.device",os="windows",build=22621,
+                version="0.1.6",arch="x86_64",online=False,services=[],truncated=False,
+                sharedReadOnly=False,individuallyShared=False,didKind="standard",isSplitChannel=False,
+                hasPartner=False,panelSource="none",panelAgeBucket="none",recentErrors=[]))
         self.edit=dict(product="测试产品",summary="无法连接",reply="正在核实",version="",
             status="confirmed",published=True,notes="private note",duplicateOf="",revision=0)
 
@@ -77,11 +79,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.http.get(path).status_code,404)
 
     def test_merge_and_snapshot(self):
-        self.data["snapshot"].update(capabilities=dict(version=2,standard=True,readOnly=False,
-            properties=1,actions=0,events=0,privateFeatures=0),
-            services=[dict(id=2,name="battery",actions=[],events=[],properties=[
-                dict(id=1,name="battery-level",format="uint8",binding="reading",unit="percentage",
-                     supported=True,access=["read"],choices=[],range=[0,100,1],cachedReading=0)])])
+        self.data["snapshot"] = self.fixture("curtain")
         first=self.http.post("reports",json=self.data).json()["number"]
         second=self.http.post("reports",json={**self.data,"requestId":str(uuid.uuid4())}).json()["number"]
         self.login()
@@ -101,6 +99,51 @@ class Tests(unittest.TestCase):
         self.assertNotIn("description",self.http.get("admin/reports/"+number).json())
         s.purge()
         self.assertEqual(self.http.get("admin/reports").json()["total"],0)
+
+    def test_only_v2_submissions(self):
+        old = dict(schemaVersion=1,model="vendor.test.device",os="windows",build=22621,
+                   version="0.1.6",arch="x86_64",online=False,firmware=None,services=[],truncated=False)
+        for snapshot in [old, {}, *[dict(self.data["snapshot"],schemaVersion=v) for v in (1,2.0,"2",True,3)]]:
+            self.assertEqual(self.http.post("reports",json=dict(self.data,snapshot=snapshot)).status_code,422)
+        self.assertEqual(self.http.post("reports",json=self.data).status_code,200)
+
+    def test_miot_errors_do_not_bypass_private_text_checks(self):
+        for code in ("-704083036","-704002000","-704010000","-704030003","-704030013","-704042011","-704220043"):
+            text = f"摄像机休眠状态读取失败（代码 {code}）。"
+            payload = dict(self.data, description=text, requestId=str(uuid.uuid4()))
+            self.assertEqual(self.http.post("reports",json=payload).status_code,200)
+        for text in ("-123456789", "704083036", "1-704083036", "-7040830369", "uid=-704083036",
+                     "-704083036 13800138000", "Token=CANARY -704083036", "ｄｉｄ：１２３４５６７８９"):
+            self.assertEqual(self.http.post("reports",json=dict(self.data,description=text)).status_code,422,text)
+
+    def test_address_in_model_or_spec_never_reaches_public_records(self):
+        for value in ("cam_aabbccddeeff","aa-bb_cc-dd_ee-ff","aa_bb_cc_dd_ee_ff","aaBB-ccdd-eeff","camaabbccddeeffpro"):
+            for fields in (dict(model="test.camera."+value),
+                           dict(specType=f"urn:miot-spec-v2:device:camera:0000A01C:{value}:1")):
+                snapshot = dict(self.data["snapshot"], **fields)
+                r = self.http.post("reports",json=dict(self.data,snapshot=snapshot))
+                self.assertEqual((r.status_code, r.json()), (422, {"error":422}))
+        with s.database(True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reports").fetchone()[0],0)
+            db.execute("""INSERT INTO reports(number,created,updated,model,category,status,published)
+                          VALUES('AAAAAAAAAAAA',0,1,'test.camera.cam_aabbccddeeff','other','confirmed',1)""")
+        for path in ("public/reports", "public/reports/AAAAAAAAAAAA"):
+            r = self.http.get(path)
+            self.assertEqual(r.status_code,200)
+            self.assertNotIn("aabbccddeeff",r.text)
+            self.assertIn('"model":"unknown"',r.text)
+        self.assertEqual(self.http.get("public/reports?q=aabbccdd").json()["total"],0)
+
+    def test_retry_does_not_replace_the_first_snapshot(self):
+        first = self.http.post("reports",json=self.data)
+        self.assertEqual(first.status_code,200)
+        self.assertEqual(self.http.post("reports",json=self.data).json(),first.json())
+        for edit in (dict(category="other"), dict(images=[]), dict(snapshot=dict(self.data["snapshot"],online=True))):
+            self.assertEqual(self.http.post("reports",json=dict(self.data,**edit)).status_code,409)
+        with s.database() as db:
+            rows = db.execute("SELECT snapshot FROM originals").fetchall()
+            self.assertEqual(len(rows),1)
+            self.assertFalse(json.loads(rows[0]["snapshot"])["online"])
 
     def test_reject_private(self):
         for key in ["uid","did","password","ip","token","home","url","mac"]:
@@ -151,13 +194,8 @@ class Tests(unittest.TestCase):
         for fw in ("4.0.9", "v4.0.9_0010", "5.3.1.0383", "4.0.9_0010.0012"):
             SnapshotV2.model_validate(dict(curtain, firmware=fw))
         self.assertEqual(len(VOC["camera"]["stage"]), 13)
-        from schema import Snapshot
         for stage in VOC["camera"]["stage"]:
             SnapshotV2.model_validate(dict(camera, camera={"stage": stage}))
-            Snapshot.model_validate(dict(self.data["snapshot"], camera={"stage": stage}))
-        Snapshot.model_validate(dict(self.data["snapshot"], camera={"stage": "description"}))
-        with self.assertRaises(ValidationError):
-            Snapshot.model_validate(dict(self.data["snapshot"], camera={"stage": "canary"}))
         bad = [dict(curtain, firmware=x) for x in ("192.0.2.5", "v127.0.0.1", "1.2.3_TOKEN", "1.2.3.456abc")]
         bad += [dict(curtain, model=x) for x in ("a.22.test", "a.sensor.123456789", "a.door.aa-bb-cc-dd-ee-ff",
                                                      "uid.sensor.test", "a.sensor.password", "a.sensor.0a1122334455")]

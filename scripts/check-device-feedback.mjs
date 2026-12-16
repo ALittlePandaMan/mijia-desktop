@@ -98,15 +98,33 @@ try{
  await until(client,"getComputedStyle(one('.fb-types [aria-pressed=true]')).color==='rgb(85, 142, 255)'");
  assert.deepEqual((await test(colors))[1],['rgb(85, 142, 255)','rgb(255, 255, 255)','rgb(85, 142, 255)']);
  assert.equal(await test("one('.fb-footer .primary').disabled"),true);
+ for(const code of ['-704002000','-704010000','-704030003','-704030013','-704042011','-704083036','-704220043']){
+  assert.equal(await test("type('textarea','设备读取失败（代码 "+code+"）。');one('.fb-footer .primary').disabled"),false,code);
+ }
+ for(const value of ['13800138000','１３８００１３８０００','-7040830361','-704083035','-704083036 13800138000',
+  'token=-704083036','DID：-704083036','192.168.1.1 -704083036','cam_aabbccddeeff','cam_aa_bb_cc_dd_ee_ff','aabb.ccdd.eeff']){
+  assert.equal(await test("type('textarea',"+JSON.stringify(value)+");one('.fb-footer .primary').disabled"),true,value);
+ }
  await test(`(async()=>{
   type('.fb-description textarea','灯具调到最低亮度时，读数未同步。');
   const c=document.createElement('canvas');c.width=100;c.height=60;
   const ctx=c.getContext('2d');ctx.fillStyle='#6496ed';ctx.fillRect(0,0,100,60);
   const blob=await new Promise(r=>c.toBlob(r));
   const clipboardData=new DataTransfer();clipboardData.items.add(new File([blob],'private-name.png',{type:'image/png'}));
+  clipboardData.items.add(new File([blob],'private-second.png',{type:'image/png'}));
   one('textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true}));
  })()`);
- await until(client,"!!one('.fb-images img')");
+ await until(client,"document.querySelectorAll('.fb-images img').length===2&&!one('.fb-footer .primary').disabled");
+ // Identical screenshots make an index or data-only guard insufficient.
+ await test(`(()=>{
+  const decode=HTMLImageElement.prototype.decode;
+  const gate=new Promise(resolve=>window.releaseImage=resolve);
+  HTMLImageElement.prototype.decode=function(){return window.pendingImage=Promise.all([decode.call(this),gate]);};
+  try{click('.fb-images button');}finally{HTMLImageElement.prototype.decode=decode;}
+ })()`);
+ assert.ok(await test("!!pendingImage&&one('.fb-footer .primary').disabled"));
+ await test("click('[aria-label=\"删除截图 1\"]');releaseImage();pendingImage.then(()=>true)");
+ assert.ok(await test("!one('.fb-editor')&&document.querySelectorAll('.fb-images img').length===1&&!one('.fb-footer .primary').disabled"));
  await screen('edit');
  await test("click('.fb-images button')");
  await until(client,"!!one('.fb-editor canvas')");
@@ -145,12 +163,19 @@ try{
  await test("click('.fb-confirm .primary');click('.fb-confirm .primary')");
  await until(client,"one('.fb-confirm .fb-error').textContent.includes('失败')");
  assert.ok(await test("!one('.camera-media-toast')&&sent.length===1&&calls.length===1&&calls[0].did==='private-0'&&!one('.fb-confirm').textContent.includes('test.power.mini')"));
+ await test(`click('.fb-confirm button');click('.fb-header button');click('.fb-device');
+  click('.fb-types [aria-pressed=true]');type('textarea','  '+one('textarea').value+'  ');click('.fb-images button')`);
+ await until(client,"!!one('.fb-editor canvas')");
+ await test("click('.fb-footer .primary');click('.fb-footer .primary')");
+ await until(client,"!!one('.fb-confirm[open]')");
+ assert.ok(await test("cancels.length===0"));
  await test("click('.fb-confirm .primary')");
  await until(client,"one('body > .camera-media-toast[role=status]')?.textContent==='反馈已提交'");
  assert.ok(await test("document.querySelectorAll('.camera-media-toast').length===1&&!one('#app').inert&&!one('.feedback-dialog')"));
  await until(client,"getComputedStyle(one('.camera-media-toast')).opacity==='1'");
  await screen('success-toast');
  assert.ok(await test("!one('.fb-confirm')&&calls.length===1&&sent.length===2&&sent[0].requestId===sent[1].requestId&&sent[0].images[0].startsWith('/9j/')&&!JSON.stringify(sent).includes('private-')"));
+ assert.ok(await test("JSON.stringify(sent[0])===JSON.stringify(sent[1])"),'Retry sends exactly the original body and snapshot handle');
  await until(client,"!one('.camera-media-toast')",24);
  assert.ok(await test("cancels.length===1&&settingsPageErrors.length===0"));
  await test(`(async()=>{
@@ -185,5 +210,28 @@ try{
  await test("feedback.close();finishSend('AB12CD34EF56')");
  await delay(30);
  assert.ok(await test("!one('.camera-media-toast')&&!one('.feedback-dialog')&&!one('#app').inert&&settingsPageErrors.length===0"));
+ // Two failed drafts can coexist. Only the edited one should be re-keyed.
+ await test(`(async()=>{
+   const {api}=await import('/src/api.ts');
+   window.attempts=[];window.released=[];
+   api.cancelFeedback=async id=>released.push(id);
+   api.sendFeedback=async body=>{attempts.push(body);throw {kind:'feedbackUnavailable'};};
+   click('[data-focus-key=device-feedback]');
+ })()`);
+ for(const [index,description] of [[1,'灯光异常'],[2,'画面异常'],[1,'灯光异常'],[1,'灯光调节异常']]){
+  await test(`click('.fb-device:nth-child(${index})');click('.fb-types button');
+    type('textarea','${description}');click('.fb-footer .primary')`);
+  await until(client,"!!one('.fb-confirm[open]')");
+  await test("click('.fb-confirm .primary')");
+  await until(client,"one('.fb-confirm .fb-error').textContent.includes('失败')");
+  await test("click('.fb-confirm button');click('.fb-header button')");
+ }
+ assert.ok(await test("attempts.length===4&&JSON.stringify(attempts[0])===JSON.stringify(attempts[2])"));
+ for(const key of ['requestId','previewId']){
+  assert.equal(await test(`new Set(attempts.map(a=>a.${key})).size`),3);
+ }
+ assert.ok(await test("released.length===1&&released[0]===attempts[0].previewId"));
+ await test('feedback.close()');
+ assert.ok(await test("released.length===3&&attempts.every(a=>released.includes(a.previewId))&&settingsPageErrors.length===0"));
  console.log('Device feedback passed · responsive layout, original icons, focus, hover, filters, drafts, local redaction, privacy, confirmation, cancellation, idempotent retry, success toast, teardown');
 }finally{client.close();}

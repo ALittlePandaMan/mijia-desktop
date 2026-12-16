@@ -29,22 +29,31 @@ pub(super) fn known<'a>(key: &str, s: &'a str) -> Option<&'a str> {
     });
     index.get(key)?.contains(s).then_some(s)
 }
+// Scan inside vendor suffixes too. Keep in sync with snapshot_v2.PRIVATE.
+fn embedded_address(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes
+        .windows(12)
+        .any(|w| w.iter().all(u8::is_ascii_hexdigit))
+        || [2, 4].into_iter().any(|group| {
+            bytes.windows(12 + 12 / group - 1).any(|w| {
+                w.iter().enumerate().all(|(i, b)| {
+                    if i % (group + 1) == group {
+                        matches!(b, b'.' | b'_' | b'-' | b':')
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                })
+            })
+        })
+}
 fn safe(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    !lower.split(['.', ':']).any(|p| {
-        let parts: Vec<_> = p.split('-').collect();
-        parts.windows(6).any(|a| {
-            a.iter()
-                .all(|w| w.len() == 2 && w.bytes().all(|b| b.is_ascii_hexdigit()))
-        }) || p.len() == 12 && p.bytes().all(|b| b.is_ascii_hexdigit())
-    }) && !lower
-        .as_bytes()
-        .windows(9)
-        .any(|c| c.iter().all(u8::is_ascii_digit))
+    !embedded_address(s)
         && !lower
             .as_bytes()
-            .windows(24)
-            .any(|c| c.iter().all(u8::is_ascii_hexdigit))
+            .windows(9)
+            .any(|c| c.iter().all(u8::is_ascii_digit))
         && !["token", "password", "cookie", "signature", "secret", "ssid"]
             .iter()
             .any(|w| lower.contains(w))

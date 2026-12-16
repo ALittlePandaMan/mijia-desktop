@@ -58,7 +58,7 @@ function History({item}:{item:Item}){
 type Playback = {mode?:string;ffmpegFrame?:boolean;framePresented?:boolean};
 type Brief = {
  washerDrumsCount?:number;hasPurifier?:boolean;hasDispenser?:boolean;
- schemaVersion:number;model:string;specType?:string;firmware?:string;region?:string;online:boolean;
+ schemaVersion:2;model:string;specType?:string;firmware?:string;region?:string;online:boolean;
  sharedReadOnly?:boolean;individuallyShared?:boolean;homeShared?:boolean;virtualShared?:boolean;
  didKind?:string;isSplitChannel?:boolean;groupMemberCount?:number;hasPartner?:boolean;controlServiceId?:number;
  panelSource?:string;panelAgeBucket?:string;uiTemplate?:string;largeCardLayout?:string;truncated:boolean;
@@ -82,9 +82,9 @@ function DiagnosticSummary({data:d}:{data:Brief}){
   ['型号与固件',joined([d.model,d.firmware])],['公开规格',d.specType],['环境与权限',flags],
   ['面板与布局',joined([d.panelSource,age(d.panelAgeBucket),d.uiTemplate,d.largeCardLayout,
    d.washerDrumsCount!=null&&'洗衣筒 '+d.washerDrumsCount,d.hasPurifier&&'净水器',d.hasDispenser&&'饮水机' ])],
-  ['属性诊断',joined([d.schemaVersion===2?'未读 '+props.filter(p=>p.readStatus==='unread').length:undefined,
-   d.schemaVersion===2?'回退 '+props.filter(p=>p.readStatus==='reportedFallback').length:undefined,
-   d.schemaVersion===2||props.some(p=>p.code!=null)?'异常 '+props.filter(p=>p.code!=null||p.readStatus==='error'||['typeMismatch','outOfRange'].includes(p.valueState??'')).length:undefined,
+  ['属性诊断',joined(['未读 '+props.filter(p=>p.readStatus==='unread').length,
+   '回退 '+props.filter(p=>p.readStatus==='reportedFallback').length,
+   '异常 '+props.filter(p=>p.code!=null||p.readStatus==='error'||['typeMismatch','outOfRange'].includes(p.valueState??'')).length,
    d.truncated&&'已截断'])],
   ['最近异常',d.recentErrors?.map(e=>joined([e.op,e.siid&&[e.siid,e.piid??e.aiid].join('/'),
    e.kind,e.businessCode,e.verified===false&&'未确认',age(e.ageBucket)])).join('\n')],
@@ -143,7 +143,7 @@ function Review({item,refresh,back}:{item:Item;refresh:()=>void;back:()=>void}){
      setSelected(next);
     }}/> 允许随公开详情展示</label>
    </div>)}</div>}
-  {item.snapshot?<><DiagnosticSummary data={item.snapshot as Brief}/>
+  {item.snapshot?<>{(item.snapshot as Brief).schemaVersion===2&&<DiagnosticSummary data={item.snapshot as Brief}/>}
    <div className="bar"><input type="search" placeholder="筛选参数行" aria-label="筛选参数行" value={search} onChange={e=>query(e.target.value)}/>
     <button onClick={async()=>{try{await navigator.clipboard.writeText(raw);setCopy('已复制');}catch{setCopy('请手动复制');}}}>{copy||'复制 JSON'}</button></div>
     <pre>{search?raw.split('\n').filter(line=>line.toLowerCase().includes(search.toLowerCase())).join('\n')||'无匹配参数':raw}</pre>

@@ -95,7 +95,7 @@ const server = createServer(async (request, response) => {
         const images = report === reports[1] ? shots.slice(0, count) : [];
         if (!admin) return json({...report, images: privateOnly ? approved.map(slot => shots[slot]) : images});
         const snapshot = [privateSnapshots.curtain, privateSnapshots.outlet, privateSnapshots.camera,
-          {schemaVersion: 1, model: 'vendor.sensor.v1', online: true, services: []}][reports.indexOf(report)];
+          {...privateSnapshots.camera, model: 'dmaker.fan.p5', specType: null, camera: undefined, uiTemplate: null}][reports.indexOf(report)];
         response.once('finish', () => {
           adminDetailGets.set(report.number, (adminDetailGets.get(report.number) ?? 0) + 1);
         });
@@ -594,7 +594,7 @@ try {
   await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='复制 JSON').click()`);
   await wait('window.fixtureCopy?.includes("current-position")');
   assert.deepEqual(await evaluate('JSON.parse(window.fixtureCopy)'), privateSnapshots.curtain);
-  for (const [index, expected] of [[2, 'cloudPlaylist'], [3, 'vendor.sensor.v1']]) {
+  for (const [index, expected] of [[2, 'cloudPlaylist'], [3, 'dmaker.fan.p5']]) {
     await open('admin/#' + reports[index].number);
     await wait('document.querySelector(".diagnostic-summary")?.textContent.includes(' + JSON.stringify(expected) + ')');
   }

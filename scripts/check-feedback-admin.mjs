@@ -6,8 +6,7 @@ import {pages,connect,until} from './perf/cdp.mjs';
 
 const root=new URL('../website/feedback/',import.meta.url);
 const example=async name=>JSON.parse(await readFile(new URL('fixtures/'+name+'.json',root),'utf8'));
-const data=[await example('curtain'),await example('outlet'),await example('camera'),
- {schemaVersion:1,model:'old.sensor.fixture',services:[],online:true}];
+const data=[await example('curtain'),await example('outlet'),await example('camera')];
 const ids=data.map((_,i)=>String(i+1).padStart(12,'0'));
 const server=createServer(async(req,res)=>{
  const route=req.url;
@@ -36,7 +35,6 @@ try{
   const summary=await client.evaluate('document.querySelector(".diagnostic-summary").textContent');
   assert.ok(summary.includes('诊断摘要'));
   if(index===2)assert.ok(summary.includes('403')&&summary.includes('cloudPlaylist'));
-  if(index===3)assert.ok(summary.includes('—'));
   if(index===0){
    assert.ok(await client.evaluate(`(()=>{
     const input=document.querySelector('input[type=search]');
@@ -57,5 +55,5 @@ try{
  await client.call('Page.navigate',{url:base+'#'+ids[2]});
  await until(client,'document.body.innerText.includes("模拟反馈")&&!document.querySelector(".diagnostic-summary")');
  assert.ok(await client.evaluate('!document.body.innerText.includes("cloudPlaylist")&&!document.body.innerText.includes("仅测试")'));
- console.log('Feedback v1/v2 admin summary, filters, JSON and public separation passed (loopback only).');
+ console.log('Feedback v2 admin summary, filters, JSON and public separation passed (loopback only).');
 }finally{client.close();server.close();}

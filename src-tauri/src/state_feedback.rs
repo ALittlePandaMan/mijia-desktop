@@ -8,10 +8,28 @@ use uuid::Uuid;
 const ENDPOINT: &str = "https://mijia.panda626.site/api/feedback/v1/reports";
 
 pub(super) struct Preview {
-    id: String,
     pub(super) device: Device,
     snapshot: Value,
     cancel: CancellationToken,
+}
+
+// A failed draft keeps its exact snapshot until edited or closed. Do not evict
+// another device's pending retry or regenerate it under the same request ID.
+fn reserve_preview(inner: &mut Inner, device: &Device, id: &str) -> Result<()> {
+    if inner.feedback.contains_key(id) {
+        return Err(AppError::stale());
+    }
+    // Bounded by the current inventory, with at most one entry per device.
+    inner.feedback.retain(|_, p| p.device.did != device.did);
+    inner.feedback.insert(
+        id.to_owned(),
+        Preview {
+            device: device.clone(),
+            snapshot: Value::Null,
+            cancel: CancellationToken::new(),
+        },
+    );
+    Ok(())
 }
 impl Drop for Preview {
     fn drop(&mut self) {
@@ -70,12 +88,7 @@ pub(crate) async fn preview_device_feedback(
             .cloned();
         // Reserve before the asynchronous cache lookup. Closing or superseding
         // a draft also invalidates an in-flight lookup, not just a submission.
-        inner.feedback = Some(Preview {
-            id: preview_id.clone(),
-            device: device.clone(),
-            snapshot: Value::Null,
-            cancel: CancellationToken::new(),
-        });
+        reserve_preview(&mut inner, &device, &preview_id)?;
         let context = snapshot::Context::from_inner(&inner, &device, &home_id, cached.is_some());
         (device, cached, context)
     };
@@ -93,8 +106,7 @@ pub(crate) async fn preview_device_feedback(
     }
     let entry = inner
         .feedback
-        .as_mut()
-        .filter(|p| p.id == preview_id)
+        .get_mut(&preview_id)
         .ok_or_else(AppError::stale)?;
     entry.snapshot = snapshot;
     Ok(())
@@ -108,9 +120,7 @@ pub(crate) async fn cancel_device_feedback(
 ) -> Result<()> {
     main_only(&window)?;
     let mut inner = state.inner.lock().await;
-    if inner.feedback.as_ref().is_some_and(|p| p.id == preview_id) {
-        inner.feedback.take();
-    }
+    inner.feedback.remove(&preview_id);
     Ok(())
 }
 
@@ -145,10 +155,8 @@ pub(crate) async fn send_device_feedback(
         inner.check(&home_id, generation)?;
         let preview = inner
             .feedback
-            .as_ref()
-            .filter(|p| {
-                p.id == preview_id && !p.snapshot.is_null() && same_device(&inner, &p.device)
-            })
+            .get(&preview_id)
+            .filter(|p| !p.snapshot.is_null() && same_device(&inner, &p.device))
             .ok_or_else(AppError::stale)?;
         (preview.snapshot.clone(), preview.cancel.clone())
     };
@@ -164,6 +172,13 @@ pub(crate) async fn send_device_feedback(
         })).send().await.map_err(|_|failure())?;
         match response.status().as_u16() {
             200 | 201 => (),
+            409 => {
+                return Err(AppError::new(
+                    "feedbackConflict",
+                    "反馈内容与原请求不一致。",
+                    false,
+                ))
+            }
             422 | 400 => return Err(AppError::invalid("请检查描述、图片及隐私信息。")),
             429 => {
                 return Err(AppError::new(

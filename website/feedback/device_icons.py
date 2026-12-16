@@ -13,7 +13,7 @@ def device_icon(model, *, snapshot=None, product=""):
     if icon := RULES["exceptions"].get(family):
         return icon
 
-    if snapshot is not None and snapshot.schemaVersion == 2:
+    if snapshot is not None:
         if snapshot.specType:
             category = snapshot.specType.split(":")[3]
             if icon := RULES["categories"].get(category):

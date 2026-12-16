@@ -10,7 +10,9 @@ VOC = json.loads(Path(__file__).with_name("feedback-vocabulary.json").read_text(
 VOC["prior"] = {k: v for k, v in VOC["camera"].items()
                 if k not in {"priorError", "playback", "secondaryPlayback", "timeline",
                              "mediaProfile", "sdProfile", "batteryWake"}}
-PRIVATE = re.compile(r"(?:^|[.:_-])(?:[0-9a-f]{2}-){5}[0-9a-f]{2}(?:[.:_-]|$)|(?:^|[.:])[0-9a-f]{12}(?:[.:]|$)|\d{9}|token|password|cookie|signature|secret|ssid|(?:^|[.:_-])(?:uid|did|mac|key|imei|ip)(?:[.:_-]|$)|[0-9a-f]{24}", re.I)
+# Same address formats as the desktop snapshot's embedded_address().
+PRIVATE = re.compile(r"[0-9a-f]{12}|(?:[0-9a-f]{2}[.:_-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}[.:_-]){2}[0-9a-f]{4}|"
+                     r"\d{9}|token|password|cookie|signature|secret|ssid|(?:^|[.:_-])(?:uid|did|mac|key|imei|ip)(?:[.:_-]|$)", re.I)
 MODEL = re.compile(r"[a-zA-Z0-9_-]{1,32}(?:\.[a-zA-Z0-9_-]{1,32}){2}")
 URN = re.compile(r"urn:miot-spec-v2:device:([a-z][a-z0-9-]{0,63}):[0-9A-Fa-f]{8}:[a-zA-Z0-9_-]{1,64}:[0-9]{1,6}(?::[0-9A-Fa-f]{8})?")
 FW = re.compile(r"v?[0-9]{1,6}(?:\.[0-9]{1,6}){2}(?:_[0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})?")
@@ -24,6 +26,13 @@ Age = Literal["fresh", "recent", "stale", "none"]
 def require(test):
     if not test:
         raise ValueError("invalid diagnostic")
+
+
+def public_model(model):
+    if (isinstance(model, str) and MODEL.fullmatch(model) and re.search("[a-zA-Z]", model.split(".")[1])
+            and not PRIVATE.search(model)):
+        return model
+    return "unknown"
 
 
 def allowed(key, value):
@@ -261,8 +270,7 @@ class SnapshotV2(Closed):
     @model_validator(mode="after")
     def valid(self):
         model = self.model
-        require(model == "unknown" or (MODEL.fullmatch(model) and re.search("[a-zA-Z]",model.split(".")[1])
-                                      and not PRIVATE.search(model)))
+        require(model == public_model(model))
         if self.firmware is not None:
             require(FW.fullmatch(self.firmware))
             parts = self.firmware.removeprefix("v").split(".")

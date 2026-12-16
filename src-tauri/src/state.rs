@@ -106,7 +106,7 @@ struct Inner {
     panel_updated_at: HashMap<String, u64>,
     state_revision: u64,
     #[cfg(feature = "desktop")]
-    feedback: Option<feedback::Preview>,
+    feedback: HashMap<String, feedback::Preview>,
     #[cfg(feature="desktop")]
     diagnostics: feedback::History,
     property_versions: HashMap<String, u64>,
@@ -157,7 +157,7 @@ impl Inner {
     }
     fn clear_home(&mut self) {
         #[cfg(feature = "desktop")]
-        { self.feedback.take(); self.diagnostics = Default::default(); }
+        { self.feedback.clear(); self.diagnostics = Default::default(); }
         self.state_revision += 1;
         self.property_versions.clear();
         self.generation += 1;
@@ -358,7 +358,7 @@ impl AppState {
             },
             state_revision: parent.state_revision,
             #[cfg(feature = "desktop")]
-            feedback: None,
+            feedback: HashMap::new(),
             #[cfg(feature="desktop")]
             diagnostics: Default::default(),
             property_versions: if copy_panels {
@@ -534,7 +534,7 @@ impl AppState {
                 panel_updated_at: HashMap::new(),
                 state_revision: 0,
                 #[cfg(feature = "desktop")]
-                feedback: None,
+                feedback: HashMap::new(),
                 #[cfg(feature="desktop")]
                 diagnostics: Default::default(),
                 property_versions: HashMap::new(),
@@ -3873,7 +3873,7 @@ mod tests {
             panel_updated_at: HashMap::new(),
             state_revision: 0,
             #[cfg(feature = "desktop")]
-            feedback: None,
+            feedback: HashMap::new(),
             #[cfg(feature="desktop")]
             diagnostics: Default::default(),
             property_versions: HashMap::new(),
