@@ -7,6 +7,14 @@ export const captionStatuses=new Map<string,HomeCardStatus>([
  ['c',{did:'c',text:'自动',revision:1,fields:[f('2:1',true,'','boolean',{visible:false}),{...f('2:2',0,'自动','enum'),format:{...f('',0,'','enum').format,options:[{value:0,text:'自动'},{value:1,text:'睡眠'},{value:2,text:'最爱'}]}}]}],
  ['d',{did:'d',text:'待机',revision:1,fields:[{...f('2:1',0,'待机','enum',{writable:false}),format:{...f('',0,'','enum').format,options:[{value:0,text:'待机'},{value:1,text:'清扫中'},{value:2,text:'已暂停'}]}}]}],
  ['e',{did:'e',text:'已暂停',revision:1,fields:[{...f('2:1',8,'已暂停','enum'),format:{...f('',0,'','enum').format,options:[{value:7,text:'打开'},{value:8,text:'已暂停'},{value:9,text:'关闭'}]}}]}],
- ['f',{did:'f',text:'连接设备数 35',revision:1}],
+ ['f',{did:'f',text:'连接设备数 35',revision:1,fields:([
+   ['count',35,''],['download',3000,'KByte/s'],['upload',0,'KByte/s']
+ ] as const).map(([metric,value,unit],index)=>{
+   const field=number('2:'+[3,1,2][index],value,unit);
+   field.writable=false;
+   field.format.routerMetric=metric;
+   field.format.max=65535;
+   return field;
+ })}],
  ['g',{did:'g',text:'关 开 开',revision:1,fields:[f('2:1',false,'关'),f('3:1',true,'开'),f('4:1',true,'开')]}]
 ]);

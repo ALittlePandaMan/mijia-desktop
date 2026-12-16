@@ -75,9 +75,9 @@ pub(crate) fn public_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<
     .then_some(property)
 }
 
-fn rate_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<&'a Property> {
+pub(crate) fn rate_property<'a>(panel: &'a DevicePanel, name: &str) -> Option<&'a Property> {
     public_property(panel, name).filter(|p| {
-        matches!(
+        p.value_list.is_none() && matches!(
             p.format.as_str(),
             "float"
                 | "double"
@@ -359,6 +359,7 @@ fn public_rate(panel: &DevicePanel, name: &str) -> Option<RouterRate> {
     let property = rate_property(panel, name)?;
     let value = property.value.as_ref()?.as_f64()?;
     if property.code != Some(0)
+        || !crate::reading_units::valid(property, property.value.as_ref()?)
         || !(0.0..=MAX_SAFE_RATE as f64).contains(&value)
         || (!matches!(property.format.as_str(), "float" | "double") && value.fract() != 0.0)
     {

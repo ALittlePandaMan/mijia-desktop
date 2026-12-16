@@ -7,7 +7,7 @@ import {showToast} from './ui/toast';
 import {listenResourceState} from './resource-events';
 import {IdentityIndex} from './identity-index';
 import {notice,type Notice} from './ui/notice';
-import {deviceCardView} from './ui/device-card-view';
+import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
 import {CameraCard,type CameraCardHandoff} from './ui/camera-card';
 import {CameraGallery,type GalleryCamera} from './ui/camera-gallery';
 import {liveCameraDriver} from './camera-card-source';
@@ -360,7 +360,7 @@ export class App {
       session?.setExternalIntents(this.cardPropertyIntents(device.did));
       updateCardControls(card,session?.presentation,(id,value)=>session?.write(id,value),!this.arrangement&&!this.drag.active,
         this.homeCards?.statuses?.find(status=>status.did===device.did));
-      const caption=card.querySelector('.device-room'),text=this.deviceCardCaption(device);if(caption&&caption.textContent!==text)caption.textContent=text;
+      updateDeviceCaption(card,this.deviceCardCaption(device));
     }
   }
   private acceptCardPresentationResult(result:CardControlResult):void {
@@ -2983,7 +2983,7 @@ export class App {
       if(affected&&!affected.has(card.dataset.deviceId??''))continue;
       const device=this.deviceIndex.find(this.snapshot?.devices,card.dataset.deviceId);if(!device)continue;
       const state=this.displayedHomeCard(device),operation=this.homeCardOps.get(device.did);
-      const caption=card.querySelector('.device-room'),text=this.deviceCardCaption(device);if(caption&&caption.textContent!==text)caption.textContent=text;
+      updateDeviceCaption(card,this.deviceCardCaption(device));
       if(card.classList.contains('has-template-readings')){
         const session=this.templateCards?.sessions.get(device.did);
         updateCardControls(card,session?.presentation,(id,value)=>session?.write(id,value),!this.arrangement,
@@ -3018,7 +3018,7 @@ export class App {
     }
   }
 
-  private deviceCardCaption(device:Device):string {
+  private deviceCardCaption(device:Device) {
     const status=this.homeCards?.statuses?.find(s=>s.did===device.did),intents:DisplayIntent[]=this.cardPropertyIntents(device.did);
     const template=this.templateCards?.sessions.get(device.did);
     intents.push(...this.switchGroups?.get(device.did)?.displayIntents??[],...template?.confirmedCaption(status?.revision)??[],...template?.displayIntents??[]);

@@ -10,7 +10,7 @@ import {HostFrames} from './host-frames';
 import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
-import {deviceCardView} from './ui/device-card-view';
+import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
 import {peripheralCard,updatePeripheralCard} from './ui/peripheral-card';
 import {CameraCard} from './ui/camera-card';
 import {liveCameraDriver} from './camera-card-source';
@@ -201,7 +201,7 @@ class LiveCard {
   this.hoveredControl=next;
  }
  private activate=(intent:HomeCardIntent)=>{closeMenu();const view=this.view,raw=view?.card;if(this.interactive&&view?.device&&!view.error&&raw?.enabled){if(raw.group){this.switchGroup.write(intent==='on');return;}this.operations.write(view.device.did,intent,cardReportedIntent(raw));}};
- private caption(view:WidgetView):string{const device=view.device!;const intents:DisplayIntent[]=[...this.switchGroup.displayIntents,...this.templateControls.confirmedCaption(view.status?.revision),...this.templateControls.displayIntents];const op=this.operations.get(device.did),binding=view.card?.binding;if(op?.pending&&binding&&['on','off'].includes(String(op.target)))intents.push({fieldId:`${binding.siid}:${binding.piid}`,value:op.target==='on',order:op.displayOrder??0});return cardCaption(device,device.roomName,view.status?[view.status]:[],projectCardStatus(view.status??undefined,intents));}
+ private caption(view:WidgetView){if(view.error)return '设备暂不可用';const device=view.device!;const intents:DisplayIntent[]=[...this.switchGroup.displayIntents,...this.templateControls.confirmedCaption(view.status?.revision),...this.templateControls.displayIntents];const op=this.operations.get(device.did),binding=view.card?.binding;if(op?.pending&&binding&&['on','off'].includes(String(op.target)))intents.push({fieldId:`${binding.siid}:${binding.piid}`,value:op.target==='on',order:op.displayOrder??0});return cardCaption(device,device.roomName,view.status?[view.status]:[],projectCardStatus(view.status??undefined,intents));}
  private syncCamera():void{
   const card=this.card,view=this.view,device=view?.device;
   if(!card||!view||!device||cardSize(view.geometry.size)!=='large'||!monitorEligible(device)){
@@ -237,7 +237,7 @@ class LiveCard {
    this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
    return;
   }
-  const view=this.view;if(!view?.device){this.syncCamera();if(!this.card)this.root.replaceChildren(element('div','widget-unavailable',view?.error?.message??'正在加载设备'));else{this.card.classList.add('offline');const control=this.card.querySelector<HTMLButtonElement>('.device-shortcut');if(control)control.disabled=true;updateCardControls(this.card,undefined,()=>{},false);const caption=this.card.querySelector('.device-room');if(caption)caption.textContent='设备暂不可用';}return;}
+  const view=this.view;if(!view?.device){this.syncCamera();if(!this.card)this.root.replaceChildren(element('div','widget-unavailable',view?.error?.message??'正在加载设备'));else{this.card.classList.add('offline');const control=this.card.querySelector<HTMLButtonElement>('.device-shortcut');if(control)control.disabled=true;updateCardControls(this.card,undefined,()=>{},false);updateDeviceCaption(this.card,'设备暂不可用');}return;}
   const device=view.device,raw=view.card??undefined,op=this.operations.display(device.did,raw?cardReportedIntent(raw):undefined);
   this.templateControls.setActive(this.shown&&this.interactive&&!view.error&&cardSize(view.geometry.size)==='large'&&!this.gesturing);
   if(raw?.group)this.switchGroup.accept(raw);
@@ -251,7 +251,7 @@ class LiveCard {
   }else{
    const heading=this.card.querySelector('h3');if(heading&&heading.textContent!==device.name)heading.textContent=device.name;
    const art=this.card.querySelector<HTMLElement>('.device-artwork');if(art&&art.dataset.artworkKey!==deviceArtworkKey(device))art.replaceWith(deviceArtwork(device));
-   const caption=this.card.querySelector('.device-room'),text=view.error?'设备暂不可用':this.caption(view);if(caption&&caption.textContent!==text)caption.textContent=text;
+   updateDeviceCaption(this.card,this.caption(view));
    this.card.classList.toggle('is-active',cardActive(shortcut,device));this.card.classList.toggle('offline',!device.online);
    const old=this.card.querySelector('.device-status');if(old)updateHomeShortcut(old,device,shortcut,pending,this.activate);
   }

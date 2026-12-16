@@ -38,6 +38,8 @@ pub struct StatusFormat {
     pub percentage: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub divisor: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_metric: Option<&'static str>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct StatusOption {
@@ -202,13 +204,16 @@ fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) ->
                 .filter(|p|(p.siid,p.piid)==(4,16)&&p.name=="total-power")
                 .filter_map(|p|Some(item(p,"总功率",Some(crate::energy::meter::display(panel,p)??)))).collect();
         }
-        if let Some(p)=crate::router::count_property(panel) { return vec![item(p,"连接设备数",None)]; }
-        return [("download-speed","下载"),("upload-speed","上传")].into_iter()
-            .filter_map(|(name,label)| {
-                let p=crate::router::public_property(panel,name)?;
-                let unit=p.unit.as_deref()?;
-                matches!(unit,"B/s"|"KB/s"|"MB/s"|"KByte/s"|"Mbps"|"kbps").then(||item(p,label,None))
-            }).collect();
+        let count = crate::router::count_property(panel).map(|p| item(p, "连接设备数", None));
+        let rates = [("download-speed", "下载"), ("upload-speed", "上传")]
+            .into_iter()
+            .filter_map(|(name, label)| {
+                let p = crate::router::rate_property(panel, name)?;
+                let unit = p.unit.as_deref()?.trim();
+                matches!(unit, "B/s" | "KB/s" | "MB/s" | "KByte/s" | "Mbps" | "kbps")
+                    .then(|| item(p, label, None))
+            });
+        return count.into_iter().chain(rates).collect();
     }
     let Some(entry) = urn_name(urn).and_then(|name| category_entry(config, name)) else {
         return vec![];
@@ -427,6 +432,7 @@ fn base_format(p: &Property, kind: &str, label: String) -> StatusFormat {
         integral: p.format.starts_with("uint") || p.format.starts_with("int"),
         percentage: false,
         divisor: None,
+        router_metric: None,
     }
 }
 fn format_for(item: &TextItem, language: &Value) -> StatusFormat {
@@ -448,6 +454,14 @@ fn format_for(item: &TextItem, language: &Value) -> StatusFormat {
             label(item, language)
         },
     );
+    if urn_name(&item.gate.urn) == Some("router") {
+        f.router_metric = match p.name.as_str() {
+            "connected-device-number" => Some("count"),
+            "download-speed" => Some("download"),
+            "upload-speed" => Some("upload"),
+            _ => None,
+        };
+    }
     f.binding = format!("{}:{}:{}",item.gate.urn,f.binding,item.unavailable);
     if let Some(list) = &p.value_list {
         f.options = list
@@ -565,7 +579,8 @@ fn describe_fields(plan: &DisplayPlan, readings: &Readings) -> Vec<StatusField> 
             fields.push(StatusField {
                 id: field_id(p),
                 value: readings.statuses.get(&k).filter(|v| !item.unavailable &&
-                    (!(item.meter.is_some() || crate::reading_units::expected(p)) || numeric(item,v).is_some())).cloned(),
+                    (!(item.meter.is_some() || crate::reading_units::expected(p) || urn_name(&item.gate.urn) == Some("router"))
+                        || numeric(item,v).is_some())).cloned(),
                 text: render_item(item, &plan.language, &readings.statuses).unwrap_or_default(),
                 writable: p.access.iter().any(|a| a == "write")
                     && !matches!(
@@ -1018,6 +1033,26 @@ mod tests {
         assert!(plan(panel,Value::Null).items.is_empty());
     }
     #[test]
+    fn router_compiles_count_and_both_verified_rates_in_order() {
+        let build = |unit| plan(simple("router", json!([
+            property(1,"download-speed","uint32",unit,json!([0,65535,1])),
+            property(2,"upload-speed","uint32","KByte/s",json!([0,65535,1])),
+            property(3,"connected-device-number","uint16","none",json!([0,256,1]))
+        ])), Value::Null);
+        let router = build("KByte/s");
+        let status = describe(&router, &readings(&router, &[
+            (2,3,json!(0)), (2,1,json!(250)), (2,2,json!(65536))
+        ])).unwrap();
+        let fields = status.fields;
+        assert_eq!(fields.iter().map(|p|p.format.router_metric).collect::<Vec<_>>(),
+            [Some("count"), Some("download"), Some("upload")]);
+        assert_eq!(fields[0].value, Some(json!(0)));
+        assert_eq!(fields[1].value, Some(json!(250)));
+        assert_eq!(fields[1].format.unit, "KByte/s");
+        assert!(fields[2].value.is_none());
+        assert_eq!(build("none").items.len(), 2);
+    }
+    #[test]
     fn router_zero_is_valid_and_bad_or_missing_values_use_dash() {
         let panel = simple(
             "router",
@@ -1229,13 +1264,11 @@ mod tests {
             ),
             json!({"zh_cn":{"service:002:property:003":"连接设备数"}}),
         );
-        assert_eq!(router.items.len(), 1);
-        assert_eq!(
-            describe(&router, &readings(&router, &[(2, 3, json!(0))]))
-                .unwrap()
-                .text,
-            "连接设备数 0"
-        );
+        assert_eq!(router.items.len(), 3);
+        let status = describe(&router, &readings(&router, &[(2, 3, json!(0))])).unwrap();
+        assert_eq!(status.fields[0].text, "连接设备数 0");
+        assert_eq!(status.fields[1].format.unit, "B/s");
+        assert_eq!(status.fields[2].format.unit, "B/s");
         let dispenser = plan(
             published(
                 include_str!("fixtures/compatibility/water-dispenser--yunmi.plmachine.mg2.json"),

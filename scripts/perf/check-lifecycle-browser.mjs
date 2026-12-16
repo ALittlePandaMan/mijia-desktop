@@ -194,7 +194,7 @@ async function homeSelection(checks){
  };
  const choose=id=>c.evaluate(`(()=>{document.querySelector('.home-title').click();document.querySelector('[data-focus-key=home-choice-${id}]').click();})()`);
  const saved=id=>`localStorage.getItem('mijia.last-home.v1:'+JSON.stringify(['cn','simulated-a']))===${JSON.stringify(id)}`;
- await c.evaluate("for(const account of ['simulated-a','simulated-b'])localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn',account]))");
+ await c.evaluate("for(const account of ['simulated-a','simulated-b','mock-shares','mock-router'])localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn',account]))");
  await c.call('Page.navigate',{url:base+'/?slow-homes'});
  await until(c,'typeof window.releaseHomes==="function"');
  await c.evaluate("window.emitFixtureEvent('desktop-action','settings');true");
@@ -440,6 +440,8 @@ async function homeSelection(checks){
     const body=rect('.page-charging-station .device-page-scroll'),row=rect('.charging-total');
     const product=rect('.page-charging-station .product-header'),art=rect('.page-charging-station .device-artwork');
     return Math.abs(product.top-body.top)<1&&art.left>=body.left&&art.right<=body.right&&
+      parseFloat(getComputedStyle(document.querySelector('.charging-product h1')).fontSize)===
+        parseFloat(getComputedStyle(document.querySelector('.page-charging-station')).getPropertyValue('--device-title-size'))&&
       art.bottom<=rect('.page-charging-station .product-header h1').top&&
       product.bottom<=row.top&&row.bottom<a.top&&Math.abs(row.left-a.left)<1&&Math.abs(row.right-b.right)<1&&
       body.bottom>d.bottom&&body.bottom-d.bottom<=28&&

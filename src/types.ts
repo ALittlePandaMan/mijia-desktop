@@ -82,7 +82,7 @@ export interface HomeCardEntry {
   binding:{siid:number;piid:number};action:HomeCardIntent;cardType:number;
 }
 export interface HomeCardStatus {did:string;text:string;revision?:number;readStartedAt?:number;fields?:HomeCardStatusField[]}
-export interface HomeCardStatusField {id:string;value:Json|null;text:string;writable:boolean;visible:boolean;live:boolean;liveAt?:number;format:{kind:'boolean'|'enum'|'number'|'position'|'raw';label:string;options:{value:Json;text:string}[];unit:string;precision:number|null;min:number|null;max:number|null;integral:boolean;percentage:boolean;divisor?:number;binding?:string};gates:{enable:{field:string;value:Json|null}[]|null;disable:{field:string;value:Json|null}[]|null;unknown:boolean}[]}
+export interface HomeCardStatusField {id:string;value:Json|null;text:string;writable:boolean;visible:boolean;live:boolean;liveAt?:number;format:{kind:'boolean'|'enum'|'number'|'position'|'raw';label:string;options:{value:Json;text:string}[];unit:string;precision:number|null;min:number|null;max:number|null;integral:boolean;percentage:boolean;divisor?:number;binding?:string;routerMetric?:'count'|'download'|'upload'};gates:{enable:{field:string;value:Json|null}[]|null;disable:{field:string;value:Json|null}[]|null;unknown:boolean}[]}
 export interface RouterRate { value: number; unit: string | null }
 export interface RouterReport {connectedDeviceCount?:number|null;did:string;model:string;fetchedAt:number;network:'ok'|'unknown';upload:RouterRate|null;download:RouterRate|null;wifi7:boolean|null}
 export interface HomeCardReport {homeId:string;generation:number;cards:HomeCardEntry[];statuses?:HomeCardStatus[];presentations?:HomeCardPresentation[]}

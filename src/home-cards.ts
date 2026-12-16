@@ -1,9 +1,35 @@
 import type {Device,HomeCardEntry,HomeCardIntent,HomeCardStatus,Json} from './types';
 import {readOnlyCategory} from './device-capabilities';
 import {batteryOnlyCleaner,cleanerBatteryCaption} from './cleaner-battery';
+import {routerSpeedReading} from './router';
+import {missingReadingText} from './logic';
 
-export function cardCaption(device:Device,room:string,statuses:HomeCardStatus[]=[],projected?:string):string {
+export type CardCaption = string | {room:string; primary:string; extra:string};
+
+function routerCaption(room:string, fields:NonNullable<HomeCardStatus['fields']>):CardCaption {
+  const read = (key:'count'|'download'|'upload') => fields.find(f=>f.visible && f.live && f.format.routerMetric===key);
+  const count = read('count')?.value;
+  const connected = typeof count==='number' && Number.isInteger(count) && count>=0 && count<=65535
+    ? '连接 '+count+' 台' : '';
+  const rates:string[] = [];
+  for (const key of ['download','upload'] as const) {
+    const field = read(key);
+    if (!field || typeof field.value!=='number') continue;
+    const {value,unit} = routerSpeedReading({value:field.value,unit:field.format.unit});
+    if (unit) rates.push((key==='download'?'↓':'↑')+value+' '+unit.replace('/S','/s'));
+  }
+  const primary = connected || rates.shift() || missingReadingText;
+  return {room,primary,extra:rates.join('  ')};
+}
+
+export function cardCaption(device:Device,room:string,statuses:HomeCardStatus[]=[],projected?:string):CardCaption {
   const observed=statuses.find(status=>status.did===device.did);
+  if(device.online && observed?.fields?.some(f=>f.format.routerMetric)) return routerCaption(room,observed.fields);
+  if(device.online && device.model==='njcuk.enstor.ap01' && observed?.fields?.length) {
+    const power=observed.fields.find(f=>f.id==='4:16' && f.visible && f.live && f.format.unit==='W');
+    const text=typeof power?.value==='number' && power.text ? power.text : '总功率 '+missingReadingText;
+    return [room,text].filter(Boolean).join(' | ');
+  }
   if(batteryOnlyCleaner(device)){
     const battery=observed?.fields?.find(field=>field.live&&field.format.label==='电量'&&field.format.unit==='%');
     return [room,device.online?cleanerBatteryCaption(battery?.value):'离线'].filter(Boolean).join(' | ');

@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {cardActive,cardCaption,cardDisplay,cardIntent,cardReportedIntent} from './home-cards';
-import type {Device,HomeCardEntry} from './types';
+import type {Device,HomeCardEntry,HomeCardStatusField} from './types';
 const device:Device={did:'d',name:'Outlet',model:'fixture.only',online:true,roomId:'r',roomName:'Room'};
 const card:HomeCardEntry={did:'d',kind:'power',selected:false,visible:true,highlight:false,enabled:true,reason:null,binding:{siid:2,piid:1},action:'on',cardType:1};
 describe('official homepage state presentation',()=>{
@@ -49,4 +49,29 @@ describe('official homepage state presentation',()=>{
     const moving=cardDisplay(curtain,device,'open',true);
     expect(cardActive(moving,device)).toBe(false);expect(cardIntent(moving)).toBe('pause');expect(cardReportedIntent(curtain)).toBe(null);
   });
+});
+
+it('prioritizes live router count and formats verified rates without borrowing cached text',()=>{
+  const router={...device,model:'xiaomi.router.rp04'};
+  const field=(routerMetric:'count'|'download'|'upload',value:number,unit:string,live=true):HomeCardStatusField=>({
+    id:routerMetric,value,visible:true,live,writable:false,text:'old',gates:[],
+    format:{kind:'number',label:'',options:[],unit,routerMetric,precision:null,min:null,max:null,integral:true,percentage:false}
+  });
+  const caption=(...fields:HomeCardStatusField[])=>cardCaption(router,'书房',[{did:'d',fields,text:'old'}],'old');
+  expect(caption(field('count',0,''),field('download',3000,'KByte/s'),field('upload',0,'B/s')))
+    .toEqual({room:'书房',primary:'连接 0 台',extra:'↓3 MB/s  ↑0 KB/s'});
+  expect(caption(field('count',23,'',false),field('download',8,'Mbps'),field('upload',2,'none')))
+    .toEqual({room:'书房',primary:'↓1 MB/s',extra:''});
+  expect(caption(field('count',65536,''),field('download',42,'B/s',false)))
+    .toEqual({room:'书房',primary:'—',extra:''});
+});
+
+it('never labels an AP01 total retained during a read failure as live',()=>{
+  const station={...device,model:'njcuk.enstor.ap01'};
+  const field:HomeCardStatusField={id:'4:16',value:0,text:'总功率 0W',writable:false,visible:true,live:true,
+    format:{kind:'number',label:'总功率',options:[],unit:'W',precision:null,min:0,max:255,integral:true,percentage:false},gates:[]};
+  const caption=()=>cardCaption(station,'书房',[{did:'d',fields:[field],text:'总功率 0W'}]);
+  expect(caption()).toBe('书房 | 总功率 0W');
+  field.live=false;
+  expect(caption()).toBe('书房 | 总功率 —');
 });

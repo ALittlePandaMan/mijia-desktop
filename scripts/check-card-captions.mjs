@@ -22,7 +22,21 @@ try{
   await click('[data-device-id=c] .card-control-choice:nth-child(2)');check(`${p} mode description uses its authenticated label immediately`,(await caption('c'))==='客厅 | 睡眠');
   await click(btn('d','sweep'));check(`${p} action effect updates description and next button together`,(await caption('d'))==='客厅 | 清扫中'&&await c.evaluate('document.querySelector("[data-device-id=d] .card-control-action-label").textContent==="暂停"'));
   await click(btn('d','sweep'));check(`${p} immediate action reversal updates the description`,(await caption('d'))==='客厅 | 已暂停');
-  check(`${p} unrelated status text is preserved`,(await caption('f'))==='客厅 | 连接设备数 35');
+  check(p+' keeps the live router count and confirmed rates',(await caption('f'))==='客厅 | 连接 35 台 · ↓3 MB/s  ↑0 KB/s');
+  check(p+' router prioritizes the count and fits both rates on one line when wide',await c.evaluate(`(()=>{
+    const line=document.querySelector('[data-device-id=f] .router-summary');
+    const count=line.querySelector('.router-primary'),extra=line.querySelector('.router-extra');
+    const previous=line.style.width;
+    try{
+      for(const width of [400,108,400]){
+        line.style.width=width+'px';
+        const a=line.getBoundingClientRect(),b=count.getBoundingClientRect(),c=extra.getBoundingClientRect();
+        if(b.right>a.right+1||b.left<a.left-1||Math.abs(b.top-a.top)>1||Math.abs(a.height-b.height)>1)return false;
+        if(width===108 ? c.top<a.bottom-1 : c.right>a.right+1||Math.abs(c.top-b.top)>1)return false;
+      }
+      return true;
+    }finally{line.style.width=previous;}
+  })()`));
   await c.evaluate('window.captionInput=document.querySelector("[data-device-id=a] input");window.captionArt=document.querySelector("[data-device-id=a] .device-artwork")');
   await c.evaluate('document.documentElement.dataset.theme="dark"');await slider(72);check(`${p} dark caption updates reuse input and image nodes`,(await caption('a'))==='客厅 | 72%'&&await c.evaluate('window.captionInput===document.querySelector("[data-device-id=a] input")&&window.captionArt===document.querySelector("[data-device-id=a] .device-artwork")'));
   check(`${p} no operation notification prose is displayed`,await c.evaluate('![...document.querySelectorAll(".device-card")].some(n=>/待确认|操作失败|操作成功/.test(n.textContent))'));

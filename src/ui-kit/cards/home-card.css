@@ -127,3 +127,12 @@
 .device-drop-preview{position:absolute;z-index:0;pointer-events:none;border:2px solid var(--drop-preview-border,#2464d8);border-radius:20px;background:color-mix(in srgb,var(--drop-color,var(--home-card,#fff)) 35%,transparent);box-sizing:border-box}
 .device-drop-preview.invalid{border-color:#d78680;background:#d7868028}
 .device-drop-preview[hidden]{display:none}
+
+/* Keep the optional rates together. Flex wraps them below the clipped first
+   line only when the rendered text no longer fits this particular card. */
+.device-card[data-card-size] .device-room.router-summary {
+ display:flex; flex-wrap:wrap; align-content:flex-start; height:1lh; overflow:hidden; white-space:pre;
+}
+.router-summary .router-lead {display:flex; max-width:100%; min-width:0; overflow:hidden}
+.router-summary .router-room {min-width:0; overflow:hidden; text-overflow:ellipsis}
+.router-summary .router-primary,.router-summary .router-extra {flex:none}
