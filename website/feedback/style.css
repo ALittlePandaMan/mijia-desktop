@@ -114,6 +114,7 @@ button, .back-link, select {
 .feedback-admin .theme-toggle svg { width: 17px; height: 17px; }
 .feedback-icon { flex: none; width: 18px; height: 18px; }
 .feedback-main { padding-block: 16px 45px; }
+.feedback-board { overflow-anchor: none; }
 .showing-detail .feedback-main { padding-block: 28px 48px; }
 .feedback-panel {
   background: var(--fbv3-surface);
@@ -153,7 +154,7 @@ button, .back-link, select {
   align-items: center;
   font-size: 13px;
   line-height: 19px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--fbv3-sub);
   white-space: nowrap;
 }
@@ -166,7 +167,6 @@ button, .back-link, select {
   border: 0;
   border-radius: 9px;
 }
-.status-tabs button[aria-pressed="true"], .category-tabs button[aria-pressed="true"] { font-weight: 600; }
 .status-tabs button[aria-pressed="true"] {
   background: var(--fbv3-surface);
   color: var(--fbv3-ink);
@@ -180,7 +180,7 @@ button, .back-link, select {
   background: var(--status-color);
 }
 .status-count {
-  min-width: 19px;
+  min-width: calc(2ch + 12px);
   border-radius: 999px;
   padding: 1px 6px;
   text-align: center;
@@ -422,7 +422,7 @@ button, .back-link, select {
   gap: 14px;
 }
 .screenshot-grid button {
-  position: relative;
+  cursor: zoom-in;
   width: 100%;
   min-width: 0;
   padding: 0;
@@ -433,20 +433,6 @@ button, .back-link, select {
   border-radius: 14px;
 }
 .screenshot-grid img { width: 100%; height: 100%; object-fit: contain; }
-.expand-icon {
-  position: absolute;
-  top: 13px;
-  right: 13px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  border: 1px solid var(--fbv3-border);
-  background: var(--fbv3-surface);
-  color: var(--fbv3-sub);
-}
-.expand-icon svg { width: 12px; height: 12px; }
 .detail-lower { display: grid; gap: 20px; }
 .detail-lower.has-reply { grid-template-columns: minmax(0, 1fr) 340px; }
 .detail-reply, .feedback-progress {
@@ -513,23 +499,30 @@ button, .back-link, select {
   background: var(--fbv3-border);
 }
 .feedback-lightbox {
-  max-width: min(1020px, 100vw - 32px);
-  max-height: calc(100dvh - 24px);
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
   padding: 0;
-  border: 1px solid var(--fbv3-border);
-  border-radius: 20px;
-  color: var(--fbv3-ink);
-  background: var(--fbv3-surface);
+  border: 0;
+  color: white;
+  background: transparent;
+  cursor: zoom-out;
 }
-.feedback-lightbox::backdrop { background: #081121c9; }
-.lightbox-inner { padding: 12px; }
-.lightbox-inner > img {
-  max-width: 100%;
-  max-height: calc(100dvh - 150px);
-  object-fit: contain;
-  margin: 8px auto;
-  border-radius: 9px;
+:root:has(.feedback-lightbox[open]) { overflow: hidden; scrollbar-gutter: auto; }
+.feedback-lightbox::backdrop { background: #101622; }
+.lightbox-inner {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 12px;
+  pointer-events: none;
 }
+.lightbox-inner > img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.lightbox-inner button { pointer-events: auto; color: var(--fbv3-ink); }
 .lightbox-bar, .lightbox-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lightbox-bar button { display: grid; place-items: center; width: 38px; padding: 6px; }
 .lightbox-pages { justify-content: center; }
@@ -614,12 +607,11 @@ button, .back-link, select {
   .filters-empty .feedback-search { grid-column: 1 / -1; }
   .status-tabs { gap: 2px; background: none; padding: 0; }
   .status-tabs button {
-    gap: 6px;
+    gap: 4px;
     border-radius: 999px;
-    padding: 6px 10px;
+    padding: 6px;
     font-size: 12px;
     line-height: 15px;
-    font-weight: 600;
     letter-spacing: normal;
     background: var(--fbv3-surface);
     border: 1px solid var(--fbv3-border);
@@ -632,7 +624,7 @@ button, .back-link, select {
     box-shadow: none;
   }
   :root[data-site-theme="dark"] .status-tabs button[aria-pressed="true"] { background: #1D4ED8; }
-  .status-count { background: none; min-width: 0; padding: 0; }
+  .status-count { background: none; min-width: 2ch; padding: 0; }
   .status-tabs button[aria-pressed="true"] .status-count { color: #DBEAFE; background: none; }
   .report-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .report-list > li, .report-list > li + li {
@@ -688,7 +680,6 @@ button, .back-link, select {
   .detail-device .feedback-status { grid-area: 1 / 3; font-size: 12px; padding: 4px 9px; }
   .detail-body { padding-top: 14px; }
   .screenshot-grid { grid-template-columns: repeat(auto-fit,minmax(min(92px,100%),1fr)); gap: 8px; }
-  .expand-icon { top: 6px; right: 6px; }
   .admin-main .card { padding: 14px; }
 }
 @media (max-width: 359px) {

@@ -45,6 +45,7 @@ const privateSnapshots = Object.fromEntries(await Promise.all(['curtain', 'outle
 )));
 let shots = [];
 let dataset = reports;
+let publicListGate;
 let count = 2;
 let authorized = false;
 let approved = [];
@@ -104,6 +105,7 @@ const server = createServer(async (request, response) => {
           publicImages: approved.map(slot => ({slot, image: shots[slot]})),
         });
       }
+      if (!admin && publicListGate) await publicListGate;
       const q = url.searchParams.get('q')?.toLowerCase();
       const category = url.searchParams.get('category');
       const status = url.searchParams.get('status');
@@ -231,6 +233,8 @@ try {
       repo + 'CHANGELOG.md', '/feedback/' + (en ? '?lang=en' : ''), home + '#download'];
     assert.equal(await evaluate('document.querySelector(".header-actions .language-link").getAttribute("href")'),
       en ? '/feedback/' : '/feedback/?lang=en');
+    assert.equal(await evaluate('document.querySelector(".language-link").getAttribute("aria-label")'),
+      en ? '简体中文' : 'English');
     for (const nav of ['.desktop-nav', '.mobile-menu-nav']) {
       assert.deepEqual(await evaluate(`[...document.querySelectorAll('${nav} a:not(.mobile-menu-github)')].map(a=>a.getAttribute('href'))`), expected);
       assert.equal(await evaluate(`document.querySelector('${nav} [aria-current="page"]').textContent`), en ? 'Feedback' : '问题反馈');
@@ -245,6 +249,9 @@ try {
       const language = rect('.header-actions .language-link'), theme = rect('.theme-toggle');
       return !document.querySelector('.feedback-main > h1, footer .language-link')
         && board.top - nav.bottom <= 16 && board.top >= nav.bottom
+        && !document.querySelector('.language-link').textContent.trim()
+        && rect('.language-link svg').width === 20
+        && parseFloat(getComputedStyle(document.querySelector('.language-link svg')).strokeWidth) >= 2.5
         && language.width >= 40 && language.right <= theme.left && language.top === theme.top
         && rect('.header-actions').right === nav.right
         && nav.left === board.left && nav.right === board.right && nav.width === width
@@ -267,14 +274,36 @@ try {
   await viewport(1700, 847);
   await checkAlignment();
   await screenshot('01-public-wide');
-  await viewport(1280, 822);
-  await click('.status-tabs .resolved');
-  await wait('document.querySelectorAll(".report-row").length===1 && document.querySelector(".status-tabs .all .status-count").textContent==="4"');
+  await viewport(1510, 655);
+  await evaluate('window.scrollTo(0, 78)');
+  const filterPositions = () => evaluate(`[...document.querySelectorAll('.status-tabs button, .category-tabs button')]
+    .map(button => {const {x, y, width} = button.getBoundingClientRect(); return [x, y, width]})`);
+  const initialPositions = await filterPositions();
+  assert.equal(await evaluate('scrollY'), 78);
+  const checkFilter = async (selector, rows, total) => {
+    const before = await evaluate('document.querySelector(".feedback-board").innerText');
+    const gate = Promise.withResolvers();
+    publicListGate = gate.promise;
+    try {
+      await click(selector);
+      await wait('document.querySelector(".feedback-board[aria-busy=true] .report-list[inert]")');
+      assert.equal(await evaluate('document.querySelector(".feedback-board").innerText'), before);
+      assert.deepEqual(await filterPositions(), initialPositions);
+    } finally {
+      publicListGate = undefined;
+      gate.resolve();
+    }
+    await wait(`document.querySelector(".feedback-board[aria-busy=false] .report-list:not([inert])")
+      && document.querySelectorAll(".report-row").length===${rows}
+      && document.querySelector(".status-count").textContent==="${total}"`);
+    assert.deepEqual(await filterPositions(), initialPositions);
+  };
+  await checkFilter('.status-tabs .resolved', 1, 4);
   await click('.status-tabs .all');
   await wait('document.querySelectorAll(".report-row").length===4');
   await click('.theme-toggle');
-  await click('.category-tabs button:nth-child(3)');
-  await wait('document.querySelectorAll(".report-row").length===2 && document.querySelector(".status-count").textContent==="2"');
+  await checkFilter('.category-tabs button:nth-child(3)', 2, 2);
+  await evaluate('window.scrollTo(0, 0)');
   assert.equal(await evaluate('document.documentElement.dataset.siteTheme'), 'dark');
   await viewport(1280, 588);
   await screenshot('02-public-dark-filtered');
@@ -316,8 +345,11 @@ try {
   await screenshot('04-detail');
   assert.equal(await evaluate('document.querySelector(".language-link").getAttribute("href")'),
     '/feedback/?lang=en#' + reports[1].number);
-  await click('.screenshot-grid button');
+  assert.equal(await evaluate('document.querySelectorAll(".screenshot-grid svg").length'), 0);
+  await click('.screenshot-grid img');
   await wait('document.querySelector(".feedback-lightbox").open');
+  await checkStyles('.feedback-lightbox', {height: '807px', maxWidth: 'none'});
+  assert.ok(await evaluate('document.querySelector(".feedback-lightbox").offsetWidth >= document.body.clientWidth'));
   await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
   await wait('document.querySelector(".lightbox-bar span").textContent==="2 / 2"');
   await screenshot('05-lightbox');
@@ -363,6 +395,7 @@ try {
     }
     if (width === 390) {
       await checkStyles('.desktop-nav', {display: 'none'});
+      assert.ok(await evaluate('document.querySelector(".status-tabs").offsetWidth <= document.querySelector(".feedback-search").parentElement.clientWidth'));
       assert.ok(await evaluate('document.querySelector(".compact-category").getBoundingClientRect().width>0'));
       await screenshot('06-mobile-390');
       await click('.nav-toggle');
@@ -392,6 +425,14 @@ try {
         document.querySelector('.feedback-progress').getBoundingClientRect().top`), 'Detail at ' + width);
       await checkDates();
       await screenshot('06-detail-' + width);
+      await click('.screenshot-grid button:last-child img');
+      await wait('document.querySelector(".feedback-lightbox[open] .lightbox-bar span")?.textContent==="3 / 3"');
+      assert.ok(await evaluate(`(() => {
+        const box = document.querySelector('.feedback-lightbox');
+        return box.offsetHeight === innerHeight && box.scrollWidth <= box.clientWidth && box.scrollHeight <= box.clientHeight;
+      })()`), 'Full viewport screenshot at ' + width);
+      await click('.lightbox-bar button');
+      await wait('!document.querySelector(".feedback-lightbox").open');
     }
     if (width === 641) await checkNavigation(true);
   }

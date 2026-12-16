@@ -28,22 +28,7 @@
 .desktop-nav a { padding-block: 10px; transition: color .15s; }
 .desktop-nav a:hover, .public-site-header [aria-current="page"] { color: var(--accent-strong); }
 .header-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; flex: none; }
-.language-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 40px;
-  padding-inline: 6px;
-  color: var(--secondary);
-  font-size: 15px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.language-link:hover { color: var(--accent-strong); }
-.language-link svg { width: 18px; height: 18px; }
-.language-short { display: none; }
-.header-actions :is(.github-link, .theme-toggle, .nav-toggle) {
+.header-actions :is(.language-link, .github-link, .theme-toggle, .nav-toggle) {
   display: grid;
   place-items: center;
   flex: none;
@@ -56,7 +41,8 @@
   color: var(--secondary);
   transition: background-color .15s;
 }
-.header-actions :is(.github-link, .theme-toggle, .nav-toggle):hover { background: var(--muted-surface); }
+.header-actions :is(.language-link, .github-link, .theme-toggle, .nav-toggle):hover { background: var(--muted-surface); }
+.header-actions .language-link .icon { width: 20px; height: 20px; }
 .header-actions .nav-toggle { display: none; color: var(--text); }
 /* Match painted bounds: outlined theme glyphs include a stroke, GitHub is filled. */
 .header-actions .theme-icon { grid-area: 1/1; display: grid; place-items: center; width: 22px; height: 22px; transition: opacity .15s,transform .15s; }
@@ -84,11 +70,6 @@
 }
 @media (min-width: 1024px) and (max-width: 1100px) {
   .public-site-header:lang(en) .desktop-nav { gap: 12px; }
-}
-@media (max-width: 600px), (min-width: 1024px) and (max-width: 1159px) {
-  .language-link { min-width: 40px; }
-  .language-full, .language-link svg { display: none; }
-  .language-short { display: inline; }
 }
 @media (max-width: 600px) {
   .shell { width: calc(100% - 32px); }

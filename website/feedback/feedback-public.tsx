@@ -70,7 +70,6 @@ const glyphs = {
   down: 'm6 9 6 6 6-6',
   check: 'm4 12 5 5L20 6',
   message: 'M21 16a2 2 0 0 1-2 2H7l-5 4V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2z',
-  expand: 'M14 4h6v6m0-6-6 6M4 14v6h6m-6 0 6-6',
   right: 'm9 6 6 6-6 6',
   left: 'm12 5-7 7 7 7M5 12h14',
   close: 'm6 6 12 12M18 6 6 18',
@@ -125,7 +124,6 @@ function Screenshots({images}: {images: string[]}) {
         dialog.current?.showModal();
       }} aria-label={t('放大' + label(i), 'Enlarge ' + label(i))}>
         <img src={imageSrc(image)} alt={label(i)}/>
-        <span className="expand-icon"><Glyph name="expand"/></span>
       </button>)}
     </div>
     <dialog className="feedback-lightbox" ref={dialog} aria-label={t('查看截图', 'View screenshot')}
@@ -198,8 +196,8 @@ export default function FeedbackPublic() {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState<Status>('all');
   const [page, setPage] = useState(1);
-  const [list, setList] = useState<{key: string; data: Page}>();
-  const [totals, setTotals] = useState<{key: string; counts: Page['counts']}>();
+  const [list, setList] = useState<{key: string; data: Page; page: number; filtered: boolean; offset: number}>();
+  const filters = useRef<HTMLDivElement>(null);
   const [detail, setDetail] = useState<Detail>();
   const [failure, setFailure] = useState<{key: string; message: string}>();
   const [reload, retry] = useState(0);
@@ -207,15 +205,16 @@ export default function FeedbackPublic() {
   const opening = useRef(false);
   const focusedReport = useRef<string | null>(null);
   const search = new URLSearchParams({q: query.trim(), category, status: status === 'all' ? '' : status, page: String(page)});
-  const totalsKey = new URLSearchParams({q: query.trim(), category}).toString();
-  const counts = totals?.key === totalsKey ? totals.counts : undefined;
   const listKey = '?' + search.toString();
   const key = number ? '/' + number : listKey;
-  const data = list?.key === listKey ? list.data : undefined;
+  // Keep rows, counts and pagination from the same response until the next one is ready.
+  const data = list?.data;
+  const counts = data?.counts;
   const item = detail?.number === number ? detail : undefined;
   const error = failure?.key === key ? failure.message : '';
   const filtered = !!(query.trim() || category || status !== 'all');
-  const emptyBoard = !!data && !data.counts?.all && !filtered && !data.total;
+  const refreshing = !!list && list.key !== listKey && !error;
+  const emptyBoard = !!list && !list.data.counts?.all && !list.filtered && !list.data.total;
 
   useEffect(() => {
     const update = () => {
@@ -242,8 +241,9 @@ export default function FeedbackPublic() {
           if (page > 1 && (page - 1) * 20 >= next.total) {
             setPage(Math.max(1, Math.ceil(next.total / 20)));
           } else {
-            setList({key, data: next});
-            setTotals({key: totalsKey, counts: next.counts});
+            // A shorter result must not push the visible filters back down the viewport.
+            const offset = filters.current && filters.current.getBoundingClientRect().bottom > 0 ? window.scrollY : 0;
+            setList({key, data: next, page, filtered, offset});
           }
         }
       } catch (err) {
@@ -251,7 +251,7 @@ export default function FeedbackPublic() {
       }
     }, number || !query ? 0 : 180);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [key, number, page, query, reload, totalsKey]);
+  }, [key, number, page, query, reload, filtered]);
 
   useLayoutEffect(() => {
     if (number) {
@@ -286,14 +286,15 @@ export default function FeedbackPublic() {
   const errorMessage = <div className="feedback-loading" role="alert">{error}{' '}
     <button type="button" onClick={() => retry(n => n + 1)}>{t('重试', 'Retry')}</button></div>;
 
-  return <div className={'public-feedback' + (number ? ' showing-detail' : '')} lang={en ? 'en' : 'zh-CN'}>
+  return <div className={'public-feedback' + (number ? ' showing-detail' : '')} lang={en ? 'en' : 'zh-CN'}
+    style={!number && list?.offset ? {minHeight: `calc(100dvh + ${list.offset}px)`} : undefined}>
     <SiteHeader locale={en ? 'en' : 'zh-CN'} feedbackHref={feedback} onFeedback menu={menu} setMenu={setMenu}
       languageHref={(en ? '/feedback/' : '/feedback/?lang=en') + (number ? '#' + number : '')}/>
     <main className="shell feedback-main" inert={menu} aria-label={t('问题反馈', 'Feedback')}>
       {number ? error ? <>{back}{errorMessage}</> : item ? <ReportDetail key={number} item={item} back={back}/>
         : <>{back}{loading}</> : <>
-        <section className="feedback-panel feedback-board">
-          <div className={'public-filters' + (emptyBoard ? ' filters-empty' : '')}>
+        <section className="feedback-panel feedback-board" aria-busy={refreshing}>
+          <div ref={filters} className={'public-filters' + (emptyBoard ? ' filters-empty' : '')}>
             {!emptyBoard && <div className="status-scroll">
               <div className="status-tabs" role="group" aria-label={t('状态', 'Status')}>
                 {Object.entries(statusLabels).map(([value, label]) =>
@@ -335,13 +336,13 @@ export default function FeedbackPublic() {
             </div>
           </div>
           {error ? errorMessage : data ? data.items.length
-            ? <ul className="report-list">{data.items.map(row => <ReportRow key={row.number} item={row}
+            ? <ul className="report-list" inert={refreshing}>{data.items.map(row => <ReportRow key={row.number} item={row}
                 onOpen={event => rememberList(event, row.number)}/>)}</ul>
-            : <Empty filtered={filtered}/> : loading}
-          {!!data && data.total > 20 && <div className="feedback-pages">
-            <button type="button" disabled={page <= 1} onClick={() => setPage(n => n - 1)}>{t('上一页', 'Previous')}</button>
-            <span>{page} / {Math.ceil(data.total / 20)}</span>
-            <button type="button" disabled={page * 20 >= data.total} onClick={() => setPage(n => n + 1)}>{t('下一页', 'Next')}</button>
+            : <Empty filtered={list.filtered}/> : loading}
+          {!error && list && list.data.total > 20 && <div className="feedback-pages" inert={refreshing}>
+            <button type="button" disabled={list.page <= 1} onClick={() => setPage(n => n - 1)}>{t('上一页', 'Previous')}</button>
+            <span>{list.page} / {Math.ceil(list.data.total / 20)}</span>
+            <button type="button" disabled={list.page * 20 >= list.data.total} onClick={() => setPage(n => n + 1)}>{t('下一页', 'Next')}</button>
           </div>}
         </section>
       </>}

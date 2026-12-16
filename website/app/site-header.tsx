@@ -97,11 +97,9 @@ export default function SiteHeader({locale, feedbackHref, languageHref, onFeedba
       </nav>
       <div className="header-actions">
         <a className="language-link" href={languageHref} hrefLang={otherLocale} lang={otherLocale} aria-label={language}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/>
           </svg>
-          <span className="language-full">{language}</span>
-          <span className="language-short">{isEn ? '中' : 'EN'}</span>
         </a>
         <ThemeToggle locale={locale}/>
         <a className="github-link" href={repository} target="_blank" rel="noreferrer"
