@@ -170,7 +170,10 @@ try {
   const {call, evaluate} = client;
   await call('Page.enable');
   await call('Network.enable');
-  await call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  const motion = value => call('Emulation.setEmulatedMedia', {features: [
+    {name: 'prefers-color-scheme', value: 'light'}, {name: 'prefers-reduced-motion', value},
+  ]});
+  await motion('no-preference');
   await call('Emulation.setTimezoneOverride', {timezoneId: 'Asia/Shanghai'});
   await call('Network.setBlockedURLs', {urls: ['https://*']});
   await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -186,9 +189,11 @@ try {
   const viewport = (width, height) => call('Emulation.setDeviceMetricsOverride', {
     width, height, deviceScaleFactor: 1, mobile: false,
   });
+  const settle = () => evaluate('Promise.allSettled(document.getAnimations().map(a => a.finished)).then(() => true)');
   const screenshot = async name => {
     if (!output) return;
     await evaluate(`Promise.all([document.fonts.ready, ...[...document.images].map(img => img.decode())]).then(() => true)`);
+    await settle();
     const {data} = await call('Page.captureScreenshot', {format: 'png'});
     await writeFile(join(output, name + '.png'), Buffer.from(data, 'base64'));
   };
@@ -198,6 +203,21 @@ try {
       return Object.fromEntries(${JSON.stringify(Object.keys(expected))}.map(k => [k, style[k]]));
     })()`);
     assert.deepEqual(actual, expected, selector);
+  };
+  const checkGutter = async () => {
+    const {width, edge} = await evaluate('({width: innerWidth, edge: document.body.clientWidth})');
+    if (edge === width) return; // Overlay scrollbars do not reserve a gutter.
+    const {data} = await call('Page.captureScreenshot', {format: 'png',
+      clip: {x: edge - 2, y: 8, width: width - edge + 2, height: 1, scale: 1}});
+    assert.ok(await evaluate(`(async () => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,${data}';
+      await image.decode();
+      const context = document.createElement('canvas').getContext('2d');
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, image.width, 1).data;
+      return pixels.every((value, index) => Math.abs(value - pixels[index % 4]) <= 2);
+    })()`), 'The header background must fade to the gutter color');
   };
   const checkDates = async () => {
     const dates = await evaluate('[...document.querySelectorAll(".public-feedback time")].map(t => [t.dateTime, t.textContent])');
@@ -273,6 +293,11 @@ try {
   await screenshot('01-public-light');
   await viewport(1700, 847);
   await checkAlignment();
+  await checkGutter();
+  await click('.theme-toggle');
+  await settle();
+  await checkGutter();
+  await click('.theme-toggle');
   await screenshot('01-public-wide');
   await viewport(1510, 655);
   await evaluate('window.scrollTo(0, 78)');
@@ -299,6 +324,8 @@ try {
     assert.deepEqual(await filterPositions(), initialPositions);
   };
   await checkFilter('.status-tabs .resolved', 1, 4);
+  await checkStyles('.status-tabs .resolved .status-count', {animationName: 'count-in'});
+  await checkStyles('.report-list', {animationName: 'feedback-enter'});
   await click('.status-tabs .all');
   await wait('document.querySelectorAll(".report-row").length===4');
   await click('.theme-toggle');
@@ -330,6 +357,12 @@ try {
   await wait('document.querySelectorAll(".report-row").length===2');
   await click('a[href="#' + reports[1].number + '"]');
   await wait('document.querySelectorAll(".screenshot-grid button").length===2');
+  await checkStyles('.report-detail', {animationName: 'feedback-enter'});
+  await checkStyles('.detail-lower', {animationDelay: '0.06s'});
+  await settle();
+  await evaluate(`document.querySelector('.report-detail').addEventListener('animationstart', event => {
+    if (event.target === event.currentTarget) window.detailReplayed = true;
+  })`);
   assert.ok(await evaluate('!document.body.innerText.includes("8.99.99") && document.querySelectorAll(".feedback-progress li").length===3'));
   await checkDates();
   await checkStyles('.detail-device .device-glyph', {width: '54px', height: '54px', borderRadius: '14px'});
@@ -349,12 +382,16 @@ try {
   await click('.screenshot-grid img');
   await wait('document.querySelector(".feedback-lightbox").open');
   await checkStyles('.feedback-lightbox', {height: '807px', maxWidth: 'none'});
+  await checkStyles('.lightbox-inner img', {animationName: 'picture-in'});
   assert.ok(await evaluate('document.querySelector(".feedback-lightbox").offsetWidth >= document.body.clientWidth'));
   await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
   await wait('document.querySelector(".lightbox-bar span").textContent==="2 / 2"');
   await screenshot('05-lightbox');
   await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
   await wait('!document.querySelector(".feedback-lightbox").open && document.activeElement.matches(".screenshot-grid button")');
+  await evaluate("document.querySelector('.back-link').focus()");
+  await settle();
+  assert.equal(await evaluate('!!window.detailReplayed'), false, 'Changing focus must not replay detail entry');
   await click('.back-link');
   await wait('document.querySelectorAll(".report-row").length===2 && document.activeElement.matches(".report-row")');
   for (const size of [0, 1, 3]) {
@@ -368,6 +405,7 @@ try {
   await wait('document.querySelector(".feedback-progress") && !document.querySelector(".detail-reply")');
   await checkStyles('.detail-device .status-dot', {width: '6px'});
   assert.ok(await evaluate('document.querySelector(".feedback-progress").offsetWidth === document.querySelector(".report-detail").offsetWidth'));
+  await checkGutter();
   await screenshot('09-detail-no-image');
   await click('.header-actions .language-link');
   await wait('document.documentElement.lang==="en" && document.querySelector(".feedback-progress")');
@@ -406,6 +444,7 @@ try {
       await wait('!document.querySelector("main").inert && document.activeElement.matches(".nav-toggle")');
       await wait('getComputedStyle(document.querySelector(".mobile-menu")).visibility==="hidden"');
       await click('.theme-toggle');
+      await settle();
       await checkStyles('.status-tabs .all .status-count', {color: 'rgb(219, 234, 254)'});
       await screenshot('06-mobile-390-dark');
       await click('.theme-toggle');
@@ -436,6 +475,20 @@ try {
     }
     if (width === 641) await checkNavigation(true);
   }
+  await motion('reduce');
+  await checkStyles('.report-list', {animationName: 'none'});
+  await checkStyles('.category-tabs button', {transitionDuration: '0s'});
+  await click('.status-tabs .resolved');
+  await wait('document.querySelectorAll(".report-row").length===1');
+  await checkStyles('.status-tabs .resolved .status-count', {animationName: 'none'});
+  await click('.report-row');
+  await wait('document.querySelector(".screenshot-grid img")');
+  await checkStyles('.report-detail', {animationName: 'none'});
+  await click('.screenshot-grid img');
+  await wait('document.querySelector(".feedback-lightbox[open]")');
+  await checkStyles('.lightbox-inner img', {animationName: 'none'});
+  await click('.lightbox-bar button');
+  await motion('no-preference');
   await viewport(1280, 900);
   dataset = extra;
   await open('?icons=1');
@@ -444,6 +497,7 @@ try {
     [...rules.icons].sort());
   for (const theme of ['light', 'dark']) {
     if (theme === 'dark') await click('.theme-toggle');
+    await settle();
     const icons = await evaluate(`[...document.querySelectorAll('.report-row .device-glyph')].map(el => {
       const svg = el.querySelector('svg'), style = getComputedStyle(el);
       return {icon: el.dataset.deviceIcon, path: svg.querySelector('path').getAttribute('d'),

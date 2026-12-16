@@ -140,7 +140,7 @@ function Screenshots({images}: {images: string[]}) {
             <Glyph name="close"/>
           </button>
         </div>
-        <img src={imageSrc(images[index])} alt={label(index)}/>
+        <img key={index} src={imageSrc(images[index])} alt={label(index)}/>
         {images.length > 1 && <div className="lightbox-pages">
           <button type="button" onClick={() => select(-1)}>{t('上一张', 'Previous')}</button>
           <button type="button" onClick={() => select(1)}>{t('下一张', 'Next')}</button>
@@ -336,7 +336,7 @@ export default function FeedbackPublic() {
             </div>
           </div>
           {error ? errorMessage : data ? data.items.length
-            ? <ul className="report-list" inert={refreshing}>{data.items.map(row => <ReportRow key={row.number} item={row}
+            ? <ul key={list.key} className="report-list" inert={refreshing}>{data.items.map(row => <ReportRow key={row.number} item={row}
                 onOpen={event => rememberList(event, row.number)}/>)}</ul>
             : <Empty filtered={list.filtered}/> : loading}
           {!error && list && list.data.total > 20 && <div className="feedback-pages" inert={refreshing}>

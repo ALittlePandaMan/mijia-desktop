@@ -4,7 +4,6 @@
   font-weight: 100 900;
   font-display: swap;
 }
-:root:has(.public-feedback) { scrollbar-gutter: stable; }
 :root {
   color-scheme: light;
   --fbv3-page: #F4F7FD;
@@ -71,12 +70,13 @@ body {
   color: var(--fbv3-ink);
   background: radial-gradient(ellipse 780px 280px at 50% 0, var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat, var(--fbv3-page);
 }
-.public-feedback {
-  --glow-center: 72% 12%;
-  min-height: 100vh;
-  background: radial-gradient(ellipse 960px 300px at var(--glow-center), var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat top / 100% 340px, var(--fbv3-page);
+/* The browser paints the reserved scrollbar gutter with the plain page color. */
+:root:has(.public-feedback) { scrollbar-gutter: stable; }
+body:has(.public-feedback) {
+  background: radial-gradient(ellipse 42% clamp(220px, 32vw, 310px) at 57% 28px,
+    var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat var(--fbv3-page);
 }
-.showing-detail { --glow-center: 78% 10%; }
+.public-feedback { min-height: 100vh; }
 a { color: inherit; text-decoration: none; }
 button, input, select, textarea { color: inherit; font: inherit; }
 button, select, summary { cursor: pointer; }
@@ -527,6 +527,54 @@ button, .back-link, select {
 .lightbox-bar button { display: grid; place-items: center; width: 38px; padding: 6px; }
 .lightbox-pages { justify-content: center; }
 
+/* Keep the filters and their hit areas fixed while the new results enter. */
+@media (prefers-reduced-motion: no-preference) {
+  .feedback-main { --ease-out: cubic-bezier(0, 0, .2, 1); }
+  .feedback-main :is(button, .back-link, select, .feedback-search, .status-count) {
+    transition: color .15s, background-color .15s, border-color .15s, box-shadow .15s, transform .15s var(--ease-out);
+  }
+  .feedback-search:focus-within {
+    background-color: var(--fbv3-surface);
+    box-shadow: 0 0 0 5px var(--fbv3-accent-bg);
+  }
+  .status-tabs button[aria-pressed="true"] .status-count { animation: count-in .24s var(--ease-out); }
+  .report-row { transition: background-color .15s; }
+  .report-state > svg { transition: transform .2s var(--ease-out), color .15s; }
+  .report-row .device-glyph, .back-link svg, .screenshot-grid img { transition: transform .2s var(--ease-out); }
+  @media (hover: hover) {
+    .feedback-main :is(.back-link, .screenshot-grid button, .feedback-pages button:enabled, .lightbox-inner button):hover {
+      transform: translateY(-2px);
+      border-color: var(--fbv3-accent-border);
+    }
+    .public-filters :is(button[aria-pressed="false"], select):hover { color: var(--fbv3-accent); }
+    .report-row:hover .report-state > svg { transform: translateX(3px); color: var(--fbv3-accent); }
+    .report-row:hover .device-glyph { transform: translateY(-2px); }
+    .back-link:hover svg { transform: translateX(-2px); }
+    .screenshot-grid button:hover img { transform: scale(1.025); }
+  }
+  .feedback-main :is(button:enabled, .back-link):active { transform: scale(.97); transition-duration: .08s; }
+  .report-row:active { background-color: var(--fbv3-accent-bg); }
+  .report-row:active .device-glyph { transform: scale(.94); }
+
+  .report-list, .feedback-empty { animation: feedback-enter .24s var(--ease-out); }
+  .report-detail, .detail-lower {
+    --rise: 14px;
+    --start-opacity: .35;
+    animation: feedback-enter .36s var(--ease-out) backwards;
+  }
+  .detail-lower { animation-delay: .06s; }
+  .feedback-lightbox[open]::backdrop { animation: backdrop-in .16s ease-out; }
+  .feedback-lightbox[open] .lightbox-inner > img { animation: picture-in .22s var(--ease-out); }
+
+  @keyframes feedback-enter {
+    from { opacity: var(--start-opacity, .68); transform: translateY(var(--rise, 6px)); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes count-in { 45% { transform: scale(1.12); } }
+  @keyframes backdrop-in { from { opacity: 0; } }
+  @keyframes picture-in { from { opacity: .6; transform: scale(.96); } }
+}
+
 .admin-main, .stack { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
 .admin-main { padding-block: 30px 60px; overflow-wrap: anywhere; }
 .admin-main p { white-space: pre-wrap; }
@@ -585,9 +633,6 @@ button, .back-link, select {
 }
 @media (max-width: 640px) {
   body { background: radial-gradient(ellipse 400px 240px at 50% 0,var(--fbv3-glow),var(--fbv3-glow-fade)) no-repeat, var(--fbv3-page); }
-  .public-feedback {
-    background: radial-gradient(ellipse 400px 240px at 75% 8%, var(--fbv3-glow), var(--fbv3-glow-fade)) no-repeat top / 100% 264px, var(--fbv3-page);
-  }
   .feedback-shell { width: calc(100% - 32px); }
   .feedback-admin .nav-shell { height: 57px; }
   .logo { font-size: 15px; }
