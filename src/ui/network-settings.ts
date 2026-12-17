@@ -4,6 +4,7 @@ import {button,element} from './dom';
 import {dropdownSelect} from './dropdown';
 import {settingsCopy} from './settings-content';
 import type {SettingsViewState} from './settings-view-state';
+import {clearToast,showToast} from './toast';
 
 type Automatic={mode:'system'|'direct'};
 type Route=Automatic|{mode:'custom';address:string;username:string;hasPassword:boolean};
@@ -36,7 +37,7 @@ export function networkSettings(view:SettingsViewState):HTMLElement {
   {label:'跟随系统',value:'system'},{label:'直接连接',value:'direct'},{label:'自定义代理',value:'custom'},
  ],change:value=>{
   if(busy)return;
-  clearMessage();
+  clearToast(card);
   if(value==='custom'){showCustom(true);address.focus();return;}
   if(value!=='direct'&&value!=='system')return;
   resetPassword();
@@ -55,11 +56,9 @@ export function networkSettings(view:SettingsViewState):HTMLElement {
  const fields=element('div','settings-row network-editor',
   element('div','network-address',address,save),
   element('div','network-credentials',username,element('div','network-password',password,eye)));
- const message=element('div','network-message');
- message.setAttribute('role','status');message.hidden=true;
- card.append(element('div','settings-row',settingsCopy('连接方式'),mode),message);
+ card.append(element('div','settings-row',settingsCopy('连接方式'),mode));
  function showCustom(show:boolean){
-  if(show)message.before(fields);
+  if(show)card.append(fields);
   else fields.remove();
  }
  function setVisible(visible:boolean){
@@ -87,49 +86,45 @@ export function networkSettings(view:SettingsViewState):HTMLElement {
   busy=value;
   for(const control of [mode,address,username,password,eye,save])control.disabled=value;
  }
- function notice(text:string,error=false){
-  message.textContent=text;message.hidden=!text;message.classList.toggle('network-error',error);
- }
- function clearMessage(){notice('');}
  async function apply(settings:Change){
-  loading(true);clearMessage();
+  loading(true);clearToast(card);
   try{
    saved=await invoke<Route>('save_network_settings',{settings});
    restore();
-   if(settings.mode==='custom')notice('已保存');
+   if(settings.mode==='custom')showToast(card,'已保存');
   }catch(issue){
    if(settings.mode!=='custom')restore();
    else setVisible(false);
    const credentials=(issue as {kind?:string})?.kind==='proxyCredentials';
-   notice(credentials?'无法保存代理凭据，请检查系统凭据管理器':'网络设置保存失败，请重试',true);
+   showToast(card,credentials?'无法保存代理凭据，请检查系统凭据管理器':'网络设置保存失败，请重试',false);
   }finally{loading(false);}
  }
  function submit(){
   if(busy||mode.value!=='custom')return;
   const endpoint=address.value.trim(),user=username.value.trim();
-  if(!validAddress(endpoint)){notice('请输入有效的 HTTP 或 HTTPS 代理地址和端口',true);address.focus();return;}
+  if(!validAddress(endpoint)){showToast(card,'请输入有效的 HTTP 或 HTTPS 代理地址和端口',false);address.focus();return;}
   if((password.value&&!user)||user.includes(':')||new TextEncoder().encode(user).length>256){
-   notice('请输入有效的代理用户名',true);username.focus();return;
+   showToast(card,'请输入有效的代理用户名',false);username.focus();return;
   }
-  if(new TextEncoder().encode(password.value).length>1024){notice('代理密码过长',true);password.focus();return;}
+  if(new TextEncoder().encode(password.value).length>1024){showToast(card,'代理密码过长',false);password.focus();return;}
   void apply({mode:'custom',address:endpoint,username:user,password:password.value,keepPassword});
  }
+ fields.addEventListener('input',()=>clearToast(card));
  address.oninput=username.oninput=()=>{
-  clearMessage();
   if(keepPassword||password.value)resetPassword();
  };
- password.oninput=()=>{clearMessage();keepPassword=false;password.placeholder='密码（可选）';};
+ password.oninput=()=>{keepPassword=false;password.placeholder='密码（可选）';};
  fields.addEventListener('keydown',event=>{
   if(event.key==='Enter'&&!event.isComposing&&event.target instanceof HTMLInputElement){event.preventDefault();submit();}
  });
  // Leaving this panel discards unsaved secrets, without clearing an edit during App.render().
  const detach=new MutationObserver(()=>{
   if(card.isConnected)return;
-  detach.disconnect();panels.delete(view);resetPassword();
+  detach.disconnect();panels.delete(view);clearToast(card);resetPassword();
  });
  detach.observe(document.body,{childList:true,subtree:true});
  loading(true);setVisible(false);
  void invoke<Route>('network_settings').then(route=>{saved=route;restore();})
-  .catch(()=>notice('无法读取网络设置，请重新选择连接方式',true)).finally(()=>loading(false));
+  .catch(()=>showToast(card,'无法读取网络设置，请重新选择连接方式',false)).finally(()=>loading(false));
  return card;
 }

@@ -79,7 +79,7 @@ const signal=(event:string,payload:unknown)=>{const id=listeners.get(event);if(i
 const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;};
 const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
 let route:{mode:string;address?:string;username?:string;hasPassword?:boolean}={mode:'system'};
-let failRoute=false;
+let routeFailure:string|undefined;
 const invoke=async(command:string,args:any={})=>{
  const recorded=structuredClone(args);
  if(command==='save_network_settings'&&recorded.settings?.mode==='custom'){
@@ -274,9 +274,10 @@ const invoke=async(command:string,args:any={})=>{
    }
    throw Error('Mock denied plugin action: '+action.type);
   }
-  case'network_settings':return structuredClone(route);
+  case'network_settings':
   case'save_network_settings':{
-   if(failRoute){failRoute=false;throw {kind:'storage'};}
+   if(routeFailure){const kind=routeFailure;routeFailure=undefined;throw {kind};}
+   if(command==='network_settings')return structuredClone(route);
    const {mode,address,username,password,keepPassword}=args.settings;
    route=mode==='custom'?{mode,address,username,hasPassword:!!password||!!keepPassword}:{mode};
    return structuredClone(route);
@@ -310,7 +311,7 @@ const storedData=structuredClone(controller.data);
 const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
 const plugins=new PluginsController(()=>render());
 function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
-(window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},failNextRoute(){failRoute=true;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
+(window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},failNextRoute(kind='storage'){routeFailure=kind;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
 if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 if(pluginApp){
  const {App}=await import('../src/main');

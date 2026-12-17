@@ -145,6 +145,4 @@
 .settings-network .network-eye{position:absolute;inset:0 0 0 auto;width:36px;display:grid;place-items:center;padding:0;border:0;background:transparent;color:var(--settings-secondary);border-radius:7px}
 .settings-network .network-eye>.icon{width:16px;height:16px}
 .settings-network .network-eye:hover:not(:disabled){color:var(--settings-accent)}
-.settings-network .network-message{padding:0 20px 14px;color:var(--settings-secondary);font-size:13px;line-height:20px}
-.settings-network .network-message.network-error{color:var(--settings-text)}
 @container (max-width:360px){.settings-network .network-credentials{grid-template-columns:minmax(0,1fr)}}
