@@ -417,6 +417,22 @@ mod tests {
             c_user_id: "mock-user".into(),
         }).unwrap())
     }
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn mini_viewer_survives_home_selection_but_rejects_ended_epoch() {
+        let state = AppState::with_session(Some(fixture_cloud()), None).unwrap();
+        state.inner.lock().await.selected = Some("A".into());
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mini = state.camera_card_context("camera-mini-test".into(), alive).await.unwrap();
+        state.inner.lock().await.clear_home();
+        state.inner.lock().await.selected = Some("B".into());
+        mini.sync_detached_monitor_login().await.unwrap();
+        assert_eq!(mini.context_identity().await.unwrap().0, "A");
+        state.inner.lock().await.auth_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(mini.sync_detached_monitor_login().await.is_err());
+        assert!(mini.context_identity().await.is_err());
+    }
+
     #[tokio::test]
     async fn a_late_expiry_can_reconnect_a_renewed_account_but_cannot_clear_it() {
         let source = fixture_cloud();

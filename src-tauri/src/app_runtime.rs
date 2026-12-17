@@ -244,6 +244,7 @@ impl Runtime {
         tauri::async_runtime::spawn(async move {
             let rt = app.state::<Self>();
             rt.mcp.stop().await;
+            crate::camera_mini::shutdown(&app).await;
             rt.detached_monitor.shutdown(&app).await;
             crate::camera_gallery::reset();
             app.state::<AppState>().finish_camera_sessions().await;
@@ -280,6 +281,10 @@ impl Runtime {
                     resources.wake_hint();
                 }
             }
+        }
+        if crate::camera_mini::is_mini(window.label()) {
+            crate::camera_mini::window_event(app,window.label(),event);
+            return;
         }
         if DetachedMonitor::is_label(window.label()) {
             if matches!(event, tauri::WindowEvent::Destroyed) {

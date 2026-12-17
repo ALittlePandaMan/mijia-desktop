@@ -973,6 +973,7 @@ struct Session {
     origin: Option<Arc<Cloud>>,
     live_viewer: Option<shared_live::Viewer>,
     shared_notice: bool,
+    owner_notice: Option<Event>,
 }
 impl Session {
     fn release(&mut self) -> bool {
@@ -1064,7 +1065,7 @@ impl Sessions {
             stop: stream.stop.clone(), done: stream.done.clone(), poll: stream.poll.clone(),
             started: stream.started, rx: subscription.queue, commands: sync_channel(1).0,
             terminal: subscription.terminal, terminal_delivered: AtomicBool::new(false),
-            origin: Some(cloud), live_viewer: Some(subscription.viewer), shared_notice: true,
+            origin: Some(cloud), live_viewer: Some(subscription.viewer), shared_notice: true, owner_notice: None,
         });
         Ok(Some(id))
     }
@@ -1117,7 +1118,7 @@ impl Sessions {
             terminal_delivered: AtomicBool::new(false),
             origin: None,
             live_viewer: None,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
         });
         (sessions, tx, stop)
     }
@@ -1175,6 +1176,46 @@ impl Sessions {
             .map(|_| ())
             .ok_or_else(AppError::stale)
     }
+    /// Always acquire detail, then mini. Never transfer a monitor's control channel.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn transfer_live(&self, mini: &Self, connections: &Connections,
+        source_id: Option<&str>, mini_id: &str, label: &str) -> Result<bool> {
+        let mut detail = self.0.lock().map_err(|_| AppError::stale())?;
+        let mut popup = mini.0.lock().map_err(|_| AppError::stale())?;
+        let detail = detail.as_mut().ok_or_else(AppError::stale)?;
+        let popup = popup.as_mut().ok_or_else(AppError::stale)?;
+        if popup.id != mini_id || detail.home != popup.home || detail.did != popup.did
+            || source_id.is_some_and(|id| detail.id != id)
+            || popup.stop.load(Ordering::Acquire) || popup.done.load(Ordering::Acquire) {
+            return Err(AppError::stale());
+        }
+        let (from, to, owner) = if source_id.is_some() { (detail, popup, label) } else { (popup, detail, "main") };
+        let a = from.live_viewer.as_ref().ok_or_else(AppError::stale)?;
+        let b = to.live_viewer.as_ref().ok_or_else(AppError::stale)?;
+        let stream = a.stream().clone();
+        if !Arc::ptr_eq(&stream, b.stream()) || !b.is_mirror() { return Err(AppError::stale()); }
+        if a.is_mirror() { return Ok(false); }
+        let mut active = connections.active.lock().map_err(|_| AppError::stale())?;
+        let entry = active.get_mut(&from.did).filter(|e| e.live.as_ref().and_then(|s|s.upgrade())
+            .is_some_and(|live| Arc::ptr_eq(&live, &stream))).ok_or_else(AppError::stale)?;
+        let _delivery = stream.delivery.lock().map_err(|_| AppError::stale())?;
+        if stream.protected.load(Ordering::Acquire) && source_id.is_some() {
+            return Err(AppError::stale());
+        }
+        let notice = a.owner_notice()?;
+        from.rx.handoff(&to.rx)?;
+        std::mem::swap(&mut from.rx, &mut to.rx);
+        std::mem::swap(&mut from.commands, &mut to.commands);
+        std::mem::swap(&mut from.terminal, &mut to.terminal);
+        std::mem::swap(&mut from.live_viewer, &mut to.live_viewer);
+        from.owner_notice = None;
+        from.shared_notice = true;
+        to.shared_notice = false;
+        to.owner_notice = Some(notice);
+        entry.owner = owner.into();
+        Ok(true)
+    }
+
     pub fn stop_all(&self) {
         self.begin();
     }
@@ -1416,6 +1457,9 @@ impl Sessions {
                             was_background = background;
                         }
                         controls.tick(&mut connection, key)?;
+                        if let Some(stream) = &shared {
+                            stream.protected.store(controls.is_recording() || controls.is_talking() || controls.playback_active(), Ordering::Release);
+                        }
                         if let Some(monitor) = &config.startup {
                             controls.sync_monitor_quality(&mut connection, key, background, monitor.lowest_quality)?;
                         }
@@ -1646,6 +1690,7 @@ impl Sessions {
                             timestamp: Some(timestamp),
                             ..Event::state("media")
                         };
+                        let _delivery = shared.as_ref().map(|s| s.delivery.lock());
                         if !controls.playback_active() {
                             if let Some(stream) = &shared { stream.video(&event); }
                         }
@@ -1743,7 +1788,7 @@ impl Sessions {
             terminal_delivered: AtomicBool::new(false),
             origin,
             live_viewer,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
         });
         Ok(id)
     }
@@ -1777,6 +1822,7 @@ impl Sessions {
         }
         if session.stop.load(Ordering::Acquire) { return Ok(vec![Event::state("stopped")]); }
         let mut events = Vec::new();
+        if let Some(event) = session.owner_notice.take() { events.push(event); }
         if std::mem::take(&mut session.shared_notice) { events.push(Event::state("shared-live")); }
         let mut disconnected = false;
         for _ in 0..SESSION_READ_BATCH {
@@ -2255,6 +2301,57 @@ mod tests {
         assert!(error.retryable);
         assert!(check_viewer_poll(u64::MAX, u64::MAX - 5).is_ok());
     }
+    #[cfg(feature="desktop")]
+    #[test]
+    fn mini_handoff_keeps_decoder_prefix_and_returns_control_only_to_the_live_detail() {
+        let cloud = Arc::new(fixture_cloud(|_,_| panic!("offline")));
+        let d:Device=serde_json::from_value(json!({"did":"d","model":"fixture.camera","name":"fixture","roomId":"","roomName":"","online":true})).unwrap();
+        let connections=Arc::new(Connections::default());
+        let claim=connections.claim("d","main",cloud.clone()).unwrap();
+        let (stream,owner)=shared_live::Stream::new(shared_live::Scope::new(cloud.clone(),"h",&d),
+            Arc::default(),Arc::default(),Arc::default(),Instant::now());
+        claim.publish(&stream);
+        stream.authenticated(&Event::state("authenticated"));
+        let detail=Sessions::default();
+        let mini=Sessions::default();
+        let (tx,rx)=queue::channel();
+        let (commands,_worker)=sync_channel(1);
+        *detail.0.lock().unwrap()=Some(Session{
+            id:"origin".into(), home:"h".into(),generation:2,did:"d".into(),stop:stream.stop.clone(),
+            done:stream.done.clone(),poll:stream.poll.clone(),started:stream.started,
+            rx,commands,terminal:Arc::default(),terminal_delivered:false.into(),origin:Some(cloud.clone()),
+            live_viewer:Some(owner),shared_notice:false,owner_notice:None,
+        });
+        assert!(mini.subscribe_live(&connections,cloud.clone(),"other",2,&d,mini.begin()).unwrap().is_none());
+        let subscribe=|s:&Sessions,g|s.subscribe_live(&connections,cloud.clone(),"h",g,&d,s.begin()).unwrap().unwrap();
+        let id=subscribe(&mini,2);
+        let label="camera-mini-fixture";
+        assert!(detail.transfer_live(&mini,&connections,Some("stale"),&id,label).is_err());
+        stream.protected.store(true,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,Some("origin"),&id,label).is_err());
+        stream.protected.store(false,Ordering::Release);
+        stream.video(&Event{keyframe:Some(true),timestamp:Some(203),..Event::state("media")});
+        tx.try_send(Event::state("audio")).unwrap();
+        tx.try_send(Event{timestamp:Some(100),..Event::state("media")}).unwrap();
+        assert!(detail.transfer_live(&mini,&connections,Some("origin"),&id,label).unwrap());
+        assert_eq!(connections.owner("d").as_deref(),Some(label));
+        let events=mini.read("h",2,"d",&id).unwrap();
+        assert_eq!(events.first().unwrap().state,"live-owner");
+        assert_eq!(events.last().unwrap().timestamp,Some(203));
+        assert!(detail.read("h",2,"d","origin").unwrap().iter().all(|e|e.state!="audio"));
+        detail.stop_all();
+        assert!(!stream.stop.load(Ordering::Acquire));
+        let next=subscribe(&detail,9);
+        assert!(detail.transfer_live(&mini,&connections,Some(&next),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,None,&id,label).unwrap());
+        mini.stop_all();
+        assert_eq!(connections.owner("d").as_deref(),Some("main"));
+        assert!(!stream.stop.load(Ordering::Acquire));
+        assert_eq!(detail.read("h",9,"d",&next).unwrap()[0].state,"live-owner");
+        detail.stop_all();
+        assert!(stream.stop.load(Ordering::Acquire));
+    }
+
     #[test]
     fn stopped_detail_worker_remains_visible_across_begin_and_repeated_stop() {
         let (sessions, _, _) = Sessions::fixture("h", 1, "a", "old");
@@ -2347,7 +2444,7 @@ mod tests {
             terminal_delivered: AtomicBool::new(false),
             origin: None,
             live_viewer: None,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
             id: "opaque".into(),
             home: "h".into(),
             generation: 2,

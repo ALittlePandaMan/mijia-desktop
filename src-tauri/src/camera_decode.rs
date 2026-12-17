@@ -74,6 +74,10 @@ fn registry()->&'static Registry{static MAP:OnceLock<Registry>=OnceLock::new();M
 fn error(kind:&str)->AppError{AppError::new(kind,"视频兼容播放器暂不可用，请重试。",true)}
 fn lease(window:&tauri::WebviewWindow,id:&str)->Result<Arc<Lease>>{registry().lock().unwrap().get(id).filter(|l|l.owner==window.label()&&!l.stop.load(Ordering::Acquire)).cloned().ok_or_else(AppError::stale)}
 async fn identity(app:&tauri::AppHandle,owner:&str,c:&Context)->Result<(usize,usize)>{
+ if crate::camera_mini::is_mini(owner) {
+  if c.preview_lease_id.is_some()||c.gallery_id.is_some(){return Err(AppError::stale());}
+  return crate::camera_mini::decoder(owner,&c.home_id,c.generation,&c.did).await;
+ }
  if let Some(id)=&c.preview_lease_id{
   let target=camera_card_preview::Target{home_id:c.home_id.clone(),generation:c.generation,did:c.did.clone(),gallery_id:c.gallery_id.clone()};
   return camera_card_preview::decoder_admission(app,owner,id,&target).await;
@@ -254,6 +258,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let low_power=low_power.unwrap_or(false);
  let replay=replay.unwrap_or(false);
  if uuid::Uuid::parse_str(&id).is_err()||!matches!(format.as_str(),"mpegts"|"mp4")||!offset.is_finite()||!(0.0..=600.0).contains(&offset)||size>48*1024*1024||transport&&size!=0||!transport&&(size==0||preserve_source||low_power||replay)||preserve_source&&(low_power||replay){return Err(AppError::invalid("视频解码参数无效。"));}
+ if crate::camera_mini::is_mini(window.label())&&(!transport||replay){return Err(AppError::stale());}
  if context.preview_lease_id.is_some()&&(!transport||preserve_source||replay){return Err(AppError::stale());}
  let realtime=transport&&!replay;
  let viewport=Viewport::checked(width.unwrap_or(1280),height.unwrap_or(1080))?;
@@ -272,7 +277,8 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let preview_at_capacity=context.preview_lease_id.as_ref().is_some_and(|id|
   map.values().filter(|l|l.context.preview_lease_id.as_ref()==Some(id)).count()>=preview_limit
  );
- if map.len()>=MAX_WORKERS||preview_at_capacity{return Err(error("decodeCapacity"));}
+ let mini_at_capacity=crate::camera_mini::is_mini(window.label())&&map.values().filter(|l|l.owner==window.label()).count()>=preview_limit;
+ if map.len()>=MAX_WORKERS||preview_at_capacity||mini_at_capacity{return Err(error("decodeCapacity"));}
  let mut child=command.spawn().map_err(|_|error("decodeMissing"))?;
  if let Err(e)=contain(&child){let _=child.kill();let _=child.wait();return Err(e);}
  let mut input=child.stdin.take().unwrap();let mut output=child.stdout.take().unwrap();let(tx,rx)=sync_channel::<Vec<u8>>(8);

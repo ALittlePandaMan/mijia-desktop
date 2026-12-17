@@ -619,6 +619,33 @@ impl AppState {
         Ok(context)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn cancel_mini_opening(&self) {
+        self.cameras.cancel_opening(None);
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn mini_subscription(&self, home:&str,generation:u64,did:&str,source:&str,
+        label:String, alive:Arc<std::sync::atomic::AtomicBool>) -> Result<(Self,Device,String,u64,String)> {
+        let context = self.camera_card_context(label,alive).await?;
+        let (cloud,device) = context.device(home,generation,did).await?;
+        if !device.online || !crate::monitor::eligible(&device) { return Err(AppError::stale()); }
+        let mut inner = context.inner.lock().await;
+        inner.devices.retain(|item| item.did==did);
+        let epoch = inner.auth_version;
+        drop(inner);
+        self.cameras.owns(home,generation,did,source)?;
+        let scope = PreferenceStore::scope(&cloud.credentials.user_id,&cloud.credentials.region);
+        let session = context.cameras.subscribe_live(&self.camera_connections, cloud, home, generation, &device, context.cameras.begin())?
+            .ok_or_else(|| AppError::invalid("当前画面暂时无法共享。"))?;
+        Ok((context,device,session,epoch,scope))
+    }
+
+    #[cfg(feature="desktop")]
+    pub(crate) fn transfer_mini(&self, mini:&Self, source:Option<&str>, id:&str) -> Result<bool> {
+        self.cameras.transfer_live(&mini.cameras,&self.camera_connections,source,id,&mini.media_window)
+    }
+
     pub(crate) async fn start_scoped_camera(
         &self,
         home_id: String,

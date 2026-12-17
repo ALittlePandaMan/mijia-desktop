@@ -780,6 +780,7 @@ impl AppState {
         use tauri::Manager;
         if let Some(app) = self.desktop_app.get() {
             if let Some(runtime) = app.try_state::<crate::app_runtime::Runtime>() {
+                crate::camera_mini::account_ended(app, epoch);
                 runtime.detached_monitor.account_ended(app, epoch);
             }
         }

@@ -32,6 +32,8 @@ pub mod crypto;
 mod desktop_idle;
 #[cfg(feature = "desktop")]
 mod detached_monitor;
+#[cfg(feature="desktop")]
+mod camera_mini;
 mod device_artwork;
 pub mod dispenser;
 pub mod dispenser_config;
@@ -367,7 +369,7 @@ mod desktop {
             }))
             .await
     }
-    async fn camera_save_destination(kind: MediaKind) -> Result<std::path::PathBuf> {
+    pub(crate) async fn camera_save_destination(kind: MediaKind) -> Result<std::path::PathBuf> {
         tauri::async_runtime::spawn_blocking(move || {
             crate::media_storage::destination(kind)
         })
@@ -1401,9 +1403,18 @@ mod desktop {
                 }
                 Ok(())
             })
-            .invoke_handler(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
+            .invoke_handler(crate::camera_mini::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
                 crate::plugins::plugins_action,
                 crate::plugins::plugin_image,
+                crate::camera_mini::open_camera_mini,
+                crate::camera_mini::camera_mini_info,
+                crate::camera_mini::camera_mini_ready,
+                crate::camera_mini::camera_mini_read,
+                crate::camera_mini::camera_mini_action,
+                crate::camera_mini::camera_mini_microphone,
+                crate::camera_mini::camera_mini_shot,
+                crate::camera_mini::camera_mini_window,
+                crate::camera_mini::camera_mini_retry,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,
                 crate::camera_decode::camera_decode_feed,
@@ -1562,7 +1573,7 @@ mod desktop {
                 confirm_property,
                 read_climate_mode,
                 run_action
-            ])))
+            ]))))
             .run(context)
             .expect("运行客户端失败");
     }

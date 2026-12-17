@@ -370,6 +370,10 @@ pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generatio
     let Some(view) = app.get_webview_window(&owner) else {
         return Ok(false);
     };
+    if crate::camera_mini::is_mini(&owner) {
+        crate::camera_mini::focus(&view, &home_id, &did).await?;
+        return Ok(true);
+    }
     media_state(app, &owner).await?;
     if state.current_media_owner(&did).as_deref() != Some(owner.as_str()) {
         return Ok(false);

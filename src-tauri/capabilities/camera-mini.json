@@ -1,0 +1,6 @@
+{
+  "identifier": "camera-mini",
+  "description": "Single camera live viewer events",
+  "windows": ["camera-mini-*"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
