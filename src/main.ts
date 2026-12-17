@@ -12,7 +12,7 @@ import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
 import {CameraCard,type CameraCardHandoff} from './ui/camera-card';
 import {CameraGallery,type GalleryCamera} from './ui/camera-gallery';
 import {liveCameraDriver} from './camera-card-source';
-import {updateCardControls} from './ui/card-controls';
+import {expectCardTemplate,settleCardTemplate,updateCardControls} from './ui/card-controls';
 import {CardControlSession} from './card-control-session';
 import {SwitchGroupSession} from './switch-group-session';
 import {confirmGroupCaption,projectCardStatus,retainConfirmedStatus} from './home-card-display';
@@ -337,10 +337,17 @@ export class App {
     if(this.templateCards!==state||this.disposed)return;
     for(const card of state.observed)if(!card.isConnected){state.observer?.unobserve(card);state.observed.delete(card);state.visible.delete(card);}
     const ids=this.context||this.settingsOpen||this.accountOpen||this.workPaused||!this.root.querySelector('.home-screen .device-grid')?[]:[...new Set([...state.visible].filter(c=>c.isConnected&&c.dataset.cardSize==='large'&&!c.querySelector('.camera-card-preview')).map(c=>c.dataset.deviceId!))].sort();
-    for(const [did,session]of state.sessions){session.setActive(ids.includes(did)&&!this.arrangement&&!this.drag.active);if(![...state.observed].some(c=>c.dataset.deviceId===did)&&!session.pendingCount){session.dispose();state.sessions.delete(did);}}
-    for(const[did,session]of this.switchGroups??[])session.setActive(!this.workPaused&&!this.context&&!this.settingsOpen&&[...state.visible].some(c=>c.isConnected&&c.dataset.deviceId===did));
+    const observed=new Set([...state.observed].map(c=>c.dataset.deviceId));
+    const visible=new Set([...state.visible].map(c=>c.dataset.deviceId));
+    const requested=new Set(ids);
+    const changed=new Set<string>();
+    for(const [did,session]of state.sessions){
+      if(session.setActive(requested.has(did)&&!this.arrangement&&!this.drag.active))changed.add(did);
+      if(!observed.has(did)&&!session.pendingCount){session.dispose();state.sessions.delete(did);}
+    }
+    for(const[did,session]of this.switchGroups??[])session.setActive(!this.workPaused&&!this.context&&!this.settingsOpen&&visible.has(did));
     if(this.workPaused)return;
-    this.updateCardPresentationViews();
+    if(changed.size)this.updateCardPresentationViews(changed);
     const snapshot=this.snapshot,key=JSON.stringify(ids);if(!snapshot||!ids.length){state.requestKey=key;return;}if(state.requestKey===key)return;
     if(state.pending){state.again=true;return;}state.pending=true;state.requestKey=key;
     try{const values=await this.transport.homeCardPresentations(snapshot.homeId,snapshot.generation,ids);if(this.templateCards!==state)return;
@@ -348,19 +355,21 @@ export class App {
       for(const did of ids){const device=this.deviceIndex.find(this.snapshot?.devices,did);if(!device)continue;
         const session=this.templateSession(device),update=updates.get(did);if(update)session?.acceptUpdate(update);else session?.unavailable();
       }
-      this.updateCardPresentationViews();
-    }catch(error){if(this.templateCards===state){for(const id of ids)state.sessions.get(id)?.unavailable();this.handleSessionError(normalizeError(error));this.updateCardPresentationViews();}}
+      this.updateCardPresentationViews(requested);
+    }catch(error){if(this.templateCards===state){for(const id of ids)state.sessions.get(id)?.unavailable();this.handleSessionError(normalizeError(error));this.updateCardPresentationViews(requested);}}
     finally{state.pending=false;if(state.again&&this.templateCards===state){state.again=false;this.scheduleCardPresentations();}}
   }
-  private updateCardPresentationViews():void{
+  private updateCardPresentationViews(requested?:ReadonlySet<string>):void{
     const state=this.templateCards;if(!state||this.workPaused)return;
     if(this.drag.active||this.sceneDrag.active){this.deferredRender=true;return;}
     for(const card of this.root.querySelectorAll<HTMLElement>('.device-grid > .device-card:not(.peripheral-card)')){
+      if(requested&&!requested.has(card.dataset.deviceId!))continue;
       const device=this.deviceIndex.find(this.snapshot?.devices,card.dataset.deviceId);if(!device)continue;const session=state.sessions.get(device.did);
       session?.setAccess(device.online&&!device.sharedReadOnly,device.online);
       session?.setExternalIntents(this.cardPropertyIntents(device.did));
       updateCardControls(card,session?.presentation,(id,value)=>session?.write(id,value),!this.arrangement&&!this.drag.active,
         this.homeCards?.statuses?.find(status=>status.did===device.did));
+      if(requested)settleCardTemplate(card);
       updateDeviceCaption(card,this.deviceCardCaption(device));
     }
   }
@@ -2393,9 +2402,27 @@ export class App {
   private updateHomeCardSizes():boolean{
     const view=this.preferences.view,grid=this.root.querySelector<HTMLElement>('.home-content > .device-grid:not(.peripheral-grid)');
     if(!view||!grid||!this.snapshot||this.renderedHomeId!==this.snapshot.homeId||this.context||this.settingsOpen||this.accountOpen||this.workPaused||this.drag.active||this.sceneDrag.active||!this.arrangement&&this.root.querySelector('.home-screen .notice-error'))return false;
-    let changed=false;
-    for(const card of grid.querySelectorAll<HTMLElement>(':scope > .device-card:not(.peripheral-card)')){const size=this.visibleCardSize(card.dataset.deviceId!,view);if(card.dataset.cardSize!==size){card.dataset.cardSize=size;changed=true;}}
-    if(changed){this.scheduleCardPresentations();sizeDeviceGrid(grid,this.arrangement?.order,true);}
+    const changes=new Map<HTMLElement,CardSize>();
+    for(const card of grid.querySelectorAll<HTMLElement>(':scope > .device-card:not(.peripheral-card)')){
+      const size=this.visibleCardSize(card.dataset.deviceId!,view);
+      if(card.dataset.cardSize!==size)changes.set(card,size);
+    }
+    if(changes.size){
+      if(!grid.clientWidth)return false;
+      for(const [card,size] of changes){
+        if(size!=='large'||!this.templateCards)continue;
+        const device=this.deviceIndex.find(this.snapshot.devices,card.dataset.deviceId);
+        if(device&&!monitorEligible(device))expectCardTemplate(card);
+      }
+      sizeDeviceGrid(grid,this.arrangement?.order,changes);
+      this.scheduleCameraCards();
+      const state=this.templateCards;
+      if(state){
+        clearTimeout(state.timer);
+        // Resolve camera ownership first, without the scroll observer's debounce.
+        queueMicrotask(()=>void this.refreshCardPresentations(state));
+      }
+    }
     return true;
   }
   private async refreshDetachedMonitor():Promise<void>{

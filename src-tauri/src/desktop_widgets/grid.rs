@@ -252,6 +252,9 @@ impl Widgets {
         let mut views = self.views.lock().unwrap();
         for p in store.layout.pins.values() {
             if let Some(v) = views.get_mut(&p.id) {
+                if v.geometry == p.geometry {
+                    continue;
+                }
                 v.geometry = p.geometry.clone();
                 v.revision = self.next();
             }

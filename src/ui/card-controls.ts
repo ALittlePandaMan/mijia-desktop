@@ -2,7 +2,7 @@ import type {CardControl,HomeCardPresentation,HomeCardStatus,Json} from '../type
 import {icon} from '../icons';
 import {reportCardLayout} from './card-metrics';
 import {updateCardControls as paint,type CardReading} from '../ui-kit/cards/card-controls';
-export {fitCardControls,cancelCardControls} from '../ui-kit/cards/card-controls';
+export {fitCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate} from '../ui-kit/cards/card-controls';
 
 function cardReading(control:CardControl,status?:HomeCardStatus|null):CardReading|undefined{
  if(control.kind!=='reading')return;

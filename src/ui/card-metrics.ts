@@ -7,7 +7,7 @@ const layouts=new WeakMap<HTMLElement,string>();
 export function reportCardLayout(card:HTMLElement){
   if(card.dataset.cardSize!=='large'){layouts.delete(card);return;}
   queueMicrotask(()=>{
-    if(!card.isConnected||card.dataset.cardSize!=='large')return;
+    if(!card.isConnected||card.dataset.cardSize!=='large'||card.classList.contains('card-template-waiting'))return;
     const layout=card.querySelector('.camera-card-preview')?'camera':
       !card.classList.contains('has-card-template')?'fallback':
       card.classList.contains('card-template-compact')?'compact':'normal';

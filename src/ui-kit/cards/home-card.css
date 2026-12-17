@@ -64,13 +64,13 @@
 .device-context-menu .card-size-menu .card-size-menu-item:not([hidden]){display:flex;align-items:center;justify-content:flex-start;gap:var(--card-menu-symbol-gap);width:100%;min-height:44px;padding:10px var(--card-menu-item-inset);text-align:left;font-size:15px;line-height:1.4;}
 .card-size-menu .card-size-menu-item .card-size-menu-symbol{display:block;flex-shrink:0;width:var(--card-menu-symbol-size,20px);height:var(--card-menu-symbol-size,20px);}
 .card-size-menu-item:disabled{opacity:.45;cursor:default;}
-.device-card.has-card-template .device-card-content{--template-padding:12px;--template-art-size:var(--card-art,52px);--template-padding-end:var(--template-padding);display:grid;grid-template-columns:var(--template-art-size) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);column-gap:12px;row-gap:8px;padding:var(--template-padding) var(--template-padding) var(--template-padding-end)!important;}
+.device-card:is(.has-card-template,.card-template-waiting) .device-card-content{--template-padding:12px;--template-art-size:var(--card-art,52px);--template-padding-end:var(--template-padding);display:grid;grid-template-columns:var(--template-art-size) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);column-gap:12px;row-gap:8px;padding:var(--template-padding) var(--template-padding) var(--template-padding-end)!important;}
 .device-card:is(.has-template-track,.has-template-readings) .device-card-content{--template-padding-end:var(--card-shortcut-inset,12px)}
-.device-card.has-card-template:is(.has-template-header,:has(.device-card-top > .device-shortcut)) .device-card-content{grid-template-columns:var(--template-art-size) minmax(0,1fr) calc(var(--card-status,32px) + max(0px,var(--card-shortcut-inset,12px) - var(--template-padding)));}
-.has-card-template .device-card-top{display:contents}
-.has-card-template .device-card-top>.device-artwork{grid-column:1;grid-row:1;align-self:center}
+.device-card:is(.has-card-template,.card-template-waiting):is(.has-template-header,:has(.device-card-top > .device-shortcut)) .device-card-content{grid-template-columns:var(--template-art-size) minmax(0,1fr) calc(var(--card-status,32px) + max(0px,var(--card-shortcut-inset,12px) - var(--template-padding)));}
+:is(.has-card-template,.card-template-waiting) .device-card-top{display:contents}
+:is(.has-card-template,.card-template-waiting) .device-card-top>.device-artwork{grid-column:1;grid-row:1;align-self:center}
 .has-template-header .device-card-top>.device-status{display:none}
-.has-card-template .device-card-label{grid-column:2;grid-row:1;align-self:center}
+:is(.has-card-template,.card-template-waiting) .device-card-label{grid-column:2;grid-row:1;align-self:center}
 .card-template-header{inline-size:var(--card-status,32px);z-index:2;pointer-events:auto}
 .card-template-controls{--large-card-track-height:var(--card-status,32px);grid-column:1/-1;grid-row:2;display:flex;flex-direction:column;justify-content:flex-end;gap:8px;min-height:0;position:relative;z-index:2;pointer-events:auto}
 .card-template-header[hidden],.card-template-controls[hidden]{display:none}
@@ -123,6 +123,19 @@
 :is(.device-card,.home-monitor-card)[data-card-size] .device-card-content{padding:var(--card-pad-y,12px) var(--card-pad-x,12px)}
 
 .device-grid{position:relative}
+/* Keep the header in card coordinates until the final grid/flex layout takes over.
+   The shortcut stays in normal absolute positioning on the moving right edge. */
+.device-card.card-resizing .device-card-content { overflow:clip; border-radius:inherit; }
+.device-card.card-resizing[data-card-size] :is(.device-card-label,.device-artwork) {
+ position:absolute; inset:0 auto auto 0; grid-area:auto; align-self:start; max-width:none; max-height:none;
+}
+.device-card.card-resizing[data-card-size] .device-artwork .device-product-image {
+ width:100%; height:100%; max-width:none; max-height:none;
+}
+.device-card.card-resizing .card-template-controls {
+ position:absolute; grid-area:auto; inset:auto var(--template-padding,12px) var(--template-padding-end,12px);
+}
+.device-card.card-controls-leaving .card-template-controls[hidden] { display:flex; pointer-events:none; }
 .device-grid>.device-drag-slot{border-color:transparent}
 .device-drop-preview{position:absolute;z-index:0;pointer-events:none;border:2px solid var(--drop-preview-border,#2464d8);border-radius:20px;background:color-mix(in srgb,var(--drop-color,var(--home-card,#fff)) 35%,transparent);box-sizing:border-box}
 .device-drop-preview.invalid{border-color:#d78680;background:#d7868028}

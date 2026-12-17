@@ -24,6 +24,7 @@ const entries=[
  ['scripts/check-assistant.mjs','.tools/assistant-browser-results.json'],
  ['scripts/check-card-captions.mjs','.tools/card-captions-browser-results.json'],
  ['scripts/check-card-interactions.mjs','.tools/card-interaction-browser-results.json'],
+ ['scripts/check-card-motion.mjs',path.join(out,'card-motion.json'),path.join(out,'card-motion.json')],
  ['scripts/check-card-sizes.mjs','.tools/card-size-browser-results.json'],
  ['scripts/check-card-style.mjs','.tools/card-style-browser-results.json'],
  ['scripts/check-card-templates.mjs','.tools/card-templates-browser-results.json'],

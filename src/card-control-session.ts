@@ -107,7 +107,11 @@ export class CardControlSession {
   }
   const dependencies=this.operations.entries().filter(([key,op])=>op.pending&&this.current?.controls.find(c=>c.id===key)?.kind==='toggle'&&control.kind!=='toggle').map(([key,op])=>({key,revision:op.revision}));this.operations.write(id,value,control.value,dependencies);
  }
- setActive(active:boolean){if(this.active===active)return;this.active=active;this.operations.setActive(active);}
+ setActive(active:boolean){
+  if(this.active===active)return false;
+  this.active=active;this.operations.setActive(active);
+  return !!this.current;
+ }
  private scheduleExpiry(){
   clearTimeout(this.expiry);this.expiry=undefined;
   let deadline=Infinity;const now=Date.now();

@@ -24,7 +24,7 @@ import type {DisplayIntent} from './local-display-intent';
 import {updateHomeShortcut} from './ui/home-shortcut';
 import {element,button} from './ui/dom';
 import {CardPress} from './ui/card-press';
-import {cardResizeTiming} from './ui/card-size-motion';
+import {cancelCardMotion,captureCardHeader,cardResizeTiming,measureCardMotion,pauseCardMotion} from './ui/card-size-motion';
 import {cardSize} from './card-size';
 import {cardSizeMenu,cardMenuKeys,showLargeCardChoice} from './ui/card-size-menu';
 import {applyCardMetrics,cancelCardMetrics} from './ui/card-metrics';
@@ -33,7 +33,7 @@ import {PropertyOperations} from './property-operations';
 import {CardControlSession} from './card-control-session';
 import {SwitchGroupSession} from './switch-group-session';
 import type {UiSubmission,UiReadbackFailure} from './ui-control-events';
-import {updateCardControls,cancelCardControls} from './ui/card-controls';
+import {updateCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate} from './ui/card-controls';
 import type {HomeCardIntent} from './types';
 
 const root=document.querySelector<HTMLElement>('#app')!,hostLabel=getCurrentWindow().label;
@@ -67,7 +67,11 @@ class LiveCard {
   if(phase==='started'&&this.kind===kind&&sequence!==undefined&&sequence===this.sequence)return;
   if(sequence!==undefined)this.sequence=sequence;
   if(phase==='started'){
-   if(kind==='move'&&this.resizeAnimation){const at=this.resizeAnimation.currentTime;this.resizeAnimation.pause();this.resizeAnimation.currentTime=at;this.resizeFrozen=true;}
+   if(kind==='move'&&this.resizeAnimation){
+    const at=this.resizeAnimation.currentTime;this.resizeAnimation.pause();this.resizeAnimation.currentTime=at;
+    if(this.card)pauseCardMotion(this.card);
+    this.resizeFrozen=true;
+   }
    this.kind=kind;if(!this.drag.active)this.drag.native(phase,kind);
   }else{
    const prior=this.kind??kind;this.kind=undefined;
@@ -120,6 +124,8 @@ class LiveCard {
   const dimensionsChanged=oldWidth!==next.width||oldHeight!==next.height,sizeChanged=this.size!==size;
   const animate=dimensionsChanged&&!!this.card&&!next.preview&&this.kind!=='move'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
   const from=animate?(this.resizeAnimation?this.root.getBoundingClientRect():{x:this.x,y:this.y,width:oldWidth,height:oldHeight}):undefined;
+  const header=animate&&this.card?captureCardHeader(this.card):undefined;
+  if(this.card&&(dimensionsChanged||sizeChanged||this.resizeFrozen))cancelCardMotion(this.card);
   if(this.resizeFrozen){this.resizeFrozen=false;this.resizeAnimation?.cancel();this.resizeAnimation=undefined;this.invalidateRegions();}
   if(this.x!==next.x||this.y!==next.y||this.z===undefined){
    this.x=next.x;this.y=next.y;this.root.style.translate=`${next.x}px ${next.y}px`;
@@ -130,19 +136,22 @@ class LiveCard {
   if(dimensionsChanged){
    this.width=next.width;this.height=next.height;this.resizeAnimation?.cancel();this.resizeAnimation=undefined;
    Object.assign(this.root.style,{width:`${next.width}px`,height:`${next.height}px`});
-   if(from){
-    const animation=this.root.animate([
-     {translate:`${from.x}px ${from.y}px`,width:`${from.width}px`,height:`${from.height}px`},
-     {translate:`${next.x}px ${next.y}px`,width:`${next.width}px`,height:`${next.height}px`}
-    ],cardResizeTiming);
-    this.resizeAnimation=animation;
-    const regions=()=>{if(this.resizeAnimation!==animation||animation.playState!=='running')return;this.scheduleRegions();requestAnimationFrame(regions);};requestAnimationFrame(regions);
-    void animation.finished.then(()=>{if(this.resizeAnimation===animation){this.resizeAnimation=undefined;this.invalidateRegions();}}).catch(()=>{});
-   }
   }
   const baseWidth=next.baseWidth??next.view.geometry.width,metricsChanged=baseWidth!==this.baseWidth||sizeChanged||dimensionsChanged;
   this.size=size;this.baseWidth=baseWidth;
-  if(this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,!next.preview&&(dimensionsChanged||sizeChanged));}
+  if(this.card&&sizeChanged&&animate&&size==='large'&&next.view.device&&!monitorEligible(next.view.device)){
+   expectCardTemplate(this.card);
+  }
+  if(this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,animate);}
+  if(header&&this.card)measureCardMotion(this.card,header)?.();
+  if(from){
+   const animation=this.root.animate([
+    {translate:`${from.x}px ${from.y}px`,width:`${from.width}px`,height:`${from.height}px`},
+    {translate:`${next.x}px ${next.y}px`,width:`${next.width}px`,height:`${next.height}px`}
+   ],cardResizeTiming);
+   this.resizeAnimation=animation;
+   void animation.finished.then(()=>{if(this.resizeAnimation===animation){this.resizeAnimation=undefined;this.invalidateRegions();}}).catch(()=>{});
+  }
   if(dimensionsChanged)this.root.classList.toggle('widget-compact',next.height<48);
   const interactiveChanged=this.interactive!==next.interactive;
   if(interactiveChanged||!this.view){this.interactive=next.interactive;this.root.classList.toggle('widget-mirror',!next.interactive);this.root.inert=!next.interactive;this.invalidateRegions();}
@@ -162,17 +171,22 @@ class LiveCard {
   if(next.view.presentationStale)this.templateControls.unavailable();
   else if(next.view.presentation||size==='large')this.templateControls.accept(next.view.presentation??undefined);
   if(next.view.controlIntent)this.templateControls.receive(next.view.controlIntent);if(next.view.groupIntent){this.switchGroup.accept(next.view.groupIntent.card,false);this.switchGroup.receive(next.view.groupIntent);}this.render();
+  if(this.card&&(!sizeChanged||next.view.presentationStale||error))settleCardTemplate(this.card);
  }
  private scheduleRegions(){
   if(this.dead||!this.shown||!this.interactive)return;
   this.regionDirty=true;
   if(this.regionFrame||this.regionBusy)return;
-  this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
+  this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;if(this.regionBusy)return;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
    const box=this.card.getBoundingClientRect();if(!box.width||!box.height)return;
+   // Reuse this frame for animation and state changes. While IPC is busy, only
+   // queue the latest geometry; always send a final sample on completion.
+   if(this.resizeAnimation?.playState==='running')this.scheduleRegions();
    const regions:WidgetInputRegion[]=[{kind:'body',x:0,y:0,width:box.width,height:box.height}];
    for(const node of this.card.querySelectorAll<HTMLElement>('.device-shortcut,.card-control:not(:has(.device-shortcut))')){
+    if(node.closest('[hidden]'))continue;
     const style=getComputedStyle(node);
-    if(node.closest('[hidden]')||style.visibility==='hidden'||style.pointerEvents==='none')continue;
+    if(style.visibility==='hidden'||style.pointerEvents==='none')continue;
     const r=node.getBoundingClientRect(),x=Math.max(0,r.x-box.x),y=Math.max(0,r.y-box.y);
     const width=Math.min(r.width,box.width-x),height=Math.min(r.height,box.height-y);
     if(width<=0||height<=0)continue;
@@ -180,7 +194,13 @@ class LiveCard {
      ?Number(node.dataset.widgetControlId??=String(++nextControlId)):undefined;
     regions.push({kind:node.matches('.device-shortcut')?'shortcut':'control',x,y,width,height,controlId});
    }
-   const presentation=this.root.getBoundingClientRect();const key=JSON.stringify([regions,presentation.x,presentation.y,presentation.width,presentation.height]);if(key===this.regionKey)return;
+   const presentation=this.root.getBoundingClientRect();
+   // Deduplicate at physical-pixel precision during motion only. The last
+   // sample and all payloads retain the measured, unrounded CSS coordinates.
+   const edge=this.resizeAnimation?(n:number)=>Math.round(n*devicePixelRatio):(n:number)=>n;
+   const key=JSON.stringify([edge(presentation.left),edge(presentation.top),edge(presentation.right),edge(presentation.bottom),
+    regions.map(r=>[r.kind,r.controlId,edge(r.x),edge(r.y),edge(r.x+r.width),edge(r.y+r.height)])]);
+   if(key===this.regionKey)return;
    const epoch=this.regionEpoch;
    this.regionBusy=true;
    void desktopWidgets.regions(this.id,box.width,box.height,regions,{x:presentation.x,y:presentation.y,width:presentation.width,height:presentation.height}).then(()=>{
