@@ -1,6 +1,7 @@
 import {deviceGridCardId,deviceGridCardSelector,deviceGridTracks,homeMonitorCardId,sizeDeviceGrid} from './device-grid';
 import { moveDeviceIds } from '../local-preferences';
 import { cancelCardPress, cardPressBounds } from './card-press';
+import {ContactPress, captureContact, directInput, guardContact, tip, watchContact} from './touch-input';
 import {CARD_HOLD_MS} from './card-hold';
 import {DRAG_START_DIP,insertCardIds} from '../card-interaction';
 import {CARD_GAP,cardSize,packCards} from '../card-size';
@@ -14,6 +15,7 @@ interface DragState {
   startX: number; startY: number; x: number; y: number; grabX: number; grabY: number; offsetX: number; offsetY: number;
   started: boolean; movedEarly: boolean; timer?: ReturnType<typeof setTimeout>;
   moved?: boolean;
+  contact?: {press:ContactPress; stop:()=>void; suppress:(used:boolean)=>void; menu?:(x:number,y:number)=>void};
   ghost?: HTMLElement; slot?: HTMLElement; styles?: Record<string, string>; raise?: Animation; frame?: number; original: string[];
   scrollTop: number; viewport?: HTMLElement;
   hitX?:number;hitY?:number;hitScroll?:number;viewportBounds?:DOMRect;previewOrder?:string[];
@@ -26,7 +28,6 @@ interface DragCallbacks {
   arranging?: () => boolean;
   order?: (grid: HTMLElement) => readonly string[];
   requireHold?: boolean;
-  heldTouch?: (id: string, x: number, y: number) => void;
 }
 function visualCards(grid: HTMLElement, selector: string): HTMLElement[] {
   return [...grid.querySelectorAll<HTMLElement>(`:scope > ${selector}`)].sort((a, b) => Number(a.dataset.visualOrder ?? a.style.order ?? 0) - Number(b.dataset.visualOrder ?? b.style.order ?? 0));
@@ -54,6 +55,7 @@ export class DeviceDrag {
   cancel(): void {
     const state = this.state; this.state = undefined;
     if (state) {
+      state.contact?.stop(); state.contact?.suppress(true);
       clearTimeout(state.timer); if (state.frame !== undefined) cancelAnimationFrame(state.frame);
       if (state.started) this.order(state.grid, state.original, false);
       this.clearFloating(state); delete state.card.dataset.interacting;
@@ -73,12 +75,14 @@ export class DeviceDrag {
     const ids=this.surface.id==='deviceId'?insertCardIds(original,this.id(card),target,side):moveDeviceIds(original,this.id(card),target);
     if (ids && this.callbacks.begin(this.id(card))) this.order(grid, ids, true, true);
   }
-  bind(card: HTMLElement, id: string, locked: boolean): void {
+  bind(card: HTMLElement, id: string, locked: boolean, menu?:(x:number,y:number)=>void): void {
     if(id!==homeMonitorCardId&&!card.dataset.layoutId)card.dataset[this.surface.id] = id;
     card.dataset.dragLocked = String(locked);
     card.addEventListener('dragstart', event => event.preventDefault());
-    if (locked) return;
     card.addEventListener('pointerdown', event => {
+      const direct=directInput(event);
+      if(direct?!tip(event):locked)return;
+      if(direct&&(event.target as Element).closest('.camera-card-preview:fullscreen,.camera-card-button,.camera-card-quality,[role=dialog]'))return;
       if (event.button !== 0 || this.state || (event.target as Element).closest('.device-shortcut,.card-control')) return;
       const landingRect=this.landing?.state.card===card?card.getBoundingClientRect():undefined;
       if(landingRect)this.landing?.animation?.pause();else this.settleLanding();
@@ -88,16 +92,38 @@ export class DeviceDrag {
         grabX: (event.clientX - rect.x) / Math.max(1, rect.width), grabY: (event.clientY - rect.y) / Math.max(1, rect.height),
         offsetX: 0, offsetY: 0, started: false, movedEarly: false,
         liftRect:landingRect,original: this.cards(grid).map(c => this.id(c)), scrollTop: viewport?.scrollTop ?? 0, viewport };
-      this.state = state; card.setPointerCapture(event.pointerId);
+      this.state = state;
+      if(direct){
+        const press=new ContactPress(event,locked,!!this.callbacks.arranging?.());
+        const stop=watchContact(card,event,()=>{
+          if(this.state!==state)return;
+          this.cancel();cancelCardPress(card);this.callbacks.ended();
+        },()=>state.started);
+        state.contact={press,stop,suppress:guardContact(card,event),menu};
+        return;
+      }
+      card.setPointerCapture(event.pointerId);
       state.timer = setTimeout(() => this.start(state), CARD_HOLD_MS);
     });
     card.addEventListener('pointermove', event => {
       const state = this.state; if (!state || state.card !== card || state.pointer !== event.pointerId) return;
       state.x = event.clientX; state.y = event.clientY;
+      if(state.contact){
+        const phase=state.contact.press.move(event);
+        if(phase==='scroll'){state.movedEarly=true;cancelCardPress(card);return;}
+        if(phase!=='drag')return;
+        state.moved=true;
+        if(!state.started){
+          this.start(state);
+          if(state.started)captureContact(card,event.pointerId);
+        }
+        if(state.ghost){event.preventDefault();this.queueFrame(state);}
+        return;
+      }
       if (Math.hypot(state.x-state.startX,state.y-state.startY)>=DRAG_START_DIP) state.moved = true;
       if (!state.started) {
         if (!state.moved) return;
-        if (this.callbacks.requireHold || event.pointerType==='touch'&&!this.callbacks.arranging?.()) {
+        if (this.callbacks.requireHold) {
           clearTimeout(state.timer); state.movedEarly = true; return;
         }
         this.start(state);
@@ -107,7 +133,9 @@ export class DeviceDrag {
     });
     card.addEventListener('pointerup', event => this.end(event, card, true));
     card.addEventListener('pointercancel', event => this.end(event, card, false));
-    card.addEventListener('lostpointercapture', event => this.end(event, card, false));
+    card.addEventListener('lostpointercapture', event => {
+      if(event.target===card||!this.state?.contact)this.end(event, card, false);
+    });
   }
   private start(state: DragState): void {
     if (this.state !== state || state.started || state.movedEarly || !state.card.isConnected) return;
@@ -267,12 +295,27 @@ export class DeviceDrag {
   }
   private end(event: PointerEvent, card: HTMLElement, commit: boolean): void {
     const state = this.state; if (!state || state.card !== card || state.pointer !== event.pointerId) return;
+    if(state.contact){
+      const {press,stop,suppress,menu}=state.contact;
+      stop();
+      const action=commit?press.release(event):'cancel';
+      suppress(action!=='tap');
+      if(!state.started){
+        this.state=undefined;
+        if(action!=='tap'){event.preventDefault();cancelCardPress(card);}
+        this.settleLanding();
+        if(action==='hold'&&card.isConnected&&!this.callbacks.arranging?.())menu?.(event.clientX,event.clientY);
+        this.callbacks.ended();
+        return;
+      }
+      if(!commit){state.contact=undefined;this.cancel();this.callbacks.ended();return;}
+    }
     if (commit) {
       state.x=event.clientX; state.y=event.clientY;
       if (Math.hypot(state.x-state.startX,state.y-state.startY)>=DRAG_START_DIP) state.moved = true;
       if (!state.started && !state.movedEarly && state.moved) {
         if (this.callbacks.requireHold) state.movedEarly = true;
-        else if (event.pointerType!=='touch') this.start(state);
+        else this.start(state);
       }
       if (state.started) this.position(state,true);
     }
@@ -288,14 +331,12 @@ export class DeviceDrag {
     delete card.dataset.interacting;
     if (!state.started || !state.ghost) { this.settleLanding();document.body.classList.remove('device-drag-active'); this.callbacks.ended(); return; }
     const final=commit&&state.candidate?state.candidate:state.original;if(!(state.previewOrder??state.original).every((id,index)=>id===final[index]))this.order(state.grid,final,true);if(commit&&state.candidate)this.callbacks.preview([...state.candidate]);state.preview?.remove();
-    const heldTouch = commit && event.pointerType === 'touch' && !state.moved;
     const ghost = state.ghost, bounds = state.slot!.getBoundingClientRect(), transform = getComputedStyle(ghost).transform, landing = { state, animation: undefined as Animation | undefined };
     state.raise?.cancel();
     this.landing = landing;
     const cleanup = (): void => {
       if (this.landing !== landing) return;
       this.landing = undefined; landing.animation?.cancel(); this.clearFloating(state); document.body.classList.remove('device-drag-active'); this.callbacks.ended();
-      if (heldTouch) this.callbacks.heldTouch?.(state.id, state.x, state.y);
     };
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { cleanup(); return; }
     ghost.classList.add('device-drag-landing');

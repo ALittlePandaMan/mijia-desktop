@@ -1,3 +1,4 @@
+import {directInput} from './touch-input';
 import {hasMediaFrame,mediaView} from '../media-surface';
 import {dismissOutsideMenu} from './dialog-dismiss';
 import {monitorTool,monitorToolsActivity,paintMonitorRecord,renderMonitorQuality} from './camera-control-view';
@@ -27,6 +28,7 @@ interface MonitorTileActions {
  command:(revision:number,operation:MonitorOperation)=>Promise<CameraReply>;
  screenshot:(revision:number,png:string)=>Promise<SavedCameraMedia|null>;
  open:(view?:HTMLElement)=>void;
+ split?:(view:HTMLElement,e:PointerEvent)=>void;
  context?:DeviceContext;
  viewerId?:()=>string|undefined;
  detailCommand?:(revision:number,operation:CameraOperation)=>Promise<CameraReply>;
@@ -36,8 +38,22 @@ interface MonitorTileActions {
 export class Tile {
  private readonly openedAt=performance.now();
  readonly root=element('section','monitor-tile');readonly page:CameraPlayer;private viewKey='';private events:CameraEvent[]=[];private features?:CameraFeatures;private poster?:HTMLImageElement;
- private toolsActivity=monitorToolsActivity(this.root);
- private zoom=new CameraFullscreenZoom(this.root,()=>this.isFullscreen&&this.root.contains(this.page.primaryVideo)?this.page.primaryVideo:undefined);
+ private bindTools(view:HTMLElement){
+  return monitorToolsActivity(view,{
+   full:()=>this.viewIsFullscreen(view),
+   fullscreen:()=>{
+    if(this.disposed||this.viewIsFullscreen(view))return;
+    this.hideQuality();this.clearTools();
+    // Keep transient user activation: never await a timer or IPC here.
+    void this.fullscreen(view);
+   },
+   open:()=>this.actions.open(view),
+   split:e=>this.actions.split?.(view,e),
+  });
+ }
+ private clearTools(){this.toolsActivity.hide();this.secondView?.toolsActivity.hide();}
+ private toolsActivity=this.bindTools(this.root);
+ private zoom=new CameraFullscreenZoom(this.root,()=>this.isFullscreen&&this.root.contains(this.page.primaryVideo)?this.page.primaryVideo:undefined,()=>this.toolsActivity.toggle());
  private label=element('span','monitor-name');private state=element('div','monitor-state');private spinner=element('i','monitor-spinner');private text=element('span');private retry:HTMLButtonElement;
  private footer=element('div','monitor-tile-footer');
  private secondView?:{root:HTMLElement;label:HTMLElement;shot:HTMLButtonElement;record:HTMLButtonElement;fullscreen:HTMLButtonElement;zoom:CameraFullscreenZoom;toolsActivity:ReturnType<typeof monitorToolsActivity>};
@@ -146,7 +162,7 @@ export class Tile {
   this.footer.append(this.label,this.tools);this.root.append(deviceSurfaces(this.page.stage),this.footer,this.state,this.recordingMark,this.talkingMark,this.qualityMenu);
   this.root.addEventListener('dblclick',event=>{if(this.isFullscreen||(event.target as Element).closest('button,.monitor-quality-menu'))return;event.preventDefault();this.actions.open();});
   this.root.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target===this.root&&!this.isFullscreen){event.preventDefault();this.actions.open();}else if(event.key==='Escape'&&!this.qualityMenu.hidden){event.preventDefault();event.stopPropagation();this.hideQuality();this.qualityButton.focus();}});
-  this.root.addEventListener('pointerleave',()=>{if(!this.qualityMenu.contains(document.activeElement))this.hideQuality();});
+  this.root.addEventListener('pointerleave',e=>{if(!directInput(e)&&!this.qualityMenu.contains(document.activeElement))this.hideQuality();});
   this.root.addEventListener('pointerdown',event=>{if(!(event.target as Element).closest('.monitor-tile-tools,.monitor-quality-menu'))this.hideQuality();});
   this.root.addEventListener('focusout',event=>{if(!this.root.contains(event.relatedTarget as Node|null))this.hideQuality();});
   document.addEventListener('fullscreenchange',this.fullscreenChanged);
@@ -169,7 +185,14 @@ export class Tile {
   const full=this.viewIsFullscreen(view),label=full?'退出画面全屏':'画面全屏';
   control.setAttribute('aria-label',label);control.setAttribute('aria-description',label);control.setAttribute('aria-pressed',String(full));
  }
+ private fullView?:HTMLElement;
  private fullscreenChanged=()=>{
+  const next=this.orderedViews.find(view=>this.viewIsFullscreen(view));
+  if(next!==this.fullView){
+   this.fullView=next;
+   if(this.orderedViews.some(v=>v.hasAttribute('data-touch-tools')))this.hideQuality();
+   this.toolsActivity.resetTouch();this.secondView?.toolsActivity.resetTouch();
+  }
   this.paintFullscreen(this.root,this.fullscreenButton);
   if(this.secondView)this.paintFullscreen(this.secondView.root,this.secondView.fullscreen);
   this.zoom.sync();this.secondView?.zoom.sync();
@@ -206,8 +229,8 @@ export class Tile {
    });
    root.append(element('div','monitor-tile-footer',label,tools));
    this.markOffPage(root,this.root.hasAttribute('data-off-page'));this.root.after(root);
-   const zoom=new CameraFullscreenZoom(root,()=>this.viewIsFullscreen(root)?this.page.monitorSecondaryVideo:undefined);
-   this.secondView={root,label,shot,record,fullscreen,zoom,toolsActivity:monitorToolsActivity(root)};
+   const zoom=new CameraFullscreenZoom(root,()=>this.viewIsFullscreen(root)?this.page.monitorSecondaryVideo:undefined,()=>this.secondView?.toolsActivity.toggle());
+   this.secondView={root,label,shot,record,fullscreen,zoom,toolsActivity:this.bindTools(root)};
    this.root.dataset.lensId='0';
    this.page.setMonitorLensHost(root);
   }else{

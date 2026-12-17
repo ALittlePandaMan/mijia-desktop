@@ -1,6 +1,8 @@
 // App-owned WebView diagnostics. No OS input injection or arbitrary host discovery.
 export const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export async function pages(port=9442){const response=await fetch(`http://127.0.0.1:${port}/json/list`,{signal:AbortSignal.timeout(5000)});return(await response.json()).filter(t=>t.type==='page');}
+export async function pages(port=9442){
+ if(port===9444&&process.env.MIJIA_FIXTURE_TARGET)port=Number(process.env.MIJIA_BROWSER_CDP??port);
+ const response=await fetch(`http://127.0.0.1:${port}/json/list`,{signal:AbortSignal.timeout(5000)});return(await response.json()).filter(t=>t.type==='page');}
 export async function connect(target){
  const ws=new WebSocket(target.webSocketDebuggerUrl),pending=new Map();let serial=0;
  await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});

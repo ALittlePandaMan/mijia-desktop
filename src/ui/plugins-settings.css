@@ -114,7 +114,7 @@
  color:var(--settings-secondary);
 }
 .plugins-panel .plugin-icon-action>.icon {width:18px;height:18px}
-.plugins-panel .plugin-icon-action:hover:not(:disabled) {border-color:transparent}
+.plugins-panel .plugin-icon-action:hover:where(:not([data-direct-input] *)):not(:disabled) {border-color:transparent}
 .plugins-panel .plugin-icon-action:disabled {opacity:.45}
 .plugins-panel .plugin-catalog-row {align-items:flex-start;min-height:96px;padding-block:14px}
 .plugins-panel .plugin-catalog-description {font-size:13px;overflow-wrap:anywhere}
@@ -144,7 +144,7 @@
  font-weight:500;
 }
 .plugins-panel .plugin-installed-pill {background:var(--settings-subtle);color:var(--settings-secondary)}
-.plugins-panel .plugin-catalog-pill:hover:not(:disabled):is(button) {background:var(--settings-selected-bg);border-color:var(--settings-accent)}
+.plugins-panel .plugin-catalog-pill:hover:where(:not([data-direct-input] *)):not(:disabled):is(button) {background:var(--settings-selected-bg);border-color:var(--settings-accent)}
 .plugins-panel .plugin-detail-back {
  align-self:flex-start;
  padding-inline:3px;
@@ -152,7 +152,7 @@
  background:transparent;
  color:var(--settings-accent);
 }
-.plugins-panel .plugin-detail-back:hover:not(:disabled) {border-color:transparent}
+.plugins-panel .plugin-detail-back:hover:where(:not([data-direct-input] *)):not(:disabled) {border-color:transparent}
 .plugins-panel .plugin-detail-header {min-height:96px}
 .plugins-panel .plugin-detail-header .plugin-name {font-size:24px;line-height:32px}
 .plugins-panel .plugin-detail-header>.settings-panel-symbol {width:50px;height:50px}
@@ -203,7 +203,7 @@
 .plugins-panel .plugin-dialog-secondary {font-size:13px;color:var(--settings-secondary)}
 .plugins-panel .plugin-dialog-footer {justify-content:flex-end;padding-bottom:18px}
 .plugins-panel .plugin-dialog .plugin-danger-action {background:#b42318;border-color:#b42318;color:white}
-.plugins-panel .plugin-dialog .plugin-danger-action:hover:not(:disabled) {background:#952017;border-color:#952017}
+.plugins-panel .plugin-dialog .plugin-danger-action:hover:where(:not([data-direct-input] *)):not(:disabled) {background:#952017;border-color:#952017}
 .plugins-panel .plugin-version-choices {min-inline-size:0;margin:0;padding:0;border:0}
 .plugins-panel .plugin-version-choices legend {margin-bottom:8px;color:var(--settings-secondary);font-size:13px}
 .plugins-panel .plugin-version-options {border:1px solid var(--settings-border);border-radius:var(--settings-card-radius)}

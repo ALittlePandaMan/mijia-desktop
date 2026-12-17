@@ -1,3 +1,4 @@
+import {captureContact,directInput,releaseContact,watchContact} from './touch-input';
 // Re-encode decoded pixels. No original file metadata, paths or names enter the request.
 export function encodePicture(canvas:HTMLCanvasElement):string {
  const data=canvas.toDataURL('image/jpeg',.86).split(',')[1];
@@ -40,21 +41,31 @@ export async function redactCanvas(data:string){
   return [(e.clientX-rect.left)*canvas.width/rect.width,(e.clientY-rect.top)*canvas.height/rect.height];
  };
  let start:number[]|undefined,base:ImageData|undefined;
- let edited=false;
+ let edited=false,prior=false,id:number|undefined,stop:(()=>void)|undefined;
+ const finish=(commit:boolean)=>{
+  if(id===undefined)return;
+  const old=id;id=undefined;stop?.();stop=undefined;
+  if(!commit&&base){ctx.putImageData(base,0,0);edited=prior;}
+  start=base=undefined;releaseContact(canvas,old);
+ };
  canvas.onpointerdown=e=>{
-  if(e.button!==0||start)return;
-  canvas.setPointerCapture(e.pointerId);
+  if(e.button!==0||start||directInput(e)&&!e.isPrimary)return;
+  prior=edited;id=e.pointerId;
+  stop=watchContact(canvas,e,()=>finish(false));
+  captureContact(canvas,e.pointerId);
   base=ctx.getImageData(0,0,canvas.width,canvas.height);
   start=point(e);
  };
  canvas.onpointermove=e=>{
-  if(!start||!base||!canvas.hasPointerCapture(e.pointerId))return;
+  if(!start||!base||e.pointerId!==id)return;
   ctx.putImageData(base,0,0);
   const [x,y]=point(e);
   ctx.fillStyle='#16181d';
-  if(x!==start[0]&&y!==start[1])edited=true;
+  edited=prior||x!==start[0]&&y!==start[1];
   ctx.fillRect(start[0],start[1],x-start[0],y-start[1]);
  };
- canvas.onlostpointercapture=()=>{start=base=undefined;};
+ for(const name of ['pointerup','pointercancel','lostpointercapture'] as const)canvas.addEventListener(name,e=>{
+  if(id===e.pointerId)finish(name==='pointerup');
+ });
  return {canvas,edited:()=>edited};
 }

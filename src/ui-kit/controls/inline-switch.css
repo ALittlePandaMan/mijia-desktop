@@ -23,12 +23,12 @@
 :is(.ui-switch-track[aria-checked=true],.ui-switch-row[aria-checked=true] > .ui-switch-track)::before {
  left:calc(var(--ui-switch-width,44px) - var(--ui-switch-thumb-size,16px) - var(--ui-switch-inset,4px));
 }
-button.ui-switch-track:hover:not(:disabled):not([aria-checked=true]),
-.ui-switch-row:hover:not(:disabled):not([aria-checked=true]) > .ui-switch-track {
+button.ui-switch-track:hover:where(:not([data-direct-input] *)):not(:disabled):not([aria-checked=true]),
+.ui-switch-row:hover:where(:not([data-direct-input] *)):not(:disabled):not([aria-checked=true]) > .ui-switch-track {
  background:var(--ui-switch-track-hover,var(--ui-switch-resolved-track));
 }
-button.ui-switch-track:hover:not(:disabled)[aria-checked=true],
-.ui-switch-row:hover:not(:disabled)[aria-checked=true] > .ui-switch-track {
+button.ui-switch-track:hover:where(:not([data-direct-input] *)):not(:disabled)[aria-checked=true],
+.ui-switch-row:hover:where(:not([data-direct-input] *)):not(:disabled)[aria-checked=true] > .ui-switch-track {
  background:var(--ui-switch-accent-hover,var(--ui-switch-resolved-accent));
 }
 .device-inline-switch:disabled { opacity:.45; }

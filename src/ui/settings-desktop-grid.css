@@ -2,7 +2,7 @@
 :root[data-theme=dark] .settings-page .settings-desktop-layout{--desktop-display-selected:var(--settings-selected-bg);--desktop-preset-selected:var(--settings-selected-bg)}
 .settings-page .settings-desktop-displays{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
 .settings-page .settings-desktop-display{display:flex;align-items:center;gap:13px;min-width:0;min-height:76px;padding:14px 18px;border:1px solid var(--settings-border);border-radius:10px;background:var(--settings-card-bg);color:var(--settings-text);text-align:left}
-.settings-page .settings-desktop-display:hover{background:var(--settings-hover)}
+.settings-page .settings-desktop-display:hover:where(:not([data-direct-input] *)){background:var(--settings-hover)}
 .settings-page .settings-desktop-display[aria-pressed=true]{border-color:var(--settings-control);background:var(--desktop-display-selected)}
 .settings-page .settings-desktop-display[aria-pressed=true]>.settings-panel-symbol{color:var(--settings-accent);background:var(--settings-card-bg)}
 .settings-page .settings-desktop-display-number{position:absolute;right:-3px;bottom:-3px;display:grid;place-items:center;min-width:16px;height:16px;padding-inline:3px;border:1px solid var(--settings-border);border-radius:5px;background:var(--settings-card-bg);color:var(--settings-secondary);font-size:10px;line-height:14px}
@@ -43,7 +43,7 @@
 .settings-page .settings-desktop-form-group{display:flex;flex-direction:column;gap:12px;min-width:0}
 .settings-page .settings-desktop-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .settings-page .settings-desktop-preset{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;min-height:114px;padding:14px;border:1px solid var(--settings-border);border-radius:8px;background:var(--settings-card-bg);color:var(--settings-text);text-align:left}
-.settings-page .settings-desktop-preset:hover:not(:disabled){background:var(--settings-hover)}
+.settings-page .settings-desktop-preset:hover:where(:not([data-direct-input] *)):not(:disabled){background:var(--settings-hover)}
 .settings-page .settings-desktop-preset[aria-pressed=true]{border-color:var(--settings-control);background:var(--desktop-preset-selected)}
 .settings-page .settings-desktop-preset:disabled{opacity:.5;cursor:default}
 .settings-page .settings-desktop-preset-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;font-size:14px;line-height:21px;font-weight:500}
@@ -59,7 +59,7 @@
 .settings-page .settings-desktop-unit{flex:none;color:var(--settings-secondary);font-size:11px;line-height:18px;user-select:none}
 .settings-page .settings-desktop-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;min-height:70px;padding:16px 24px;border-top:1px solid var(--settings-border)}
 .settings-page .settings-desktop-layout .settings-desktop-apply{border-color:transparent;background:var(--settings-control);color:#fff}
-.settings-page .settings-desktop-layout .settings-desktop-apply:hover:not(:disabled){border-color:transparent;background:var(--settings-control-hover);color:#fff}
+.settings-page .settings-desktop-layout .settings-desktop-apply:hover:where(:not([data-direct-input] *)):not(:disabled){border-color:transparent;background:var(--settings-control-hover);color:#fff}
 .settings-page .settings-desktop-screen>.settings-error{margin:0 24px 16px}
 @container desktop-settings (max-width:780px){.settings-page .settings-desktop-editor{grid-template-columns:minmax(0,1fr);gap:24px}.settings-page .settings-desktop-preview-area{width:100%;max-width:360px}.settings-page .settings-desktop-padding{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @container desktop-settings (max-width:440px){.settings-page .settings-desktop-editor{padding:20px 16px}.settings-page .settings-desktop-enable{padding-inline:16px;flex-wrap:wrap}.settings-page .settings-desktop-enable>.settings-row-copy{flex-basis:calc(100% - 52px)}.settings-page .settings-desktop-enable>.settings-toggle{margin-left:auto}.settings-page .settings-desktop-display{padding-inline:14px;gap:10px}.settings-page .settings-desktop-padding{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-page .settings-desktop-actions{padding-inline:16px}.settings-page .settings-desktop-preset-grid{grid-template-columns:repeat(var(--grid-columns),9px)}.settings-page .settings-desktop-preset{padding:10px}}

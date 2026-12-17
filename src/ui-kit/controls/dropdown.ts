@@ -94,7 +94,7 @@ export function dropdownSelect(options:DropdownSelectOptions,chevron:Node):HTMLB
   document.addEventListener('scroll',event=>{if(event.target instanceof Node&&!panel.contains(event.target))close();},{capture:true,signal});
   window.addEventListener('resize',position,{signal});window.addEventListener('blur',dismiss,{signal});
   panel.addEventListener('pointerdown',event=>{if(event.pointerType==='mouse')event.preventDefault();},{signal});
-  panel.addEventListener('pointermove',event=>{const item=(event.target as Element).closest<HTMLButtonElement>('.dropdown-item');if(item&&!item.disabled)highlightItem([...panel.children].indexOf(item));},{signal});
+  panel.addEventListener('pointermove',event=>{if(event.pointerType==='touch'||event.pointerType==='pen')return;const item=(event.target as Element).closest<HTMLButtonElement>('.dropdown-item');if(item&&!item.disabled)highlightItem([...panel.children].indexOf(item));},{signal});
   const observer=new MutationObserver(()=>{if(!trigger.isConnected||trigger.disabled)close();});observer.observe(document.body,{childList:true,subtree:true});observer.observe(trigger,{attributes:true,attributeFilter:['disabled','hidden']});
   const resize=new ResizeObserver(position);resize.observe(trigger);
   cleanup=()=>{abort.abort();observer.disconnect();resize.disconnect();};

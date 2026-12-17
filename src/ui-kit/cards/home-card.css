@@ -15,13 +15,13 @@
 .device-card .device-shortcut { pointer-events:auto;z-index:1;border:0;padding:0;background:var(--card-shortcut-background);color:var(--card-shortcut-icon);cursor:pointer;transform:scale(1);transform-origin:center;transition:transform var(--motion-medium) cubic-bezier(.34,1.56,.64,1); }
 .device-card .device-shortcut .icon { width:60%;height:60%;stroke-width:2.2; }
 @media (hover:hover) and (pointer:fine) {
-  .device-card .device-shortcut:hover:not(:disabled) { transform:scale(.96); }
+  .device-card .device-shortcut:hover:where(:not([data-direct-input] *)):not(:disabled) { transform:scale(.96); }
 }
 .device-card .device-shortcut:active:not(:disabled) { transform:scale(.84);transition-duration:var(--motion-fast);transition-timing-function:ease-out; }
 .device-card .device-shortcut.is-on { background:var(--card-shortcut-active-background);color:var(--card-shortcut-active-icon); }
 .device-card .device-shortcut:disabled { cursor:default;opacity:.55;transform:none;transition:none; }
 @media (prefers-reduced-motion:reduce) {
-  .device-card .device-shortcut,.device-card .device-shortcut:hover:not(:disabled),.device-card .device-shortcut:active:not(:disabled) { transform:none;transition:none; }
+  .device-card .device-shortcut,.device-card .device-shortcut:hover:where(:not([data-direct-input] *)):not(:disabled),.device-card .device-shortcut:active:not(:disabled) { transform:none;transition:none; }
 }
 .device-card .no-shortcut { visibility:hidden; }
 .device-card.offline { color:var(--text-secondary,#7d858c); background:var(--home-card-offline,#f1f5f9b5); }

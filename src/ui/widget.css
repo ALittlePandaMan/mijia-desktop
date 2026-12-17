@@ -32,7 +32,7 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 
 /* The desktop hook measures the whole button. Animate its glyph inside that
    stationary hit area and use the native hover instead of synthetic CSS hover. */
-.desktop-widget-document .device-card .device-shortcut:is(:hover,:active){transform:none}
+.desktop-widget-document .device-card .device-shortcut:is(:hover:where(:not([data-direct-input] *)),:active){transform:none}
 @media(prefers-reduced-motion:no-preference){
  .widget-placement .device-shortcut>.icon{transition:scale var(--motion-medium) var(--ease-feedback)}
  .widget-placement .device-shortcut[data-widget-control-hover]:not(:disabled)>.icon{scale:.94}

@@ -3,19 +3,21 @@ import {spawn} from 'node:child_process';
 import path from 'node:path';import os from 'node:os';import net from 'node:net';
 const out=path.resolve(process.argv[2]??'.cache/browser-regression');
 await fs.mkdir(out,{recursive:true});
+const port=Number(process.env.MIJIA_BROWSER_CDP??9444);
 const free=port=>new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',()=>reject(Error('Required fixture port is in use: '+port)));server.listen(port,'127.0.0.1',()=>server.close(resolve));});
-await free(1421);await free(9444);
+await free(1421);await free(port);
 const candidates=[process.env.CHROME_PATH,path.join(process.env.PROGRAMFILES??'','Google/Chrome/Application/chrome.exe'),path.join(process.env['PROGRAMFILES(X86)']??'','Google/Chrome/Application/chrome.exe'),path.join(process.env.PROGRAMFILES??'','Microsoft/Edge/Application/msedge.exe'),'/usr/bin/google-chrome','/usr/bin/chromium'];
 let browserPath;for(const candidate of candidates.filter(Boolean)){try{await fs.access(candidate);browserPath=candidate;break;}catch{}}if(!browserPath)throw Error('Set CHROME_PATH to an installed Chrome or Edge executable');
 const profile=await fs.mkdtemp(path.join(os.tmpdir(),'mijia-offline-browser-'));
 const viteLog=await fs.open(path.join(out,'vite.log'),'w');
 const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','1421','--strictPort'],{windowsHide:true,stdio:['ignore',viteLog.fd,viteLog.fd]});
 await viteLog.close();
-const browser=spawn(browserPath,['--headless=new','--disable-extensions','--disable-sync','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=9444','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
+const browser=spawn(browserPath,['--headless=new','--disable-extensions','--disable-sync','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--remote-debugging-port='+port,'--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
 
 import {pages,connect} from './perf/cdp.mjs';
 const filters=new Set((process.env.MIJIA_BROWSER_SCRIPTS??'').split(',').filter(Boolean));
 const entries=[
+ ['scripts/check-touch.mjs',path.join(out,'touch.json'),path.join(out,'touch.json')],
  ['scripts/check-production-ui.mjs',path.join(out,'production-ui.json'),path.join(out,'production-ui.json')],
  ['scripts/check-compat-media.mjs',path.join(out,'compat-media-browser.json'),path.join(out,'compat-media-browser.json')],
  ['scripts/check-monitor-catalog.mjs',path.join(out,'monitor-catalog-browser.json'),path.join(out,'monitor-catalog-browser.json')],
@@ -27,35 +29,35 @@ const entries=[
  ['scripts/check-card-templates.mjs','.tools/card-templates-browser-results.json'],
  ['scripts/check-local-first.mjs','.tools/local-first-browser-results.json'],
  ['scripts/check-settings-style.mjs',path.join(out,'settings-style/results.json'),path.join(out,'settings-style')],
- ['scripts/check-plugins-ui.mjs',path.join(out,'plugins-ui.json'),'9444'],
- ['scripts/check-plugin-updates-ui.mjs',path.join(out,'plugin-updates-ui.json'),'9444'],
+ ['scripts/check-plugins-ui.mjs',path.join(out,'plugins-ui.json'),String(port)],
+ ['scripts/check-plugin-updates-ui.mjs',path.join(out,'plugin-updates-ui.json'),String(port)],
  ['scripts/check-desktop-grid.mjs','.tools/desktop-grid-browser-results.json'],
  ['scripts/perf/check-widget-browser.mjs',path.join(out,'widget-browser.json'),path.join(out,'widget-browser.json')],
- ['scripts/perf/check-lifecycle-browser.mjs',path.join(out,'lifecycle-browser.json'),'9444','http://127.0.0.1:1421',path.join(out,'lifecycle-browser.json')],
+ ['scripts/perf/check-lifecycle-browser.mjs',path.join(out,'lifecycle-browser.json'),String(port),'http://127.0.0.1:1421',path.join(out,'lifecycle-browser.json')],
 ].filter(([script])=>!filters.size||filters.has(script));
 const results=[];
 let browserConnection;
 try{
-for(let n=0;n<100;n++){try{if((await pages(9444)).length&&(await fetch('http://127.0.0.1:1421/scripts/compat-media-fixture.ts',{signal:AbortSignal.timeout(5000)})).ok)break;}catch{}if(n===99)throw Error('Browser fixture startup timed out');await new Promise(r=>setTimeout(r,200));}
-const version=await fetch('http://127.0.0.1:9444/json/version',{signal:AbortSignal.timeout(5000)});
+for(let n=0;n<100;n++){try{if((await pages(port)).length&&(await fetch('http://127.0.0.1:1421/scripts/compat-media-fixture.ts',{signal:AbortSignal.timeout(5000)})).ok)break;}catch{}if(n===99)throw Error('Browser fixture startup timed out');await new Promise(r=>setTimeout(r,200));}
+const version=await fetch('http://127.0.0.1:'+port+'/json/version',{signal:AbortSignal.timeout(5000)});
 browserConnection=await connect(await version.json());
 for(const [script,resultPath,...args]of entries){
  await fs.mkdir(path.dirname(resultPath),{recursive:true});
- const targets=await pages(9444);
+ const targets=await pages(port);
  const {targetId}=await browserConnection.call('Target.createTarget',{url:'about:blank'});
  await browserConnection.call('Target.activateTarget',{targetId});
  for(const target of targets){
    try{await browserConnection.call('Target.closeTarget',{targetId:target.id});}
-   catch(error){if((await pages(9444)).some(page=>page.id===target.id))throw error;}
+   catch(error){if((await pages(port)).some(page=>page.id===target.id))throw error;}
  }
- const newPage=(await pages(9444)).find(target=>target.id===targetId);
+ const newPage=(await pages(port)).find(target=>target.id===targetId);
  if(!newPage)throw Error('New browser fixture target is missing');
  if(!results.length){
    const active=await connect(newPage);
    try{console.log(JSON.stringify({mockBrowserEnvironment:{prefersReducedMotion:await active.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches')}}));}
    finally{active.close();}
  }
- const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,MIJIA_FIXTURE_TARGET:targetId}});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
+ const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,FEEDBACK_CDP:String(port),SETTINGS_CDP:String(port),MIJIA_FIXTURE_TARGET:targetId}});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
  const name=script.split('/').at(-1).replace('.mjs','');await fs.writeFile(path.join(out,`${name}.log`),run.output);
  const pluginCheck=name==='check-plugins-ui'||name==='check-plugin-updates-ui';
  let report;try{

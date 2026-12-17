@@ -1,3 +1,5 @@
+import './ui/input-modality';
+import {ContactPress,guardContact,tip,watchContact} from './ui/touch-input';
 import {observeFeedback} from './feedback-camera';
 import './ui/widget-base.css';
 import './theme.css';
@@ -286,24 +288,46 @@ function placeMenu(x:number,y:number){
  if(!menu)return;const rect=menu.getBoundingClientRect();menu.style.left=`${Math.max(4,Math.min(x,innerWidth-rect.width-4))}px`;menu.style.top=`${Math.max(4,Math.min(y,innerHeight-rect.height-4))}px`;
  const box=menu.getBoundingClientRect();void desktopWidgets.menu({x:box.x,y:box.y,width:box.width,height:box.height}).catch(report);
 }
+// Only WebView contacts are handled here. Native placement retains priority.
+root.addEventListener('pointerdown',down=>{
+ if(!tip(down)||menu)return;
+ const target=down.target as Element,placement=target.closest<HTMLElement>('.widget-placement');
+ if(!placement||placement.inert||target.closest('.device-shortcut,.card-control,.widget-menu,.camera-card-button'))return;
+ const press=new ContactPress(down),life=new AbortController(),scope={signal:life.signal};
+ const suppress=guardContact(placement,down);
+ const stop=watchContact(placement,down,()=>finish());
+ const finish=(up?:PointerEvent)=>{
+  stop();life.abort();
+  const action=up?press.release(up):'cancel';
+  suppress(action!=='tap');
+  if(action==='hold'&&up)openWidgetMenu(placement,up.clientX,up.clientY);
+ };
+ placement.addEventListener('pointermove',e=>{if(e.pointerId===down.pointerId)press.move(e);},scope);
+ for(const name of ['pointerup','pointercancel','lostpointercapture'] as const)
+  placement.addEventListener(name,e=>{if(e.pointerId===down.pointerId)finish(name==='pointerup'?e:undefined);},scope);
+},{signal});
 root.addEventListener('contextmenu',event=>{
  const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement||placement.inert)return;
- event.preventDefault();closeMenu();const id=placement.dataset.widgetId!,live=cards.get(id);if(!live||live.gesturing)return;
+ event.preventDefault();openWidgetMenu(placement,event.clientX,event.clientY);
+},{signal});
+function openWidgetMenu(placement:HTMLElement,x:number,y:number){
+ if(!placement.isConnected||placement.inert)return;
+ closeMenu();const id=placement.dataset.widgetId!,live=cards.get(id);if(!live||live.gesturing)return;
  const frame=live.geometry;if(!frame)return;
  const choices=cardSizeMenu(cardSize(frame.size),size=>{
   if(size===cardSize(frame.size)){closeMenu();return;}
   const active=menu;if(!active)return;const enabled=[...active.querySelectorAll<HTMLButtonElement>('button')].filter(b=>!b.disabled);enabled.forEach(b=>b.disabled=true);
-  void desktopWidgets.resize(id,size).then(()=>{if(menu===active)closeMenu();}).catch(error=>{if(menu!==active)return;report(error);active.querySelector('[role=alert]')?.remove();const message=element('small','settings-error',(error as {message?:string})?.message??'卡片尺寸未能保存');message.setAttribute('role','alert');active.append(message);enabled.forEach(b=>b.disabled=false);placeMenu(event.clientX,event.clientY);});
+  void desktopWidgets.resize(id,size).then(()=>{if(menu===active)closeMenu();}).catch(error=>{if(menu!==active)return;report(error);active.querySelector('[role=alert]')?.remove();const message=element('small','settings-error',(error as {message?:string})?.message??'卡片尺寸未能保存');message.setAttribute('role','alert');active.append(message);enabled.forEach(b=>b.disabled=false);placeMenu(x,y);});
  },size=>widgetSizeAvailable(frame,size,[...cards.values()].filter(c=>c!==live).flatMap(c=>c.geometry?[c.geometry]:[])));
  const remove=button('取消固定','account-menu-item widget-unpin-menu-item',()=>{closeMenu();void desktopWidgets.unpin(id).catch(report);});remove.setAttribute('role','menuitem');
  menu=element('div','widget-menu device-context-menu',choices,remove);menu.setAttribute('role','menu');menu.setAttribute('aria-label','设备选项');
- menu.addEventListener('pointerdown',e=>e.stopPropagation());menu.addEventListener('click',e=>e.stopPropagation());cardMenuKeys(menu,closeMenu);root.append(menu);placeMenu(event.clientX,event.clientY);menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({preventScroll:true});
+ menu.addEventListener('pointerdown',e=>e.stopPropagation());menu.addEventListener('click',e=>e.stopPropagation());cardMenuKeys(menu,closeMenu);root.append(menu);placeMenu(x,y);menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({preventScroll:true});
  const active=menu;
  if(cardSize(frame.size)!=='large')void desktopWidgets.largeAvailable(id).then(available=>{
   if(menu!==active||cards.get(id)!==live||live.geometry?.size!==frame.size)return;
-  showLargeCardChoice(active,available);placeMenu(event.clientX,event.clientY);
+  showLargeCardChoice(active,available);placeMenu(x,y);
  }).catch(()=>{});
-},{signal});
+}
 root.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement)return;event.preventDefault();const box=placement.getBoundingClientRect();placement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:box.x+box.width/2,clientY:box.y+box.height/2}));}},{signal});
 document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target as Node))closeMenu();},{capture:true,signal});
 const motion=matchMedia('(prefers-reduced-motion: reduce)'),motionChanged=()=>{if(motion.matches)for(const card of cards.values())card.reduceMotion();syncViewport();};motion.addEventListener('change',motionChanged,{signal});

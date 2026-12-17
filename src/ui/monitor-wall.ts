@@ -352,6 +352,7 @@ export class MonitorWall {
  }
  private addTile(device:Device):void {
   const tile:Tile=new Tile(device,()=>this.connection.retry(device.did,true),issue=>this.connection.decoderFailed(device.did,issue),{
+   split:(view,e)=>this.openSplitMenu(e.clientX,e.clientY,view),
    fullscreenInWall:view=>this.toggleFullscreenInWall(tile,view),
    command:(revision,operation)=>this.connection.command(device.did,revision,operation),
    screenshot:(revision,png)=>this.connection.screenshot(device.did,revision,png),

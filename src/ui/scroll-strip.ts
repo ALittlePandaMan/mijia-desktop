@@ -1,14 +1,17 @@
 import {CARD_HOLD_MS,CARD_MOVE_TOLERANCE} from './card-hold';
 import {motionDuration} from './motion';
 
+import {ContactPress,captureContact,directInput,guardContact,watchContact} from './touch-input';
+
 interface TabOrder {
+  menu?:(id:string,x:number,y:number)=>void;
   save(ids:string[]):void;
   ended():void;
 }
 
 /** A long press sorts the tabs. Moving before the hold pans the strip. */
 export function bindScrollStrip(strip: HTMLElement, order?:TabOrder): void {
-  let pointer: {id:number;x:number;y:number;start:number;mode:'press'|'pan'|'sort';tab?:HTMLElement;original?:HTMLElement[]} | undefined;
+  let pointer: {id:number;x:number;y:number;start:number;mode:'press'|'pan'|'sort';tab?:HTMLElement;original?:HTMLElement[];contact?:{press:ContactPress;stop:()=>void;suppress:(used:boolean)=>void}} | undefined;
   let hold:ReturnType<typeof setTimeout>|undefined,scrollFrame=0;
   let suppressClick = false;
   const selector='[data-reorderable="true"]';
@@ -67,16 +70,19 @@ export function bindScrollStrip(strip: HTMLElement, order?:TabOrder): void {
     }
     scrollFrame=requestAnimationFrame(scrollEdge);
   };
-  const end=(commit:boolean)=>{
+  const end=(commit:boolean,up?:PointerEvent)=>{
     if(!pointer)return;
-    const {id,mode,tab,original,start}=pointer;pointer=undefined;
+    const {id,mode,tab,original,start,contact}=pointer;pointer=undefined;
+    contact?.stop();
+    const action=up&&commit?contact?.press.release(up):'cancel';
+    contact?.suppress(action!=='tap');
     clearTimeout(hold);cancelAnimationFrame(scrollFrame);
     const gestured=strip.hasAttribute('data-tab-gesture');
     delete strip.dataset.tabGesture;
     strip.classList.remove('is-panning','is-reordering');
     tab?.classList.remove('is-reordering-tab');
     if(strip.hasPointerCapture(id))strip.releasePointerCapture(id);
-    if(mode!=='press'){
+    if(!contact&&mode!=='press'){
       suppressClick=true;setTimeout(()=>{suppressClick=false;},0);
     }
     if(original){
@@ -87,15 +93,23 @@ export function bindScrollStrip(strip: HTMLElement, order?:TabOrder): void {
       }
       if(tab?.isConnected)tab.focus({preventScroll:true});
     }
+    if(action==='hold'&&up&&tab?.dataset.roomId)order?.menu?.(tab.dataset.roomId,up.clientX,up.clientY);
     if(gestured)setTimeout(()=>order?.ended(),0);
   };
 
   strip.addEventListener('pointerdown', event => {
-    if(pointer||event.button!==0||!event.isPrimary||event.pointerType==='touch'&&!order)return;
+    if(pointer||event.button!==0||!event.isPrimary||directInput(event)&&!order)return;
     const target=event.target instanceof Element?event.target.closest<HTMLElement>(selector):null;
-    const tab=order&&target&&tabs().length>1?target:undefined;
+    const direct=directInput(event);
+    const tab=order&&target&&(tabs().length>1||direct)?target:undefined;
     if(!tab&&strip.scrollWidth<=strip.clientWidth)return;
     pointer={id:event.pointerId,x:event.clientX,y:event.clientY,start:strip.scrollLeft,mode:'press',tab};
+    if(direct){
+      if(tab)strip.dataset.tabGesture='true';
+      const stop=watchContact(strip,event,()=>end(false),()=>pointer?.mode==='sort');
+      pointer.contact={press:new ContactPress(event),stop,suppress:guardContact(strip,event)};
+      return;
+    }
     if(!tab)return;
     strip.dataset.tabGesture='true';
     hold=setTimeout(()=>{
@@ -107,7 +121,20 @@ export function bindScrollStrip(strip: HTMLElement, order?:TabOrder): void {
   });
   strip.addEventListener('pointermove', event => {
     if(!pointer||pointer.id!==event.pointerId)return;
-    if(!(event.buttons&1)){end(false);return;}
+    if(!pointer.contact&&!(event.buttons&1)){end(false);return;}
+    if(pointer.contact&&pointer.mode==='press'){
+      const phase=pointer.contact.press.move(event);
+      if(phase==='pending')return;
+      if(phase==='drag'&&pointer.tab&&tabs().length>1){
+        pointer.mode='sort';pointer.original=tabs();
+        strip.classList.add('is-reordering');pointer.tab.classList.add('is-reordering-tab');
+        captureContact(strip,pointer.id);scrollFrame=requestAnimationFrame(scrollEdge);
+      }else{
+        // Do not abandon a horizontal pan because its first sample was diagonal.
+        if(Math.abs(event.clientX-pointer.x)<=CARD_MOVE_TOLERANCE)return;
+        pointer.mode='pan';strip.classList.add('is-panning');captureContact(strip,pointer.id);
+      }
+    }
     if(pointer.mode==='sort'){
       pointer.x=event.clientX;pointer.y=event.clientY;
       reorder();event.preventDefault();return;
@@ -125,11 +152,11 @@ export function bindScrollStrip(strip: HTMLElement, order?:TabOrder): void {
     if(pointer?.id!==event.pointerId)return;
     const {top,bottom}=strip.getBoundingClientRect();
     if(pointer.mode!=='press')event.preventDefault();
-    end(event.clientY>=top&&event.clientY<=bottom);
+    end(event.clientY>=top&&event.clientY<=bottom,event);
   });
   for(const type of ['pointercancel','lostpointercapture','pointerleave'] as const)strip.addEventListener(type,event=>{
     if(pointer?.id!==event.pointerId)return;
-    if(type==='lostpointercapture'&&event.target!==strip)return;
+    if(type==='lostpointercapture'&&event.target!==strip||type==='pointerleave'&&pointer.contact)return;
     if(type!=='pointerleave'||!strip.hasPointerCapture(event.pointerId))end(false);
   });
   strip.addEventListener('contextmenu',event=>{if(pointer?.mode==='sort')event.preventDefault();});

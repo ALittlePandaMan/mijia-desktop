@@ -1,3 +1,4 @@
+import {ContactPress,directInput,guardContact,watchContact} from './touch-input';
 import {moveDeviceIds} from '../local-preferences';
 import {CARD_HOLD_MS,CARD_MOVE_TOLERANCE} from './card-hold';
 import './monitor-reorder.css';
@@ -19,7 +20,7 @@ interface ReorderOptions {
 }
 interface Press {
  id:string;pointer:number;start:Point;point:Point;capture:Element;
- events:AbortController;timer:ReturnType<typeof setTimeout>;items?:Item[];
+ events:AbortController;timer?:ReturnType<typeof setTimeout>;contact?:ContactPress;stop?:()=>void;suppress?:(used:boolean)=>void;items?:Item[];
  scrollTop:number;frame?:number;
 }
 
@@ -45,7 +46,13 @@ export class MonitorReorder {
   if(!id||!this.options.ids().includes(id)||this.options.ids().length<2)return;
   const start={x:event.clientX,y:event.clientY},events=new AbortController(),capture=event.target as Element;
   const press:Press={id,pointer:event.pointerId,start,point:start,capture,events,
-   scrollTop:this.options.scroll?.scrollTop??0,timer:setTimeout(()=>this.hold(press),CARD_HOLD_MS)};
+   scrollTop:this.options.scroll?.scrollTop??0};
+  if(directInput(event)){
+   press.contact=new ContactPress(event);
+   // Wall taps own their click guard. Settings rows are labels with checkboxes.
+   if(this.options.scroll)press.suppress=guardContact(this.host,event);
+   press.stop=watchContact(this.host,event,()=>this.finish(false),()=>!!press.items);
+  }else press.timer=setTimeout(()=>this.hold(press),CARD_HOLD_MS);
   this.press=press;
   this.host.dataset.monitorPressing='true';
   const scope={signal:events.signal,capture:true};
@@ -54,9 +61,6 @@ export class MonitorReorder {
   document.addEventListener('pointercancel',e=>{if(e.pointerId===press.pointer)this.finish(false);},scope);
   capture.addEventListener('lostpointercapture',e=>{if((e as PointerEvent).pointerId===press.pointer)this.finish(false);},{signal:events.signal});
   if(event.pointerType==='mouse')this.capturePointer(press);
-  if(event.pointerType==='touch')document.addEventListener('touchmove',move=>{
-   if(this.press?.items)move.preventDefault();
-  },{...scope,passive:false});
   window.addEventListener('blur',()=>this.finish(false),{signal:events.signal});
  };
  private hold(press:Press):void{
@@ -77,6 +81,12 @@ export class MonitorReorder {
  private move(press:Press,event:PointerEvent):void{
   if(event.pointerId!==press.pointer)return;
   press.point={x:event.clientX,y:event.clientY};
+  if(!press.items&&press.contact){
+   const phase=press.contact.move(event);
+   if(phase==='scroll')this.finish(false);
+   if(phase==='drag')this.hold(press);
+   return;
+  }
   if(!press.items){
    if(Math.hypot(press.point.x-press.start.x,press.point.y-press.start.y)>CARD_MOVE_TOLERANCE)this.finish(false);
    return;
@@ -162,7 +172,8 @@ export class MonitorReorder {
   const press=this.press;
   if(!press)return;
   this.press=undefined;
-  press.events.abort();clearTimeout(press.timer);
+  press.suppress?.(!drop||press.contact?.phase!=='pending');
+  press.stop?.();press.events.abort();clearTimeout(press.timer);
   if(press.frame!==undefined)cancelAnimationFrame(press.frame);
   delete this.host.dataset.monitorPressing;
   if(press.capture.hasPointerCapture(press.pointer))press.capture.releasePointerCapture(press.pointer);
@@ -174,7 +185,7 @@ export class MonitorReorder {
    node.style.removeProperty('--monitor-drag-x');node.style.removeProperty('--monitor-drag-y');
   }
   delete this.host.dataset.monitorDragging;
-  this.suppressRelease();
+  if(!press.suppress)this.suppressRelease();
   const after=drop&&hit?moveDeviceIds(before,press.id,hit):undefined;
   if(after&&hit&&this.options.canStart())this.options.commit(before,after,press.id,hit);
   this.options.ended(true);

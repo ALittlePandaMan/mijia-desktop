@@ -1,3 +1,4 @@
+import './ui/input-modality';
 import {rememberDialogTrigger} from './ui-kit/overlays/dialog-focus';
 import {dropdownMenu,hasOpenDropdown} from './ui/dropdown';
 import {propertyEditorInput} from './ui/property-editor';
@@ -2258,6 +2259,7 @@ export class App {
     const rooms = element('nav', 'room-tabs'); rooms.setAttribute('aria-label', '房间');
     rooms.append(...this.roomChoices().map(({id,name})=>this.renderRoomTab(id,name)));
     bindScrollStrip(rooms,orderKey?{
+      menu:(id,x,y)=>this.openRoomMenu(id,x,y),
       save:ids=>{
         if(rooms.isConnected&&roomTabOrderKey(this.session,this.selectedHomeId)===orderKey)this.roomTabOrder.save(orderKey,ids);
       },
@@ -2473,7 +2475,6 @@ export class App {
     const selected=element('span','device-select-indicator',officialIcon('home:selected'));
     selected.setAttribute('aria-hidden','true');card.append(selected);
     this.cardPress.bind(card,homeMonitorCardId);
-    this.drag.bind(card,homeMonitorCardId,this.preferences.view?.dragLocked!==false);
     const menu=(x:number,y:number)=>{
       if(this.arrangement)return;
       this.closeDeviceMenu();
@@ -2482,6 +2483,7 @@ export class App {
       menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.getBoundingClientRect().height-8))+'px';
       this.root.querySelector<HTMLButtonElement>('.device-context-menu button')?.focus({preventScroll:true});
     };
+    this.drag.bind(card,homeMonitorCardId,this.preferences.view?.dragLocked!==false,menu);
     card.addEventListener('contextmenu',event=>{event.preventDefault();menu(event.clientX,event.clientY);});
     card.addEventListener('keydown',event=>{
       if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){
@@ -2668,7 +2670,7 @@ export class App {
   private bindWorkspaceCard(card:HTMLElement,id:string,open:()=>void,peripheral=false):void{
     this.cardPress.bind(card,id);
     const locked=this.deviceRoomOpen?this.preferences.view?.dragLocked===true:this.preferences.view?.dragLocked!==false;
-    this.drag.bind(card,id,locked);
+    this.drag.bind(card,id,locked,(x,y)=>this.openDeviceMenu(id,x,y,peripheral));
     card.addEventListener('contextmenu',event=>{event.preventDefault();this.openDeviceMenu(id,event.clientX,event.clientY,peripheral);});
     card.addEventListener('keydown',event=>{
       if(event.target===card&&['Enter',' '].includes(event.key)){event.preventDefault();open();return;}
@@ -2695,7 +2697,7 @@ export class App {
     const state=this.arrangement,locked=this.preferences.view?.dragLocked!==false;
     const host=sceneShortcuts(this.scenes,this.roomId,{layout:this.sceneShortcutLayout(),order:state?.sceneOrder,arranging:!!state,selected:state?.sceneSelected,
       activate:scene=>{if(this.arrangement){const selected=this.arrangement.sceneSelected;selected.has(scene.id)?selected.delete(scene.id):selected.add(scene.id);this.updateArrangementChrome();}else void this.scenes.run(scene);},
-      bind:(card,scene)=>{this.sceneDrag.bind(card,scene.id,locked);card.addEventListener('contextmenu',event=>{event.preventDefault();this.openSceneMenu(scene.id,event.clientX,event.clientY);});card.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();const r=card.getBoundingClientRect();this.openSceneMenu(scene.id,r.x+r.width/2,r.y+r.height/2);}else if(!locked&&event.altKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const ids=this.arrangement?.sceneOrder??this.visibleSceneTasks().map(s=>s.id),index=ids.indexOf(scene.id),target=ids[index+(event.key==='ArrowLeft'?-1:1)];if(target)this.sceneDrag.moveByKeyboard(card,target);}});},
+      bind:(card,scene)=>{this.sceneDrag.bind(card,scene.id,locked,(x,y)=>this.openSceneMenu(scene.id,x,y));card.addEventListener('contextmenu',event=>{event.preventDefault();this.openSceneMenu(scene.id,event.clientX,event.clientY);});card.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();const r=card.getBoundingClientRect();this.openSceneMenu(scene.id,r.x+r.width/2,r.y+r.height/2);}else if(!locked&&event.altKey&&['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const ids=this.arrangement?.sceneOrder??this.visibleSceneTasks().map(s=>s.id),index=ids.indexOf(scene.id),target=ids[index+(event.key==='ArrowLeft'?-1:1)];if(target)this.sceneDrag.moveByKeyboard(card,target);}});},
       add:state?()=>this.openScenePicker():undefined
     });
     if(!state)this.sceneShortcutBindings.set(host,this.sceneShortcutSignature());

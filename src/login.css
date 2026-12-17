@@ -9,10 +9,10 @@
 .account-qr-image-box>svg{width:68px;height:68px;color:var(--text-muted,#ccc)}
 .account-qr .qr-image{display:block;width:200px;height:200px;margin:0;border-radius:0;padding:4px;object-fit:contain}
 .account-primary{display:flex;justify-content:center;align-items:center;width:100%;min-height:50px;border:0;border-radius:4px;background:var(--account-orange);color:var(--on-color,#fff);font-size:18px;font-weight:400;padding:12px 20px;line-height:26px}
-.account-primary:hover:not(:disabled){background:#ff7e29}
+.account-primary:hover:where(:not([data-direct-input] *)):not(:disabled){background:#ff7e29}
 .account-primary:disabled{opacity:.38;cursor:not-allowed}
 .account-cancel{margin-top:18px;padding:0;background:none;border:0;color:var(--account-orange);font-weight:400;font-size:14px;line-height:1.6}
-.account-cancel:hover{text-decoration:underline;text-underline-offset:3px}
+.account-cancel:hover:where(:not([data-direct-input] *)){text-decoration:underline;text-underline-offset:3px}
 .account-login button:focus-visible{outline:2px solid var(--account-orange);outline-offset:3px}
 .account-scan-status{font-size:14px;color:var(--text-secondary,#666);margin:0 0 12px}
 .account-error{margin-top:20px;color:var(--status-error,#f04645);line-height:1.7;font-size:13px;overflow-wrap:anywhere}

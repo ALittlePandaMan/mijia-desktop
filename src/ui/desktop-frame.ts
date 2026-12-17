@@ -6,6 +6,8 @@ import './desktop-frame.css';
 import {nativeFullscreen,setNativeFullscreen} from '../desktop-fullscreen';
 import {showThemedWindow} from '../appearance';
 
+import {ContactPress,TapPair,captureContact,guardContact,releaseContact,tip,watchContact} from './touch-input';
+
 export interface DesktopWindow {
   minimize():Promise<void>;
   toggleMaximize():Promise<void>;
@@ -82,6 +84,37 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
     maximize.setAttribute('aria-label',maximized?'还原':'最大化');maximize.setAttribute('aria-description',maximized?'还原':'最大化');
     maximize.setAttribute('aria-pressed',String(maximized));
   };
+  // A native move loop can swallow pointerup. Wait for movement before
+  // handing ownership to Windows. Genuine mouse double clicks still use detail.
+  const taps=new TapPair(()=>{},()=>run(()=>native.toggleMaximize()));
+  let contact:{id:number;press:ContactPress;stop:()=>void;suppress:(used:boolean)=>void}|undefined;
+  const finish=(up?:PointerEvent)=>{
+    const active=contact;
+    if(!active)return;
+    contact=undefined;active.stop();active.suppress(true);
+    releaseContact(drag,active.id);
+    if(up&&active.press.release(up)==='tap')taps.up(up);
+    else taps.clear();
+  };
+  drag.addEventListener('pointerdown',event=>{
+    if(!tip(event)){taps.clear();return;}
+    event.preventDefault(); // suppress this contact's compatibility mousedown
+    taps.down(event);
+    contact={id:event.pointerId,press:new ContactPress(event,false,true),
+      stop:watchContact(drag,event,()=>finish()),suppress:guardContact(drag,event)};
+    captureContact(drag,event.pointerId);
+  });
+  drag.addEventListener('pointermove',event=>{
+    if(!contact||event.pointerId!==contact.id||contact.press.move(event)!=='drag')return;
+    finish();run(()=>native.startDragging());
+  });
+  for(const name of ['pointerup','pointercancel','lostpointercapture'] as const){
+    drag.addEventListener(name,event=>{
+      if(contact?.id===event.pointerId&&!(name==='lostpointercapture'&&event.target!==drag))
+        finish(name==='pointerup'?event:undefined);
+    });
+  }
+  lifetime.signal.addEventListener('abort',()=>{finish();taps.clear();},{once:true});
   drag.addEventListener('mousedown',event=>{
     if(event.button!==0)return;
     run(()=>event.detail===2?native.toggleMaximize():native.startDragging());
