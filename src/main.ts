@@ -445,6 +445,9 @@ export class App {
   private async openDesktopWidget(homeId:string,did:string,fullscreen=false,pluginId?:string):Promise<void>{
     const session=this.session;
     if(!session?.loggedIn||this.disposed||this.logoutBusy)return;
+    const peripheral=isPeripheralCardId(did);
+    if(peripheral!==!!pluginId||did.startsWith('@peripheral:')&&!peripheral)return;
+    if(peripheral)homeId=this.selectedHomeId??'';
     const device=this.currentDevice(),context=this.context;
     if(device&&monitorEligible(device)&&this.snapshot?.homeId===homeId&&sameContext(context,{homeId,generation:this.snapshot.generation,did})){
       if(fullscreen)this.enterWidgetCameraFullscreen();
@@ -461,21 +464,28 @@ export class App {
     const current=()=>this.widgetOpening===request&&this.session===session&&!this.disposed&&!this.logoutBusy;
     try{
       this.cancelStartupMonitor();this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
+      if(peripheral&&pluginId){
+        if(this.monitorWall?.active)this.exitMonitor(false);
+        this.cameraGallery?.dispose();this.cameraGallery=undefined;
+        const enabled=()=>this.plugins.enabledPlugins.some(plugin=>plugin.manifest.id===pluginId);
+        if(!enabled()){this.render();return;}
+        this.openDevices(pluginId);
+        const room=this.roomId,tab=this.deviceRoomOpen;
+        const endpoint=()=>this.plugins.endpoints.find(item=>item.cardId===did&&item.pluginId===pluginId);
+        if(!endpoint())await this.plugins.scan();
+        if(!current()||!enabled()||this.settingsOpen||this.accountOpen||this.context||this.pluginDeviceId||
+           (this.selectedHomeId??'')!==homeId||this.roomId!==room||tab!==this.deviceRoomOpen||
+           this.monitorWall?.active||this.cameraGallery||this.arrangement)return;
+        const matched=endpoint();
+        if(matched&&this.peripheralPluginsInRoom().has(pluginId)){this.pluginDeviceId=matched.id;this.render();}
+        return;
+      }
       if(this.snapshot?.homeId!==homeId){
         if(!this.homes.some(h=>h.id===homeId))await this.loadHomes();
         if(!current()||!this.homes.some(h=>h.id===homeId))return;
         if(this.snapshot?.homeId!==homeId)await this.selectHome(homeId);
       }
       if(!current()||this.snapshot?.homeId!==homeId)return;
-      if(pluginId&&isPeripheralCardId(did)){
-        if(!this.plugins.enabledPlugins.some(plugin=>plugin.manifest.id===pluginId)){this.render();return;}
-        this.openDevices(pluginId);
-        if(!this.plugins.endpoints.some(endpoint=>endpoint.cardId===did))await this.plugins.scan();
-        if(!current()||this.settingsOpen||this.accountOpen||this.context)return;
-        const matched=this.plugins.endpoints.find(endpoint=>endpoint.cardId===did&&endpoint.pluginId===pluginId);
-        if(matched&&this.peripheralPluginsInRoom().has(pluginId)){this.pluginDeviceId=matched.id;this.render();}
-        return;
-      }
       const selected=this.snapshot.devices.find(device=>device.did===did);
       if(!selected)return;
       // From this point openPanel owns the route and rejects obsolete reads.
@@ -2634,12 +2644,13 @@ export class App {
     if(change.operation==='setMonitorAllHomes'){++this.monitorStartEpoch;if(change.value)this.monitorCatalog.data=undefined;}
     this.preferencesError=undefined;this.deviceMenu=undefined;this.preferences.change(change);
   }
-  private exitMonitor():void {
+  private exitMonitor(returnToSettings=true):void {
     const refreshCatalog=this.monitorAllActive||this.preferences.view?.monitorAllHomes;
     this.cancelStartupMonitor();++this.monitorStartEpoch;this.monitorRunning=false;this.monitorAllActive=false;
     this.monitorHome=undefined;this.monitorHomeSwitching=false;
     void setNativeFullscreen(false);this.monitorExitLatch=true;this.monitorWall?.close();
     if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
+    if(!returnToSettings){this.monitorSettingsReturn=undefined;return;}
     this.settingsView=this.monitorSettingsReturn??createSettingsViewState('monitor');
     this.monitorSettingsReturn=undefined;this.settingsOpen=true;
     void this.loadPreferences();if(refreshCatalog)void this.monitorCatalog.load();
@@ -2881,7 +2892,7 @@ export class App {
   }
   private appendDesktopPinAction(menu:HTMLElement,did:string){
     if(this.widgetSupport.supported){
-      const pinned=this.widgetSupport.pins.find(p=>p.homeId===this.snapshot?.homeId&&p.did===did);
+      const pinned=this.widgetSupport.pins.find(p=>p.did===did&&(isPeripheralCardId(did)||p.homeId===this.snapshot?.homeId));
       const pin=button(pinned?'取消固定到桌面':'固定到桌面','account-menu-item',()=>{
         const snapshot=this.snapshot;this.closeDeviceMenu();if(!snapshot)return;
         void (pinned?desktopWidgets.unpin(pinned.id):desktopWidgets.pin({homeId:snapshot.homeId,generation:snapshot.generation,did})).then(()=>this.refreshWidgetSupport()).catch(error=>{this.homeError=normalizeError(error);this.render();});

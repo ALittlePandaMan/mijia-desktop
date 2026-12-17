@@ -227,7 +227,7 @@ impl Widgets {
         let Ok(scope) = self.current_scope() else { return };
         let homes: HashSet<_> = self.store.lock().unwrap().layout.pins.values()
             .filter(|pin| pin.scope == scope && ids.contains(&pin.id))
-            .map(|pin| pin.home_id.clone()).collect();
+            .map(|pin| pin.refresh_group().to_owned()).collect();
         if homes.is_empty() { return; }
         let mut deadlines = self.refresh_deadlines.lock().unwrap();
         for home in homes {
@@ -253,7 +253,7 @@ impl Widgets {
         let resources = self.app.state::<Arc<crate::resources::Resources>>();
         let homes:std::collections::BTreeSet<_>=self.active_pins(&scope).into_iter()
             .filter(|pin|resources.card_visible(&pin.id))
-            .map(|pin|pin.home_id).collect();
+            .map(|pin|pin.refresh_group().to_owned()).collect();
         let now = self.started.elapsed().as_millis() as u64;
         for home in homes {
             let due = self
@@ -395,18 +395,10 @@ impl Widgets {
         Ok(())
     }
     fn active_pins(&self, scope: &str) -> Vec<Pin> {
-        let mut pins: Vec<_> = {
-            let store = self.store.lock().unwrap();
-            store.layout.pins.values()
-                .filter(|p| p.scope == scope && store.layout.display(&p.geometry.monitor).enabled)
-                .cloned()
-                .collect()
-        };
-        if !pins.is_empty() {
-            let screens = platform::displays();
-            pins.retain(|pin| screens.iter().any(|screen| screen.id == pin.geometry.monitor));
-        }
-        pins
+        let pins = self.store.lock().unwrap().layout.pins.values()
+            .filter(|p| p.scope == scope).cloned().collect::<Vec<_>>();
+        if pins.is_empty() { return pins; }
+        self.display_pins(pins, &platform::displays())
     }
     pub fn has_pins(&self) -> bool {
         self.scope
@@ -512,14 +504,11 @@ impl Widgets {
         let scope = self.app.state::<AppState>().account_scope().await.ok();
         let failure = self.store.lock().unwrap().failure.clone();
         let supported = platform::supported() && failure.is_none();
-        let pins = self
-            .store
-            .lock()
-            .unwrap()
-            .layout
-            .pins
-            .values()
-            .filter(|p| Some(&p.scope) == scope.as_ref())
+        let screens = platform::displays();
+        let layout = self.store.lock().unwrap().layout.clone();
+        let hidden = grid::shadow_pins(&layout, &screens);
+        let pins = layout.pins.values()
+            .filter(|p| Some(&p.scope) == scope.as_ref() && !hidden.contains(&p.id))
             .map(|p| PinIdentity {
                 id: p.id.clone(),
                 home_id: p.home_id.clone(),
@@ -734,7 +723,7 @@ impl Widgets {
                 error: None,
                 geometry: pin.geometry.clone(),
             });
-        self.schedule_refresh(&pin.scope, &pin.home_id);
+        self.schedule_refresh(&pin.scope, pin.refresh_group());
         Ok(())
     }
     fn restore_geometry(&self) {
@@ -823,11 +812,12 @@ impl Widgets {
         {
             let store = self.store.lock().unwrap();
             let grid = Self::grid_for(&store.layout, screen)?;
+            let hidden = grid::shadow_pins(&store.layout, &screens);
             let occupied: Vec<_> = store
                 .layout
                 .pins
                 .values()
-                .filter(|p| p.scope == scope && p.geometry.monitor == screen.id)
+                .filter(|p| p.scope == scope && !hidden.contains(&p.id) && p.geometry.monitor == screen.id)
                 .filter_map(|p| crate::widget_grid::anchor(&p.geometry))
                 .collect();
             let a = grid
@@ -869,7 +859,7 @@ impl Widgets {
     pub async fn unpin(&self, id: &str) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let scope = self.app.state::<AppState>().account_scope().await?;
-        let pin = {
+        let removed = {
             let mut store = self.store.lock().unwrap();
             let p = store
                 .layout
@@ -879,13 +869,17 @@ impl Widgets {
                 .cloned()
                 .ok_or_else(AppError::stale)?;
             let mut next = store.layout.clone();
-            next.pins.remove(id);
+            let ids: Vec<_> = next.pins.values().filter(|other| other.matches(&scope, &p.home_id, &p.did))
+                .map(|other| other.id.clone()).collect();
+            for id in &ids { next.pins.remove(id); }
             store.save(next)?;
-            p
+            ids
         };
-        platform::forget_widget(&pin.id);
-        self.views.lock().unwrap().remove(&pin.id);
-        self.gestures.lock().unwrap().remove(&pin.id);
+        for id in removed {
+            platform::forget_widget(&id);
+            self.views.lock().unwrap().remove(&id);
+            self.gestures.lock().unwrap().remove(&id);
+        }
         let homes: std::collections::HashSet<_> = self
             .store
             .lock()
@@ -894,7 +888,7 @@ impl Widgets {
             .pins
             .values()
             .filter(|p| p.scope == scope)
-            .map(|p| format!("{}\n{}", scope, p.home_id))
+            .map(|p| format!("{}\n{}", scope, p.refresh_group()))
             .collect();
         self.contexts
             .lock()
@@ -933,7 +927,7 @@ impl Widgets {
             .pins
             .values()
             .filter(|p| p.scope == scope)
-            .map(|p| p.home_id.clone())
+            .map(|p| p.refresh_group().to_owned())
             .collect();
         for home in homes {
             self.refresh_home(&scope, &home).await;
@@ -955,7 +949,7 @@ impl Widgets {
         };
         let resources=self.app.state::<Arc<crate::resources::Resources>>();
         let (peripherals, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
-            .filter(|pin| pin.home_id == home && resources.card_visible(&pin.id))
+            .filter(|pin| pin.refresh_group() == home && resources.card_visible(&pin.id))
             .partition(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX));
         if !peripherals.is_empty() && self.check_scope(scope).await.is_ok() {
             let host = self.app.state::<PluginHost>();
@@ -1359,7 +1353,7 @@ impl Widgets {
     }
     pub async fn open(&self, pin: &Pin, fullscreen: bool) -> Result<()> {
         let peripheral = self.peripheral_pin(pin).map(|card| card.plugin_id);
-        if fullscreen && peripheral.is_some() {
+        if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) && (fullscreen || peripheral.is_none()) {
             return Err(AppError::stale());
         }
         if fullscreen {
@@ -1372,6 +1366,7 @@ impl Widgets {
         }
         self.check_scope(&pin.scope).await?;
         crate::app_runtime::Runtime::show_async(&self.app, "open").await?;
+        self.check_scope(&pin.scope).await?;
         self.app
             .emit_to(
                 "main",

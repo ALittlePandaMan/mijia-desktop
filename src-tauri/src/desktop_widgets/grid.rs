@@ -12,6 +12,27 @@ pub struct DropPlan {
     pub changes: BTreeMap<String, Geometry>,
     pub valid: bool,
 }
+/// Keep old cross-home copies on disk without letting them occupy grid cells.
+pub(super) fn shadow_pins(layout: &Layout, screens: &[platform::Display]) -> HashSet<String> {
+    let mut preferred = BTreeMap::new();
+    let mut hidden = HashSet::new();
+    for pin in layout.pins.values().filter(|p| p.did.starts_with(PERIPHERAL_CARD_PREFIX)) {
+        let available = layout.display(&pin.geometry.monitor).enabled
+            && screens.iter().any(|s| s.id == pin.geometry.monitor);
+        let key = (&pin.scope, &pin.did);
+        let (active, id) = preferred.entry(key).or_insert((available, &pin.id));
+        if *id == &pin.id { continue; }
+        if available && !*active {
+            hidden.insert((*id).clone());
+            *active = true;
+            *id = &pin.id;
+        } else {
+            hidden.insert(pin.id.clone());
+        }
+    }
+    hidden
+}
+
 impl Widgets {
     pub(super) fn grid_for(layout: &Layout, screen: &platform::Display) -> Result<Grid> {
         Grid::padded(
@@ -27,6 +48,7 @@ impl Widgets {
         scope: &str,
         screens: &[platform::Display],
     ) -> Result<Layout> {
+        let hidden = shadow_pins(&layout, screens);
         for screen in screens
             .iter()
             .filter(|s| layout.display(&s.id).enabled)
@@ -36,7 +58,7 @@ impl Widgets {
                 .pins
                 .values()
                 .filter(|p| {
-                    p.scope == scope
+                    p.scope == scope && !hidden.contains(&p.id)
                         && (p.geometry.monitor == screen.id
                             || p.geometry.monitor.is_empty() && screen.primary)
                 })
@@ -114,7 +136,8 @@ impl Widgets {
     /// Disabled and disconnected screens keep their saved positions without fallback.
     pub(super) fn display_pins(&self, pins: Vec<Pin>, screens: &[platform::Display]) -> Vec<Pin> {
         let layout = self.store.lock().unwrap().layout.clone();
-        pins.into_iter()
+        let hidden = shadow_pins(&layout, screens);
+        pins.into_iter().filter(|p| !hidden.contains(&p.id))
             .filter(|p| {
                 layout.display(&p.geometry.monitor).enabled
                     && screens.iter().any(|s| s.id == p.geometry.monitor)
@@ -141,10 +164,12 @@ impl Widgets {
         let snapped = grid.geometry(&screen.id, a);
         let mut changes = BTreeMap::new();
         changes.insert(id.into(), snapped.clone());
+        let hidden = shadow_pins(layout, screens);
+        if hidden.contains(id) { return Err(AppError::stale()); }
         let other: Vec<_> = layout
             .pins
             .values()
-            .filter(|p| p.id != id && p.scope == pin.scope && p.geometry.monitor == g.monitor)
+            .filter(|p| !hidden.contains(&p.id) && p.id != id && p.scope == pin.scope && p.geometry.monitor == g.monitor)
             .filter(|p| {
                 widget_grid::anchor(&p.geometry).is_some_and(|b| widget_grid::overlap(a, b))
             })
@@ -161,7 +186,7 @@ impl Widgets {
                             .pins
                             .values()
                             .filter(|p| {
-                                p.scope == pin.scope
+                                p.scope == pin.scope && !hidden.contains(&p.id)
                                     && p.id != id
                                     && p.id != b.id
                                     && p.geometry.monitor == source.id
@@ -278,10 +303,11 @@ impl Widgets {
         let Some(pin) = layout.pins.get(id) else {
             return vec![];
         };
+        let hidden = shadow_pins(layout, screens);
         let occupied: Vec<_> = layout
             .pins
             .values()
-            .filter(|p| p.scope == pin.scope && p.id != id && p.geometry.monitor == monitor)
+            .filter(|p| p.scope == pin.scope && !hidden.contains(&p.id) && p.id != id && p.geometry.monitor == monitor)
             .filter_map(|p| widget_grid::anchor(&p.geometry))
             .collect();
         let mut hints: Vec<_> = grid
@@ -442,6 +468,32 @@ mod tests {
     fn geometry(l: &Layout, s: &platform::Display, a: Anchor) -> Geometry {
         Widgets::grid_for(l, s).unwrap().geometry(&s.id, a)
     }
+    #[test]
+    fn legacy_peripheral_copies_keep_positions_without_occupying_other_cells() {
+        let mut l = Layout::default();
+        let screens = [screen("attached", 0, 1.)];
+        let g = geometry(&l, &screens[0], a(0, 0, crate::preferences::CardSize::Medium));
+        let mut old = g.clone();
+        old.monitor = "detached".into();
+        put(&mut l, "a", "user", "A", old);
+        put(&mut l, "b", "user", "B", g.clone());
+        put(&mut l, "c", "other", "A", g.clone());
+        let did = format!("{PERIPHERAL_CARD_PREFIX}{}", "a".repeat(64));
+        for pin in l.pins.values_mut() { pin.did = did.clone(); }
+        let mut l: Layout = serde_json::from_value(serde_json::to_value(l).unwrap()).unwrap();
+        assert!(l.existing("user", "C", &did).is_some());
+        assert_eq!(l.pins["b"].refresh_group(), "");
+        assert_eq!(shadow_pins(&l, &screens), HashSet::from(["a".into()]));
+        l.pins.get_mut("a").unwrap().geometry = g.clone();
+        let mut l = Widgets::normalized(l, "user", &screens).unwrap();
+        assert_eq!(l.pins["b"].geometry, g);
+        l.pins.retain(|_,p| !p.matches("user", "C", &did));
+        assert_eq!(l.pins.len(), 1);
+        assert!(l.pins.contains_key("c"));
+        put(&mut l, "cloud", "user", "A", g);
+        assert!(l.existing("user", "B", "cloud").is_none());
+    }
+
     #[test]
     fn settings_snapshot_exposes_primary_without_renumbering_or_mutating_layout() {
         let screens = [screen("secondary", -2560, 1.25), screen("primary", 0, 1.5)];
