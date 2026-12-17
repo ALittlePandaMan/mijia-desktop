@@ -1,4 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
+import {monitorToolsActivity} from './ui/camera-control-view';
 import {ContactPress,TapPair,directInput} from './ui/touch-input';
 import {TransformContacts,anchored} from './ui/touch-transform';
 import {VacuumMapViewport} from './vacuum-map-view';
@@ -68,8 +69,7 @@ it('handles coincident fingers, clamps map scale and resets',()=>{
   map.reset();expect([map.scale,map.x,map.y]).toEqual([1,0,0]);
 });
 
-it('renews the monitor timeout on control use and cancels it on fullscreen or disposal',async()=>{
-  const {monitorToolsActivity}=await import('./ui/camera-control-view');
+it('renews the monitor timeout on control use and cancels it on fullscreen or disposal',()=>{
   class TestTile extends EventTarget {
     dataset:Record<string,string>={};
     isConnected=true;

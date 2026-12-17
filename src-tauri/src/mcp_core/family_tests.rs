@@ -77,7 +77,7 @@ fn tool_surface_has_no_hidden_legacy_routes_or_transport_fields() {
         assert!(tools::validate_arguments(name, &json!({})).is_err());
     }
     let id = uuid::Uuid::new_v4().to_string();
-    for key in ["target", "token", "url", "host", "client_id"] {
+    for key in ["target", "token", "url", "host", "client_id", "homeId"] {
         let mut v = json!({"query":"关灯","complexity":"simple","requestId":id});
         v[key] = json!("forbidden");
         assert!(tools::validate_arguments("miot_ask_assistant", &v).is_err());

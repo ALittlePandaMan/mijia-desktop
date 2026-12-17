@@ -1,25 +1,38 @@
 use super::*;
 use crate::cloud_assistant::{execution::Task, protocol, scope::TargetScope};
 
-pub(crate) fn fixture(reply: &str) -> Record {
+pub(crate) fn queued_record(route: &str) -> Record {
     let now = crate::mcp_core::now_ms();
     Record {
         scope:"offline-account".into(), home:"1".into(), request_id:uuid::Uuid::new_v4().to_string(),
         fingerprint:"offline-intent".into(), directory_revision:"offline-directory".into(),
         target:json!({"home_ids":["1"]}), on:false, created_at:now, deadline:now+185000,
         targets:vec![], entries:vec![], issues:vec![], target_complete:true, phase:"assistant".into(),
-        task_status:"completed".into(), revision:2, legacy:false, legacy_result:None,
+        task_status:"running".into(), revision:1, legacy:false, legacy_result:None,
         memory_status:None, operation_memory:None,
         assistant:Some(Task {
-            route_requested:"simple".into(), route_used:Some("simple".into()), intent_hash:"offline-intent".into(),
-            scope:TargetScope {home_id:"".into(), home_ids:vec!["1".into()], owner_uid:"".into(),
+            route_requested:route.into(), route_used:None, intent_hash:"offline-intent".into(),
+            scope:TargetScope {home_id:"1".into(), home_ids:vec!["1".into()], owner_uid:"1".into(),
                 auth_home_ids:vec!["1".into()], devices:vec![], permission_ids:vec![], channels:vec![],
                 grant_epoch:1,key_epoch:1,directory_revision:"offline-directory".into(),auth_generation:1},
-            authorization_generation:1, phase:"completed".into(),request_attempted:true,request_submitted:Some(true),
-            remote:Some(protocol::simple_result(json!({"code":200,"data":{"status":"SUCCESS","reply":reply}})).unwrap()),
-            error:None,events:vec![],elapsed_ms:354,trace:vec![],attempts:vec![],
+            authorization_generation:1, phase:"queued".into(), request_attempted:false, request_submitted:Some(false),
+            remote:None, error:None, events:vec![], elapsed_ms:0,trace:vec![],attempts:vec![],
         }),
     }
+}
+
+pub(crate) fn fixture(reply: &str) -> Record {
+    let mut record = queued_record("simple");
+    record.task_status = "completed".into();
+    record.revision = 2;
+    let task = record.assistant.as_mut().unwrap();
+    task.phase = "completed".into();
+    task.route_used = Some("simple".into());
+    task.request_attempted = true;
+    task.request_submitted = Some(true);
+    task.elapsed_ms = 354;
+    task.remote = Some(protocol::simple_result(json!({"code":200,"data":{"status":"SUCCESS","reply":reply}})).unwrap());
+    record
 }
 
 fn payload(record:&Record,args:Value)->Value {
@@ -91,10 +104,11 @@ fn no_followup_for_empty_answers_or_failures_and_artifacts_are_available_on_dema
 
 #[test]
 fn long_unicode_answers_are_bounded_and_full_details_reconstruct_without_resubmission() {
-    let reply="温度25.9°C🌡️\n\"状态\"".repeat(1000);
+    let reply="温度25.9°C🌡️\n\"状态\"".repeat(1500);
     let mut record=fixture(&reply);
     // The protocol's answer bound applies before this projection.
     let original=record.assistant.as_ref().unwrap().remote.as_ref().unwrap().reply.clone();
+    assert_eq!(original.chars().count(), protocol::MAX_ANSWER);
     let value=payload(&record,json!({}));assert_eq!(value["truncated"],true);
     assert_eq!(value["next"],"pageIfNeeded");
     assert!(original.starts_with(value["reply"].as_str().unwrap()));

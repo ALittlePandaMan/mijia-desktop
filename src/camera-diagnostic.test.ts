@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import {CameraAttempt,cameraReport} from './camera-diagnostic';
 import {normalizeError} from './logic';
 import {cameraViewMessage} from './playback-error';
 
@@ -29,7 +30,6 @@ it('drops unknown metadata and never takes a code from the raw message',()=>{
 });
 
 it('reports the original and final carrier without copying negotiation payloads',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const error=normalizeError({kind:'videoProtocolUnsupported',retryable:false,message:'canary',
   cameraDiagnostic:{stage:'negotiation',initialVendor:6,protocolId:3,sign:'canary',license:'canary'}});
  const failure=await cameraReport({},{timings:{requested:0},error});
@@ -47,7 +47,6 @@ it('reports the original and final carrier without copying negotiation payloads'
 });
 
 it('separates native TUTK punching from an explicitly negotiated CS2 route',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const direct=await cameraReport({},{timings:{requested:0,authenticated:602,firstMedia:730},
   evidence:{protocolId:1,transport:'udp',route:'punch',tutkVersion:25,sameSubnet:false}});
  expect(direct.negotiation).toMatchObject({requested_support_vendors:'TUTK_CS2_MTP',returned_vendor:1});
@@ -64,7 +63,6 @@ it.each([
  ['rendezvous','未获取到摄像机远程地址。'],
  ['punch','摄像机远程直连未建立。'],
 ])('keeps the TUTK %s stage without leaking a locator',async(phase,expected)=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const error=normalizeError({kind:'videoTutkRemoteUnavailable',retryable:false,message:'fixture-private',
   cameraDiagnostic:{stage:'transport',protocolId:1,network:{transport:'udp',route:'punch',phase,
    path:'crossSubnet',sameSubnet:false,uid:'fixture-private',address:'fixture-private'}}});
@@ -76,7 +74,6 @@ it.each([
 });
 
 it('keeps routed relay failure stages but never exports locators, raw status or session ids',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const injected={uid:'fixture-private',ip:'192.0.2.1',session:'fixture-private',mac:'00:11:22:33:44:55',
   key:'fixture-private',signedUrl:'https://fixture.invalid/?sign=fixture-private'};
  const reportFor=async(fields:Record<string,unknown>)=>{
@@ -99,7 +96,6 @@ it('keeps routed relay failure stages but never exports locators, raw status or 
 });
 
 it('does not count a cloud receipt as a connected camera and retains the preceding transport failure',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const error=normalizeError({kind:'videoCloudLiveDenied',retryable:false,message:'fixture-private',
   cameraDiagnostic:{stage:'cloudPlaylist',protocolId:1,businessCode:403},
   cameraPriorDiagnostic:{stage:'transport',protocolId:1,network:{
@@ -116,7 +112,6 @@ it('does not count a cloud receipt as a connected camera and retains the precedi
 });
 
 it('keeps only bounded remote directory counters when the HTTPS fallback also fails',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const probe={sent:5,sendErrors:1,receiveErrors:0,otherSources:0,changedPorts:1,prefixReplies:2,
   matchingReplies:1,elapsedMs:1520,ioError:'permissionDenied',endpoint:'fixture-private',uid:'fixture-private'};
  const reportFor=async(remoteProbe:unknown,route='punch',phase='directory')=>{
@@ -142,7 +137,6 @@ it('keeps only bounded remote directory counters when the HTTPS fallback also fa
 });
 
 it('exports only projected diagnostics and creates new report pseudonyms',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const identity={device:'did-fixture-800001',home:'fixture-private-home'};
  const sample={timings:{requested:0,firstMedia:420},codec:'signed-url?fixture-secret',error:normalizeError({
   kind:'videoCloudRejected',message:'Bearer fixture-secret',retryable:false,
@@ -162,7 +156,6 @@ it('exports only projected diagnostics and creates new report pseudonyms',async(
 it.each([
  ['lan','direct'],['relay','noReply'],['relay','offSubnet'],['punch','identityMismatch'],
 ] as const)('distinguishes CS2 %s delivery (%s) from a decoder failure',async(route,lanStatus)=>{
- const {CameraAttempt}=await import('./camera-diagnostic');
  const attempt=new CameraAttempt();
  attempt.begin();attempt.mark('authenticated');
  attempt.observeTransport({transport:'udp',protocolId:4,route,lanStatus});
@@ -177,7 +170,6 @@ it.each([
 });
 
 it('isolates in-flight traces from the next camera and keeps cloud denial separate from decoding',async()=>{
- const {CameraAttempt}=await import('./camera-diagnostic');
  const attempt=new CameraAttempt(),context={did:'fixture-did',homeId:'fixture-home',generation:1};
  attempt.begin();
  const old=attempt.playback;
@@ -200,7 +192,6 @@ it('isolates in-flight traces from the next camera and keeps cloud denial separa
 });
 
 it('never projects untrusted CS2 or decoder strings, or CS2 status on another protocol',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const canary='https://203.0.113.11/?token=fixture-secret';
  const sample={timings:{},evidence:{transport:'udp',protocolId:4,lanStatus:canary},decodeStage:canary};
  const report=await cameraReport({},sample);
@@ -210,7 +201,6 @@ it('never projects untrusted CS2 or decoder strings, or CS2 status on another pr
 });
 
 it('exports the observed TUTK protocol, network counters and timings from explicit fields',async()=>{
- const {CameraAttempt}=await import('./camera-diagnostic');
  const attempt=new CameraAttempt();
  attempt.begin();
  attempt.mark('authenticated');
@@ -249,7 +239,6 @@ it.each([
 });
 
 it('exports only allowlisted pre-auth transport, health and kind through the diagnostic Canary',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const privateData={
   ip:'192.0.2.91',mac:'00:0f:c0:ff:ee:91',did:'canary-device-91',token:'private-token-91',
   signedUrl:'https://fixture.invalid/stream?sign=private-sign-91',uid:'canary-uid-91',
@@ -286,7 +275,6 @@ it('exports only allowlisted pre-auth transport, health and kind through the dia
 });
 
 it('records CS2 negotiation even when no media evidence has arrived',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const report=await cameraReport({},{timings:{requested:0},
   error:normalizeError({kind:'videoConnectTimeout',message:'private recent address',
    cameraDiagnostic:{stage:'transport',protocolId:4},retryable:true})});
@@ -302,7 +290,6 @@ it.each([
  ['videoCloudLiveUnavailable','此摄像机暂时无法使用云直播。'],
  ['videoCloudLiveFormat','云直播返回的媒体格式暂不支持。'],
 ])('allows only fixed text and safe HTTPS evidence for %s',async(kind,summary)=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const secret='https://cn.livestreaming.io.mi.com/hlstranscoder/fake/playlist.m3u8?token=canary';
  const error=normalizeError({kind,message:secret,retryable:false});
  const evidence={transport:'https',protocolId:1,route:'cloud',videoOnly:true,firstPacketMs:125,
@@ -317,7 +304,6 @@ it.each([
 });
 
 it('retains the Legacy offer and transport stage while redacting credential and routing canaries',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const secrets={ip:'203.0.113.17',mac:'01:23:45:67:89:fe',password:'canary-password',
   did:'fixture-private-did',uid:'fixture-private-uid',sign:'canary-sign',key:'canary-key',
   token:'canary-token',url:'https://fixture.invalid/signed?token=canary'};
@@ -339,7 +325,6 @@ it('retains the Legacy offer and transport stage while redacting credential and 
 });
 
 it('reports a verified relay source without accepting arbitrary media endpoint fields',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  const evidence={transport:'udp',protocolId:1,route:'relay' as const,tutkVersion:25,
   relayStatus:'allocated' as const,relayNode:'private-canary',relayValidation:'private-canary',
   firstVideoPacketMs:512,firstKeyframeMs:755,videoSessionReady:true};
@@ -366,7 +351,6 @@ it('shows gated remote eligibility independently from directory reply failures',
 });
 
 it('allows only wake phases in the local camera report',async()=>{
- const {cameraReport}=await import('./camera-diagnostic');
  for(const phase of ['profile','submitted','acknowledged','renegotiated','canary']){
   const error=normalizeError({kind:'videoCloudRejected',retryable:false,message:'canary',
    cameraPriorDiagnostic:{stage:'negotiation',businessCode:-3,batteryWake:phase}});
