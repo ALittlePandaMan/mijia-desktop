@@ -17,6 +17,7 @@ const browser=spawn(browserPath,['--headless=new','--disable-extensions','--disa
 import {pages,connect} from './perf/cdp.mjs';
 const filters=new Set((process.env.MIJIA_BROWSER_SCRIPTS??'').split(',').filter(Boolean));
 const entries=[
+ ['scripts/check-camera-mini.mjs',path.join(out,'camera-mini.json'),path.join(out,'camera-mini.json')],
  ['scripts/check-touch.mjs',path.join(out,'touch.json'),path.join(out,'touch.json')],
  ['scripts/check-production-ui.mjs',path.join(out,'production-ui.json'),path.join(out,'production-ui.json')],
  ['scripts/check-compat-media.mjs',path.join(out,'compat-media-browser.json'),path.join(out,'compat-media-browser.json')],

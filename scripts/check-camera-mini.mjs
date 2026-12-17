@@ -1,0 +1,121 @@
+// Exercise the production entry with an offline Tauri bridge and synthetic
+// shared-buffer frames. No real login, transport, microphone or file writes.
+import {pages,connect,until,delay} from './perf/cdp.mjs';
+import fs from 'node:fs/promises';
+const client=await connect((await pages(Number(process.env.FEEDBACK_CDP??9444)))[0]);
+const checks=[];
+const check=async(name,expression)=>{
+ const passed=!!await client.evaluate(expression);
+ checks.push({name,passed});
+ if(!passed)throw Error(name);
+};
+function mock(){
+ window.fixtureErrors=[];
+ addEventListener('error',e=>fixtureErrors.push(e.message));
+ addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
+ const bridge=new EventTarget();
+ bridge.releaseBuffer=()=>{};
+ window.chrome??={};window.chrome.webview=bridge;
+ window.isTauri=true;window.__MIJIA_CAMERA_FORCE_SOFTWARE__=true;
+ window.actions=[];window.q=s=>document.querySelector(s);
+ const leases=new Map(),events=[{state:'shared-live'},{state:'authenticated'},...[0,1].map(lensId=>({state:'media',codec:'hevc',lensId,keyframe:true,data:'RwE='}))];
+ window.disconnect=()=>events.push({state:'error',error:{kind:'videoConnection',message:'mock-only',retryable:true}});
+ let next=1,pin=true,full=false;
+ window.__TAURI_INTERNALS__={transformCallback:()=>next++,unregisterCallback:()=>{},invoke:async(cmd,args={})=>{
+  if(cmd==='plugin:event|listen')return args.handler;
+  if(cmd==='plugin:event|unlisten')return;
+  if(cmd==='camera_mini_info')return {homeId:'fixture',generation:3,sessionId:'live',lensId:0,
+    device:{did:'d',name:'客厅摄像机',model:'chuangmi.camera.046c04',online:true},
+    features:{listen:true,talk:false,ptz:false,playback:false,qualities:[{id:'sd',label:'流畅'},{id:'hd',label:'高清'}],lenses:[{id:0,label:'主镜头'},{id:1,label:'副镜头'}]},
+    quality:'sd',pinned:true,ready:false};
+  if(cmd==='camera_mini_read')return events.splice(0);
+  if(cmd==='camera_mini_retry'){
+   actions.push('retry');
+   events.push({state:'authenticated'},{state:'media',codec:'hevc',lensId:0,keyframe:true,data:'RwE='});
+   return 'new-live';
+  }
+  if(cmd==='camera_mini_ready'){actions.push('ready');events.push({state:'live-owner'});return false;}
+  if(cmd==='camera_mini_window'){
+   actions.push(args.action);
+   if(args.action==='pin')return pin=!pin;
+   if(args.action==='fullscreen')return full=!full;
+   return true;
+  }
+  if(cmd==='camera_mini_action'){
+   const op=args.operation;
+   actions.push(op.kind);
+   return {state:op.kind==='record'?(op.enabled?'recording':'recorded'):op.kind==='listen'?(op.enabled?'listening':'muted'):'confirmed'};
+  }
+  if(cmd==='camera_mini_shot'){actions.push('shot');return null;}
+  if(cmd==='camera_decode_open'){leases.set(args.id,{seq:0,ack:0});return;}
+  if(cmd==='camera_decode_ack'){const l=leases.get(args.id);if(l)l.ack=args.sequence;return;}
+  if(cmd==='camera_decode_close'){leases.delete(args.id);return;}
+  if(cmd==='camera_decode_feed'||cmd==='camera_decode_viewport')return;
+  fixtureErrors.push(cmd);throw Error(cmd);
+ }};
+ window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}};
+ setInterval(()=>{
+  for(const [id,l]of leases){
+   if(l.seq!==l.ack)continue;
+   const bytes=new Uint8Array(320*180*4),sequence=++l.seq;
+   for(let i=0;i<bytes.length;i+=4){bytes[i]=l.seq%180;bytes[i+1]=126;bytes[i+2]=172;bytes[i+3]=255;}
+   const event=new Event('sharedbufferreceived');
+   event.additionalData={kind:'mijia-software-media',id,sequence,frame:{kind:1,width:320,height:180,sourceWidth:640,sourceHeight:360,pts:sequence/15,duration:0,bytes:bytes.length,rate:0}};
+   event.getBuffer=()=>bytes.buffer;bridge.dispatchEvent(event);
+  }
+ },66);
+}
+try{
+ await client.call('Page.enable');
+ await client.call('Page.addScriptToEvaluateOnNewDocument',{source:'('+mock.toString()+')()'});
+ await client.call('Emulation.setDeviceMetricsOverride',{width:320,height:180,deviceScaleFactor:1.5,mobile:false});
+ await client.call('Page.navigate',{url:'http://127.0.0.1:1421/camera-mini.html'});
+ await until(client,"window.actions?.includes('ready')||window.fixtureErrors?.length",60);
+ await delay(280);
+ const hover=()=>client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:90,y:64});
+ await hover();await delay(450);
+ await check('first frame handoff once',"actions.filter(a=>a==='ready').length===1&&q('[data-playing=true]')");
+ await check('320 x 180 controls clear resize edges',"[...document.querySelectorAll('.monitor-tile-tools button,.mini-top button')].length===8&&[...document.querySelectorAll('.monitor-tile-tools button,.mini-top button')].every(b=>{const r=b.getBoundingClientRect();return r.width>20&&r.left>=8&&r.right<=312&&r.bottom<=172&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})");
+ await client.evaluate("q('.mini-top button').click();q('.monitor-quality-button').click()");
+ await delay(3400);
+ await check('pin and quality menu stay visible',"q('.mini-top button').ariaPressed==='false'&&!q('.monitor-quality-menu').hidden&&getComputedStyle(q('.monitor-tile-tools')).visibility==='visible'");
+ await client.evaluate("q('.monitor-quality-menu [data-quality=hd]').click();q('.camera-lens-swap').click()");
+ await delay(250);
+ await check('quality and camera lens switch',"actions.includes('quality')&&q('.mini-name').textContent.includes('副镜头')");
+ await client.evaluate("q('.monitor-tile-tools button:nth-child(2)').click()");
+ await delay(150);
+ await check('screenshot',"actions.includes('shot')");
+ await client.evaluate("q('.monitor-tile-tools button:nth-child(3)').click()");
+ await delay(3300);
+ await check('recording keeps controls visible',"actions.includes('record')&&!q('.monitor-recording-mark').hidden&&getComputedStyle(q('.monitor-tile-tools')).visibility==='visible'");
+ await client.evaluate("q('.monitor-tile-tools button:nth-child(3)').click()");
+ await delay(160);
+ await client.evaluate("q('.monitor-tile-tools button').click()");
+ await delay(180);
+ await check('fullscreen mode',"actions.includes('fullscreen')&&q('[data-wall-fullscreen]')");
+ await client.evaluate("q('.monitor-tile-tools button').click();document.activeElement.blur()");
+ await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:160,y:68});
+ await delay(3650);
+ await check('idle auto hide',"getComputedStyle(q('.monitor-tile-tools')).visibility==='hidden'&&getComputedStyle(q('.mini-top')).opacity==='0'");
+ await hover();await delay(250);
+ await client.evaluate("q('.monitor-tile-tools button:nth-child(4)').click()");
+ await until(client,"actions.includes('listen')",30);
+ await check('sound command on active viewer',"actions.includes('listen')");
+ await client.evaluate("disconnect()");
+ await until(client,"q('[data-state=error]')!==null",60);
+ await client.evaluate("q('.mini-diagnostic').click()");
+ await until(client,"!!q('.camera-diagnostic-dialog[open]')",40);
+ await check('redacted diagnostic in mini, no automatic retry',`(()=>{const d=q('.camera-diagnostic-dialog[open]'),r=d.getBoundingClientRect();
+  return d.contains(document.elementFromPoint(r.x+25,r.y+25))&&!d.textContent.includes('mock-only')&&!!JSON.parse(d.querySelector('pre').textContent)&&!actions.includes('retry')})()`);
+ await client.evaluate("q('.camera-diagnostic-dialog header button').click()");
+ await delay(100);
+ await client.evaluate("q('.monitor-state button:not(.mini-diagnostic)').click()");
+ await until(client,"!!q('[data-playing=true]')",60);
+ await check('only explicit retry, no repeated transfer',"actions.filter(a=>a==='retry').length===1&&actions.filter(a=>a==='ready').length===1");
+ await check('no unexpected IPC or errors','fixtureErrors.length===0');
+} catch(error){
+ console.error(await client.evaluate("({errors:window.fixtureErrors,actions:window.actions,body:document.body.innerText,html:document.querySelector('.monitor-tile')?.outerHTML.slice(0,550),buttons:[...document.querySelectorAll('.monitor-tile-tools button,.mini-top button')].map(b=>[b.ariaLabel,b.disabled,b.getBoundingClientRect().toJSON()])})"));
+ throw error;
+}finally{
+ client.close();await fs.writeFile(process.argv[2],JSON.stringify({checks}));
+}

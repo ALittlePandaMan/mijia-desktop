@@ -148,7 +148,10 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
   let passed=false;
   engine.isSupported=()=>false;
   try{
-   root.append(player.update(context,device));
+   let miniOpens=0;
+   root.append(player.update(context,device,{openMini:async(_c,id)=>{if(id==='fixture-stream')miniOpens++;}}));
+   const mini=stage.querySelector<HTMLButtonElement>('.device-page-header .camera-mini-open');
+   if(!mini?.disabled||mini.getAttribute('aria-label')!=='小窗模式')return false;
    if(failed){
     if(!await wait(()=>stage.dataset.videoState==='error'))return false;
     const buttons=Array.from(stage.querySelectorAll<HTMLButtonElement>('.camera-retry')).filter(b=>!b.hidden);
@@ -170,6 +173,9 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
     sendFrame(open.args,0,640,360,false,320,180);
     passed=await wait(()=>stage.dataset.videoState==='playing')&&player.videoOnly&&!player.canSwitchLiveQuality
      &&stage.querySelector<HTMLButtonElement>('[aria-label="开始录像"]')?.disabled===true;
+    if(mini.disabled)return false;
+    mini.click();
+    if(miniOpens!==1)return false;
    }
   }finally{
    player.dispose();stage.remove();engine.isSupported=supports;

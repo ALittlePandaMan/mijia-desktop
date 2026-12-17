@@ -37,6 +37,7 @@ const args = process.argv.slice(2);
 if (args.includes('--dist')) {
   assert.ok(lstatSync(join('dist', 'index.html')).isFile(), 'Missing production frontend');
   assert.ok(lstatSync(join('dist', 'widget.html')).isFile(), 'Missing production desktop cards');
+  assert.ok(lstatSync(join('dist','camera-mini.html')).isFile(), 'Missing camera mini window');
   if (source.includes('monitor.html')) {
     assert.ok(lstatSync(join('dist', 'monitor.html')).isFile(), 'Missing production monitor window');
   }

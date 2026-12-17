@@ -3619,7 +3619,9 @@ export class App {
     if(washer&&this.context&&cameraPageEligible(washer)){
       if(!this.cameraPlayer)return this.loadMediaDrawer('camera',washer);
       this.cameraPlayer.setWidgetFullscreen(this.widgetCameraFullscreen?()=>this.exitWidgetCameraFullscreen():undefined);
-      return this.withUiResourceMetadata(this.cameraPlayer.update({...this.context},washer,{takeGesture:()=>{const gesture=this.cameraOpenGesture;this.cameraOpenGesture=false;return gesture;},panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
+      return this.withUiResourceMetadata(this.cameraPlayer.update({...this.context},washer,{
+        openMini:monitorEligible(washer)?(context,sessionId,quality,listening,lensId)=>invoke<void>('open_camera_mini',{homeId:context.homeId,generation:context.generation,did:context.did,sessionId,quality,listening,lensId}):undefined,
+        takeGesture:()=>{const gesture=this.cameraOpenGesture;this.cameraOpenGesture=false;return gesture;},panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
     }
     const pinnedLayout=this.presentationRoute.choose(washer,this.panel);
     if(this.presentationRoute.changed){
