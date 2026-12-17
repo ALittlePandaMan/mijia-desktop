@@ -62,9 +62,18 @@ if(platform==='windows-x64') {
  files.push(sources);
 } else if(platform==='linux-x64') {
  machine(path.join(release,'mijia-desktop'),62,'elf');
- const appImage=one(walk(path.join(bundle,'appimage')).filter(name=>name.endsWith('.AppImage')),'AppImage'); machine(appImage,62,'elf'); copy(appImage,'.AppImage');
  const deb=one(walk(path.join(bundle,'deb')).filter(name=>name.endsWith('.deb')),'Debian package');
- if(execFileSync('dpkg-deb',['--field',deb,'Architecture'],{encoding:'utf8'}).trim()!=='amd64') throw Error('Incorrect Debian architecture.'); copy(deb,'.deb');
+ if(execFileSync('dpkg-deb',['--field',deb,'Package'],{encoding:'utf8'}).trim()!=='mijia-desktop') throw Error('Incorrect Debian package name.');
+ if(execFileSync('dpkg-deb',['--field',deb,'Architecture'],{encoding:'utf8'}).trim()!=='amd64') throw Error('Incorrect Debian architecture.');
+ copy(deb,'.deb');
+ const rpm=one(walk(path.join(bundle,'rpm')).filter(name=>name.endsWith('.rpm')),'RPM package');
+ if(!rpm.endsWith('.x86_64.rpm')) throw Error('Incorrect RPM architecture.');
+ copy(rpm,'.rpm');
+ const appImageDirectory=path.join(bundle,'appimage');
+ if(fs.existsSync(appImageDirectory)) {
+  const appImages=walk(appImageDirectory).filter(name=>name.endsWith('.AppImage'));
+  if(appImages.length) { const appImage=one(appImages,'AppImage'); machine(appImage,62,'elf'); copy(appImage,'.AppImage'); }
+ }
 } else {
  const app=one(fs.readdirSync(path.join(bundle,'macos')).filter(name=>name.endsWith('.app')),'macOS app');
  const appPath=path.join(bundle,'macos',app); machine(path.join(appPath,'Contents','MacOS','mijia-desktop'),platform==='macos-arm64'?0x0100000c:0x01000007,'macho');

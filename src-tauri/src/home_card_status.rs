@@ -751,7 +751,7 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     if item.unavailable { return None; }
     let p = &item.gate.primary;
     if urn_name(&item.gate.urn)==Some("router") && p.name=="connected-device-number"
-        && !value.as_u64().is_some_and(|v|v<=u16::MAX.into()) {return None}
+        && !value.as_u64().is_some_and(|v|v<=u64::from(u16::MAX)) {return None}
     let mut number = value.as_f64()?;
     if urn_name(&item.gate.urn)==Some("router") && number < 0. {return None}
     if !number.is_finite()
