@@ -171,6 +171,20 @@ const scrollsPastHero=`(() => {
  return scrolled && Math.abs(hero.getBoundingClientRect().top-initialHeroTop)<1;
 })()`;
 const fixture=(process.env.MIJIA_FIXTURE_ORIGIN??'http://127.0.0.1:1421')+'/scripts/settings-style-fixture.html?pluginApp';
+const openSignedOut=async(options='')=>{
+ const url=fixture+'&loggedOut&preinstalled'+options;
+ await client.call('Page.navigate',{url});
+ await wait('location.href==='+JSON.stringify(url)+'&&!!document.querySelector(".login-screen .login-action")');
+};
+const checkLoginOnly=async()=>{
+ assert.deepEqual(await assess('[...document.querySelectorAll(".login-screen :is(button,a,[role=button],[role=switch])")].map(el=>el.textContent)'),['获取登录二维码']);
+};
+const openLocalDevices=async()=>{
+ await assess('settingsFixture.openNativeSettings()');
+ await click('settings-nav-plugins');
+ await click('mchose.hub-settings');
+ await click('mchose.hub-room');
+};
 let checks=0;
 
 try{
@@ -451,27 +465,26 @@ try{
  assert.equal(await assess(pluginCalls('close')+'.length'),closedWhileHidden);
  assert(await assess('document.querySelector(".declared-peripheral-detail")===globalThis.peripheralBeforeResume'));
  checks+=5;
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled'});
- await wait('document.querySelector(".peripheral-login-rooms button")?.textContent==="设备"');
+ await openSignedOut();
  await wait(pluginCalls('read')+'.some(c=>c.args.action.deviceId==="mock-keyboard")');
- await assess('document.querySelector(".peripheral-login-rooms button").click()');
+ await checkLoginOnly();
+ await openLocalDevices();
  await wait('document.querySelector(".room-tab.active")?.textContent==="设备"&&document.querySelectorAll(".peripheral-card").length===2');
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&disabled'});
- await wait('!!document.querySelector(".login-screen")');
+ await openSignedOut('&disabled');
+ await checkLoginOnly();
  assert.equal(await assess(pluginCalls('scan')+'.length'),0);
  assert.equal(await assess(pluginCalls('read')+'.length'),0);
- checks+=4;
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&noWatcher&unplugged'});
+ checks+=6;
+ await openSignedOut('&noWatcher&unplugged');
  await wait(pluginCalls('scan')+'.length===1');
- await assess('document.querySelector(".peripheral-login-rooms button").click()');
+ await openLocalDevices();
  await wait('document.querySelectorAll(".peripheral-card").length===1');
  await assess('settingsFixture.plugKeyboard()');
  await wait('document.querySelectorAll(".peripheral-card").length===2');
  await wait(pluginCalls('read')+'.some(c=>c.args.action.deviceId==="mock-keyboard-replugged")');
  checks+=2;
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&keyboardSleeping'});
- await wait('!!document.querySelector(".peripheral-login-rooms button")');
- await assess('document.querySelector(".peripheral-login-rooms button").click()');
+ await openSignedOut('&keyboardSleeping');
+ await openLocalDevices();
  await wait(cardStatus('mock-keyboard','设备未连接'));
  assert(await assess('!!document.querySelector(\'[data-device-id="mock-keyboard"].offline\')'));
  assert(await assess(cardName('mock-keyboard','G87')));
@@ -506,9 +519,8 @@ try{
  assert(await assess(cardName('mock-keyboard','G87')));
  assert.equal(await assess(pluginCalls('write')+'.length'),0);
  checks+=12;
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&expandedModels'});
- await wait('!!document.querySelector(".peripheral-login-rooms button")');
- await assess('document.querySelector(".peripheral-login-rooms button").click()');
+ await openSignedOut('&expandedModels');
+ await openLocalDevices();
  await wait(cardName('mock-mouse','M7')+'&&'+cardName('mock-keyboard','G87 V2'));
  await click('peripheral-card-mock-keyboard');
  await wait('document.querySelector(".declared-peripheral-detail")?.dataset.model==="g87-v2-24g"');
@@ -521,9 +533,8 @@ try{
  await wait('settingsFixture.mockValues["lighting-mode"]===14');
  checks+=5;
 
- await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&bluetoothKeyboard'});
- await wait('!!document.querySelector(".peripheral-login-rooms button")');
- await assess('document.querySelector(".peripheral-login-rooms button").click()');
+ await openSignedOut('&bluetoothKeyboard');
+ await openLocalDevices();
  await wait(cardBattery('mock-keyboard','76%'));
  await click('peripheral-card-mock-keyboard');
  await wait('document.querySelector(".declared-peripheral-detail")?.dataset.model==="g87-24g"');
@@ -533,9 +544,8 @@ try{
  assert.equal(await assess(pluginCalls('write')+'.length'),0);
  checks+=4;
  for(const [option,label] of [['emptyBattery','0%'],['missingBattery','—']]){
-  await client.call('Page.navigate',{url:fixture+'&loggedOut&preinstalled&bluetoothKeyboard&'+option});
-  await wait('!!document.querySelector(".peripheral-login-rooms button")');
-  await assess('document.querySelector(".peripheral-login-rooms button").click()');
+  await openSignedOut('&bluetoothKeyboard&'+option);
+  await openLocalDevices();
   await wait(cardBattery('mock-keyboard',label));
   await click('peripheral-card-mock-keyboard');
   await wait(batteryLabel(label));

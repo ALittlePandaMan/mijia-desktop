@@ -1238,10 +1238,7 @@ export class App {
     this.syncPluginView();
     if(hadDetail||home&&home.dataset.mountScope!==this.homeMountScope()){this.render();return;}
     const content=home?.querySelector<HTMLElement>('.home-content');
-    if(!home||!content){
-      if(!this.session?.loggedIn&&this.root.querySelector('.login-screen'))this.render();
-      return;
-    }
+    if(!home||!content)return;
     this.updateRoomTabs(home);
     if(!this.deviceRoomOpen&&this.roomId==='@scenes')return;
     let grid=content.querySelector<HTMLElement>(':scope > .device-grid');
@@ -1470,8 +1467,7 @@ export class App {
 
   private renderLogin(): HTMLElement {
     return loginPage({qrState:this.loginState,qr:this.qr,error:this.loginError,
-      startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();},
-      openDevices:this.plugins.enabledPlugins.some(plugin=>plugin.manifest.devices.length)?()=>this.openDevices():undefined});
+      startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();}});
   }
 
   private async startLogin(): Promise<void> {
