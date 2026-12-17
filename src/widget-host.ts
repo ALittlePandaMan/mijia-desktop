@@ -6,9 +6,9 @@ import './theme.css';
 import './ui/home-card-motion.css';
 import './ui/widget.css';
 import {invoke} from '@tauri-apps/api/core';
-import {backgroundWork,ResourceRevisions,setVisualWorkPaused,type ResourceState} from './background-work';
+import {backgroundWork,setVisualWorkPaused,type ResourceState} from './background-work';
 import {listenResourceState} from './resource-events';
-import {HostFrames} from './host-frames';
+import {HostFrames,HostVisibility} from './host-frames';
 import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
@@ -42,7 +42,7 @@ const hintsLayer=element('div','widget-grid-hints');hintsLayer.setAttribute('ari
 let previewColorKey='';let hintKey='';const hintNodes=new Map<string,HTMLElement>();
 type WidgetHover={widgetId:string|null;controlId:number|null};
 let hover:WidgetHover={widgetId:null,controlId:null},nextControlId=0;
-const resourceRevisions=new ResourceRevisions();let resource:ResourceState={version:1,revision:0,visible:true,refreshMs:30000};
+const resource=new HostVisibility();
 let viewportTimer:ReturnType<typeof setTimeout>|undefined,viewportBusy=false,viewportKey='';
 let viewportDirty=false;
 const syncViewport=()=>{
@@ -57,6 +57,12 @@ const syncViewport=()=>{
  },70);
 };
 const lifetime=new AbortController(),signal=lifetime.signal;
+const systemTheme=matchMedia('(prefers-color-scheme: dark)');
+systemTheme.addEventListener('change',event=>{
+ const theme=event.matches?'dark':'light';
+ document.documentElement.dataset.theme=theme;
+ document.documentElement.style.colorScheme=theme;
+},{signal});
 window.addEventListener('resize',syncViewport,{signal});
 const report=(error:unknown)=>{root.setAttribute('aria-description',(error as {message?:string})?.message??'操作暂不可用');};
 const closeMenu=()=>{if(!menu)return;menu.remove();menu=undefined;void desktopWidgets.menu(null).catch(()=>{});};
@@ -79,6 +85,7 @@ class LiveCard {
    // Move-only frames use the native hit target and need no DOM measurement.
    if(this.regionBusy)this.invalidateRegions();
   }
+  if(!this.shown){this.drag.reduceMotion();this.needsRender=true;return;}
   this.syncCamera();
   this.syncHover();
   if(this.card){this.templateControls.setActive(this.shown&&this.interactive&&!this.view?.error&&cardSize(this.view?.geometry.size)==='large'&&!this.gesturing);updateCardControls(this.card,this.templateControls.presentation,(id,value)=>this.templateControls.write(id,value),this.interactive&&!this.gesturing&&!this.view?.error,this.view?.status);}
@@ -98,7 +105,32 @@ class LiveCard {
  private shown=true;private regionFrame=0;private regionKey='';private regionRetry:ReturnType<typeof setTimeout>|undefined;private regionAttempts=0;
  private dead=false;private regionBusy=false;private regionDirty=false;private regionEpoch=0;private z?:number;private contentScale?:number;
  private baseWidth=240;private width=0;private height=0;private size?:string;private resizeAnimation?:Animation;private resizeFrozen=false;
- setShown(shown:boolean):void{if(shown===this.shown)return;this.shown=shown;this.switchGroup?.setActive(shown);this.templateControls?.setActive(shown&&this.interactive);setVisualWorkPaused(this.root,!shown);this.camera?.setSuspended(!shown);if(shown)this.render();else{this.syncHover();this.reduceMotion();}}
+ private needsRender=false;
+ setShown(shown:boolean):void{
+  if(shown===this.shown)return;
+  this.shown=shown;
+  this.switchGroup.setActive(shown);
+  if(!shown){
+   this.templateControls.setActive(false);
+   this.camera?.setSuspended(true);
+   this.syncHover();
+   this.reduceMotion();
+   if(this.regionFrame){cancelAnimationFrame(this.regionFrame);this.regionFrame=0;}
+   setVisualWorkPaused(this.root,true);
+   return;
+  }
+  // Apply hidden updates once, before a camera can resume using stale access.
+  if(this.needsRender){
+   this.render();
+   if(this.card){settleCardTemplate(this.card);cancelCardMotion(this.card);}
+  }else{
+   this.templateControls.setActive(this.interactive&&!this.view?.error&&cardSize(this.view?.geometry.size)==='large'&&!this.gesturing);
+   this.camera?.setSuspended(false);
+   this.syncHover();
+  }
+  setVisualWorkPaused(this.root,false);
+  if(this.regionDirty||!this.regionKey)this.scheduleRegions();
+ }
  private press=new CardPress();private drag:WidgetDrag;private operations:PropertyOperations;private templateControls:CardControlSession;
  private switchGroup:SwitchGroupSession;
  constructor(readonly id:string){
@@ -122,7 +154,7 @@ class LiveCard {
   if(next.gesture)this.gesture('started',next.gesture.kind,next.gesture.sequence);
   else if(next.gesture===null&&this.kind)this.gesture('ended');
   const dimensionsChanged=oldWidth!==next.width||oldHeight!==next.height,sizeChanged=this.size!==size;
-  const animate=dimensionsChanged&&!!this.card&&!next.preview&&this.kind!=='move'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate=this.shown&&dimensionsChanged&&!!this.card&&!next.preview&&this.kind!=='move'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
   const from=animate?(this.resizeAnimation?this.root.getBoundingClientRect():{x:this.x,y:this.y,width:oldWidth,height:oldHeight}):undefined;
   const header=animate&&this.card?captureCardHeader(this.card):undefined;
   if(this.card&&(dimensionsChanged||sizeChanged||this.resizeFrozen))cancelCardMotion(this.card);
@@ -142,7 +174,8 @@ class LiveCard {
   if(this.card&&sizeChanged&&animate&&size==='large'&&next.view.device&&!monitorEligible(next.view.device)){
    expectCardTemplate(this.card);
   }
-  if(this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,animate);}
+  if(!this.shown&&(metricsChanged||scaleChanged))this.needsRender=true;
+  if(this.shown&&this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,animate);}
   if(header&&this.card)measureCardMotion(this.card,header)?.();
   if(from){
    const animation=this.root.animate([
@@ -158,7 +191,7 @@ class LiveCard {
   else if(metricsChanged||scaleChanged)this.scheduleRegions();
   if(this.view&&next.view.revision<=this.view.revision&&!interactiveChanged){
    this.view={...this.view,geometry:next.view.geometry};
-   this.syncCamera();this.syncHover();return;
+   if(this.shown){this.syncCamera();this.syncHover();}return;
   }
   if(next.view.device&&next.view.pending&&externalIntentSupersedes(`${hostLabel}:${this.id}`,next.view.origin,next.view.pending,this.operations.get(next.view.device.did)?.target))this.operations.cancel(next.view.device.did,false);
   const previous=this.view?.status;
@@ -171,11 +204,12 @@ class LiveCard {
   if(next.view.presentationStale)this.templateControls.unavailable();
   else if(next.view.presentation||size==='large')this.templateControls.accept(next.view.presentation??undefined);
   if(next.view.controlIntent)this.templateControls.receive(next.view.controlIntent);if(next.view.groupIntent){this.switchGroup.accept(next.view.groupIntent.card,false);this.switchGroup.receive(next.view.groupIntent);}this.render();
-  if(this.card&&(!sizeChanged||next.view.presentationStale||error))settleCardTemplate(this.card);
+  if(this.shown&&this.card&&(!sizeChanged||next.view.presentationStale||error))settleCardTemplate(this.card);
  }
  private scheduleRegions(){
-  if(this.dead||!this.shown||!this.interactive)return;
+  if(this.dead||!this.interactive)return;
   this.regionDirty=true;
+  if(!this.shown)return;
   if(this.regionFrame||this.regionBusy)return;
   this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;if(this.regionBusy)return;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
    const box=this.card.getBoundingClientRect();if(!box.width||!box.height)return;
@@ -241,7 +275,11 @@ class LiveCard {
   this.camera.setSuspended(!this.shown);
  }
  private render():void{
-  if(!this.shown)return;
+  if(this.dead)return;
+  this.needsRender=!this.shown;
+  // A drag can enter a still-idle monitor before its visibility event.
+  // Paint the mirror without waking previews, controls or hit testing.
+  if(!this.shown&&!this.gesturing)return;
   const peripheral=this.view?.peripheral;
   if(peripheral&&this.view){
    const size=cardSize(this.view.geometry.size);
@@ -300,10 +338,27 @@ function apply(next:HostFrame){
  if(next.reset){const keep=new Set(next.cards.map(c=>c.view.id));for(const[id,card]of cards)if(!keep.has(id)){card.dispose();cards.delete(id);}}
  for(const id of next.removed){cards.get(id)?.dispose();cards.delete(id);}
  if(next.reset&&!next.cards.length)closeMenu();
- for(const card of next.cards){let live=cards.get(card.view.id);if(!live){live=new LiveCard(card.view.id);cards.set(card.view.id,live);}live.setShown(!!card.gesture||!!card.preview||(resource.visible&&(resource.visibleCards?.includes(card.view.id)??true)));live.update(card);if(next.reset)live.invalidateRegions();}
+ for(const card of next.cards){let live=cards.get(card.view.id);if(!live){live=new LiveCard(card.view.id);cards.set(card.view.id,live);}live.setShown(resource.shown(card.view.id,!!card.gesture||!!card.preview));live.update(card);if(next.reset)live.invalidateRegions();}
 }
-function accept(next:HostFrame){if(disposed||!queue.push(next)||frame)return;frame=requestAnimationFrame(()=>{frame=0;const pending=queue.drain();if(pending)apply(pending);});}
-function acceptResources(state:ResourceState){if(disposed||!resourceRevisions.accept(state))return;resource=state;backgroundWork.setPaused(!state.visible);const visible=state.visibleCards&&new Set(state.visibleCards);for(const[id,card]of cards)card.setShown(card.gesturing||(state.visible&&(!visible||visible.has(id))));}
+function flushFrame(){
+ frame=0;
+ const pending=queue.drain();
+ if(pending)apply(pending);
+}
+function accept(next:HostFrame){
+ if(disposed||!queue.push(next)||frame)return;
+ frame=requestAnimationFrame(flushFrame);
+}
+function acceptResources(state:ResourceState){
+ if(disposed)return;
+ // A covered WebView can defer rAF. Consume queued changes under the old
+ // visibility before enabling a preview or starting a resize transition.
+ if(!resource.accept(state,()=>{
+  if(frame&&state.visible){cancelAnimationFrame(frame);flushFrame();}
+ }))return;
+ backgroundWork.setPaused(!state.visible);
+ for(const[id,card]of cards)card.setShown(resource.shown(id,card.gesturing));
+}
 function placeMenu(x:number,y:number){
  if(!menu)return;const rect=menu.getBoundingClientRect();menu.style.left=`${Math.max(4,Math.min(x,innerWidth-rect.width-4))}px`;menu.style.top=`${Math.max(4,Math.min(y,innerHeight-rect.height-4))}px`;
  const box=menu.getBoundingClientRect();void desktopWidgets.menu({x:box.x,y:box.y,width:box.width,height:box.height}).catch(report);

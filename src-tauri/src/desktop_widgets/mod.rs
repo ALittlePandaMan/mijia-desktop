@@ -68,7 +68,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -144,6 +144,7 @@ pub struct Widgets {
     host_scheduled: AtomicBool,
     host_requested: AtomicBool,
     host_force: AtomicBool,
+    host_checks: Mutex<HashSet<String>>,
     host_expiry_changed: tokio::sync::Notify,
     operation_versions: Mutex<HashMap<String, u64>>,
     last_topology: Mutex<String>,
@@ -202,80 +203,47 @@ impl Widgets {
                         rect.intersection(&clip).map(|r| (c.view.id.clone(), r))
                     })
                     .collect();
-                let busy = preparing
-                    || platform::candidate(label)
-                    || h.menu.is_some()
-                    || h.cards
-                        .iter()
-                        .any(|c| c.view.pending.is_some() || gestures.contains_key(&c.view.id));
-                (label.clone(), regions, busy)
+                // A pending confirmation or open menu must not keep every camera
+                // on the display playing behind an opaque window.
+                (label.clone(), regions, preparing)
             })
             .collect()
+    }
+    #[cfg(windows)]
+    pub(crate) fn check_after_unlock(&self) {
+        let labels: Vec<_> = self.hosts.lock().unwrap().iter()
+            .filter(|(_, host)| host.ready && host.has_content())
+            .map(|(label, _)| label.clone())
+            .collect();
+        if !labels.is_empty() {
+            self.host_checks.lock().unwrap().extend(labels);
+            self.schedule_hosts();
+        }
     }
     pub(crate) fn desktop_hover_target(&self) -> Option<(String, String)> {
         platform::hover_target()
     }
-    pub(crate) fn resource_changed(&self, label: &str, visible: bool) {
-        if visible {
-            if !self.has_desktop_work() {
-                return;
-            }
-            let homes: Vec<_> = self
-                .hosts
-                .lock()
-                .unwrap()
-                .get(label)
-                .map(|h| h.cards.iter().map(|c| c.view.home_id.clone()).collect())
-                .unwrap_or_default();
-            if let Ok(scope) = self.current_scope() {
-                let mut d = self.refresh_deadlines.lock().unwrap();
-                for home in homes {
-                    d.entry(format!("{scope}\n{home}")).or_default().wake();
-                }
-            }
-            self.refresh_wake.notify_one();
+    pub(crate) fn cards_exposed(&self, ids: &HashSet<String>) {
+        let Ok(scope) = self.current_scope() else { return };
+        let homes: HashSet<_> = self.store.lock().unwrap().layout.pins.values()
+            .filter(|pin| pin.scope == scope && ids.contains(&pin.id))
+            .map(|pin| pin.home_id.clone()).collect();
+        if homes.is_empty() { return; }
+        let mut deadlines = self.refresh_deadlines.lock().unwrap();
+        for home in homes {
+            deadlines.entry(format!("{scope}\n{home}")).or_default().wake();
         }
+        drop(deadlines);
+        self.refresh_wake.notify_one();
     }
-    pub(crate) fn resource_resumed(&self, label: &str) {
+
+    pub(crate) fn main_resumed(&self) {
         let resources = self.app.state::<Arc<crate::resources::Resources>>();
-        if !resources.visible(label) {
-            return;
-        }
-        resources.mark_ready(label);
-        // A state event emitted while WebView2 was suspended may never reach JS.
-        // Replay after Resume, before sending the current card snapshot.
-        let _ = self
-            .app
-            .emit_to(label, "desktop-resource-state", resources.state(label));
-        if label == "main" {
-            for view in self.views.lock().unwrap().values() {
-                let _ = self.app.emit_to("main", "desktop-widget-state", view);
-            }
-            return;
-        }
-        let host = {
-            let mut hosts = self.hosts.lock().unwrap();
-            hosts.get_mut(label).map(|h| {
-                h.dirty = true;
-                h.clone()
-            })
-        };
-        if let (Some(h), Some(window)) = (host, self.app.get_webview_window(label)) {
-            self.register_host_targets(&window, &h);
-        }
-        self.schedule_hosts();
-        // The started event may have been queued while WebView2 was suspended.
-        // Replay presentation state only; never restart a device operation.
-        let active: Vec<_> = self
-            .gestures
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, drag)| drag.owner == label)
-            .map(|(id, d)| (id.clone(), "move", platform::gesture_sequence(&d.native)))
-            .collect();
-        for (id, kind, sequence) in active {
-            let _=self.app.emit_to(label,"desktop-widget-gesture",serde_json::json!({"widgetId":id,"phase":"started","kind":kind,"sequence":sequence}));
+        if !resources.visible("main") { return; }
+        // Only the main WebView can miss events during controller suspension.
+        let _ = self.app.emit_to("main", "desktop-resource-state", resources.state("main"));
+        for view in self.views.lock().unwrap().values() {
+            let _ = self.app.emit_to("main", "desktop-widget-state", view);
         }
     }
     async fn refresh_due(&self) {
@@ -326,6 +294,7 @@ impl Widgets {
             host_scheduled: AtomicBool::new(false),
             host_requested: AtomicBool::new(false),
             host_force: AtomicBool::new(true),
+            host_checks: Mutex::new(HashSet::new()),
             host_expiry_changed: tokio::sync::Notify::new(),
             operation_versions: Mutex::new(HashMap::new()),
             last_topology: Mutex::new(String::new()),
@@ -409,9 +378,18 @@ impl Widgets {
         });
         widgets.wake();
         let restore = Arc::downgrade(&widgets);
-        app.listen("wallpaper://reattached", move |_| {
+        app.listen("wallpaper://reattached", move |event| {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Reattached { window_label: String }
+            let Ok(payload) = serde_json::from_str::<Reattached>(event.payload()) else { return };
             if let Some(w) = restore.upgrade() {
-                w.restore_geometry();
+                // The plugin has already called SetParent. Only verify this host.
+                if w.owns_host(&payload.window_label)
+                    && w.host_checks.lock().unwrap().insert(payload.window_label)
+                {
+                    w.schedule_hosts();
+                }
             }
         });
         Ok(())
@@ -976,7 +954,7 @@ impl Widgets {
             flights: &self.refresh_flights,
         };
         let resources=self.app.state::<Arc<crate::resources::Resources>>();
-        let (peripherals, pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
+        let (peripherals, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
             .filter(|pin| pin.home_id == home && resources.card_visible(&pin.id))
             .partition(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX));
         if !peripherals.is_empty() && self.check_scope(scope).await.is_ok() {
@@ -984,6 +962,7 @@ impl Widgets {
             let mut pending = peripherals.into_iter().peekable();
             let read = |pin: Option<Pin>| async {
                 let pin = pin?;
+                if !resources.card_visible(&pin.id) { return None; }
                 let card = Box::pin(host.read_peripheral_card(&pin.did)).await;
                 Some((pin, card))
             };
@@ -1029,21 +1008,29 @@ impl Widgets {
                 let context = self.context(scope, home).await?;
                 let devices = context.context_devices().await?;
                 let (_, generation) = context.context_identity().await?;
+                pins.retain(|pin| resources.card_visible(&pin.id));
+                if pins.is_empty() { return Ok(None); }
                 let ids: Vec<_> = pins.iter().map(|p| p.did.clone()).collect();
                 let report = context.home_cards_for(home, generation, &ids).await?;
-                let resources=self.app.state::<Arc<crate::resources::Resources>>();
-                let large_ids=pins.iter().filter(|p|p.geometry.size==crate::preferences::CardSize::Large && resources.card_visible(&p.id)).map(|p|p.did.clone()).collect();
+                let large_ids: Vec<_> = pins.iter().filter(|p| p.geometry.size == crate::preferences::CardSize::Large
+                    && resources.card_visible(&p.id)).map(|p|p.did.clone()).collect();
                 let mut report=report;
-                report.presentations=match context.home_card_presentations(home.into(),generation,large_ids).await {
-                    Ok(updates) => updates,
-                    Err(error) if !matches!(error.kind.as_str(), "authExpired" | "staleContext") => vec![],
-                    Err(error) => return Err(error),
-                };
+                if !large_ids.is_empty() {
+                    report.presentations = match context.home_card_presentations(home.into(),generation,large_ids).await {
+                        Ok(updates) => updates,
+                        Err(error) if !matches!(error.kind.as_str(), "authExpired" | "staleContext") => vec![],
+                        Err(error) => return Err(error),
+                    };
+                }
                 self.check_scope(scope).await?;
-                Ok::<_, AppError>((devices, report))
+                Ok::<_, AppError>(Some((devices, report)))
             })
             .await;
         self.sample(trace.result("refresh", None));
+        let result = match result.transpose() {
+            Some(result) => result,
+            None => return, // Covered while resolving the household. No read took place.
+        };
         {
             let now = self.started.elapsed().as_millis() as u64;
             let mut deadlines = self.refresh_deadlines.lock().unwrap();
@@ -1454,13 +1441,18 @@ pub async fn desktop_widget_viewport(
     }
     if (css_width - viewport.width).abs() <= 1.25 {
         let host = w.hosts.lock().unwrap().get_mut(window.label()).and_then(|host| {
-            if !revision.is_some_and(|revision| (host.paint_revision..=host.revision).contains(&revision)) { return None; }
-            host.ready = true;
+            if !host.accept_paint(revision) { return None; }
             Some(host.clone())
         });
-        if let Some(host) = host.filter(|h| h.ready && h.has_content()) {
-            platform::show(&window)?;
+        if let Some(host) = host.filter(|h| h.has_content()) {
+            if let Err(error) = platform::show(&window) {
+                if let Some(current) = w.hosts.lock().unwrap().get_mut(window.label()) {
+                    current.ready = false;
+                }
+                return Err(error);
+            }
             w.register_host_targets(&window, &host);
+            app.state::<Arc<crate::resources::Resources>>().wake_hint();
         }
     }
     Ok(viewport)

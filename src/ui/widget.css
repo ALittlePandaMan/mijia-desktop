@@ -2,6 +2,7 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 .desktop-widget-document body{display:block;user-select:none;}
 .widget-placement{position:absolute;left:0;top:0;contain:layout style;min-width:0;min-height:0}
 .widget-placement.widget-mirror{pointer-events:none}
+.widget-placement[data-resource-paused=true] *{animation-play-state:paused!important;transition:none!important}
 .desktop-widget-document .device-card{width:100%;height:100%;max-height:none;aspect-ratio:5/4;cursor:default;}
 .desktop-widget-document .device-card-open{cursor:pointer;}
 .desktop-widget-document .device-select-indicator{display:none;}

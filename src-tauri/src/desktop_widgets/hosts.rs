@@ -58,7 +58,6 @@ pub struct Host {
     pub cards: Vec<CardPlacement>,
     pub revision: u64,
     pub menu: Option<PixelRect>,
-    pub dirty: bool,
     pub ready: bool,
     pub(super) paint_revision: u64,
     pub hints: Vec<GridHint>,
@@ -129,6 +128,14 @@ fn host_retention(enabled: bool, content: bool, interacting: bool, idle_until: O
 }
 
 impl Host {
+    pub(super) fn accept_paint(&mut self, revision: Option<u64>) -> bool {
+        if self.ready || !revision.is_some_and(|r| (self.paint_revision..=self.revision).contains(&r)) {
+            return false;
+        }
+        self.ready = true;
+        true
+    }
+
     pub(super) fn has_content(&self) -> bool { !self.cards.is_empty() || !self.hints.is_empty() }
 }
 
@@ -198,6 +205,7 @@ impl Widgets {
     pub(super) async fn sync_hosts(&self) -> Result<()> {
         let _flight = self.host_flight.lock().await;
         let force = self.host_force.swap(false, Ordering::AcqRel);
+        let host_checks = std::mem::take(&mut *self.host_checks.lock().unwrap());
         if self.stopped.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -450,7 +458,6 @@ impl Widgets {
                 menu: if cards.is_empty() { None } else { previous.as_ref().and_then(|p| p.menu) },
                 cards,
                 revision,
-                dirty: previous.as_ref().is_some_and(|p| p.dirty),
                 ready: !needs_paint && previous.as_ref().is_some_and(|h| h.ready),
                 paint_revision: if needs_paint { revision } else { previous.as_ref().unwrap().paint_revision },
                 idle_until,
@@ -476,21 +483,32 @@ impl Widgets {
                 self.zooms.lock().unwrap().insert(name.clone(), 1.);
                 window
             };
-            if is_new || force || previous.as_ref().is_none_or(|h| h.bounds != bounds) {
-                if let Err(e) = platform::apply_host(&window, &bounds).and_then(|_| {
+            let check_host = host_checks.contains(&name);
+            let bounds_changed = previous.as_ref().is_none_or(|h| h.bounds != bounds);
+            if is_new || force || check_host || bounds_changed || viewport_changed {
+                let result = async {
+                    platform::apply_host(&window, &bounds)?;
+                    #[cfg(windows)]
+                    platform::ensure_transparent(&window).await?;
                     if host.ready || !has_content {
-                        platform::show(&window)
+                        platform::show(&window)?;
                     } else {
                         platform::hide(&window);
-                        Ok(())
                     }
-                }) {
-                    self.release_host(&name);
-                    return Err(e);
+                    Ok::<_, AppError>(())
+                }.await;
+                if let Err(e) = result {
+                    // WorkerW may still be changing at unlock. A verification
+                    // alone must not tear down a painted host or drop deltas.
+                    if !check_host || is_new || bounds_changed || viewport_changed || content_changed {
+                        self.release_host(&name);
+                        return Err(e);
+                    }
                 }
             }
             if is_new
-                || force
+                || check_host
+                || viewport_changed
                 || content_changed
                 || previous.as_ref().is_none_or(|h| {
                     h.bounds != bounds
@@ -508,10 +526,9 @@ impl Widgets {
                 self.register_host_targets(&window, &host);
             }
             if is_new
-                || host.dirty
                 || revision != previous.as_ref().map(|h| h.revision).unwrap_or(0)
             {
-                let reset = is_new || previous.is_none() || host.dirty || content_changed;
+                let reset = is_new || previous.is_none() || content_changed;
                 let _ = self.app.emit_to(
                     &name,
                     "desktop-widget-host-state",
@@ -524,9 +541,6 @@ impl Widgets {
                         hints,
                     },
                 );
-                if let Some(host) = self.hosts.lock().unwrap().get_mut(&name) {
-                    host.dirty = false;
-                }
             }
         }
         if self.gestures.lock().unwrap().is_empty() && self.previews.lock().unwrap().active() {
@@ -580,8 +594,9 @@ impl Widgets {
             .with_environment(webview.environment())
             .title("米家桌面卡片")
             .inner_size(viewport.width.max(1.), viewport.height.max(1.))
+            // Wry supplies transparent controller options. Leave the HWND
+            // brush unset: Tao's WM_ERASEBKGND uses RGB and ignores alpha.
             .transparent(true)
-            .background_color(tauri::webview::Color(0, 0, 0, 0))
             .decorations(false)
             .shadow(false)
             .resizable(false)
@@ -610,8 +625,8 @@ impl Widgets {
             platform::set_targets(window, vec![]);
             return;
         }
-        // Hit testing must survive controller suspension. Native desktop/icon
-        // checks decide whether input is allowed; a sleeping page cannot wake itself.
+        // Keep these targets across occlusion. The native desktop and icon
+        // checks still decide whether a particular hit is allowed.
         let mut targets: Vec<_> = host
             .cards
             .iter()
@@ -673,6 +688,29 @@ fn same_card(a: &CardPlacement, b: &CardPlacement) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_current_paint_makes_a_host_ready() {
+        let bounds = PixelRect { x: -10., y: 2., width: 800., height: 600. };
+        let mut host = Host {
+            bounds,
+            viewport: Viewport {
+                monitor: "one".into(), width: 800., height: 600., scale: 1., clip: bounds,
+            },
+            cards: vec![], menu: None, hints: vec![], idle_until: None,
+            ready: false, revision: 8, paint_revision: 6,
+        };
+        for stale in [None, Some(5), Some(9)] {
+            assert!(!host.accept_paint(stale));
+        }
+        assert!(host.accept_paint(Some(7)));
+        assert!(!host.accept_paint(Some(8)));
+        host.paint_revision = 10;
+        host.revision = 10;
+        host.ready = false;
+        assert!(!host.accept_paint(Some(8)));
+        assert!(host.accept_paint(Some(10)));
+    }
 
     #[test]
     fn empty_host_deadline_waits_for_interaction_and_is_cleared_by_new_content() {
