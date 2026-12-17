@@ -70,6 +70,9 @@ try{
  await client.call('Page.addScriptToEvaluateOnNewDocument',{source:'('+mock.toString()+')()'});
  await client.call('Emulation.setDeviceMetricsOverride',{width:320,height:180,deviceScaleFactor:1.5,mobile:false});
  await client.call('Page.navigate',{url:'http://127.0.0.1:1421/camera-mini.html'});
+ // Cold Vite transforms can outlast playback startup during a concurrent Rust build.
+ // Start the frame deadline only after the production entry has mounted.
+ await until(client,"!!document.querySelector('.mini-top')||window.fixtureErrors?.length||window.actions?.includes('close')");
  await until(client,"window.actions?.includes('ready')||window.fixtureErrors?.length",60);
  await delay(280);
  const hover=()=>client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:90,y:64});
