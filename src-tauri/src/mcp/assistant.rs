@@ -164,7 +164,7 @@ impl Engine {
                 &scope,
                 &request.request_id,
                 None,
-                5000u64.saturating_sub(requested_at.elapsed().as_millis() as u64),
+                core::executor::MAX_WAIT_MS.saturating_sub(requested_at.elapsed().as_millis() as u64),
             )
             .await?;
         self.assistant_response(&record, &json!({}))
@@ -298,7 +298,7 @@ impl Engine {
                 &scope,
                 id,
                 args["afterRevision"].as_u64(),
-                args["waitMs"].as_u64().unwrap_or(0),
+                core::executor::lookup_wait_ms(&args),
             )
             .await?;
         self.assistant_response(&record, &args)

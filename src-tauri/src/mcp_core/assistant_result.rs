@@ -78,12 +78,15 @@ pub fn render(record: &Record, args: &Value) -> Result<CallToolResult> {
             "revision":record.revision, "source":"cloudAssistantUntrusted",
             "outcome":base["outcome"], "requestSubmitted":task.request_submitted,
             "remoteReportedSuccess":base["remoteReportedSuccess"], "verification":"notPerformed",
-            "retryWrite":false, "retryAfterMs":base["retryAfterMs"], "detailsAvailable":true,
+            "next":"pageIfNeeded", "detailsAvailable":true, "retryWrite":false, "retryAfterMs":base["retryAfterMs"],
             "truncated":false, "reply":"", "devices":[]
         });
         if let Some(error) = &task.error { value["error"] = json!(error); }
         if let Some(remote) = &task.remote {
             value["reply"] = json!(remote.reply);
+            if remote.reply.trim().is_empty() && remote.devices.is_empty() && !remote.artifacts.is_empty() {
+                value["truncated"] = json!(true);
+            }
             if !fits(&value) {
                 value["truncated"] = json!(true);
                 let chars: Vec<char> = remote.reply.chars().collect();
@@ -104,6 +107,12 @@ pub fn render(record: &Record, args: &Value) -> Result<CallToolResult> {
                     break;
                 }
             }
+        }
+        // Only task state controls polling. A cloud success is still hardware-unconfirmed.
+        if record.task_status == "running" {
+            value["next"] = json!("poll");
+        } else if value["truncated"] != true {
+            value["next"] = json!("stop");
         }
         if !fits(&value) { return Err(AppError::new("responseBudget", "助手结果超过摘要预算，请读取详情。", false)); }
         encoded(value)

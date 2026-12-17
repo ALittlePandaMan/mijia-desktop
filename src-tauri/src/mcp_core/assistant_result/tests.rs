@@ -46,6 +46,7 @@ fn everyday_answers_are_direct_without_changing_evidence_or_the_journal() {
         assert_eq!(value["retryWrite"],false);
         assert_eq!(value["source"],"cloudAssistantUntrusted");
         assert_eq!(value["truncated"],false);
+        assert_eq!(value["next"],"stop");
         for key in ["routeRequested","routeUsed","phase","elapsedMs","code","recovery","attempts"] { assert!(value.get(key).is_none(),"{key}"); }
         assert_eq!(serde_json::to_value(&record).unwrap(),before);
     }
@@ -57,15 +58,35 @@ fn refusals_old_target_reports_and_unknown_submissions_stay_distinct() {
     let remote=record.assistant.as_mut().unwrap().remote.as_mut().unwrap();
     remote.outcome="failed".into();remote.remote_reported_success=false;remote.business_code=Some(-1);
     assert_eq!(payload(&record,json!({}))["outcome"],"failed");
+    assert_eq!(payload(&record,json!({}))["next"],"stop");
     assert_eq!(payload(&record,json!({}))["reply"],"设备已经关啦。");
     let task=record.assistant.as_mut().unwrap();task.remote=None;task.error=Some("assistantTimeout".into());task.request_submitted=None;
     record.task_status="interrupted".into();
     let value=payload(&record,json!({}));assert_eq!(value["outcome"],"unknown");assert!(value["requestSubmitted"].is_null());assert_eq!(value["retryWrite"],false);
+    assert_eq!(value["next"],"stop");
     record.task_status="running".into();record.assistant.as_mut().unwrap().error=None;
     let value=payload(&record,json!({}));assert_eq!(value["outcome"],"pending");assert_eq!(value["retryAfterMs"],1000);
+    assert_eq!(value["next"],"poll");
     record.task_status="failed".into();let task=record.assistant.as_mut().unwrap();task.request_attempted=false;task.error=Some("assistantAuthorizationRequired".into());
     assert_eq!(render(&record,&json!({})).unwrap().is_error,Some(true));
     assert_eq!(payload(&record,json!({}))["outcome"],"failed");
+}
+
+#[test]
+fn no_followup_for_empty_answers_or_failures_and_artifacts_are_available_on_demand() {
+    let mut record = fixture("");
+    assert_eq!(payload(&record, json!({}))["next"], "stop");
+    let remote = record.assistant.as_mut().unwrap().remote.as_mut().unwrap();
+    remote.artifacts.push(json!({"source":"cloudAssistantUntrusted","name":"模拟场景"}));
+    assert_eq!(payload(&record, json!({}))["next"], "pageIfNeeded");
+    let details = payload(&record, json!({"details":true}));
+    assert_eq!(details["items"][1]["name"], "模拟场景");
+    let error = response::error("miot_ask_assistant", AppError::new("directoryUnavailable","mock",true));
+    let value = error.structured_content.unwrap();
+    assert_eq!(value["next"], "stop");
+    assert_eq!(value["retryable"], false);
+    assert_eq!(value["retryWrite"], false);
+    assert!(value.get("guideResource").is_none());
 }
 
 #[test]
@@ -75,6 +96,7 @@ fn long_unicode_answers_are_bounded_and_full_details_reconstruct_without_resubmi
     // The protocol's answer bound applies before this projection.
     let original=record.assistant.as_ref().unwrap().remote.as_ref().unwrap().reply.clone();
     let value=payload(&record,json!({}));assert_eq!(value["truncated"],true);
+    assert_eq!(value["next"],"pageIfNeeded");
     assert!(original.starts_with(value["reply"].as_str().unwrap()));
     let mut args=json!({"details":true});let mut restored=String::new();let mut pages=0;
     loop {

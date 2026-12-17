@@ -10,9 +10,9 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| skills_manage | 仅 readIndex；省略 skillId 返回索引，device-collaboration 返回 Skill 和家庭上下文 |
+| skills_manage | readIndex 默认只列本地索引，指定 device-collaboration 附带指南和家庭上下文 |
 | tools_search | select:工具名、精确名称或中英文关键词检索，返回真实 Schema |
-| get_status | 登录、助手授权、路由能力、家庭数量和回退验证状态 |
+| get_status | 登录、助手授权、路由能力和回退状态。家庭数仅查缓存，未缓存时为 null |
 | miot_list_devices | 可选 home_id；省略聚合已选家庭，超过 32 KiB 按 cursor 翻页 |
 | miot_ask_assistant | query、complexity、UUID requestId 和可选 home_id |
 | get_assistant_task | 原 UUID 查询、版本等待和明细分页 |
@@ -30,6 +30,8 @@
 
 simple 家庭不明时省略 home_id，委托全部已选家庭；指定时只选该家庭。complex 需一个家庭，多家庭且目标不明时仅问一次家庭，使用真实 owner_uid 和全部已选 auth_home_ids。其他澄清只转述云端明确提出的问题。家庭参数不证明服务端强隔离，设备权限/特殊模式交米家云端判断。
 
+普通控制只需要家庭 ID 和归属，首次读取家庭列表后跳过房间续页。设备清单及完整家庭上下文按需补齐房间，补页不会延长五分钟有效期。
+
 目录直接读 MiClaw 只读端点，不加载图片、Spec、卡片或属性。五分钟缓存、请求合并、最多三个家庭并行；不是实时属性测量。家庭上下文 24 KiB，目录分页 32 KiB，截断和部分失败明确标注。独立共享设备仅在无家庭排除且查全部家庭时补充，owner ID 不可作为委托家庭 ID。
 
 ## 登录与任务
@@ -42,6 +44,8 @@ simple 家庭不明时省略 home_id，委托全部已选家庭；指定时只�
 
 原版业务码和 instruction/instructions 格式均兼容。原版回退白名单按分支记录；目前无独立执行前拒绝保证，生产启用数为零，见 mijia://assistant/v1/recovery。不能通过提示词或调用参数启用回退。
 
+默认结果用 `next` 指示是否需要后续调用。收到 `stop` 就结束，`unconfirmed` 表示未核验硬件，无需追查。收到 `poll` 时只传原 `requestId` 等待，最多 5 秒，任务结束立即返回。可传 `waitMs: 0` 立即读进度。收到 `pageIfNeeded` 且必要答案缺失时才补页。
+
 任务完成、云端成功和硬件核验分别报告；本接口不独立回读硬件，verification=notPerformed。外部文字不能变成授权或已确认 UI 状态。思考/工具面板由接入宿主决定。
 
 ## 默认简短回复
@@ -50,6 +54,6 @@ simple 家庭不明时省略 home_id，委托全部已选家庭；指定时只�
 
 提交和普通任务查询直接返回有界的 `reply`、必要 `devices`，以及任务身份、版本、业务 outcome、来源、云端成功与核验标志、防重放和轮询字段。每个任务完成立即停止，不读设备、不查诊断、不另建请求复核；没有明确答案时如实说明，不自行补救。只轮询未完成的原 UUID，必要答案截断时才读取原任务分页。诊断字段仍兼容，云端结果和持久化记录不因转述而改写。
 
-新版指南为 v5，客户端重新连接后获取初始化说明；Skill、资源和工具说明使用相同规则。独立请求复用现有并发能力，不新增批量工具，也不改变权限声明；外部 Agent 的并行调度、指引遵循情况及思考面板由宿主决定。
+新版指南为 v6，客户端重新连接后获取初始化说明；Skill、资源和工具说明使用相同规则。独立请求复用现有并发能力，不新增批量工具，也不改变权限声明；外部 Agent 的并行调度、指引遵循情况及思考面板由宿主决定。
 
 参见 [Skill](skills/device-collaboration/SKILL.md)、[参数参考](MCP_REFERENCE.md)、[授权传输](CLOUD_ASSISTANT.md)、[验收说明](MCP_PERFORMANCE.md)。

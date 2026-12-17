@@ -17,6 +17,41 @@ fn store(name: &str) -> (PathBuf, Arc<Journal>, super::super::journal::Record) {
 }
 fn answer() -> protocol::Event { protocol::event("ANSWER", json!({"delta":"synthetic progress"})).unwrap() }
 
+#[tokio::test]
+async fn bare_task_lookup_waits_through_progress_and_returns_on_completion() {
+    use crate::mcp_core::executor::{lookup_wait_ms, Executor, MAX_WAIT_MS};
+    let (root, journal, record) = store("wait");
+    let executor = Executor::new(journal.clone());
+    let (scope, id) = (&record.scope, &record.request_id);
+    let default_wait = lookup_wait_ms(&json!({"requestId":id}));
+    assert_eq!(default_wait, MAX_WAIT_MS);
+    assert_eq!(lookup_wait_ms(&json!({"waitMs":0})), 0);
+    assert_eq!(lookup_wait_ms(&json!({"details":true})), 0);
+    assert_eq!(lookup_wait_ms(&json!({"cursor":"mock"})), 0);
+    assert_eq!(lookup_wait_ms(&json!({"waitMs":130})), 130);
+    assert_eq!(lookup_wait_ms(&json!({"waitMs":9000})), MAX_WAIT_MS);
+    {
+        let wait = executor.wait(scope, id, None, default_wait);
+        tokio::pin!(wait);
+        let short = std::time::Duration::from_millis(15);
+        assert!(tokio::time::timeout(short, &mut wait).await.is_err());
+        journal.assistant(scope, id, record.assistant.clone().unwrap()).unwrap();
+        executor.changed.notify_waiters();
+        assert!(tokio::time::timeout(short, &mut wait).await.is_err());
+        let progress = executor.wait(scope, id, Some(record.revision), default_wait).await.unwrap();
+        assert!(progress.revision > record.revision);
+        journal.end(scope, id, "completed", None).unwrap();
+        executor.changed.notify_waiters();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await.unwrap().unwrap();
+        assert_eq!(done.task_status, "completed");
+    }
+    drop(executor);
+    drop(journal);
+    std::fs::remove_file(root.join("requests.jsonl")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 #[test]
 fn duplicate_bounded_progress_does_not_write_but_phase_and_submit_boundaries_do() {
     let (root, journal, record) = store("coalesce");

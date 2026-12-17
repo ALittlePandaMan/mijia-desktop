@@ -4,6 +4,7 @@ pub mod transport;
 use crate::{
     app_settings::Store,
     error::{AppError, Result},
+    mcp_core::directory::HomeView,
     models::Home,
     state::AppState,
 };
@@ -85,32 +86,36 @@ impl Engine {
         }
         self.directory.clear().await;
     }
-    async fn catalog_homes(&self) -> Result<(Vec<crate::mcp_core::directory::CatalogHome>,u64)> {
+    async fn catalog_homes(&self, view: HomeView) -> Result<(Vec<crate::mcp_core::directory::CatalogHome>,u64)> {
         let scope=self.scope().await?;
         let (cloud,_)=self.app.state::<AppState>().assistant_identity().await?;
-        let result=match self.directory.homes(&cloud.credentials).await {
+        let result=match self.directory.catalog(&cloud.credentials,view).await {
             Ok(v)=>v,
             Err(e) if matches!(e.kind.as_str(),"authExpired"|"assistantAuthorizationRequired")=>{
                 self.app.state::<AppState>().refresh_mijia_session().await?;
                 let (fresh,_)=self.app.state::<AppState>().assistant_identity().await?;
-                self.directory.homes(&fresh.credentials).await?
+                self.directory.catalog(&fresh.credentials,view).await?
             },Err(e)=>return Err(e),
         };
         if self.scope().await? != scope {return Err(AppError::stale());}
         Ok(result)
     }
     async fn homes(&self) -> Result<Vec<Home>> {
-        Ok(self.catalog_homes().await?.0.into_iter().map(|h|h.home).collect())
+        Ok(self.catalog_homes(HomeView::Delegation).await?.0.into_iter().map(|h|h.home).collect())
     }
     async fn home_context(&self) -> Result<Value> {
         let scope=self.scope().await?;
-        let (homes,updated)=self.catalog_homes().await?;
+        let (homes,updated)=self.catalog_homes(HomeView::Inventory).await?;
         let homes=homes.into_iter().filter(|h|self.settings.home_selected(&scope,&h.home.id)).map(|h|h.home).collect::<Vec<_>>();
         if self.scope().await? != scope {return Err(AppError::stale());}
         Ok(crate::mcp_core::directory::context(&homes,updated))
     }
     async fn skill_index(&self,args:&Value)->Result<CallToolResult>{
         let mut value=crate::mcp_core::guide::skill_index(args["skillId"].as_str())?;
+        // Enumerating skills is local. Only an explicit Skill read includes room context.
+        if args.get("skillId").is_none() {
+            return crate::mcp_core::response::bounded(value,4096);
+        }
         value["homeContext"]=match tokio::time::timeout(Duration::from_secs(4),self.home_context()).await {
             Ok(Ok(v))=>v,
             Ok(Err(e))=>json!({"available":false,"reason":e.kind,"source":"accountUntrusted","homes":[],"truncated":false}),
@@ -169,7 +174,7 @@ impl Engine {
     }
     async fn list_devices(&self,args:Value)->Result<CallToolResult>{
         let scope=self.scope().await?;
-        let (all,updated)=self.catalog_homes().await?;
+        let (all,updated)=self.catalog_homes(HomeView::Inventory).await?;
         let homes=all.into_iter().filter(|h|self.settings.home_selected(&scope,&h.home.id)).collect::<Vec<_>>();
         let selected=args["home_id"].as_str();
         if selected.is_some_and(|id|!homes.iter().any(|h|h.home.id==id)){return Err(AppError::new("homeDenied","该家庭未勾选或不可访问。",false));}
@@ -202,10 +207,14 @@ impl Engine {
                 let mut fallback=crate::cloud_assistant::fallback::status();
                 fallback.as_object_mut().unwrap().remove("rules");
                 fallback["resourceUri"]=json!("mijia://assistant/v1/recovery");
-                let count = if session.logged_in {
-                    tokio::time::timeout(Duration::from_secs(4),self.selected_homes()).await.ok().and_then(|v|v.ok()).map(|h| h.len())
-                } else {
-                    None
+                // A cold directory is unknown, not an empty selection. Status never warms it.
+                let count = match scope.as_deref() {
+                    Some(account) => {
+                        let (cloud, _) = state.assistant_identity().await?;
+                        self.directory.cached_home_ids(&cloud.credentials).await.map(|ids|
+                            ids.iter().filter(|id| self.settings.home_selected(account,id)).count())
+                    }
+                    None => None,
                 };
                 crate::mcp_core::response::bounded(
                     json!({"version":env!("CARGO_PKG_VERSION"),"loggedIn":session.logged_in,"transport":"streamable-http","selectedHomeCount":count,"scopeMode":"householdDelegation","serverEnforcedScope":"unverified","assistant":assistant,"taskJournalReady":self.executor.is_ok(),"fallback":fallback,"skillVersion":crate::mcp_core::guide::revision(),"homeContextResource":crate::mcp_core::directory::CONTEXT_URI}),

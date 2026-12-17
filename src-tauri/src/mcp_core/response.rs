@@ -147,6 +147,19 @@ pub fn offset(token: Option<&str>, scope: &str, revision: &str) -> Result<usize>
     }
 }
 
-pub fn error(_name:&str,error:AppError)->CallToolResult{
- let mut result=bounded(serde_json::json!({"kind":error.kind,"message":error.message.chars().take(128).collect::<String>(),"retryable":error.retryable,"retryWrite":false,"guideResource":super::guide::assistant_skill_uri()}),4096).expect("fixed error");result.is_error=Some(true);result
+pub fn error(name: &str, error: AppError) -> CallToolResult {
+    let mut value = serde_json::json!({
+        "kind":error.kind, "message":error.message.chars().take(128).collect::<String>(),
+        "retryable":error.retryable, "retryWrite":false
+    });
+    if name == "miot_ask_assistant" {
+        value["next"] = serde_json::json!("stop");
+        value["retryable"] = serde_json::json!(false);
+    }
+    if error.kind == "invalidInput" {
+        value["guideResource"] = serde_json::json!(super::guide::assistant_skill_uri());
+    }
+    let mut result = bounded(value,4096).expect("fixed error");
+    result.is_error = Some(true);
+    result
 }
