@@ -169,6 +169,28 @@ async function wall(){
  await pen('down',center);await pen('up',center);await pen('down',center);await pen('up',center);
  await check('pen double after cancellation','!document.querySelector("[data-camera-zoomed],[data-tools-active]")&&log.full===1');
 }
+async function mouseAndKeys(){
+ // Switch back to mouse input immediately after a touchscreen gesture.
+ await ev('touchFixture.wall()');await delay(200);
+ const p=await hit('.monitor-tile');
+ const mouse=(type,extra={})=>c.call('Input.dispatchMouseEvent',{type,...p,...extra});
+ await mouse('mouseMoved');await delay(80);
+ await check('mouse hover after touch','!!document.querySelector("[data-tools-active]")&&!document.documentElement.hasAttribute("data-direct-input")');
+ for(const clickCount of [1,2]){
+  await mouse('mousePressed',{button:'left',buttons:1,clickCount});
+  await mouse('mouseReleased',{button:'left',buttons:0,clickCount});
+ }
+ await check('mouse double still opens detail','log.opens===2&&log.full===1');
+ // Leave the monitor before unmount so the stationary pointer cannot
+ // cause an incidental pointerenter on the next theme's monitor.
+ await mouse('mouseMoved',{x:3,y:3});
+ await ev('touchFixture.home()');
+ const tab=await hit('.room-tab:nth-child(2)');
+ await c.call('Input.dispatchMouseEvent',{type:'mouseWheel',...tab,deltaX:0,deltaY:125});
+ await until(c,'document.querySelector(".room-tabs").scrollLeft>0',10);
+ await ev(`document.querySelector('.room-tab:nth-child(2)').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,altKey:true,key:'ArrowRight'}))`);
+ await check('wheel and Alt+Arrow room sorting','log.roomSorts===2&&document.querySelector(".room-tab:nth-child(3)").dataset.roomId==="1"');
+}
 async function mapAndReplay(){
  await ev('touchFixture.map()');
  const p=await hit('.vacuum-map');
@@ -207,14 +229,14 @@ async function mapAndReplay(){
 try{
  await c.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
  await c.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/touch-fixture.html'});
- await until(c,'!!window.touchFixture',35);
+ await until(c,'!!window.touchFixture');
  for(const [width,height] of [[1280,800],[912,1368],[768,1024]]){
   await c.call('Emulation.setDeviceMetricsOverride',{width,height,mobile:false,deviceScaleFactor:1});
   for(const theme of ['light','dark']){
    viewport=width+'x'+height+' '+theme;
    await ev(`document.documentElement.dataset.theme='${theme}';window.log=touchFixture.log;
      for(const k in log)if(typeof log[k]==='number')log[k]=0;`);
-   await home();await lockedScene();await preview();await lights();await wall();await mapAndReplay();
+   await home();await lockedScene();await preview();await lights();await wall();await mouseAndKeys();await mapAndReplay();
    const title=await hit('.desktop-title-drag');
    await twice(title);
    await check('title double tap no drag','log.max===1&&log.moves===0');
