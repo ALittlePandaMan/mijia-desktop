@@ -78,9 +78,15 @@ const callbacks=new Map<number,(event:unknown)=>void>(),listeners=new Map<string
 const signal=(event:string,payload:unknown)=>{const id=listeners.get(event);if(id!==undefined)callbacks.get(id)?.({event,id,payload});};
 const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;};
 const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
-let route={mode:'system'};
+let route:{mode:string;address?:string;username?:string;hasPassword?:boolean}={mode:'system'};
+let failRoute=false;
 const invoke=async(command:string,args:any={})=>{
- calls.push({command,args:structuredClone(args)});await new Promise(resolve=>setTimeout(resolve,delay));
+ const recorded=structuredClone(args);
+ if(command==='save_network_settings'&&recorded.settings?.mode==='custom'){
+  recorded.settings.hasInput=!!recorded.settings.password;
+  delete recorded.settings.password;
+ }
+ calls.push({command,args:recorded});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
   case'plugin:event|listen':listeners.set(args.event,args.handler);return args.handler;
   case'plugin:event|unlisten':return null;
@@ -269,7 +275,12 @@ const invoke=async(command:string,args:any={})=>{
    throw Error('Mock denied plugin action: '+action.type);
   }
   case'network_settings':return structuredClone(route);
-  case'save_network_settings':route=structuredClone(args.settings);return;
+  case'save_network_settings':{
+   if(failRoute){failRoute=false;throw {kind:'storage'};}
+   const {mode,address,username,password,keepPassword}=args.settings;
+   route=mode==='custom'?{mode,address,username,hasPassword:!!password||!!keepPassword}:{mode};
+   return structuredClone(route);
+  }
   case'application_settings':return structuredClone(storedData);
   case'start_app_update':return{...controller.data!.update,revision:controller.data!.update.revision+1,state:'downloading',downloadedBytes:1048576,totalBytes:2097152,message:'正在下载更新…'};
   case'change_application_settings':if(failSave){failSave=false;throw{message:'模拟保存失败'};}storedData.settings=structuredClone(args.value);if(typeof args.autostart==='boolean')storedData.autostart=args.autostart;return structuredClone(storedData);
@@ -299,7 +310,7 @@ const storedData=structuredClone(controller.data);
 const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
 const plugins=new PluginsController(()=>render());
 function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
-(window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
+(window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},failNextRoute(){failRoute=true;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
 if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 if(pluginApp){
  const {App}=await import('../src/main');

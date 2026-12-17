@@ -30,7 +30,7 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
-On restricted networks, open **Settings → Network (设置 → 网络)** and choose **System (跟随系统)**, **Direct (直接连接)** or **Custom proxy (自定义代理)** for Xiaomi Home sign-in and cloud requests. For a custom proxy, enter an HTTP or HTTPS address with a port and select **Save (保存)**. Local devices still connect directly. You can open Settings from the system tray before signing in.
+On restricted networks, open **Settings → Network (设置 → 网络)** to configure Xiaomi Home sign-in and cloud requests. **System (跟随系统)** and **Direct (直接连接)** take effect immediately. For **Custom proxy (自定义代理)**, enter an HTTP or HTTPS proxy address with a port, add a username and password if needed, and select **Save (保存)** next to the address. The app stores proxy credentials in the system credential manager. Switching away from the custom proxy clears its settings, so you’ll need to re-enter them to use it again. Local devices still connect directly. You can open Settings from the system tray before signing in.
 
 ## Features
 
