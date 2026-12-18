@@ -125,6 +125,8 @@ try{
   await client.evaluate('compatFixture.stale()');await until(client,'compatFixture.state.leases===0');await check(`${render} stale context releases the failed surface and its last frame`,'compatFixture.errors.length===1&&!compatFixture.state.canvas&&compatFixture.state.ready===0');
   await check(`${render} cloud playback falls back when play rejects after metadata and produces a software frame`,'compatFixture.cloudFallback()');
   if(!render){
+   await check('stacked lenses share a black loading surface and the first secondary frame returns the mini once', "compatFixture.automaticRemotePreview(false,'dual')");
+   await check('gallery detail returns its own scoped camera once', "compatFixture.automaticRemotePreview(false,'gallery')");
    await check('an off-LAN camera starts one video-only preview with no extra action', 'compatFixture.automaticRemotePreview(false)');
    await check('an unsuccessful off-LAN preview shows only the reason and sanitized diagnostic', 'compatFixture.automaticRemotePreview(true)');
    await check('an incompatible v3 offer shows the negotiated protocol and diagnostic without a reconnect loop', "compatFixture.automaticRemotePreview('unsupported')");
@@ -352,7 +354,7 @@ try{
   }
   if(!render)await check('unavailable or silent system decoding reuses the paused 4x stream in one software worker','compatFixture.systemStartupTimeout()');
   await until(client,'compatFixture.state.leases===0');
-  await check(`${render} all commands are local decoder, diagnostics, preferences, or update checks`,"compatFixture.calls.every(c=>c.command.startsWith('camera_decode_')||c.command.startsWith('plugin:event|')||['feedback_observation','home_preferences','change_home_preferences','check_app_update','change_desktop_option'].includes(c.command))");
+  await check(`${render} all commands are local decoder, diagnostics, preferences, or update checks`,"compatFixture.calls.every(c=>c.command.startsWith('camera_decode_')||c.command.startsWith('plugin:event|')||(c.command==='camera_gallery_lens'&&c.args.galleryId==='gallery-lease'&&c.args.lensId===undefined)||['feedback_observation','home_preferences','change_home_preferences','check_app_update','change_desktop_option'].includes(c.command))");
   await check(`${render} no browser errors`,'fixtureErrors.length===0');
  }
  console.log(JSON.stringify({passed:checks.length,mockOnly:true,nativeAcceptance:false}));

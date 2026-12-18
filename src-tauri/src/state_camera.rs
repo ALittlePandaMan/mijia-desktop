@@ -642,8 +642,8 @@ impl AppState {
     }
 
     #[cfg(feature="desktop")]
-    pub(crate) fn transfer_mini(&self, mini:&Self, source:Option<&str>, id:&str) -> Result<bool> {
-        self.cameras.transfer_live(&mini.cameras,&self.camera_connections,source,id,&mini.media_window)
+    pub(crate) fn transfer_mini(&self, mini:&Self, handoff:crate::camera::MiniHandoff<'_>, id:&str) -> Result<bool> {
+        self.cameras.transfer_live(&mini.cameras,&self.camera_connections,handoff,id,&mini.media_window)
     }
 
     pub(crate) async fn start_scoped_camera(

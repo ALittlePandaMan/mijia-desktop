@@ -85,6 +85,7 @@ export const api = {
   openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget,explicitTarget=false,startupTicket?:string)=>call<string|null>('open_detached_monitor',{target,explicitTarget,startupTicket}),
   detachedMonitorStatus:()=>call<string|null>('detached_monitor_status'),
   closeDetachedMonitor:(label:string)=>call<void>('close_detached_monitor',{label}),
+  returnCameraMini:(context:DeviceContext,sessionId:string)=>call<void>('return_camera_mini',{...context,sessionId}),
   focusCameraView:(context:DeviceContext)=>call<boolean>('focus_camera_view',{...context}),
   openGalleryCamera:(scope:string,context:DeviceContext)=>call<string>('camera_gallery_open',{scope,...context}),
   closeGalleryCamera:(galleryId:string)=>call<void>('camera_gallery_close',{galleryId}),

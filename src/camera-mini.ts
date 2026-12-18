@@ -62,7 +62,6 @@ async function start(){
   screenshot:(n,png)=>invoke('camera_mini_shot',{sessionId:id(n),png}),
  });
  const root=tile.root;
- const name=element('span','mini-name',device.name);
  const pin=iconButton('取消置顶','M8 3h8l-1 7 4 4v1H5v-1l4-4zM12 15v7',()=>{
   pin.disabled=true;
   void native('pin').then(paintPin).catch(notice).finally(()=>{pin.disabled=false;});
@@ -73,7 +72,7 @@ async function start(){
  };
  paintPin(info.pinned);
  const close=iconButton('关闭小窗','M5 5l14 14M5 19L19 5',()=>{void native('close').catch(notice);});
- const top=element('div','mini-top',name,pin,close);
+ const top=element('div','mini-top',pin,close);
  root.append(top);
  const diagnostic=button('脱敏诊断','monitor-retry mini-diagnostic',()=>{void tile.page.previewDiagnostic(root);});
  root.querySelector('.monitor-state')!.append(diagnostic);
@@ -92,7 +91,7 @@ async function start(){
  window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&fullscreen&&!e.defaultPrevented&&!root.querySelector('dialog[open]'))void full();
  });
- let lastAspect=0,lastLens=-1,restoreSound=false;
+ let lastAspect=0,restoreSound=false;
  const sound=()=>{
   if(!restoreSound||tile.page.videoOnly)return;
   restoreSound=false;
@@ -105,12 +104,6 @@ async function start(){
   const aspect=video.videoWidth/video.videoHeight;
   if(Number.isFinite(aspect)&&aspect>0&&Math.abs(lastAspect-aspect)>.002){
    lastAspect=aspect;void native('aspect',aspect).catch(notice);
-  }
-  const lens=tile.page.primaryLensId;
-  if(lens!==lastLens){
-   lastLens=lens;
-   const label=features.lenses?.find(l=>l.id===lens)?.label;
-   name.textContent=device.name+(label&&features.lenses!.length>1?' · '+label:'');
   }
   if(ready||pending)return;
   pending=true;

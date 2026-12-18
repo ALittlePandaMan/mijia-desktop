@@ -1407,6 +1407,7 @@ mod desktop {
                 crate::plugins::plugins_action,
                 crate::plugins::plugin_image,
                 crate::camera_mini::open_camera_mini,
+                crate::camera_mini::return_camera_mini,
                 crate::camera_mini::camera_mini_info,
                 crate::camera_mini::camera_mini_ready,
                 crate::camera_mini::camera_mini_read,

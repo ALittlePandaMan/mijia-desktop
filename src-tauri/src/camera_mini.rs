@@ -6,7 +6,7 @@ use crate::{
         media_control::{Operation, Reply},
         power::PlaybackIntent,
         saved_media::{Kind, SavedMedia},
-        Event,
+        Event, MiniHandoff,
     },
     error::{AppError, Result},
     models::Device,
@@ -449,11 +449,70 @@ pub async fn camera_mini_ready(window: WebviewWindow, session_id: String) -> Res
     if ack.as_ref().is_none_or(|tx| tx.is_closed()) {
         return Err(AppError::stale());
     }
-    let primary = root.transfer_mini(&v.state, Some(&v.source), &session_id)?;
+    let primary = root.transfer_mini(&v.state, MiniHandoff::Open(&v.source), &session_id)?;
     v.ready.store(true, Release);
     let _ = ack.take().unwrap().send(());
     Ok(primary && v.listening.load(Acquire))
 }
+
+/// Only a newly presented detail can retire a mini. A failed or stale handoff
+/// leaves its window and decoder alive, including during recording or talk.
+#[tauri::command]
+pub async fn return_camera_mini(
+    window: WebviewWindow,
+    gallery_id: Option<String>,
+    home_id: String,
+    generation: u64,
+    did: String,
+    session_id: String,
+) -> Result<()> {
+    let app = window.app_handle();
+    if window.label() != "main" || app.state::<Runtime>().is_exiting() {
+        return Err(AppError::stale());
+    }
+    let Some(v) = views()
+        .into_iter()
+        .find(|v| v.home == home_id && v.device.did == did)
+    else {
+        return Ok(());
+    };
+    let _guard = v.serial.lock().await;
+    if !v.ready.load(Acquire)
+        || v.closing.load(Acquire)
+        || v.source == session_id
+        || v.recording.load(Acquire)
+        || v.talking.load(Acquire)
+    {
+        return Ok(());
+    }
+    let id = v.id();
+    v.validate(&id).await?;
+    let detail =
+        crate::camera_gallery::camera_state(app, window.label(), gallery_id.as_deref()).await?;
+    detail
+        .validate_camera_media_session(&home_id, generation, &did, &session_id)
+        .await?;
+    let owner = detail.transfer_mini(&v.state, MiniHandoff::ReopenDetail(&session_id), &id)?;
+    if let Some(w) = app.get_webview_window(&v.label) {
+        save(&w, &v);
+    }
+    remove(app, &v.label, true);
+    // Detail starts muted. Never change a monitor's independent audio.
+    if owner && v.listening.load(Acquire) {
+        let _ = detail
+            .camera_command(
+                home_id,
+                generation,
+                did,
+                session_id,
+                Operation::Listen { enabled: false },
+                None,
+            )
+            .await;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn camera_mini_retry(
     window: WebviewWindow,
@@ -476,7 +535,7 @@ pub async fn camera_mini_retry(
     // Give it the command channel before dropping this viewer on retry.
     let _ = window
         .state::<AppState>()
-        .transfer_mini(&v.state, None, &session_id);
+        .transfer_mini(&v.state, MiniHandoff::Close, &session_id);
     let id = Box::pin(v.state.start_camera(
         v.home.clone(),
         v.generation,
@@ -696,7 +755,7 @@ async fn finish(app: &AppHandle, v: &View) -> Result<()> {
         // Return control only to a still-attached mirror of this exact stream.
         // If no such detail exists, releasing our viewer leaves other readers intact.
         let root = app.state::<AppState>();
-        let _ = root.transfer_mini(&v.state, None, &id);
+        let _ = root.transfer_mini(&v.state, MiniHandoff::Close, &id);
     }
     remove(app, &v.label, true);
     Ok(())
@@ -809,6 +868,7 @@ mod tests {
         assert!(allows("camera_mini_read") && allows("camera_decode_open"));
         for cmd in [
             "open_camera_mini",
+            "return_camera_mini",
             "set_property",
             "camera_command",
             "start_camera",

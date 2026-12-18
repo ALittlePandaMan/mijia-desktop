@@ -79,12 +79,28 @@ try{
  await hover();await delay(450);
  await check('first frame handoff once',"actions.filter(a=>a==='ready').length===1&&q('[data-playing=true]')");
  await check('320 x 180 controls clear resize edges',"[...document.querySelectorAll('.monitor-tile-tools button,.mini-top button')].length===8&&[...document.querySelectorAll('.monitor-tile-tools button,.mini-top button')].every(b=>{const r=b.getBoundingClientRect();return r.width>20&&r.left>=8&&r.right<=312&&r.bottom<=172&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})");
+ const footer=`(()=>{
+  const name=q('.monitor-tile-footer .monitor-name'),bar=q('.monitor-tile-footer .monitor-tile-tools');
+  const n=name.getBoundingClientRect(),b=bar.getBoundingClientRect();
+  return !q('.mini-top .mini-name')&&name.textContent.includes('客厅摄像机')&&getComputedStyle(name).opacity==='1'
+   &&n.width>36&&n.left>=8&&n.left<=12&&n.right<b.left&&Math.abs(n.y+n.height/2-b.y-b.height/2)<1
+   &&innerWidth-b.right>=8&&innerWidth-b.right<=12&&innerHeight-b.bottom>=8&&innerHeight-b.bottom<=12;
+ })()`;
+ await check('mini shares the monitor footer at 320 x 180',footer);
+ await client.evaluate("q('.monitor-tile').setAttribute('data-touch-tools','')");
+ await check('touch keeps name and controls on one row',footer);
+ await client.evaluate("q('.monitor-tile').removeAttribute('data-touch-tools')");
+ await client.call('Emulation.setDeviceMetricsOverride',{width:832,height:468,deviceScaleFactor:1,mobile:false});
+ await delay(240);
+ await check('wide mini aligns name left and tools right',footer);
+ await client.call('Emulation.setDeviceMetricsOverride',{width:320,height:180,deviceScaleFactor:1.5,mobile:false});
+ await delay(240);
  await client.evaluate("q('.mini-top button').click();q('.monitor-quality-button').click()");
  await delay(3400);
- await check('pin and quality menu stay visible',"q('.mini-top button').ariaPressed==='false'&&!q('.monitor-quality-menu').hidden&&getComputedStyle(q('.monitor-tile-tools')).visibility==='visible'");
+ await check('pin and quality menu stay visible',"q('.mini-top button').ariaPressed==='false'&&!q('.monitor-quality-menu').hidden&&Math.abs(q('.monitor-quality-menu').getBoundingClientRect().right-q('.monitor-tile-tools').getBoundingClientRect().right)<1&&getComputedStyle(q('.monitor-tile-tools')).visibility==='visible'");
  await client.evaluate("q('.monitor-quality-menu [data-quality=hd]').click();q('.camera-lens-swap').click()");
  await delay(250);
- await check('quality and camera lens switch',"actions.includes('quality')&&q('.mini-name').textContent.includes('副镜头')");
+ await check('quality and camera lens switch',"actions.includes('quality')&&q('.monitor-name').textContent.includes('副镜头')");
  await client.evaluate("q('.monitor-tile-tools button:nth-child(2)').click()");
  await delay(150);
  await check('screenshot',"actions.includes('shot')");
@@ -99,7 +115,7 @@ try{
  await client.evaluate("q('.monitor-tile-tools button').click();document.activeElement.blur()");
  await client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:160,y:68});
  await delay(3650);
- await check('idle auto hide',"getComputedStyle(q('.monitor-tile-tools')).visibility==='hidden'&&getComputedStyle(q('.mini-top')).opacity==='0'");
+ await check('idle auto hide',"getComputedStyle(q('.monitor-tile-tools')).visibility==='hidden'&&getComputedStyle(q('.mini-top')).opacity==='0'&&getComputedStyle(q('.monitor-name')).opacity==='0'");
  await hover();await delay(250);
  await client.evaluate("q('.monitor-tile-tools button:nth-child(4)').click()");
  await until(client,"actions.includes('listen')",30);

@@ -256,9 +256,14 @@ export class Tile {
   this.updateLabels();this.updateButtons();this.fullscreenChanged();
   return true;
  }
+ private miniLensLabelId?:number;
  private updateLabels():void{
   const name=this.actions.label??this.device.name,lens=this.secondaryLens;
-  const primary=this.secondView?`${name} · ${monitorLenses(this.device).find(l=>l.id===0)?.label??'主镜头'}`:name;
+  this.miniLensLabelId=this.actions.mini?this.page.primaryLensId:undefined;
+  const lenses=this.features?.lenses;
+  const caption=this.secondView?monitorLenses(this.device).find(l=>l.id===0)?.label??'主镜头'
+   :this.actions.mini&&lenses&&lenses.length>1?lenses.find(l=>l.id===this.miniLensLabelId)?.label:undefined;
+  const primary=caption?name+' · '+caption:name;
   if(this.label.textContent!==primary)this.label.textContent=primary;
   const primaryName=this.actions.mini?this.device.name+'，双击全屏':`${this.secondView?primary:this.device.name}，双击打开设备详情`;
   if(this.root.getAttribute('aria-label')!==primaryName)this.root.setAttribute('aria-label',primaryName);
@@ -405,6 +410,7 @@ export class Tile {
    else if(!this.page.primaryFramePresented)this.state.hidden=true;
    return;
   }
+  if(this.actions.mini&&this.miniLensLabelId!==lensId)this.updateLabels();
   this.root.dataset.decodedFrames=String(count);
   this.paintPrimaryFrame();
  }

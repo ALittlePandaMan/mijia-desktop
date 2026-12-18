@@ -8,7 +8,8 @@ function detail(){
   miniButton:{disabled:false,remove:vi.fn()},browserView:'live',online:true,
   context:{homeId:'A',generation:4,did:'camera'},session:'opaque',epoch:1,
   primaryFramePresented:true,hasDecodedVideo:true,recordingOrTalking:false,
-  qualityOps:{pendingCount:0},stage:{inert:false},quality:'hd',listening:true,primaryLensId:1,
+  source:{returnCameraMini:vi.fn(async()=>{})},miniReturnArmed:true,sharedViewing:true,
+  qualityOps:{pendingCount:0},stage:{inert:false,isConnected:true},quality:'hd',listening:true,primaryLensId:1,
   back:vi.fn(),syncMini:CameraPlayer.prototype['syncMini'],
  };
  return {target,sync:()=>target.syncMini.call(target),open:()=>CameraPlayer.prototype['openMini'].call(target)};
@@ -38,6 +39,26 @@ describe('camera mini entry',()=>{
   await Promise.all([first,second]);
   expect(target.back).toHaveBeenCalledOnce();
   expect(target.stage.inert).toBe(false);
+ });
+ it('takes back only a presented shared live session once and interlocks the mini button',async()=>{
+  const {target,sync}=detail();
+  const frame=()=>CameraPlayer.prototype['returnMiniOnFrame'].call(target);
+  target.stage.isConnected=false;frame();expect(target.source.returnCameraMini).not.toHaveBeenCalled();
+  target.stage.isConnected=true;frame();frame();sync();
+  expect(target.miniButton.disabled).toBe(true);
+  expect(target.source.returnCameraMini).toHaveBeenCalledOnce();
+  expect(target.source.returnCameraMini).toHaveBeenCalledWith(target.context,'opaque');
+  await Promise.resolve();await Promise.resolve();
+  expect(target.miniButton.disabled).toBe(false);
+  expect(target.back).not.toHaveBeenCalled();
+ });
+ it('never retires a mini for unrelated, outgoing or non-live views',()=>{
+  for(const patch of [{session:undefined},{miniReturnArmed:false},{sharedViewing:false},{miniPending:true},
+   {switchingMedia:true},{stopping:true},{backgrounded:true},{browserView:'care'},{clip:{}},{cloudEvent:{}}]){
+   const {target}=detail();Object.assign(target,patch);
+   CameraPlayer.prototype['returnMiniOnFrame'].call(target);
+   expect(target.source.returnCameraMini).not.toHaveBeenCalled();
+  }
  });
  it('late success cannot close a new detail',async()=>{
   const {target,open}=detail();

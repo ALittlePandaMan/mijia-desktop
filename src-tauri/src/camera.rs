@@ -982,6 +982,14 @@ impl Session {
         true
     }
 }
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy)]
+pub(crate) enum MiniHandoff<'a> {
+    Open(&'a str),
+    ReopenDetail(&'a str),
+    Close,
+}
+
 #[derive(Default)]
 pub struct Sessions(
     Mutex<Option<Session>>,
@@ -1179,27 +1187,31 @@ impl Sessions {
     /// Always acquire detail, then mini. Never transfer a monitor's control channel.
     #[cfg(feature = "desktop")]
     pub(crate) fn transfer_live(&self, mini: &Self, connections: &Connections,
-        source_id: Option<&str>, mini_id: &str, label: &str) -> Result<bool> {
+        handoff: MiniHandoff<'_>, mini_id: &str, label: &str) -> Result<bool> {
         let mut detail = self.0.lock().map_err(|_| AppError::stale())?;
         let mut popup = mini.0.lock().map_err(|_| AppError::stale())?;
         let detail = detail.as_mut().ok_or_else(AppError::stale)?;
         let popup = popup.as_mut().ok_or_else(AppError::stale)?;
         if popup.id != mini_id || detail.home != popup.home || detail.did != popup.did
-            || source_id.is_some_and(|id| detail.id != id)
+            || matches!(handoff, MiniHandoff::Open(id) | MiniHandoff::ReopenDetail(id) if detail.id != id)
+            || detail.stop.load(Ordering::Acquire) || detail.done.load(Ordering::Acquire)
             || popup.stop.load(Ordering::Acquire) || popup.done.load(Ordering::Acquire) {
             return Err(AppError::stale());
         }
-        let (from, to, owner) = if source_id.is_some() { (detail, popup, label) } else { (popup, detail, "main") };
+        let (from, to, owner) = if matches!(handoff, MiniHandoff::Open(_)) { (detail, popup, label) } else { (popup, detail, "main") };
         let a = from.live_viewer.as_ref().ok_or_else(AppError::stale)?;
         let b = to.live_viewer.as_ref().ok_or_else(AppError::stale)?;
         let stream = a.stream().clone();
-        if !Arc::ptr_eq(&stream, b.stream()) || !b.is_mirror() { return Err(AppError::stale()); }
+        if !Arc::ptr_eq(&stream, b.stream()) { return Err(AppError::stale()); }
+        // The monitor may own the stream, or detail may have already regained it.
+        if a.is_mirror() && matches!(handoff, MiniHandoff::ReopenDetail(_)) { return Ok(false); }
+        if !b.is_mirror() { return Err(AppError::stale()); }
         if a.is_mirror() { return Ok(false); }
         let mut active = connections.active.lock().map_err(|_| AppError::stale())?;
         let entry = active.get_mut(&from.did).filter(|e| e.live.as_ref().and_then(|s|s.upgrade())
             .is_some_and(|live| Arc::ptr_eq(&live, &stream))).ok_or_else(AppError::stale)?;
         let _delivery = stream.delivery.lock().map_err(|_| AppError::stale())?;
-        if stream.protected.load(Ordering::Acquire) && source_id.is_some() {
+        if stream.protected.load(Ordering::Acquire) && !matches!(handoff, MiniHandoff::Close) {
             return Err(AppError::stale());
         }
         let notice = a.owner_notice()?;
@@ -1238,6 +1250,11 @@ impl Sessions {
                 && session.origin.as_ref().is_some_and(|origin| Arc::ptr_eq(origin, cloud))
         }) {
             return Err(AppError::stale());
+        }
+        // The card may already have consumed the role notice. Its new detail
+        // must also stay read-only until it acquires the live command channel.
+        if let Some(session) = preview.as_mut() {
+            session.shared_notice = session.live_viewer.as_ref().is_some_and(shared_live::Viewer::is_mirror);
         }
         *target = preview.take();
         Ok(())
@@ -2325,15 +2342,16 @@ mod tests {
         assert!(mini.subscribe_live(&connections,cloud.clone(),"other",2,&d,mini.begin()).unwrap().is_none());
         let subscribe=|s:&Sessions,g|s.subscribe_live(&connections,cloud.clone(),"h",g,&d,s.begin()).unwrap().unwrap();
         let id=subscribe(&mini,2);
+        use super::MiniHandoff::{Open, ReopenDetail};
         let label="camera-mini-fixture";
-        assert!(detail.transfer_live(&mini,&connections,Some("stale"),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,Open("stale"),&id,label).is_err());
         stream.protected.store(true,Ordering::Release);
-        assert!(detail.transfer_live(&mini,&connections,Some("origin"),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,Open("origin"),&id,label).is_err());
         stream.protected.store(false,Ordering::Release);
         stream.video(&Event{keyframe:Some(true),timestamp:Some(203),..Event::state("media")});
         tx.try_send(Event::state("audio")).unwrap();
         tx.try_send(Event{timestamp:Some(100),..Event::state("media")}).unwrap();
-        assert!(detail.transfer_live(&mini,&connections,Some("origin"),&id,label).unwrap());
+        assert!(detail.transfer_live(&mini,&connections,Open("origin"),&id,label).unwrap());
         assert_eq!(connections.owner("d").as_deref(),Some(label));
         let events=mini.read("h",2,"d",&id).unwrap();
         assert_eq!(events.first().unwrap().state,"live-owner");
@@ -2341,10 +2359,28 @@ mod tests {
         assert!(detail.read("h",2,"d","origin").unwrap().iter().all(|e|e.state!="audio"));
         detail.stop_all();
         assert!(!stream.stop.load(Ordering::Acquire));
-        let next=subscribe(&detail,9);
-        assert!(detail.transfer_live(&mini,&connections,Some(&next),&id,label).is_err());
-        assert!(detail.transfer_live(&mini,&connections,None,&id,label).unwrap());
+        let card=Sessions::default();
+        let next=subscribe(&card,9);
+        assert_eq!(card.read("h",9,"d",&next).unwrap()[0].state,"shared-live");
+        detail.adopt(&card,"h",9,"d",&next,&cloud).unwrap();
+        assert_eq!(detail.read("h",9,"d",&next).unwrap()[0].state,"shared-live");
+        assert!(detail.transfer_live(&mini,&connections,Open(&next),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail("origin"),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),"other",label).is_err());
+        stream.protected.store(true,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).is_err());
+        assert_eq!(connections.owner("d").as_deref(),Some(label));
+        stream.protected.store(false,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).unwrap());
+        assert!(!detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).unwrap());
         mini.stop_all();
+        let mirror1=Sessions::default();
+        let mirror2=Sessions::default();
+        let a=subscribe(&mirror1,9);
+        let b=subscribe(&mirror2,9);
+        assert!(!mirror1.transfer_live(&mirror2,&connections,ReopenDetail(&a),&b,label).unwrap());
+        mirror1.stop_all();
+        mirror2.stop_all();
         assert_eq!(connections.owner("d").as_deref(),Some("main"));
         assert!(!stream.stop.load(Ordering::Acquire));
         assert_eq!(detail.read("h",9,"d",&next).unwrap()[0].state,"live-owner");
