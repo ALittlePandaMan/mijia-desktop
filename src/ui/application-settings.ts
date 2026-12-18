@@ -22,7 +22,7 @@ const STAR_DISMISSAL_KEY = 'mijia.about.star-dismissed.';
 export class ApplicationSettingsController{
  data?:ApplicationSettingsView;private queue=Promise.resolve();private version=0;private pending=0;private error='';
   constructor(private changed:()=>void,private feedback?:()=>void){}
- private readonly assistant=new AssistantAuthorizationController(api,()=>this.changed());
+ private readonly assistant=new AssistantAuthorizationController(api,()=>this.changed(),message=>showToast(document.body,message,false));
  private updateBusy=false;private updateError='';private aboutNotesOpen=false;
  private disposed=false;
  private automaticCheck?:ReturnType<typeof setInterval>;

@@ -15,7 +15,6 @@
 .account-cancel:hover:where(:not([data-direct-input] *)){text-decoration:underline;text-underline-offset:3px}
 .account-login button:focus-visible{outline:2px solid var(--account-orange);outline-offset:3px}
 .account-scan-status{font-size:14px;color:var(--text-secondary,#666);margin:0 0 12px}
-.account-error{margin-top:20px;color:var(--status-error,#f04645);line-height:1.7;font-size:13px;overflow-wrap:anywhere}
 @media(max-width:900px){.login-screen.account-login{grid-template-columns:minmax(0,1fr)}.account-art{display:none}}
 @media(max-width:560px){.account-layout{padding:24px}}
 @media(max-height:560px){.account-layout{align-items:flex-start;padding-top:24px;padding-bottom:24px}}

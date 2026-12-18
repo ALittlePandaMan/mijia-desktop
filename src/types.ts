@@ -64,6 +64,7 @@ export interface HomeSnapshot {
   devices: Device[];
   order?: { roomIds: string[]; roomDevices: Record<string, string[]>; frontDevices: string[] } | null;
   orderNotice?: string | null;
+  cloudPause?: AppError;
 }
 
 export type HomeCardIntent = 'on'|'off'|'open'|'close'|'pause';
@@ -166,6 +167,7 @@ export interface ControlResult {
 }
 
 export interface AppError {
+  retryAfterSeconds?: number;
   kind: string;
   message: string;
   retryable: boolean;

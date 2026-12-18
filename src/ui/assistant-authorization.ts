@@ -15,5 +15,5 @@ export function assistantAuthorization(controller:AssistantAuthorizationControll
  if(controller.qr){const box=element('div','settings-assistant-qr',qrImage(controller.qr.qrDataUrl,'云端助手授权二维码'),element('p','settings-assistant-caption','请使用与当前米家相同的小米账号扫码确认。'));box.append(button('取消扫码','settings-action settings-mcp-button',()=>{void controller.cancel();}));card.append(box);}
  if(actions.childElementCount)card.append(actions);
 
- if(controller.message){const error=element('p','settings-assistant-caption',controller.message);error.setAttribute('role','alert');card.append(error);}return card;
+ return card;
 }

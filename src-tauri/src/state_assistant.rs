@@ -16,9 +16,12 @@ impl AppState {
             inner.auth_version
         };
         let cloud = expected;
-        let credentials=Box::pin(self.assistant.refresh_mijia(&cloud.credentials,epoch)).await?;
+        let permit = cloud.backoff.enter(crate::cloud_backoff::manual_inventory())?;
+        let credentials=permit.finish(Box::pin(self.assistant.refresh_mijia(&cloud.credentials,epoch)).await)?;
         if credentials.user_id!=cloud.credentials.user_id||credentials.region!=cloud.credentials.region{return Err(AppError::stale());}
-        let refreshed=Arc::new(Cloud::new(credentials)?);
+        let mut renewed = Cloud::new(credentials)?;
+        renewed.backoff = cloud.backoff.clone();
+        let refreshed = Arc::new(renewed);
         let mut inner=self.session_state().lock().await;
         if !inner.authenticated()||inner.auth_version!=epoch||!inner.cloud.as_ref().is_some_and(|v|Arc::ptr_eq(v,cloud)){return Err(AppError::stale());}
         auth::save(&refreshed.credentials)?;
@@ -82,7 +85,9 @@ impl AppState {
             // that exact session without another exchange or replaying a call.
             let credentials=self.assistant.saved_mijia(&cloud.credentials,epoch).await?;
             if credentials.user_id!=cloud.credentials.user_id||credentials.region!=cloud.credentials.region{return Err(AppError::stale());}
-            let refreshed=Arc::new(Cloud::new(credentials)?);
+            let mut renewed = Cloud::new(credentials)?;
+            renewed.backoff = cloud.backoff.clone();
+            let refreshed = Arc::new(renewed);
             let mut inner=self.session_state().lock().await;
             if !inner.authenticated()||inner.auth_version!=epoch||!inner.cloud.as_ref().is_some_and(|v|Arc::ptr_eq(v,&cloud)){return Err(AppError::stale());}
             auth::save(&refreshed.credentials)?;inner.cloud=Some(refreshed);

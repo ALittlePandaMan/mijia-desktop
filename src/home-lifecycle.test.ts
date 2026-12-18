@@ -1,11 +1,48 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {App} from './main';
+import {showToast} from './ui/toast';
 import type {Device} from './types';
 
 vi.mock('./ui/motion',()=>({enter:vi.fn(),leave:vi.fn(),prefersReducedMotion:()=>false}));
+vi.mock('./ui/toast',()=>({showToast:vi.fn(),clearToast:vi.fn()}));
 vi.mock('./desktop-fullscreen',()=>({setNativeFullscreen:vi.fn(async()=>{}),nativeFullscreen:()=>false,adoptFullscreen:vi.fn()}));
 
-afterEach(()=>vi.unstubAllGlobals());
+afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();});
+
+describe('login and cloud refusal feedback',()=>{
+ const failure={kind:'clientWithdrawn',message:'请求被拒绝',retryable:false,retryAfterSeconds:90};
+ function fixture(){
+  vi.stubGlobal('document',{body:{}});
+  return Object.assign(Object.create(App.prototype),{
+   loginEpoch:4,loginState:'ready',session:{loggedIn:true},homeEpoch:3,roomId:'room',
+   snapshot:{homeId:'home',generation:2,devices:[{did:'kept'}]},
+   transport:{refreshDevices:vi.fn().mockRejectedValue(failure),pollLogin:vi.fn().mockRejectedValue(failure)},
+   backgroundPaused:()=>false,render:vi.fn(),syncInventoryRetry:vi.fn(),scheduleHomeRefresh:vi.fn(),
+  });
+ }
+ it.each([true,false])('preserves inventory and only notifies foreground reads (automatic=%s)',async automatic=>{
+  const c=fixture(),snapshot=c.snapshot;
+  await c.refreshDevices(automatic);
+  expect(c.snapshot).toBe(snapshot);
+  expect(c.session.loggedIn).toBe(true);
+  expect(c.roomId).toBe('room');
+  expect(c.render).not.toHaveBeenCalled();
+  expect(c.syncInventoryRetry).toHaveBeenCalledOnce();
+  expect(showToast).toHaveBeenCalledTimes(automatic?0:1);
+  c.retryInventory();
+  expect(c.transport.refreshDevices).toHaveBeenCalledExactlyOnceWith('home',2,!automatic);
+  expect(showToast).toHaveBeenLastCalledWith(document.body,expect.stringMatching(/秒后重试/),false);
+ });
+ it('discards an old QR failure and an old home failure after switching sessions',async()=>{
+  const c=fixture();
+  const pending=[c.pollLogin(4,'old'),c.refreshDevices()];
+  ++c.loginEpoch;++c.homeEpoch;
+  await Promise.all(pending);
+  expect(showToast).not.toHaveBeenCalled();
+  expect(c.homeError).toBeUndefined();
+  expect(c.render).not.toHaveBeenCalled();
+ });
+});
 
 describe('empty household lifecycle',()=>{
  it.each([

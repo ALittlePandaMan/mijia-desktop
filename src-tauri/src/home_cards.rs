@@ -365,7 +365,7 @@ impl HomeCardRepository {
                         }
                         plans.push(plan);
                     }
-                    Err(error) if error.kind == "authExpired" => return Err(error),
+                    Err(error) if error.kind == "authExpired" || crate::cloud_backoff::limited(&error) => return Err(error),
                     Err(_) => {}
                 }
             }
@@ -1158,7 +1158,7 @@ async fn read_plans(cloud: &Cloud, home: &str, plans: &[CardPlan]) -> Result<Val
     let compatible = plans.iter().flat_map(compatible_plan_reads).collect();
     match cloud.read_card_preflight(home, params, compatible).await {
         Ok(rows) => Ok(plan_values(&seen, &rows)),
-        Err(error) if error.kind == "authExpired" => Err(error),
+        Err(error) if error.kind == "authExpired" || crate::cloud_backoff::limited(&error) => Err(error),
         Err(_) => Ok(Values::new()),
     }
 }

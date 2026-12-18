@@ -228,7 +228,7 @@ impl Cloud {
             ).await;
             let rows_from_device = match result {
                 Ok(Ok(result)) => result,
-                Ok(Err(error)) if matches!(error.kind.as_str(), "authExpired" | "staleContext") => {
+                Ok(Err(error)) if matches!(error.kind.as_str(), "authExpired" | "staleContext") || crate::cloud_backoff::limited(&error) => {
                     return Err(error)
                 }
                 Ok(Err(error)) if error.kind == "permissionDenied" => {

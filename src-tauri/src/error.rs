@@ -181,6 +181,8 @@ pub struct AppError {
     pub kind: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_after_seconds: Option<u64>,
     #[serde(skip)]
     pub(crate) cloud_business_code: Option<i64>,
     #[serde(skip)]
@@ -204,6 +206,7 @@ impl AppError {
             kind: kind.into(),
             message: message.into(),
             retryable,
+            retry_after_seconds: None,
             cloud_business_code: None,
             device_business_code: None,
             #[cfg(feature = "desktop")]

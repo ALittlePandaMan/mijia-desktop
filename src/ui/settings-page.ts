@@ -35,7 +35,7 @@ interface SettingsProps{
  };
  monitorWindow?:{separate:boolean;splitLenses?:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void;changeSplitLenses?:(enabled:boolean)=>void};
  homeAvailable:boolean;changed:()=>void;
- homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;
+ homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;homeRetry?:boolean;
  hiddenRooms?:readonly Room[];restoreRoom?:(id:string)=>void;
  view:SettingsViewState;back:()=>void;retry:()=>void;change:(change:PreferenceChange)=>void;artwork:(device:Device)=>HTMLElement;
 }
@@ -76,7 +76,11 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   toggle.dataset.focusKey='monitor-split-lenses';
   return element('div','settings-row',settingsCopy('双路分屏'),toggle);
  };
- if(!props.loading&&props.error&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){const retry=button('重试','button button-small button-secondary',props.retry);retry.dataset.focusKey='settings-preferences-retry';const error=element('div','settings-error',element('span','',props.error.message),retry);error.setAttribute('role','alert');content.append(error);}
+ if(!props.loading&&(props.homeRetry||props.error)&&(category==='monitor'||categories.find(item=>item.id===category)?.home)){
+  const retry=button('重试','button button-small button-secondary',props.retry);
+  retry.dataset.focusKey='settings-preferences-retry';
+  content.append(retry);
+ }
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
  if(category==='network'){section(category,'网络',networkSettings(view));return page;}
  if(category==='plugins'){
@@ -94,7 +98,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  if(!preferences){
   const groups=element('div','settings-groups');
   if(props.loading)groups.append(element('div','settings-card',deviceLoading('设置',true)));
-  else if(props.homeAvailable&&!props.error)groups.append(element('div','settings-card',element('p','settings-empty','设置暂不可用')));
+  else if(props.homeAvailable&&!props.error&&!props.homeRetry)groups.append(element('div','settings-card',element('p','settings-empty','设置暂不可用')));
   if(category==='monitor'){
    const split=splitLensesRow();
    if(split)groups.append(element('div','settings-card',split));

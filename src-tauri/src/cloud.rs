@@ -1,5 +1,6 @@
 use crate::{
-    auth::{Credentials, USER_AGENT},
+    auth::Credentials,
+    client_identity, cloud_backoff,
     crypto,
     error::{AppError, Result},
     models::{id, optional_list, optional_page, AccountProfile, Device, DevicePanel, Home, HomeOrder, Room, SplitRoute},
@@ -25,6 +26,7 @@ type PropertyReadFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Value>>> + 
 pub struct Cloud {
     pub credentials: Credentials,
     client: crate::network::Pool,
+    pub(crate) backoff: std::sync::Arc<cloud_backoff::Gate>,
     artwork: tokio::sync::Mutex<HashMap<String, (u64, Option<String>)>>,
     device_artwork: tokio::sync::Mutex<crate::device_artwork::Catalog>,
     profile: tokio::sync::Mutex<Option<AccountProfile>>,
@@ -180,7 +182,9 @@ impl Cloud {
     }
     fn http(&self)->Result<Client>{
         self.client.get(|builder|builder
-            .user_agent(USER_AGENT)
+            // This pool also serves signed CDN URLs. Attach the installation
+            // identity only to first-party authenticated API requests.
+            .user_agent(client_identity::PRODUCT)
             // Mutations are tracked and independently confirmed by AppState.
             // Never let transport policy replay them outside that state machine.
             .retry(reqwest::retry::never())
@@ -190,12 +194,32 @@ impl Cloud {
             .build()
             .map_err(AppError::network))
     }
+    // Only call this for the first-party API, never for arbitrary media URLs.
+    fn authenticated_request(&self, request: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
+        let c = &self.credentials;
+        let mut cookie = format!(
+            "userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}; locale=zh_CN; timezone=GMT%2B08%3A00; is_daylight=0; dst_offset=0; channel=MI_APP_STORE; deviceId={}",
+            c.user_id, c.c_user_id, c.service_token, c.service_token, c.device_id
+        );
+        if c.service_id == "mijia" {
+            cookie.push_str("; PassportDeviceId=");
+            cookie.push_str(&c.device_id);
+        }
+        let mut header = reqwest::header::HeaderValue::from_str(&cookie)
+            .map_err(|_| AppError::protocol())?;
+        header.set_sensitive(true);
+        Ok(request
+            .header(reqwest::header::USER_AGENT, client_identity::user_agent(&c.device_id))
+            .header(reqwest::header::COOKIE, header))
+    }
+
     pub fn new(credentials: Credentials) -> Result<Self> {
         credentials.validate()?;
         let client = crate::network::Pool::default();
         Ok(Self {
             credentials,
             client,
+            backoff: Default::default(),
             artwork: tokio::sync::Mutex::new(HashMap::new()),
             device_artwork: tokio::sync::Mutex::new(Default::default()),
             profile: tokio::sync::Mutex::new(None),
@@ -344,6 +368,7 @@ impl Cloud {
         {
             return Err(AppError::invalid("没有已核实的云录像资源绑定。"));
         }
+        let permit = self.backoff.enter(false)?;
         let role = if path.ends_with("/img") {
             "processor"
         } else {
@@ -379,6 +404,7 @@ impl Cloud {
         let response = self
             .http()?
             .get(format!("https://{host}{path}"))
+            .header(reqwest::header::USER_AGENT, client_identity::user_agent(&self.credentials.device_id))
             .query(&fields)
             .header(reqwest::header::COOKIE, cookie)
             .header("MIOT-REQUEST-MODEL", &device.model)
@@ -386,6 +412,7 @@ impl Cloud {
             .send()
             .await
             .map_err(AppError::network)?;
+        let response = permit.finish(cloud_backoff::check_response(response).await)?;
         if !response.status().is_success() {
             return Err(cloud_http_error(response).await);
         }
@@ -450,6 +477,18 @@ impl Cloud {
         .await
     }
     async fn request_scoped_method(
+        &self,
+        method: Method,
+        path: &str,
+        data: Option<Value>,
+        model: Option<&str>,
+        camera: bool,
+    ) -> Result<Value> {
+        let permit = self.backoff.enter(cloud_backoff::manual_inventory())?;
+        permit.finish(self.send_once(method, path, data, model, camera).await)
+    }
+
+    async fn send_once(
         &self,
         method: Method,
         path: &str,
@@ -528,17 +567,14 @@ impl Cloud {
             &nonce,
             self.credentials.service_id == "mijia",
         )?;
-        let cookie = format!("userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}; locale=zh_CN; timezone=GMT%2B08%3A00; is_daylight=0; dst_offset=0; channel=MI_APP_STORE; deviceId={}", self.credentials.user_id,self.credentials.c_user_id, self.credentials.service_token, self.credentials.service_token, self.credentials.device_id);
-        let request = self
-            .http()?
-            .request(
-                method.clone(),
-                format!("https://{host}{}{path}", if camera { "" } else { "/app" }),
-            )
+        let request = self.http()?.request(
+            method.clone(),
+            format!("https://{host}{}{path}", if camera { "" } else { "/app" }),
+        );
+        let request = self.authenticated_request(request)?
             .header("MIOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4")
             .header("x-xiaomi-protocal-flag-cli", "PROTOCAL-HTTP2")
-            .header("Accept-Encoding", "identity")
-            .header(reqwest::header::COOKIE, cookie);
+            .header("Accept-Encoding", "identity");
         let request = if let Some(model) = model {
             request.header("MIOT-REQUEST-MODEL", model)
         } else {
@@ -550,6 +586,7 @@ impl Cloud {
             request.form(&fields)
         };
         let response = request.send().await.map_err(AppError::network)?;
+        let response = cloud_backoff::check_response(response).await?;
         let status = response.status();
         if !status.is_success() {
             return Err(cloud_http_error(response).await);
@@ -580,6 +617,7 @@ impl Cloud {
             };
             serde_json::from_slice(&bytes).map_err(|_| AppError::protocol())?
         };
+        cloud_backoff::check_code(&body)?;
         if camera {
             let code = body
                 .get("code")
@@ -2054,6 +2092,34 @@ mod tests {
         assert_eq!(crate::camera::profiles::device_lenses(&device).len(), 2);
         assert!(serde_json::to_value(device).unwrap().get("cameraProfileEligible").is_none());
     }
+    #[test]
+    fn first_party_requests_reuse_the_login_identity_but_cdn_requests_do_not() {
+        use reqwest::header::{COOKIE, USER_AGENT};
+        for sid in ["mijia", "xiaomiio"] {
+            let cloud = Cloud::new(Credentials {
+                user_id: "1".into(),
+                security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+                service_token: "mock-only".into(),
+                region: "cn".into(),
+                device_id: "fixture-instance".into(),
+                service_id: sid.into(),
+                c_user_id: "fixture".into(),
+            }).unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            let request = cloud.authenticated_request(client.post("https://api.invalid/"))
+                .unwrap().build().unwrap();
+            let cookie = &request.headers()[COOKIE];
+            assert!(cookie.is_sensitive());
+            let fields: Vec<_> = cookie.to_str().unwrap().split("; ").collect();
+            assert!(fields.contains(&"deviceId=fixture-instance"));
+            assert_eq!(fields.contains(&"PassportDeviceId=fixture-instance"), sid == "mijia");
+            assert_eq!(request.headers()[USER_AGENT], client_identity::user_agent("fixture-instance"));
+            let asset = client.get("https://cdn.invalid/").build().unwrap();
+            assert!(!asset.headers().contains_key(COOKIE));
+            assert!(!asset.headers().contains_key(USER_AGENT));
+        }
+    }
+
     #[tokio::test]
     async fn final_empty_device_pages_do_not_depend_on_previous_home_membership() {
         let cloud = Cloud::new(Credentials {

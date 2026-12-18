@@ -7,6 +7,8 @@ pub mod app_settings;
 #[cfg(feature = "desktop")]
 pub mod app_update;
 pub mod auth;
+mod client_identity;
+mod cloud_backoff;
 pub mod bath_heater;
 mod bathroom;
 mod bed;
@@ -828,16 +830,17 @@ mod desktop {
         result
     }
     #[tauri::command]
-    async fn list_homes(state: tauri::State<'_, AppState>) -> Result<Vec<Home>> {
-        state.list_homes().await
+    async fn list_homes(state: tauri::State<'_, AppState>, manual: Option<bool>) -> Result<Vec<Home>> {
+        crate::cloud_backoff::inventory(manual, state.list_homes()).await
     }
     #[tauri::command]
     async fn select_home(
         state: tauri::State<'_, AppState>,
         app: tauri::AppHandle,
         home_id: String,
+        manual: Option<bool>,
     ) -> Result<HomeSnapshot> {
-        let snapshot = state.select_home(home_id).await?;
+        let snapshot = crate::cloud_backoff::inventory(manual, state.select_home(home_id)).await?;
         app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>().wake();
         Ok(snapshot)
     }
@@ -846,8 +849,9 @@ mod desktop {
         state: tauri::State<'_, AppState>,
         home_id: String,
         generation: u64,
+        manual: Option<bool>,
     ) -> Result<HomeSnapshot> {
-        state.refresh_devices(home_id, generation).await
+        crate::cloud_backoff::inventory(manual, state.refresh_devices(home_id, generation)).await
     }
     #[tauri::command]
     async fn home_scenes(

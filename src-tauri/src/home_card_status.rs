@@ -161,7 +161,7 @@ pub(super) async fn compile(
         if let Some(urn) = panel.spec_type {
             match resources.language(cloud, urn).await {
                 Ok(language) => result.language = (*language.value).clone(),
-                Err(error) if error.kind == "authExpired" => return Err(error),
+                Err(error) if error.kind == "authExpired" || crate::cloud_backoff::limited(&error) => return Err(error),
                 Err(_) => {}
             }
         }
@@ -358,7 +358,7 @@ fn collect_rows(
 ) -> Result<()> {
     let rows = match result {
         Ok(rows) => rows,
-        Err(e) if e.kind == "authExpired" => return Err(e),
+        Err(e) if e.kind == "authExpired" || crate::cloud_backoff::limited(&e) => return Err(e),
         Err(_) => return Ok(()),
     };
     // Responses are untrusted. A second row, including an error, makes

@@ -736,7 +736,7 @@ impl AppState {
             if !inner.authenticated() || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud)) {
                 return Err(AppError::stale());
             }
-            if refresh_error.retryable {
+            if refresh_error.retryable || crate::cloud_backoff::limited(&refresh_error) {
                 return Err(refresh_error);
             }
             #[cfg(feature = "desktop")]
@@ -879,13 +879,21 @@ impl AppState {
         if !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud)) {
             return Err(AppError::stale());
         }
+        if inner.selected.as_ref().is_some_and(|id| !homes.iter().any(|home| &home.id == id)) {
+            self.stop_camera_sessions();
+            inner.clear_home();
+        }
         inner.homes = homes.clone();
         Ok(homes)
     }
     pub async fn select_home(&self, home_id: String) -> Result<HomeSnapshot> {
         let (cloud, home, generation) = {
             let mut inner = self.inner.lock().await;
-            self.stop_camera_sessions();
+            if inner.selected.as_ref() == Some(&home_id) && !inner.devices.is_empty() {
+                let generation = inner.generation;
+                drop(inner);
+                return self.refresh_devices(home_id, generation).await;
+            }
             let cloud = inner.cloud.clone().ok_or_else(AppError::auth)?;
             let home = inner
                 .homes
@@ -893,6 +901,7 @@ impl AppState {
                 .find(|h| h.id == home_id)
                 .cloned()
                 .ok_or_else(|| AppError::invalid("家庭不在当前账号可访问的列表中。"))?;
+            self.stop_camera_sessions();
             inner.clear_home();
             inner.selected = Some(home_id.clone());
             (cloud, home, inner.generation)
@@ -1576,6 +1585,7 @@ impl AppState {
                 Ok(result) => match self.handle(cloud, result).await {
                     Ok(order) => (Some(order), None),
                     Err(error) if error.kind == "authExpired" => return Err(error),
+                    Err(error) if crate::cloud_backoff::limited(&error) => (None, None),
                     Err(_) => (
                         None,
                         Some("设备已加载，暂无法同步米家中的排列顺序。".into()),
@@ -1590,6 +1600,7 @@ impl AppState {
             devices,
             order,
             order_notice,
+            cloud_pause: cloud.backoff.pause(),
         })
     }
     pub(crate) async fn device(
@@ -3903,6 +3914,96 @@ mod tests {
         assert!(state.panel_updated_at.is_empty());
         assert!(state.property_versions.is_empty());
     }
+    #[tokio::test]
+    async fn refused_refresh_preserves_session_and_inventory_until_an_authoritative_empty_list() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let calls = reads.clone();
+        let (_, cloud, light) = light_modes_context();
+        let cloud = Cloud::new(cloud.credentials.copy_secret())
+            .unwrap()
+            .with_test_request(move |path, _| match path {
+                "/v2/homeroom/gethome_merged" if calls.load(Ordering::Relaxed) == 0 => {
+                    Ok(serde_json::json!({"homelist":[{"id":100,"uid":1,"name":"fixture"}]}))
+                }
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":[]})),
+                "/v2/home/home_device_list" => match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => Err(AppError::new("network", "offline", true)),
+                    1 => Ok(serde_json::json!({"device_info":[]})),
+                    _ => panic!("unexpected inventory read"),
+                },
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[]})),
+                _ => panic!("unexpected request: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        state.list_homes().await.unwrap();
+        let generation = {
+            let mut inner = state.inner.lock().await;
+            inner.selected = Some("100".into());
+            inner.devices.push(light);
+            inner.generation
+        };
+        assert_eq!(
+            state.select_home("100".into()).await.err().unwrap().kind,
+            "network"
+        );
+        assert!(state.session().await.unwrap().logged_in);
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_ok());
+        let empty = state
+            .refresh_devices("100".into(), generation)
+            .await
+            .unwrap();
+        assert!(empty.devices.is_empty());
+        assert_eq!(empty.generation, generation);
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_err());
+        assert!(state.list_homes().await.unwrap().is_empty());
+        assert!(state.context_identity().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn limited_optional_order_does_not_undo_an_authoritative_removal() {
+        let (_, cloud, light) = light_modes_context();
+        let cloud = Cloud::new(cloud.credentials.copy_secret())
+            .unwrap()
+            .with_test_request(|path, _| match path {
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({
+                    "homelist":[{"id":100,"uid":1,"roomlist":[{"id":3}]}]
+                })),
+                "/v2/home/home_device_list" => Ok(serde_json::json!({"device_info":[]})),
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[]})),
+                "/v2/home/get_union_order" => Err(crate::cloud_backoff::check_code(
+                    &serde_json::json!({"code":-127}),
+                )
+                .unwrap_err()),
+                _ => panic!("unexpected request: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        state.list_homes().await.unwrap();
+        let generation = {
+            let mut inner = state.inner.lock().await;
+            inner.selected = Some("100".into());
+            inner.devices.push(light);
+            inner.generation
+        };
+        let empty = state
+            .refresh_devices("100".into(), generation)
+            .await
+            .unwrap();
+        assert!(empty.devices.is_empty());
+        assert_eq!(empty.cloud_pause.unwrap().kind, "clientWithdrawn");
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_err());
+        assert!(state.session().await.unwrap().logged_in);
+    }
+
     pub(super) fn light_modes_context() -> (Inner, Arc<Cloud>, Device) {
         let cloud = Arc::new(
             Cloud::new(auth::Credentials {
