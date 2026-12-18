@@ -52,7 +52,7 @@ export class Tile {
    split:e=>this.actions.split?.(view,e),
   });
  }
- private clearTools(){this.toolsActivity.hide();this.secondView?.toolsActivity.hide();}
+ clearTools(){this.toolsActivity.hide();this.secondView?.toolsActivity.hide();}
  private toolsActivity=this.bindTools(this.root);
  private zoom=new CameraFullscreenZoom(this.root,()=>this.isFullscreen&&this.root.contains(this.page.primaryVideo)?this.page.primaryVideo:undefined,()=>this.toolsActivity.toggle());
  private label=element('span','monitor-name');private state=element('div','monitor-state');private spinner=element('i','monitor-spinner');private text=element('span');private retry:HTMLButtonElement;
@@ -376,6 +376,7 @@ export class Tile {
   if(row.timings)this.root.dataset.startupTimings=JSON.stringify(row.timings);
   const unavailable=['offline','closed','error'].includes(row.state),context=this.actions.context??{homeId:'monitor',generation:1,did:this.device.did};
   const viewKey=JSON.stringify([this.revision,this.device.name,this.device.online,unavailable]);if(this.viewKey!==viewKey){this.viewKey=viewKey;this.page.update(context,this.device,{loading:unavailable});}this.page.syncControls(this.quality,this.recording);
+  if(this.secondView&&this.fullView===this.secondView.root)this.secondView.zoom.sync();
   if(unavailable){
    this.disposePlayer();
    const issue=row.error??undefined;

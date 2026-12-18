@@ -98,3 +98,16 @@ body.monitor-mode{min-height:100dvh}
   position:absolute;bottom:calc(100% + 4px);left:0;
  }
 }
+
+/* Single-view fullscreen has its own exit. The outer wall has no title bar. */
+.monitor-wall-exit {display:none;position:absolute;top:8px;right:8px;z-index:26;background:#151515da;width:42px;height:42px}
+.desktop-native-fullscreen .monitor-wall:not(.monitor-single-fullscreen):is(:has(.monitor-tile[data-touch-tools]),:has(.monitor-empty:not([hidden])))>.monitor-wall-exit {display:grid}
+.monitor-wall:has(.monitor-tile[data-touch-tools])>.monitor-pagination {bottom:auto;top:8px}
+.monitor-wall .monitor-blank {touch-action:none}
+[data-direct-input] .monitor-page-button {min-height:36px;padding-inline:10px}
+[data-direct-input] .monitor-wall .monitor-split-menu .dropdown-item {min-height:40px}
+.monitor-wall .monitor-tile[data-touch-tools] .monitor-name {padding:8px}
+.monitor-wall .monitor-tile[data-touch-tools] .monitor-tile-tools>.monitor-tile-button {height:36px;min-width:34px}
+@container monitor-tile (min-width:420px) {
+ .monitor-wall .monitor-tile[data-touch-tools] .monitor-tile-tools>.monitor-tile-button {height:40px;min-width:40px}
+}

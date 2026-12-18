@@ -89,23 +89,27 @@ export function monitorToolsActivity(tile:HTMLElement,actions:{
   timer=setTimeout(hide,3000);
  };
  const showMouse=(e:PointerEvent)=>{
-  if(directInput(e))return;
+  // A stationary mouse can re-enter when a touch fullscreen change moves
+  // the tile beneath it. Only a real mouse move/press takes over again.
+  if(directInput(e)||e.type==='pointerenter'&&document.documentElement.hasAttribute('data-direct-input'))return;
   tile.removeAttribute('data-touch-tools');
   tile.setAttribute('data-tools-active','');
   renew();
  };
  const toggle=()=>{
   if(tile.hasAttribute('data-off-page')||!tile.isConnected)return;
-  if(tile.hasAttribute('data-tools-active')){hide();return;}
+  if(tile.hasAttribute('data-touch-tools')){hide();return;}
   tile.dataset.touchTools='';tile.dataset.toolsActive='';
   renew();
  };
  const taps=touchTaps(tile,{
-  accepts:e=>!actions.full()&&!videoControl(e.target)&&
+  // A split lens can fill the wall before its video element exists. Keep the
+  // exit reachable until the fullscreen zoom handler can take over taps.
+  accepts:e=>(!actions.full()||!tile.querySelector('[data-touch-zoom]'))&&!videoControl(e.target)&&
    !(e.target as Element).closest('.monitor-name')&&!tile.querySelector('.monitor-quality-menu:not([hidden])'),
   single:toggle,
-  double:()=>{hide();actions.fullscreen();},
-  hold:e=>{hide();actions.split(e);},
+  double:()=>{if(!actions.full()){hide();actions.fullscreen();}},
+  hold:e=>{if(!actions.full()){hide();actions.split(e);}},
  });
  const clear=()=>{taps.clear();hide();};
  const resetTouch=()=>{taps.clear();if(tile.hasAttribute('data-touch-tools'))hide();};
@@ -131,9 +135,17 @@ export function monitorToolsActivity(tile:HTMLElement,actions:{
  for(const event of ['pointerup','pointercancel'] as const)tile.addEventListener(event,e=>{
   if(directInput(e)&&tile.hasAttribute('data-touch-tools'))renew();
  },{signal,capture:true});
- tile.addEventListener('pointerleave',e=>{if(!directInput(e))hide();},{signal});
+ tile.addEventListener('pointerleave',e=>{
+  if(!directInput(e)&&!tile.hasAttribute('data-touch-tools'))hide();
+ },{signal});
  document.addEventListener('pointerdown',e=>{
-  if(directInput(e)&&!tile.contains(e.target as Node))clear();
+  if(!directInput(e)||tile.contains(e.target as Node))return;
+  // Keep floating controls in place between their pointerdown and click.
+  if(e.target instanceof Element&&e.target.closest('.monitor-pagination,.monitor-wall-exit')){
+   if(tile.hasAttribute('data-touch-tools'))renew();
+   return;
+  }
+  clear();
  },{signal,capture:true});
  window.addEventListener('blur',clear,{signal});
  signal.addEventListener('abort',()=>{hide();taps.dispose();},{once:true});

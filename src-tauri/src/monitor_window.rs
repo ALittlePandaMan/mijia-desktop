@@ -52,6 +52,7 @@ mod platform {
         enabled: Cell<bool>,
         placement: Cell<WINDOWPLACEMENT>,
         previous: Cell<WNDPROC>,
+        label: String,
     }
     unsafe fn scale(hwnd: HWND) -> f64 { f64::from(GetDpiForWindow(hwnd).max(96)) / 96. }
 
@@ -125,8 +126,12 @@ mod platform {
         if msg == WM_ENTERSIZEMOVE { policy.dragging.set(true); }
         if msg == WM_EXITSIZEMOVE { policy.dragging.set(false); }
         if matches!(msg, WM_DPICHANGED | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE) {
+            // A direct contact owns the placement across the DPI transition.
+            let moving = crate::touch_window::active(&policy.label);
             let result = CallWindowProcW(previous, hwnd, msg, w, l);
-            fit_window(hwnd, false, ratio);
+            if !moving && IsWindow(hwnd) != 0 {
+                fit_window(hwnd, false, ratio);
+            }
             return result;
         }
         if msg == WM_GETMINMAXINFO && l != 0 {
@@ -173,6 +178,15 @@ mod platform {
         }
         CallWindowProcW(previous, hwnd, msg, w, l)
     }
+    pub(crate) unsafe fn finish_touch(hwnd: HWND) {
+        let data = GetPropW(hwnd, KEY.as_ptr());
+        if !data.is_null() {
+            let policy = &*(data as *const Policy);
+            if policy.enabled.get() {
+                fit_window(hwnd, false, policy.mini.get());
+            }
+        }
+    }
     pub fn apply(window: &tauri::WebviewWindow, enabled: bool, mini: Option<f64>) -> Result<(), String> {
         unsafe {
             let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
@@ -182,6 +196,7 @@ mod platform {
                     enabled: Cell::new(false), mini: Cell::new(None), dragging: Cell::new(false),
                     placement: Cell::new(std::mem::zeroed()),
                     previous: Cell::new(None),
+                    label: window.label().to_owned(),
                 });
                 data = Box::into_raw(state) as *mut std::ffi::c_void;
                 if SetPropW(hwnd, KEY.as_ptr(), data) == 0 {
@@ -205,7 +220,7 @@ mod platform {
             if mini.is_some() {
                 policy.mini.set(mini);
                 policy.enabled.set(enabled);
-                if enabled && !policy.dragging.get() && !window.is_fullscreen().unwrap_or(false) {
+                if enabled && !policy.dragging.get() && !crate::touch_window::active(window.label()) && !window.is_fullscreen().unwrap_or(false) {
                     fit_window(hwnd,false,mini);
                 }
                 return Ok(());
@@ -309,6 +324,9 @@ mod platform {
         Ok(())
     }
 }
+#[cfg(windows)]
+pub(crate) use platform::finish_touch;
+
 pub async fn set(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
     constrain(window, enabled, None).await
 }

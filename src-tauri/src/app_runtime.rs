@@ -267,6 +267,9 @@ impl Runtime {
         });
     }
     pub fn event(window: &tauri::Window, event: &tauri::WindowEvent) {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            crate::touch_window::forget(window.label());
+        }
         let app = window.app_handle();
         let Some(rt) = app.try_state::<Self>() else {
             return;

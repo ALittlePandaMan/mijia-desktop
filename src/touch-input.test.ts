@@ -1,6 +1,8 @@
 import {describe,it,expect,vi} from 'vitest';
 import {monitorToolsActivity} from './ui/camera-control-view';
 import {ContactPress,TapPair,directInput} from './ui/touch-input';
+import {HorizontalSwipe} from './ui/touch-swipe';
+import {WindowMoveQueue,type WindowMove} from './ui/touch-window';
 import {TransformContacts,anchored} from './ui/touch-transform';
 import {VacuumMapViewport} from './vacuum-map-view';
 
@@ -9,6 +11,23 @@ function sample(timeStamp:number,clientX=0,pointerType='touch',clientY=0){
 }
 describe.each(['touch','pen'])('%s contact',kind=>{
   const point=(ms:number,x=0,y=0)=>sample(ms,x,kind,y);
+  it('claims a single page only on intentional horizontal movement before holding',()=>{
+    for(const [width,min] of [[320,48],[600,72],[1800,96]]){
+      for(const sign of [1,-1]){
+        const swipe=()=>new HorizontalSwipe(point(0),width);
+        expect(swipe().release(point(100,sign*(min-1)))).toBeUndefined();
+        expect(swipe().release(point(100,sign*min))).toBe(-sign);
+        expect(swipe().release(point(100,sign*min,sign*min))).toBeUndefined();
+        expect(swipe().release(point(280,sign*min))).toBeUndefined();
+        const long=swipe();long.move(point(90,sign*12,2));
+        expect(long.release(point(500,sign*350))).toBe(-sign);
+        const scroll=swipe();scroll.move(point(80,3,19));
+        expect(scroll.release(point(160,sign*300))).toBeUndefined();
+        const reversed=swipe();reversed.move(point(50,-sign*20));
+        expect(reversed.release(point(160,sign*200))).toBeUndefined();
+      }
+    }
+  });
   it('keeps a pre-hold pan irreversible even if it moves back to the first tab',()=>{
     const press=new ContactPress(point(0));
     expect(press.move(point(50,10,6))).toBe('scroll');
@@ -73,7 +92,7 @@ it('renews the monitor timeout on control use and cancels it on fullscreen or di
   class TestTile extends EventTarget {
     dataset:Record<string,string>={};
     isConnected=true;
-    hasAttribute(name:string){return (name==='data-touch-tools'?'touchTools':'toolsActive') in this.dataset;}
+    hasAttribute(name:string){return name==='data-touch-tools'?'touchTools' in this.dataset:name==='data-tools-active'&&'toolsActive' in this.dataset;}
     removeAttribute(name:string){delete this.dataset[name==='data-touch-tools'?'touchTools':'toolsActive'];}
     closest(selector:string){return selector.includes('button')?this:null;}
   }
@@ -86,6 +105,7 @@ it('renews the monitor timeout on control use and cancels it on fullscreen or di
     const activity=monitorToolsActivity(tile as unknown as HTMLElement,{
       full:()=>false,fullscreen:vi.fn(),open:vi.fn(),split:vi.fn(),
     });
+    tile.dataset.toolsActive=''; // A stationary mouse may have just entered the expanded tile.
     activity.toggle();
     expect(tile.dataset.touchTools).toBe('');
     vi.advanceTimersByTime(2950);
@@ -99,5 +119,32 @@ it('renews the monitor timeout on control use and cancels it on fullscreen or di
     activity.toggle();activity.dispose();
     expect(tile.dataset).toEqual({});
     expect(vi.getTimerCount()).toBe(0);
+  }finally{vi.useRealTimers();vi.unstubAllGlobals();}
+});
+
+it('serializes window drag IPC, coalesces motion, and flushes the last point before the next contact',async()=>{
+  vi.useFakeTimers();
+  vi.stubGlobal('window',{devicePixelRatio:1.5});
+  vi.stubGlobal('requestAnimationFrame',(fn:()=>void)=>setTimeout(fn,16));
+  vi.stubGlobal('cancelAnimationFrame',clearTimeout);
+  try{
+    const sent:WindowMove[]=[];
+    let release!:()=>void;
+    const queue=new WindowMoveQueue(async p=>{
+      sent.push(p);
+      if(p.phase==='move')await new Promise<void>(done=>{release=done;});
+    },()=>{throw Error('unexpected IPC rejection');});
+    const at=(x:number)=>({screenX:x,screenY:5,clientX:9,clientY:8});
+    queue.start(at(0));queue.move(at(11));queue.move(at(34));
+    await vi.advanceTimersByTimeAsync(25);
+    queue.move(at(40));queue.move(at(60));
+    await vi.advanceTimersByTimeAsync(25);
+    expect(sent.map(p=>p.x)).toEqual([0,34]);
+    queue.finish(at(83),false);
+    queue.start(at(111));queue.move(at(112));queue.finish(at(114),true);
+    release();await vi.advanceTimersByTimeAsync(40);
+    expect(sent.map(p=>[p.phase,p.x,p.id])).toEqual([
+      ['start',0,1],['move',34,1],['end',83,1],['start',111,2],['cancel',114,2]
+    ]);
   }finally{vi.useRealTimers();vi.unstubAllGlobals();}
 });

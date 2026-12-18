@@ -71,6 +71,8 @@ body { overflow: hidden; color:var(--text-primary,#111); }
 .app-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
 .home-screen { position: relative; height: 100%; --home-inset:clamp(16px,3vw,48px); padding:0 var(--home-inset); overflow-y:auto; scrollbar-width:none; color:var(--on-color,#fff); background:var(--home-background,radial-gradient(ellipse at 12% 94%, #b3eafa 0, #a3def2aa 15%, transparent 34%), radial-gradient(ellipse at 81% 83%, #c5f1ff 0, transparent 33%), radial-gradient(ellipse at 86% 13%, #76b8df 0, transparent 31%), radial-gradient(ellipse at 18% 4%, #599fc9 0, transparent 42%), linear-gradient(135deg, #5c9dc4, #72b3d8 52%, #65b4d0)); }
 .home-screen::-webkit-scrollbar { display:none; }
+/* Keep vertical panning and inner horizontal strips (especially room tabs). */
+.home-screen { touch-action:pan-y; overflow-x:hidden; }
 .home-screen::before { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .13; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.6' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .home-topbar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 80px; margin-bottom:16px; padding:24px 0 0 8px; }
 .home-account { display:flex; align-items:center; gap:10px; max-width:260px; padding:4px; border:0; border-radius:24px; background:transparent; color:var(--on-color,#fff); }

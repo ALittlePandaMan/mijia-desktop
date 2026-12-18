@@ -6,13 +6,16 @@ import './desktop-frame.css';
 import {nativeFullscreen,setNativeFullscreen} from '../desktop-fullscreen';
 import {showThemedWindow} from '../appearance';
 
-import {ContactPress,TapPair,captureContact,guardContact,releaseContact,tip,watchContact} from './touch-input';
+import {TapPair} from './touch-input';
+import {CARD_HOLD_MS} from './card-hold';
+import {bindTouchWindow,type WindowMove} from './touch-window';
 
 export interface DesktopWindow {
   minimize():Promise<void>;
   toggleMaximize():Promise<void>;
   close():Promise<void>;
   startDragging():Promise<void>;
+  moveContact?(point:WindowMove):Promise<void>;
   isMaximized():Promise<boolean>;
   isMinimized?():Promise<boolean>;
   setFullscreen?(value:boolean):Promise<void>;
@@ -84,39 +87,20 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
     maximize.setAttribute('aria-label',maximized?'还原':'最大化');maximize.setAttribute('aria-description',maximized?'还原':'最大化');
     maximize.setAttribute('aria-pressed',String(maximized));
   };
-  // A native move loop can swallow pointerup. Wait for movement before
-  // handing ownership to Windows. Genuine mouse double clicks still use detail.
   const taps=new TapPair(()=>{},()=>run(()=>native.toggleMaximize()));
-  let contact:{id:number;press:ContactPress;stop:()=>void;suppress:(used:boolean)=>void}|undefined;
-  const finish=(up?:PointerEvent)=>{
-    const active=contact;
-    if(!active)return;
-    contact=undefined;active.stop();active.suppress(true);
-    releaseContact(drag,active.id);
-    if(up&&active.press.release(up)==='tap')taps.up(up);
-    else taps.clear();
-  };
-  drag.addEventListener('pointerdown',event=>{
-    if(!tip(event)){taps.clear();return;}
-    event.preventDefault(); // suppress this contact's compatibility mousedown
-    taps.down(event);
-    contact={id:event.pointerId,press:new ContactPress(event,false,true),
-      stop:watchContact(drag,event,()=>finish()),suppress:guardContact(drag,event)};
-    captureContact(drag,event.pointerId);
+  let downAt=0;
+  const touch=bindTouchWindow(drag,{
+    accepts:()=>!nativeFullscreen(),
+    down:event=>{downAt=event.timeStamp;taps.down(event);},
+    started:()=>taps.clear(),
+    finish:up=>{if(up&&up.timeStamp-downAt<CARD_HOLD_MS)taps.up(up);else taps.clear();},
+    send:native.moveContact,
+    error:()=>touch.cancel()
   });
-  drag.addEventListener('pointermove',event=>{
-    if(!contact||event.pointerId!==contact.id||contact.press.move(event)!=='drag')return;
-    finish();run(()=>native.startDragging());
-  });
-  for(const name of ['pointerup','pointercancel','lostpointercapture'] as const){
-    drag.addEventListener(name,event=>{
-      if(contact?.id===event.pointerId&&!(name==='lostpointercapture'&&event.target!==drag))
-        finish(name==='pointerup'?event:undefined);
-    });
-  }
-  lifetime.signal.addEventListener('abort',()=>{finish();taps.clear();},{once:true});
+  lifetime.signal.addEventListener('abort',()=>{touch.dispose();taps.clear();},{once:true});
   drag.addEventListener('mousedown',event=>{
     if(event.button!==0)return;
+    taps.clear();
     run(()=>event.detail===2?native.toggleMaximize():native.startDragging());
   });
   run(update);run(async()=>{const release=await native.onResized(()=>run(update));if(disposed)release();else unlisten=release;});

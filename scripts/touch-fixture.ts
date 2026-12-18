@@ -28,7 +28,8 @@ const root=document.querySelector<HTMLElement>('#fixture')!;
 const log={commands:0,edits:0,opens:0,menus:0,moves:0,max:0,sorts:0,roomMenus:0,roomSorts:0,
   toolClicks:0,full:0,split:0,preview:0,actions:0,changes:0,failures:[] as string[]};
 const noop=async()=>{};
-const bar=mountDesktopFrame({minimize:noop,close:noop,startDragging:async()=>{log.moves++;},
+const bar=mountDesktopFrame({minimize:noop,close:noop,startDragging:async()=>{log.failures.push('unexpected native mouse drag');},
+ moveContact:async point=>{if(point.phase==='end')log.moves++;},
  toggleMaximize:async()=>{log.max++;},isMaximized:async()=>false,onResized:async()=>()=>{}});
 window.addEventListener('error',e=>log.failures.push(e.message));
 window.addEventListener('unhandledrejection',e=>log.failures.push(String(e.reason)));
@@ -144,6 +145,17 @@ function wall(){
   canStart:()=>!grid.querySelector('[data-wall-fullscreen]'),ignore:'button,.monitor-tile-tools,.monitor-quality-menu,.camera-lens-swap',commit:()=>{log.sorts++;},ended:()=>{}});
  cleanup=()=>{reorder.cancel();tiles.forEach(t=>t.dispose());};
 }
+function waitingLens(){
+ mount();root.className='monitor-wall';
+ const grid=document.createElement('div');grid.className='monitor-grid';root.append(grid);
+ const tile=new Tile({...device('dual'),model:'chuangmi.camera.068ac1',cameraProfileEligible:true},()=>{},()=>{},{
+  open:()=>log.opens++,
+  fullscreenInWall:view=>{tile.setWallFullscreen(view,!view.hasAttribute('data-wall-fullscreen'));return true;},
+  screenshot:async()=>null,command:async()=>{log.actions++;return {};}
+ });
+ grid.append(tile.root);tile.setSplitLenses(true);
+ cleanup=()=>tile.dispose();
+}
 function map(){
  mount();root.append(vacuumMap({width:2,height:2,cells:'AQEBAQ==',rooms:[],path:[],rotation:0},new VacuumMapViewport(),()=>{}));
 }
@@ -158,4 +170,4 @@ async function replay(){
 }
 bar.dataset.testFrame='';
 home();
-Object.assign(window,{touchFixture:{home,preview,lights,scenes,wall,map,replay,log}});
+Object.assign(window,{touchFixture:{home,preview,lights,scenes,wall,waitingLens,map,replay,log}});

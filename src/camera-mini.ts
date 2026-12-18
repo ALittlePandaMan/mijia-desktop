@@ -2,6 +2,8 @@ import './ui/input-modality';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {Tile} from './ui/monitor-tile';
+import {bindTouchWindow} from './ui/touch-window';
+import {videoControl} from './ui/touch-taps';
 import {button,element} from './ui/dom';
 import {showToast} from './ui/toast';
 import {normalizeError} from './logic';
@@ -37,7 +39,7 @@ async function start(){
  const notice=(error:unknown)=>showToast(mount,normalizeError(error).message,false);
  const full=async()=>{
   if(entering)return;
-  entering=true;
+  entering=true;touch.cancel();
   try{fullscreen=await native('fullscreen');tile.setWallFullscreen(tile.root,fullscreen);}
   catch(error){notice(error);}finally{entering=false;}
  };
@@ -77,9 +79,16 @@ async function start(){
  const diagnostic=button('脱敏诊断','monitor-retry mini-diagnostic',()=>{void tile.page.previewDiagnostic(root);});
  root.querySelector('.monitor-state')!.append(diagnostic);
  mount.replaceChildren(root);
+ const touch=bindTouchWindow(root,{
+  accepts:e=>!fullscreen&&!entering&&!closed&&!videoControl(e.target)&&
+   !(e.target as Element).closest('.mini-top,.monitor-quality-menu,.camera-diagnostic-backdrop,.monitor-state span:not(:empty)')&&
+   !root.querySelector('dialog[open],.monitor-quality-menu:not([hidden])'),
+  started:()=>tile.clearTools(),
+  error:()=>touch.cancel(),
+ });
  let drag:{x:number;y:number;id:number}|undefined;
  root.addEventListener('pointerdown',e=>{
-  if(fullscreen||!e.isPrimary||e.button!==0||(e.target as Element).closest('button,.monitor-quality-menu,.monitor-tile-tools,.camera-diagnostic-backdrop'))return;
+  if(e.pointerType!=='mouse'||fullscreen||!e.isPrimary||e.button!==0||(e.target as Element).closest('button,.monitor-quality-menu,.monitor-tile-tools,.camera-diagnostic-backdrop'))return;
   drag={id:e.pointerId,x:e.clientX,y:e.clientY};
  });
  root.addEventListener('pointermove',e=>{
@@ -119,7 +128,7 @@ async function start(){
   void tile.page.stopTalk();
   showToast(mount,'未能结束通话或保存录像，请检查后重试。',false);
  });
- window.addEventListener('pagehide',()=>{closed=true;unlisten();tile.dispose();},{once:true});
+ window.addEventListener('pagehide',()=>{closed=true;touch.dispose();unlisten();tile.dispose();},{once:true});
  play(info.quality);
 }
 void start().catch(()=>{void native('close').catch(()=>{});});

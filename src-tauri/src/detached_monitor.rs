@@ -54,6 +54,10 @@ async fn read_order_catalog(
 }
 
 impl Viewer {
+    pub(crate) fn movable(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
     pub(crate) fn take_manual_first_open(&self) -> bool {
         self.manual_first_open.swap(false, Ordering::AcqRel)
     }
@@ -390,7 +394,7 @@ pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generatio
 // The separate page has no ordinary account, device, desktop-card or update IPC.
 fn allows(command: &str) -> bool {
     matches!(command,
-        "feedback_observation" | "desktop_resource_snapshot" | "monitor_catalog" | "change_monitor_order" | "create_monitor_all" |
+        "touch_window_move" | "feedback_observation" | "desktop_resource_snapshot" | "monitor_catalog" | "change_monitor_order" | "create_monitor_all" |
         "read_monitor_all" | "retry_monitor_all" | "stop_monitor_all" |
         "monitor_detail_open" | "monitor_detail_command" | "monitor_detail_microphone" |
         "monitor_detail_close" | "monitor_command" | "monitor_screenshot" |
@@ -465,7 +469,7 @@ mod tests {
     }
     #[test]
     fn only_scoped_monitor_and_media_commands_are_admitted() {
-        for command in ["monitor_catalog", "change_monitor_order", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
+        for command in ["touch_window_move", "monitor_catalog", "change_monitor_order", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
             assert!(allows(command));
         }
         for command in ["select_home", "logout", "set_property", "start_camera", "application_settings",

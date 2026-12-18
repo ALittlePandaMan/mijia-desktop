@@ -148,6 +148,9 @@ fn lookup(label: &str) -> Result<Arc<View>> {
         .cloned()
         .ok_or_else(AppError::stale)
 }
+pub(crate) fn movable(label: &str) -> bool {
+    lookup(label).is_ok_and(|view| !view.closing.load(Acquire))
+}
 impl View {
     fn id(&self) -> String {
         self.session.lock().unwrap().clone()
@@ -760,6 +763,14 @@ async fn finish(app: &AppHandle, v: &View) -> Result<()> {
     remove(app, &v.label, true);
     Ok(())
 }
+pub(crate) fn moved(window: &WebviewWindow) {
+    if let Ok(v) = lookup(window.label()) {
+        if v.ready.load(Acquire) && !v.closing.load(Acquire) {
+            save(window, &v);
+        }
+    }
+}
+
 pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
     match event {
         tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -783,14 +794,17 @@ pub fn window_event(app: &AppHandle, label: &str, event: &tauri::WindowEvent) {
         }
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             let Ok(v) = lookup(label) else { return };
-            if !v.ready.load(Acquire) || v.save_pending.swap(true, AcqRel) {
+            if crate::touch_window::active(label) || !v.ready.load(Acquire) || v.save_pending.swap(true, AcqRel) {
                 return;
             }
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(650)).await;
                 v.save_pending.store(false, Release);
-                if v.alive.load(Acquire) && !v.closing.load(Acquire) {
+                if v.alive.load(Acquire)
+                    && !v.closing.load(Acquire)
+                    && !crate::touch_window::active(&v.label)
+                {
                     if let Some(w) = handle.get_webview_window(&v.label) {
                         save(&w, &v);
                     }
@@ -831,6 +845,7 @@ fn allows(cmd: &str) -> bool {
             | "camera_mini_microphone"
             | "camera_mini_shot"
             | "camera_mini_window"
+            | "touch_window_move"
             | "camera_mini_retry"
             | "camera_decode_open"
             | "camera_decode_feed"
@@ -865,7 +880,7 @@ mod tests {
     }
     #[test]
     fn mini_commands_are_narrow() {
-        assert!(allows("camera_mini_read") && allows("camera_decode_open"));
+        assert!(allows("touch_window_move") && allows("camera_mini_read") && allows("camera_decode_open"));
         for cmd in [
             "open_camera_mini",
             "return_camera_mini",

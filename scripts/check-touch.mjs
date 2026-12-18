@@ -169,6 +169,16 @@ async function wall(){
  await pen('down',center);await pen('up',center);await pen('down',center);await pen('up',center);
  await check('pen double after cancellation','!document.querySelector("[data-camera-zoomed],[data-tools-active]")&&log.full===1');
 }
+async function waitingLens(){
+ await ev('touchFixture.waitingLens()');
+ const lens='.monitor-secondary-tile';
+ await twice(await hit(lens));await delay(150);
+ await check('waiting secondary lens enters fullscreen before media arrives',
+  '!!document.querySelector(".monitor-secondary-tile[data-wall-fullscreen]:not(:has(video))")');
+ await tap(await hit(lens));await delay(555);
+ await tap(await hit(lens+' [aria-label="退出画面全屏"]'));
+ await check('waiting secondary lens has a working touch exit','!document.querySelector("[data-wall-fullscreen]")');
+}
 async function mouseAndKeys(){
  // Switch back to mouse input immediately after a touchscreen gesture.
  await ev('touchFixture.wall()');await delay(200);
@@ -236,7 +246,7 @@ try{
    viewport=width+'x'+height+' '+theme;
    await ev(`document.documentElement.dataset.theme='${theme}';window.log=touchFixture.log;
      for(const k in log)if(typeof log[k]==='number')log[k]=0;`);
-   await home();await lockedScene();await preview();await lights();await wall();await mouseAndKeys();await mapAndReplay();
+   await home();await lockedScene();await preview();await lights();await wall();await waitingLens();await mouseAndKeys();await mapAndReplay();
    const title=await hit('.desktop-title-drag');
    await twice(title);
    await check('title double tap no drag','log.max===1&&log.moves===0');

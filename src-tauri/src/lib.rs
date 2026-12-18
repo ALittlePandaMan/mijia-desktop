@@ -71,6 +71,8 @@ pub mod monitor;
 pub mod monitor_catalog;
 #[cfg(feature = "desktop")]
 mod monitor_window;
+#[cfg(feature = "desktop")]
+mod touch_window;
 pub mod order;
 mod platform_paths;
 #[cfg(feature = "desktop")]
@@ -1415,6 +1417,7 @@ mod desktop {
                 crate::camera_mini::camera_mini_microphone,
                 crate::camera_mini::camera_mini_shot,
                 crate::camera_mini::camera_mini_window,
+                crate::touch_window::touch_window_move,
                 crate::camera_mini::camera_mini_retry,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,

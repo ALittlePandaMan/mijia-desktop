@@ -85,6 +85,7 @@ import {WasherCommands} from './washer-commands';
 import {WasherRuntimeCommands,washerHomeStatus,washerProgramsLocked,washerRuntimeHasDetail,type WasherRuntimeControl} from './washer-runtime';
 import { changeWasherDraft, isDryerPanel, newWasherDraft, washerDrums, washerProgramCatalog, type WasherConfigReport, type WasherDraft, type WasherProgram } from './washer';
 import { DeviceDrag } from './ui/device-drag';
+import {bindHorizontalSwipe} from './ui/touch-swipe';
 import { CardPress } from './ui/card-press';
 import { deviceGridCardId, deviceGridCardSelector, homeMonitorCardId, sizeDeviceGrid } from './ui/device-grid';
 import {cardSizeMenu,cardMenuKeys,showLargeCardChoice} from './ui/card-size-menu';
@@ -2148,14 +2149,51 @@ export class App {
     if(hidden)this.root.querySelector<HTMLElement>('.room-tab.active')?.focus({preventScroll:true});
   }
 
-  private renderRoomTab(id:string,name:string):HTMLButtonElement{
-    const tab=button(name,'room-tab',()=>{
-      this.closeDeviceMenu();
-      if(id===deviceTabId){this.openDevices();return;}
-      this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
-      this.roomId=id;this.render();
-      if(id==='@scenes'){void this.scenes.load();void this.scenes.loadEnvironment(this.sceneDevices());void this.refreshVisibleState();}
+  private selectRoomTab(id:string):void{
+    this.closeDeviceMenu();
+    if(id===deviceTabId){this.openDevices();return;}
+    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.roomId=id;this.render();
+    if(id===sceneTabId){void this.scenes.load();void this.scenes.loadEnvironment(this.sceneDevices());void this.refreshVisibleState();}
+  }
+
+  private bindRoomSwipe(main:HTMLElement,rooms:HTMLElement):void{
+    const idle=()=>this.session?.loggedIn&&!this.disposed&&!this.logoutBusy&&!this.workPaused&&
+      !this.context&&!this.pluginDeviceId&&!this.openingDevice&&!this.settingsOpen&&!this.cameraGallery&&
+      !this.accountOpen&&!this.accountMenuOpen&&!this.homeMenuOpen&&!this.deviceMenu&&!this.feedback&&
+      !this.monitorRunning&&!this.arrangement&&!this.drag.active&&!this.sceneDrag.active&&
+      !rooms.hasAttribute('data-tab-gesture')&&!hasOpenDropdown()&&!document.fullscreenElement&&
+      !document.querySelector('[aria-modal="true"],dialog[open]');
+    bindHorizontalSwipe(main,target=>{
+      if(!idle()||target.closest('.home-topbar,.room-tabs')||
+        (target!==main&&!target.closest('.home-content')))return;
+      const current=rooms.querySelector<HTMLElement>('.room-tab.active');
+      if(!current)return;
+      const epoch=this.loginEpoch,home=this.selectedHomeId;
+      return delta=>{
+        if(!idle()||epoch!==this.loginEpoch||home!==this.selectedHomeId||
+           !rooms.contains(current)||!current.classList.contains('active'))return;
+        const next=delta>0?current.nextElementSibling:current.previousElementSibling;
+        const id=next instanceof HTMLElement?next.dataset.roomId:undefined;
+        if(!id||!this.roomChoices().some(room=>room.id===id))return;
+        if(this.startupMonitorTicket)this.cancelStartupMonitor();
+        this.selectRoomTab(id);
+        const active=this.root.querySelector<HTMLElement>('.room-tab.active');
+        if(!active||active.dataset.roomId!==id)return;
+        const strip=active.parentElement!;
+        const tab=active.getBoundingClientRect(),box=strip.getBoundingClientRect();
+        const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const offset=Math.min(0,tab.left-box.left)+Math.max(0,tab.right-box.right);
+        if(offset)strip.scrollBy({left:offset,behavior:reduced?'instant':'smooth'});
+        const content=this.root.querySelector<HTMLElement>('.home-content');
+        if(content&&!reduced)content.animate([{translate:delta*24+'px 0',opacity:.82},{translate:'none',opacity:1}],
+          {duration:200,easing:'cubic-bezier(.2,0,0,1)'});
+      };
     });
+  }
+
+  private renderRoomTab(id:string,name:string):HTMLButtonElement{
+    const tab=button(name,'room-tab',()=>this.selectRoomTab(id));
     const selected=id===deviceTabId?this.deviceRoomOpen:!this.deviceRoomOpen&&this.roomId===id;
     tab.dataset.roomId=id;tab.classList.toggle('active',selected);
     tab.dataset.focusKey='room-tab-'+id;
@@ -2283,6 +2321,7 @@ export class App {
         else this.applyDeferredUpdates();
       },
     }:undefined);main.append(rooms);
+    this.bindRoomSwipe(main,rooms);
     const content = element('div', 'home-content');
     content.tabIndex=0;
     const peripherals=this.peripheralPluginsInRoom();

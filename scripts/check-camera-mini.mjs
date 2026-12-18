@@ -17,7 +17,7 @@ function mock(){
  bridge.releaseBuffer=()=>{};
  window.chrome??={};window.chrome.webview=bridge;
  window.isTauri=true;window.__MIJIA_CAMERA_FORCE_SOFTWARE__=true;
- window.actions=[];window.q=s=>document.querySelector(s);
+ window.dragPoints=[];window.actions=[];window.q=s=>document.querySelector(s);
  const leases=new Map(),events=[{state:'shared-live'},{state:'authenticated'},...[0,1].map(lensId=>({state:'media',codec:'hevc',lensId,keyframe:true,data:'RwE='}))];
  window.disconnect=()=>events.push({state:'error',error:{kind:'videoConnection',message:'mock-only',retryable:true}});
  let next=1,pin=true,full=false;
@@ -35,6 +35,7 @@ function mock(){
    return 'new-live';
   }
   if(cmd==='camera_mini_ready'){actions.push('ready');events.push({state:'live-owner'});return false;}
+  if(cmd==='touch_window_move'){dragPoints.push(args.point);return;}
   if(cmd==='camera_mini_window'){
    actions.push(args.action);
    if(args.action==='pin')return pin=!pin;
@@ -75,6 +76,42 @@ try{
  await until(client,"!!document.querySelector('.mini-top')||window.fixtureErrors?.length||window.actions?.includes('close')");
  await until(client,"window.actions?.includes('ready')||window.fixtureErrors?.length",60);
  await delay(280);
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+ const touch=async(type,...xs)=>{
+  await client.call('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:xs.map((x,i)=>({id:i+1,x,y:78}))});
+  await delay(35);
+ };
+ const tap=async()=>{await touch('Start',80);await touch('End');};
+ await touch('Start',65);await touch('Move',88);await touch('Move',120);await touch('Move',158);await touch('End');
+ await delay(380);
+ await check('direct drag follows touch through final release without a native mouse drag',
+  "dragPoints[0]?.phase==='start'&&dragPoints.some(p=>p.phase==='move')&&dragPoints.at(-1).phase==='end'&&dragPoints.at(-1).x-dragPoints[0].x>80&&!q('[data-tools-active]')&&!actions.includes('drag')&&!actions.includes('fullscreen')");
+ await touch('Start',80);await touch('Move',108);await touch('Start',108,140);await touch('End');
+ await check('second contact cancels window drag',"dragPoints.at(-1).phase==='cancel'");
+ await touch('Start',80);await touch('Move',112);await touch('Cancel');
+ await check('pointercancel terminates only its own drag',"dragPoints.filter(p=>p.phase==='cancel').length===2");
+ await tap();await tap();await delay(280);
+ await check('double tap enters fullscreen without showing controls',"!!q('[data-wall-fullscreen]')&&!q('[data-tools-active]')");
+ await touch('Start',80);await touch('Move',138);await touch('End');
+ await check('fullscreen swiping never moves window',"dragPoints.filter(p=>p.phase==='start').length===3");
+ await tap();await delay(550);
+ await check('single tap reveals fullscreen exit',"!!q('[data-touch-tools]')");
+ const exit=await client.evaluate(`(()=>{const r=q('[aria-label="退出画面全屏"]').getBoundingClientRect();
+  return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+ await client.call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[exit]});
+ await client.call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ await delay(250);
+ await check('touching the exit control leaves fullscreen without moving the mini',
+  "!q('[data-wall-fullscreen]')&&actions.filter(a=>a==='fullscreen').length===2&&dragPoints.filter(p=>p.phase==='start').length===3");
+ const pen=async(type,x)=>{
+  await client.call('Input.dispatchMouseEvent',{type:'mouse'+type,pointerType:'pen',button:'left',buttons:type==='Released'?0:1,clickCount:1,x,y:68});
+  await delay(45);
+ };
+ await pen('Pressed',72);await pen('Moved',100);await pen('Moved',142);await pen('Released',142);
+ await check('pen tip drags after cancellation and fullscreen without a mouse move loop',
+  "dragPoints.filter(p=>p.phase==='start').length===4&&dragPoints.at(-1).phase==='end'&&!actions.includes('drag')");
+ await client.evaluate('document.activeElement.blur()');
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:false});
  const hover=()=>client.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:90,y:64});
  await hover();await delay(450);
  await check('first frame handoff once',"actions.filter(a=>a==='ready').length===1&&q('[data-playing=true]')");

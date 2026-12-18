@@ -362,6 +362,39 @@ async function checkWindows(checks){
   return getComputedStyle(bar).display==='none'&&top===0&&bottom===innerHeight;
  })()`;
  const enterMonitorFullscreen=peer=>peer.evaluate('[...document.querySelectorAll(".desktop-monitor-action")].find(button=>button.textContent==="全屏").click()');
+ const contact=async(peer,type,x,y)=>{
+  await peer.call('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:type==='End'?[]:[{x,y,id:1}]});
+  await delay(32);
+ };
+ const gesture=async(peer,selector,dx=0)=>{
+  const [x,y]=await peer.evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+   return [Math.round(r.left+r.width*.5),Math.round(r.top+r.height*.5)];})()`);
+  await contact(peer,'Start',x,y);
+  if(dx)for(let i=1;i<=4;i++)await contact(peer,'Move',x+dx*i/4,y);
+  await contact(peer,'End');
+ };
+ const touchWall=async(peer,label)=>{
+  await peer.call('Page.bringToFront');
+  await peer.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+  const tile='.monitor-tile:not([data-off-page])';
+  await gesture(peer,tile);await gesture(peer,tile);
+  await until(peer,'!!document.querySelector("[data-wall-fullscreen]")',15);
+  await check(label+' double tap enters clean single fullscreen',peer,
+    '!document.querySelector("[data-touch-tools],[data-wall-fullscreen][data-tools-active]")&&!document.querySelector(".monitor-wall-exit").offsetWidth');
+  await gesture(peer,'[data-wall-fullscreen]');
+  const exitTile='[data-wall-fullscreen] [aria-label="退出画面全屏"]';
+  await until(peer,'!!document.querySelector("[data-wall-fullscreen][data-touch-tools]")',15);
+  await delay(240);
+  await gesture(peer,exitTile);
+  await until(peer,'!document.querySelector("[data-wall-fullscreen]")',15);
+  await gesture(peer,tile);await delay(580);
+  await check(label+' full wall exposes touch exit after leaving one tile',peer,
+    'document.querySelector(".monitor-wall-exit").offsetWidth>=40&&!!document.querySelector("[data-touch-tools]")');
+  await gesture(peer,'.monitor-wall-exit');
+  await until(peer,'!document.body.classList.contains("desktop-native-fullscreen")',15);
+  await check(label+' touch exit restores window without closing the wall',peer,windowedMonitorTitle);
+  await peer.call('Emulation.setTouchEmulationEnabled',{enabled:false});
+ };
  const escapeMonitor=peer=>peer.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
  await client.evaluate(`localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn','monitor-fixture-user']));
   for(const id of ['first','new','deferred','inline'])sessionStorage.removeItem('fixture-monitor-boot:'+id);`);
@@ -370,6 +403,18 @@ async function checkWindows(checks){
  await client.call('Page.navigate',{url:address});
  await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 a")');
  await until(client,'!!document.querySelector(".home-monitor-card")');
+ await client.call('Page.bringToFront');
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+ await delay(280);
+ const room=await client.evaluate('document.querySelector(".room-tab.active")?.nextElementSibling?.dataset.roomId');
+ await gesture(client,'.device-grid > .device-card .device-card-open',-144);
+ await delay(290);
+ await check('swiping across a card selects the next tab without opening details',client,
+   `!!${JSON.stringify(room)}&&document.querySelector(".room-tab.active").dataset.roomId===${JSON.stringify(room)}&&!document.querySelector(".device-page")`);
+ await gesture(client,'.home-content',144);await delay(300);
+ await check('swiping back restores whole home without a new household or control',client,
+   'document.querySelector(".room-tab.active").dataset.roomId==="*"&&!monitorFixture.calls.some(c=>["set_property","do_action","change_monitor_order"].includes(c.command))');
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:false});
  await check('the first shortcut shows the current home camera count',client,
   'document.querySelector(".device-grid").firstElementChild.matches(".home-monitor-card")&&document.querySelector(".home-monitor-card").textContent==="摄像机全部摄像机(1)"');
  const shortcutSurface=await client.evaluate(`(async () => {
@@ -801,6 +846,9 @@ async function checkWindows(checks){
   await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
   await moveOverMonitorTitle(child,12);
   await check('detached fullscreen hides the entire title bar and fills the window',child,fullscreenMonitorTitle);
+  await touchWall(child,'detached');
+  await enterMonitorFullscreen(child);
+  await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
   await child.evaluate('document.querySelector(".monitor-secondary-tile button[aria-label=画面全屏]").click()');
   await check('secondary lens can fill the fullscreen wall independently',child,`(() => {
    const secondary=document.querySelector('.monitor-secondary-tile[data-wall-fullscreen]'),box=secondary?.getBoundingClientRect();
@@ -1030,6 +1078,9 @@ async function checkWindows(checks){
  await enterMonitorFullscreen(client);
  await until(client,'document.body.classList.contains("desktop-native-fullscreen")');
  await check('inline fullscreen hides the entire title bar and fills the window',client,fullscreenMonitorTitle);
+ await touchWall(client,'inline');
+ await enterMonitorFullscreen(client);
+ await until(client,'document.body.classList.contains("desktop-native-fullscreen")');
  await escapeMonitor(client);
  await until(client,'!document.body.classList.contains("desktop-native-fullscreen")');
  await check('Escape restores the inline monitor title bar',client,windowedMonitorTitle);
