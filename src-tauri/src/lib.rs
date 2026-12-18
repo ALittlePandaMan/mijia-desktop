@@ -1402,10 +1402,11 @@ mod desktop {
                     // WebView2 options conflicting with an already running app.
                     crate::inspection_webview(tauri::WebviewWindowBuilder::from_config(app, &inspect_window)?).build()?;
                 }
-                if let (Some(window), Some(icon)) =
-                    (app.get_webview_window("main"), app.default_window_icon())
-                {
-                    window.set_icon(icon.clone())?;
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Some(icon) = app.default_window_icon() {
+                        window.set_icon(icon.clone())?;
+                    }
+                    crate::app_runtime::fit_initial_main_window(&window);
                 }
                 Ok(())
             })

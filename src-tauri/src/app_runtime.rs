@@ -397,6 +397,16 @@ mod tests {
     }
 
     #[test]
+    fn initial_window_uses_most_of_the_work_area_but_never_exceeds_it() {
+        assert_eq!(initial_window_size(1920., 1040., 1.), Some((1651., 894.)));
+        assert_eq!(initial_window_size(2160., 1440., 1.5), Some((1280., 826.)));
+        assert_eq!(initial_window_size(1024., 768., 1.), Some((1024., 720.)));
+        assert_eq!(initial_window_size(0., 768., 1.), None);
+        assert_eq!(initial_window_size(1920., 1040., 0.), None);
+        assert_eq!(initial_window_size(f64::NAN, 1040., 1.), None);
+    }
+
+    #[test]
     fn silent_startup_requires_both_the_login_launch_flag_and_preference() {
         let enabled = crate::app_settings::DesktopOptions {
             silent_autostart: true,
@@ -414,6 +424,52 @@ struct NativeWindowState {
     fullscreen: bool,
     minimized: bool,
     visible: bool,
+}
+
+/// The fixed 1280x720 default is small on modern HiDPI displays. Start the
+/// main window at most of the monitor work area and keep it centered.
+const INITIAL_WORK_AREA_RATIO: f64 = 0.86;
+const MIN_INITIAL_WIDTH: f64 = 1280.;
+const MIN_INITIAL_HEIGHT: f64 = 720.;
+
+pub(crate) fn fit_initial_main_window(window: &tauri::WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return; };
+    let work = monitor.work_area();
+    let Some((width, height)) = initial_window_size(
+        f64::from(work.size.width),
+        f64::from(work.size.height),
+        monitor.scale_factor(),
+    ) else {
+        return;
+    };
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    let _ = window.center();
+}
+
+fn initial_window_size(work_width_px: f64, work_height_px: f64, scale: f64) -> Option<(f64, f64)> {
+    if !(work_width_px.is_finite()
+        && work_height_px.is_finite()
+        && scale.is_finite()
+        && work_width_px > 0.
+        && work_height_px > 0.
+        && scale > 0.)
+    {
+        return None;
+    }
+    let work_width = work_width_px / scale;
+    let work_height = work_height_px / scale;
+    let width = (work_width * INITIAL_WORK_AREA_RATIO)
+        .max(MIN_INITIAL_WIDTH)
+        .min(work_width);
+    let height = (work_height * INITIAL_WORK_AREA_RATIO)
+        .max(MIN_INITIAL_HEIGHT)
+        .min(work_height);
+    Some((width.round(), height.round()))
 }
 
 fn window_state(window: &tauri::WebviewWindow, hidden: bool) -> (NativeWindowState, bool) {
