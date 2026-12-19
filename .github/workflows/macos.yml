@@ -1,0 +1,59 @@
+name: macOS Apple Silicon preview
+
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/macos'
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Check native architecture and install the pinned Rust toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          rustc -Vv
+      - name: Check source and run offline frontend tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run source:check
+          node --test scripts/distribution-files.test.mjs
+          npm test
+      - name: Build and verify the ad hoc signed app and DMG
+        run: |
+          npm run build:macos
+          node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/aarch64-apple-darwin/release/mijia-desktop
+      - name: Smoke-test launch in the clean runner account
+        run: |
+          app='src-tauri/target/aarch64-apple-darwin/release/bundle/macos/米家Desktop.app'
+          "$app/Contents/MacOS/mijia-desktop" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 12
+          kill -0 "$pid"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mijia-desktop-macos-arm64-${{ github.sha }}
+          path: |
+            artifacts/macos-arm64/*.dmg
+            artifacts/macos-arm64/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
