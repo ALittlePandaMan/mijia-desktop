@@ -258,7 +258,7 @@ export class App {
       }
     });
 
-    this.scenes = new HomeScenesState({list:this.transport.homeScenes,run:this.transport.runHomeScene,panel:this.transport.devicePanel,history:this.transport.sensorHistory,write:(device,intent)=>this.writeSceneDevice(device,intent),refresh:()=>this.refreshVisibleState()},()=>this.updateHomeScenes(),error=>this.handleSessionError(error));
+    this.scenes = new HomeScenesState({usage:this.transport.homeSceneUsage,list:this.transport.homeScenes,run:this.transport.runHomeScene,panel:this.transport.devicePanel,history:this.transport.sensorHistory,write:(device,intent)=>this.writeSceneDevice(device,intent),refresh:()=>this.refreshVisibleState()},()=>this.updateHomeScenes(),error=>this.handleSessionError(error));
   }
 
   private templateCards?:CardPresentationState;
@@ -1343,7 +1343,10 @@ export class App {
     if(this.settingsOpen&&this.settingsView.category==='monitor'&&this.preferences.view?.monitorAllHomes&&!this.monitorCatalog.pending)
       this.monitorCatalog.loadIfDue();
     if(!this.settingsOpen&&this.session?.loggedIn&&this.snapshot&&this.monitorWall&&this.monitorRunning&&!this.monitorExitLatch&&!this.context){
-      if(!this.root.contains(this.monitorWall.root))this.root.replaceChildren(this.monitorWall.root);
+      if(!this.root.contains(this.monitorWall.root)){
+        this.scenesView.dispose();
+        this.root.replaceChildren(this.monitorWall.root);
+      }
       const catalog=this.monitorHome?.catalog??(this.monitorAllActive?this.monitorCatalog.data:undefined);
       const homeId=this.monitorHome?this.monitorHome.id:catalog?null:this.snapshot.homeId;
       const localAccount=this.session.userId?JSON.stringify([this.session.region,this.session.userId]):undefined;
@@ -1748,6 +1751,7 @@ export class App {
       this.snapshot = snapshot;
       this.homeInventoryReadAt=Date.now();
       this.scenes.connect(snapshot);
+      this.scenes.usage.connect(snapshot);
       // Only inventory, task membership and local layout gate the first paint.
       // Batched shortcut states update the mounted cards independently.
       await Promise.all([this.scenes.load(),this.loadPreferences()]);
@@ -2080,6 +2084,7 @@ export class App {
       if (epoch !== this.homeEpoch || this.snapshot?.homeId !== homeId || this.snapshot.generation !== generation) return;
       if (snapshot.homeId !== homeId || snapshot.generation !== generation) throw new Error('家庭数据已变化，请重新选择家庭。');
       const previous=this.snapshot;this.snapshot = snapshot; this.homeBusy = false;
+      this.scenes.usage.connect(snapshot);
       if(snapshot.cloudPause)this.inventoryFailed(snapshot.cloudPause,false,automatic);
       else if(this.homeError){
         this.homeError=undefined;this.homeRetryAt=0;this.retryDirectory=false;
@@ -2245,7 +2250,7 @@ export class App {
       !rooms.hasAttribute('data-tab-gesture')&&!hasOpenDropdown()&&!document.fullscreenElement&&
       !document.querySelector('[aria-modal="true"],dialog[open]');
     bindHorizontalSwipe(main,target=>{
-      if(!idle()||target.closest('.home-topbar,.room-tabs')||
+      if(!idle()||target.closest('.home-topbar,.room-tabs,.scene-usage-plot')||
         (target!==main&&!target.closest('.home-content')))return;
       const current=rooms.querySelector<HTMLElement>('.room-tab.active');
       if(!current)return;

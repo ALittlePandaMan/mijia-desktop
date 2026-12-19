@@ -1,0 +1,105 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {dateKey} from './history';
+import {SceneUsageState,type UsageRead,type SceneUsageReport} from './scene-usage';
+import type {HomeSnapshot} from './types';
+
+const device={did:'one',model:'test.plug.a',roomId:'r',roomName:'room',name:'name',online:true};
+const home:HomeSnapshot={homeId:'h',generation:1,devices:[device]};
+const active=()=>true;
+function fixture(homeId='h',generation=1):SceneUsageReport {
+  const now=new Date();
+  const dates=Array.from({length:8},(_,i)=>dateKey(new Date(now.getFullYear(),now.getMonth(),now.getDate()-7+i)));
+  return {homeId,generation,dates,incomplete:false,water:null,
+    energy:{source:'devices',values:[1,2,3,4,5,6,7,0],average:4,changeRate:null}};
+}
+
+describe('scene usage',()=>{
+  beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(new Date(2026,11,19,11));});
+  afterEach(()=>vi.useRealTimers());
+
+  it('is lazy, shares pending reads, and only refreshes on the active scene',async()=>{
+    const read=vi.fn(async()=>fixture());
+    const state=new SceneUsageState(read,vi.fn());
+    state.connect(home);
+    expect(read).not.toHaveBeenCalled();
+    state.show(active);state.show(active);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.report?.energy?.values[7]).toBe(0);
+    state.hide();
+    state.connect({...home,devices:[{...device,online:false}]});
+    state.show(active);
+    expect(read).toHaveBeenCalledTimes(1);
+    state.pause(true);
+    await vi.advanceTimersByTimeAsync(900_001);
+    expect(read).toHaveBeenCalledTimes(1);
+    state.pause(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    state.hide();
+    await vi.advanceTimersByTimeAsync(900_001);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('ignores obsolete replies on membership, session or generation changes',async()=>{
+    let resolve!:(r:SceneUsageReport)=>void;
+    const read=vi.fn<UsageRead>().mockImplementationOnce(()=>new Promise(r=>resolve=r))
+      .mockImplementation(async(h,g)=>fixture(h,g));
+    const state=new SceneUsageState(read,vi.fn());
+    state.connect(home);state.show(active);
+    state.connect({...home,homeId:'b',generation:2});
+    resolve(fixture());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.report?.homeId).toBe('b');
+    state.connect({...home,homeId:'b',generation:2,devices:[]});
+    expect(state.report).toBeUndefined();
+    state.connect({...home,homeId:'b',generation:2,devices:[{...device,did:'new'}]});
+    expect(read).toHaveBeenCalledTimes(3);
+    state.reset();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.report).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not use individually shared devices, channel aliases or virtual homes',()=>{
+    const read=vi.fn();
+    const state=new SceneUsageState(read,vi.fn());
+    state.show(active);
+    state.connect({...home,devices:[{...device,roomId:'@shared-devices'},{...device,controlServiceId:3},{...device,groupMembers:['a']}]});
+    state.connect({...home,homeId:'@shared'});
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('never paints a late previous-day reply and reuses unchanged charts',async()=>{
+    vi.setSystemTime(new Date(2026,11,31,23,59,58));
+    const yesterday=fixture();
+    const read=vi.fn<UsageRead>().mockImplementationOnce(()=>new Promise(r=>setTimeout(()=>r(yesterday),3_000)))
+      .mockImplementation(async()=>fixture());
+    const changed=vi.fn();
+    const state=new SceneUsageState(read,changed);
+    state.connect(home);state.show(active);
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(state.report?.dates[7]).toBe('2027-01-01');
+    const report=state.report;
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(state.report).toBe(report);
+    expect(changed).toHaveBeenCalledTimes(1);
+    state.reset();
+  });
+  it('expires at local midnight and keeps confirmed cards blank after failed reads',async()=>{
+    vi.setSystemTime(new Date(2026,11,31,23,59,58));
+    const read=vi.fn<UsageRead>().mockResolvedValueOnce(fixture()).mockRejectedValueOnce(Error('offline'))
+      .mockImplementationOnce(async()=>({...fixture(),incomplete:true,energy:null}))
+      .mockImplementationOnce(async()=>({...fixture(),energy:null}));
+    const state=new SceneUsageState(read,vi.fn());
+    state.connect(home);state.show(active);
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(state.report?.dates[7]).toBe('2027-01-01');
+    expect(state.report?.energy?.values).toEqual(Array(8).fill(null));
+    expect(state.report?.water).toBeNull();
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(state.report?.energy?.average).toBeNull();
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(state.report?.energy).toBeNull();
+    state.reset();
+  });
+});

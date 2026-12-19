@@ -13,6 +13,7 @@ import {button,element} from './dom';
 import {releaseSvgChartPointer} from './chart-pointer';
 import './home-scenes-page.css';
 import {curveEntranceOptions} from './curve-motion';
+import {SceneUsageView} from './scene-usage';
 
 export interface SceneShortcutOptions {
  layout?:SceneShortcutLayout;order?:string[];arranging?:boolean;selected?:ReadonlySet<string>;
@@ -49,25 +50,28 @@ export function sceneShortcuts(state:HomeScenesState,roomId:string,options:Scene
 export interface ScenePageInput {devices:Device[];rooms:Room[];cards:HomeCardEntry[];state:HomeScenesState}
 interface EnvironmentChart {drawn?:boolean;metric:EnvironmentMetric;plot:HTMLElement;legend:HTMLElement;chart?:EChartsType;observer?:ResizeObserver;initializing?:boolean}
 export class HomeScenesView {
+ private usage=new SceneUsageView();
  private root?:HTMLElement;private input?:ScenePageInput;private structure='';private updates:(()=>void)[]=[];
  private devicesById=new Map<string,Device>();private cardsById=new Map<string,HomeCardEntry>();
  private charts:EnvironmentChart[]=[];private gridObserver?:ResizeObserver;private version=0;private environmentRevision=-1;private environmentLoading=false;
  private appearance=()=>{for(const entry of this.charts)this.styleChart(entry);};
- dispose(){++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.root=undefined;this.updates=[];this.environmentRevision=-1;this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
+ dispose(){this.input?.state.usage.hide();this.usage.dispose();++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.root=undefined;this.updates=[];this.environmentRevision=-1;this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
  private acceptInput(input:ScenePageInput){this.input=input;this.devicesById.clear();this.cardsById.clear();for(const d of input.devices)if(!this.devicesById.has(d.did))this.devicesById.set(d.did,d);for(const c of input.cards)if(!this.cardsById.has(c.did))this.cardsById.set(c.did,c);}
  render(input:ScenePageInput):HTMLElement {
   const {state,devices,rooms,cards}=input,lighting=sceneRooms(devices,rooms,cards,'light'),curtains=sceneRooms(devices,rooms,cards,'curtain');
   const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,d.roomName])));
-  if(this.root?.isConnected&&structure===this.structure){this.acceptInput(input);for(const update of this.updates)update();this.updateEnvironment();return this.root;}
+  if(this.root?.isConnected&&structure===this.structure){this.acceptInput(input);for(const update of this.updates)update();this.updateEnvironment();this.usage.update(this.root,state.usage.report);return this.root;}
   this.dispose();this.acceptInput(input);this.structure=structure;const root=element('div','scene-dashboard');this.root=root;
   if(lighting.length)root.append(this.controlSection('照明',lighting,'light'));
   if(curtains.length)root.append(this.controlSection('遮阳',curtains,'curtain'));
   if(devices.some(thermometer))root.append(this.environment());
   if(!lighting.length&&!curtains.length&&!devices.some(thermometer)){root.classList.add('is-empty');root.append(element('div','scene-empty','暂无相关场景'));}
+  this.usage.update(root,state.usage.report);
   if(state.roomMessage){const message=element('p','scene-control-status',state.roomMessage);message.setAttribute('role','status');root.append(message);}
   for(const update of this.updates)update();this.updateEnvironment();window.addEventListener('appearance-change',this.appearance);
   const version=this.version;
   queueMicrotask(()=>{if(version!==this.version||!root.isConnected)return;
+   state.usage.show(()=>root.isConnected && version===this.version);
    const update=(grid:HTMLElement)=>{const gap=parseFloat(getComputedStyle(grid).columnGap);grid.style.setProperty('--scene-room-columns',String(sceneRoomColumns(grid.clientWidth,gap)));};
    this.gridObserver=new ResizeObserver(entries=>{for(const entry of entries)update(entry.target as HTMLElement);});
    for(const grid of root.querySelectorAll<HTMLElement>('.scene-room-grid')){update(grid);this.gridObserver.observe(grid);}

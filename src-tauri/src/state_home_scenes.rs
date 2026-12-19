@@ -1,6 +1,32 @@
 use super::*;
 use crate::home_scenes as scenes;
 impl AppState {
+    pub async fn home_scene_usage(&self, home_id: String, generation: u64) -> Result<scenes::usage::Report> {
+        let (cloud, home, epoch) = self.scene_context(&home_id, generation).await?;
+        let devices = {
+            let inner = self.inner.lock().await;
+            inner.check(&home_id, generation)?;
+            inner.devices.clone()
+        };
+        // A device can be removed or re-routed without switching homes.
+        let current = || async {
+            let inner = self.inner.lock().await;
+            inner.check(&home_id, generation)?;
+            if inner.epoch != epoch
+                || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud))
+                || !inner.homes.iter().any(|h| h.id == home_id && h.owner_id == home.owner_id)
+                || !scenes::usage::same_inventory(&devices, &inner.devices)
+            {
+                return Err(AppError::stale());
+            }
+            Ok(())
+        };
+        let report = Box::pin(scenes::usage::load(
+            &cloud, &home, generation, &devices, &self.specs, current,
+        )).await?;
+        current().await?;
+        Ok(report)
+    }
     pub async fn home_scenes(&self, home_id: String, generation: u64) -> Result<scenes::Report> {
         let (cloud, home, epoch) = self.scene_context(&home_id, generation).await?;
         let rows = self

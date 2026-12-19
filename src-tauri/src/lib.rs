@@ -862,6 +862,14 @@ mod desktop {
         state.home_scenes(home_id, generation).await
     }
     #[tauri::command]
+    async fn home_scene_usage(
+        state: tauri::State<'_, AppState>,
+        home_id: String,
+        generation: u64,
+    ) -> Result<crate::home_scenes::usage::Report> {
+        state.home_scene_usage(home_id, generation).await
+    }
+    #[tauri::command]
     async fn run_home_scene(
         state: tauri::State<'_, AppState>,
         home_id: String,
@@ -1548,6 +1556,7 @@ mod desktop {
                 home_card_control,
                 switch_group_control,
                 home_scenes,
+                home_scene_usage,
                 run_home_scene,
                 router_overview,
                 device_panel,

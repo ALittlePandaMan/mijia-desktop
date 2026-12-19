@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { connect, pages, until } from './perf/cdp.mjs';
 
 const browser = await connect((await pages(9444))[0]);
@@ -16,6 +17,9 @@ try {
     const loggedIn = params.has('signed-in'), noHomes = params.has('no-homes');
     const listeners = new Map(), callbacks = new Map();
     const snapshot = { homeId: 'fixture-home', generation: 1, devices: [] };
+    if(params.has('usage'))snapshot.devices.push({
+      did:'usage-fixture',name:'统计设备',model:'fixture.plug.test',roomId:'empty-room',roomName:'客厅',online:true,
+    });
     if (params.has('refresh-failure')) snapshot.devices.push({
       did:'light',name:'测试灯',model:'yeelink.light.wyra01',roomId:'empty-room',roomName:'客厅',online:true,
     });
@@ -44,6 +48,25 @@ try {
       unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
+        if(command==='home_scene_usage'){
+          if(args.homeId!==snapshot.homeId||args.generation!==snapshot.generation)throw Error('Wrong scope');
+          const now=new Date(),dates=Array.from({length:8},(_,i)=>{
+            const d=new Date(now.getFullYear(),now.getMonth(),now.getDate()-7+i);
+            return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+          });
+          const mode=params.get('usage');
+          const energy={source:'household',values:[.38,.63,.46,.72,.46,.37,.62,.005],average:.52,changeRate:-33};
+          const water={source:'devices',values:[206,328,184,245,354,197,278,68],average:256,changeRate:-8};
+          if(mode==='empty-history'){
+            energy.values.fill(null);energy.average=energy.changeRate=null;
+          }
+          if(mode==='gaps'){
+            energy.values=[0,null,null,null,null,null,null,null];energy.average=energy.changeRate=null;
+            water.values=[0,5,null,15,30,null,45,0];water.average=water.changeRate=null;
+          }
+          return {...args,dates,energy:mode==='water'||mode==='none'?null:energy,
+            water:mode==='energy'||mode==='empty-history'||mode==='none'?null:water,incomplete:false};
+        }
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
         if (command === 'start_login' && params.has('qr-error')) {
           throw { kind:'clientWithdrawn', message:'模拟客户端拒绝', retryAfterSeconds:60, retryable:false };
@@ -177,7 +200,7 @@ try {
     const history={did:device.did,model:device.model,start:end-86400,end,channels:[{name:'temperature',unit:'℃',points}]};
     const environment=new Map([[device.did,{device,history,temperature:0,humidity:null}]]);
     const view=new HomeScenesView();
-    const scene=view.render({devices:[device],cards:[],rooms:[],state:{environment,environmentRevision:1}});
+    const scene=view.render({devices:[device],cards:[],rooms:[],state:{environment,environmentRevision:1,usage:{show(){},hide(){}}}});
     const chart=historyChart(sensorHistorySlots(history).temperature,'℃',1);
     chart.style.cssText='width:540px;height:240px';
     const root=document.createElement('div');
@@ -198,6 +221,64 @@ try {
   check('Both sensor curves distinguish carried hours and retain the measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
   check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');
+  const resize=async width=>{
+    await browser.call('Emulation.setDeviceMetricsOverride',{width,height:width<900?970:650,deviceScaleFactor:1,mobile:false});
+    await browser.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+  };
+  const capture=async name=>{
+    const {data}=await browser.call('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(dirname(process.argv[2]),'usage-'+name+'.png'),Buffer.from(data,'base64'));
+  };
+  await browser.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  for(const [mode,count] of [['both',2],['energy',1],['water',1],['gaps',2],['empty-history',1],['none',0]]){
+    await resize(1280);
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&usage='+mode});
+    await until(browser,`location.search.endsWith("=${mode}")&&!!document.querySelector('.room-tabs [data-room-id="@scenes"]')`);
+    check('Usage is lazy '+mode,await browser.evaluate('!checkReleaseCalls.includes("home_scene_usage")'));
+    const scenes='document.querySelector(\'[data-room-id="@scenes"]\').click()';
+    await browser.evaluate(scenes);
+    await until(browser,`checkReleaseCalls.includes("home_scene_usage")&&document.querySelectorAll('.scene-usage-plot :is(svg,.scene-chart-empty)').length===${count}`);
+    check('Conditional layout '+mode,await browser.evaluate(`document.querySelectorAll('.scene-usage-card').length===${count} &&
+      !!document.querySelector('.scene-dashboard.is-empty')===${!count} && !document.querySelector('.scene-usage .scene-section-heading button')`));
+    if(count===1)check('Single card fills row '+mode,await browser.evaluate(
+      'document.querySelector(".scene-usage-card").clientWidth===document.querySelector(".scene-dashboard").clientWidth'));
+    if(mode==='empty-history')check('No invented readings or chart without history',await browser.evaluate(
+      '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—" && !document.querySelector(".scene-usage-plot svg,.scene-usage-change")'));
+    if(mode==='gaps')check('Zero, dash and unavailable comparisons',await browser.evaluate(
+      '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—,—,0L" && !document.querySelector(".scene-usage-change")'));
+    if(mode!=='both')continue;
+    check('Both sources and small positive values',await browser.evaluate(`document.querySelectorAll('.scene-usage-source').length===1&&
+      document.querySelector('[data-usage="water"] .scene-usage-source').textContent==='设备合计'&&document.querySelector('.scene-usage').innerText.includes('<0.01')`));
+    await browser.evaluate('document.querySelector(".scene-usage-info").click()');
+    check('Average explanation on demand',await browser.evaluate('!document.querySelector(".scene-usage-note").hidden'));
+    await browser.evaluate('document.querySelector(".scene-usage-info").click()');
+    for(const width of [1280,1920,900,800,480]){
+      await resize(width);
+      check('Layout '+width,await browser.evaluate(`(()=>{
+        const cards=[...document.querySelectorAll('.scene-usage-card')], [a,b]=cards.map(el=>el.getBoundingClientRect());
+        return (innerWidth>=900?a.right<=b.left:a.bottom<=b.top)&&cards.every(card=>card.scrollWidth<=card.clientWidth+1)&&
+          [...document.querySelectorAll('.scene-usage-plot')].every(el=>Math.abs(el.querySelector('svg').getBoundingClientRect().width-el.getBoundingClientRect().width)<2);
+      })()`));
+      if(width===1280||width===480)await capture(String(width));
+    }
+    await resize(1280);
+    await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
+    await capture('dark');
+    const point=await browser.evaluate(`(()=>{
+      const rect=document.querySelector('.scene-usage-plot').getBoundingClientRect();
+      return {x:rect.left+rect.width*.05,y:rect.top+rect.height*.5};
+    })()`);
+    await browser.call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    await until(browser,'document.querySelector(".scene-usage-plot svg").textContent.includes("kWh")');
+    check('Chart shows the actual daily reading',await browser.evaluate(
+      'document.querySelector(".scene-usage-plot svg").textContent.includes("0.38 kWh")'));
+    await browser.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+    await browser.evaluate('document.querySelector(\'[data-room-id="*"]\').click()');
+    await until(browser,'!document.querySelector(".scene-dashboard")');
+    await browser.evaluate(scenes);
+    await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
+    check('Scene return uses cached data',await browser.evaluate('checkReleaseCalls.filter(c=>c==="home_scene_usage").length===1'));
+  }
 } finally {
   browser.close();
   await writeFile(process.argv[2], JSON.stringify({ checks, mockOnly: true }, null, 2));

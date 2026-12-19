@@ -71,6 +71,19 @@ fn statistics_key(device: &Device, prop: &crate::models::Property) -> String {
     };
     format!("{prefix}{}.{}", prop.siid, prop.piid)
 }
+/// Same verified daily contract as the detail page, without monthly or switch queries.
+pub(crate) fn daily_binding(device: &Device, panel: &DevicePanel) -> Option<(String, f64)> {
+    if !supported(device, panel) {
+        return None;
+    }
+    let key = if device.model == "lumi.acpartner.mcn02" {
+        "powerCost".into()
+    } else {
+        statistics_key(device, meter_property(panel, "power-consumption")?)
+    };
+    Some((key, scale(device, panel)?))
+}
+
 struct Window {
     start: u64,
     end: u64,
@@ -289,23 +302,17 @@ pub async fn load(
     if selection.period == EnergyPeriod::CurrentMonth {
         return Box::pin(load_climate_month(cloud, device, panel, selection)).await;
     }
-    if !supported(device, panel) {
-        return Err(AppError::new(
+    let (key, scale) = daily_binding(device, panel).ok_or_else(|| {
+        AppError::new(
             "unsupported",
             "此设备的用电统计单位或协议尚未核实。",
             false,
-        ));
-    }
+        )
+    })?;
     let now = Local::now();
     let range = window(&selection, &now)?;
     let summary_range = summary_window(&now)?;
-    let prop = meter_property(panel, "power-consumption");
     let legacy = device.model == "lumi.acpartner.mcn02";
-    let key = if legacy {
-        "powerCost".into()
-    } else {
-        statistics_key(device, prop.ok_or_else(AppError::protocol)?)
-    };
     let on = panel
         .services
         .iter()
@@ -392,7 +399,6 @@ pub async fn load(
     {
         return Err(error.clone());
     }
-    let scale = scale(device, panel).ok_or_else(AppError::protocol)?;
     let (chart_points, complete, error) = match chart {
         Ok(rows) => {
             let (p, c) = points(&rows, &range, scale);

@@ -1,0 +1,568 @@
+//! Read-only scene charts. Bind all requests to authenticated inventory; only
+//! calendar buckets and their aggregate leave this module.
+use crate::{
+    cloud::Cloud,
+    cloud_backoff, energy,
+    error::{AppError, Result},
+    models::{Device, DevicePanel, Home},
+    spec::SpecRepository,
+};
+use chrono::{Days, Local, NaiveDate, TimeZone};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{collections::HashSet, future::Future, time::Duration};
+
+pub(super) const MODULES_PATH: &str = "/smh/get_home_data_aggregation";
+pub(super) const ENERGY_PATH: &str = "/v2/user/get_energy_home_chart_data";
+type DaysRead = [Option<f64>; 15];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub home_id: String,
+    pub generation: u64,
+    dates: Vec<String>,
+    energy: Option<Series>,
+    water: Option<Series>,
+    // Preserve previously confirmed cards on transient discovery failures.
+    incomplete: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Series {
+    source: Source,
+    values: Vec<Option<f64>>,
+    average: Option<f64>,
+    change_rate: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Source {
+    Household,
+    Devices,
+}
+
+fn mean(days: &[Option<f64>]) -> Option<f64> {
+    let total = days.iter().copied().sum::<Option<f64>>()?;
+    total.is_finite().then_some(total / days.len() as f64)
+}
+
+impl Series {
+    fn new(days: DaysRead, source: Source) -> Self {
+        let average = mean(&days[7..14]);
+        let previous = mean(&days[..7]);
+        let change_rate = average
+            .zip(previous)
+            .filter(|(_, old)| *old > 0.)
+            .map(|(new, old)| (new / old - 1.) * 100.)
+            .filter(|v| v.is_finite());
+        Self {
+            source,
+            values: days[7..].to_vec(),
+            average,
+            change_rate,
+        }
+    }
+}
+
+struct Calendar {
+    today: NaiveDate,
+    start: u64,
+    tomorrow: u64,
+}
+
+impl Calendar {
+    fn new(today: NaiveDate) -> Result<Self> {
+        let midnight = |day: NaiveDate| {
+            day.and_hms_opt(0, 0, 0)
+                .and_then(|t| Local.from_local_datetime(&t).earliest())
+                .and_then(|t| u64::try_from(t.timestamp()).ok())
+                .ok_or_else(AppError::protocol)
+        };
+        Ok(Self {
+            today,
+            start: midnight(today - Days::new(14))?,
+            tomorrow: midnight(today + Days::new(1))?,
+        })
+    }
+    fn read(&self, rows: &[Value], household: bool, divisor: f64) -> DaysRead {
+        let mut days = [None; 15];
+        let mut seen = [false; 15];
+        for row in rows {
+            let date = if household && !row["date"].is_null() {
+                row["date"]
+                    .as_str()
+                    .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            } else {
+                row["time"]
+                    .as_i64()
+                    .and_then(|t| Local.timestamp_opt(t, 0).single())
+                    .map(|t| t.date_naive())
+            };
+            let Some(date) = date else { continue };
+            let offset = (self.today - date).num_days();
+            if !(0..15).contains(&offset) {
+                continue;
+            }
+            let index = 14 - offset as usize;
+            let value = if household {
+                row["total_consumption"].as_f64()
+            } else {
+                row["value"]
+                    .as_str()
+                    .filter(|s| s.len() < 4096)
+                    .and_then(|s| serde_json::from_str::<[f64; 1]>(s).ok())
+                    .map(|[v]| v / divisor)
+            }
+            .filter(|v| v.is_finite() && *v >= 0.);
+            // Identical duplicates are harmless. A corrupt/conflicting sample
+            // invalidates only this day and cannot be repaired by another row.
+            if !seen[index] || days[index] != value {
+                days[index] = if seen[index] { None } else { value };
+            }
+            seen[index] = true;
+        }
+        days
+    }
+    fn household(&self, data: &Value) -> Option<Series> {
+        let rows = data["daily_data"].as_array()?;
+        let days = self.read(rows, true, 1.);
+        if days[7..].iter().all(Option::is_none) {
+            return None;
+        }
+        let mut series = Series::new(days, Source::Household);
+        // The home endpoint normally only includes the visible week. Its
+        // change_rate is already a percentage, not a fractional multiplier.
+        if series.average.is_some() && days[..7].iter().all(Option::is_none) {
+            series.change_rate = data["summary"]["change_rate"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= -100.);
+        }
+        Some(series)
+    }
+}
+
+fn eligible(d: &Device) -> bool {
+    !d.did.is_empty()
+        && !d.is_individually_shared()
+        && d.group_members.is_none()
+        && d.split_route.is_none()
+        && d.control_service_id.is_none()
+        && d.unsupported_reason.is_none()
+}
+
+pub(crate) fn same_inventory(before: &[Device], after: &[Device]) -> bool {
+    fn identity(d: &Device) -> (&str, &str, Option<&str>, Option<&str>, bool, bool) {
+        (
+            &d.did,
+            &d.model,
+            d.spec_type.as_deref(),
+            d.owner_id.as_deref(),
+            d.shared_read_only,
+            eligible(d),
+        )
+    }
+    if before.len() != after.len() {
+        return false;
+    }
+    if before.iter().map(identity).eq(after.iter().map(identity)) {
+        return true;
+    }
+    // Inventory refreshes can reorder rooms while the chart is being read.
+    let mut a: Vec<_> = before.iter().map(identity).collect();
+    let mut b: Vec<_> = after.iter().map(identity).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+fn category(d: &Device) -> Option<&str> {
+    d.spec_type
+        .as_deref()?
+        .strip_prefix("urn:miot-spec-v2:device:")?
+        .split(':')
+        .next()
+}
+
+fn outlet(d: &Device) -> bool {
+    category(d) == Some("outlet")
+        || d.model == "lumi.acpartner.mcn02"
+        || (d.spec_type.is_none()
+            && matches!(
+                d.model.split('.').nth(1),
+                Some("plug" | "outlet" | "powerstrip")
+            ))
+}
+
+// Daily keys from the standard plugin. Never infer a statistic from a
+// cumulative counter, flow rate, tank capacity or purified water output.
+struct Appliance {
+    category: &'static str,
+    service: &'static str,
+    siid: u32,
+    water_name: &'static str,
+    water_id: u32,
+    water_format: &'static str,
+    electricity_id: Option<u32>,
+    prefix: &'static str,
+}
+
+fn appliance(model: &str) -> Option<Appliance> {
+    let inlet = |siid, water_id| Appliance {
+        category: "water-purifier",
+        service: "water-use-details",
+        siid,
+        water_name: "tap-water-usage",
+        water_id,
+        water_format: "uint32",
+        electricity_id: None,
+        prefix: "",
+    };
+    let dishwasher = Appliance {
+        category: "dishwasher",
+        service: "dishwasher",
+        siid: 2,
+        water_name: "water-consumption",
+        water_id: 36,
+        water_format: "float",
+        electricity_id: Some(37),
+        prefix: "",
+    };
+    let heater = Appliance {
+        category: "water-heater",
+        service: "usage-report",
+        siid: 6,
+        water_name: "water-consumption",
+        water_id: 1,
+        water_format: "float",
+        electricity_id: None,
+        prefix: "prop.",
+    };
+    Some(match model {
+        "honyar.waterpuri.001" => inlet(8, 11),
+        "xiaomi.waterpuri.c1200" | "xiaomi.waterpuri.q1200" | "xiaomi.waterpuri.cmn800" => {
+            inlet(8, 3)
+        }
+        "xiaomi.waterpuri.cmfk2" => inlet(16, 3),
+        "xiaomi.waterpuri.n800g" => inlet(8, 2),
+        "miot.dishwasher.mi020" => Appliance {
+            water_id: 11,
+            water_format: "uint8",
+            electricity_id: Some(9),
+            ..dishwasher
+        },
+        "xiaomi.dishwasher.18fb" | "xiaomi.dishwasher.20bi" | "xiaomi.dishwasher.20biw" => {
+            dishwasher
+        }
+        // The power property has no verified unit on m03.
+        "viomi.dishwasher.m03" => Appliance {
+            service: "custom-dishwasher",
+            siid: 7,
+            water_id: 2,
+            electricity_id: None,
+            prefix: "prop.",
+            ..dishwasher
+        },
+        "yunmi.waterheater.u82" | "yunmi.waterheater.u83" | "yunmi.waterheater.u84" => heater,
+        "viomi.waterheater.m1" => Appliance {
+            siid: 7,
+            water_name: "single-water",
+            ..heater
+        },
+        _ => return None,
+    })
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Metric {
+    Electricity,
+    Water,
+}
+
+impl Appliance {
+    fn binding(&self, d: &Device, panel: &DevicePanel, metric: Metric) -> Option<(String, f64)> {
+        if !eligible(d)
+            || panel.did != d.did
+            || panel.model != d.model
+            || panel.route_did.is_some()
+            || panel.unsupported_reason.is_some()
+            || d.spec_type
+                .as_ref()
+                .is_some_and(|t| Some(t) != panel.spec_type.as_ref())
+            || panel
+                .spec_type
+                .as_deref()?
+                .strip_prefix("urn:miot-spec-v2:device:")?
+                .split(':')
+                .next()
+                != Some(self.category)
+        {
+            return None;
+        }
+        let (piid, name, format, unit, divisor) = match metric {
+            Metric::Electricity => (
+                self.electricity_id?,
+                "power-consumption",
+                "float",
+                "kWh",
+                1.,
+            ),
+            Metric::Water if self.water_name == "tap-water-usage" => (
+                self.water_id,
+                self.water_name,
+                self.water_format,
+                "mL",
+                1000.,
+            ),
+            Metric::Water => (self.water_id, self.water_name, self.water_format, "L", 1.),
+        };
+        let s = panel
+            .services
+            .iter()
+            .find(|s| s.siid == self.siid && s.name == self.service)?;
+        let p = s
+            .properties
+            .iter()
+            .find(|p| p.piid == piid && p.name == name)?;
+        if !energy::meter::valid(panel, s, p)
+            || p.format != format
+            || p.unit.as_deref() != Some(unit)
+        {
+            return None;
+        }
+        Some((format!("{}{}.{piid}", self.prefix, self.siid), divisor))
+    }
+}
+
+fn enabled(data: &Value) -> bool {
+    data["scenes_status"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|r| r["module"] == "energy_scene" && r["switch"] == 1)
+    }) && data["modules"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|r| r["name"] == "energy" && r["status"] == true)
+    })
+}
+
+fn halt(error: &AppError) -> bool {
+    cloud_backoff::limited(error)
+        || matches!(error.kind.as_str(), "authExpired" | "permissionDenied")
+}
+
+#[derive(Default)]
+struct Sum(Option<DaysRead>);
+impl Sum {
+    fn add(&mut self, days: DaysRead) {
+        let totals = self.0.get_or_insert([Some(0.); 15]);
+        for (total, value) in totals.iter_mut().zip(days) {
+            *total = total
+                .zip(value)
+                .map(|(a, b)| a + b)
+                .filter(|v| v.is_finite());
+        }
+    }
+    fn series(self) -> Option<Series> {
+        self.0.map(|days| Series::new(days, Source::Devices))
+    }
+}
+
+struct Binding<'a> {
+    device: &'a Device,
+    metric: Metric,
+    key: String,
+    divisor: f64,
+}
+
+impl Binding<'_> {
+    async fn read(&self, cloud: &Cloud, cal: &Calendar) -> Result<DaysRead> {
+        let rows = if self.device.model == "lumi.acpartner.mcn02" {
+            cloud
+                .acpartner_statistics(self.device, false, cal.start, cal.tomorrow, 15)
+                .await?
+        } else {
+            cloud
+                .statistics(
+                    self.device,
+                    &self.key,
+                    "stat_day_v3",
+                    cal.start,
+                    (cal.tomorrow - 1).min(crate::models::epoch_secs()),
+                    15,
+                )
+                .await?
+        };
+        Ok(cal.read(&rows, false, self.divisor))
+    }
+}
+
+pub(crate) async fn load<F: Future<Output = Result<()>>>(
+    cloud: &Cloud,
+    home: &Home,
+    generation: u64,
+    devices: &[Device],
+    specs: &SpecRepository,
+    check: impl Fn() -> F,
+) -> Result<Report> {
+    let cal = Calendar::new(Local::now().date_naive())?;
+    let mut report = Report {
+        home_id: home.id.clone(),
+        generation,
+        dates: (0..8)
+            .rev()
+            .map(|i| (cal.today - Days::new(i)).to_string())
+            .collect(),
+        energy: None,
+        water: None,
+        incomplete: false,
+    };
+    let mut seen = HashSet::new();
+    let members: Vec<_> = devices
+        .iter()
+        .filter(|d| eligible(d) && seen.insert(d.control_did()))
+        .collect();
+    if home.virtual_shared || home.is_shared_devices() || members.is_empty() {
+        return Ok(report);
+    }
+    let mut confirmed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut stopped = false;
+    if let (Ok(id), Ok(owner)) = (home.id.parse::<u64>(), home.owner_id.parse::<u64>()) {
+        if id > 0 && owner > 0 {
+            check().await?;
+            let modules = tokio::time::timeout_at(
+                deadline,
+                cloud.request(
+                    MODULES_PATH,
+                    json!({"home_id":id,"owner_id":owner,"modules":["energy"],"version":"11.6"}),
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| Err(AppError::protocol()));
+            match modules {
+                Ok(data) if enabled(&data) => {
+                    confirmed = true;
+                    check().await?;
+                    match tokio::time::timeout_at(
+                        deadline,
+                        cloud.request(ENERGY_PATH, json!({"home_id":id,"owner_uid":owner})),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(AppError::protocol()))
+                    {
+                        Ok(data) => report.energy = cal.household(&data),
+                        Err(e) => {
+                            stopped = halt(&e);
+                            report.incomplete = true;
+                        }
+                    }
+                }
+                Ok(data) if data["modules"].is_array() && data["scenes_status"].is_array() => {}
+                Ok(_) => report.incomplete = true,
+                Err(e) => {
+                    stopped = halt(&e);
+                    report.incomplete = true;
+                }
+            }
+        }
+    }
+    let mut bindings = Vec::new();
+    let mut energy = Sum::default();
+    let mut water = Sum::default();
+    for d in members {
+        let profile = appliance(&d.model);
+        let needs_power = report.energy.is_none()
+            && profile
+                .as_ref()
+                .map_or_else(|| outlet(d), |p| p.electricity_id.is_some());
+        if profile.is_none() && !needs_power {
+            continue;
+        }
+        check().await?;
+        let panel = match tokio::time::timeout_at(deadline, specs.panel(d)).await {
+            Ok(Ok(panel)) => panel,
+            _ => {
+                report.incomplete = true;
+                // A missing description cannot turn an incomplete set into a total.
+                if profile.is_some() {
+                    water.add([None; 15]);
+                }
+                if needs_power {
+                    energy.add([None; 15]);
+                }
+                continue;
+            }
+        };
+        if let Some((key, divisor)) = profile
+            .as_ref()
+            .and_then(|p| p.binding(d, &panel, Metric::Water))
+        {
+            bindings.push(Binding {
+                device: d,
+                metric: Metric::Water,
+                key,
+                divisor,
+            });
+        }
+        if needs_power {
+            let power = match profile {
+                Some(p) => p.binding(d, &panel, Metric::Electricity),
+                None => energy::daily_binding(d, &panel),
+            };
+            if let Some((key, divisor)) = power {
+                bindings.push(Binding {
+                    device: d,
+                    metric: Metric::Electricity,
+                    key,
+                    divisor,
+                });
+            }
+        }
+    }
+    // Bound fan-out and wall time. Unqueried devices still take part in
+    // completeness checks; dropping them would undercount the whole week.
+    for batch in bindings.chunks(3) {
+        check().await?;
+        let cal = &cal;
+        let read = |index: usize| async move {
+            let binding: &Binding<'_> = batch.get(index)?;
+            if stopped || tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            Some(tokio::time::timeout_at(deadline, binding.read(cloud, cal)).await)
+        };
+        let (a, b, c) = tokio::join!(read(0), read(1), read(2));
+        for (binding, result) in batch.iter().zip([a, b, c]) {
+            let days = match result {
+                Some(Ok(Ok(days))) => days,
+                other => {
+                    if let Some(Ok(Err(e))) = other {
+                        stopped |= halt(&e);
+                    } else {
+                        stopped = true;
+                    }
+                    [None; 15]
+                }
+            };
+            if binding.metric == Metric::Water {
+                water.add(days);
+            } else {
+                energy.add(days);
+            }
+        }
+    }
+    if report.energy.is_none() && bindings.iter().any(|b| b.metric == Metric::Electricity) {
+        report.energy = energy.series();
+    }
+    if report.energy.is_none() && confirmed {
+        report.energy = Some(Series::new([None; 15], Source::Household));
+    }
+    if bindings.iter().any(|b| b.metric == Metric::Water) {
+        report.water = water.series();
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests;

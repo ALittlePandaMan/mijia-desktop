@@ -55,10 +55,11 @@ describe('empty household lifecycle',()=>{
   const controller={
    snapshot,homeEpoch:1,transport:{refreshDevices:vi.fn(async()=>snapshot)},backgroundPaused:()=>false,
    hasSharedRoom:()=>false,preferences:{view:{splitSwitches}},loadHomeCards:vi.fn(),
-   scenes:{load:vi.fn()},applyDeferredUpdates:vi.fn(),scheduleHomeRefresh:vi.fn(),handleSessionError:vi.fn(),
+   scenes:{load:vi.fn(),usage:{connect:vi.fn()}},applyDeferredUpdates:vi.fn(),scheduleHomeRefresh:vi.fn(),handleSessionError:vi.fn(),
   };
   await App.prototype['refreshDevices'].call(controller,true);
   expect(controller.transport.refreshDevices).toHaveBeenCalledOnce();
+  expect(controller.scenes.usage.connect).toHaveBeenCalledExactlyOnceWith(snapshot);
   expect(controller.loadHomeCards).toHaveBeenCalledTimes(Number(expectCards));
   expect(controller.handleSessionError).not.toHaveBeenCalled();
   expect(controller.scheduleHomeRefresh).toHaveBeenCalledOnce();

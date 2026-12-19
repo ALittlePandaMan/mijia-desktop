@@ -29,7 +29,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     reads.push('router_overview','scale_history');
     const localOnly=['change_home_preferences'];
 
-    reads.push('home_scenes','application_settings','application_devices','application_mcp_channels');
+    reads.push('home_scenes','home_scene_usage','application_settings','application_devices','application_mcp_channels');
     reads.push('home_card_presentations');
     const groupConfirmation=command==='switch_group_control'&&args?.confirmOnly===true;
     const cardConfirmation=command==='home_card_control'&&(args?.change as {confirmOnly?:boolean}|undefined)?.confirmOnly===true;
@@ -169,6 +169,7 @@ export const api = {
   homeCardControl:(context:DeviceContext,change:import('./types').CardControlChange)=>call<import('./types').CardControlResult>('home_card_control',{...context,change}),
   changeSwitchGroup:(context:DeviceContext,groupId:string,on:boolean,requestId:string,confirmOnly=false)=>call<import('./types').SwitchGroupResult>('switch_group_control',{...context,groupId,on,requestId,confirmOnly}),
   homeScenes:(homeId:string,generation:number)=>call<import('./home-scenes').HomeSceneReport>('home_scenes',{homeId,generation}),
+  homeSceneUsage:(homeId:string,generation:number)=>call<import('./scene-usage').SceneUsageReport>('home_scene_usage',{homeId,generation}),
   runHomeScene:(homeId:string,generation:number,sceneId:string,requestId:string)=>call<void>('run_home_scene',{homeId,generation,sceneId,requestId}),
   routerOverview:(context:DeviceContext)=>call<import('./types').RouterReport>('router_overview',{...context}),
   changeHomeCard:(context:DeviceContext,intent:import('./types').HomeCardIntent)=>desktopWidgets.control(intent,false,context),

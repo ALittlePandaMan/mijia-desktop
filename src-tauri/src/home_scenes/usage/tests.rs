@@ -1,0 +1,317 @@
+use super::*;
+use crate::{
+    auth::Credentials,
+    metadata_cache::{Key, MetadataCache},
+    models::SHARED_DEVICES_ROOM_ID,
+};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+fn home() -> Home {
+    serde_json::from_value(
+        json!({"id":"42","name":"home","rooms":[],"shared":false,"ownerId":"123"}),
+    )
+    .unwrap()
+}
+fn mock(f: impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static) -> Cloud {
+    Cloud::new(Credentials {
+        user_id: "0".into(),
+        security: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+        service_token: "fixture".into(),
+        region: "cn".into(),
+        device_id: "fixture".into(),
+        service_id: "mijia".into(),
+        c_user_id: "fixture".into(),
+    })
+    .unwrap()
+    .with_test_request(move |path, data| f(path, data.unwrap()))
+}
+fn modules() -> Value {
+    json!({"scenes_status":[{"module":"energy_scene","switch":1}],"modules":[{"name":"energy","status":true}]})
+}
+fn device(model: &str, urn: &str) -> Device {
+    serde_json::from_value(json!({"did":"secret-device","model":model,"name":"private-name","roomId":"room","roomName":"test","online":false,"specType":urn})).unwrap()
+}
+async fn specs(raw: Value) -> SpecRepository {
+    let key = Key::Instance(raw["type"].as_str().unwrap().into());
+    SpecRepository::from_test_metadata(MetadataCache::fixture(key, raw).await)
+}
+async fn outlet_fixture() -> (Device, SpecRepository) {
+    let data: Value =
+        serde_json::from_str(include_str!("../../fixtures/outlet-power-models.json")).unwrap();
+    let raw = &data
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["model"] == "xiaomi.plug.04")
+        .unwrap()["instance"];
+    (
+        device("xiaomi.plug.04", raw["type"].as_str().unwrap()),
+        specs(raw.clone()).await,
+    )
+}
+fn current() -> std::future::Ready<Result<()>> {
+    std::future::ready(Ok(()))
+}
+
+#[tokio::test]
+async fn household_precedes_devices_and_never_exposes_identifiers() {
+    let (d, repo) = outlet_fixture().await;
+    let cloud = mock(|path, body| match path {
+        MODULES_PATH => {
+            assert_eq!(
+                body,
+                json!({"home_id":42,"owner_id":123,"modules":["energy"],"version":"11.6"})
+            );
+            Ok(modules())
+        }
+        ENERGY_PATH => {
+            assert_eq!(body, json!({"home_id":42,"owner_uid":123}));
+            let today = Local::now().date_naive();
+            let rows:Vec<_>=(0..8).map(|i|json!({"date":(today-Days::new(i)).to_string(),
+                "total_consumption":if i==0{0}else{3},"device_consumption":2,"charging_pile_consumption":1})).collect();
+            Ok(json!({"daily_data":rows,"summary":{"change_rate":-33.2,"daily_avg":3}}))
+        }
+        _ => panic!("no per-device reads for household data"),
+    });
+    let report = load(&cloud, &home(), 9, &[d], &repo, current)
+        .await
+        .unwrap();
+    let output = serde_json::to_value(report).unwrap();
+    assert!(!output.to_string().contains("secret-device"));
+    assert_eq!(
+        output["energy"],
+        json!({"source":"household","values":[3.,3.,3.,3.,3.,3.,3.,0.],"average":3.,"changeRate":-33.2})
+    );
+    assert!(output["water"].is_null());
+}
+
+#[tokio::test]
+async fn device_fallback_deduplicates_and_never_counts_partial_days() {
+    let (d, repo) = outlet_fixture().await;
+    let mut second = d.clone();
+    second.did = "second".into();
+    let mut shared = d.clone();
+    shared.did = "shared".into();
+    shared.room_id = SHARED_DEVICES_ROOM_ID.into();
+    let mut group = d.clone();
+    group.did = "group".into();
+    group.group_members = Some(vec![d.did.clone()]);
+    let mut split = d.clone();
+    split.did = "split".into();
+    split.control_service_id = Some(2);
+    let counter = Arc::new(AtomicUsize::new(0));
+    let n = counter.clone();
+    let cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(modules()),
+        ENERGY_PATH => Ok(json!({"daily_data":[]})),
+        "/v2/user/statistics" => {
+            assert_eq!(body["key"], "11.1");
+            assert_eq!(body["data_type"], "stat_day_v3");
+            assert_eq!(body["limit"], 15);
+            n.fetch_add(1, Ordering::SeqCst);
+            let today = Local::now().date_naive();
+            let t = |i| {
+                Local
+                    .from_local_datetime(&(today - Days::new(i)).and_hms_opt(0, 0, 0).unwrap())
+                    .earliest()
+                    .unwrap()
+                    .timestamp()
+            };
+            let value = if body["did"] == "second" {
+                "[2]"
+            } else {
+                "[1]"
+            };
+            let mut rows = vec![
+                json!({"time":t(0),"value":"[0]"}),
+                json!({"time":t(2),"value":value}),
+            ];
+            if body["did"] == "second" {
+                rows.push(json!({"time":t(1),"value":"[10]"}));
+            }
+            Ok(Value::Array(rows))
+        }
+        _ => panic!("unexpected API"),
+    });
+    let devices = [d.clone(), d, second, shared, group, split];
+    let report = load(&cloud, &home(), 1, &devices, &repo, current)
+        .await
+        .unwrap();
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+    let energy = report.energy.unwrap();
+    assert!(matches!(energy.source, Source::Devices));
+    assert_eq!(energy.values[7], Some(0.));
+    assert_eq!(energy.values[6], None);
+    let divisor = energy::daily_binding(&devices[0], &repo.panel(&devices[0]).await.unwrap())
+        .unwrap()
+        .1;
+    assert_eq!(energy.values[5], Some(3. / divisor));
+    assert!(energy.average.is_none() && energy.change_rate.is_none());
+}
+
+#[tokio::test]
+async fn verified_inlet_only_and_no_energy_from_unrelated_devices() {
+    let typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-c1200:1:0000D05A";
+    let d = device("xiaomi.waterpuri.c1200", typ);
+    let repo=specs(json!({"type":typ,"services":[{"iid":8,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "properties":[{"iid":3,"type":"urn:miot-spec-v2:property:tap-water-usage:1","format":"uint32","access":["read","notify"],"unit":"mL"}]}]})).await;
+    let cloud = mock(|path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => {
+            assert_eq!(body["key"], "8.3");
+            Ok(json!([{"time":body["time_end"],"value":"[1250]"}]))
+        }
+        _ => panic!("unexpected API"),
+    });
+    let report = load(&cloud, &home(), 1, std::slice::from_ref(&d), &repo, current)
+        .await
+        .unwrap();
+    assert_eq!(report.water.unwrap().values[7], Some(1.25));
+    assert!(report.energy.is_none());
+    let mut panel = repo.panel(&d).await.unwrap();
+    let inlet = appliance(&d.model).unwrap();
+    panel.services[0].properties[0].unit = None;
+    assert!(inlet.binding(&d, &panel, Metric::Water).is_none());
+    panel.services[0].properties[0].unit = Some("mL".into());
+    panel.services[0].properties[0].name = "pure-water-output".into();
+    assert!(inlet.binding(&d, &panel, Metric::Water).is_none());
+}
+
+#[tokio::test]
+async fn independent_daily_readings_use_one_verified_channel_per_dishwasher() {
+    let typ = "urn:miot-spec-v2:device:dishwasher:0000A00C:xiaomi-20bi:1";
+    let d = device("xiaomi.dishwasher.20bi", typ);
+    let repo = specs(json!({"type":typ,"services":[
+        {"iid":2,"type":"urn:miot-spec-v2:service:dishwasher:1","properties":[
+            {"iid":36,"type":"urn:miot-spec-v2:property:water-consumption:1","format":"float","access":["read"],"unit":"L"},
+            {"iid":37,"type":"urn:miot-spec-v2:property:power-consumption:1","format":"float","access":["read"],"unit":"kWh"}
+        ]},
+        {"iid":17,"type":"urn:miot-spec-v2:service:report:1","properties":[
+            {"iid":2,"type":"urn:miot-spec-v2:property:water-consumption:1","format":"float","access":["read"],"unit":"L"}
+        ]}
+    ]})).await;
+    let mut second = d.clone();
+    second.did = "another".into();
+    let cloud = mock(|path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => {
+            let value = match body["key"].as_str().unwrap() {
+                "2.36" => "[8.25]",
+                "2.37" if body["did"] == "another" => return Ok(json!([])),
+                "2.37" => "[0.5]",
+                _ => panic!("unverified key"),
+            };
+            Ok(json!([{"time":body["time_end"],"value":value}]))
+        }
+        _ => panic!("unexpected API"),
+    });
+    let r = load(&cloud, &home(), 1, &[d.clone(), d, second], &repo, current)
+        .await
+        .unwrap();
+    assert_eq!(r.water.unwrap().values[7], Some(16.5));
+    assert_eq!(r.energy.unwrap().values[7], None);
+}
+
+#[tokio::test]
+async fn heater_requires_the_verified_prefixed_key_and_litres() {
+    let typ = "urn:miot-spec-v2:device:water-heater:0000A00C:yunmi-u82:1";
+    let d = device("yunmi.waterheater.u82", typ);
+    let repo = specs(json!({"type":typ,"services":[
+        {"iid":6,"type":"urn:miot-spec-v2:service:usage-report:1","properties":[
+            {"iid":1,"type":"urn:miot-spec-v2:property:water-consumption:1","format":"float","access":["read"],"unit":"L"}
+        ]}
+    ]})).await;
+    let mut panel = repo.panel(&d).await.unwrap();
+    let heater = appliance(&d.model).unwrap();
+    assert_eq!(
+        heater.binding(&d, &panel, Metric::Water),
+        Some(("prop.6.1".into(), 1.))
+    );
+    panel.services[0].properties[0].unit = Some("mL".into());
+    assert!(heater.binding(&d, &panel, Metric::Water).is_none());
+}
+
+#[tokio::test]
+async fn refusals_stop_reads_and_keep_verified_empty_card() {
+    let (d, repo) = outlet_fixture().await;
+    for error in [
+        "rateLimited",
+        "permissionDenied",
+        "authExpired",
+        "clientWithdrawn",
+    ] {
+        let cloud = mock(move |path, _| {
+            assert_eq!(path, MODULES_PATH);
+            Err(AppError::new(error, "test", false))
+        });
+        let r = load(&cloud, &home(), 1, std::slice::from_ref(&d), &repo, current)
+            .await
+            .unwrap();
+        assert!(r.incomplete);
+        assert_eq!(r.energy.unwrap().values, vec![None; 8]);
+    }
+    let cloud = mock(|_, _| panic!("no calls for stale scope or virtual homes"));
+    let r = load(
+        &cloud,
+        &Home::shared_devices(),
+        1,
+        std::slice::from_ref(&d),
+        &repo,
+        current,
+    )
+    .await
+    .unwrap();
+    assert!(r.energy.is_none() && r.water.is_none());
+    assert!(load(&cloud, &home(), 1, &[d], &repo, || async {
+        Err(AppError::stale())
+    })
+    .await
+    .is_err());
+}
+
+#[test]
+fn inventory_scope_allows_reordering_but_not_reassignment() {
+    let a = device("xiaomi.plug.04", "outlet");
+    let mut b = a.clone();
+    b.did = "second".into();
+    let before = vec![a.clone(), b.clone()];
+    let mut after = vec![b, a];
+    after[0].online = true;
+    assert!(same_inventory(&before, &after));
+    after[0].owner_id = Some("changed".into());
+    assert!(!same_inventory(&before, &after));
+}
+
+#[test]
+fn calendar_gaps_conflicts_and_week_comparison() {
+    let cal = Calendar::new(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).unwrap();
+    let days = cal.read(
+        &[
+            json!({"date":"2026-01-01","total_consumption":0}),
+            json!({"date":"2025-12-31","total_consumption":2}),
+            json!({"date":"2025-12-31","total_consumption":3}),
+            json!({"date":"2025-12-30","total_consumption":-1}),
+            json!({"date":"2025-12-29","total_consumption":1}),
+            json!({"date":"2025-12-29","total_consumption":1}),
+            json!({"date":"2025-12-28","total_consumption":"1"}),
+            json!({"date":"2025-12-27","total_consumption":null}),
+        ],
+        true,
+        1.,
+    );
+    assert_eq!(&days[9..], &[None, None, Some(1.), None, None, Some(0.)]);
+    let mut days = [Some(1.); 15];
+    days[..7].fill(Some(2.));
+    days[14] = None;
+    let series = Series::new(days, Source::Devices);
+    assert_eq!(series.change_rate, Some(-50.));
+    assert_eq!(series.average, Some(1.));
+    days[..7].fill(Some(0.));
+    assert_eq!(Series::new(days, Source::Devices).change_rate, None);
+    assert!(!enabled(
+        &json!({"modules":[{"name":"energy","status":false}],"scenes_status":[{"module":"energy_scene","switch":1}]})
+    ));
+}
