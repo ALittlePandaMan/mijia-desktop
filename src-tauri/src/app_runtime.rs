@@ -442,7 +442,7 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("mijia-main")
         .tooltip("米家Desktop")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "exit" => Runtime::quit(app),
             action @ ("open" | "monitor" | "settings") => Runtime::show(app, action),
@@ -453,7 +453,7 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } => Runtime::show(tray.app_handle(), "open"),
+            } if !cfg!(target_os = "macos") => Runtime::show(tray.app_handle(), "open"),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

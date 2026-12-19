@@ -1,5 +1,6 @@
 import type mpegts from 'mpegts.js';
 import {isTauri} from '@tauri-apps/api/core';
+import {decoderBridge} from './decoder-bridge';
 import {cancelMediaFrame,detachSurface,mediaView,requestMediaFrame,type MediaView} from './media-surface';
 import {forceCameraSoftware,PlaybackTrace,type PlayerMode} from './camera-playback-trace';
 import {canUseSoftware,decoderRuntimeMissing,playFailure,systemPlaybackFailure,type PlaybackFailure} from './playback-error';
@@ -212,7 +213,7 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
  };
  const fallback=async(reason:PlaybackFailure='unsupported')=>{
   if(closed||mode!=='system')return;
-  if(!isTauri()){fail(reason);return;}
+  if(!isTauri()||!decoderBridge()){fail(reason);return;}
   preference.software=true;enter('opening');
   const rate=video.playbackRate;wantsPlayback||=!video.paused;
   stopWatching();clearSystem();
@@ -234,7 +235,8 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
  owners.set(video,destroy);
  video.addEventListener('error',failed);
  try{
-  if(forceCameraSoftware()||preference.software||!engine?.isSupported()||!video.requestVideoFrameCallback)void fallback();
+  const preferWorker=decoderBridge()&&(forceCameraSoftware()||preference.software);
+  if(preferWorker||!engine?.isSupported()||!video.requestVideoFrameCallback)void fallback();
   else{
    system=systemVideoPlayer(video,next=>{
     if(closed||mode!=='system')return()=>{};

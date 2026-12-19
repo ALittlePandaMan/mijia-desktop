@@ -1,6 +1,6 @@
-<h1 align="center">Mijia Desktop · Xiaomi Home desktop client for Windows</h1>
+<h1 align="center">Mijia Desktop · macOS preview</h1>
 
-<p align="center">Control smart home devices by room, pin desktop widgets and watch multiple Xiaomi cameras on one screen.</p>
+<p align="center">Try Xiaomi Home household management and device controls on Apple Silicon Macs.</p>
 
 <p align="center"><a href="README.md" lang="zh-CN">简体中文</a> · <strong>English</strong></p>
 
@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="docs/MACOS.md#apple-silicon-preview"><strong>Apple Silicon preview</strong></a> ·
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>Download for Windows</strong></a> ·
   <a href="https://mijia.panda626.site/">Website</a> ·
   <a href="https://mijia.panda626.site/demo/">Live demo</a> ·
@@ -22,6 +23,8 @@ Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi
 ![Mijia Desktop home screen with a room selector and device control cards](docs/screenshots/home.webp)
 
 ## Download and get started
+
+This branch includes [macOS build and installation instructions](docs/MACOS.md#apple-silicon-preview). The Apple Silicon preview uses an ad hoc signature and has no Apple notarization. The stable release instructions below apply to Windows.
 
 Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime. Get the installer or portable ZIP from GitHub. [Download for Windows](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 

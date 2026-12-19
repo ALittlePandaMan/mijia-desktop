@@ -1582,8 +1582,22 @@ mod desktop {
                 read_climate_mode,
                 run_action
             ]))))
-            .run(context)
-            .expect("运行客户端失败");
+            .build(context)
+            .expect("运行客户端失败")
+            .run(|_app, _event| {
+                #[cfg(target_os = "macos")]
+                match _event {
+                    tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                        crate::app_runtime::Runtime::show(_app, "open");
+                    }
+                    // Let the normal shutdown path close sessions before app.exit(0).
+                    tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                        api.prevent_exit();
+                        crate::app_runtime::Runtime::quit(_app);
+                    }
+                    _ => {}
+                }
+            });
     }
 }
 #[cfg(feature = "desktop")]

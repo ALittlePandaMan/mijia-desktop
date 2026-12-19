@@ -1,6 +1,6 @@
-<h1 align="center">米家桌面版 · Mijia Desktop for Windows</h1>
+<h1 align="center">米家桌面版 · macOS 预览版</h1>
 
-<p align="center">在 Windows 上按房间控制智能家居设备、固定桌面小组件，或同屏查看多路米家摄像头。</p>
+<p align="center">在 Apple Silicon Mac 上试用米家家庭管理和设备控制。</p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
 
@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="docs/MACOS.md"><strong>Apple Silicon 预览版</strong></a> ·
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>下载 Windows 版</strong></a> ·
   <a href="https://mijia.panda626.site/">官网</a> ·
   <a href="https://mijia.panda626.site/demo/">在线演示</a> ·
@@ -22,6 +23,8 @@
 ![米家 Desktop 首页，上方切换家庭与房间，下方查看和控制设备卡片](docs/screenshots/home.webp)
 
 ## 下载与使用
+
+本分支提供 [macOS 预览版构建和安装说明](docs/MACOS.md)。仅面向 Apple Silicon，采用临时签名，未经 Apple 公证。以下正式版说明适用于 Windows。
 
 正式版支持 **Windows 10 和 11（x64）**，需要 Microsoft Edge WebView2 Runtime。请从 GitHub 下载对应的安装包。 [下载 Windows 版](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
