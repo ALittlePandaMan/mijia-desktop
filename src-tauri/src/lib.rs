@@ -8,6 +8,7 @@ pub mod app_settings;
 pub mod app_update;
 pub mod auth;
 mod client_identity;
+mod login_store;
 mod cloud_backoff;
 pub mod bath_heater;
 mod bathroom;
@@ -794,8 +795,8 @@ mod desktop {
             .await
     }
     #[tauri::command]
-    async fn start_login(state: tauri::State<'_, AppState>, region: String) -> Result<QrView> {
-        state.start_login(region).await
+    async fn start_login(state: tauri::State<'_, AppState>, region: String, temporary: Option<bool>) -> Result<QrView> {
+        state.start_login(region, temporary.unwrap_or(false)).await
     }
     #[tauri::command]
     async fn poll_login(state: tauri::State<'_, AppState>, attempt_id: String) -> Result<PollView> {
@@ -1342,6 +1343,23 @@ mod desktop {
             return;
         }
         let context = tauri::generate_context!();
+        let builder = tauri::Builder::default();
+        #[cfg(target_os = "macos")]
+        let (context, builder) = {
+            // Keep the shared window dimensions and hidden startup, but let AppKit own the frame.
+            let mut context = context;
+            for window in &mut context.config_mut().app.windows {
+                if window.label == "main" {
+                    window.decorations = true;
+                }
+            }
+            let builder = builder.menu(crate::app_runtime::macos::app_menu).append_invoke_initialization_script(
+                ";Object.defineProperty(window,'__MIJIA_MACOS__',{value:true});",
+            );
+            (context, builder)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.manage(AppState::new().expect("初始化客户端失败"));
         // Explicit opt-in inspection of this app's real WebView for integration
         // verification. Release builds never enable a debugging endpoint.
         #[cfg(all(feature = "ui-inspect", debug_assertions))]
@@ -1350,7 +1368,7 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        tauri::Builder::default()
+        builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
                 if args.iter().any(|a| a == "--quit") {
                     crate::app_runtime::Runtime::quit(app);
@@ -1378,8 +1396,11 @@ mod desktop {
                 }
             })
             .on_window_event(crate::app_runtime::Runtime::event)
-            .manage(AppState::new().expect("初始化客户端失败"))
             .setup(move |app| {
+                // Only the primary Mac process may open the build-specific login file.
+                // A second launch has already returned via the single-instance plugin.
+                #[cfg(target_os = "macos")]
+                app.manage(AppState::new()?);
                 #[cfg(windows)]
                 crate::app_runtime::startup_migration::migrate_default_autostart(app.handle());
                 app.state::<AppState>().install_ui_events(app.handle().clone());
@@ -1582,8 +1603,22 @@ mod desktop {
                 read_climate_mode,
                 run_action
             ]))))
-            .run(context)
-            .expect("运行客户端失败");
+            .build(context)
+            .expect("运行客户端失败")
+            .run(|_app, _event| {
+                #[cfg(target_os = "macos")]
+                match _event {
+                    tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                        crate::app_runtime::Runtime::show(_app, "open");
+                    }
+                    // Let the normal shutdown path close sessions before app.exit(0).
+                    tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                        api.prevent_exit();
+                        crate::app_runtime::Runtime::quit(_app);
+                    }
+                    _ => {}
+                }
+            });
     }
 }
 #[cfg(feature = "desktop")]

@@ -285,8 +285,11 @@ impl Worker {
             }
             drop(state);
             next_sample = now + SAMPLE_INTERVAL;
+            #[cfg(windows)]
             let (service_running, mut primary) = pipe::read();
+            #[cfg(windows)]
             primary.retain(|_, (_, _, sampled_at)| *sampled_at >= power.since);
+            #[cfg(windows)]
             {
                 let Ok(mut state) = self.state.lock() else {
                     return;
@@ -316,12 +319,24 @@ impl Worker {
                 }
                 self.changed.send_replace(());
             }
+            #[cfg(windows)]
             let readings = collect(&metrics, &mut native_cache, primary);
+            #[cfg(target_os = "macos")]
+            let readings = macos::collect(&metrics, &mut native_cache);
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             if super::super::automation::power_state() != power {
                 continue;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                state.round = state.round.wrapping_add(1);
+                state.attempt = Some(Attempt {
+                    metrics: metrics.clone(),
+                    service_running: false,
+                    complete: true,
+                });
             }
             for metric in &metrics {
                 state.readings.remove(metric);
@@ -335,6 +350,7 @@ impl Worker {
     }
 }
 
+#[cfg(windows)]
 fn collect(metrics: &BTreeSet<Metric>, cache: &mut Cache, mut primary: pipe::Readings) -> Readings {
     use Metric::*;
     let mut shared = if metrics.iter().any(|metric| !primary.contains_key(metric)) {

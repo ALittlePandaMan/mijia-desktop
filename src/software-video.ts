@@ -1,4 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
+import {decoderBridge as bridge} from './decoder-bridge';
 import {listen,type UnlistenFn} from '@tauri-apps/api/event';
 import {attachSurface,detachSurface,mediaContext,mediaIsInset,mediaLayout,type SoftwareSurface} from './media-surface';
 import {REPLAY_FORWARD_BYTES} from './camera-replay-buffer';
@@ -6,9 +7,7 @@ import type {WorkerProgress} from './camera-playback-trace';
 
 interface Frame{kind:number;width:number;height:number;sourceWidth:number;sourceHeight:number;pts:number;duration:number;bytes:number;rate:number;droppedFrames?:number}
 interface SharedEvent extends Event{additionalData:{kind:string;id:string;sequence:number;frame:Frame};getBuffer():ArrayBuffer}
-interface Bridge{addEventListener(name:string,listener:EventListener):void;removeEventListener(name:string,listener:EventListener):void;releaseBuffer(buffer:ArrayBuffer):void}
 const active=new Map<string,CompatVideo>();
-function bridge():Bridge|undefined{return (window as unknown as {chrome?:{webview?:Bridge}}).chrome?.webview;}
 const receive:EventListener=event=>{const e=event as SharedEvent;if(e.additionalData?.kind!=='mijia-software-media')return;
  const buffer=e.getBuffer(),target=active.get(e.additionalData.id);if(target)target.frame(e.additionalData.frame,buffer,e.additionalData.sequence);else bridge()?.releaseBuffer(buffer);
 };

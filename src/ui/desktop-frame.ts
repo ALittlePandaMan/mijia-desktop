@@ -1,4 +1,5 @@
 import {isTauri} from '@tauri-apps/api/core';
+import {isMacDesktop} from '../desktop-platform';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import appIconUrl from '../assets/brand/app-icon-blue.svg?url';
 import {element} from './dom';
@@ -48,9 +49,6 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
   window.addEventListener('pagehide',()=>{disposed=true;lifetime.abort();unlisten?.();},{once:true});
   document.body.classList.add('desktop-framed');
   const bar=element('header','desktop-titlebar');
-  const appIcon=element('img','icon');appIcon.src=appIconUrl;appIcon.alt='';appIcon.draggable=false;appIcon.dataset.iconName='desktop:app';appIcon.dataset.iconSource='project-brand';
-  const drag=element('div','desktop-title-drag',appIcon,element('span','',title));
-  const actions=element('div','desktop-window-actions');
   const monitorActions=element('div','desktop-monitor-actions');
   const exit=element('button','desktop-monitor-action','退出监控');exit.type='button';exit.addEventListener('click',()=>window.dispatchEvent(new Event('monitor-exit')));
   const fullscreen=element('button','desktop-monitor-action','全屏');fullscreen.type='button';fullscreen.addEventListener('click',()=>{void setNativeFullscreen(!nativeFullscreen()).catch(()=>{});});
@@ -71,6 +69,22 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
   }
   monitorActions.append(exit,fullscreen);
   const run=(operation:()=>Promise<void>)=>{void operation().catch(error=>console.warn('Window action failed',error));};
+  const mac=isMacDesktop();
+  document.body.classList.toggle('macos-native',mac);
+  bar.append(monitorActions);
+  const updateCaption=mac?undefined:addCustomCaption(bar,native,title,lifetime,run);
+  const update=async()=>{
+    if(native.isMinimized)window.dispatchEvent(new CustomEvent('desktop-window-state',{detail:{minimized:await native.isMinimized()}}));
+    if(!disposed)await updateCaption?.();
+  };
+  run(update);run(async()=>{const release=await native.onResized(()=>run(update));if(disposed)release();else unlisten=release;});
+  document.body.prepend(bar);return bar;
+}
+
+function addCustomCaption(bar:HTMLElement,native:DesktopWindow,title:string,lifetime:AbortController,run:(operation:()=>Promise<void>)=>void):()=>Promise<void> {
+  const appIcon=element('img','icon');appIcon.src=appIconUrl;appIcon.alt='';appIcon.draggable=false;appIcon.dataset.iconName='desktop:app';appIcon.dataset.iconSource='project-brand';
+  const drag=element('div','desktop-title-drag',appIcon,element('span','',title));
+  const actions=element('div','desktop-window-actions');
   const control=(label:string,asset:CaptionIcon,operation:()=>Promise<void>)=>{
     const button=element('button','desktop-window-button',captionIcon(asset));
     button.type='button';button.setAttribute('aria-label',label);button.setAttribute('aria-description',label);
@@ -80,9 +94,8 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
   const maximize=control('最大化','maximize',()=>native.toggleMaximize());
   control('关闭窗口','close',()=>native.close()).classList.add('desktop-window-close');
   const update=async()=>{
-    if(native.isMinimized)window.dispatchEvent(new CustomEvent('desktop-window-state',{detail:{minimized:await native.isMinimized()}}));
     const maximized=await native.isMaximized();
-    if(disposed)return;
+    if(lifetime.signal.aborted)return;
     maximize.replaceChildren(captionIcon(maximized?'restore':'maximize'));
     maximize.setAttribute('aria-label',maximized?'还原':'最大化');maximize.setAttribute('aria-description',maximized?'还原':'最大化');
     maximize.setAttribute('aria-pressed',String(maximized));
@@ -103,8 +116,7 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
     taps.clear();
     run(()=>event.detail===2?native.toggleMaximize():native.startDragging());
   });
-  run(update);run(async()=>{const release=await native.onResized(()=>run(update));if(disposed)release();else unlisten=release;});
-  bar.append(drag,monitorActions,actions);document.body.prepend(bar);return bar;
+  bar.prepend(drag);bar.append(actions);return update;
 }
 
 export function setupDesktopFrame(title?:string,silentStartup=Promise.resolve(false)):void {

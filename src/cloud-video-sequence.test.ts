@@ -13,8 +13,9 @@ class Video extends EventTarget{
 const data=new TextEncoder().encode('\0\0\0\u0018ftypisom\0\0\0\0isom').buffer;
 const clip=(...parts:number[])=>({parts,read:vi.fn(async(_i:number,_preload:boolean)=>data),close:vi.fn()});
 const tick=()=>new Promise(r=>setTimeout(r,0));
-afterEach(()=>open.mockReset());
+afterEach(()=>{open.mockReset();vi.unstubAllGlobals();});
 function mockedSoftware(){
+ vi.stubGlobal('chrome',{webview:new EventTarget()});
  let frame:(()=>void)|undefined;
  const finish=vi.fn(async()=>{}),close=vi.fn();
  open.mockImplementation(async(video:HTMLVideoElement,options:{offset:number})=>{
@@ -26,6 +27,14 @@ function mockedSoftware(){
  return {finish,close,frame:()=>frame?.()};
 }
 describe('cloud video decoder configuration boundaries',()=>{
+ it('preserves the original playback error on WKWebView without trying the Windows decoder',async()=>{
+  const v=new Video(),s=new CloudVideoSequence(v as unknown as HTMLVideoElement);
+  v.reject='NotSupportedError';
+  try{
+   await expect(s.load(clip(8),true)).rejects.toMatchObject({kind:'unsupported'});
+   expect(open).not.toHaveBeenCalled();
+  }finally{s.dispose();}
+ });
  it('resets the decoder at a boundary and preserves the total seek timeline, speed and sound',async()=>{
   const v=new Video(),s=new CloudVideoSequence(v as unknown as HTMLVideoElement);v.playbackRate=2;v.muted=false;
   const source=clip(3,6);await s.load(source,true);const first=v.src;v.currentTime=2;expect(s.currentTime).toBe(2);expect(s.duration).toBe(9);

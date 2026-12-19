@@ -1,4 +1,5 @@
 import {mediaView,softwareSurface,detachSurface} from './media-surface';
+import {decoderBridge} from './decoder-bridge';
 import {canUseSoftware,decoderRuntimeMissing,playbackMessage,playFailure,systemPlaybackFailure,type PlaybackFailure} from './playback-error';
 
 export interface CloudVideoSession extends VideoSource{parts:readonly number[];container?:'webm'}
@@ -31,7 +32,7 @@ export class CloudVideoSequence{
   video.addEventListener('error',()=>{
    if(!this.active||this.suspended||this.task||this.failed||softwareSurface(video))return;
    const kind=systemPlaybackFailure(video.error?.code);if(!kind)return;
-   if(this.source?.container!=='webm'&&canUseSoftware(kind)&&!this.softwareParts.has(this.index)){
+   if(decoderBridge()&&this.source?.container!=='webm'&&canUseSoftware(kind)&&!this.softwareParts.has(this.index)){
     this.softwareParts.add(this.index);
     void this.change(this.index,Math.max(0,video.currentTime),this.wantsPlay).catch(e=>this.report(e));
    }else this.report(new MediaFailure(kind));
@@ -150,7 +151,7 @@ export class CloudVideoSequence{
     const kind=error instanceof MediaFailure?error.kind:playFailure(error,this.video.error?.code)??'start';
     if(kind==='policy'){this.wantsPlay=false;return;}
     // The clip bytes are already local. A native startup timeout can use the same fallback as a codec error.
-    if(this.source?.container==='webm'||kind!=='timeout'&&!canUseSoftware(kind))throw new MediaFailure(kind);
+    if(!decoderBridge()||this.source?.container==='webm'||kind!=='timeout'&&!canUseSoftware(kind))throw new MediaFailure(kind);
     this.softwareParts.add(index);
     if(!replace)state.offset=Math.max(0,Math.min(this.video.currentTime||state.offset,part.duration-.001));
     await this.compatible(part,asset,state,signal);

@@ -1,0 +1,85 @@
+name: macOS Apple Silicon preview
+
+on:
+  push:
+    # Keep preview builds off release tags and Windows-only changes.
+    branches: ['**']
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'scripts/build-macos.sh'
+      - 'scripts/check-macos-launch.sh'
+      - 'src-tauri/Info.plist'
+      - 'src-tauri/tauri.macos.conf.json'
+      - 'src-tauri/src/**/macos.rs'
+      - 'src-tauri/src/login_store/**'
+      - 'src/desktop-platform.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-tests:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-native-tests
+      - name: Test the Mac menu, login options, native readings and sensor cache
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --show-output app_runtime:: app_settings:: plugins::telemetry:: login_store:: client_identity::
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact auth::tests::macos_login_never_opens_keychain
+  package:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Check native architecture and install the pinned Rust toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-preview
+      - name: Check source and run offline frontend tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run source:check
+          node --test scripts/distribution-files.test.mjs
+          npm test
+      - name: Build and verify the ad hoc signed app and DMG
+        run: |
+          npm run build:macos
+          node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/aarch64-apple-darwin/release/mijia-desktop
+      - name: Check silent login, menu bar startup, manual reopen and exit in an isolated home
+        run: bash scripts/check-macos-launch.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mijia-desktop-macos-arm64-${{ github.sha }}
+          path: |
+            artifacts/macos-arm64/*.dmg
+            artifacts/macos-arm64/*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

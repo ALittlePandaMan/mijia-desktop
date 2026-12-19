@@ -47,6 +47,7 @@ function pendingPlay(){
 }
 
 beforeEach(async()=>{
+ vi.stubGlobal('chrome',{webview:new EventTarget()});
  vi.useFakeTimers();mock.frames.clear();
  mock.open.mockReset().mockImplementation(async source=>{mock.views.set(source,decoder);return decoder;});
  mock.feed.mockReset().mockResolvedValue(undefined);
@@ -56,6 +57,19 @@ beforeEach(async()=>{
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 
 describe('live video first-frame fallback',()=>{
+ it('uses system playback without a WebView2 bridge and never starts a Windows worker',async()=>{
+  vi.stubGlobal('chrome',undefined);
+  const source=video(),error=vi.fn();
+  const player=nativeVideoPlayer(source,error,true,undefined,false,{software:true});
+  try{
+   expect(mock.createSystem).toHaveBeenCalledOnce();
+   Object.defineProperty(source,'error',{value:{code:3}});
+   source.dispatchEvent(new Event('error'));
+   await tasks();
+   expect(error).toHaveBeenCalledWith('decode');
+   expect(mock.open).not.toHaveBeenCalled();
+  }finally{player.destroy();}
+ });
  it.each(['opening','presented'])('ignores a delayed system play rejection while software is %s',async phase=>{
   const source=video(),error=vi.fn(),failure=vi.fn();
   const pending=pendingPlay(),trace=new PlaybackTrace();

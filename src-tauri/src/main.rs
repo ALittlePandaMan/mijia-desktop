@@ -8,6 +8,7 @@ fn main() {
         }
         std::process::exit(2);
     }
+    #[cfg(windows)]
     if let Some(code) = mijia_desktop::app_update::portable::helper_argument() {
         std::process::exit(code);
     }

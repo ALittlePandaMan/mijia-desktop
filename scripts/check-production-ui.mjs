@@ -20,13 +20,13 @@ try {
       did:'light',name:'测试灯',model:'yeelink.light.wyra01',roomId:'empty-room',roomName:'客厅',online:true,
     });
     const mocks = {
-      session: { loggedIn, region: 'cn', userId: loggedIn ? 'fixture-account' : null },
+      session: { loggedIn, region: 'cn', temporary:params.has('unavailable'), userId: loggedIn ? 'fixture-account' : null },
       list_homes: noHomes ? [] : [{ id: snapshot.homeId, name: '回归家庭', rooms: [{ id: 'empty-room', name: '客厅' }] }],
       select_home: snapshot, refresh_devices: snapshot,
       home_preferences: { cardSizes: {}, roomOrders: {}, hiddenDeviceIds: [], homeHiddenDeviceIds: [], monitor: { enabled: false, excludedDeviceIds: [] } },
       home_scenes: { ...snapshot, scenes: [] }, home_cards: { ...snapshot, cards: [], statuses: [] },
       home_card_presentations: { ...snapshot, presentations: [] },
-      desktop_bootstrap: { reveal: true, startupMonitorTicket: null },
+      desktop_bootstrap: { reveal: !params.has('silent'), startupMonitorTicket: null },
       desktop_resource_snapshot: { version: 1, revision: 1, visible: true },
       desktop_widget_support: { supported: false, enabledDisplays: 0, pins: [] },
       application_settings: { scope: loggedIn ? 'fixture-account' : null, autostart: false, mcpStatus: { state: 'stopped' },
@@ -36,7 +36,10 @@ try {
     };
     let next = 0;
     window.isTauri = true;
+    if (params.has('macos')) Object.defineProperty(window, '__MIJIA_MACOS__', { value:true });
     window.checkReleaseCalls = [];
+    window.loginModes = [];
+    window.showLogin = () => callbacks.get(listeners.get('desktop-action'))?.({ event:'desktop-action',id:2,payload:'show' });
     window.openReleaseSettings = () => callbacks.get(listeners.get('desktop-action'))?.({ event: 'desktop-action', id: 1, payload: 'settings' });
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -45,6 +48,13 @@ try {
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+        if (command==='start_login' && params.has('macos')) {
+          loginModes.push(args.temporary===true);
+          return {attemptId:'mac-qr-'+loginModes.length,qrDataUrl:'',expiresAt:Date.now()+60000};
+        }
+        if (command==='poll_login' && params.has('macos')) {
+          return params.has('success')?{status:'success',session:{loggedIn:true,region:'cn',userId:'fixture-account',temporary:loginModes.at(-1)}}:{status:'pending'};
+        }
         if (command === 'start_login' && params.has('qr-error')) {
           throw { kind:'clientWithdrawn', message:'模拟客户端拒绝', retryAfterSeconds:60, retryable:false };
         }
@@ -112,6 +122,68 @@ try {
     await until(browser, '!!document.querySelector("[data-focus-key=app-autostart]")');
     check(loggedIn ? 'Signed-in settings have no development UI' : 'Signed-out settings have no development UI', !await browser.evaluate(developerUi));
     check('No development IPC is invoked by the production entry points', await browser.evaluate('checkReleaseCalls.every(command=>!command.startsWith("developer_"))'));
+  }
+  check('Other desktops retain all three custom window controls',
+    await browser.evaluate('document.querySelectorAll(".desktop-window-actions button").length===3'));
+  await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&macos'});
+  await until(browser,'document.body?.classList.contains("macos-native") && !!document.querySelector(".home-screen")');
+  check('AppKit owns the Mac title bar with no duplicate caption or top inset',await browser.evaluate(`
+    !document.querySelector('.desktop-window-actions,.desktop-title-drag') &&
+    !document.querySelector('.desktop-titlebar').getClientRects().length &&
+    document.querySelector('#app').getBoundingClientRect().top===0
+  `));
+  await browser.evaluate("import('/src/ui/monitor-wall.ts').then(()=>true)");
+  check('Mac monitor toolbar is available outside native full screen',await browser.evaluate(`(()=>{
+    document.body.classList.add('monitor-mode');
+    const bar=document.querySelector('.desktop-titlebar');
+    const visible=bar.offsetHeight===40&&bar.querySelectorAll('.desktop-monitor-action').length===2;
+    document.body.classList.add('desktop-native-fullscreen');
+    const hidden=!bar.getClientRects().length;
+    document.body.classList.remove('desktop-native-fullscreen','monitor-mode');
+    return visible&&hidden;
+  })()`));
+  await browser.evaluate('openReleaseSettings()');
+  await until(browser,'!!document.querySelector("[data-focus-key=app-autostart]")');
+  check('Mac startup and menu bar settings use Mac terminology',await browser.evaluate(`
+    document.body.innerText.includes('登录时启动') && document.body.innerText.includes('关闭窗口后保留在菜单栏')
+    && !document.body.innerText.includes('登录 Windows')
+  `));
+  check('A restored Mac session never requests a QR code',await browser.evaluate('!checkReleaseCalls.includes("start_login")'));
+  for(const flag of ['updated','silent','unavailable','success']){
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?macos&'+flag});
+    await until(browser,'location.search.includes("'+flag+'") && !!document.querySelector(".login-action")');
+    if(flag==='silent'){
+      check('Silent startup defers the QR until the user opens the window',await browser.evaluate('loginModes.length===0'));
+      await browser.evaluate('showLogin()');
+    }
+    await until(browser,'!!document.querySelector(".qr-image")');
+    check(flag+' opens a single QR without a click',await browser.evaluate('loginModes.length===1'));
+    if(flag==='unavailable'){
+      check('No insecure persistence when hardware storage is unavailable',await browser.evaluate(
+        'loginModes[0]===true&&document.querySelector(".login-session-notice").textContent.includes("仅本次登录有效")'));
+    }else{
+      check(flag+' automatically uses the local encrypted provider',await browser.evaluate(
+        'loginModes[0]===false&&document.querySelector(".login-session-notice").textContent.includes("加密保存")'));
+    }
+    if(flag==='success'){
+      await until(browser,'!!document.querySelector(".home-screen") && checkReleaseCalls.includes("list_homes")');
+      check('Phone confirmation opens the mock household without a second QR',await browser.evaluate('loginModes.length===1'));
+      continue;
+    }
+    if(flag==='updated'){
+      await browser.call('Emulation.setDeviceMetricsOverride',{width:480,height:420,deviceScaleFactor:1,mobile:false});
+      await until(browser,'innerWidth===480');
+      check('QR and both sign-in choices fit the smallest Mac window',await browser.evaluate(
+        '[...document.querySelectorAll(".account-qr img,.account-qr button")].every(n=>{const b=n.getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth})'));
+      await browser.call('Emulation.clearDeviceMetricsOverride');
+      await browser.evaluate('document.querySelector(".login-temporary").click()');
+      await until(browser,'loginModes.length===2&&!!document.querySelector(".qr-image")');
+      check('An explicit temporary scan does not persist',await browser.evaluate('loginModes[1]===true'));
+    }
+    await browser.evaluate('document.querySelector(".login-cancel").click();showLogin()');
+    await until(browser,'!document.querySelector(".qr-image")');
+    check(flag+' cancellation survives a show event without a new QR',await browser.evaluate(
+      'checkReleaseCalls.includes("cancel_login")&&!document.querySelector(".login-cancel")&&loginModes.length==='+ (flag==='updated'?2:1)));
   }
   for(const [flag,message] of [['qr-error','模拟客户端拒绝'],['qr-expired','二维码已失效'],['qr-exchange','模拟会话换取失败']]){
     await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?'+flag});

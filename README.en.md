@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="docs/MACOS.md#apple-silicon-preview"><strong>macOS preview</strong></a> ·
   <a href="https://mijia.panda626.site/">Website</a> ·
   <a href="https://mijia.panda626.site/demo/">Live demo</a> ·
   <a href="docs/MCP.md">MCP guide</a> ·
@@ -27,6 +28,8 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 
 - **Installer (`.exe`).** Run setup and confirm the administrator prompt once. On systems with .NET Framework 4.7.2 or newer, setup registers the read-only telemetry service and fetches the PawnIO driver when needed. The app still installs on systems with an older framework and uses Windows user-mode APIs or AIDA64 shared memory when enabled. Setup can install WebView2 when needed.
 - **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe`. The app can use an installed telemetry service, or fall back to Windows user-mode APIs and AIDA64 shared memory when enabled.
+
+On an Apple Silicon Mac, see the [macOS preview installation and build guide](docs/MACOS.md#apple-silicon-preview). The preview uses an ad hoc signature and has not been notarized by Apple.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 

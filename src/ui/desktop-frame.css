@@ -1,5 +1,8 @@
 .desktop-framed{--desktop-title-height:40px;min-width:480px;}
 .desktop-titlebar{position:fixed;inset:0 0 auto;height:var(--desktop-title-height);z-index:100;display:flex;align-items:stretch;background:var(--surface-card,#fff);color:var(--text-secondary,#777);user-select:none;border-bottom:1px solid transparent;}
+.desktop-framed.macos-native:not(.monitor-mode){--desktop-title-height:0px;}
+.macos-native:not(.monitor-mode)>.desktop-titlebar{display:none;}
+.macos-native>.desktop-titlebar{justify-content:flex-end;}
 .desktop-title-drag{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:0 10px;font-size:13px;touch-action:none;}
 .desktop-title-drag>.icon{width:20px;height:20px;}
 .desktop-title-drag>span{color:var(--text-primary,#222);}

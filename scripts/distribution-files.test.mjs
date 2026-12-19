@@ -6,6 +6,26 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 
+test('macOS keeps shared notices and omits the Windows worker and updater packages', () => {
+  const base = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle;
+  const mac = JSON.parse(fs.readFileSync('src-tauri/tauri.macos.conf.json', 'utf8')).bundle;
+  // Tauri applies JSON Merge Patch. A null entry removes just this directory.
+  assert.equal(mac.resources['media-decoder/'], null);
+  assert.equal(mac.resources['../docs/MACOS.md'], 'docs/MACOS.md');
+  for (const [source, destination] of Object.entries(mac.resources)) {
+    if (destination !== null) assert(fs.statSync(path.join('src-tauri', source)).isFile());
+  }
+  assert.deepEqual(mac.targets, ['app', 'dmg']);
+  assert.equal(mac.createUpdaterArtifacts, false);
+  assert.equal(base.createUpdaterArtifacts, true);
+  assert.equal(base.resources['media-decoder/'], 'media-decoder/');
+  assert.equal(base.resources['../LICENSE'], 'LICENSE');
+  assert.equal(base.externalBin, undefined);
+  assert.equal(mac.externalBin, undefined);
+  assert(base.icon.includes('icons/icon.icns'));
+  assert.equal(fs.readFileSync('src-tauri/icons/icon.icns').toString('ascii', 0, 4), 'icns');
+});
+
 test('installer and portable share the exact public document list', () => {
   const resources = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle.resources;
   assert.deepEqual(Object.keys(resources).sort(), [

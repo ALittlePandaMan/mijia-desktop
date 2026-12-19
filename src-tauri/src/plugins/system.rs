@@ -117,6 +117,23 @@ fn operating_system() -> AppError {
     AppError::new("pluginSystemUnavailable", "当前系统操作暂不可用。", false)
 }
 
+fn host_reading(control: &super::package::Control) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use mijia_plugin_contract::automation::{HostInfo::*, Metric::*};
+        matches!(control.metric, Some(CpuUtilization | MemoryUtilization | GpuUtilization))
+            || matches!(control.host_info, Some(CpuName | CpuSpecs | MotherboardName
+                | MemorySummary | GpuSummary | OsVersion | BatterySummary))
+    }
+    #[cfg(not(target_os = "macos"))]
+    control.is_host_reading()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn supports_monitoring(model: &super::package::Model) -> bool {
+    model.controls.iter().any(host_reading)
+}
+
 #[derive(Serialize)]
 pub(super) struct ControlAccess {
     read: BTreeSet<String>,
@@ -134,12 +151,17 @@ impl ControlAccess {
             read: model
                 .controls
                 .iter()
-                .filter(|control| control.is_host_reading())
+                .filter(|control| host_reading(control))
                 .map(|control| control.id.clone())
                 .collect(),
             write: BTreeSet::new(),
             authorize: BTreeSet::new(),
         };
+        // Only read-only host observations are portable. Never advertise Windows
+        // broker, display, WMI or GPU control channels for a matching Mac.
+        if cfg!(target_os = "macos") {
+            return access;
+        }
         for (id, channel) in &profile.channels {
             let Some(rule) = profile
                 .operations
@@ -342,6 +364,12 @@ pub(super) fn identity(
 #[cfg(not(windows))]
 mod native {
     use super::*;
+    #[cfg(target_os = "macos")]
+    pub(super) fn identity(_: BTreeSet<WmiClass>, cancel: &CancellationToken) -> Option<Identity> {
+        if cancel.is_cancelled() { return None; }
+        crate::plugins::telemetry::computer_identity()
+    }
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn identity(_: BTreeSet<WmiClass>, _: &CancellationToken) -> Option<Identity> {
         None
     }

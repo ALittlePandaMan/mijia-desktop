@@ -155,7 +155,7 @@ export const api = {
     homeId,generation,change:change.operation==='setMonitorExcluded'
       ?{operation:change.operation,did:change.did,excluded:change.excluded}:change,
   }),
-  startLogin: (region: string) => call<QrView>('start_login', { region }),
+  startLogin: (region: string,temporary=false) => call<QrView>('start_login', temporary?{region,temporary:true}:{region}),
   pollLogin: (attemptId: string) => call<LoginPoll>('poll_login', { attemptId }),
   cancelLogin: (attemptId: string) => call<void>('cancel_login', { attemptId }),
   logout: () => call<void>('logout'),

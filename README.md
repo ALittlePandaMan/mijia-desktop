@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="docs/MACOS.md"><strong>macOS 预览版</strong></a> ·
   <a href="https://mijia.panda626.site/">官网</a> ·
   <a href="https://mijia.panda626.site/demo/">在线演示</a> ·
   <a href="docs/MCP.md">MCP 指南</a> ·
@@ -27,6 +28,8 @@
 
 - **安装版**（`.exe`）运行安装程序，确认一次管理员授权。系统具备 .NET Framework 4.7.2 或更高版本时，安装程序注册只读遥测服务，并按需获取 PawnIO 驱动。系统运行时不足时，应用仍可安装，遥测使用 Windows 用户态接口或已开启的 AIDA64 共享内存。缺少 WebView2 时，安装程序会引导安装。
 - **便携版**（`.zip`）完整解压后运行 `mijia-desktop.exe`。可复用已安装的遥测服务，否则使用 Windows 用户态接口及已开启的 AIDA64 共享内存。
+
+使用 Apple Silicon Mac 的用户可参阅 [macOS 预览版安装与构建指南](docs/MACOS.md)。预览版采用临时签名，尚未经过 Apple 公证。
 
 打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 

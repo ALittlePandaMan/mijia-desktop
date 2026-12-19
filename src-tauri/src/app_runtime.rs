@@ -13,6 +13,8 @@ use std::sync::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 #[cfg(windows)]
 pub(crate) mod startup_migration;
 pub struct Runtime {
@@ -69,7 +71,7 @@ impl Runtime {
         crate::resources::Resources::install(app);
         let _ = rustls::crypto::ring::default_provider().install_default();
         if app.autolaunch().is_enabled().unwrap_or(false) {
-            let _ = app.autolaunch().enable();
+            let _ = set_autostart(app, true);
         }
         tray(app).map_err(crate::app_settings::storage)?;
         tauri::async_runtime::spawn(async move {
@@ -77,6 +79,8 @@ impl Runtime {
         });
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
+            #[cfg(target_os = "macos")]
+            let mut usage_title = None;
             let mut previous: Option<NativeWindowState> = None;
             let mut previous_detached: Option<(String, NativeWindowState)> = None;
             loop {
@@ -85,6 +89,8 @@ impl Runtime {
                 if rt.exiting.load(Ordering::Acquire) {
                     break;
                 }
+                #[cfg(target_os = "macos")]
+                macos::refresh_usage(&handle, rt.settings.desktop_options().menu_bar_usage, &mut usage_title);
                 rt.mcp.engine.watch_account().await;
                 let mut monitor_awake = false;
                 if let Some(window) = handle.get_webview_window("main") {
@@ -263,6 +269,8 @@ impl Runtime {
                 widgets.shutdown();
             }
             app.state::<Arc<crate::resources::Resources>>().stop();
+            #[cfg(target_os = "macos")]
+            crate::login_store::shutdown();
             app.exit(0);
         });
     }
@@ -430,21 +438,28 @@ fn window_state(window: &tauri::WebviewWindow, hidden: bool) -> (NativeWindowSta
     )
 }
 fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::{
-        menu::{Menu, MenuItem},
-        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    #[cfg(target_os = "macos")]
+    let menu = macos::status_menu(app)?;
+    #[cfg(not(target_os = "macos"))]
+    let menu = {
+        use tauri::menu::{Menu, MenuItem};
+        let open = MenuItem::with_id(app, "open", "打开软件", true, None::<&str>)?;
+        let monitor = MenuItem::with_id(app, "monitor", "进入监控", true, None::<&str>)?;
+        let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+        let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+        Menu::with_items(app, &[&open, &monitor, &settings, &exit])?
     };
-    let open = MenuItem::with_id(app, "open", "打开软件", true, None::<&str>)?;
-    let monitor = MenuItem::with_id(app, "monitor", "进入监控", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let exit = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &monitor, &settings, &exit])?;
     let mut builder = TrayIconBuilder::with_id("mijia-main")
         .tooltip("米家Desktop")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "exit" => Runtime::quit(app),
+            #[cfg(target_os = "macos")]
+            id @ ("mac-login" | "mac-usage") => macos::toggle(app, id),
+            #[cfg(target_os = "macos")]
+            "mac-settings" => Runtime::show(app, "settings"),
             action @ ("open" | "monitor" | "settings") => Runtime::show(app, action),
             _ => {}
         })
@@ -453,15 +468,35 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } => Runtime::show(tray.app_handle(), "open"),
+            } if !cfg!(target_os = "macos") => Runtime::show(tray.app_handle(), "open"),
             _ => {}
         });
+    #[cfg(target_os = "macos")]
+    { builder = builder.icon(macos::template()).icon_as_template(true); }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
     Ok(())
 }
+fn set_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if enabled { macos::validate_registration()?; }
+    let launcher = app.autolaunch();
+    if enabled { launcher.enable() } else { launcher.disable() }
+        .map_err(crate::app_settings::storage)?;
+    #[cfg(target_os = "macos")]
+    {
+        let actual = launcher.is_enabled().map_err(crate::app_settings::storage)?;
+        macos::update_login_check(app, actual);
+        if actual != enabled {
+            return Err(crate::error::AppError::new("autostart", "无法更新登录项，请检查系统设置。", true));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn application_settings(app: tauri::AppHandle) -> Result<Value> {
     let rt = app.state::<Runtime>();
@@ -495,20 +530,11 @@ pub async fn change_application_settings(
         .is_enabled()
         .map_err(crate::app_settings::storage)?;
     if let Some(enabled) = autostart {
-        if enabled {
-            app.autolaunch().enable()
-        } else {
-            app.autolaunch().disable()
-        }
-        .map_err(crate::app_settings::storage)?;
+        set_autostart(&app, enabled)?;
     }
     if let Err(error) = rt.settings.save(value.clone()) {
         if autostart.is_some() {
-            let _ = if previous_autostart {
-                app.autolaunch().enable()
-            } else {
-                app.autolaunch().disable()
-            };
+            let _ = set_autostart(&app, previous_autostart);
         }
         return Err(error);
     }
