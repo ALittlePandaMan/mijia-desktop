@@ -6,22 +6,28 @@ use std::{collections::BTreeMap, time::{Duration, Instant}};
 
 #[cfg(windows)]
 mod aida;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod collection;
 #[cfg(windows)]
 mod inventory;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{self as inventory, Cache};
+#[cfg(target_os = "macos")]
+pub(super) use macos::computer_identity;
 #[cfg(windows)]
 mod pipe;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod specs;
 
 use tokio_util::sync::CancellationToken;
 
 type Readings = BTreeMap<Metric, Sample>;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const IDLE: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
@@ -31,33 +37,33 @@ struct Cache {
 }
 
 pub(super) fn snapshot(metrics: &[Metric]) -> BTreeMap<Metric, Sample> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return collection::snapshot(metrics);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     { let _ = metrics; BTreeMap::new() }
 }
 
 pub(super) fn host_info(info: HostInfo) -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return specs::get(info);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     { let _ = info; None }
 }
 
 pub(super) async fn detail_host_info(info: HostInfo, cancel: &CancellationToken) -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return specs::wait(info, cancel).await;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     { let _ = (info, cancel); None }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use collection::Lease;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) struct Lease;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Lease {
     pub(super) fn new(_: &[Metric], _: &CancellationToken) -> Self { Self }
     pub(super) async fn wait_for_first(&self, _: &CancellationToken) {}

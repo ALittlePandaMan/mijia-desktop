@@ -1342,6 +1342,21 @@ mod desktop {
             return;
         }
         let context = tauri::generate_context!();
+        let builder = tauri::Builder::default();
+        #[cfg(target_os = "macos")]
+        let (context, builder) = {
+            // Keep the shared window dimensions and hidden startup, but let AppKit own the frame.
+            let mut context = context;
+            for window in &mut context.config_mut().app.windows {
+                if window.label == "main" {
+                    window.decorations = true;
+                }
+            }
+            let builder = builder.menu(crate::app_runtime::macos::app_menu).append_invoke_initialization_script(
+                ";Object.defineProperty(window,'__MIJIA_MACOS__',{value:true});",
+            );
+            (context, builder)
+        };
         // Explicit opt-in inspection of this app's real WebView for integration
         // verification. Release builds never enable a debugging endpoint.
         #[cfg(all(feature = "ui-inspect", debug_assertions))]
@@ -1350,7 +1365,7 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        tauri::Builder::default()
+        builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
                 if args.iter().any(|a| a == "--quit") {
                     crate::app_runtime::Runtime::quit(app);

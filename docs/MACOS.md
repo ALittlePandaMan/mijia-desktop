@@ -6,7 +6,15 @@
 
 如果 [macos 分支的构建](https://github.com/HeathHuang-7243/mijia-desktop/actions?query=branch%3Amacos) 已成功运行，在对应任务的 **Artifacts** 下载并解压带有提交号的 ZIP。进入解压目录，运行 `shasum -a 256 -c *.dmg.sha256` 核对文件完整性。打开 DMG，把 **米家Desktop** 拖入 **应用程序**。
 
-首次打开后，使用手机米家 App 扫码，核对家庭、房间和设备列表。退出后重新打开，验证钥匙串登录状态。测试关闭主窗口后从程序坞和菜单栏重新打开，以及按 ⌘Q 退出。只有在确认设备和现场安全后，才手动测试开关等实际控制。自动测试仅使用模拟数据。
+首次打开后，使用手机米家 App 扫码，核对家庭、房间和设备列表。退出后重新打开，验证钥匙串登录状态。只有在确认设备和现场安全后，才手动测试开关等实际控制。自动测试仅使用模拟数据。
+
+## 窗口与菜单栏
+
+主窗口和独立监控窗口使用系统标题栏，左上角的红、黄、绿按钮分别用于关闭、最小化和全屏。按 ⌘, 打开设置，按 ⌘W 关闭当前窗口，按 ⌘Q 完全退出。
+
+- **菜单栏常驻**。默认关闭主窗口后保留菜单栏图标。点按图标可打开米家、进入监控、打开设置或退出。也可以从程序坞重新打开。可在设置的「应用与启动」中关闭「关闭窗口后保留在菜单栏」。
+- **登录时启动**。先从「应用程序」打开米家，再从菜单栏或应用设置勾选「登录时启动」。如果只想后台运行，在「应用与启动」中同时开启「登录时不显示主窗口」。应用使用当前用户的 LaunchAgent，不需要管理员权限。如果系统阻止启动，请检查系统设置中的登录项与后台活动权限。注销并重新登录可验证系统是否允许启动。
+- **硬件用量**。在菜单栏菜单中勾选「在菜单栏显示硬件用量」，即可查看本机 CPU、内存占用率与可用的 GPU 占用率。默认关闭，选择会保存。关闭后若无插件请求，采样会在几秒内停止。内存用量按匿名内存、联动内存和压缩内存计算，扣除可清除部分，可能与活动监视器略有差异。
 
 ## 本地构建
 
@@ -23,10 +31,16 @@ npm run build:macos
 
 ## 范围
 
-视频使用系统 WebView 能力，播放效果取决于系统和码流。Windows 专用 FFmpeg 解码器、桌面卡片、硬件遥测、蓝牙及串口外设不在本版支持范围。应用内更新不可用，升级时手动替换应用。上游同步只更新 `main`，将经审查的提交合入 `macos` 后再构建预览版。
+摄像头直播、录像回放和语音对讲已在一台 Apple Silicon Mac 上由用户验证，其他机型的播放效果取决于 WebKit 和码流。对讲需要麦克风权限。
+
+兼容插件可按需读取 CPU、内存、系统版本及可用的 GPU、电池等本机信息。缺失的传感器不会用零值代替。Mac 不运行 Windows 硬件服务、驱动、WMI 或 AIDA64，不能通过这些接口读取温度、功耗和风扇转速，或控制风扇和电压。仅匹配 Windows 机型的插件、Windows 专用 FFmpeg 解码器、桌面卡片、蓝牙及串口外设仍不支持。应用内更新不可用，升级时手动替换应用。上游同步只更新 `main`，将经审查的提交合入 `macos` 后再构建预览版。
 
 ## Apple Silicon preview
 
 The configured minimum is macOS 12. Use a current Apple Silicon Mac with Xcode Command Line Tools, native Node.js matching `.node-version` and rustup. Run the commands above or download a successful [macos branch build](https://github.com/HeathHuang-7243/mijia-desktop/actions?query=branch%3Amacos) from **Artifacts**. Extract the ZIP and run `shasum -a 256 -c *.dmg.sha256`. Open the DMG and drag **米家Desktop** into **Applications**. The app uses an ad hoc signature without notarization. If macOS blocks the download, build locally from trusted source.
 
-Scan the QR code in Xiaomi Home. Check your homes and devices, Keychain persistence, Dock and menu bar reopening, and ⌘Q. Test physical controls only when safe. Playback depends on WebKit and the stream format. The Windows decoder, desktop widgets, hardware telemetry, Bluetooth and serial peripherals are unavailable. Install updates manually.
+Scan the QR code in Xiaomi Home. Check your homes and devices and Keychain persistence. Test physical controls only when safe. A user has verified live view, playback and two-way audio on one Mac. Playback depends on WebKit and the stream format. Allow microphone access for two-way audio.
+
+The main and detached monitor windows have native title bars. Press ⌘, for settings, ⌘W to close a window and ⌘Q to quit. By default the app stays in the menu bar when you close the main window. Reopen it from the menu bar or Dock. Launch the installed copy from Applications before enabling **登录时启动** (Open at Login). Enable **登录时不显示主窗口** in app settings for silent login. This uses a per-user LaunchAgent. Check Login Items and background activity permissions in System Settings, then log out and back in to verify.
+
+Enable **在菜单栏显示硬件用量** in the menu bar to see CPU, memory and available GPU utilization. This preference is off by default. Compatible plugins can read these metrics and available host details. Sampling stops shortly after the last consumer disconnects. Missing sensors remain unavailable. Windows-only drivers, WMI, AIDA64, temperature, power and fan controls, Windows-only plugins, the Windows decoder, desktop widgets, Bluetooth and serial peripherals remain unsupported. Install updates manually.

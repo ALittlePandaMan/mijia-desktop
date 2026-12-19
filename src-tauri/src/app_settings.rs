@@ -101,6 +101,8 @@ pub struct DesktopOptions {
     pub monitor_split_lenses: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub silent_autostart: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub menu_bar_usage: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -110,6 +112,8 @@ pub enum DesktopOption {
     MonitorSeparateWindow,
     MonitorSplitLenses,
     SilentAutostart,
+    #[cfg(target_os = "macos")]
+    MenuBarUsage,
 }
 
 pub struct Store {
@@ -191,6 +195,8 @@ impl Store {
             DesktopOption::MonitorSeparateWindow => next.monitor_separate_window = enabled,
             DesktopOption::MonitorSplitLenses => next.monitor_split_lenses = enabled,
             DesktopOption::SilentAutostart => next.silent_autostart = enabled,
+            #[cfg(target_os = "macos")]
+            DesktopOption::MenuBarUsage => next.menu_bar_usage = enabled,
         }
         if next != *guard {
             atomic_write(&self.path.with_file_name("desktop-options-v1.json"), &serde_json::to_vec_pretty(&next).map_err(storage)?)?;
@@ -297,6 +303,19 @@ pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_bar_usage_is_opt_in_and_persists_independently_of_silent_login() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app-settings-v1.json");
+        let store = Store::open(path.clone()).unwrap();
+        assert!(store.get().close_to_tray);
+        assert!(!store.desktop_options().menu_bar_usage);
+        store.change_desktop_option(DesktopOption::MenuBarUsage, true).unwrap();
+        let saved = Store::open(path).unwrap().desktop_options();
+        assert!(saved.menu_bar_usage && !saved.silent_autostart);
+    }
+
     #[test]
     fn startup_target_reads_legacy_and_all_households_without_virtual_home_id() {
         let scope="a".repeat(64);

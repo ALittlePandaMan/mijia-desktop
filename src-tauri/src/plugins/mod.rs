@@ -37,6 +37,17 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn menu_bar_usage() -> Option<String> {
+    use mijia_plugin_contract::automation::Metric::{CpuUtilization, MemoryUtilization, GpuUtilization};
+    let values = telemetry::snapshot(&[CpuUtilization, MemoryUtilization, GpuUtilization]);
+    let items = [(CpuUtilization, "CPU"), (MemoryUtilization, "内存"), (GpuUtilization, "GPU")];
+    let title = items.into_iter().filter_map(|(metric, label)| {
+        values.get(&metric).map(|sample| format!("{label} {}%", sample.value))
+    }).collect::<Vec<_>>().join("  ");
+    (!title.is_empty()).then_some(title)
+}
+
 fn invalid(message: &str) -> AppError {
     AppError::invalid(message)
 }
@@ -360,6 +371,8 @@ impl Page {
                     }
                     let (system_broker, system_access) = if let ConnectedDevice::System(identity) = device {
                         let Some(profile) = &model.system else { continue; };
+                        #[cfg(target_os = "macos")]
+                        if !system::supports_monitoring(model) { continue; }
                         (!system::broker_targets(profile, identity).is_empty(), Some(system::ControlAccess::for_model(profile, model, identity)))
                     } else { (false, None) };
                     let previous = old

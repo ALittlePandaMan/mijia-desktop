@@ -218,7 +218,7 @@ impl DetachedMonitor {
                 .inner_size(width, crate::monitor_window::logical_height(width))
                 .min_inner_size(minimum_width, crate::monitor_window::logical_height(minimum_width))
                 .center()
-                .decorations(false)
+                .decorations(cfg!(target_os = "macos"))
                 .visible(false);
             #[cfg(all(feature = "ui-inspect", debug_assertions))]
             let builder = crate::inspection_webview(builder);

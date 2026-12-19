@@ -13,6 +13,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-tests:
+    if: github.ref == 'refs/heads/macos'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-native-tests
+      - name: Test the Mac menu, login options, native readings and sensor cache
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- app_runtime:: app_settings:: plugins::telemetry::
   package:
     if: github.ref == 'refs/heads/macos'
     runs-on: macos-15
@@ -30,6 +49,10 @@ jobs:
           test "$(uname -m)" = arm64
           rustup show active-toolchain
           rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: macos-preview
       - name: Check source and run offline frontend tests
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -40,14 +63,8 @@ jobs:
         run: |
           npm run build:macos
           node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/aarch64-apple-darwin/release/mijia-desktop
-      - name: Smoke-test launch in the clean runner account
-        run: |
-          app='src-tauri/target/aarch64-apple-darwin/release/bundle/macos/米家Desktop.app'
-          "$app/Contents/MacOS/mijia-desktop" &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          sleep 12
-          kill -0 "$pid"
+      - name: Check silent login, menu bar startup, manual reopen and exit in an isolated home
+        run: bash scripts/check-macos-launch.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mijia-desktop-macos-arm64-${{ github.sha }}

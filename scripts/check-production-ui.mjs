@@ -36,6 +36,7 @@ try {
     };
     let next = 0;
     window.isTauri = true;
+    if (params.has('macos')) Object.defineProperty(window, '__MIJIA_MACOS__', { value:true });
     window.checkReleaseCalls = [];
     window.openReleaseSettings = () => callbacks.get(listeners.get('desktop-action'))?.({ event: 'desktop-action', id: 1, payload: 'settings' });
     window.__TAURI_INTERNALS__ = {
@@ -113,6 +114,31 @@ try {
     check(loggedIn ? 'Signed-in settings have no development UI' : 'Signed-out settings have no development UI', !await browser.evaluate(developerUi));
     check('No development IPC is invoked by the production entry points', await browser.evaluate('checkReleaseCalls.every(command=>!command.startsWith("developer_"))'));
   }
+  check('Other desktops retain all three custom window controls',
+    await browser.evaluate('document.querySelectorAll(".desktop-window-actions button").length===3'));
+  await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&macos'});
+  await until(browser,'document.body?.classList.contains("macos-native") && !!document.querySelector(".home-screen")');
+  check('AppKit owns the Mac title bar with no duplicate caption or top inset',await browser.evaluate(`
+    !document.querySelector('.desktop-window-actions,.desktop-title-drag') &&
+    !document.querySelector('.desktop-titlebar').getClientRects().length &&
+    document.querySelector('#app').getBoundingClientRect().top===0
+  `));
+  await browser.evaluate("import('/src/ui/monitor-wall.ts').then(()=>true)");
+  check('Mac monitor toolbar is available outside native full screen',await browser.evaluate(`(()=>{
+    document.body.classList.add('monitor-mode');
+    const bar=document.querySelector('.desktop-titlebar');
+    const visible=bar.offsetHeight===40&&bar.querySelectorAll('.desktop-monitor-action').length===2;
+    document.body.classList.add('desktop-native-fullscreen');
+    const hidden=!bar.getClientRects().length;
+    document.body.classList.remove('desktop-native-fullscreen','monitor-mode');
+    return visible&&hidden;
+  })()`));
+  await browser.evaluate('openReleaseSettings()');
+  await until(browser,'!!document.querySelector("[data-focus-key=app-autostart]")');
+  check('Mac startup and menu bar settings use Mac terminology',await browser.evaluate(`
+    document.body.innerText.includes('登录时启动') && document.body.innerText.includes('关闭窗口后保留在菜单栏')
+    && !document.body.innerText.includes('登录 Windows')
+  `));
   for(const [flag,message] of [['qr-error','模拟客户端拒绝'],['qr-expired','二维码已失效'],['qr-exchange','模拟会话换取失败']]){
     await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?'+flag});
     await until(browser,'location.search.includes("'+flag+'")&&!!document.querySelector(".login-action")');
