@@ -29,6 +29,8 @@ options="$HOME/Library/Application Support/io.mijiadesktop.client/desktop-option
 agent="$HOME/Library/LaunchAgents/米家Desktop.plist"
 mkdir -p "$(dirname "$options")" "$(dirname "$agent")"
 printf '%s' '{"silentAutostart":true,"menuBarUsage":true}' > "$options"
+# Keep automatic QR sign-in offline in this isolated launch test.
+printf '%s' '{"mode":"custom","address":"http://127.0.0.1:1"}' > "$(dirname "$options")/network-v1.json"
 touch "$agent"
 "$binary" --autostart &
 pid=$!

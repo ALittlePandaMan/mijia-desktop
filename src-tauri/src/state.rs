@@ -667,7 +667,6 @@ impl AppState {
                 })
             }
             PollResult::Success(credentials,pass) => {
-                let view = credentials.view();
                 let cloud = Cloud::new(credentials)?;
                 let same_account=inner.cloud.as_ref().is_some_and(|old|old.credentials.user_id==cloud.credentials.user_id&&old.credentials.region==cloud.credentials.region);
                 if !same_account{let _=self.assistant.logout().await;}
@@ -695,7 +694,7 @@ impl AppState {
                 self.end_detached_monitor(ended_epoch);
                 Ok(PollView {
                     status: "success".into(),
-                    session: Some(view),
+                    session: Some(cloud.credentials.view()),
                 })
             }
         }

@@ -1,128 +1,226 @@
-//! Only the four account login paths use this store. Never redirect plugin secrets,
-//! proxy passwords, the MCP access key, or the platform keyring's default builder.
+//! Only account sign-in uses this provider. Plugin, proxy and MCP secrets keep
+//! their own stores. macOS never queries or migrates old Keychain entries here.
 use keyring::{Entry, Result};
 
 #[cfg(target_os = "macos")]
-static TEMPORARY: std::sync::OnceLock<memory::Vault> = std::sync::OnceLock::new();
+mod disk;
+#[cfg(target_os = "macos")]
+static LOGIN: std::sync::OnceLock<vault::Vault> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn current() -> &'static vault::Vault {
+    LOGIN.get_or_init(|| {
+        #[cfg(not(test))]
+        if let Ok((disk, records)) = disk::Disk::current() {
+            return vault::Vault::local(disk, records);
+        }
+        vault::Vault::default()
+    })
+}
 
 pub(crate) fn entry(service: &str, account: &str) -> Result<Entry> {
     #[cfg(target_os = "macos")]
-    if let Some(vault) = TEMPORARY.get() {
-        return Ok(vault.entry(service, account));
-    }
+    return Ok(current().entry(service, account));
+    #[cfg(not(target_os = "macos"))]
     Entry::new(service, account)
 }
 
 pub(crate) fn temporary() -> bool {
     #[cfg(target_os = "macos")]
-    return TEMPORARY.get().is_some();
+    return current().temporary();
     #[cfg(not(target_os = "macos"))]
     false
 }
 
-// One-way for this app process. A late refresh or logout must never write to
-// or delete the user's persistent session after a temporary QR scan.
 #[cfg(target_os = "macos")]
 pub(crate) fn begin_temporary() {
-    TEMPORARY.get_or_init(memory::Vault::default);
+    current().begin_temporary();
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn clear_temporary() {
-    if let Some(vault) = TEMPORARY.get() {
+pub(crate) fn shutdown() {
+    if let Some(vault) = LOGIN.get() {
         vault.clear();
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
-mod memory {
+mod vault {
     use keyring::{credential::CredentialApi, Entry, Error, Result};
+    use serde::{Deserialize, Serialize};
     use std::{
         any::Any,
-        collections::HashMap,
         sync::{Arc, Mutex},
     };
-    use zeroize::Zeroizing;
+    use zeroize::Zeroize;
 
-    type Key = (String, String);
-    type Values = HashMap<Key, Zeroizing<Vec<u8>>>;
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Record {
+        service: String,
+        account: String,
+        value: Vec<u8>,
+    }
+    impl Drop for Record {
+        fn drop(&mut self) {
+            self.value.zeroize();
+        }
+    }
+
+    #[derive(Default)]
+    struct State {
+        records: Vec<Record>,
+        #[cfg(target_os = "macos")]
+        disk: Option<super::disk::Disk>,
+    }
+
+    impl State {
+        fn sync(&mut self) -> Result<()> {
+            #[cfg(target_os = "macos")]
+            if let Some(disk) = &self.disk {
+                // No durable client ID or auxiliary login until a successful scan.
+                if self
+                    .records
+                    .iter()
+                    .any(|r| r.service == crate::auth::CREDENTIAL_SERVICE)
+                    && disk.save(&self.records).is_err()
+                {
+                    // Never restore a stale token after a failed update or revocation.
+                    disk.forget()
+                        .map_err(|e| Error::NoStorageAccess(e.into()))?;
+                    self.disk = None;
+                }
+            }
+            Ok(())
+        }
+    }
 
     #[derive(Clone, Default)]
-    pub(super) struct Vault(Arc<Mutex<Values>>);
+    pub(super) struct Vault(Arc<Mutex<State>>);
 
     impl Vault {
+        #[cfg(target_os = "macos")]
+        pub(super) fn local(disk: super::disk::Disk, records: Vec<Record>) -> Self {
+            Self(Arc::new(Mutex::new(State {
+                records,
+                disk: Some(disk),
+            })))
+        }
+
         pub(super) fn entry(&self, service: &str, account: &str) -> Entry {
             Entry::new_with_credential(Box::new(Item {
                 vault: self.clone(),
-                key: (service.to_owned(), account.to_owned()),
+                service: service.into(),
+                account: account.into(),
             }))
         }
 
-        fn values(&self) -> std::sync::MutexGuard<'_, Values> {
+        fn lock(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap_or_else(|error| error.into_inner())
         }
 
+        #[cfg(target_os = "macos")]
+        pub(super) fn temporary(&self) -> bool {
+            self.lock().disk.is_none()
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(super) fn begin_temporary(&self) {
+            // An explicit temporary scan stays temporary for the rest of this process.
+            let mut state = self.lock();
+            if state.disk.take().is_some() {
+                state.records.clear();
+            }
+        }
+
         pub(super) fn clear(&self) {
-            self.values().clear();
+            *self.lock() = State::default();
         }
     }
 
     struct Item {
         vault: Vault,
-        key: Key,
+        service: String,
+        account: String,
+    }
+
+    impl Item {
+        fn matches(&self, r: &Record) -> bool {
+            r.service == self.service && r.account == self.account
+        }
     }
 
     impl CredentialApi for Item {
         fn set_secret(&self, value: &[u8]) -> Result<()> {
-            self.vault
-                .values()
-                .insert(self.key.clone(), Zeroizing::new(value.to_vec()));
-            Ok(())
+            let mut state = self.vault.lock();
+            state.records.retain(|r| !self.matches(r));
+            state.records.push(Record {
+                service: self.service.clone(),
+                account: self.account.clone(),
+                value: value.to_vec(),
+            });
+            state.sync()
         }
         fn get_secret(&self) -> Result<Vec<u8>> {
             self.vault
-                .values()
-                .get(&self.key)
-                .map(|value| value.to_vec())
+                .lock()
+                .records
+                .iter()
+                .find(|r| self.matches(r))
+                .map(|r| r.value.clone())
                 .ok_or(Error::NoEntry)
         }
         fn delete_credential(&self) -> Result<()> {
-            self.vault
-                .values()
-                .remove(&self.key)
-                .map(drop)
-                .ok_or(Error::NoEntry)
+            let mut state = self.vault.lock();
+            #[cfg(target_os = "macos")]
+            if self.service == crate::auth::CREDENTIAL_SERVICE {
+                // Forget the whole account, including SSO, even when the assistant
+                // has not been opened since a restart.
+                state.records.clear();
+                if let Some(disk) = &state.disk {
+                    disk.forget()
+                        .map_err(|e| Error::NoStorageAccess(e.into()))?;
+                }
+                return Ok(());
+            }
+            let index = state
+                .records
+                .iter()
+                .position(|r| self.matches(r))
+                .ok_or(Error::NoEntry)?;
+            state.records.remove(index);
+            state.sync()
         }
         fn as_any(&self) -> &dyn Any {
             self
         }
     }
+}
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
+#[cfg(test)]
+mod tests {
+    use super::vault::Vault;
+    use keyring::Error;
 
-        #[test]
-        fn fresh_process_accounts_and_services_are_isolated() {
-            let first = Vault::default();
-            let saved = first.entry("session", "active");
-            saved.set_password("mock-session").unwrap();
-            assert_eq!(
-                first.entry("session", "active").get_password().unwrap(),
-                "mock-session"
-            );
-            for entry in [
-                first.entry("session", "other"),
-                first.entry("assistant", "active"),
-                Vault::default().entry("session", "active"),
-            ] {
-                assert!(matches!(entry.get_password(), Err(Error::NoEntry)));
-            }
-            saved.delete_credential().unwrap();
-            assert!(matches!(saved.get_password(), Err(Error::NoEntry)));
-            saved.set_password("replacement").unwrap();
-            first.clear();
-            assert!(matches!(saved.get_password(), Err(Error::NoEntry)));
+    #[test]
+    fn fresh_process_accounts_and_services_are_isolated() {
+        let first = Vault::default();
+        let saved = first.entry("session", "active");
+        saved.set_password("mock-session").unwrap();
+        assert_eq!(
+            first.entry("session", "active").get_password().unwrap(),
+            "mock-session"
+        );
+        for entry in [
+            first.entry("session", "other"),
+            first.entry("assistant", "active"),
+            Vault::default().entry("session", "active"),
+        ] {
+            assert!(matches!(entry.get_password(), Err(Error::NoEntry)));
         }
+        saved.delete_credential().unwrap();
+        assert!(matches!(saved.get_password(), Err(Error::NoEntry)));
+        saved.set_password("replacement").unwrap();
+        first.clear();
+        assert!(matches!(saved.get_password(), Err(Error::NoEntry)));
     }
 }

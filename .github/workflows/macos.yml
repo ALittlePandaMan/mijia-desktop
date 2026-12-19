@@ -31,8 +31,8 @@ jobs:
       - name: Test the Mac menu, login options, native readings and sensor cache
         run: |
           test "$(uname -m)" = arm64
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- app_runtime:: app_settings:: plugins::telemetry:: login_store:: client_identity::
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact auth::tests::macos_temporary_login_after_denial
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --show-output app_runtime:: app_settings:: plugins::telemetry:: login_store:: client_identity::
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact auth::tests::macos_login_never_opens_keychain
   package:
     if: github.ref == 'refs/heads/macos'
     runs-on: macos-15

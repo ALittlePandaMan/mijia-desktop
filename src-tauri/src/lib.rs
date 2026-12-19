@@ -1397,7 +1397,7 @@ mod desktop {
             })
             .on_window_event(crate::app_runtime::Runtime::event)
             .setup(move |app| {
-                // Only the primary Mac process may ask Keychain to restore a session.
+                // Only the primary Mac process may open the build-specific login file.
                 // A second launch has already returned via the single-instance plugin.
                 #[cfg(target_os = "macos")]
                 app.manage(AppState::new()?);

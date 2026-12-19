@@ -270,7 +270,7 @@ impl Runtime {
             }
             app.state::<Arc<crate::resources::Resources>>().stop();
             #[cfg(target_os = "macos")]
-            crate::login_store::clear_temporary();
+            crate::login_store::shutdown();
             app.exit(0);
         });
     }

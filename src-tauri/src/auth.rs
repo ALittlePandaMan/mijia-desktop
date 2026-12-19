@@ -18,7 +18,7 @@ fn user_agent(sid: &str, device_id: &str) -> String {
     }
 }
 
-const CREDENTIAL_SERVICE: &str = "io.mijiadesktop.client.session.v1";
+pub(crate) const CREDENTIAL_SERVICE: &str = "io.mijiadesktop.client.session.v1";
 const CREDENTIAL_ACCOUNT: &str = "active";
 const AUTH_RESPONSE_LIMIT: usize = 1_000_000;
 const QR_IMAGE_LIMIT: usize = 2_000_000;
@@ -141,7 +141,7 @@ impl CredentialStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(AppError::new(
                 "credentialStore",
-                "删除 Windows 保存的会话失败，请重试退出登录。",
+                "删除本机保存的会话失败，请重试退出登录。",
                 true,
             )),
         }
@@ -706,12 +706,11 @@ mod tests {
             c_user_id: "isolated-test-user".into(),
         }
     }
-    // CI runs this in its own process because both the denied provider and
-    // the temporary login store are process-wide. Never touch a real keychain.
+    // Mock any Keychain access in a separate test process, including startup.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "run in an isolated test process"]
-    fn macos_temporary_login_after_denial() {
+    fn macos_login_never_opens_keychain() {
         use crate::account_sso::{Store, SystemStore as Sso};
         use crate::cloud_assistant::authorization::{SecretStore, SystemStore as Assistant};
         use keyring::credential::{Credential, CredentialBuilderApi};
@@ -727,11 +726,8 @@ mod tests {
             fn as_any(&self) -> &dyn std::any::Any { self }
         }
         keyring::set_default_credential_builder(Box::new(Denied));
-        assert!(matches!(load(), Err(e) if e.kind == "credentialStore"));
-        assert!(matches!(client_identity::device_id(None), Err(e) if e.kind == "credentialStore"));
-        let before = CALLS.load(Ordering::Relaxed);
-        assert_eq!(before, 2);
-
+        assert!(load().unwrap().is_none());
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
         crate::login_store::begin_temporary();
         assert!(load().unwrap().is_none());
         let mut sample = credentials();
@@ -749,10 +745,10 @@ mod tests {
         Sso.delete("mock", "account").unwrap();
         delete().unwrap();
         assert!(load().unwrap().is_none());
-        assert_eq!(CALLS.load(Ordering::Relaxed), before);
-        crate::login_store::clear_temporary();
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        crate::login_store::shutdown();
         assert_ne!(sample.device_id, client_identity::device_id(None).unwrap());
-        assert_eq!(CALLS.load(Ordering::Relaxed), before);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
     }
 
     #[cfg(windows)]

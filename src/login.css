@@ -18,3 +18,11 @@
 @media(max-width:900px){.login-screen.account-login{grid-template-columns:minmax(0,1fr)}.account-art{display:none}}
 @media(max-width:560px){.account-layout{padding:24px}}
 @media(max-height:560px){.account-layout{align-items:flex-start;padding-top:24px;padding-bottom:24px}}
+.login-actions{display:flex;justify-content:center;gap:28px}
+.account-login-mac .login-session-notice{max-width:19em;line-height:1.6;text-wrap:balance;margin-bottom:0}
+@media(max-height:560px){
+  .account-login-mac .account-layout{padding-block:12px;align-items:safe center}
+  .account-login-mac .account-qr h2{margin:0;font-size:20px}
+  .account-login-mac .account-qr-image-box{margin:6px 0 10px}
+  .account-login-mac :is(.login-action,.account-cancel){margin-top:8px}
+}

@@ -552,7 +552,9 @@ export class App {
   private region = 'cn';
   private loginState: LoginState = 'idle';
   private temporaryLogin = false;
-  private keychainUnavailable = false;
+  private localLoginUnavailable = false;
+  private pendingMacScan = false;
+  private macWindowShown = false;
   private loginRetryAt = 0;
   private qr: QrView | undefined;
   private loginEpoch = 0;
@@ -904,7 +906,7 @@ export class App {
     outlet: device => this.renderOutletPage(device),
   };
 
-  async start(startupMonitorTicket:Promise<string|null>=Promise.resolve(null)): Promise<void> {
+  async start(startupMonitorTicket:Promise<string|null>=Promise.resolve(null),reveal:Promise<boolean>=Promise.resolve(true)): Promise<void> {
     this.render();
     if(isTauri()&&getCurrentWebviewWindow().label==='main'){
       this.feedbackGuide=new FeedbackGuideController({
@@ -929,7 +931,7 @@ export class App {
     },{once:true});
     if(isTauri()){
       const registered=await Promise.allSettled([
-        listen<{fullscreen:boolean;visible:boolean;minimized:boolean}>('desktop-native-state',event=>{adoptFullscreen(event.payload.fullscreen);window.dispatchEvent(new CustomEvent('desktop-window-state',{detail:{minimized:event.payload.minimized||!event.payload.visible}}));}),
+        listen<{fullscreen:boolean;visible:boolean;minimized:boolean}>('desktop-native-state',event=>{if(event.payload.visible&&!event.payload.minimized)this.macWindowShown=true;adoptFullscreen(event.payload.fullscreen);window.dispatchEvent(new CustomEvent('desktop-window-state',{detail:{minimized:event.payload.minimized||!event.payload.visible}}));}),
         listen<string>('desktop-action',event=>{void this.desktopAction(event.payload);}),
         listen('desktop-widgets-changed',()=>{void this.refreshWidgetSupport();}),
         listen<WidgetView>('desktop-widget-state',event=>this.acceptWidget(event.payload)),
@@ -1017,19 +1019,27 @@ export class App {
       }
     },{signal:this.lifetime.signal});
     document.addEventListener('scroll',()=>this.closeDeviceMenu(),{capture:true,signal:this.lifetime.signal});
-    const [sessionResult,ticket]=await Promise.all([sessionRead,startupMonitorTicket]);
+    const [sessionResult,ticket,shown]=await Promise.all([sessionRead,startupMonitorTicket,reveal]);
     if(this.disposed)return;
     try {
       if('error' in sessionResult)throw sessionResult.error;
       this.session = sessionResult.session;
       this.region = this.session.region;
       this.temporaryLogin = this.session.temporary === true;
+      this.localLoginUnavailable = this.temporaryLogin;
     } catch (error) {
       const failure=normalizeError(error);
-      if(!this.offerTemporaryLogin(failure.kind))showToast(document.body,failure.message,false);
+      if(isMacDesktop()&&failure.kind==='credentialStore'){
+        this.localLoginUnavailable=this.temporaryLogin=true;
+      }else showToast(document.body,failure.message,false);
     }
     if(this.startupMonitorTicket===undefined)this.startupMonitorTicket=this.session?.loggedIn?ticket:null;
     this.starting = false;
+    if(isMacDesktop()&&!this.session?.loggedIn&&(this.session||this.localLoginUnavailable)){
+      this.macWindowShown ||= shown;
+      this.pendingMacScan=true;
+      this.startVisibleMacScan();
+    }
     this.render();
     if (this.session?.loggedIn) {
       void this.loadAccountProfile();
@@ -1496,19 +1506,18 @@ export class App {
     this.popupKey=popupKey;
   }
 
-  private offerTemporaryLogin(kind?:string):boolean {
-    if(!isMacDesktop()||kind!=='credentialStore'||this.temporaryLogin)return false;
-    // The next QR still requires a deliberate click and phone approval.
-    this.keychainUnavailable=true;
-    return true;
+  private startVisibleMacScan():void {
+    // Do not age a QR code during silent autostart or restart one after cancel.
+    if(!this.pendingMacScan||!this.macWindowShown||this.backgroundPaused()||this.disposed)return;
+    this.pendingMacScan=false;
+    if(!this.session?.loggedIn&&this.loginState==='idle')void this.startLogin();
   }
 
   private renderLogin(): HTMLElement {
-    const temporary=this.temporaryLogin||this.keychainUnavailable;
-    return loginPage({qrState:this.loginState,qr:this.qr,temporary,
-      keychainUnavailable:this.keychainUnavailable,
-      temporaryQr:isMacDesktop()&&!temporary?()=>{void this.startLogin(true);}:undefined,
-      startQr:()=>{void this.startLogin(temporary);},cancelQr:()=>{void this.cancelLogin();}});
+    return loginPage({qrState:this.loginState,qr:this.qr,temporary:this.temporaryLogin,
+      localUnavailable:this.localLoginUnavailable,
+      temporaryQr:isMacDesktop()&&!this.temporaryLogin?()=>{void this.startLogin(true);}:undefined,
+      startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();}});
   }
 
   private loginFailed(error?: unknown): void {
@@ -1516,9 +1525,11 @@ export class App {
     this.qr=undefined;
     this.loginState=failure?'error':'expired';
     this.loginRetryAt=Date.now()+(failure?.retryAfterSeconds??0)*1000;
-    const offered=this.offerTemporaryLogin(failure?.kind);
+    if(isMacDesktop()&&failure?.kind==='credentialStore'){
+      this.localLoginUnavailable=this.temporaryLogin=true;
+    }
     this.render();
-    if(!offered&&failure?.kind!=='staleContext')showToast(document.body,failure?.message??'二维码已失效，请重新获取。',false);
+    if(failure?.kind!=='staleContext')showToast(document.body,failure?.message??'二维码已失效，请重新获取。',false);
   }
 
   private coolingDown(until:number):boolean {
@@ -1530,6 +1541,7 @@ export class App {
 
   private async startLogin(temporary=false): Promise<void> {
     if(this.disposed||this.loginState==='loading'||this.coolingDown(this.loginRetryAt))return;
+    this.pendingMacScan=false;
     if(temporary)this.temporaryLogin=true;
     const epoch = ++this.loginEpoch;
     if (this.loginTimer) clearTimeout(this.loginTimer);
@@ -1565,6 +1577,10 @@ export class App {
         const session = result.session ?? await this.transport.session();
         if (epoch !== this.loginEpoch) return;
         if (!session.loggedIn) throw new Error('登录确认尚未完成，请重新获取二维码。');
+        if(isMacDesktop()&&session.temporary&&!this.temporaryLogin){
+          this.localLoginUnavailable=this.temporaryLogin=true;
+          showToast(document.body,'无法加密保存登录。这次可正常使用，退出后需重新扫码。',false);
+        }
         this.session = session; this.qr = undefined; this.loginState = 'idle';
         this.accountProfile=undefined;this.profileError=false;void this.loadAccountProfile();
         ++this.loginEpoch; this.render(); await this.application.load(); await this.loadHomes();
@@ -1647,9 +1663,10 @@ export class App {
   }
   private async desktopAction(action:string):Promise<void>{
     if(action==='background'){this.cancelStartupMonitor();this.inBackground=true;this.syncWindowPolling();return;}
-    if(action==='open'||action==='show')this.cancelStartupMonitor();
+    if(action==='open'||action==='show'){this.cancelStartupMonitor();this.macWindowShown=true;}
     const wasBackground=this.inBackground;this.inBackground=false;
     if(wasBackground)this.syncWindowPolling();
+    this.startVisibleMacScan();
     if(action==='settings'){this.cancelStartupMonitor();this.settingsView=createSettingsViewState();this.monitorSettingsReturn=undefined;this.settingsOpen=true;this.clearPanel();this.render();await this.application.load();return;}
     if(action==='monitor'){
       this.feedbackGuide?.interrupt();
@@ -1891,6 +1908,7 @@ export class App {
     if(background)this.idleHeartbeat=setTimeout(()=>this.publishFrontendIdle(),idle?2500:1000);
   }
   private syncWindowPolling():void{
+    this.startVisibleMacScan();
     const paused=this.backgroundPaused();
     if(paused)this.feedbackGuide?.interrupt();
     else this.feedbackGuide?.refresh();

@@ -1,4 +1,10 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/login_store/Enclave.swift");
+        // Cross-host cargo check only emits metadata. Packaging uses Xcode on Mac.
+        #[cfg(target_os = "macos")]
+        build_enclave();
+    }
     #[cfg(feature = "desktop")]
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -21,6 +27,39 @@ fn main() {
             .expect("embed Windows compatibility manifest");
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn build_enclave() {
+    use std::{env, path::PathBuf, process::Command};
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build directory"));
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => panic!("Unsupported Mac architecture"),
+    };
+    let xcrun = |args: &[&str]| {
+        let output = Command::new("xcrun").args(args).output().expect("Xcode command line tools");
+        assert!(output.status.success(), "xcrun failed");
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+    };
+    let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
+    let swift = xcrun(&["--find", "swiftc"]);
+    let result = Command::new(&swift)
+        .args(["-sdk"]).arg(&sdk)
+        .args(["-target", &format!("{arch}-apple-macosx12.0"), "-O", "-parse-as-library",
+            "-module-name", "MijiaEnclave", "-emit-library", "-static", "src/login_store/Enclave.swift", "-o"])
+        .arg(out.join("libMijiaEnclave.a"))
+        .status().expect("Compile the Secure Enclave bridge");
+    assert!(result.success(), "Swift compilation failed");
+    let runtime = swift.parent().unwrap().join("../lib/swift/macosx");
+    for dir in [out, runtime, sdk.join("usr/lib/swift")] {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+    }
+    println!("cargo:rustc-link-lib=static=MijiaEnclave");
+    println!("cargo:rustc-link-lib=framework=CryptoKit");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=dylib=swiftCore");
 }
 
 #[cfg(feature = "desktop")]

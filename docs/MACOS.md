@@ -6,13 +6,15 @@
 
 如果 [macos 分支的构建](https://github.com/HeathHuang-7243/mijia-desktop/actions?query=branch%3Amacos) 已成功运行，在对应任务的 **Artifacts** 下载并解压带有提交号的 ZIP。进入解压目录，运行 `shasum -a 256 -c *.dmg.sha256` 核对文件完整性。打开 DMG，把 **米家Desktop** 拖入 **应用程序**。
 
-首次打开后，使用手机米家 App 扫码，核对家庭、房间和设备列表。退出后重新打开，验证钥匙串登录状态。只有在确认设备和现场安全后，才手动测试开关等实际控制。自动测试仅使用模拟数据。
+更新前按 ⌘Q 完全退出旧版，再替换应用。打开新版后，用手机米家 App 扫描自动显示的二维码，确认家庭、房间和设备列表。只有在确认设备和现场安全后，才手动测试开关等实际控制。自动测试使用模拟数据。
 
-## 钥匙串与临时登录
+## 在这台 Mac 上保持登录
 
-常规登录把米家会话和客户端标识保存在 macOS 钥匙串中。更换临时签名的预览版后，系统可能再次请求授权。如果无法授权，选择「拒绝」，然后在登录页点「临时扫码登录」，用手机米家 App 确认新的二维码。如果此前拒绝访问客户端标识，页面也会提供这个入口。无需删除钥匙串项目或重置整个钥匙串。
+直接扫描默认二维码即可保存登录。同一个应用构建在同一 Mac 用户下重开或重启后会尝试恢复登录。更换构建后，即使显示的版本号相同，也会直接显示新二维码。静默启动时，应用等到打开窗口后才请求二维码。小米账号授权过期或被撤销时可能需要重新扫码。
 
-临时登录仅在当前进程中保存新的客户端标识、米家会话和助手凭据，不会覆盖原来的登录记录。关闭主窗口后若应用仍在菜单栏运行，临时登录仍有效。按 ⌘Q 完全退出后，临时凭据失效。下次启动会按常规流程尝试读取原登录记录，可能再次请求授权。此模式不改变本地偏好、缓存、代理密码、插件或 MCP 的存储设置。
+米家登录使用 Apple 安全隔区保护加密密钥。应用将客户端标识、米家会话和助手凭据加密保存在当前用户的应用数据目录中。登录流程不会访问、迁移或删除旧钥匙串记录。新版成功保存后会清理之前构建的本机加密登录文件。点 **退出登录** 可清除当前保存的登录。代理、插件及 MCP 的独立凭据仍按各自的方式存储。
+
+在共用的 Mac 用户账户下，建议先点 **临时扫码登录**，再扫描新二维码。临时登录只保存在内存中，关闭主窗口后若应用仍常驻菜单栏，登录仍有效。按 ⌘Q 完全退出后需重新扫码。无法使用安全隔区或无法加密保存时，应用会提示仅本次登录有效。
 
 ## 窗口与菜单栏
 
@@ -45,9 +47,13 @@ npm run build:macos
 
 The configured minimum is macOS 12. Use a current Apple Silicon Mac with Xcode Command Line Tools, native Node.js matching `.node-version` and rustup. Run the commands above or download a successful [macos branch build](https://github.com/HeathHuang-7243/mijia-desktop/actions?query=branch%3Amacos) from **Artifacts**. Extract the ZIP and run `shasum -a 256 -c *.dmg.sha256`. Open the DMG and drag **米家Desktop** into **Applications**. The app uses an ad hoc signature without notarization. If macOS blocks the download, build locally from trusted source.
 
-Scan the QR code in Xiaomi Home. Check your homes and devices and Keychain persistence. Test physical controls only when safe. A user has verified live view, playback and two-way audio on one Mac. Playback depends on WebKit and the stream format. Allow microphone access for two-way audio.
+Quit the old app with ⌘Q before replacing it. A new build automatically displays a QR code the first time the window opens, even if the version number is unchanged. A silent launch waits until you show the window. Scan with Xiaomi Home and check your homes and devices. The same build restores your session across restarts on this Mac user account while your authorization remains valid.
 
-If macOS denies Keychain access, choose **临时扫码登录** (temporary QR login). Confirm a fresh scan in the mobile app. The new client ID, session and assistant credentials stay in memory for this process. The original login entries are left intact. Closing the window can leave the process running. Quit with ⌘Q to end the temporary session. On the next launch macOS may ask again to restore the saved login. Other storage, including local preferences, caches and proxy credentials, is unchanged.
+The Mac client encrypts the client ID, session and assistant credentials using a key protected by the Apple Secure Enclave. Sign-in leaves previous Keychain entries untouched. After saving a new session, the app removes encrypted snapshots from earlier builds. Choose **退出登录** (Sign Out) to remove the saved session. Proxy, plugin and MCP credentials keep their own storage.
+
+On a shared Mac user account, choose **临时扫码登录** (temporary QR login) before scanning. This keeps the session in memory until you quit with ⌘Q. If secure persistence is unavailable, the app indicates that the session is temporary.
+
+Test physical controls only when safe. A user has verified live view, playback and two-way audio on one Mac. Playback depends on WebKit and the stream format. Allow microphone access for two-way audio.
 
 The main and detached monitor windows have native title bars. Press ⌘, for settings, ⌘W to close a window and ⌘Q to quit. By default the app stays in the menu bar when you close the main window. Reopen it from the menu bar or Dock. Launch the installed copy from Applications before enabling **登录时启动** (Open at Login). Enable **登录时不显示主窗口** in app settings for silent login. This uses a per-user LaunchAgent. Check Login Items and background activity permissions in System Settings, then log out and back in to verify.
 
