@@ -30,7 +30,7 @@ pub struct SystemStore;
 impl SystemStore {
     fn entry(scope:&str,kind:&str)->Result<keyring::Entry>{
         if !["account","sid-mijia","sid-oauth2.0","assistant-opt-out"].contains(&kind){return Err(failure())}
-        keyring::Entry::new(&format!("io.mijiadesktop.client.sso.{kind}.v1"),scope).map_err(|_|failure())
+        crate::login_store::entry(&format!("io.mijiadesktop.client.sso.{kind}.v1"),scope).map_err(|_|failure())
     }
 }
 impl Store for SystemStore {

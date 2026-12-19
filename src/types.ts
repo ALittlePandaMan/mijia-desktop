@@ -2,6 +2,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 
 export interface SessionView {
   loggedIn: boolean;
+  temporary?: boolean;
   userId?: string;
   region: string;
 }

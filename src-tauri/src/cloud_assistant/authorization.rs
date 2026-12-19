@@ -94,7 +94,7 @@ pub trait SecretStore: Send + Sync {
 pub struct SystemStore;
 impl SystemStore {
     fn entry(scope: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new("io.mijiadesktop.client.cloud-assistant.v1", scope)
+        crate::login_store::entry("io.mijiadesktop.client.cloud-assistant.v1", scope)
             .map_err(|_| error("assistantCredentialStore"))
     }
 }

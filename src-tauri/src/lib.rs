@@ -8,6 +8,7 @@ pub mod app_settings;
 pub mod app_update;
 pub mod auth;
 mod client_identity;
+mod login_store;
 mod cloud_backoff;
 pub mod bath_heater;
 mod bathroom;
@@ -794,8 +795,8 @@ mod desktop {
             .await
     }
     #[tauri::command]
-    async fn start_login(state: tauri::State<'_, AppState>, region: String) -> Result<QrView> {
-        state.start_login(region).await
+    async fn start_login(state: tauri::State<'_, AppState>, region: String, temporary: Option<bool>) -> Result<QrView> {
+        state.start_login(region, temporary.unwrap_or(false)).await
     }
     #[tauri::command]
     async fn poll_login(state: tauri::State<'_, AppState>, attempt_id: String) -> Result<PollView> {
@@ -1357,6 +1358,8 @@ mod desktop {
             );
             (context, builder)
         };
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.manage(AppState::new().expect("初始化客户端失败"));
         // Explicit opt-in inspection of this app's real WebView for integration
         // verification. Release builds never enable a debugging endpoint.
         #[cfg(all(feature = "ui-inspect", debug_assertions))]
@@ -1393,8 +1396,11 @@ mod desktop {
                 }
             })
             .on_window_event(crate::app_runtime::Runtime::event)
-            .manage(AppState::new().expect("初始化客户端失败"))
             .setup(move |app| {
+                // Only the primary Mac process may ask Keychain to restore a session.
+                // A second launch has already returned via the single-instance plugin.
+                #[cfg(target_os = "macos")]
+                app.manage(AppState::new()?);
                 #[cfg(windows)]
                 crate::app_runtime::startup_migration::migrate_default_autostart(app.handle());
                 app.state::<AppState>().install_ui_events(app.handle().clone());

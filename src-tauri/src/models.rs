@@ -29,6 +29,8 @@ pub(crate) fn optional_page<'a>(object: &'a Value, field: &str, limit: usize) ->
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     pub logged_in: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub temporary: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     pub region: String,

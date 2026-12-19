@@ -555,6 +555,7 @@ impl AppState {
         if (inner.cloud.is_some() || inner.auth_version > 0) && !inner.authenticated() {
             return Ok(SessionView {
                 logged_in: false,
+                temporary: crate::login_store::temporary(),
                 user_id: None,
                 region: "cn".into(),
             });
@@ -568,6 +569,7 @@ impl AppState {
             .map(|c| c.credentials.view())
             .unwrap_or(SessionView {
                 logged_in: false,
+                temporary: crate::login_store::temporary(),
                 user_id: None,
                 region: "cn".into(),
             }))
@@ -593,9 +595,22 @@ impl AppState {
         }
         Ok(profile)
     }
-    pub async fn start_login(&self, region: String) -> Result<QrView> {
+    pub async fn start_login(&self, region: String, temporary: bool) -> Result<QrView> {
+        auth::validate_region(&region)?;
         let epoch = {
             let mut inner = self.inner.lock().await;
+            if temporary {
+                #[cfg(not(target_os = "macos"))]
+                return Err(AppError::invalid("当前平台不支持临时登录。"));
+                #[cfg(target_os = "macos")]
+                {
+                    if self.session_owner.is_some() || inner.cloud.is_some() {
+                        return Err(AppError::stale());
+                    }
+                    crate::login_store::begin_temporary();
+                    inner.boot_error = None;
+                }
+            }
             inner.epoch += 1;
             inner.login = None;
             inner.epoch

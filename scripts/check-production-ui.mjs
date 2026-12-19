@@ -38,6 +38,7 @@ try {
     window.isTauri = true;
     if (params.has('macos')) Object.defineProperty(window, '__MIJIA_MACOS__', { value:true });
     window.checkReleaseCalls = [];
+    window.loginModes = [];
     window.openReleaseSettings = () => callbacks.get(listeners.get('desktop-action'))?.({ event: 'desktop-action', id: 1, payload: 'settings' });
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -46,6 +47,15 @@ try {
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+        if (command==='session' && params.has('keychain-denied')) {
+          throw {kind:'credentialStore',message:'模拟钥匙串拒绝'};
+        }
+        if (command==='start_login' && (params.has('keychain-denied')||params.has('instance-denied')||params.has('temporary'))) {
+          loginModes.push(args.temporary===true);
+          if (!args.temporary) throw {kind:'credentialStore',message:'模拟客户端标识不可用'};
+          return {attemptId:'temporary-qr',qrDataUrl:'',expiresAt:Date.now()+60000};
+        }
+        if (command==='poll_login' && args.attemptId==='temporary-qr') return {status:'pending'};
         if (command === 'start_login' && params.has('qr-error')) {
           throw { kind:'clientWithdrawn', message:'模拟客户端拒绝', retryAfterSeconds:60, retryable:false };
         }
@@ -139,6 +149,27 @@ try {
     document.body.innerText.includes('登录时启动') && document.body.innerText.includes('关闭窗口后保留在菜单栏')
     && !document.body.innerText.includes('登录 Windows')
   `));
+  for(const flag of ['keychain-denied','instance-denied','temporary']){
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?macos&'+flag});
+    await until(browser,'location.search.includes("'+flag+'") && !!document.querySelector(".login-action")');
+    check(flag+' never starts a scan without a click',await browser.evaluate('loginModes.length===0'));
+    if(flag==='instance-denied'){
+      await browser.evaluate('document.querySelector(".login-action").click()');
+      await until(browser,'loginModes.length===1&&!!document.querySelector(".login-session-notice")');
+      check('a normal QR request retains the original storage choice',await browser.evaluate('loginModes[0]===false'));
+    }
+    const selector=flag==='temporary'?'.login-temporary':'.login-action';
+    check(flag+' offers a clearly labelled temporary scan',await browser.evaluate(
+      'document.querySelector("'+selector+'")?.textContent==="临时扫码登录"'));
+    await browser.evaluate('document.querySelector("'+selector+'").click()');
+    await until(browser,'!!document.querySelector(".account-scan-status:not(.login-session-notice)")');
+    check(flag+' starts a fresh QR with temporary storage',await browser.evaluate(
+      'loginModes.at(-1)===true && !!document.querySelector(".login-session-notice")'));
+    await browser.evaluate('document.querySelector(".account-cancel").click()');
+    await until(browser,'!document.querySelector(".account-cancel")');
+    check(flag+' cancellation keeps future scans temporary',await browser.evaluate(
+      'document.querySelector(".login-action").textContent==="临时扫码登录" && checkReleaseCalls.includes("cancel_login")'));
+  }
   for(const [flag,message] of [['qr-error','模拟客户端拒绝'],['qr-expired','二维码已失效'],['qr-exchange','模拟会话换取失败']]){
     await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?'+flag});
     await until(browser,'location.search.includes("'+flag+'")&&!!document.querySelector(".login-action")');

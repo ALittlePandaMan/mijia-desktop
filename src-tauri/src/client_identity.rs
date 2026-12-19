@@ -50,7 +50,7 @@ pub(crate) fn device_id(legacy: Option<&str>) -> Result<String> {
     // Serialize the first read/create across sign-in and assistant revalidation.
     static INIT: Mutex<()> = Mutex::new(());
     let _lock = INIT.lock().map_err(|_| storage_error())?;
-    let entry = keyring::Entry::new(SERVICE, "desktop").map_err(|_| storage_error())?;
+    let entry = crate::login_store::entry(SERVICE, "desktop").map_err(|_| storage_error())?;
     let saved = match entry.get_password() {
         Ok(value) => Some(value),
         Err(keyring::Error::NoEntry) => None,

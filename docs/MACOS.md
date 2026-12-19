@@ -8,6 +8,12 @@
 
 首次打开后，使用手机米家 App 扫码，核对家庭、房间和设备列表。退出后重新打开，验证钥匙串登录状态。只有在确认设备和现场安全后，才手动测试开关等实际控制。自动测试仅使用模拟数据。
 
+## 钥匙串与临时登录
+
+常规登录把米家会话和客户端标识保存在 macOS 钥匙串中。更换临时签名的预览版后，系统可能再次请求授权。如果无法授权，选择「拒绝」，然后在登录页点「临时扫码登录」，用手机米家 App 确认新的二维码。如果此前拒绝访问客户端标识，页面也会提供这个入口。无需删除钥匙串项目或重置整个钥匙串。
+
+临时登录仅在当前进程中保存新的客户端标识、米家会话和助手凭据，不会覆盖原来的登录记录。关闭主窗口后若应用仍在菜单栏运行，临时登录仍有效。按 ⌘Q 完全退出后，临时凭据失效。下次启动会按常规流程尝试读取原登录记录，可能再次请求授权。此模式不改变本地偏好、缓存、代理密码、插件或 MCP 的存储设置。
+
 ## 窗口与菜单栏
 
 主窗口和独立监控窗口使用系统标题栏，左上角的红、黄、绿按钮分别用于关闭、最小化和全屏。按 ⌘, 打开设置，按 ⌘W 关闭当前窗口，按 ⌘Q 完全退出。
@@ -40,6 +46,8 @@ npm run build:macos
 The configured minimum is macOS 12. Use a current Apple Silicon Mac with Xcode Command Line Tools, native Node.js matching `.node-version` and rustup. Run the commands above or download a successful [macos branch build](https://github.com/HeathHuang-7243/mijia-desktop/actions?query=branch%3Amacos) from **Artifacts**. Extract the ZIP and run `shasum -a 256 -c *.dmg.sha256`. Open the DMG and drag **米家Desktop** into **Applications**. The app uses an ad hoc signature without notarization. If macOS blocks the download, build locally from trusted source.
 
 Scan the QR code in Xiaomi Home. Check your homes and devices and Keychain persistence. Test physical controls only when safe. A user has verified live view, playback and two-way audio on one Mac. Playback depends on WebKit and the stream format. Allow microphone access for two-way audio.
+
+If macOS denies Keychain access, choose **临时扫码登录** (temporary QR login). Confirm a fresh scan in the mobile app. The new client ID, session and assistant credentials stay in memory for this process. The original login entries are left intact. Closing the window can leave the process running. Quit with ⌘Q to end the temporary session. On the next launch macOS may ask again to restore the saved login. Other storage, including local preferences, caches and proxy credentials, is unchanged.
 
 The main and detached monitor windows have native title bars. Press ⌘, for settings, ⌘W to close a window and ⌘Q to quit. By default the app stays in the menu bar when you close the main window. Reopen it from the menu bar or Dock. Launch the installed copy from Applications before enabling **登录时启动** (Open at Login). Enable **登录时不显示主窗口** in app settings for silent login. This uses a per-user LaunchAgent. Check Login Items and background activity permissions in System Settings, then log out and back in to verify.
 

@@ -44,6 +44,7 @@ import {pluginDigest} from './plugin-extensions';
 import type {CameraPlayer} from './camera-page';
 import {cameraPageEligible} from './camera-eligibility';
 import {loginPage} from './ui/login-page';
+import {isMacDesktop} from './desktop-platform';
 import {IrRemoteState,isIrRemote} from './ir-remote';
 import {televisionPageEligible,type TelevisionCommand} from './television';
 import {SpecVacuumState,VacuumState,vacuumModel} from './vacuum';
@@ -550,6 +551,8 @@ export class App {
   private starting = true;
   private region = 'cn';
   private loginState: LoginState = 'idle';
+  private temporaryLogin = false;
+  private keychainUnavailable = false;
   private loginRetryAt = 0;
   private qr: QrView | undefined;
   private loginEpoch = 0;
@@ -1020,7 +1023,11 @@ export class App {
       if('error' in sessionResult)throw sessionResult.error;
       this.session = sessionResult.session;
       this.region = this.session.region;
-    } catch (error) { showToast(document.body,normalizeError(error).message,false); }
+      this.temporaryLogin = this.session.temporary === true;
+    } catch (error) {
+      const failure=normalizeError(error);
+      if(!this.offerTemporaryLogin(failure.kind))showToast(document.body,failure.message,false);
+    }
     if(this.startupMonitorTicket===undefined)this.startupMonitorTicket=this.session?.loggedIn?ticket:null;
     this.starting = false;
     this.render();
@@ -1489,9 +1496,19 @@ export class App {
     this.popupKey=popupKey;
   }
 
+  private offerTemporaryLogin(kind?:string):boolean {
+    if(!isMacDesktop()||kind!=='credentialStore'||this.temporaryLogin)return false;
+    // The next QR still requires a deliberate click and phone approval.
+    this.keychainUnavailable=true;
+    return true;
+  }
+
   private renderLogin(): HTMLElement {
-    return loginPage({qrState:this.loginState,qr:this.qr,
-      startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();}});
+    const temporary=this.temporaryLogin||this.keychainUnavailable;
+    return loginPage({qrState:this.loginState,qr:this.qr,temporary,
+      keychainUnavailable:this.keychainUnavailable,
+      temporaryQr:isMacDesktop()&&!temporary?()=>{void this.startLogin(true);}:undefined,
+      startQr:()=>{void this.startLogin(temporary);},cancelQr:()=>{void this.cancelLogin();}});
   }
 
   private loginFailed(error?: unknown): void {
@@ -1499,8 +1516,9 @@ export class App {
     this.qr=undefined;
     this.loginState=failure?'error':'expired';
     this.loginRetryAt=Date.now()+(failure?.retryAfterSeconds??0)*1000;
+    const offered=this.offerTemporaryLogin(failure?.kind);
     this.render();
-    if(failure?.kind!=='staleContext')showToast(document.body,failure?.message??'二维码已失效，请重新获取。',false);
+    if(!offered&&failure?.kind!=='staleContext')showToast(document.body,failure?.message??'二维码已失效，请重新获取。',false);
   }
 
   private coolingDown(until:number):boolean {
@@ -1510,13 +1528,16 @@ export class App {
     return true;
   }
 
-  private async startLogin(): Promise<void> {
+  private async startLogin(temporary=false): Promise<void> {
     if(this.disposed||this.loginState==='loading'||this.coolingDown(this.loginRetryAt))return;
+    if(temporary)this.temporaryLogin=true;
     const epoch = ++this.loginEpoch;
     if (this.loginTimer) clearTimeout(this.loginTimer);
     this.qr = undefined; this.loginState = 'loading'; this.render();
     try {
-      const qr = await this.transport.startLogin(this.region);
+      const qr = this.temporaryLogin
+        ?await this.transport.startLogin(this.region,true)
+        :await this.transport.startLogin(this.region);
       if (epoch !== this.loginEpoch) { void this.transport.cancelLogin(qr.attemptId).catch(() => undefined); return; }
       this.qr = qr; this.loginState = 'ready'; this.render();
       this.scheduleLoginPoll(epoch, qr.attemptId);

@@ -269,6 +269,8 @@ impl Runtime {
                 widgets.shutdown();
             }
             app.state::<Arc<crate::resources::Resources>>().stop();
+            #[cfg(target_os = "macos")]
+            crate::login_store::clear_temporary();
             app.exit(0);
         });
     }

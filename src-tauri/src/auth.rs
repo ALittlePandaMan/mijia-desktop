@@ -50,6 +50,7 @@ impl Credentials {
     pub fn view(&self) -> SessionView {
         SessionView {
             logged_in: true,
+            temporary: crate::login_store::temporary(),
             user_id: Some(self.user_id.clone()),
             region: self.region.clone(),
         }
@@ -100,7 +101,7 @@ impl CredentialStore {
     }
     fn open(service: &str) -> Result<Self> {
         Ok(Self {
-            entry: keyring::Entry::new(service, CREDENTIAL_ACCOUNT)
+            entry: crate::login_store::entry(service, CREDENTIAL_ACCOUNT)
                 .map_err(|_| AppError::new("credentialStore", "无法打开 系统凭据存储。", false))?,
         })
     }
@@ -705,6 +706,55 @@ mod tests {
             c_user_id: "isolated-test-user".into(),
         }
     }
+    // CI runs this in its own process because both the denied provider and
+    // the temporary login store are process-wide. Never touch a real keychain.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "run in an isolated test process"]
+    fn macos_temporary_login_after_denial() {
+        use crate::account_sso::{Store, SystemStore as Sso};
+        use crate::cloud_assistant::authorization::{SecretStore, SystemStore as Assistant};
+        use keyring::credential::{Credential, CredentialBuilderApi};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        struct Denied;
+        impl CredentialBuilderApi for Denied {
+            fn build(&self, _: Option<&str>, _: &str, _: &str) -> keyring::Result<Box<Credential>> {
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                Err(keyring::Error::NoStorageAccess(std::io::Error::other("mock denial").into()))
+            }
+            fn as_any(&self) -> &dyn std::any::Any { self }
+        }
+        keyring::set_default_credential_builder(Box::new(Denied));
+        assert!(matches!(load(), Err(e) if e.kind == "credentialStore"));
+        assert!(matches!(client_identity::device_id(None), Err(e) if e.kind == "credentialStore"));
+        let before = CALLS.load(Ordering::Relaxed);
+        assert_eq!(before, 2);
+
+        crate::login_store::begin_temporary();
+        assert!(load().unwrap().is_none());
+        let mut sample = credentials();
+        sample.device_id = client_identity::device_id(None).unwrap();
+        assert_eq!(sample.device_id, client_identity::device_id(None).unwrap());
+        save(&sample).unwrap();
+        let restored = load().unwrap().unwrap();
+        assert!(restored.view().temporary);
+        assert_eq!(restored.user_id, sample.user_id);
+        Sso.write("mock", "account", "test-sso").unwrap();
+        assert!(Sso.read("mock", "account").unwrap().is_some());
+        assert!(Sso.read("other", "account").unwrap().is_none());
+        assert!(Assistant.load("mock").unwrap().is_none());
+        Assistant.delete("mock").unwrap();
+        Sso.delete("mock", "account").unwrap();
+        delete().unwrap();
+        assert!(load().unwrap().is_none());
+        assert_eq!(CALLS.load(Ordering::Relaxed), before);
+        crate::login_store::clear_temporary();
+        assert_ne!(sample.device_id, client_identity::device_id(None).unwrap());
+        assert_eq!(CALLS.load(Ordering::Relaxed), before);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_session_store_survives_reopening() {
