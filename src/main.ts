@@ -2108,7 +2108,7 @@ export class App {
       if(!snapshot.cloudPause){
         if(snapshot.devices.length&&(!automatic||this.preferences.view?.splitSwitches&&snapshot.devices.some(device=>device.controlServiceId!=null)))
           void this.loadHomeCards();
-        void this.scenes.load();if(this.roomId==='@scenes')void this.scenes.loadEnvironment(this.sceneDevices());
+        void this.scenes.load();
       }
       if(this.context&&!snapshot.devices.some(device=>device.did===this.context?.did)){
         this.clearPanel();this.render();
@@ -2239,7 +2239,7 @@ export class App {
     if(id===deviceTabId){this.openDevices();return;}
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
     this.roomId=id;this.render();
-    if(id===sceneTabId){void this.scenes.load();void this.scenes.loadEnvironment(this.sceneDevices());void this.refreshVisibleState();}
+    if(id===sceneTabId){void this.scenes.load();void this.refreshVisibleState();}
   }
 
   private bindRoomSwipe(main:HTMLElement,rooms:HTMLElement):void{

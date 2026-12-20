@@ -1858,6 +1858,11 @@ impl AppState {
         did: String,
     ) -> Result<SensorHistory> {
         let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone()));
+        // Include ownership and Spec lookup in the same history deadline.
+        let work = Box::pin(async move {
+            tokio::time::timeout(Duration::from_secs(25), work).await
+                .map_err(|_| AppError::new("network", "读取历史记录超时，请重试。", true))?
+        });
         #[cfg(feature = "desktop")]
         let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Sensor, work);
         work.await
@@ -1876,9 +1881,7 @@ impl AppState {
             .await
             .check_panel(&home_id, generation, &panel)?;
         let load = crate::history::load(&cloud, &device, &owner, &panel);
-        let result = tokio::time::timeout(Duration::from_secs(25), load)
-            .await
-            .map_err(|_| AppError::new("network", "读取历史记录超时，请重试。", true))?;
+        let result = load.await;
         let history = self.handle(&cloud, result).await?;
         self.inner
             .lock()

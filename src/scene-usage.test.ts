@@ -17,6 +17,15 @@ describe('scene usage',()=>{
   beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(new Date(2026,11,19,11));});
   afterEach(()=>vi.useRealTimers());
 
+  it('gives a transient usage failure one early retry without reloading consumables',async()=>{
+    const read=vi.fn(async()=>({...fixture(),incomplete:true,retryable:true}));
+    const supplies=vi.fn();
+    const state=new SceneUsageState(read,vi.fn(),supplies);
+    state.connect(home);state.show(active);
+    await vi.advanceTimersByTimeAsync(59_999);expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_001);expect(read).toHaveBeenCalledTimes(2);
+    expect(supplies).toHaveBeenCalledTimes(1);state.reset();
+  });
   it('keeps confirmed card gaps separate from zero on an incomplete refresh',async()=>{
     const full=fixture(), partial=fixture();
     partial.incomplete=true;

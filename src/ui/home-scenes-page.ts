@@ -66,11 +66,15 @@ export class HomeScenesView {
  private devicesById=new Map<string,Device>();private cardsById=new Map<string,HomeCardEntry>();
  private charts:EnvironmentChart[]=[];private gridObserver?:ResizeObserver;private version=0;private environmentRevision=-1;private environmentLoading=false;
  private appearance=()=>{for(const entry of this.charts)this.styleChart(entry);};
- dispose(){this.input?.state.usage.hide();this.usage.dispose();this.supplies.dispose();++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.root=undefined;this.updates=[];this.environmentRevision=-1;this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
+ dispose(){const state=this.input?.state;
+  state?.usage.hide();
+  // A synchronous workspace rebuild may immediately mount the same dashboard.
+  if(state)queueMicrotask(()=>{if(this.input?.state!==state||!this.root?.isConnected)state.hideEnvironment();});
+  this.usage.dispose();this.supplies.dispose();++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.root=undefined;this.updates=[];this.environmentRevision=-1;this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
  private acceptInput(input:ScenePageInput){this.input=input;this.devicesById.clear();this.cardsById.clear();for(const d of input.devices)if(!this.devicesById.has(d.did))this.devicesById.set(d.did,d);for(const c of input.cards)if(!this.cardsById.has(c.did))this.cardsById.set(c.did,c);}
  render(input:ScenePageInput):HTMLElement {
   const {state,devices,rooms,cards}=input,lighting=sceneRooms(devices,rooms,cards,'light'),curtains=sceneRooms(devices,rooms,cards,'curtain');
-  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,d.roomName])));
+  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,d.roomName,d.model,d.specType])));
   if(this.root?.isConnected&&structure===this.structure){this.acceptInput(input);for(const update of this.updates)update();this.updateEnvironment();this.updateReports(this.root,input);return this.root;}
   this.dispose();this.acceptInput(input);this.structure=structure;const root=element('div','scene-dashboard');this.root=root;
   if(lighting.length)root.append(this.controlSection('照明',lighting,'light'));
@@ -82,6 +86,7 @@ export class HomeScenesView {
   for(const update of this.updates)update();this.updateEnvironment();window.addEventListener('appearance-change',this.appearance);
   const version=this.version;
   queueMicrotask(()=>{if(version!==this.version||!root.isConnected)return;
+   void state.loadEnvironment(devices);
    state.usage.show(()=>root.isConnected && version===this.version);
    const update=(grid:HTMLElement)=>{const gap=parseFloat(getComputedStyle(grid).columnGap);grid.style.setProperty('--scene-room-columns',String(sceneRoomColumns(grid.clientWidth,gap)));};
    this.gridObserver=new ResizeObserver(entries=>{for(const entry of entries)update(entry.target as HTMLElement);});

@@ -147,6 +147,30 @@ describe('environment hourly refresh',()=>{
   await s.loadEnvironment([thermometer]);expect(transport.history).toHaveBeenCalledTimes(first+1);
   await vi.advanceTimersByTimeAsync(3600000);expect(transport.history).toHaveBeenCalledTimes(first+2);s.reset();expect(vi.getTimerCount()).toBe(0);
  });
+ it('publishes fast sensors, bounds stalled reads and retries only the failed channel once',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:15:00Z'));
+  const slow=deferred<SensorHistory>();
+  const history=vi.fn(async({did}:{did:string})=>did==='slow'?slow.promise:{did,model:'test.model',channels:[]} as unknown as SensorHistory);
+  const {s}=state({panel:responses.panel,history});
+  const pending=s.loadEnvironment([device('slow','temperature-humidity-sensor'),thermometer]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(s.environment.get('t')?.history?.did).toBe('t');
+  await vi.advanceTimersByTimeAsync(25_000);await pending;
+  expect(s.environmentLoading).toBe(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(history.mock.calls.map(([r])=>r.did)).toEqual(['slow','t','slow']);
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(history).toHaveBeenCalledTimes(3);
+  s.hideEnvironment();await vi.advanceTimersByTimeAsync(3600000);
+  expect(history).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
+ });
+ it('limits sensor concurrency and stops dispatching on permission failure',async()=>{
+  const history=vi.fn(async()=>{throw {kind:'permissionDenied',message:'denied'};});
+  const {s}=state({panel:responses.panel,history});
+  await s.loadEnvironment(Array.from({length:8},(_,i)=>device(String(i),'temperature-humidity-sensor')));
+  expect(history).toHaveBeenCalledTimes(3);s.reset();
+ });
  it('deduplicates a slow hourly request and cancels the old household timer',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:59:00Z'));const reply=deferred<SensorHistory>(),{s,transport}=state({panel:responses.panel,history:vi.fn(()=>reply.promise)});
   const first=s.loadEnvironment([thermometer]),second=s.loadEnvironment([thermometer]);

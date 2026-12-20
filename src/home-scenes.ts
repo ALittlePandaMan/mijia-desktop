@@ -124,7 +124,7 @@ export interface SceneTransport {
  refresh:()=>Promise<void>;
 }
 export class HomeScenesState {
- private epoch=0;private context?:Pick<HomeSnapshot,'homeId'|'generation'>;private listRead?:Promise<void>;private listSettledAt?:number;private environmentHour=-1;private environmentRead?:Promise<void>;private environmentTimer?:ReturnType<typeof setTimeout>;private environmentDevices:readonly Device[]=[];
+ private epoch=0;private context?:Pick<HomeSnapshot,'homeId'|'generation'>;private listRead?:Promise<void>;private listSettledAt?:number;private environmentRead?:Promise<void>;private environmentTimer?:ReturnType<typeof setTimeout>;private environmentDevices:readonly Device[]=[];
  scenes:HomeScene[]=[];loading=false;error?:AppError;environmentLoading=false;environment=new Map<string,EnvironmentReading>();environmentRevision=0;
  taskStates=new Map<string,{pending:boolean;sent?:boolean;error?:AppError}>();private taskTickets=new Map<string,Set<string>>();roomMessage?:string;
  readonly usage:SceneUsageState;
@@ -133,8 +133,8 @@ export class HomeScenesState {
  }
  get pending(){return [...this.taskStates.values()].some(s=>s.pending);}
  private resourcePaused=false;
- setResourcePaused(paused:boolean):void{if(this.resourcePaused===paused)return;this.resourcePaused=paused;this.usage.pause(paused);clearTimeout(this.environmentTimer);this.environmentTimer=undefined;if(!paused&&this.environmentDevices.length)void this.loadEnvironment(this.environmentDevices);}
- reset(){this.usage.reset();++this.epoch;clearTimeout(this.environmentTimer);this.environmentTimer=undefined;this.environmentDevices=[];this.context=undefined;this.listRead=undefined;this.environmentRead=undefined;this.listSettledAt=undefined;this.environmentHour=-1;this.scenes=[];this.loading=false;this.error=undefined;this.environmentLoading=false;this.environment.clear();++this.environmentRevision;this.taskStates.clear();this.taskTickets.clear();this.roomMessage=undefined;}
+ setResourcePaused(paused:boolean):void{if(this.resourcePaused===paused)return;this.resourcePaused=paused;this.usage.pause(paused);if(paused)this.stopEnvironment();else if(this.environmentDevices.length)void this.loadEnvironment(this.environmentDevices);}
+ reset(){this.usage.reset();++this.epoch;clearTimeout(this.environmentTimer);this.environmentTimer=undefined;this.environmentDevices=[];this.context=undefined;this.listRead=undefined;this.environmentRead=undefined;this.listSettledAt=undefined;this.stopEnvironment();this.environmentDue.clear();this.scenes=[];this.loading=false;this.error=undefined;this.environmentLoading=false;this.environment.clear();++this.environmentRevision;this.taskStates.clear();this.taskTickets.clear();this.roomMessage=undefined;}
  connect(snapshot:Pick<HomeSnapshot,'homeId'|'generation'>){if(this.context?.homeId===snapshot.homeId&&this.context.generation===snapshot.generation)return;this.reset();this.context={homeId:snapshot.homeId,generation:snapshot.generation};}
  async load(force=false):Promise<void>{
   if(!this.context||this.resourcePaused&&!force)return;
@@ -173,39 +173,118 @@ export class HomeScenesState {
   const epoch=this.epoch;this.roomMessage=undefined;
   for(const device of targets){if(epoch!==this.epoch)break;this.transport.write(device,intent);}
  }
- private scheduleEnvironment():void{
-  clearTimeout(this.environmentTimer);this.environmentTimer=undefined;
-  if(this.resourcePaused||!this.context||!this.environmentDevices.length)return;
-  const hour=3600000,delay=(Math.floor(Date.now()/hour)+1)*hour-Date.now();
-  this.environmentTimer=setTimeout(()=>{this.environmentTimer=undefined;void this.loadEnvironment(this.environmentDevices);},delay);
+ private environmentDue=new Map<string,{at:number;retry:boolean}>();
+ private environmentRun?:AbortController;
+ private stopEnvironment(){
+  this.environmentRun?.abort();
+  this.environmentRun=undefined;
+  clearTimeout(this.environmentTimer);
+  this.environmentTimer=undefined;
+  this.environmentRead=undefined;
+  this.environmentLoading=false;
+ }
+ hideEnvironment(){
+  this.environmentDevices=[];
+  this.stopEnvironment();
  }
  async loadEnvironment(devices:readonly Device[]):Promise<void>{
-  if(!this.context)return;this.environmentDevices=devices.filter(thermometer);if(this.resourcePaused)return;
+  if(!this.context)return;
+  const targets=devices.filter(thermometer);
+  const identity=(d:Device)=>JSON.stringify([d.did,d.model,d.specType]);
+  const keys=new Set(targets.map(identity));
+  const unchanged=targets.length===this.environmentDevices.length&&this.environmentDevices.every(d=>keys.has(identity(d)));
+  this.environmentDevices=targets;
+  if(!unchanged){
+   this.stopEnvironment();
+   const keep=new Set(targets.flatMap(d=>[identity(d)+'panel',identity(d)+'history']));
+   for(const id of this.environmentDue.keys())if(!keep.has(id))this.environmentDue.delete(id);
+   for(const [id,reading] of this.environment)if(!keys.has(identity(reading.device)))this.environment.delete(id);
+   ++this.environmentRevision;
+  }
+  if(this.resourcePaused||!targets.length)return;
   if(this.environmentRead)return this.environmentRead;
-  const hour=Math.floor(Date.now()/3600000);if(this.environmentHour===hour){this.scheduleEnvironment();return;}
-  this.environmentHour=hour;
-  const targets=this.environmentDevices,context={...this.context},epoch=this.epoch;this.environmentLoading=true;if(!this.environment.size)this.changed();let cursor=0;
-  const readings=new Map<string,EnvironmentReading>();
-  const worker=async()=>{while(cursor<targets.length&&epoch===this.epoch&&!this.resourcePaused){const device=targets[cursor++],c={...context,did:device.did};const [panel,history]=await Promise.allSettled([this.transport.panel(c),this.transport.history(c)]);if(epoch!==this.epoch)return;
-   const current=panel.status==='fulfilled' && panel.value.did===device.did && panel.value.model===device.model &&
-    (!device.specType||panel.value.specType===device.specType)?panel.value:undefined;
-   const temp=current&&environmentSample(current,'temperature'),hum=current&&environmentSample(current,'humidity');
-   const reading:EnvironmentReading={device,temperature:temp?.value??null,humidity:hum?.value??null,
-    sources:{temperature:temp?.source,humidity:hum?.source}};
-   if(history.status==='fulfilled'&&history.value.did===device.did&&history.value.model===device.model)
-    reading.history=history.value;
-   else if(history.status==='rejected')reading.error=normalizeError(history.reason);
-   if(panel.status==='rejected'){const error=normalizeError(panel.reason);if(error.kind==='authExpired')this.sessionError(error);}
-   const previous=this.environment.get(device.did);
-   if(previous && previous.device.model===device.model && previous.device.specType===device.specType){
-    if(panel.status==='rejected'&&normalizeError(panel.reason).kind==='network'){
-     reading.temperature=previous.temperature;reading.humidity=previous.humidity;
-     reading.sources={temperature:'recent',humidity:'recent'};
-    }
-    if(history.status==='rejected' && reading.error?.kind==='network')reading.history=previous.history;
+  const context=this.context,controller=new AbortController(),signal=controller.signal;
+  this.environmentRun=controller;
+  const now=Date.now(),nextHour=(Math.floor(now/3600000)+1)*3600000;
+  const due=(key:string)=>(this.environmentDue.get(key)?.at??0)<=now;
+  const work=targets.filter(d=>due(identity(d)+'panel')||due(identity(d)+'history'));
+  const schedule=()=>{
+   clearTimeout(this.environmentTimer);
+   let at=nextHour;
+   for(const d of targets)for(const part of ['panel','history'])at=Math.min(at,this.environmentDue.get(identity(d)+part)?.at??nextHour);
+   this.environmentTimer=setTimeout(()=>void this.loadEnvironment(this.environmentDevices),Math.max(0,at-Date.now()));
+  };
+  if(!work.length){schedule();return;}
+  this.environmentLoading=true;
+  let cursor=0,halt=false,notified=false;
+  const notify=()=>{
+   ++this.environmentRevision;
+   if(notified)return;
+   notified=true;
+   queueMicrotask(()=>{notified=false;if(!signal.aborted)this.changed();});
+  };
+  // Reserve the legend slots up front so slow devices don't change series colours.
+  for(const device of targets)if(!this.environment.has(device.did))
+   this.environment.set(device.did,{device,temperature:null,humidity:null});
+  notify();
+  const read=async(device:Device,part:'panel'|'history')=>{
+   const key=identity(device)+part;
+   if(!due(key))return;
+   const request={...context,did:device.did};
+   let again=false;
+   try{
+    const result=await boundedEnvironmentRead(()=>this.transport[part](request),signal);
+    if(signal.aborted)return;
+    const old=this.environment.get(device.did)!;
+    if(result.did!==device.did||result.model!==device.model)throw {kind:'staleContext',message:''};
+    if(part==='history'&&'channels' in result){
+     this.environment.set(device.did,{...old,history:result,error:undefined});
+    }else if('services' in result&&(!device.specType||result.specType===device.specType)){
+     const t=environmentSample(result,'temperature'),h=environmentSample(result,'humidity');
+     this.environment.set(device.did,{...old,temperature:t?.value??null,humidity:h?.value??null,
+      sources:{temperature:t?.source,humidity:h?.source}});
+    }else throw {kind:'staleContext',message:''};
+   }catch(reason){
+    if(signal.aborted)return;
+    const error=normalizeError(reason);
+    const transient=['network','timeout','protocol'].includes(error.kind);
+    if(['authExpired','permissionDenied','rateLimited','clientWithdrawn'].includes(error.kind))halt=true;
+    if(error.kind==='authExpired'){this.stopEnvironment();this.changed();this.sessionError(error);return;}
+    again=transient&&!this.environmentDue.get(key)?.retry;
+    const old=this.environment.get(device.did)!;
+    if(part==='history')this.environment.set(device.did,{...old,history:transient?old.history:undefined,error});
+    else this.environment.set(device.did,{...old,temperature:transient?old.temperature:null,humidity:transient?old.humidity:null,
+     sources:transient?{temperature:'recent',humidity:'recent'}:undefined});
    }
-   readings.set(device.did,reading);
-  }};
-  const run=async()=>{try{await Promise.all([worker(),worker(),worker()]);}finally{if(epoch===this.epoch){if(this.resourcePaused){this.environmentHour=-1;for(const[id,old]of this.environment)if(!readings.has(id))readings.set(id,old);}this.environment=readings;this.environmentLoading=false;this.environmentRead=undefined;++this.environmentRevision;this.scheduleEnvironment();this.changed();}}};return this.environmentRead=run();
+   if(signal.aborted)return;
+   const at=again?Math.min(nextHour,Date.now()+60_000):nextHour;
+   this.environmentDue.set(key,{at,retry:at<nextHour});
+   notify();
+  };
+  const worker=async()=>{
+   while(cursor<work.length&&!signal.aborted&&!halt){
+    const device=work[cursor++];
+    await Promise.all([read(device,'panel'),read(device,'history')]);
+   }
+  };
+  return this.environmentRead=Promise.all([worker(),worker(),worker()]).then(()=>{
+   if(signal.aborted)return;
+   if(halt)for(const d of targets)for(const part of ['panel','history'])
+    this.environmentDue.set(identity(d)+part,{at:nextHour,retry:false});
+   this.environmentLoading=false;this.environmentRead=undefined;
+   schedule();notify();
+  });
  }
+}
+
+async function boundedEnvironmentRead(read:()=>Promise<DevicePanel|SensorHistory>,signal:AbortSignal){
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ let cancel:()=>void=()=>{};
+ const deadline=new Promise<never>((_,reject)=>{
+  cancel=()=>reject({kind:'staleContext',message:''});
+  signal.addEventListener('abort',cancel,{once:true});
+  timer=setTimeout(()=>reject({kind:'timeout',message:'读取超时'}),25_000);
+ });
+ try{return await Promise.race([read(),deadline]);}
+ finally{clearTimeout(timer);signal.removeEventListener('abort',cancel);}
 }

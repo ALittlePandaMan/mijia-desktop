@@ -18,6 +18,7 @@ export interface SceneUsageReport {
   energy:UsageSeries|null;
   water:UsageSeries|null;
   incomplete:boolean;
+  retryable?:boolean;
 }
 export type UsageRead = (homeId:string,generation:number)=>Promise<SceneUsageReport>;
 
@@ -42,6 +43,7 @@ export class SceneUsageState {
   private paused=false;
   private expires=0;
   private pending=false;
+  private retry=false;
   private suppliesPending=false;
   private timer?:ReturnType<typeof setTimeout>;
 
@@ -55,6 +57,7 @@ export class SceneUsageState {
     this.consumables=undefined;
     this.suppliesPending=false;
     this.expires=0;
+    this.retry=false;
     this.pending=false;
   }
 
@@ -95,6 +98,8 @@ export class SceneUsageState {
       this.timer=setTimeout(this.refresh,this.expires-now.getTime());
       return;
     }
+    const retry=this.retry && this.report?.dates[7]===today;
+    let transient=false;
     this.pending=true;
     const {homeId,generation}=context;
     const dates=datesEnding(now);
@@ -105,7 +110,7 @@ export class SceneUsageState {
     }
     // Publish each result independently. The usage chart can take several
     // seconds to aggregate, and must not hold up the consumables list.
-    if(this.readConsumables && !this.suppliesPending) {
+    if(!retry && this.readConsumables && !this.suppliesPending) {
       this.suppliesPending=true;
       const prior=this.consumables;
       const blank=():ConsumablesReport=>({homeId,generation,incomplete:true,
@@ -135,6 +140,7 @@ export class SceneUsageState {
         if(next?.homeId!==homeId || next.generation!==generation || !dates.every((d,i)=>next.dates[i]===d)) {
           this.report=empty();
         } else {
+          transient=next.retryable===true;
           this.report=next.incomplete ? {...next,energy:next.energy??missing(this.report?.energy),water:next.water??missing(this.report?.water)} : next;
         }
       } catch(error) {
@@ -142,12 +148,14 @@ export class SceneUsageState {
           this.report=empty();
           const e=normalizeError(error);
           if(e.kind==='authExpired')this.sessionError?.(e);
+          transient=e.kind==='network'||e.kind==='timeout';
         }
       } finally {
         if(this.context===context) {
           this.pending=false;
           const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
-          this.expires=Math.min(Date.now()+15*60_000,midnight.getTime());
+          this.retry=!retry && transient;
+          this.expires=Math.min(Date.now()+(this.retry?1:15)*60_000,midnight.getTime());
           const report=this.report;
           if(dateKey(new Date())!==today) {
             // A request spanning midnight must not publish yesterday as today.

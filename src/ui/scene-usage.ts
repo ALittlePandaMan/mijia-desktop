@@ -28,7 +28,7 @@ function header(kind:UsageKind,series:UsageSeries,unit:string) {
   const name=kind==='water'?'用水':'用电', devices=series.source==='devices';
   const note=element('div','scene-usage-note',
     `统计今天之前 7 天的日均${name}量，与此前 7 天比较。`,
-    devices ? '仅合计已接入的计量设备，缺报日期留空。' : '使用米家家庭总量。');
+    devices ? (kind==='energy'?'按天合计有读数的设备，无读数的日期留空。':'仅合计已接入的计量设备，缺报日期留空。') : '使用米家家庭总量。');
   note.hidden=true;
   const toggle=(open:boolean)=>{
     note.hidden=!open;

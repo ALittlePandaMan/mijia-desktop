@@ -28,6 +28,7 @@ pub struct Report {
     water: Option<Series>,
     // Preserve previously confirmed cards on transient discovery failures.
     incomplete: bool,
+    retryable: bool,
 }
 
 #[derive(Serialize)]
@@ -440,8 +441,44 @@ impl Sum {
     }
 }
 
+// A meter can be missing on one day without invalidating every other meter.
+// Within a meter we still require all channels (Sum above).
+#[derive(Default)]
+struct Electricity {
+    days: DaysRead,
+    present: bool,
+    partial_week: bool,
+}
+
+impl Electricity {
+    fn add(&mut self, days: DaysRead) {
+        self.present = true;
+        for (i, value) in days.into_iter().enumerate() {
+            if let Some(value) = value {
+                self.days[i] = Some(self.days[i].unwrap_or_default() + value);
+            } else if i < 14 {
+                self.partial_week = true;
+            }
+        }
+    }
+    fn series(self) -> Option<Series> {
+        if !self.present {
+            return None;
+        }
+        let mut series = Series::new(
+            self.days.map(|d| d.filter(|v| v.is_finite())),
+            Source::Devices,
+        );
+        // Comparing two weeks would be misleading when coverage changed.
+        if self.partial_week {
+            series.change_rate = None;
+        }
+        Some(series)
+    }
+}
+
 // Remember successful daily sources for this authenticated inventory only.
-// Missing rows on a later refresh are gaps, never a smaller household.
+// A later failed read should not remove an already verified card.
 #[derive(Default, Clone)]
 pub(crate) struct Support(HashSet<(String, Metric)>);
 impl Support {
@@ -541,6 +578,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
         energy: None,
         water: None,
         incomplete: false,
+        retryable: false,
     };
     let mut seen = HashSet::new();
     let members: Vec<_> = devices
@@ -554,6 +592,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
     let mut confirmed = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let mut stopped = false;
+    let mut refused = false;
     if let (Ok(id), Ok(owner)) = (home.id.parse::<u64>(), home.owner_id.parse::<u64>()) {
         if id > 0 && owner > 0 {
             check().await?;
@@ -582,7 +621,9 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
                             if e.kind == "authExpired" {
                                 return Err(e);
                             }
+                            report.retryable |= e.retryable;
                             stopped = halt(&e);
+                            refused |= stopped;
                             report.incomplete = true;
                         }
                     }
@@ -593,7 +634,9 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
                     if e.kind == "authExpired" {
                         return Err(e);
                     }
+                    report.retryable |= e.retryable;
                     stopped = halt(&e);
+                    refused |= stopped;
                     report.incomplete = true;
                 }
             }
@@ -612,7 +655,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
     };
     let wants_power = report.energy.is_none();
     let mut bindings = Vec::new();
-    let mut energy = Sum::default();
+    let mut energy = Electricity::default();
     let mut water = Sum::default();
     let mut candidates: Vec<_> = members
         .into_iter()
@@ -651,6 +694,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
                     || support.contains(d, Metric::Electricity))
             {
                 missing_energy = true;
+                report.retryable = true;
             }
             continue;
         };
@@ -731,8 +775,11 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
                         if e.kind == "authExpired" {
                             return Err(e);
                         }
-                        stopped |= halt(&e)
+                        report.retryable |= e.retryable;
+                        refused |= halt(&e);
+                        stopped |= refused
                     } else {
+                        report.retryable |= !stopped;
                         stopped = true
                     }
                     None
@@ -764,7 +811,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
             Metric::Electricity => energy.add(days),
         }
     }
-    if missing_energy && (proven_energy || energy.0.is_some()) {
+    if missing_energy && (proven_energy || energy.present) {
         energy.add([None; 15]);
     }
     if missing_water && (proven_water || water.0.is_some()) {
@@ -777,6 +824,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
             .or(summary)
             .or_else(|| confirmed.then(|| Series::new([None; 15], Source::Household)));
     }
+    report.retryable &= !refused;
     report.water = water.series();
     Ok(report)
 }

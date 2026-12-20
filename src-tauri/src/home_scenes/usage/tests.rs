@@ -91,7 +91,7 @@ async fn household_precedes_devices_and_never_exposes_identifiers() {
 }
 
 #[tokio::test]
-async fn device_fallback_deduplicates_and_never_counts_partial_days() {
+async fn device_fallback_deduplicates_and_keeps_reporting_devices() {
     let (d, repo) = outlet_fixture().await;
     let mut second = d.clone();
     second.did = "second".into();
@@ -146,10 +146,11 @@ async fn device_fallback_deduplicates_and_never_counts_partial_days() {
     let energy = report.energy.unwrap();
     assert!(matches!(energy.source, Source::Devices));
     assert_eq!(energy.values[7], Some(0.));
-    assert_eq!(energy.values[6], None);
+    assert_eq!(energy.values[4], None);
     let divisor = energy::daily_binding(&devices[0], &repo.panel(&devices[0]).await.unwrap())
         .unwrap()
         .1;
+    assert_eq!(energy.values[6], Some(10. / divisor));
     assert_eq!(energy.values[5], Some(3. / divisor));
     assert!(energy.average.is_none() && energy.change_rate.is_none());
 }
@@ -251,7 +252,7 @@ async fn independent_daily_readings_use_one_verified_channel_per_dishwasher() {
         .await
         .unwrap();
     assert_eq!(r.water.unwrap().values[7], Some(16.5));
-    assert_eq!(r.energy.unwrap().values[7], None);
+    assert_eq!(r.energy.unwrap().values[7], Some(0.5));
 }
 
 #[tokio::test]
@@ -542,4 +543,27 @@ async fn circuit_meters_must_not_be_added_together() {
         .unwrap();
     assert!(r.energy.is_none());
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn five_of_eight_meters_keep_the_average_but_not_a_misleading_comparison() {
+    let mut meters = Electricity::default();
+    for i in 0..8 {
+        let mut days = [Some(1.); 15];
+        if i >= 5 {
+            days[13] = None;
+        }
+        days[14] = None;
+        meters.add(days);
+    }
+    meters.add([None; 15]); // unresolved meter specification
+    let result = meters.series().unwrap();
+    assert_eq!(result.values[6], Some(5.));
+    assert_eq!(result.values[7], None);
+    assert_eq!(result.average, Some(53. / 7.));
+    assert_eq!(result.change_rate, None);
+    let mut drums = Sum::default();
+    drums.add([Some(2.); 15]);
+    drums.add([None; 15]);
+    assert_eq!(drums.series().unwrap().values[7], None);
 }
