@@ -14,8 +14,8 @@ export interface ConsumablesReport {homeId:string;generation:number;items:Supply
 export type ConsumablesRead=(homeId:string,generation:number)=>Promise<ConsumablesReport>;
 export const supplyTabs={all:'全部',attention:'需关注',battery:'电池',filter:'滤芯',cleaning:'清洁耗材'};
 export type SupplyTab=keyof typeof supplyTabs;
-export type SupplyFilter={query:string;room:string;tab:SupplyTab;descending:boolean;page:number};
-export const initialSupplyFilter=():SupplyFilter=>({query:'',room:'*',tab:'all',descending:false,page:1});
+type SupplyFilter={tab:SupplyTab;page:number};
+export const initialSupplyFilter=():SupplyFilter=>({tab:'all',page:1});
 export const units={percent:'%',days:'天',hours:'小时',minutes:'分钟',liters:'L',state:''};
 
 function alertLabel(battery:boolean,r:SupplyReading|null) {
@@ -34,27 +34,22 @@ export function supplyRows(items:Supply[],devices:Device[],rooms:Room[]){
   return items.flatMap(item=>{
     const d=byId.get(item.did);
     if(!d)return [];
-    const roomId=names.has(d.roomId)?d.roomId:'@unassigned';
-    const roomName=names.get(roomId)??'未分配';
+    const roomName=names.get(d.roomId)??'未分配';
     const battery=item.kind==='battery';
     const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa'].includes(item.kind)?'filter':'cleaning';
     const alert=alertLabel(battery,item.reading);
-    return [{...item,roomId,roomName,device:d.name,category,alert,
-      search:[d.name,d.model,item.label,supplyTabs[category]].join(' ').toLowerCase()}];
+    return [{...item,roomName,device:d.name,category,alert}];
   });
 }
 export type SupplyRow=ReturnType<typeof supplyRows>[number];
 
 export function supplyPage(rows:SupplyRow[],filter:SupplyFilter){
-  const q=filter.query.trim().toLowerCase();
-  const base=rows.filter(r=>(filter.room==='*'||filter.room===r.roomId)&&r.search.includes(q));
   const matches=(r:SupplyRow,tab:SupplyTab)=>tab==='all'||tab===r.category||tab==='attention'&&!!r.alert;
   const counts={all:0,attention:0,battery:0,filter:0,cleaning:0};
-  for(const tab of Object.keys(counts) as SupplyTab[])counts[tab]=base.filter(r=>matches(r,tab)).length;
-  const selected=base.filter(r=>matches(r,filter.tab));
+  for(const tab of Object.keys(counts) as SupplyTab[])counts[tab]=rows.filter(r=>matches(r,tab)).length;
+  const selected=rows.filter(r=>matches(r,filter.tab));
   const rank=(r:SupplyReading|null)=>r?.value==null? (r?.status?5:6):['percent','days','hours','minutes','liters'].indexOf(r.unit);
-  selected.sort((a,b)=>rank(a.reading)-rank(b.reading)||
-    ((a.reading?.value??0)-(b.reading?.value??0))*(filter.descending?-1:1));
+  selected.sort((a,b)=>rank(a.reading)-rank(b.reading)||(a.reading?.value??0)-(b.reading?.value??0));
   const pages=Math.max(1,Math.ceil(selected.length/6)),page=Math.min(pages,Math.max(1,filter.page));
   return {counts,pages,page,items:selected.slice(6*(page-1),6*page)};
 }

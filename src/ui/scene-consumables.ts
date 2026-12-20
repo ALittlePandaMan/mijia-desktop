@@ -1,10 +1,8 @@
-import {icon} from '../icons';
 import {missingReadingText} from '../logic';
 import {initialSupplyFilter,supplyPage,supplyRows,supplyTabs,units,
   type ConsumablesReport,type SupplyRow,type SupplyTab} from '../scene-consumables';
 import type {Device,Room} from '../types';
 import {button,element} from './dom';
-import {dropdownSelect} from './dropdown';
 import './scene-consumables.css';
 
 function symbol(row:SupplyRow) {
@@ -57,16 +55,9 @@ export class SceneConsumablesView {
   private rows:SupplyRow[]=[];
   private report?:ConsumablesReport;
   private inventory='';
-  private roomKey='';
   private toolbar=element('div','supplies-toolbar');
   private grid=element('div','supplies-grid');
   private tabs=new Map<SupplyTab,HTMLButtonElement>();
-  private room=element('button');
-  private sort=button('余量','supplies-sort',()=>{
-    this.filter.descending=!this.filter.descending;
-    this.filter.page=1;
-    this.draw();
-  });
   private page=element('span','supplies-page');
   private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();},'chevron');
   private next=button('','supplies-next',()=>{this.filter.page++;this.draw();},'chevron');
@@ -76,10 +67,10 @@ export class SceneConsumablesView {
     this.root=undefined;
     this.toolbar.replaceChildren();
     this.grid.replaceChildren();
-    this.room=element('button');
+    this.tabs.clear();
     this.report=undefined;
     this.rows=[];
-    this.inventory=this.roomKey='';
+    this.inventory='';
     this.filter=initialSupplyFilter();
   }
   update(root:HTMLElement,report:ConsumablesReport|undefined,devices:Device[],rooms:Room[]) {
@@ -92,17 +83,6 @@ export class SceneConsumablesView {
     this.rows=supplyRows(report.items,devices,rooms);
     if(!this.rows.length){this.dispose();return;}
     if(!this.root)this.mount(root);
-    const options=[...new Map(this.rows.map(r=>[r.roomId,r.roomName]))].map(([value,label])=>({value,label}));
-    options.unshift({value:'*',label:'全部房间'});
-    const key=JSON.stringify(options);
-    if(this.roomKey!==key) {
-      this.roomKey=key;
-      if(!options.some(o=>o.value===this.filter.room))this.filter.room='*';
-      const room=dropdownSelect({label:'筛选房间',className:'supplies-room',options,value:this.filter.room,
-        change:value=>{this.filter.room=value;this.filter.page=1;this.draw();}});
-      this.room.replaceWith(room);
-      this.room=room;
-    }
     this.draw();
   }
   private mount(root:HTMLElement) {
@@ -116,17 +96,10 @@ export class SceneConsumablesView {
       this.tabs.set(key,tab);
       tabs.append(tab);
     }
-    const search=element('input');
-    search.type='search';
-    search.placeholder='搜索设备、耗材或型号';
-    search.setAttribute('aria-label',search.placeholder);
-    search.dataset.focusKey='supplies-search';
-    search.addEventListener('input',()=>{this.filter.query=search.value;this.filter.page=1;this.draw();});
     this.prev.setAttribute('aria-label','上一页');
     this.next.setAttribute('aria-label','下一页');
     this.page.setAttribute('aria-live','polite');
-    this.toolbar.replaceChildren(tabs,element('label','supplies-search',icon('search'),search),this.room,this.sort,
-      element('div','supplies-paging',this.page,this.prev,this.next));
+    this.toolbar.replaceChildren(tabs,element('div','supplies-paging',this.page,this.prev,this.next));
     this.root=element('section','scene-section scene-supplies',
       element('div','scene-section-heading',element('h2','','耗材检测')),
       element('div','supplies-card',this.toolbar,this.grid));
@@ -142,8 +115,6 @@ export class SceneConsumablesView {
     this.page.textContent=page+' / '+pages;
     this.prev.disabled=page===1;
     this.next.disabled=page===pages;
-    this.sort.dataset.descending=String(this.filter.descending);
-    this.sort.setAttribute('aria-label',this.filter.descending?'余量从高到低':'余量从低到高');
     this.grid.replaceChildren(...items.map(supplyRow));
     if(!items.length)this.grid.append(element('div','supplies-empty','暂无匹配结果'));
   }

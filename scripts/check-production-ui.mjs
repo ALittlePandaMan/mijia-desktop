@@ -307,7 +307,6 @@ try {
   await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
   const supplyCheck=async(name,expr)=>check(name,await browser.evaluate(`(()=>{
     const find=s=>document.querySelector('.scene-supplies '+s),rows=()=>[...document.querySelectorAll('.supplies-row')];
-    const search=text=>{const input=find('input');input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));};
     ${expr}
   })()`));
   await supplyCheck('Scoped labels, freshness and zero',`
@@ -315,31 +314,38 @@ try {
     return rows().length===6 && find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%'&&
       !text.includes('外部房间')&&['未分配','客厅','云端上报','上次读取'].every(t=>text.includes(t));`);
   await capture('supplies');
-  await supplyCheck('Pagination and sort',`
+  await supplyCheck('Only categories and pagination in the toolbar',`
+    const bar=find('.supplies-toolbar'),paging=find('.supplies-paging');
+    return bar.children.length===2&&bar.firstElementChild===find('.supplies-tabs')&&
+      bar.lastElementChild===paging&&paging.children.length===3&&
+      Math.abs(paging.getBoundingClientRect().right-bar.getBoundingClientRect().right)<1;`);
+  await supplyCheck('Pagination in both directions',`
+    if(!find('.supplies-prev').disabled)return false;
     find('.supplies-next').click();
-    if(find('.supplies-page').innerText!=='2 / 17')return false;
-    find('.supplies-sort').click();
-    return find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='99%';`);
-  await supplyCheck('Attention and model search',`
+    if(find('.supplies-page').innerText!=='2 / 17'||find('.supplies-value').innerText==='0%')return false;
+    find('.supplies-prev').click();
+    return find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%';`);
+  await supplyCheck('Changing category resets the page',`
+    find('.supplies-next').click();
     find('[data-tab=attention]').click();
-    if(rows().length!==4)return false;
-    find('[data-tab=all]').click();
-    search('FIXTURE.SUPPLY.7');
-    return find('.supplies-count').textContent==='11'&&rows().length===6 && rows().some(r=>r.innerText.includes('未分配'));`);
+    return rows().length===4&&find('.supplies-page').innerText==='1 / 1'&&
+      find('.supplies-prev').disabled&&find('.supplies-next').disabled;`);
   await supplyCheck('Original units have no progress bar',`
     find('[data-tab=filter]').click();
-    if(!find('.supplies-next').disabled)find('.supplies-next').click();
+    for(let i=0;i<6&&!find('.supplies-next').disabled;i++)find('.supplies-next').click();
     const last=rows().at(-1);
     return last.innerText.includes('40天')&&!last.querySelector('.supplies-track');`);
-  await supplyCheck('Room menu',`search('');find('[data-tab=all]').click();find('.supplies-room').click();return !!document.querySelector('.dropdown-item');`);
-  await browser.evaluate(`document.querySelector('.dropdown-item[value="empty-room"]').click()`);
-  await supplyCheck('Room filter uses only the current directory',`
-    return rows().every(r=>r.innerText.includes('客厅')) && find('.supplies-count').textContent==='50'&&
+  await supplyCheck('Category and page changes stay local',`
+    find('[data-tab=all]').click();
+    return find('.supplies-count').textContent==='100'&&find('.supplies-page').innerText==='1 / 17'&&
       checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
   await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
   await capture('supplies-dark');
   await resize(390);
   await showSupplies('usage=none&supplies=1&missing');
+  await supplyCheck('Narrow toolbar keeps the pager beside scrollable categories',`
+    const tabs=find('.supplies-tabs').getBoundingClientRect(),paging=find('.supplies-paging').getBoundingClientRect();
+    return tabs.right<=paging.left&&paging.right<=innerWidth&&Math.abs(tabs.top+tabs.height/2-paging.top-paging.height/2)<1;`);
   await supplyCheck('Single missing reading without chart or link',`
     const card=find('.supplies-card');
     return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&

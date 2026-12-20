@@ -15,7 +15,6 @@ describe('scene consumables',()=>{
       {...device,controlServiceId:3,did:'channel'}];
     const rows=supplyRows(['d','b','c','channel','foreign'].map(did=>supply('filter',null,did)),devices,rooms);
     expect(rows.map(r=>r.roomName)).toEqual(['玄关','未分配']);
-    expect(supplyPage(rows,{...filter,room:'@unassigned'}).items.map(r=>r.did)).toEqual(['b']);
   });
   it('honors explicit status before percentage thresholds and separates zero, other units and missing',()=>{
     const rows=supplyRows([
@@ -27,18 +26,18 @@ describe('scene consumables',()=>{
     const page=supplyPage(rows,{...filter,tab:'attention'});
     expect(page.counts).toEqual({all:11,battery:4,filter:4,cleaning:3,attention:6});
     expect(page.items.map(r=>r.reading?.value)).toEqual([0,10,15,15,80,null]);
-    expect(supplyPage(rows,{...filter,descending:true,page:20}).items.slice(-3).map(r=>r.reading?.unit))
+    expect(supplyPage(rows,{...filter,page:20}).items.slice(-3).map(r=>r.reading?.unit))
       .toEqual(['days','state',undefined]);
   });
-  it('filters and sorts locally, keeping unit-only readings after percentages in either direction',()=>{
-    const rows=supplyRows(Array.from({length:100},(_,i)=>supply('hepa',reading(i,i===99?'liters':'percent'))),[device],rooms);
-    const first=supplyPage(rows,{...filter,query:' LUMI.sensor.a ',descending:true});
-    expect(first.items[0].reading?.value).toBe(98);
+  it('paginates by category with lower percentages first and unit-only readings last',()=>{
+    const rows=supplyRows(Array.from({length:100},(_,i)=>supply('hepa',reading(99-i,i===99?'liters':'percent'))),[device],rooms);
+    const first=supplyPage(rows,filter);
+    expect(first.items.map(r=>r.reading?.value)).toEqual([1,2,3,4,5,6]);
     expect(first.pages).toBe(17);
-    const last=supplyPage(rows,{...filter,page:17,query:'滤芯'});
+    const last=supplyPage(rows,{tab:'filter',page:17});
     expect(last.items).toHaveLength(4);
     expect(last.items[3].reading?.unit).toBe('liters');
-    expect(supplyPage(rows,{...filter,query:'不存在',page:3})).toMatchObject({items:[],page:1,pages:1});
+    expect(supplyPage(rows,{tab:'battery',page:3})).toMatchObject({items:[],page:1,pages:1});
   });
   it('shares pending lists, drops stale results and forwards only current auth errors',async()=>{
     let late!:(e:unknown)=>void;
