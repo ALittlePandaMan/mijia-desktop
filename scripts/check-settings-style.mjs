@@ -368,7 +368,20 @@ try{
     &&settingsFixture.calls.filter(call=>call.command==='start_app_update').length===1;
  })()`);
  await check('downloading preserves the update row alignment',updateRowAligned);
- await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:4,state:'available',notes:null});");
+ await check('install failure is reported once and retry requires an explicit click',`(()=>{
+   const controller=settingsFixture.controller;
+   const status={...controller.data.update,revision:4,state:'error',installFailure:true,canInstall:true,canDownload:false,message:'更新安装未启动，请重试。'};
+   controller.acceptUpdate(status);
+   const toast=document.querySelector('.camera-media-toast');
+   controller.acceptUpdate(status);
+   controller.acceptUpdate({...status,revision:2});
+   const action=document.querySelector('[data-focus-key=app-update-install]');
+   const ok=toast?.textContent===status.message&&toast===document.querySelector('.camera-media-toast')&&
+    action?.textContent==='重试更新'&&!action.disabled&&settingsFixture.calls.filter(c=>c.command==='start_app_update').length===1;
+   toast?.remove();
+   return ok;
+ })()`);
+ await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:5,state:'available',installFailure:false,canInstall:false,canDownload:true,notes:null});");
  await check('an update with no notes still offers the right-aligned action',`(()=>{
   const row=document.querySelector('.settings-about-update-row');
   const action=row.querySelector('[data-focus-key=app-update-download]');
@@ -376,7 +389,7 @@ try{
     &&Math.abs(row.getBoundingClientRect().right-action.getBoundingClientRect().right)<1;
  })()`);
  await viewport(1000,650);
- await client.evaluate("document.documentElement.dataset.theme='light';settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:5,state:'idle',latestVersion:null,notes:null,canDownload:false});document.activeElement.blur()");
+ await client.evaluate("document.documentElement.dataset.theme='light';settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:6,state:'idle',latestVersion:null,notes:null,canDownload:false});document.activeElement.blur()");
  await image('about-star');
  await click('app-project-star');
  await check('the About Star action opens only the existing GitHub project target',

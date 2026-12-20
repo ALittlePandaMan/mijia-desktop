@@ -83,7 +83,8 @@ impl Runtime {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 let rt = handle.state::<Runtime>();
                 if rt.exiting.load(Ordering::Acquire) {
-                    break;
+                    // A rejected installer handoff returns to this same runtime.
+                    continue;
                 }
                 rt.mcp.engine.watch_account().await;
                 let mut monitor_awake = false;
@@ -236,24 +237,35 @@ impl Runtime {
         if rt.exiting.swap(true, Ordering::AcqRel) {
             return;
         }
-        *rt.power.lock().unwrap() = None;
-        if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
-            plugins.stop_automation();
-        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let rt = app.state::<Self>();
+            let updates = app.state::<Arc<crate::app_update::Updates>>();
+            let portable = install_update && updates.status().package_kind == "portable";
+            // The portable helper waits for this process. Hand it a validated job
+            // before interrupting any live sessions or stopping automation.
+            if portable {
+                if let Err(error) = updates.apply(&app, true) {
+                    rt.exiting.store(false, Ordering::Release);
+                    updates.install_failed(&app, &error);
+                    Self::show(&app, "open");
+                    return;
+                }
+            }
+            *rt.power.lock().unwrap() = None;
+            if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
+                plugins.stop_automation();
+            }
             rt.mcp.stop().await;
             crate::camera_mini::shutdown(&app).await;
             rt.detached_monitor.shutdown(&app).await;
             crate::camera_gallery::reset();
             app.state::<AppState>().finish_camera_sessions().await;
-            if install_update {
-                if let Err(_error) = app
-                    .state::<Arc<crate::app_update::Updates>>()
-                    .apply(&app, true)
-                {
+            // Tauri exits the process as soon as Windows accepts the installer.
+            if install_update && !portable {
+                if let Err(error) = updates.apply(&app, true) {
                     rt.exiting.store(false, Ordering::Release);
+                    updates.install_failed(&app, &error);
                     rt.mcp.apply().await;
                     Self::show(&app, "open");
                     return;

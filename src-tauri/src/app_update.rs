@@ -32,6 +32,7 @@ pub struct Status {
     pub package_kind: &'static str,
     pub supported: bool,
     pub can_install: bool,
+    pub install_failure: bool,
     pub can_download: bool,
 }
 struct Ready {
@@ -166,6 +167,7 @@ impl Updates {
             package_kind: package_kind(),
             supported,
             can_install: false,
+            install_failure: false,
             can_download: false,
         };
         let updates = Arc::new(Self {
@@ -176,10 +178,11 @@ impl Updates {
             client: std::sync::OnceLock::new(),
         });
         app.manage(updates.clone());
-        if let Some(message) = portable::previous_failure() {
+        if let Some(message) = supported.then(|| portable::previous_failure().or_else(result::unchanged_version)).flatten() {
             updates.change(app, |s| {
                 s.state = "error";
                 s.message = message;
+                s.install_failure = true;
             });
         }
         Ok(())
@@ -288,6 +291,7 @@ impl Updates {
         }
         self.change(app, |s| {
             s.state = "checking";
+            s.install_failure = false;
             s.message = "正在检查更新…".into();
             s.downloaded_bytes = 0;
             s.total_bytes = None;
@@ -335,6 +339,7 @@ impl Updates {
             .ok_or_else(|| issue("请先检查更新。"))?;
         self.change(app, |s| {
             s.state = "downloading";
+            s.install_failure = false;
             s.downloaded_bytes = 0;
             s.total_bytes = None;
             s.message = "正在下载更新…".into();
@@ -397,19 +402,19 @@ impl Updates {
     pub fn ready(&self) -> bool {
         self.ready.lock().unwrap().is_some()
     }
-    pub fn apply(&self, app: &tauri::AppHandle, restart: bool) -> Result<bool> {
+    pub fn apply(&self, app: &tauri::AppHandle, restart: bool) -> Result<()> {
         let Ok(_guard) = self.operation.try_lock() else {
             return Err(issue("更新任务仍在进行，请稍后再试。"));
         };
         let Some(ready) = self.ready.lock().unwrap().take() else {
-            return Ok(false);
+            return Err(issue("没有可安装的更新包，请重新检查更新。"));
         };
         if let Err(error) = result::prepare(&ready.update) {
             *self.ready.lock().unwrap() = Some(ready);
-            self.failed(app, &error);
             return Err(error);
         }
         self.change(app, |s| {
+            s.install_failure = false;
             s.state = "installing";
             s.message = "正在静默安装，即将重启…".into();
         });
@@ -426,10 +431,19 @@ impl Updates {
         if let Err(error) = result {
             result::clear_failed();
             *self.ready.lock().unwrap() = Some(ready);
-            self.failed(app, &error);
             return Err(error);
         }
-        Ok(true)
+        Ok(())
+    }
+
+    pub(crate) fn install_failed(&self, app: &tauri::AppHandle, error: &AppError) {
+        let ready = self.ready();
+        self.change(app, |s| {
+            s.state = "error";
+            s.install_failure = true;
+            s.can_install = ready;
+            s.message = error.message.clone();
+        });
     }
 }
 pub fn cache_directory() -> Result<PathBuf> {

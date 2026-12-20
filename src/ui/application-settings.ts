@@ -27,6 +27,12 @@ export class ApplicationSettingsController{
  private disposed=false;
  private automaticCheck?:ReturnType<typeof setInterval>;
  private notifiedVersion?:string;
+ private installFailureRevision=-1;
+ private reportInstallFailure(status:AppUpdateStatus){
+  if(this.disposed||!status.installFailure||status.state!=='error'||status.revision<=this.installFailureRevision)return;
+  this.installFailureRevision=status.revision;
+  showToast(document.body,status.message,false);
+ }
  private dismissedStarVersions=new Set<string>();
  get saving():boolean{return this.pending>0;}
 
@@ -71,7 +77,7 @@ export class ApplicationSettingsController{
   }
  }
 
- acceptUpdate(status:AppUpdateStatus,notify=true):void{if(this.data&&status.revision>=this.data.update.revision){this.data.update=status;if(status.state!=='error')this.updateError='';if(notify)this.changed();}}
+ acceptUpdate(status:AppUpdateStatus,notify=true):void{if(this.data&&status.revision>=this.data.update.revision){this.data.update=status;this.reportInstallFailure(status);if(status.state!=='error')this.updateError='';if(notify)this.changed();}}
  private async updateAction(operation:()=>Promise<AppUpdateStatus|void>):Promise<void>{
   if(this.updateBusy)return;this.updateBusy=true;this.updateError='';this.changed();
   try{const status=await operation();if(status)this.acceptUpdate(status,false);}
@@ -177,7 +183,7 @@ export class ApplicationSettingsController{
    if(this.data&&this.data.update.revision>data.update.revision)data.update=this.data.update;
    if(data.scope!==this.data?.scope){this.assistant.setAccount(data.scope);++this.version;}
    else if(this.data&&this.pending&&!force){data.settings=this.data.settings;data.desktopOptions=this.data.desktopOptions;data.autostart=this.data.autostart;}
-   this.data=data;this.error='';
+   this.data=data;this.error='';this.reportInstallFailure(data.update);
    if(!this.pending||force)this.syncAutomaticCheck();
   }catch{if(!current())return;this.error='设置不可用';}
   if(!this.disposed&&before!==JSON.stringify([this.data,this.error]))this.changed();

@@ -38,7 +38,18 @@ pub fn read() -> Result<Option<UpdateResult>> {
     if cfg!(debug_assertions) {
         return Ok(None);
     }
+    let Some(result) = pending()? else {
+        return Ok(None);
+    };
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    Ok((outcome(&result, &current) == Some(true)).then_some(result))
+}
+
+fn pending() -> Result<Option<UpdateResult>> {
     let path = path()?;
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 128 * 1024) {
+        return Err(issue("更新结果超出大小限制。"));
+    }
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -49,16 +60,58 @@ pub fn read() -> Result<Option<UpdateResult>> {
     }
     let result: UpdateResult =
         serde_json::from_slice(&bytes).map_err(|_| issue("更新结果格式无效。"))?;
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-    let previous = semver::Version::parse(&result.previous_version)
-        .map_err(|_| issue("更新结果版本无效。"))?;
-    let target =
-        semver::Version::parse(&result.version).map_err(|_| issue("更新结果版本无效。"))?;
-    if current != target || current <= previous || uuid::Uuid::parse_str(&result.id).is_err() {
-        return Ok(None);
-    }
     Ok(Some(result))
 }
+
+// Only the running binary can confirm installation. A successful handoff to
+// NSIS says nothing about the version that actually starts next.
+fn outcome(result: &UpdateResult, current: &semver::Version) -> Option<bool> {
+    uuid::Uuid::parse_str(&result.id).ok()?;
+    let previous = semver::Version::parse(&result.previous_version).ok()?;
+    let target = semver::Version::parse(result.version.trim_start_matches('v')).ok()?;
+    if target <= previous || (*current != target && *current != previous) {
+        return None;
+    }
+    Some(*current == target)
+}
+
+pub(super) fn unchanged_version() -> Option<String> {
+    let result = pending().ok()??;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    if outcome(&result, &current) != Some(false) {
+        return None;
+    }
+    // Do not discard the receipt if the user reopened the old binary while
+    // the installer was still working. Deduplicate the notice by attempt.
+    let path = cache_directory().ok()?.join("last-unchanged-id");
+    if fs::metadata(&path).is_ok_and(|m| m.len() <= 64)
+        && fs::read_to_string(&path).ok().as_ref() == Some(&result.id)
+    {
+        return None;
+    }
+    let _ = crate::app_settings::atomic_write(&path, result.id.as_bytes());
+    Some("上次更新后仍在运行旧版本，请检查安装结果或从发布页手动更新。".into())
+}
+
+#[test]
+fn only_an_exact_new_binary_confirms_the_receipt() {
+    let mut result = UpdateResult {
+        id: uuid::Uuid::new_v4().to_string(),
+        previous_version: "0.1.5".into(),
+        version: "0.1.8".into(),
+        notes: String::new(),
+    };
+    let check = |r: &UpdateResult, v| outcome(r, &semver::Version::parse(v).unwrap());
+    assert_eq!(check(&result, "0.1.5"), Some(false));
+    assert_eq!(check(&result, "0.1.8"), Some(true));
+    assert_eq!(check(&result, "0.1.9"), None);
+    result.version = "0.1.4".into();
+    assert_eq!(check(&result, "0.1.5"), None);
+    result.version = "0.1.8".into();
+    result.id.clear();
+    assert_eq!(check(&result, "0.1.8"), None);
+}
+
 pub fn acknowledge(id: &str) -> Result<()> {
     if read()?.is_some_and(|result| result.id == id) {
         fs::remove_file(path()?).map_err(|_| issue("无法保存已读状态，请重试。"))?;
