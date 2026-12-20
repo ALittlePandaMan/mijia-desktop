@@ -12,7 +12,7 @@ fn only_main() {
         "widget-host-1",
         "camera-mini-1",
         "monitor-1",
-        "component-library",
+        "main-1",
         "",
     ] {
         assert!(require_main(name).is_err());
