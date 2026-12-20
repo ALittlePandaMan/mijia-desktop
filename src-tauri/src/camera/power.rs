@@ -313,7 +313,9 @@ pub(crate) async fn inspect_for_playback(
             // A failed whole-camera power read is not an instruction to wake the device.
             // This exception never covers privacy switches, passive previews or writes.
             let unavailable_4g_power = |error: &AppError| {
-                intent.manual && intent.single_wake && panel.unsupported_reason.is_none()
+                // A user opening details can retry the read. Only a manual play
+                // can proceed with Unknown, enforced separately by allow_playback.
+                intent.single_wake && panel.unsupported_reason.is_none()
                     && panel.model == "xiaomi.camera.093ac1"
                     && panel.spec_type.as_deref() == Some(CAMERA_4G_SPEC)
                     && property.name == "on" && (property.siid, property.piid) == (2, 1)
@@ -433,6 +435,29 @@ mod tests {
                 ],"actions":[]
             }]
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_4g_detail_open_needs_a_confirmed_read_after_the_retry() {
+        for succeeds in [false, true] {
+            let mut device = panel();
+            device.model = "xiaomi.camera.093ac1".into();
+            device.spec_type = Some(CAMERA_4G_SPEC.to_owned());
+            let tried = AtomicBool::new(false);
+            let cloud = fixture_cloud(move |path, data| {
+                assert_eq!(path, "/miotspec/prop/get");
+                let piid = data.unwrap()["params"][0]["piid"].as_u64().unwrap();
+                let code = if piid == 1 && (!tried.swap(true, Ordering::Relaxed) || !succeeds) {
+                    -704002000
+                } else { 0 };
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":piid,"code":code,"value":piid==1}]))
+            });
+            let intent = PlaybackIntent { manual: false, single_wake: true };
+            let reading = inspect_for_playback(&cloud, &device, false, true, intent).await.unwrap();
+            assert_eq!(reading.prior.unwrap().cloud_business_code, Some(-704002000));
+            assert_eq!(allow_playback(reading.privacy, None, intent).is_ok(), succeeds);
+            assert_eq!(reading.snapshot.awake, succeeds.then_some(true));
+        }
     }
 
     #[tokio::test]
