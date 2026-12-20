@@ -72,8 +72,13 @@ struct Item {
 }
 
 fn timestamp(v: &Value) -> Option<u64> {
-    v.as_u64()
-        .filter(|t| (946_684_800..=epoch_secs() + 300).contains(t))
+    let raw = v.as_u64()?;
+    let seconds = if raw >= 946_684_800_000 {
+        raw / 1000
+    } else {
+        raw
+    };
+    Some(seconds).filter(|t| (946_684_800..=epoch_secs() + 300).contains(t))
 }
 
 fn pct(v: &Value) -> Option<f64> {
@@ -103,6 +108,31 @@ fn cloud_kind(s: &str) -> Option<Kind> {
         "拖布" | "抹布" | "Mop" => Mop,
         "尘袋" | "集尘袋" | "除尘袋" => DustBag,
         "清洁液" | "清洁剂" => Detergent,
+        "过滤棉" => CottonFilter,
+        "除醛滤芯" => HchoFilter,
+        "驱蚊滤网" => MosquitoFilter,
+        "除菌模块" => Sterilizer,
+        "银离子模块" => SilverIon,
+        "刷头" => BrushHead,
+        "刮条" => Scraper,
+        "洗涤剂" => LaundryDetergent,
+        "柔顺剂" => Softener,
+        "漂洗剂" => Rinse,
+        "洗碗液" => DishLiquid,
+        "初效滤网" => PreFilter,
+        "静电除尘滤网" => StaticFilter,
+        "除臭氧滤网" => OzoneFilter,
+        "PAC 滤芯" => PacFilter,
+        "CTO 滤芯" => CtoFilter,
+        "过滤海绵" => Sponge,
+        "尘盒滤网" => DustFilter,
+        "软化盐" | "软水盐" | "洗碗盐" | "软水剂" => DishSalt,
+        "专用剂" => SpecialDetergent,
+        "泡沫液" => Foam,
+        "垃圾袋" => GarbageBag,
+        "猫砂" => CatLitter,
+        "除臭剂" => Deodorant,
+
         "电池" | "干电池" | "纽扣电池" | "一次性电池" | "Battery" => Battery,
         _ => return None,
     })
@@ -138,13 +168,16 @@ impl Household {
                     let Some(id) = detail["id"].as_u64().filter(|n| *n > 0) else {
                         continue;
                     };
-                    let Some(kind) = ["description", "type_name", "consumable_type"]
+                    let Some(mut kind) = ["description", "type_name", "consumable_type"]
                         .into_iter()
                         .filter_map(|k| detail[k].as_str())
                         .find_map(cloud_kind)
                     else {
                         continue;
                     };
+                    if kind == Kind::Detergent && super::usage::category(d) == Some("washer") {
+                        kind = Kind::LaundryDetergent;
+                    }
                     if !seen.insert((d.did.as_str(), id)) {
                         continue;
                     }
@@ -176,25 +209,22 @@ impl Household {
 impl Slot {
     fn merge(&mut self, mut next: Reading) {
         if let Some(old) = self.reading.as_mut() {
-            if old.unit == Unit::Percent && old.value.is_some() && next.unit != Unit::Percent {
-                return;
-            }
-            if old.value.is_some() && next.value.is_none() {
+            // Prefer a measured value over a state-only row. Never use an
+            // older status to mask a newer measurement's alert threshold.
+            let keep_value = old.value.is_some()
+                && (next.value.is_none()
+                    || old.unit < next.unit
+                    || old.unit == next.unit && old.updated_at >= next.updated_at);
+            if keep_value
+                || old.value.is_none() && next.value.is_none() && old.updated_at > next.updated_at
+            {
                 if next.status.is_some() && old.updated_at <= next.updated_at {
-                    old.status = next.status
-                }
-                return;
-            }
-            if old.unit == next.unit && old.value.is_some() && old.updated_at >= next.updated_at {
-                if old.updated_at == next.updated_at && next.status.is_some() {
                     old.status = next.status;
                 }
                 return;
             }
-            if next.status.is_none()
-                && (old.updated_at.is_none() || old.updated_at >= next.updated_at)
-            {
-                next.status = old.status
+            if next.status.is_none() && old.updated_at >= next.updated_at {
+                next.status = old.status;
             }
         }
         self.reading = Some(next);
@@ -211,16 +241,28 @@ impl Slot {
 fn apply_household(slots: &mut Vec<Slot>, details: &[(Kind, Option<Reading>)]) {
     let count = slots.len();
     for &(kind, reading) in details {
-        let mut candidates = slots[..count].iter_mut().filter(|s| s.accepts(kind));
+        let exact = slots[..count].iter().any(|s| s.kind == kind);
+        let mut candidates = slots[..count]
+            .iter_mut()
+            .filter(|s| s.kind == kind || !exact && s.accepts(kind));
         if let Some(s) = candidates.next() {
             if candidates.next().is_none()
-                && details.iter().filter(|(k, _)| s.accepts(*k)).count() == 1
+                && details
+                    .iter()
+                    .filter(|(k, _)| if exact { *k == kind } else { s.accepts(*k) })
+                    .count()
+                    == 1
             {
-                if let Some(r) = reading {
-                    s.merge(r);
-                    if r.value.is_some() {
-                        s.fields.clear();
+                if let Some(mut r) = reading {
+                    // An enum code (often 0 or 1) is not a percentage.
+                    if !s.fields.is_empty() && s.fields.iter().all(|(_, u)| *u == Unit::State) {
+                        if r.status.is_none() {
+                            continue;
+                        }
+                        r.value = None;
+                        r.unit = Unit::State;
                     }
+                    s.merge(r);
                 }
             }
         } else if kind != Kind::Battery {
@@ -230,6 +272,90 @@ fn apply_household(slots: &mut Vec<Slot>, details: &[(Kind, Option<Reading>)]) {
                 fields: vec![],
             });
         }
+    }
+}
+
+// Cold-start discovery is restricted to known consumable categories.
+// Other categories still participate via existing panels and cached specs.
+fn candidate(d: &Device) -> bool {
+    match super::usage::category(d) {
+        Some(category) => matches!(
+            category,
+            "air-conditioner"
+                | "air-fresh"
+                | "air-purifier"
+                | "dehumidifier"
+                | "fan"
+                | "fish-tank"
+                | "fridge"
+                | "humidifier"
+                | "illumination-sensor"
+                | "magnet-sensor"
+                | "mopping-machine"
+                | "motion-sensor"
+                | "occupancy-sensor"
+                | "oven"
+                | "pet-drinking-fountain"
+                | "remote-control"
+                | "shower"
+                | "smoke-sensor"
+                | "submersion-sensor"
+                | "switch"
+                | "temperature-humidity-sensor"
+                | "toilet"
+                | "vacuum"
+                | "vacuum-cleaner"
+                | "vibration-sensor"
+                | "water-dispenser"
+                | "water-heater"
+                | "water-purifier"
+                | "dishwasher"
+                | "washer"
+                | "toothbrush"
+                | "garbage-can"
+                | "cat-litter-box"
+        ),
+        None => matches!(
+            d.model.split('.').nth(1),
+            Some(
+                "aircondition"
+                    | "airc"
+                    | "fishbowl"
+                    | "mop"
+                    | "oven"
+                    | "pet_waterer"
+                    | "remote"
+                    | "sensor_occupy"
+                    | "sensor_smoke"
+                    | "shower"
+                    | "toilet"
+                    | "ysj"
+                    | "bin"
+                    | "litter_box"
+                    | "airp"
+                    | "airpurifier"
+                    | "airfresh"
+                    | "derh"
+                    | "fan"
+                    | "fridge"
+                    | "humidifier"
+                    | "magnet"
+                    | "motion"
+                    | "sensor_ht"
+                    | "switch"
+                    | "sensor_switch"
+                    | "flood"
+                    | "sen_ill"
+                    | "vibration"
+                    | "vacuum"
+                    | "cleaner"
+                    | "waterpuri"
+                    | "washer"
+                    | "dishwasher"
+                    | "toothbrush"
+                    | "waterheater"
+            )
+        ),
     }
 }
 
@@ -286,26 +412,38 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
     }
     let mut pending = Vec::new();
     let mut seen = HashSet::new();
-    for d in devices {
-        if !eligible(d) || !seen.insert(&d.did) || household.ignored.contains(&d.did) {
-            continue;
-        }
+    let candidates: Vec<_> = devices
+        .iter()
+        .filter(|d| eligible(d) && seen.insert(&d.did) && !household.ignored.contains(&d.did))
+        .collect();
+    let descriptions = super::metadata::descriptions(
+        &candidates,
+        specs,
+        &check,
+        deadline - Duration::from_secs(5),
+        candidate,
+    )
+    .await?;
+    for d in candidates {
         let cached = panels.get(&d.did).filter(|(p, _)| {
-            p.unsupported_reason.is_none() && (d.spec_type.is_none() || p.spec_type == d.spec_type)
+            p.did == d.did
+                && p.model == d.model
+                && p.unsupported_reason.is_none()
+                && (d.spec_type.is_none() || p.spec_type == d.spec_type)
         });
-        let raw = timeout_at(deadline, specs.cached_instance(d))
-            .await
-            .ok()
-            .flatten();
+        let raw = descriptions.get(d.did.as_str()).map(|v| v.as_ref());
         let parsed;
         let panel = if let Some((panel, _)) = cached {
             Some(panel)
         } else {
-            parsed = raw.as_deref().and_then(|v| spec::parse_panel(d, v).ok());
+            parsed = raw.and_then(|v| spec::parse_panel(d, v).ok());
             parsed.as_ref()
         };
+        if panel.is_none() && candidate(d) {
+            report.incomplete = true;
+        }
         let mut slots = panel
-            .map(|p| compile(d, p, raw.as_deref(), cached.and_then(|(_, t)| *t)))
+            .map(|p| compile(d, p, raw, cached.and_then(|(_, t)| *t)))
             .unwrap_or_default();
         if let Some(details) = household.details.get(&d.did) {
             // lx32 percentages require the corresponding live anti-fake
@@ -323,15 +461,22 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
     let mut requests = vec![];
     let now = epoch_secs();
     for (i, (_, s)) in pending.iter().enumerate() {
-        if s.reading.is_some_and(|r| {
-            // A panel may stay in memory for hours. Don't let a previous
-            // read prevent a new report on the next dashboard refresh.
-            (r.value.is_some() || r.unit == Unit::State)
-                && r.updated_at.is_some_and(|t| now.saturating_sub(t) < 900)
-        }) {
-            continue;
-        }
-        for j in 0..s.fields.len() {
+        // A fresh percentage can still lack an explicit low-level
+        // warning. Conversely, a state alone does not supply remaining hours.
+        let fresh = s.reading.filter(|r| {
+            r.updated_at
+                .is_some_and(|t| t <= now + 300 && now.saturating_sub(t) < 900)
+        });
+        for (j, (_, unit)) in s.fields.iter().enumerate() {
+            if fresh.is_some_and(|r| {
+                if *unit == Unit::State {
+                    r.status.is_some()
+                } else {
+                    r.value.is_some() && r.unit <= *unit
+                }
+            }) {
+                continue;
+            }
             requests.push((i, j))
         }
     }

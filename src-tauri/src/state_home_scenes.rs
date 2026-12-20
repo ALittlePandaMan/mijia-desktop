@@ -45,16 +45,26 @@ impl AppState {
     ) -> Result<scenes::usage::Report> {
         let (cloud, home, epoch, devices) = self.scene_inventory(&home_id, generation).await?;
         let current = || self.check_scene_inventory(&cloud, &home, generation, epoch, &devices);
-        let result = Box::pin(scenes::usage::load(
+        let mut support = self.inner.lock().await.scene_meters.clone();
+        let result = Box::pin(scenes::usage::load_scoped(
             &cloud,
             &home,
             generation,
             &devices,
             &self.specs,
+            &mut support,
             current,
         ))
         .await;
         current().await?;
+        if result.is_ok() {
+            let mut inner = self.inner.lock().await;
+            inner.check(&home_id, generation)?;
+            if inner.epoch != epoch || !scenes::usage::same_inventory(&devices, &inner.devices) {
+                return Err(AppError::stale());
+            }
+            inner.scene_meters.remember(support);
+        }
         self.handle(&cloud, result).await
     }
     pub async fn home_scene_consumables(

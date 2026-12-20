@@ -17,6 +17,18 @@ describe('scene usage',()=>{
   beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(new Date(2026,11,19,11));});
   afterEach(()=>vi.useRealTimers());
 
+  it('keeps confirmed card gaps separate from zero on an incomplete refresh',async()=>{
+    const full=fixture(), partial=fixture();
+    partial.incomplete=true;
+    partial.energy={source:'devices',values:[null,2,3,null,5,6,7,0],average:null,changeRate:null};
+    const read=vi.fn<UsageRead>().mockResolvedValueOnce(full).mockResolvedValueOnce(partial);
+    const state=new SceneUsageState(read,vi.fn());
+    state.connect(home);state.show(active);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(state.report?.energy).toEqual(partial.energy);
+    state.reset();
+  });
+
   it('is lazy, shares pending reads, and only refreshes on the active scene',async()=>{
     const read=vi.fn(async()=>fixture());
     const state=new SceneUsageState(read,vi.fn());

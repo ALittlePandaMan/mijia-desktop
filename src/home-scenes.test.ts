@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {HomeScenesState,sceneRooms,sceneShortcutGroups,environmentSeries,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
+import {HomeScenesState,sceneRooms,sceneShortcutGroups,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
 import type {Device,HomeCardEntry,DevicePanel,SensorHistory} from './types';
 const device=(did:string,category:string,extra:Partial<Device>={}):Device=>({did,name:did,model:'test.model',online:true,roomId:'r',roomName:'客厅',specType:`urn:miot-spec-v2:device:${category}:0000:test:1`,...extra});
 const card=(did:string,extra:Partial<HomeCardEntry>={}):HomeCardEntry=>({did,kind:'power',selected:false,enabled:true,reason:null,visible:true,highlight:false,binding:{siid:2,piid:1},action:'on',cardType:1,...extra});
@@ -39,6 +39,38 @@ describe('home scene grouping and readings',()=>{
 });
 
 describe('environment hourly display',()=>{
+ it('shows the latest hourly observation without a timestamp on either legend',()=>{
+  const now=new Date(2026,11,20,9,40).getTime(), nine=now/1000-40*60;
+  const sensor=device('sensor','temperature-humidity-sensor');
+  const history={did:sensor.did,model:sensor.model,start:nine-86400,end:now/1000,channels:[
+    {name:'temperature',unit:'℃',points:[
+      {time:nine+1200,low:29,high:29},{time:nine,low:18.2,high:18.2},
+      {time:nine-30,low:16,high:16,gateway:true,bucketTime:nine},
+      {time:nine,low:15,high:25},{time:nine-3600,low:12,high:12}]},
+    {name:'humidity',unit:'%',points:[
+      {time:nine-30,low:0,high:0,gateway:true,bucketTime:nine},
+      {time:nine-900,low:60,high:60,gateway:true,bucketTime:nine},
+      {time:nine+300,low:85,high:85,gateway:true,bucketTime:nine+3600}]}]} as SensorHistory;
+  const reading={device:sensor,temperature:23,humidity:null,history};
+  expect(environmentLegend(reading,'temperature',now)).toEqual({value:18.2,label:''});
+  expect(environmentLegend(reading,'humidity',now)).toEqual({value:0,label:''});
+  expect(reading.temperature).toBe(23);
+ });
+ it('keeps earlier observations free of timestamps and preserves fallback source labels',()=>{
+  const now=new Date(2026,11,20,0,30).getTime(), midnight=now/1000-1800;
+  const sensor=device('sensor','temperature-humidity-sensor');
+  const history={did:sensor.did,model:sensor.model,start:midnight-86400,end:now/1000,channels:[
+    {name:'temperature',unit:'℃',points:[{time:midnight-3600,low:19,high:19},{time:midnight,low:105,high:105}]},
+    {name:'humidity',unit:'%',points:[{time:midnight,low:40,high:60}]}]} as SensorHistory;
+  const reading={device:sensor,temperature:null,humidity:null,history};
+  expect(environmentLegend(reading,'temperature',now)).toEqual({value:19,label:''});
+  expect(environmentLegend(reading,'humidity',now)).toBeUndefined();
+  expect(environmentLegend({...reading,humidity:0},'humidity',now)).toEqual({value:0,label:''});
+  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'reported'}},'humidity',now)).toEqual({value:0,label:'云端记录'});
+  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'recent'}},'humidity',now)).toEqual({value:0,label:'上次读取'});
+  expect(environmentLegend({...reading,history:{...history,did:'other'}},'temperature',now)).toBeUndefined();
+  expect(environmentLegend(reading,'temperature',now+86400000)).toBeUndefined();
+ });
  const start=Date.parse('2026-11-10T00:00:00Z')/1000;
  const point=(offset:number,low:number,high=low)=>({time:start+offset,low,high,gateway:false});
  const history=(points:SensorHistory['channels'][number]['points']):SensorHistory=>({start,end:Math.max(start,...points.map(p=>p.time).filter(Number.isFinite)),channels:[{name:'temperature',unit:'℃',points}]} as SensorHistory);

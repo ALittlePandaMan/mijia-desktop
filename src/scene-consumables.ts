@@ -1,6 +1,8 @@
 import {SHARED_DEVICES_ROOM_ID,type Device,type Room} from './types';
 
-type Kind='battery'|'filter'|'ro'|'composite'|'hepa'|'mainBrush'|'sideBrush'|'brush'|'roller'|'mop'|'dustBag'|'detergent';
+type Kind='battery'|'filter'|'ro'|'composite'|'hepa'|'mainBrush'|'sideBrush'|'brush'|'roller'|'mop'|'dustBag'|'detergent'
+  |'cottonFilter'|'hchoFilter'|'mosquitoFilter'|'sterilizer'|'silverIon'|'brushHead'|'scraper'|'laundryDetergent'|'softener'|'rinse'|'dishLiquid'
+  |'preFilter'|'staticFilter'|'ozoneFilter'|'pacFilter'|'ctoFilter'|'sponge'|'dustFilter'|'dishSalt'|'specialDetergent'|'foam'|'garbageBag'|'catLitter'|'deodorant';
 type Unit='percent'|'days'|'hours'|'minutes'|'liters'|'state';
 export interface SupplyReading {
   value:number|null;
@@ -18,9 +20,14 @@ type SupplyFilter={tab:SupplyTab;page:number};
 export const initialSupplyFilter=():SupplyFilter=>({tab:'all',page:1});
 export const units={percent:'%',days:'天',hours:'小时',minutes:'分钟',liters:'L',state:''};
 
-function alertLabel(battery:boolean,r:SupplyReading|null) {
+function alertLabel(kind:Kind,r:SupplyReading|null) {
+  const battery=kind==='battery';
   if(!r||r.status==='enough')return '';
   const percent=r.unit==='percent'?r.value:null;
+  if(['detergent','laundryDetergent','softener','rinse','dishLiquid','dishSalt','specialDetergent','foam','garbageBag','catLitter','deodorant'].includes(kind)){
+    if(r.status==='empty'||percent===0)return '已用尽';
+    return r.status==='low'||(percent!=null&&percent<=15)?'余量低':'';
+  }
   if(r.status==='empty')return battery?'已耗尽':'需更换';
   if(r.status==='low')return battery?'电量低':'建议更换';
   if(percent===0)return battery?'已耗尽':'需更换';
@@ -36,8 +43,9 @@ export function supplyRows(items:Supply[],devices:Device[],rooms:Room[]){
     if(!d)return [];
     const roomName=names.get(d.roomId)??'未分配';
     const battery=item.kind==='battery';
-    const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa'].includes(item.kind)?'filter':'cleaning';
-    const alert=alertLabel(battery,item.reading);
+    const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa','cottonFilter','hchoFilter','mosquitoFilter',
+      'preFilter','staticFilter','ozoneFilter','pacFilter','ctoFilter','sponge','dustFilter'].includes(item.kind)?'filter':'cleaning';
+    const alert=alertLabel(item.kind,item.reading);
     return [{...item,roomName,device:d.name,category,alert}];
   });
 }

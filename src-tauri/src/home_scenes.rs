@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 
+mod metadata;
 pub mod usage;
 pub mod consumables;
 

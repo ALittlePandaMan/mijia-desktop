@@ -71,6 +71,42 @@ fn statistics_key(device: &Device, prop: &crate::models::Property) -> String {
     };
     format!("{prefix}{}.{}", prop.siid, prop.piid)
 }
+
+// Some strips, relays and appliances expose the same standard meter service.
+// Require an unambiguous energy unit shared by the property and daily statistic.
+pub(crate) fn standard_daily_binding(device: &Device, panel: &DevicePanel) -> Option<(String, f64)> {
+    if device.spec_type.is_none()
+        || device.did != panel.did
+        || device.model != panel.model
+        || device.spec_type != panel.spec_type
+        || device.split_route.is_some()
+        || device.control_service_id.is_some()
+        || device.unsupported_reason.is_some()
+        || panel.route_did.is_some()
+        || panel.unsupported_reason.is_some()
+    {
+        return None;
+    }
+    let p = meter_property(panel, "power-consumption")?;
+    let service = panel.services.iter().find(|s| s.siid == p.siid)?;
+    if service.name != "power-consumption" {
+        return None;
+    }
+    let declared = match p.unit.as_deref()? {
+        "kWh" | "kilowatt-hour" => 1.,
+        "Wh" | "watt-hour" => 1000.,
+        _ => return None,
+    };
+    let conversion = meter::display(panel, p)??;
+    if conversion.unit != "kWh"
+        || conversion.divisor != declared
+        || meter::statistics_divisor(panel, p)? != declared
+    {
+        return None;
+    }
+    Some((statistics_key(device, p), declared))
+}
+
 /// Same verified daily contract as the detail page, without monthly or switch queries.
 pub(crate) fn daily_binding(device: &Device, panel: &DevicePanel) -> Option<(String, f64)> {
     if !supported(device, panel) {

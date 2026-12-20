@@ -77,11 +77,16 @@ class UsageCard {
     this.unit=kind==='water'?'L':'kWh';
     this.root.dataset.usage=kind;
     this.plot.setAttribute('role','img');
-    this.plot.setAttribute('aria-label',title+' · '+dates.map((date,i)=>date+' '+usageNumber(data.values[i])+(data.values[i]!=null?this.unit:'')).join('，'));
+    this.plot.setAttribute('aria-label',title+' · '+dates.map((_,i)=>this.description(i)).join('，'));
     this.card.append(header(kind,data,this.unit),this.plot);
     this.root.append(element('div','scene-section-heading',element('h2','',title)),this.card);
     if(data.values.some(v=>v!=null))void this.initialize();
     else this.plot.append(element('div','scene-chart-empty','暂无历史记录'));
+  }
+
+  private description(index:number) {
+    const {values}=this.data;
+    return this.dates[index]+'   '+usageNumber(values[index])+(values[index]==null?'':' '+this.unit);
   }
 
   private async initialize() {
@@ -152,8 +157,7 @@ class UsageCard {
         formatter:(items:{dataIndex:number}[])=>{
           const index=items[0]?.dataIndex;
           if(index==null)return '';
-          const value=values[index];
-          return this.dates[index]+'   '+usageNumber(value)+(value==null?'':' '+this.unit);
+          return this.description(index);
         }},
       xAxis:{type:'category',data:dates,boundaryGap:true,axisLine:{show:false},axisTick:{show:false},
         axisLabel:{color,fontSize:12,margin:11,interval:0,rich:{today:{fontSize:12,color:ink,fontWeight:600}},

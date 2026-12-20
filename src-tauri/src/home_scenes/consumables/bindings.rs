@@ -16,10 +16,50 @@ pub(super) enum Kind {
     Mop,
     DustBag,
     Detergent,
+    CottonFilter,
+    HchoFilter,
+    MosquitoFilter,
+    Sterilizer,
+    SilverIon,
+    BrushHead,
+    Scraper,
+    LaundryDetergent,
+    Softener,
+    Rinse,
+    DishLiquid,
+    PreFilter,
+    StaticFilter,
+    OzoneFilter,
+    PacFilter,
+    CtoFilter,
+    Sponge,
+    DustFilter,
+    DishSalt,
+    SpecialDetergent,
+    Foam,
+    GarbageBag,
+    CatLitter,
+    Deodorant,
 }
 impl Kind {
     pub(super) fn filter(self) -> bool {
-        matches!(self, Self::Filter | Self::Composite | Self::Ro | Self::Hepa)
+        matches!(
+            self,
+            Self::Filter
+                | Self::Composite
+                | Self::Ro
+                | Self::Hepa
+                | Self::PreFilter
+                | Self::StaticFilter
+                | Self::OzoneFilter
+                | Self::PacFilter
+                | Self::CtoFilter
+                | Self::DustFilter
+                | Self::Sponge
+                | Self::HchoFilter
+                | Self::CottonFilter
+                | Self::MosquitoFilter
+        )
     }
     pub(super) fn label(self) -> &'static str {
         use Kind::*;
@@ -36,6 +76,30 @@ impl Kind {
             Mop => "拖布",
             DustBag => "尘袋",
             Detergent => "清洁液",
+            CottonFilter => "过滤棉",
+            HchoFilter => "除醛滤芯",
+            MosquitoFilter => "驱蚊滤网",
+            Sterilizer => "除菌模块",
+            SilverIon => "银离子模块",
+            BrushHead => "刷头",
+            Scraper => "刮条",
+            LaundryDetergent => "洗涤剂",
+            Softener => "柔顺剂",
+            Rinse => "漂洗剂",
+            DishLiquid => "洗碗液",
+            PreFilter => "初效滤网",
+            StaticFilter => "静电除尘滤网",
+            OzoneFilter => "除臭氧滤网",
+            PacFilter => "PAC 滤芯",
+            CtoFilter => "CTO 滤芯",
+            Sponge => "过滤海绵",
+            DustFilter => "尘盒滤网",
+            DishSalt => "软化盐",
+            SpecialDetergent => "专用剂",
+            Foam => "泡沫液",
+            GarbageBag => "垃圾袋",
+            CatLitter => "猫砂",
+            Deodorant => "除臭剂",
         }
     }
 }
@@ -65,6 +129,72 @@ fn battery_state(label: &str) -> Option<Status> {
     }
 }
 
+fn supply_state(label: &str) -> Option<Status> {
+    match label {
+        "Low" | "Lack" => Some(Status::Low),
+        "Normal" | "Sufficient" => Some(Status::Enough),
+        _ => None,
+    }
+}
+
+// Code 1 can mean either Low or Normal, even within the same category.
+// Reject ambiguous codes and translations that contradict the published enum.
+fn supply_enum(p: &Property, raw: Option<&Value>) -> bool {
+    let Some(labels) = &p.value_list else {
+        return false;
+    };
+    let mut low = false;
+    let mut enough = false;
+    for (i, row) in labels.iter().enumerate() {
+        if row.value.as_i64().is_none()
+            || labels[..i]
+                .iter()
+                .any(|v| spec::values_equal(&v.value, &row.value))
+        {
+            return false;
+        }
+        let comment = raw
+            .and_then(|v| v["value-list"].as_array())
+            .and_then(|list| list.iter().find(|entry| entry["value"] == row.value))
+            .and_then(|entry| entry["comment"].as_str())
+            .or(row.localized_description.as_deref())
+            .unwrap_or("")
+            .trim();
+        match supply_state(&row.description) {
+            Some(Status::Low)
+                if matches!(
+                    comment,
+                    "" | "Low" | "Lack" | "余量低" | "低" | "缺液" | "不足" | "缺盐"
+                ) =>
+            {
+                low = true
+            }
+            Some(Status::Enough)
+                if matches!(
+                    comment,
+                    "" | "Normal" | "Sufficient" | "余量正常" | "正常" | "不缺液" | "充足"
+                ) =>
+            {
+                enough = true
+            }
+            None if row.description == "None" => (),
+            _ => return false,
+        }
+    }
+    low && enough
+}
+
+fn level_property(p: &Property) -> bool {
+    matches!(
+        p.name.as_str(),
+        "detergent-left-level"
+            | "rinse-left-level"
+            | "fabric-softener-left-level"
+            | "specialized-detergent-left-level"
+            | "water-softener-left-level"
+    )
+}
+
 pub(super) fn reading(
     p: &Property,
     unit: Unit,
@@ -79,7 +209,12 @@ pub(super) fn reading(
             .as_ref()?
             .iter()
             .find(|row| spec::values_equal(&row.value, v))?;
-        (None, Some(battery_state(&label.description)?))
+        let status = if level_property(p) {
+            supply_state(&label.description)?
+        } else {
+            battery_state(&label.description)?
+        };
+        (None, Some(status))
     } else {
         let n = v.as_f64()?;
         if n < 0. || !n.is_finite() || unit == Unit::Percent && n > 100. {
@@ -96,19 +231,24 @@ pub(super) fn reading(
     })
 }
 
-fn battery(d: &Device, s: &Service, comment: &str) -> bool {
-    if s.properties.iter().any(|p| {
-        matches!(
-            p.name.as_str(),
-            "charging-state" | "charge-progress" | "charging-status"
-        )
-    }) {
+fn charge_field(p: &Property) -> bool {
+    matches!(
+        p.name.as_str(),
+        "charging-state" | "charge-progress" | "charging-status"
+    )
+}
+
+fn battery(d: &Device, panel: &DevicePanel, s: &Service, p: &Property, comment: &str) -> bool {
+    if s.properties.iter().any(charge_field) {
         return false;
     }
     // Some published BLE remotes declare single-use-battery but label the
     // service as rechargeable. Don't admit those when the raw spec is absent.
     if comment.contains("充电") {
         return false;
+    }
+    if p.name == "battery-level" && cgllc_cell(d, panel, s, p) {
+        return true;
     }
     if (s.name == "single-use-battery" && !comment.is_empty()) || s.description == "Dry Battery" {
         return true;
@@ -127,17 +267,42 @@ fn battery(d: &Device, s: &Service, comment: &str) -> bool {
     )
 }
 
+// Only the verified disposable-cell variants. Two older revisions put
+// battery-level on the sensor itself instead of a battery service.
+fn cgllc_cell(d: &Device, panel: &DevicePanel, s: &Service, p: &Property) -> bool {
+    let Some(model) = d.model.strip_prefix("cgllc.sensor_ht.") else {
+        return false;
+    };
+    let address = match model {
+        "cgdk3" | "cgg3" => ("battery", 3, 1003),
+        "dk2" | "qpg1" => ("temperature-humidity-sensor", 2, 3),
+        _ => return false,
+    };
+    (s.name.as_str(), s.siid, p.piid) == address
+        && p.format == "uint8"
+        && panel.spec_type.as_ref().is_some_and(|t| {
+            t == &format!(
+                "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:cgllc-{model}:1"
+            )
+        })
+}
+
 fn binding(
     d: &Device,
     panel: &DevicePanel,
     s: &Service,
     p: &Property,
-    comment: &str,
+    raw: Option<&Value>,
     service_comment: &str,
-    cleaner: bool,
+    category: &str,
 ) -> Option<(Kind, Unit)> {
     use Kind::*;
     use Unit::*;
+    let comment = raw
+        .and_then(|v| v["comment"].as_str())
+        .unwrap_or_default()
+        .trim();
+    let cleaner = matches!(category, "vacuum" | "vacuum-cleaner" | "mopping-machine");
     if p.unsupported_reason.is_some()
         || !p.access.iter().any(|v| v == "read")
         || p.access.iter().any(|v| v == "write")
@@ -153,9 +318,16 @@ fn binding(
     }
     let mut remaining = false;
     let kind = match (s.name.as_str(), p.name.as_str()) {
+        ("temperature-humidity-sensor", "battery-level")
+            if cgllc_cell(d, panel, s, p)
+                && !service_comment.contains("充电")
+                && !s.properties.iter().any(charge_field) =>
+        {
+            Battery
+        }
         ("battery" | "single-use-battery", "battery-level" | "battery-state")
         | ("ble-battery", "ble-battery-level")
-            if battery(d, s, service_comment) =>
+            if battery(d, panel, s, p, service_comment) =>
         {
             Battery
         }
@@ -168,6 +340,165 @@ fn binding(
                 _ => Filter,
             }
         }
+        ("custom-service", "hchofilter-lifelevel")
+            if d.model == "zhimi.airp.ja2"
+                && s.siid == 9
+                && p.piid == 8
+                && panel.spec_type.as_deref()
+                    == Some("urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ja2:1") =>
+        {
+            HchoFilter
+        }
+        ("custom", "cartridge-life")
+            if category == "water-dispenser"
+                && s.siid == 3
+                && p.piid == 2
+                && matches!(d.model.as_str(), "yimilx.ysj.ip300p" | "yimilx.ysj.ip600")
+                && comment == "滤芯寿命" =>
+        {
+            Filter
+        }
+        ("filter-life" | "air-fresh-more", "filter-life")
+            if category == "air-conditioner"
+                && s.siid == 15
+                && p.piid == 1
+                && matches!(
+                    d.model.as_str(),
+                    "xiaomi.aircondition.c19"
+                        | "xiaomi.aircondition.mt0"
+                        | "xiaomi.aircondition.mt6"
+                )
+                && service_comment == "新风自定义"
+                && comment == "滤芯寿命" =>
+        {
+            Filter
+        }
+        ("syn", "filter-life")
+            if category == "air-purifier"
+                && s.siid == 6
+                && p.piid == 2
+                && matches!(d.model.as_str(), "nwt.airp.kj02" | "nwt.airp.lusair")
+                && comment == "滤芯寿命" =>
+        {
+            Filter
+        }
+        ("filter", _)
+            if category == "water-purifier"
+                && d.model == "roswan.waterpuri.lte01"
+                && s.siid == 6 =>
+        {
+            match (p.piid, p.name.as_str(), comment) {
+                (3, "filter-pac", "PAC滤芯剩余寿命") => PacFilter,
+                (4, "filter-ro", "RO滤芯剩余寿命") => Ro,
+                (5, "filter-cto", "CTO滤芯剩余寿命") => CtoFilter,
+                _ => return None,
+            }
+        }
+        ("viomi-air-purifier", _)
+            if category == "air-purifier"
+                && s.siid == 7
+                && matches!(
+                    d.model.as_str(),
+                    "viomi.airp.v3" | "viomi.airpurifier.v1" | "viomi.airpurifier.v2"
+                ) =>
+        {
+            remaining = p.name.ends_with("-time");
+            match (p.piid, p.name.as_str()) {
+                (1, "strainer-a-life") | (2, "strainer-a-time")
+                    if comment.starts_with("复合滤网剩余寿命") =>
+                {
+                    Composite
+                }
+                (1, "strainer-a-life") | (2, "strainer-a-time")
+                    if comment.starts_with("初效过滤网剩余寿命") =>
+                {
+                    PreFilter
+                }
+                (3, "strainer-b-life") | (4, "strainer-b-time")
+                    if comment.starts_with("静电除尘滤网剩余寿命") =>
+                {
+                    StaticFilter
+                }
+                (5, "strainer-c-life") | (6, "strainer-c-time")
+                    if comment.starts_with("除臭氧滤网剩余寿命") =>
+                {
+                    OzoneFilter
+                }
+                (7, "strainer-d-life") if comment.starts_with("复合HEPA剩余寿命") => Hepa,
+                _ => return None,
+            }
+        }
+        ("mosquito-repellent", "mosquito-life")
+            if category == "air-conditioner" && comment == "驱蚊滤网剩余" =>
+        {
+            MosquitoFilter
+        }
+        ("custom-service", "hchofilter-left-time")
+            if d.model == "zhimi.airp.ja2"
+                && s.siid == 9
+                && p.piid == 10
+                && p.unit.as_deref() == Some("days")
+                && panel.spec_type.as_deref()
+                    == Some("urn:miot-spec-v2:device:air-purifier:0000A007:zhimi-ja2:1") =>
+        {
+            HchoFilter
+        }
+        ("detergent-management", "detergent-left-level") if category == "washer" => {
+            LaundryDetergent
+        }
+        ("fabric-softener-management", "fabric-softener-left-level") if category == "washer" => {
+            Softener
+        }
+        ("water-softener-management", "water-softener-left-level")
+            if category == "dishwasher"
+                || (category == "water-heater"
+                    && d.model == "xiaomi.waterheater.ym20"
+                    && (s.siid, p.piid) == (5, 1)
+                    && service_comment == "软水盐管理") =>
+        {
+            DishSalt
+        }
+        ("specialized-detergent-management", "specialized-detergent-left-level")
+            if category == "washer" =>
+        {
+            SpecialDetergent
+        }
+        ("detergent-management", "detergent-left-level")
+            if category == "toilet" && service_comment.contains("泡沫液") =>
+        {
+            Foam
+        }
+        ("garbage-bag", "garbage-bag-left-level") if category == "garbage-can" => GarbageBag,
+        ("cat-litter", "cat-litter-left-level") if category == "cat-litter-box" => CatLitter,
+        ("deodorant", "deodorant-left-level") if category == "cat-litter-box" => Deodorant,
+        ("rinse-management", "rinse-left-level") if category == "dishwasher" => Rinse,
+        ("detergent-management", "detergent-left-level") if category == "dishwasher" => {
+            match service_comment.trim() {
+                "漂洗剂管理" => Rinse,
+                "洗碗液管理" | "洗碗液暂代" => DishLiquid,
+                _ => Detergent,
+            }
+        }
+        ("brush-head", "brush-head-left-level")
+            if matches!(category, "mopping-machine" | "toothbrush") =>
+        {
+            BrushHead
+        }
+        ("scraper-management", "scraper-left-level") if category == "mopping-machine" => Scraper,
+        ("sterilizer-module", "sterilizer-module-life-level" | "sterilizer-module-left-time")
+            if category == "vacuum" =>
+        {
+            Sterilizer
+        }
+        ("silver-ion", "silverion-life-level" | "silverion-life-time") if category == "vacuum" => {
+            remaining = p.name == "silverion-life-time";
+            SilverIon
+        }
+        ("cotton-filter", "cotton-filter-life-level" | "cotton-filter-left-time")
+            if category == "vacuum-cleaner" =>
+        {
+            CottonFilter
+        }
         _ if !cleaner => return None,
         ("brush-cleaner" | "side-brush-cleaner", "brush-life-level" | "brush-left-time") => {
             remaining = p.name.ends_with("-time");
@@ -177,11 +508,31 @@ fn binding(
                 | (_, _, "边刷") => SideBrush,
                 (_, "Main Cleaning Brush" | "Main Brush", _) | (_, _, "主刷") => MainBrush,
                 (_, _, "滚刷") => Roller,
+                (_, _, "洗地过滤海绵") if comment.starts_with("洗地过滤海绵剩余") => {
+                    Sponge
+                }
+                (_, _, "主刷罩刮条") if comment.starts_with("主刷罩刮条剩余") => {
+                    Scraper
+                }
                 (_, _, t) if t.contains("传感器") || t.contains("海绵") || t.contains("刮条") => {
                     return None
                 }
                 _ => Brush,
             }
+        }
+        ("mop", "mop-life-level" | "mop-left-time")
+            if s.siid == 15
+                && d.model == "roidmi.vacuum.sdj60"
+                && service_comment == "尘盒滤网"
+                && comment.starts_with("滤芯剩余") =>
+        {
+            DustFilter
+        }
+        ("mop", "mop-life-time")
+            if comment == "拖布剩余时间" && p.unit.as_deref() == Some("minutes") =>
+        {
+            remaining = true;
+            Mop
         }
         ("mop", "mop-life-level" | "mop-left-time") if !comment.contains("滤芯") => Mop,
         ("dust-bag", "dust-bag-life-level" | "dust-bag-left-time") => DustBag,
@@ -192,6 +543,14 @@ fn binding(
         _ => return None,
     };
     if let Some(labels) = &p.value_list {
+        if level_property(p) {
+            // This model reverses the Chinese and English meanings on S8.
+            // Missing raw comments must not accidentally enable it.
+            if d.model == "qmdq88.dishwasher.p116" && s.siid == 8 && p.piid == 1 {
+                return None;
+            }
+            return supply_enum(p, raw).then_some((kind, State));
+        }
         return (kind == Battery
             && labels
                 .iter()
@@ -212,9 +571,9 @@ fn binding(
             return None;
         }
         Days
-    } else if remaining || p.name.ends_with("-left-time") {
+    } else if remaining || p.name.ends_with("-left-time") || p.name.ends_with("-hours") {
         match p.unit.as_deref()? {
-            "hours" => Hours,
+            "hour" | "hours" => Hours,
             "days" => Days,
             "minutes" => Minutes,
             "L" if p.name == "filter-left-flow" => Liters,
@@ -234,6 +593,10 @@ fn binding(
 
 fn vendor(p: &Property, comment: &str) -> Option<Kind> {
     match (p.piid, p.name.as_str(), comment.trim()) {
+        (9, "side-brush-hours", "边刷剩余寿命小时") => Some(Kind::SideBrush),
+        (11, "main-brush-hours", "主刷剩余寿命小时") => Some(Kind::MainBrush),
+        (13, "hypa-hours", "海帕剩余寿命小时") => Some(Kind::Hepa),
+        (15, "mop-hours", "拖布剩余寿命小时") => Some(Kind::Mop),
         (8, "side-brush-life", "边刷剩余寿命百分比") => Some(Kind::SideBrush),
         (10, "main-brush-life", "主刷剩余寿命百分比") => Some(Kind::MainBrush),
         (12, "hypa-life", "海帕剩余寿命百分比") => Some(Kind::Hepa),
@@ -267,10 +630,7 @@ pub(super) fn compile(
     else {
         return slots;
     };
-    let cleaner = matches!(
-        spec_type.split(':').next(),
-        Some("vacuum" | "vacuum-cleaner" | "mopping-machine")
-    );
+    let category = spec_type.split(':').next().unwrap_or_default();
     let raw = raw.filter(|r| r["type"].as_str() == panel.spec_type.as_deref());
     for s in &panel.services {
         if s.siid == 0 || panel.services.iter().filter(|x| x.siid == s.siid).count() != 1 {
@@ -293,16 +653,15 @@ pub(super) fn compile(
             {
                 continue;
             }
-            let comment = service
-                .and_then(|v| {
-                    v["properties"]
-                        .as_array()?
-                        .iter()
-                        .find(|x| x["iid"] == p.piid)
-                })
-                .and_then(|v| v["comment"].as_str())
-                .unwrap_or_default();
-            if let Some((kind, unit)) = binding(d, panel, s, p, comment, service_label, cleaner) {
+            let raw_property = service.and_then(|v| {
+                v["properties"]
+                    .as_array()?
+                    .iter()
+                    .find(|x| x["iid"] == p.piid)
+            });
+            if let Some((kind, unit)) =
+                binding(d, panel, s, p, raw_property, service_label, category)
+            {
                 // Respect purifier::refresh's trust check, including a missing anti-fake flag.
                 if d.model == crate::purifier::MODEL
                     && kind.filter()
@@ -315,7 +674,14 @@ pub(super) fn compile(
                 {
                     continue;
                 }
-                fields.push((kind, unit, p))
+                // Several purifiers publish multiple cartridges in one service.
+                // Only pair alternate units by the same explicit cartridge name.
+                let pair = raw_property
+                    .and_then(|v| v["comment"].as_str())
+                    .filter(|_| s.name == "filter")
+                    .map(|label| label.trim().replace("剩余时间", "剩余寿命"))
+                    .filter(|label| label.contains("剩余寿命"));
+                fields.push((kind, unit, p, pair))
             }
         }
         let slots = if matches!(s.name.as_str(), "sweep" | "viomi-vacuum") {
@@ -324,26 +690,50 @@ pub(super) fn compile(
             &mut slots
         };
         // Secondary units describe the same slot only when unambiguous.
-        fields.sort_by_key(|(kind, unit, p)| (kind.label(), *unit, p.piid));
-        let mut previous: Option<Kind> = None;
-        for &(kind, unit, p) in &fields {
-            let primary = fields.iter().find(|(k, _, _)| *k == kind).unwrap().1;
-            if unit == primary || previous != Some(kind) {
+        fields.sort_by_key(|(kind, unit, p, _)| (kind.label(), *unit, p.piid));
+        let start = slots.len();
+        let mut primary = Vec::new();
+        for (kind, unit, p, pair) in &fields {
+            let (kind, unit, p) = (*kind, *unit, *p);
+            let first = fields.iter().find(|v| v.0 == kind).unwrap().1;
+            let index = if unit == first {
                 slots.push(Slot {
                     kind,
                     fields: vec![],
                     reading: None,
                 });
-            } else if fields
-                .iter()
-                .filter(|(k, u, _)| *k == kind && (*u == primary || *u == unit))
-                .count()
-                != 2
-            {
-                continue;
-            }
-            previous = Some(kind);
-            let slot = slots.last_mut().unwrap();
+                primary.push((kind, pair));
+                slots.len() - 1
+            } else {
+                let unique = fields
+                    .iter()
+                    .filter(|v| v.0 == kind && (v.1 == first || v.1 == unit))
+                    .count()
+                    == 2;
+                let matches = |k: Kind, key: &Option<String>| {
+                    k == kind && (unique || pair.is_some() && key == pair)
+                };
+                if fields
+                    .iter()
+                    .filter(|v| v.1 == unit && matches(v.0, &v.3))
+                    .count()
+                    != 1
+                {
+                    continue;
+                }
+                let mut indices = primary
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (k, key))| matches(*k, key));
+                let Some((offset, _)) = indices.next() else {
+                    continue;
+                };
+                if indices.next().is_some() {
+                    continue;
+                }
+                start + offset
+            };
+            let slot = &mut slots[index];
             slot.fields.push((p.clone(), unit));
             if let Some(r) = p
                 .value

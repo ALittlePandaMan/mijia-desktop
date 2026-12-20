@@ -14,6 +14,8 @@ use std::{collections::HashSet, future::Future, time::Duration};
 
 pub(super) const MODULES_PATH: &str = "/smh/get_home_data_aggregation";
 pub(super) const ENERGY_PATH: &str = "/v2/user/get_energy_home_chart_data";
+mod probes;
+
 type DaysRead = [Option<f64>; 15];
 
 #[derive(Serialize)]
@@ -177,12 +179,14 @@ pub(crate) fn eligible(d: &Device) -> bool {
 }
 
 pub(crate) fn same_inventory(before: &[Device], after: &[Device]) -> bool {
-    fn identity(d: &Device) -> (&str, &str, Option<&str>, Option<&str>, bool, bool) {
+    fn identity(d: &Device) -> impl Ord + '_ {
         (
             &d.did,
             &d.model,
             d.spec_type.as_deref(),
             d.owner_id.as_deref(),
+            d.firmware_version.as_deref(),
+            d.plugin_version.as_deref(),
             d.shared_read_only,
             eligible(d),
         )
@@ -201,7 +205,7 @@ pub(crate) fn same_inventory(before: &[Device], after: &[Device]) -> bool {
     a == b
 }
 
-fn category(d: &Device) -> Option<&str> {
+pub(super) fn category(d: &Device) -> Option<&str> {
     d.spec_type
         .as_deref()?
         .strip_prefix("urn:miot-spec-v2:device:")?
@@ -303,7 +307,7 @@ fn appliance(model: &str) -> Option<Appliance> {
     })
 }
 
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 enum Metric {
     Electricity,
     Water,
@@ -436,11 +440,32 @@ impl Sum {
     }
 }
 
+// Remember successful daily sources for this authenticated inventory only.
+// Missing rows on a later refresh are gaps, never a smaller household.
+#[derive(Default, Clone)]
+pub(crate) struct Support(HashSet<(String, Metric)>);
+impl Support {
+    pub(crate) fn forget(&mut self, changed: &HashSet<String>) {
+        self.0.retain(|(did, _)| !changed.contains(did));
+    }
+    pub(crate) fn remember(&mut self, support: Self) {
+        self.0.extend(support.0);
+    }
+    fn contains(&self, d: &Device, metric: Metric) -> bool {
+        self.0.contains(&(d.did.clone(), metric))
+    }
+    fn insert(&mut self, d: &Device, metric: Metric) {
+        self.0.insert((d.did.clone(), metric));
+    }
+}
+
 struct Binding<'a> {
     device: &'a Device,
     metric: Metric,
     key: String,
     divisor: f64,
+    optional: bool,
+    upstream: bool,
 }
 
 impl Binding<'_> {
@@ -461,16 +486,48 @@ impl Binding<'_> {
                 )
                 .await?
         };
+        if rows.len() > 15
+            || rows.iter().any(|r| {
+                r.get("did")
+                    .is_some_and(|v| crate::models::id(v) != self.device.control_did())
+                    || r.get("key").is_some_and(|v| v != &self.key)
+                    || r.get("data_type").is_some_and(|v| v != "stat_day_v3")
+            })
+        {
+            return Err(AppError::protocol());
+        }
         Ok(cal.read(&rows, false, self.divisor))
     }
 }
 
-pub(crate) async fn load<F: Future<Output = Result<()>>>(
+#[cfg(test)]
+async fn load<F: Future<Output = Result<()>>>(
     cloud: &Cloud,
     home: &Home,
     generation: u64,
     devices: &[Device],
     specs: &SpecRepository,
+    check: impl Fn() -> F,
+) -> Result<Report> {
+    load_scoped(
+        cloud,
+        home,
+        generation,
+        devices,
+        specs,
+        &mut Support::default(),
+        check,
+    )
+    .await
+}
+
+pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
+    cloud: &Cloud,
+    home: &Home,
+    generation: u64,
+    devices: &[Device],
+    specs: &SpecRepository,
+    support: &mut Support,
     check: impl Fn() -> F,
 ) -> Result<Report> {
     let cal = Calendar::new(Local::now().date_naive())?;
@@ -542,115 +599,185 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
             }
         }
     }
+    // A summary-only response does not cover the chart. Keep it only when
+    // no complete device history is available. Never splice the two sources.
+    let summary = if report
+        .energy
+        .as_ref()
+        .is_some_and(|s| s.values.iter().all(Option::is_none))
+    {
+        report.energy.take()
+    } else {
+        None
+    };
+    let wants_power = report.energy.is_none();
     let mut bindings = Vec::new();
     let mut energy = Sum::default();
     let mut water = Sum::default();
-    for d in members {
-        let profile = appliance(&d.model);
-        let needs_power = report.energy.is_none()
-            && profile
-                .as_ref()
-                .map_or_else(|| outlet(d), |p| p.electricity_id.is_some());
-        if profile.is_none() && !needs_power {
-            continue;
-        }
-        check().await?;
-        let panel = match tokio::time::timeout_at(deadline, async {
-            if stopped {
-                let raw = specs
-                    .cached_instance(d)
-                    .await
-                    .ok_or_else(AppError::protocol)?;
-                crate::spec::parse_panel(d, &raw)
-            } else {
-                specs.panel(d).await
-            }
+    let mut candidates: Vec<_> = members
+        .into_iter()
+        .filter(|d| {
+            appliance(&d.model).is_some()
+                || wants_power && outlet(d)
+                || probes::candidate(d) && (wants_power || probes::wants_water(d))
         })
-        .await
-        {
-            Ok(Ok(panel)) => panel,
-            _ => {
-                report.incomplete = true;
-                // A missing description cannot turn an incomplete set into a total.
-                if profile.is_some() {
-                    water.add([None; 15]);
-                }
-                if needs_power {
-                    energy.add([None; 15]);
-                }
+        .collect();
+    candidates.sort_by_key(|d| appliance(&d.model).is_none() && !outlet(d));
+    let raw = super::metadata::descriptions(
+        &candidates,
+        specs,
+        &check,
+        deadline - Duration::from_secs(6),
+        |_| !stopped,
+    )
+    .await?;
+    let mut missing_water = false;
+    let mut missing_energy = false;
+    let mut proven_water = false;
+    let mut proven_energy = false;
+    for d in candidates {
+        let profile = appliance(&d.model);
+        let panel = raw
+            .get(d.did.as_str())
+            .and_then(|r| crate::spec::parse_panel(d, r).ok());
+        let Some(panel) = panel else {
+            report.incomplete = true;
+            proven_water |= support.contains(d, Metric::Water);
+            proven_energy |= support.contains(d, Metric::Electricity);
+            missing_water |= profile.is_some() || support.contains(d, Metric::Water);
+            if wants_power
+                && (outlet(d)
+                    || profile.is_some_and(|p| p.electricity_id.is_some())
+                    || support.contains(d, Metric::Electricity))
+            {
+                missing_energy = true;
+            }
+            continue;
+        };
+        // A missing directory URN is resolved by the public registry. Keep
+        // the authenticated inventory identity for requests and scope checks.
+        let mut resolved;
+        let target = if d.spec_type.is_none() {
+            resolved = d.clone();
+            resolved.spec_type = panel.spec_type.clone();
+            &resolved
+        } else {
+            d
+        };
+        for metric in [Metric::Water, Metric::Electricity] {
+            if metric == Metric::Electricity && !wants_power {
                 continue;
             }
-        };
-        if let Some((key, divisor)) = profile
-            .as_ref()
-            .and_then(|p| p.binding(d, &panel, Metric::Water))
-        {
-            bindings.push(Binding {
-                device: d,
-                metric: Metric::Water,
-                key,
-                divisor,
-            });
-        }
-        if needs_power {
-            let power = match profile {
-                Some(p) => p.binding(d, &panel, Metric::Electricity),
-                None => energy::daily_binding(d, &panel),
+            let direct = match &profile {
+                Some(p) => p.binding(target, &panel, metric),
+                None if metric == Metric::Electricity && outlet(target) => {
+                    energy::daily_binding(target, &panel)
+                }
+                _ => None,
             };
-            if let Some((key, divisor)) = power {
-                bindings.push(Binding {
-                    device: d,
-                    metric: Metric::Electricity,
-                    key,
-                    divisor,
-                });
+            let optional = direct.is_none();
+            let keys = direct
+                .map(|v| vec![v])
+                .or_else(|| probes::channels(target, &panel, metric));
+            if let Some(keys) = keys {
+                for (key, divisor) in keys {
+                    bindings.push(Binding {
+                        device: d,
+                        metric,
+                        key,
+                        divisor,
+                        optional,
+                        upstream: category(target) == Some("electronic-valve"),
+                    });
+                }
+            } else if support.contains(d, metric) {
+                report.incomplete = true;
+                match metric {
+                    Metric::Water => water.add([None; 15]),
+                    Metric::Electricity => energy.add([None; 15]),
+                }
             }
         }
     }
-    // Bound fan-out and wall time. Unqueried devices still take part in
-    // completeness checks; dropping them would undercount the whole week.
+    // A breaker may feed every other device. Use a single circuit meter only
+    // in isolation. Multiple circuits or a downstream load have unknown overlap.
+    let sole_meter = bindings
+        .iter()
+        .filter(|b| b.metric == Metric::Electricity)
+        .count()
+        == 1;
+    bindings.retain(|b| !b.upstream || sole_meter);
+    bindings.sort_by_key(|b| b.optional && !support.contains(b.device, b.metric));
+    let mut readings = Vec::new();
+    // No retries or alternate keys. Failure of one drum must not turn a
+    // multi-drum machine into a smaller, apparently complete meter.
     for batch in bindings.chunks(3) {
         check().await?;
         let cal = &cal;
         let read = |index: usize| async move {
-            let binding: &Binding<'_> = batch.get(index)?;
+            let binding = batch.get(index)?;
             if stopped || tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            Some(tokio::time::timeout_at(deadline, binding.read(cloud, cal)).await)
+            Some(tokio::time::timeout_at(deadline, Box::pin(binding.read(cloud, cal))).await)
         };
         let (a, b, c) = tokio::join!(read(0), read(1), read(2));
-        for (binding, result) in batch.iter().zip([a, b, c]) {
+        for result in [a, b, c].into_iter().take(batch.len()) {
             let days = match result {
-                Some(Ok(Ok(days))) => days,
+                Some(Ok(Ok(days))) => Some(days),
                 other => {
+                    report.incomplete = true;
                     if let Some(Ok(Err(e))) = other {
                         if e.kind == "authExpired" {
                             return Err(e);
                         }
-                        stopped |= halt(&e);
+                        stopped |= halt(&e)
                     } else {
-                        stopped = true;
+                        stopped = true
                     }
-                    [None; 15]
+                    None
                 }
             };
-            if binding.metric == Metric::Water {
-                water.add(days);
-            } else {
-                energy.add(days);
-            }
+            readings.push(days);
         }
     }
-    if report.energy.is_none() && bindings.iter().any(|b| b.metric == Metric::Electricity) {
-        report.energy = energy.series();
+    check().await?;
+    // Each device/metric's channels are contiguous even across request batches.
+    let mut readings = readings.into_iter();
+    for group in bindings.chunk_by(|a, b| a.device.did == b.device.did && a.metric == b.metric) {
+        let first = &group[0];
+        let mut sum = Sum::default();
+        let mut verified = true;
+        for response in readings.by_ref().take(group.len()) {
+            let days = response.unwrap_or([None; 15]);
+            verified &= days.iter().any(Option::is_some);
+            sum.add(days);
+        }
+        if verified || !first.optional {
+            support.insert(first.device, first.metric);
+        } else if !support.contains(first.device, first.metric) {
+            continue;
+        }
+        let days = sum.0.unwrap();
+        match first.metric {
+            Metric::Water => water.add(days),
+            Metric::Electricity => energy.add(days),
+        }
     }
-    if report.energy.is_none() && confirmed {
-        report.energy = Some(Series::new([None; 15], Source::Household));
+    if missing_energy && (proven_energy || energy.0.is_some()) {
+        energy.add([None; 15]);
     }
-    if bindings.iter().any(|b| b.metric == Metric::Water) {
-        report.water = water.series();
+    if missing_water && (proven_water || water.0.is_some()) {
+        water.add([None; 15]);
     }
+    if report.energy.is_none() {
+        let devices = energy.series();
+        report.energy = devices
+            .filter(|s| s.values.iter().any(Option::is_some) || summary.is_none())
+            .or(summary)
+            .or_else(|| confirmed.then(|| Series::new([None; 15], Source::Household)));
+    }
+    report.water = water.series();
     Ok(report)
 }
 

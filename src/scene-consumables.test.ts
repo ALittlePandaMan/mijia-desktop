@@ -10,6 +10,19 @@ const supply=(kind:Supply['kind'],reading:SupplyReading|null,did='d'):Supply=>({
 const filter=initialSupplyFilter();
 
 describe('scene consumables',()=>{
+  it('groups special filters and keeps liquid warnings separate from numeric readings',()=>{
+    const rows=supplyRows([
+      supply('mosquitoFilter',reading(8)),supply('hchoFilter',reading(50,'days')),supply('cottonFilter',reading(null)),
+      supply('laundryDetergent',reading(null,'state','low')),supply('rinse',reading(null,'state','enough')),
+      supply('softener',reading(0)),supply('silverIon',reading(9,'days')),supply('sterilizer',reading(5)),
+    ],[device],rooms);
+    expect(supplyPage(rows,filter).counts).toEqual({all:8,attention:4,battery:0,filter:3,cleaning:5});
+    expect(rows[3].alert).toBe('余量低');
+    expect(rows[3].reading?.value).toBeNull();
+    expect(rows[4].alert).toBe('');
+    expect(rows[5].alert).toBe('已用尽');
+    expect(rows[6].alert).toBe('');
+  });
   it('uses authenticated room names and never includes shares, channels or unknown devices',()=>{
     const devices=[device,{...device,roomId:'unknown',did:'b'},{...device,roomId:'@shared-devices',did:'c'},
       {...device,controlServiceId:3,did:'channel'}];

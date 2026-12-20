@@ -104,6 +104,7 @@ struct Inner {
     devices: Vec<Device>,
     panels: HashMap<String, DevicePanel>,
     panel_updated_at: HashMap<String, u64>,
+    scene_meters: crate::home_scenes::usage::Support,
     state_revision: u64,
     #[cfg(feature = "desktop")]
     feedback: HashMap<String, feedback::Preview>,
@@ -165,6 +166,7 @@ impl Inner {
         self.devices.clear();
         self.panels.clear();
         self.panel_updated_at.clear();
+        self.scene_meters = Default::default();
     }
     fn check(&self, home: &str, generation: u64) -> Result<()> {
         if !crate::mcp_core::intent::active_current() {
@@ -351,6 +353,7 @@ impl AppState {
             } else {
                 HashMap::new()
             },
+            scene_meters: Default::default(),
             panel_updated_at: if copy_panels {
                 parent.panel_updated_at.clone()
             } else {
@@ -531,6 +534,7 @@ impl AppState {
                 homes: vec![],
                 devices: vec![],
                 panels: HashMap::new(),
+                scene_meters: Default::default(),
                 panel_updated_at: HashMap::new(),
                 state_revision: 0,
                 #[cfg(feature = "desktop")]
@@ -3890,6 +3894,7 @@ mod tests {
             homes: vec![],
             devices: vec![],
             panels: HashMap::new(),
+            scene_meters: Default::default(),
             panel_updated_at: HashMap::new(),
             state_revision: 0,
             #[cfg(feature = "desktop")]

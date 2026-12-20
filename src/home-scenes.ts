@@ -1,6 +1,6 @@
 import {deviceUnit,validReading} from './reading-units';
 import {localHour,pointBucket,validHistoryPoint} from './history';
-import type {AppError,Device,DeviceContext,DevicePanel,HomeCardEntry,HomeCardIntent,HomeSnapshot,Room,SensorHistory} from './types';
+import type {AppError,Device,DeviceContext,DevicePanel,HomeCardEntry,HomeCardIntent,HomeSnapshot,HistoryPoint,Room,SensorHistory} from './types';
 import {miotCategory,propertyReading} from './panel-layout';
 import {normalizeError} from './logic';
 import type {ConsumablesRead} from './scene-consumables';
@@ -69,7 +69,8 @@ export function environmentHours(history:SensorHistory|undefined,metric:Environm
  const [channel]=channels;
  const interval=60*60*1000,buckets=new Map<number,{sum:number;count:number}>();
  for(const point of channel.points){
-  if(!validHistoryPoint(channel,point,history!.end))continue;
+  if(!validHistoryPoint(channel,point,history!.end)||
+     (metric==='temperature'&&(point.low< -80||point.high>100)))continue;
   const time=localHour(pointBucket(point))*1000,bucket=buckets.get(time)??{sum:0,count:0};
   bucket.sum+=point.low/2+point.high/2;
   ++bucket.count;
@@ -86,6 +87,30 @@ export function environmentHours(history:SensorHistory|undefined,metric:Environm
   series.push({time,value:prior,carried:!bucket?.count&&prior!==null});
  }
  return series;
+}
+
+// The legend uses one measurement at or before the latest local hour.
+// Gateway samples already carry their display hour in bucketTime. Neither
+// a carried chart value nor the midpoint of a summary is a measurement.
+export function environmentLegend(reading:EnvironmentReading,metric:EnvironmentMetric,now=Date.now()){
+ const {device,history}=reading;
+ const channels=history?.channels.filter(c=>c.name===metric);
+ if(history&&history.did===device.did&&history.model===device.model&&channels?.length===1){
+  const [channel]=channels;
+  const cutoff=Math.min(history.end,localHour(now/1000));
+  const start=Math.max(history.start,now/1000-86400);
+  let latest:HistoryPoint|undefined;
+  for(const point of channel.points){
+   if(point.low!==point.high||!validHistoryPoint(channel,point,cutoff)||
+      (metric==='temperature'&&(point.low< -80||point.high>100)))continue;
+   const time=pointBucket(point);
+   if(time<start||point.time<history.start)continue;
+   if(!latest||time>pointBucket(latest)||(time===pointBucket(latest)&&point.time>latest.time))latest=point;
+  }
+  if(latest)return {value:latest.low,label:''};
+ }
+ const source=reading.sources?.[metric],value=reading[metric];
+ if(value!=null&&Number.isFinite(value))return {value,label:source==='reported'?'云端记录':source==='recent'?'上次读取':''};
 }
 export interface SceneTransport {
  usage:UsageRead;

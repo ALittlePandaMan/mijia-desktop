@@ -1,7 +1,7 @@
 import {historyLines,localHour} from '../history';
 import {missingReadingText} from '../logic';
 import type {EChartsType} from 'echarts/core';
-import {HomeScenesState,environmentSeries,environmentHours,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
+import {HomeScenesState,environmentSeries,environmentHours,environmentLegend,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
 import type {HomeScene} from '../home-scenes';
 import {visibleSceneShortcuts,type SceneShortcutLayout} from '../scene-shortcut-preferences';
 import {sceneRoomColumns} from '../home-scene-layout';
@@ -129,10 +129,10 @@ export class HomeScenesView {
   entry.legend.replaceChildren();
   this.readings().forEach((r,i)=>{
    const dot=element('i');dot.style.background=this.colors[i%this.colors.length];
-   const source=r.sources?.[entry.metric],value=r[entry.metric];
-   const suffix=source==='reported'?' · 云端记录':source==='recent'?' · 上次读取':'';
-   const number=value==null?missingReadingText:value.toFixed(entry.metric==='temperature'?1:0)+(entry.metric==='temperature'?'°':'%')+suffix;
-   entry.legend.append(element('span','scene-legend-item',dot,element('span','',this.roomName(r.device),element('strong','',number))));
+   const sample=environmentLegend(r,entry.metric);
+   const number=sample?sample.value.toFixed(entry.metric==='temperature'?1:0)+(entry.metric==='temperature'?'°':'%'):missingReadingText;
+   entry.legend.append(element('span','scene-legend-item',dot,element('span','',this.roomName(r.device),
+    element('strong','',number,sample?.label?element('small','scene-legend-source',sample.label):null))));
   });
  }
  private initializeChart(entry:EnvironmentChart):void{

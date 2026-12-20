@@ -70,17 +70,20 @@ impl SpecRepository {
         self.metadata.peek(&Key::Instance(typ)).await
     }
 
+    pub(crate) async fn published_type(&self, device: &Device) -> Result<Option<String>> {
+        if let Some(typ) = &device.spec_type {
+            return Ok(Some(typ.clone()));
+        }
+        let body = self.metadata.get(Key::Registry).await?;
+        self.registry_type(body, &device.model).await
+    }
+
     pub async fn panel(&self, device: &Device) -> Result<DevicePanel> {
         crate::mcp_core::metrics::count("specAccesses");
         if let Some(reason) = &device.unsupported_reason {
             return Ok(unsupported(device, reason));
         }
-        let typ = if let Some(typ) = &device.spec_type {
-            Some(typ.clone())
-        } else {
-            let body = self.metadata.get(Key::Registry).await?;
-            self.registry_type(body, &device.model).await?
-        };
+        let typ = self.published_type(device).await?;
         let Some(typ) = typ else {
             return Ok(unsupported(
                 device,
