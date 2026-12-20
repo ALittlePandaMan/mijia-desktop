@@ -288,7 +288,7 @@ impl Group {
                 if let Some(reason) = panel.unsupported_reason.as_ref() {
                     return Err(AppError::new("unsupported", reason, false));
                 }
-                let mut reading = camera::power::inspect(&group.cloud, &panel, device.shared_read_only, device.online).await?;
+                let mut reading = camera::power::inspect_for_playback(&group.cloud, &panel, device.shared_read_only, device.online, intent).await?;
                 if !group.current(&device.did, revision) { return Err(AppError::stale()); }
                 let (privacy, gate_revision) = gate.observe(reading.privacy, revision_start)?;
                 reading.privacy = privacy;

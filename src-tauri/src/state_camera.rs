@@ -666,8 +666,8 @@ impl AppState {
         let revision = gate.revision()?;
         let panel = self.specs.panel(&device).await.map_err(|error|
             crate::camera::at_stage(error, crate::error::CameraStage::Spec))?;
-        let mut reading = self.handle_monitor_transport(&cloud, account_epoch, crate::camera::power::inspect(
-            &cloud, &panel, device.shared_read_only, device.online,
+        let mut reading = self.handle_monitor_transport(&cloud, account_epoch, crate::camera::power::inspect_for_playback(
+            &cloud, &panel, device.shared_read_only, device.online, intent,
         ).await).await?;
         let current = || self.cameras.current(ticket) && !opening_stop.load(Ordering::Acquire);
         if !current() { return Err(AppError::stale()); }
