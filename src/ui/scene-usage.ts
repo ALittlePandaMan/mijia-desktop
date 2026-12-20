@@ -181,12 +181,7 @@ export class SceneUsageView {
     }
     if(this.cards.length) {
       this.row.replaceChildren(...this.cards.map(card=>card.root));
-      root.append(this.row);
-    }
-    const empty=root.querySelector<HTMLElement>('.scene-empty');
-    if(empty){
-      empty.hidden=!!this.cards.length;
-      root.classList.toggle('is-empty',!this.cards.length);
+      root.insertBefore(this.row,root.querySelector('.scene-supplies, .scene-control-status'));
     }
   }
 

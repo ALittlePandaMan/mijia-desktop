@@ -3,6 +3,7 @@ import {localHour,pointBucket,validHistoryPoint} from './history';
 import type {AppError,Device,DeviceContext,DevicePanel,HomeCardEntry,HomeCardIntent,HomeSnapshot,Room,SensorHistory} from './types';
 import {miotCategory,propertyReading} from './panel-layout';
 import {normalizeError} from './logic';
+import type {ConsumablesRead} from './scene-consumables';
 import {SceneUsageState,type UsageRead} from './scene-usage';
 
 export interface HomeScene {id:string;name:string;roomIds:string[];icon:string|null;common:boolean}
@@ -88,6 +89,7 @@ export function environmentHours(history:SensorHistory|undefined,metric:Environm
 }
 export interface SceneTransport {
  usage:UsageRead;
+ consumables:ConsumablesRead;
  list:(homeId:string,generation:number)=>Promise<HomeSceneReport>;
  run:(homeId:string,generation:number,sceneId:string,requestId:string)=>Promise<void>;
  panel:(context:DeviceContext)=>Promise<DevicePanel>;
@@ -102,7 +104,7 @@ export class HomeScenesState {
  taskStates=new Map<string,{pending:boolean;sent?:boolean;error?:AppError}>();private taskTickets=new Map<string,Set<string>>();roomMessage?:string;
  readonly usage:SceneUsageState;
  constructor(private transport:SceneTransport,private changed:()=>void,private sessionError:(error:AppError)=>void){
-  this.usage=new SceneUsageState(transport.usage,changed);
+  this.usage=new SceneUsageState(transport.usage,changed,transport.consumables,sessionError);
  }
  get pending(){return [...this.taskStates.values()].some(s=>s.pending);}
  private resourcePaused=false;

@@ -1,0 +1,335 @@
+use super::*;
+use crate::home_scenes::usage::tests::{current, device, home, mock, specs};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+#[test]
+fn only_main() {
+    require_main("main").unwrap();
+    for name in [
+        "widget-host-1",
+        "camera-mini-1",
+        "monitor-1",
+        "component-library",
+        "",
+    ] {
+        assert!(require_main(name).is_err());
+    }
+}
+
+fn fixture() -> Value {
+    let services=[12,13].map(|i|json!({"iid":i,"description":if i==12 {"RO Filter Service"} else {"PP Filter Service"},
+    "comment":if i==12 {"RO滤芯"}else{"复合滤芯"},"type":"urn:miot-spec-v2:service:filter:1",
+    "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:filter-life-level:1","format":"uint8","access":["read","notify"],"unit":"percentage","value-range":[0,101,1]}]}));
+    json!({"type":"urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-c1200:1:0000D05A",
+    "services":services})
+}
+
+#[tokio::test]
+async fn current_house_only_and_unambiguous_filters() {
+    let raw = fixture();
+    let repo = specs(raw.clone()).await;
+    let d = device("xiaomi.waterpuri.c1200", raw["type"].as_str().unwrap());
+    let mut shared = d.clone();
+    shared.did = "shared".into();
+    shared.room_id = crate::models::SHARED_DEVICES_ROOM_ID.into();
+    let mut h = home();
+    h.shared = true;
+    let cloud = mock(|path, data| match path {
+        PATH => {
+            assert_eq!(
+                data,
+                json!({"home_id":42,"owner_id":123,"filter_ignore":true})
+            );
+            Ok(json!({"items":[{"consumes_data":[
+                {"did":"secret-device","model":"xiaomi.waterpuri.c1200","name":"canary","room_id":"wrong","details":[
+                    {"id":1,"description":"复合滤芯","value":"0","state":4,"update_time":1700000000,"extra_url":"canary"},
+                    {"id":2,"description":"RO滤芯","value":"101","prop":"canary","state":2}]},
+                {"did":"shared","model":"xiaomi.waterpuri.c1200","details":[{"id":3,"description":"主刷","value":"42"}]},
+                {"did":"other","model":"xiaomi.waterpuri.c1200","details":[{"id":1,"description":"尘袋","value":"42"}]}
+            ]}]}))
+        }
+        "/miotspec/prop/get" => {
+            assert_eq!(
+                data,
+                json!({"datasource":3,"params":[{"did":"secret-device","siid":12,"piid":1}]})
+            );
+            Ok(
+                json!([{"did":"wrong","siid":12,"piid":1,"code":0,"value":82},
+        {"did":"secret-device","siid":12,"piid":1,"code":0,"value":15,"updateTime":1700000000000_u64}]),
+            )
+        }
+        _ => panic!("unexpected path"),
+    });
+    let panels = Panels::new();
+    let r = load(
+        &cloud,
+        &h,
+        4,
+        &[d.clone(), d, shared.clone()],
+        &repo,
+        &panels,
+        current,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.items.len(), 2);
+    assert_eq!(r.items[0].kind, Kind::Ro);
+    let cached = r.items[0].reading.unwrap();
+    assert_eq!(cached.value, Some(15.));
+    assert!(cached.updated_at.is_none());
+    assert_eq!(r.items[1].reading.unwrap().status, Some(Status::Empty));
+    assert_eq!(r.items[1].reading.unwrap().value, Some(0.));
+    assert!(!serde_json::to_string(&r).unwrap().contains("canary"));
+    let never = mock(|_, _| panic!("virtual or individually shared"));
+    for household in [Home::shared_devices(), home()] {
+        assert!(load(
+            &never,
+            &household,
+            4,
+            std::slice::from_ref(&shared),
+            &repo,
+            &panels,
+            current
+        )
+        .await
+        .unwrap()
+        .items
+        .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn cached_chunks_and_stale_or_denied_batches() {
+    let raw = fixture();
+    let repo = specs(raw.clone()).await;
+    let devices: Vec<_> = (0..47)
+        .map(|i| {
+            let mut d = device("xiaomi.waterpuri.c1200", raw["type"].as_str().unwrap());
+            d.did = i.to_string();
+            d
+        })
+        .collect();
+    for error in [
+        "",
+        "permissionDenied",
+        "authExpired",
+        "rateLimited",
+        "clientWithdrawn",
+    ] {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let n = requests.clone();
+        let cloud = mock(move |path, data| {
+            if path == PATH {
+                return Ok(json!({"items":[]}));
+            }
+            assert_eq!(path, "/miotspec/prop/get");
+            assert_eq!(data["datasource"], 3);
+            let index = n.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                data["params"].as_array().unwrap().len(),
+                if index == 0 { 90 } else { 4 }
+            );
+            if !error.is_empty() {
+                return Err(AppError::new(error, "test", false));
+            }
+            Ok(json!([]))
+        });
+        let result = load(&cloud, &home(), 2, &devices, &repo, &Panels::new(), current).await;
+        if error.is_empty() {
+            let r = result.unwrap();
+            assert_eq!(r.items.len(), 94);
+            assert!(r.items.iter().all(|i| i.reading.is_none()));
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+        } else {
+            assert_eq!(result.err().unwrap().kind, error);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        }
+    }
+    let calls = AtomicUsize::new(0);
+    let stale = mock(|path, _| {
+        assert_eq!(path, PATH);
+        Ok(json!({"items":[]}))
+    });
+    assert!(
+        load(&stale, &home(), 2, &devices, &repo, &Panels::new(), || {
+            std::future::ready(if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(AppError::stale())
+            })
+        })
+        .await
+        .is_err()
+    );
+    let denied = mock(|path, _| {
+        assert_eq!(path, PATH);
+        Err(AppError::auth())
+    });
+    assert_eq!(
+        load(
+            &denied,
+            &home(),
+            2,
+            &devices,
+            &repo,
+            &Panels::new(),
+            current
+        )
+        .await
+        .err()
+        .unwrap()
+        .kind,
+        "authExpired"
+    );
+    let never = mock(|_, _| panic!("no virtual home reads"));
+    assert!(load(
+        &never,
+        &Home::shared_devices(),
+        2,
+        &devices,
+        &repo,
+        &Panels::new(),
+        current
+    )
+    .await
+    .unwrap()
+    .items
+    .is_empty());
+}
+
+fn property(iid: u32, name: &str, unit: &str) -> Value {
+    json!({"iid":iid,"format":"uint8","type":format!("urn:miot-spec-v2:property:{name}:1"),"access":["read"],"unit":unit,"value-range":[0,100,1]})
+}
+fn service(iid: u32, name: &str, description: &str, properties: Vec<Value>) -> Value {
+    json!({"iid":iid,"type":format!("urn:miot-spec-v2:service:{name}:1"),"description":description,"properties":properties})
+}
+#[test]
+fn physical_slots_enums_and_previous_readings() {
+    let typ = "urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-d102gl:1";
+    let d = device("xiaomi.vacuum.d102gl", typ);
+    let raw = json!({"type":typ,"services":[
+       service(3,"battery","Battery",vec![property(1,"battery-level","percentage")]),
+       service(12,"brush-cleaner","Main Cleaning Brush",vec![property(1,"brush-life-level","percentage"),property(2,"brush-left-time","hours")]),
+       service(13,"brush-cleaner","Side Cleaning Brush",vec![property(1,"brush-life-level","percentage")]),
+       service(14,"filter","Filter",vec![property(1,"filter-left-time","days")])
+    ]});
+    let mut panel = spec::parse_panel(&d, &raw).unwrap();
+    spec::apply_reads(
+        &mut panel,
+        &[
+            json!({"did":d.did,"siid":12,"piid":1,"code":0,"value":8}),
+            json!({"did":d.did,"siid":13,"piid":1,"code":0,"value":101}),
+            json!({"did":d.did,"siid":14,"piid":1,"code":0,"value":0}),
+        ],
+    );
+    let slots = compile(&d, &panel, Some(&raw), Some(1700000000));
+    assert_eq!(
+        slots.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [Kind::MainBrush, Kind::SideBrush, Kind::Filter]
+    );
+    assert_eq!(slots[0].reading.unwrap().source, Source::Previous);
+    assert_eq!(slots[0].fields.len(), 2);
+    assert!(slots[1].reading.is_none());
+    assert_eq!(slots[2].reading.unwrap().unit, Unit::Days);
+    assert_eq!(slots[2].reading.unwrap().value, Some(0.));
+    let mut other = d.clone();
+    other.model = "roborock.vacuum.fixture".into();
+    panel.model = other.model.clone();
+    assert!(compile(&other, &panel, Some(&raw), None).is_empty());
+
+    for low in [0, 1] {
+        let typ = "urn:miot-spec-v2:device:smoke-sensor:0000A023:xiaomi-yg2:1:0000D020";
+        let d = device("xiaomi.sensor_smoke.yg2", typ);
+        let state = json!({"iid":1132,"type":"urn:miot-spec-v2:property:battery-state:1","format":"uint8","access":["read"],
+      "value-list":[{"value":low,"description":"Low"},{"value":1-low,"description":"Fully"}]});
+        let mut service = service(6, "single-use-battery", "", vec![state]);
+        service["comment"] = json!("干电池/纽扣电池");
+        let raw = json!({"type":typ,"services":[service]});
+        let mut panel = spec::parse_panel(&d, &raw).unwrap();
+        spec::apply_reads(
+            &mut panel,
+            &[json!({"did":d.did,"siid":6,"piid":1132,"code":0,"value":low})],
+        );
+        let r = compile(&d, &panel, Some(&raw), None)[0].reading.unwrap();
+        assert_eq!(r.status, Some(Status::Low));
+        assert!(r.value.is_none());
+    }
+}
+
+#[test]
+fn battery_conflicts_and_mirrored_cleaner_services() {
+    let t = "urn:miot-spec-v2:device:remote-control:0000A021:test-switch:1";
+    let d = device("test.remote.switch", t);
+    let mut raw = json!({"type":t,"services":[service(4,"single-use-battery","Single Use Battery",vec![property(1003,"battery-level","percentage")])]});
+    let panel = spec::parse_panel(&d, &raw).unwrap();
+    raw["services"][0]["comment"] = json!("充电电池");
+    assert!(compile(&d, &panel, Some(&raw), None).is_empty());
+    raw["services"][0]["comment"] = json!("干电池/纽扣电池");
+    assert_eq!(compile(&d, &panel, Some(&raw), None)[0].kind, Kind::Battery);
+    let t = "urn:miot-spec-v2:device:vacuum:0000A006:test-cleaner:1";
+    let d = device("test.vacuum.cleaner", t);
+    let mut vendor = property(10, "main-brush-life", "percentage");
+    vendor["comment"] = json!("主刷剩余寿命百分比");
+    let mut raw = json!({"type":t,"services":[service(7,"sweep","Sweep",vec![vendor]),service(16,"brush-cleaner","Main Brush",vec![property(2,"brush-life-level","percentage")])]});
+    for _ in 0..2 {
+        let panel = spec::parse_panel(&d, &raw).unwrap();
+        let slots = compile(&d, &panel, Some(&raw), None);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].fields[0].0.siid, 16);
+        raw["services"].as_array_mut().unwrap().reverse();
+    }
+}
+
+#[test]
+fn only_use_verified_duration_corrections() {
+    let typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-s1200g:1:0000D05A";
+    let d = device("xiaomi.waterpuri.s1200g", typ);
+    let mut duration = property(2, "filter-left-time", "hours");
+    duration["format"] = json!("uint16");
+    let mut missing = duration.clone();
+    missing.as_object_mut().unwrap().remove("unit");
+    let raw = json!({"type":typ,"services":[
+        service(3,"filter","Filter",vec![missing.clone()]),
+        service(5,"filter","Filter",vec![duration]),
+        service(8,"filter","Filter",vec![missing])
+    ]});
+    let panel = spec::parse_panel(&d, &raw).unwrap();
+    let slots = compile(&d, &panel, Some(&raw), None);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].fields[0].0.siid, 3);
+    assert_eq!(slots[0].fields[0].1, Unit::Days);
+}
+
+#[test]
+fn household_status_does_not_assign_ambiguous_values_or_create_battery_support() {
+    let mut slots: Vec<_> = [Kind::Ro, Kind::Composite]
+        .into_iter()
+        .map(|kind| Slot {
+            kind,
+            fields: vec![],
+            reading: None,
+        })
+        .collect();
+    let reported = Reading {
+        value: Some(5.),
+        unit: Unit::Percent,
+        status: Some(Status::Enough),
+        source: Source::Reported,
+        updated_at: Some(1700000000),
+    };
+    apply_household(
+        &mut slots,
+        &[
+            (Kind::Filter, Some(reported)),
+            (Kind::Battery, Some(reported)),
+        ],
+    );
+    assert_eq!(slots.len(), 2);
+    assert!(slots.iter().all(|s| s.reading.is_none()));
+    apply_household(&mut slots, &[(Kind::Ro, Some(reported))]);
+    assert_eq!(slots[0].reading.unwrap().status, Some(Status::Enough));
+    assert!(slots[1].reading.is_none());
+}

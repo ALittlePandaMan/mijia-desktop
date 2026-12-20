@@ -20,6 +20,18 @@ try {
     if(params.has('usage'))snapshot.devices.push({
       did:'usage-fixture',name:'统计设备',model:'fixture.plug.test',roomId:'empty-room',roomName:'客厅',online:true,
     });
+    const supplies=Array.from({length:Number(params.get('supplies'))},(_,i)=>{
+      const [kind,label,name,value]=[
+        ['mainBrush','主刷','扫地机器人 X20',0],['composite','1 号复合滤芯','净水器 1000G Pro',6],
+        ['battery','电池','门窗传感器',9],['filter','净化滤芯','空气净化器 5',14],
+        ['battery','电池','水浸传感器',27],['sideBrush','边刷','扫地机器人 X20',32],
+      ][i%6];
+      const did='supply-'+i;
+      snapshot.devices.push({did,name,model:'fixture.supply.'+i,roomId:i%2?'unknown':'empty-room',roomName:'外部房间',online:false});
+      const reading={value:i<6?value:33+i%67,unit:i===7?'days':'percent',status:null,
+        source:i===2?'previous':'reported',updatedAt:1700000000};
+      return {did,label,kind,reading:params.has('missing')?null:reading};
+    });
     if (params.has('refresh-failure')) snapshot.devices.push({
       did:'light',name:'测试灯',model:'yeelink.light.wyra01',roomId:'empty-room',roomName:'客厅',online:true,
     });
@@ -48,6 +60,10 @@ try {
       unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
+        if(command==='home_scene_consumables'){
+          if(args.homeId!==snapshot.homeId||args.generation!==snapshot.generation)throw Error('Wrong supply scope');
+          return {...args,items:supplies,incomplete:params.has('missing')};
+        }
         if(command==='home_scene_usage'){
           if(args.homeId!==snapshot.homeId||args.generation!==snapshot.generation)throw Error('Wrong scope');
           const now=new Date(),dates=Array.from({length:8},(_,i)=>{
@@ -279,6 +295,57 @@ try {
     await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
     check('Scene return uses cached data',await browser.evaluate('checkReleaseCalls.filter(c=>c==="home_scene_usage").length===1'));
   }
+  const showSupplies=async query=>{
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&'+query});
+    await until(browser,`location.search.endsWith("${query}") && !!document.querySelector('.room-tabs [data-room-id="@scenes"]')`);
+    check('No background consumable reads '+query,await browser.evaluate('!checkReleaseCalls.includes("home_scene_consumables")'));
+    await browser.evaluate(`document.querySelector('[data-room-id="@scenes"]').click()`);
+    await until(browser,'!!document.querySelector(".supplies-row")');
+  };
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:1280,height:920,deviceScaleFactor:1,mobile:false});
+  await showSupplies('usage=both&supplies=100');
+  await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
+  const supplyCheck=async(name,expr)=>check(name,await browser.evaluate(`(()=>{
+    const find=s=>document.querySelector('.scene-supplies '+s),rows=()=>[...document.querySelectorAll('.supplies-row')];
+    const search=text=>{const input=find('input');input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));};
+    ${expr}
+  })()`));
+  await supplyCheck('Scoped labels, freshness and zero',`
+    const text=document.querySelector('.scene-supplies').innerText;
+    return rows().length===6 && find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%'&&
+      !text.includes('外部房间')&&['未分配','客厅','云端上报','上次读取'].every(t=>text.includes(t));`);
+  await capture('supplies');
+  await supplyCheck('Pagination and sort',`
+    find('.supplies-next').click();
+    if(find('.supplies-page').innerText!=='2 / 17')return false;
+    find('.supplies-sort').click();
+    return find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='99%';`);
+  await supplyCheck('Attention and model search',`
+    find('[data-tab=attention]').click();
+    if(rows().length!==4)return false;
+    find('[data-tab=all]').click();
+    search('FIXTURE.SUPPLY.7');
+    return find('.supplies-count').textContent==='11'&&rows().length===6 && rows().some(r=>r.innerText.includes('未分配'));`);
+  await supplyCheck('Original units have no progress bar',`
+    find('[data-tab=filter]').click();
+    if(!find('.supplies-next').disabled)find('.supplies-next').click();
+    const last=rows().at(-1);
+    return last.innerText.includes('40天')&&!last.querySelector('.supplies-track');`);
+  await supplyCheck('Room menu',`search('');find('[data-tab=all]').click();find('.supplies-room').click();return !!document.querySelector('.dropdown-item');`);
+  await browser.evaluate(`document.querySelector('.dropdown-item[value="empty-room"]').click()`);
+  await supplyCheck('Room filter uses only the current directory',`
+    return rows().every(r=>r.innerText.includes('客厅')) && find('.supplies-count').textContent==='50'&&
+      checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
+  await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
+  await capture('supplies-dark');
+  await resize(390);
+  await showSupplies('usage=none&supplies=1&missing');
+  await supplyCheck('Single missing reading without chart or link',`
+    const card=find('.supplies-card');
+    return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&
+      find('.supplies-value').textContent==='—'&&!find('.supplies-row :is(a,button,.supplies-track)')&&
+      card.scrollWidth<=card.clientWidth+1 && card.getBoundingClientRect().right<=innerWidth;`);
+  await capture('supplies-single');
 } finally {
   browser.close();
   await writeFile(process.argv[2], JSON.stringify({ checks, mockOnly: true }, null, 2));

@@ -9,11 +9,12 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 
 pub mod usage;
+pub mod consumables;
 
 pub const LIST_PATH: &str = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList";
 pub const RUN_PATH: &str = "/appgateway/miot/appsceneservice/AppSceneService/NewRunScene";
 pub fn is_path(path: &str) -> bool {
-    matches!(path, LIST_PATH | RUN_PATH | usage::MODULES_PATH | usage::ENERGY_PATH)
+    matches!(path, LIST_PATH | RUN_PATH | usage::MODULES_PATH | usage::ENERGY_PATH | consumables::PATH)
 }
 
 #[derive(Clone, Debug, Serialize)]

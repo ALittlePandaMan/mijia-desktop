@@ -1,3 +1,6 @@
+import {normalizeError} from './logic';
+import type {AppError} from './types';
+import type {ConsumablesReport,ConsumablesRead} from './scene-consumables';
 import {dateKey} from './history';
 import {SHARED_DEVICES_HOME_ID,SHARED_DEVICES_ROOM_ID,type HomeSnapshot} from './types';
 
@@ -33,19 +36,24 @@ function unchanged(a:UsageSeries|null,b:UsageSeries|null) {
 // ordinary status changes, sorting cards or switching rooms don't expire data.
 export class SceneUsageState {
   report?:SceneUsageReport;
+  consumables?:ConsumablesReport;
   private context?:{homeId:string;generation:number;members:string};
   private mounted?:()=>boolean;
   private paused=false;
   private expires=0;
   private pending=false;
+  private suppliesPending=false;
   private timer?:ReturnType<typeof setTimeout>;
 
-  constructor(private read:UsageRead, private changed:()=>void) {}
+  constructor(private read:UsageRead, private changed:()=>void, private readConsumables?:ConsumablesRead,
+    private sessionError?:(error:AppError)=>void) {}
 
   reset() {
     this.hide();
     this.context=undefined;
     this.report=undefined;
+    this.consumables=undefined;
+    this.suppliesPending=false;
     this.expires=0;
     this.pending=false;
   }
@@ -95,6 +103,30 @@ export class SceneUsageState {
       this.report=empty();
       this.changed();
     }
+    // Publish each result independently. The usage chart can take several
+    // seconds to aggregate, and must not hold up the consumables list.
+    if(this.readConsumables && !this.suppliesPending) {
+      this.suppliesPending=true;
+      const prior=this.consumables;
+      const blank=():ConsumablesReport=>({homeId,generation,incomplete:true,
+        items:prior?.items.map(item=>({...item,reading:null}))??[]});
+      void (async()=>{
+        try {
+          const next=await this.readConsumables!(homeId,generation);
+          if(this.context!==context)return;
+          this.consumables=next?.homeId===homeId && next.generation===generation &&
+            Array.isArray(next.items) && (!next.incomplete || next.items.length>0) ? next : blank();
+        }catch(error){
+          if(this.context!==context)return;
+          this.consumables=blank();
+          const e=normalizeError(error);
+          if(e.kind==='authExpired')this.sessionError?.(e);
+        }finally{
+          if(this.context===context)this.suppliesPending=false;
+        }
+        if(this.context===context && this.mounted?.()&&!this.paused)this.changed();
+      })();
+    }
     const previous=this.report;
     void (async()=>{
       try {
@@ -105,8 +137,12 @@ export class SceneUsageState {
         } else {
           this.report=next.incomplete ? {...next,energy:next.energy??missing(this.report?.energy),water:next.water??missing(this.report?.water)} : next;
         }
-      } catch {
-        if(this.context===context)this.report=empty();
+      } catch(error) {
+        if(this.context===context){
+          this.report=empty();
+          const e=normalizeError(error);
+          if(e.kind==='authExpired')this.sessionError?.(e);
+        }
       } finally {
         if(this.context===context) {
           this.pending=false;

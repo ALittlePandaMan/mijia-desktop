@@ -84,6 +84,21 @@ describe('scene usage',()=>{
     expect(changed).toHaveBeenCalledTimes(1);
     state.reset();
   });
+  it('retains confirmed supply slots without obsolete values and hands off expired usage sessions',async()=>{
+    const failure={kind:'authExpired',message:'expired',retryable:false};
+    const error=vi.fn(), usage=vi.fn<UsageRead>().mockResolvedValueOnce(fixture()).mockRejectedValueOnce(failure);
+    const supplies=vi.fn().mockResolvedValueOnce({homeId:'h',generation:1,incomplete:false,
+      items:[{did:'one',label:'滤芯',kind:'filter',reading:{value:0,unit:'percent',source:'reported'}}]})
+      .mockRejectedValueOnce(Error('offline'));
+    const state=new SceneUsageState(usage,vi.fn(),supplies,error);
+    state.connect(home);state.show(active);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.consumables?.items[0].reading?.value).toBe(0);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(state.consumables?.items[0]).toMatchObject({label:'滤芯',reading:null});
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({kind:'authExpired'}));
+    state.reset();
+  });
   it('expires at local midnight and keeps confirmed cards blank after failed reads',async()=>{
     vi.setSystemTime(new Date(2026,11,31,23,59,58));
     const read=vi.fn<UsageRead>().mockResolvedValueOnce(fixture()).mockRejectedValueOnce(Error('offline'))

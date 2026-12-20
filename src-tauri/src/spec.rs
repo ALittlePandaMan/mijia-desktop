@@ -38,14 +38,33 @@ impl SpecRepository {
         }
         self.metadata.get(Key::Instance(typ.to_owned())).await
     }
-    /// Feedback must never fetch a description or poll the device on selection.
-    #[cfg(feature = "desktop")]
-    pub(crate) async fn feedback_spec(&self, device: &Device) -> Option<Arc<Value>> {
+    async fn registry_type(&self, body: Arc<Value>, model: &str) -> Result<Option<String>> {
+        let mut cached = self.models.lock().await;
+        if cached
+            .as_ref()
+            .is_none_or(|(source, _)| !Arc::ptr_eq(source, &body))
+        {
+            let models = released_models(&body)?;
+            *cached = Some((
+                body,
+                Arc::new(
+                    models
+                        .into_iter()
+                        .map(|(model, (_, typ))| (model, typ))
+                        .collect(),
+                ),
+            ));
+        }
+        Ok(cached.as_ref().and_then(|(_, models)| models.get(model).cloned()))
+    }
+
+    /// Cache-only metadata for passive dashboards and feedback. Never downloads a spec.
+    pub(crate) async fn cached_instance(&self, device: &Device) -> Option<Arc<Value>> {
         let typ = match &device.spec_type {
             Some(typ) => typ.clone(),
             None => {
                 let registry = self.metadata.peek(&Key::Registry).await?;
-                released_models(&registry).ok()?.remove(&device.model)?.1
+                self.registry_type(registry, &device.model).await.ok()??
             }
         };
         self.metadata.peek(&Key::Instance(typ)).await
@@ -60,25 +79,7 @@ impl SpecRepository {
             Some(typ.clone())
         } else {
             let body = self.metadata.get(Key::Registry).await?;
-            let mut cached = self.models.lock().await;
-            if cached
-                .as_ref()
-                .is_none_or(|(source, _)| !Arc::ptr_eq(source, &body))
-            {
-                let models = released_models(&body)?;
-                *cached = Some((
-                    body,
-                    Arc::new(
-                        models
-                            .into_iter()
-                            .map(|(model, (_, typ))| (model, typ))
-                            .collect(),
-                    ),
-                ));
-            }
-            cached
-                .as_ref()
-                .and_then(|(_, models)| models.get(&device.model).cloned())
+            self.registry_type(body, &device.model).await?
         };
         let Some(typ) = typ else {
             return Ok(unsupported(

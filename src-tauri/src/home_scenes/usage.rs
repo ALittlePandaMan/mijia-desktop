@@ -91,10 +91,20 @@ impl Calendar {
         let mut days = [None; 15];
         let mut seen = [false; 15];
         for row in rows {
-            let date = if household && !row["date"].is_null() {
+            let marker = household
+                .then(|| match &row["is_today"] {
+                    Value::Bool(v) => Some(*v),
+                    n if n == 1 => Some(true),
+                    n if n == 0 => Some(false),
+                    _ => None,
+                })
+                .flatten();
+            let date = if household && !row["date"].is_null() && row["date"] != "" {
                 row["date"]
                     .as_str()
                     .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            } else if marker == Some(true) && (row["time"].is_null() || row["time"] == 0) {
+                Some(self.today)
             } else {
                 row["time"]
                     .as_i64()
@@ -102,6 +112,9 @@ impl Calendar {
                     .map(|t| t.date_naive())
             };
             let Some(date) = date else { continue };
+            if marker.is_some_and(|flag| flag != (date == self.today)) {
+                continue;
+            }
             let offset = (self.today - date).num_days();
             if !(0..15).contains(&offset) {
                 continue;
@@ -127,12 +140,22 @@ impl Calendar {
         days
     }
     fn household(&self, data: &Value) -> Option<Series> {
-        let rows = data["daily_data"].as_array()?;
+        let rows = data["daily_data"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let days = self.read(rows, true, 1.);
-        if days[7..].iter().all(Option::is_none) {
+        let mut series = Series::new(days, Source::Household);
+        // A summary can be available before the daily buckets are complete.
+        // It belongs to the household and must never fill a missing day.
+        series.average = series.average.or_else(|| {
+            data["summary"]["daily_avg"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.)
+        });
+        if series.average.is_none() && days[7..].iter().all(Option::is_none) {
             return None;
         }
-        let mut series = Series::new(days, Source::Household);
         // The home endpoint normally only includes the visible week. Its
         // change_rate is already a percentage, not a fractional multiplier.
         if series.average.is_some() && days[..7].iter().all(Option::is_none) {
@@ -144,7 +167,7 @@ impl Calendar {
     }
 }
 
-fn eligible(d: &Device) -> bool {
+pub(crate) fn eligible(d: &Device) -> bool {
     !d.did.is_empty()
         && !d.is_individually_shared()
         && d.group_members.is_none()
@@ -241,6 +264,11 @@ fn appliance(model: &str) -> Option<Appliance> {
         prefix: "prop.",
     };
     Some(match model {
+        "chunmi.waterpuri.600f4" | "xiaomi.waterpuri.400f4" | "xiaomi.waterpuri.800f4" => {
+            inlet(10, 3)
+        }
+        "xiaomi.waterpuri.cmfk1" => inlet(16, 3),
+        "xiaomi.waterpuri.q1000" => inlet(8, 3),
         "honyar.waterpuri.001" => inlet(8, 11),
         "xiaomi.waterpuri.c1200" | "xiaomi.waterpuri.q1200" | "xiaomi.waterpuri.cmn800" => {
             inlet(8, 3)
@@ -279,6 +307,43 @@ fn appliance(model: &str) -> Option<Appliance> {
 enum Metric {
     Electricity,
     Water,
+}
+
+// Nine published water-use-details records omit the unit. The property comment
+// and the standard plugin's inlet statistics both identify millilitres.
+fn verified_unitless_inlet(d: &Device, siid: u32, piid: u32) -> bool {
+    let Some(suffix) = d
+        .spec_type
+        .as_deref()
+        .and_then(|t| t.strip_prefix("urn:miot-spec-v2:device:water-purifier:0000A013:"))
+    else {
+        return false;
+    };
+    matches!(
+        (d.model.as_str(), suffix, siid, piid),
+        (
+            "chunmi.waterpuri.600f4",
+            "chunmi-600f4:1" | "chunmi-600f4:2",
+            10,
+            3
+        ) | (
+            "xiaomi.waterpuri.400f4",
+            "xiaomi-400f4:1" | "xiaomi-400f4:2",
+            10,
+            3
+        ) | (
+            "xiaomi.waterpuri.800f4",
+            "xiaomi-800f4:1" | "xiaomi-800f4:2",
+            10,
+            3
+        ) | ("xiaomi.waterpuri.cmfk1", "xiaomi-cmfk1:1:0000D05A", 16, 3)
+            | (
+                "xiaomi.waterpuri.q1000",
+                "xiaomi-q1000:1" | "xiaomi-q1000:2",
+                8,
+                3
+            )
+    )
 }
 
 impl Appliance {
@@ -328,7 +393,10 @@ impl Appliance {
             .find(|p| p.piid == piid && p.name == name)?;
         if !energy::meter::valid(panel, s, p)
             || p.format != format
-            || p.unit.as_deref() != Some(unit)
+            || (p.unit.as_deref() != Some(unit)
+                && !(p.unit.is_none()
+                    && unit == "mL"
+                    && verified_unitless_inlet(d, s.siid, p.piid)))
         {
             return None;
         }
@@ -346,7 +414,7 @@ fn enabled(data: &Value) -> bool {
     })
 }
 
-fn halt(error: &AppError) -> bool {
+pub(super) fn halt(error: &AppError) -> bool {
     cloud_backoff::limited(error)
         || matches!(error.kind.as_str(), "authExpired" | "permissionDenied")
 }
@@ -422,7 +490,8 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
         .iter()
         .filter(|d| eligible(d) && seen.insert(d.control_did()))
         .collect();
-    if home.virtual_shared || home.is_shared_devices() || members.is_empty() {
+    if home.virtual_shared || home.id == crate::models::SHARED_DEVICES_HOME_ID || members.is_empty()
+    {
         return Ok(report);
     }
     let mut confirmed = false;
@@ -453,6 +522,9 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
                     {
                         Ok(data) => report.energy = cal.household(&data),
                         Err(e) => {
+                            if e.kind == "authExpired" {
+                                return Err(e);
+                            }
                             stopped = halt(&e);
                             report.incomplete = true;
                         }
@@ -461,6 +533,9 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
                 Ok(data) if data["modules"].is_array() && data["scenes_status"].is_array() => {}
                 Ok(_) => report.incomplete = true,
                 Err(e) => {
+                    if e.kind == "authExpired" {
+                        return Err(e);
+                    }
                     stopped = halt(&e);
                     report.incomplete = true;
                 }
@@ -480,7 +555,19 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
             continue;
         }
         check().await?;
-        let panel = match tokio::time::timeout_at(deadline, specs.panel(d)).await {
+        let panel = match tokio::time::timeout_at(deadline, async {
+            if stopped {
+                let raw = specs
+                    .cached_instance(d)
+                    .await
+                    .ok_or_else(AppError::protocol)?;
+                crate::spec::parse_panel(d, &raw)
+            } else {
+                specs.panel(d).await
+            }
+        })
+        .await
+        {
             Ok(Ok(panel)) => panel,
             _ => {
                 report.incomplete = true;
@@ -538,6 +625,9 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
                 Some(Ok(Ok(days))) => days,
                 other => {
                     if let Some(Ok(Err(e))) = other {
+                        if e.kind == "authExpired" {
+                            return Err(e);
+                        }
                         stopped |= halt(&e);
                     } else {
                         stopped = true;
@@ -565,4 +655,4 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

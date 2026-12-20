@@ -9,13 +9,15 @@ use std::sync::{
     Arc,
 };
 
-fn home() -> Home {
+pub(in crate::home_scenes) fn home() -> Home {
     serde_json::from_value(
         json!({"id":"42","name":"home","rooms":[],"shared":false,"ownerId":"123"}),
     )
     .unwrap()
 }
-fn mock(f: impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static) -> Cloud {
+pub(in crate::home_scenes) fn mock(
+    f: impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static,
+) -> Cloud {
     Cloud::new(Credentials {
         user_id: "0".into(),
         security: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
@@ -31,10 +33,10 @@ fn mock(f: impl Fn(&str, Value) -> Result<Value> + Send + Sync + 'static) -> Clo
 fn modules() -> Value {
     json!({"scenes_status":[{"module":"energy_scene","switch":1}],"modules":[{"name":"energy","status":true}]})
 }
-fn device(model: &str, urn: &str) -> Device {
+pub(in crate::home_scenes) fn device(model: &str, urn: &str) -> Device {
     serde_json::from_value(json!({"did":"secret-device","model":model,"name":"private-name","roomId":"room","roomName":"test","online":false,"specType":urn})).unwrap()
 }
-async fn specs(raw: Value) -> SpecRepository {
+pub(in crate::home_scenes) async fn specs(raw: Value) -> SpecRepository {
     let key = Key::Instance(raw["type"].as_str().unwrap().into());
     SpecRepository::from_test_metadata(MetadataCache::fixture(key, raw).await)
 }
@@ -52,7 +54,7 @@ async fn outlet_fixture() -> (Device, SpecRepository) {
         specs(raw.clone()).await,
     )
 }
-fn current() -> std::future::Ready<Result<()>> {
+pub(in crate::home_scenes) fn current() -> std::future::Ready<Result<()>> {
     std::future::ready(Ok(()))
 }
 
@@ -247,9 +249,12 @@ async fn refusals_stop_reads_and_keep_verified_empty_card() {
             assert_eq!(path, MODULES_PATH);
             Err(AppError::new(error, "test", false))
         });
-        let r = load(&cloud, &home(), 1, std::slice::from_ref(&d), &repo, current)
-            .await
-            .unwrap();
+        let result = load(&cloud, &home(), 1, std::slice::from_ref(&d), &repo, current).await;
+        if error == "authExpired" {
+            assert_eq!(result.err().unwrap().kind, error);
+            continue;
+        }
+        let r = result.unwrap();
         assert!(r.incomplete);
         assert_eq!(r.energy.unwrap().values, vec![None; 8]);
     }
@@ -314,4 +319,68 @@ fn calendar_gaps_conflicts_and_week_comparison() {
     assert!(!enabled(
         &json!({"modules":[{"name":"energy","status":false}],"scenes_status":[{"module":"energy_scene","switch":1}]})
     ));
+}
+
+#[test]
+fn only_nine_unitless_inlet_variants() {
+    for (model, base, versions, siid) in [
+        ("chunmi.waterpuri.600f4", "chunmi-600f4", vec!["1", "2"], 10),
+        ("xiaomi.waterpuri.400f4", "xiaomi-400f4", vec!["1", "2"], 10),
+        ("xiaomi.waterpuri.800f4", "xiaomi-800f4", vec!["1", "2"], 10),
+        (
+            "xiaomi.waterpuri.cmfk1",
+            "xiaomi-cmfk1",
+            vec!["1:0000D05A"],
+            16,
+        ),
+        ("xiaomi.waterpuri.q1000", "xiaomi-q1000", vec!["1", "2"], 8),
+    ] {
+        for version in versions {
+            let typ = format!("urn:miot-spec-v2:device:water-purifier:0000A013:{base}:{version}");
+            let mut d = device(model, &typ);
+            let raw = json!({"type":typ,"services":[{"iid":siid,"type":"urn:miot-spec-v2:service:water-use-details:1",
+            "properties":[{"iid":3,"type":"urn:miot-spec-v2:property:tap-water-usage:1","format":"uint32","access":["read","notify"]}]}]});
+            let mut panel = crate::spec::parse_panel(&d, &raw).unwrap();
+            let profile = appliance(model).unwrap();
+            assert_eq!(
+                profile.binding(&d, &panel, Metric::Water),
+                Some((format!("{siid}.3"), 1000.))
+            );
+            assert!(!verified_unitless_inlet(&d, siid, 4));
+            assert!(!verified_unitless_inlet(&d, siid + 1, 3));
+            for unit in ["", "none", "L"] {
+                panel.services[0].properties[0].unit = Some(unit.into());
+                assert!(profile.binding(&d, &panel, Metric::Water).is_none());
+            }
+            panel.services[0].properties[0].unit = None;
+            d.spec_type = Some(format!("{typ}:unknown"));
+            panel.spec_type = d.spec_type.clone();
+            assert!(profile.binding(&d, &panel, Metric::Water).is_none());
+            d.spec_type = Some(typ);
+            d.model = "other.waterpuri.test".into();
+            assert!(!verified_unitless_inlet(&d, siid, 3));
+        }
+    }
+}
+
+#[test]
+fn home_summary_is_independent_of_daily_buckets() {
+    let cal = Calendar::new(Local::now().date_naive()).unwrap();
+    let data = json!({"summary":{"daily_avg":0,"change_rate":-100},"daily_data":[
+        {"date":"","time":crate::models::epoch_secs(),"is_today":true,"total_consumption":3.5},
+        {"date":(cal.today-Days::new(1)).to_string(),"is_today":true,"total_consumption":8}
+    ]});
+    let s = cal.household(&data).unwrap();
+    assert_eq!(s.average, Some(0.));
+    assert_eq!(s.change_rate, Some(-100.));
+    assert_eq!(s.values[7], Some(3.5));
+    assert_eq!(s.values[6], None);
+    let s = cal
+        .household(&json!({"summary":{"daily_avg":1.25}}))
+        .unwrap();
+    assert!(s.values.iter().all(Option::is_none));
+    assert_eq!(s.average, Some(1.25));
+    assert!(cal
+        .household(&json!({"summary":{"daily_avg":-1}}))
+        .is_none());
 }

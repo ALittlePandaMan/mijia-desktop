@@ -488,20 +488,8 @@ impl Cloud {
         permit.finish(self.send_once(method, path, data, model, camera).await)
     }
 
-    async fn send_once(
-        &self,
-        method: Method,
-        path: &str,
-        data: Option<Value>,
-        model: Option<&str>,
-        camera: bool,
-    ) -> Result<Value> {
-        crate::mcp_core::metrics::cloud(path);
-        #[cfg(test)]
-        if let Some(request) = &self.test_request {
-            return request(path, data);
-        }
-        let host = if self.credentials.service_id == "mijia" {
+    fn api_host(sid: &str, region: &str, path: &str) -> String {
+        if sid == "mijia" {
             if crate::dispenser::is_rpc_path(path)
                 || crate::home_scenes::is_path(path)
                 || crate::router::is_gateway_path(path)
@@ -538,11 +526,27 @@ impl Cloud {
             } else {
                 "core.api.mijia.tech".to_owned()
             }
-        } else if self.credentials.region == "cn" {
+        } else if region == "cn" {
             "api.io.mi.com".to_owned()
         } else {
-            format!("{}.api.io.mi.com", self.credentials.region)
-        };
+            format!("{}.api.io.mi.com", region)
+        }
+    }
+
+    async fn send_once(
+        &self,
+        method: Method,
+        path: &str,
+        data: Option<Value>,
+        model: Option<&str>,
+        camera: bool,
+    ) -> Result<Value> {
+        crate::mcp_core::metrics::cloud(path);
+        #[cfg(test)]
+        if let Some(request) = &self.test_request {
+            return request(path, data);
+        }
+        let host = Self::api_host(&self.credentials.service_id, &self.credentials.region, path);
         let host = if camera {
             if self.credentials.service_id == "mijia" {
                 "app.business.smartcamera.api.mijia.tech".to_owned()
@@ -2066,6 +2070,17 @@ fn parse_split_route(raw: &Value) -> (Option<SplitRoute>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_routes_follow_the_sid_and_region() {
+        let path = crate::home_scenes::consumables::PATH;
+        assert_eq!(Cloud::api_host("mijia", "cn", path), "api.mijia.tech");
+        assert_eq!(Cloud::api_host("mijia", "cn", "/miotspec/prop/get"), "core.api.mijia.tech");
+        for route in [path, "/miotspec/prop/get"] {
+            assert_eq!(Cloud::api_host("xiaomiio", "de", route), "de.api.io.mi.com");
+            assert_eq!(Cloud::api_host("xiaomiio", "cn", route), "api.io.mi.com");
+        }
+    }
 
     #[test]
     fn camera_inventory_exports_resolved_firmware_eligibility_only() {

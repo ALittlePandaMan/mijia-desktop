@@ -258,7 +258,7 @@ export class App {
       }
     });
 
-    this.scenes = new HomeScenesState({usage:this.transport.homeSceneUsage,list:this.transport.homeScenes,run:this.transport.runHomeScene,panel:this.transport.devicePanel,history:this.transport.sensorHistory,write:(device,intent)=>this.writeSceneDevice(device,intent),refresh:()=>this.refreshVisibleState()},()=>this.updateHomeScenes(),error=>this.handleSessionError(error));
+    this.scenes = new HomeScenesState({usage:this.transport.homeSceneUsage,consumables:this.transport.homeSceneConsumables,list:this.transport.homeScenes,run:this.transport.runHomeScene,panel:this.transport.devicePanel,history:this.transport.sensorHistory,write:(device,intent)=>this.writeSceneDevice(device,intent),refresh:()=>this.refreshVisibleState()},()=>this.updateHomeScenes(),error=>this.handleSessionError(error));
   }
 
   private templateCards?:CardPresentationState;
@@ -2250,7 +2250,7 @@ export class App {
       !rooms.hasAttribute('data-tab-gesture')&&!hasOpenDropdown()&&!document.fullscreenElement&&
       !document.querySelector('[aria-modal="true"],dialog[open]');
     bindHorizontalSwipe(main,target=>{
-      if(!idle()||target.closest('.home-topbar,.room-tabs,.scene-usage-plot')||
+      if(!idle()||target.closest('.home-topbar,.room-tabs,.scene-usage-plot,.supplies-toolbar')||
         (target!==main&&!target.closest('.home-content')))return;
       const current=rooms.querySelector<HTMLElement>('.room-tab.active');
       if(!current)return;

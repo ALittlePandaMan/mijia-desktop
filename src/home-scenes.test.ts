@@ -5,7 +5,7 @@ const device=(did:string,category:string,extra:Partial<Device>={}):Device=>({did
 const card=(did:string,extra:Partial<HomeCardEntry>={}):HomeCardEntry=>({did,kind:'power',selected:false,enabled:true,reason:null,visible:true,highlight:false,binding:{siid:2,piid:1},action:'on',cardType:1,...extra});
 const deferred=<T>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};};
 const report:HomeSceneReport={homeId:'h',generation:1,scenes:[{id:'one',name:'回家',roomIds:['r'],common:true,icon:null},{id:'two',name:'离家',roomIds:[],common:false,icon:null}]};
-function state(overrides:Partial<SceneTransport>={}){const transport:SceneTransport={usage:vi.fn(),list:vi.fn(async()=>report),run:vi.fn(async()=>{}),panel:vi.fn(),history:vi.fn(),write:vi.fn(),refresh:vi.fn(async()=>{}),...overrides};const s=new HomeScenesState(transport,vi.fn(),vi.fn());s.connect({homeId:'h',generation:1});return{s,transport};}
+function state(overrides:Partial<SceneTransport>={}){const transport:SceneTransport={usage:vi.fn(),consumables:vi.fn(),list:vi.fn(async()=>report),run:vi.fn(async()=>{}),panel:vi.fn(),history:vi.fn(),write:vi.fn(),refresh:vi.fn(async()=>{}),...overrides};const s=new HomeScenesState(transport,vi.fn(),vi.fn());s.connect({homeId:'h',generation:1});return{s,transport};}
 describe('home scene grouping and readings',()=>{
  it('groups choices in room order, retains global and unassigned tasks, and includes multi-room tasks in each room',()=>{
   const scene=(id:string,roomIds:string[])=>({id,roomIds,name:id,icon:null,common:false});
