@@ -738,6 +738,9 @@ impl Control {
                                     height.unwrap_or(0),
                                 )?;
                                 self.record_cache.seed(&mut recorder, lens, at_timestamp)?;
+                                if !self.playback_active {
+                                    recorder.continuous();
+                                }
                                 self.recording = Some((
                                     super::record_writer::Writer::start(recorder)?,
                                     settings,
