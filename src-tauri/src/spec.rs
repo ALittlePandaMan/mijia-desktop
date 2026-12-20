@@ -196,7 +196,7 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
     ));
     let localized_choices = spec["type"]
         .as_str()
-        .is_some_and(|urn| matches!(urn.split(':').nth(3), Some("vacuum" | "bath-heater" | "toilet" | "towel-rack"
+        .is_some_and(|urn| matches!(urn.split(':').nth(3), Some("kettle" | "vacuum" | "bath-heater" | "toilet" | "towel-rack"
             | "curtain" | "mosquito-dispeller" | "electric-blanket" | "clothes-dryer" | "sofa" | "fridge" | "refrigerator"
             | "air-fryer" | "multifunction-cooking-pot" | "electric-steamer" | "cooker" | "pressure-cooker" | "dishwasher" | "sterilizer")));
     let mut services = vec![];

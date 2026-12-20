@@ -3815,6 +3815,10 @@ export class App {
       if(appliance==='kettle'||appliance==='health-pot'||appliance==='teabar'||appliance==='water-dispenser'&&washer.model!==dispenserModel){
         const context={...this.context},epoch=this.panelEpoch;
         return this.withUiResourceMetadata(waterHeatingPage({...kitchenProps,category:appliance,
+          heat:this.panelIsCached||this.panelError?undefined:(action,inputs,water)=>{
+            if(epoch===this.panelEpoch&&sameContext(context,this.context))
+              void this.submitDirectAction(context,epoch,{action,inputs},()=>!this.panelError,water);
+          },
           cancel:this.panelIsCached?undefined:action=>{
             if(epoch===this.panelEpoch&&sameContext(context,this.context))
               void this.submitDirectAction(context,epoch,{action,inputs:[]});
@@ -4721,7 +4725,7 @@ export class App {
     const {action,inputs}=command;
     return JSON.stringify([epoch,context.homeId,context.generation,context.did,action.siid,action.aiid,inputs]);
   }
-  private async submitDirectAction(context:DeviceContext,epoch:number,command:DirectCommand,allowed?:()=>boolean):Promise<void>{
+  private async submitDirectAction(context:DeviceContext,epoch:number,command:DirectCommand,allowed?:()=>boolean,cookingMode?:Json):Promise<void>{
     const key=this.directActionKey(context,epoch,command);
     if(this.directActions.has(key))return;
     const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&!this.presentationRoute.changed;
@@ -4733,7 +4737,7 @@ export class App {
         if(!current()||this.panelIsCached||!this.currentDevice()?.online||this.currentDevice()?.sharedReadOnly||allowed?.()===false||Date.now()-queuedAt>=30000)
           return Promise.resolve(false);
         if('property' in command)return this.transport.setProperty(context,command.property.siid,command.property.piid,command.value).then(()=>true);
-        return this.transport.runAction(context,command.action.siid,command.action.aiid,command.inputs).then(()=>true);
+        return this.transport.runAction(context,command.action.siid,command.action.aiid,command.inputs,undefined,cookingMode).then(()=>true);
       });
       if(submitted&&current()){
         this.followBedMotion(context,epoch);

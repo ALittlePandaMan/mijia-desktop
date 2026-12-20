@@ -212,7 +212,7 @@ pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool
 pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
     if panel.model=="njcuk.enstor.ap01" || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
-    if caps.category.as_deref()==Some("kettle") { return !caps.read_only && crate::kettle::cancellation(panel,_siid,_aiid); }
+    if caps.category.as_deref()==Some("kettle") { return !caps.read_only && (crate::kettle::cancellation(panel,_siid,_aiid) || crate::kettle::can_start(panel,_siid,_aiid)); }
     !caps.read_only
         && !matches!(
             caps.category.as_deref(),

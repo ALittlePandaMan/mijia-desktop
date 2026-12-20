@@ -123,6 +123,27 @@ try {
     check(loggedIn ? 'Signed-in home has no development UI' : 'QR login has no development UI', !await browser.evaluate(developerUi));
     if (loggedIn) {
       await until(browser, '!!document.querySelector(".home-devices-empty")');
+      check('MEK01 requires confirmation and sends the current program once', await browser.evaluate(`(async()=>{
+        const {waterHeatingPage}=await import('/src/ui/water-heating-page.ts');
+        const {default:panel}=await import('/src/fixtures/kettle-mek01.json');
+        const calls=[];
+        const root=waterHeatingPage({device:{did:panel.did,model:panel.model,name:'MEK01',online:true},
+          panel,category:'kettle',control:()=>document.createElement('div'),artwork:()=>document.createElement('div'),
+          back:()=>{},heat:(action,inputs,water)=>calls.push([action.siid,action.aiid,inputs,water])});
+        document.body.append(root);
+        try{
+          const heat=root.querySelector('[data-focus-key="kettle-heat"]');
+          heat.click();
+          if(calls.length||!root.querySelector('.ui-modal h3').textContent.includes('85℃'))return false;
+          root.querySelector('.ui-modal button').click();
+          if(calls.length||root.querySelector('.ui-modal'))return false;
+          heat.click();
+          const confirm=root.querySelector('.ui-modal button:last-child');
+          confirm.click();confirm.click();
+          return !root.querySelector('.ui-modal')&&JSON.stringify(calls)===
+            JSON.stringify([[2,1,['sample-mode',85,true,60,false,true,45,60],2]]);
+        }finally{root.remove();}
+      })()`));
       await browser.evaluate('document.querySelector("[data-room-id=empty-room]").click()');
       const emptyRoomOffset = `(() => {
         const home = document.querySelector('.home-screen').getBoundingClientRect();

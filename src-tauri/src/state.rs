@@ -3776,11 +3776,19 @@ impl AppState {
             Box::pin(crate::bed::preflight(&cloud, &panel)).await?;
         }
         if crate::capabilities::category(panel.spec_type.as_deref()).as_deref()==Some("kettle") {
-            Box::pin(crate::kettle::preflight(&cloud,&panel,crate::kettle::Operation::Cancel)).await?;
-        }
-        crate::cooking::validate_command(&panel, service, action, &inputs)?;
-        if let Some(mode) = cooking_mode.as_ref() {
-            crate::cooking::validate_selected_fryer_mode(&panel, service, action, mode)?;
+            self.inner.lock().await.check_control(&home_id, generation, &panel)?;
+            if crate::kettle::can_start(&panel, siid, aiid) {
+                Box::pin(crate::kettle::preflight_start(&cloud, &panel, &inputs, cooking_mode.as_ref())).await?;
+            } else if crate::kettle::cancellation(&panel, siid, aiid) && cooking_mode.is_none() {
+                Box::pin(crate::kettle::preflight(&cloud,&panel,crate::kettle::Operation::Cancel)).await?;
+            } else {
+                return Err(AppError::invalid("无效的热水瓶动作。"));
+            }
+        } else {
+            crate::cooking::validate_command(&panel, service, action, &inputs)?;
+            if let Some(mode) = cooking_mode.as_ref() {
+                crate::cooking::validate_selected_fryer_mode(&panel, service, action, mode)?;
+            }
         }
         self.inner
             .lock()

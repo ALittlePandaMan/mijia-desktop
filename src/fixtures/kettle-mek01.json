@@ -1,0 +1,327 @@
+{
+  "did": "fixture",
+  "model": "xiaomi.kettle.mek01",
+  "specType": "urn:miot-spec-v2:device:kettle:0000A009:xiaomi-mek01:2",
+  "services": [
+    {
+      "siid": 2,
+      "name": "kettle",
+      "description": "",
+      "properties": [
+        {
+          "siid": 2,
+          "piid": 1,
+          "description": "",
+          "name": "status",
+          "access": [
+            "read",
+            "notify"
+          ],
+          "format": "uint8",
+          "code": 0,
+          "value": 1,
+          "valueList": [
+            {
+              "value": 0,
+              "description": "Power Off"
+            },
+            {
+              "value": 1,
+              "description": "Standby"
+            },
+            {
+              "value": 2,
+              "description": "Heating"
+            },
+            {
+              "value": 3,
+              "description": "Heat Finished"
+            },
+            {
+              "value": 4,
+              "description": "Dechlorination"
+            },
+            {
+              "value": 5,
+              "description": "Rapid Cool"
+            },
+            {
+              "value": 6,
+              "description": "Keep Warm"
+            },
+            {
+              "value": 7,
+              "description": "Keep Warm Finished"
+            },
+            {
+              "value": 8,
+              "description": "Cooling"
+            }
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 3,
+          "description": "",
+          "name": "mode",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "uint8",
+          "code": 0,
+          "value": 2,
+          "valueList": [
+            {
+              "value": 1,
+              "description": "Tap Water"
+            },
+            {
+              "value": 2,
+              "description": "Purified Water"
+            },
+            {
+              "value": 3,
+              "description": "Cooled Boiled Water"
+            }
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 4,
+          "description": "",
+          "name": "fault",
+          "access": [
+            "read",
+            "notify"
+          ],
+          "format": "uint8",
+          "code": 0,
+          "value": 0,
+          "valueList": [
+            {
+              "value": 0,
+              "description": "No Faults"
+            },
+            {
+              "value": 1,
+              "description": "NTC Break Circuit"
+            },
+            {
+              "value": 2,
+              "description": "NTC Short Circuit"
+            },
+            {
+              "value": 3,
+              "description": "Heat Without Water"
+            }
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 5,
+          "description": "",
+          "name": "target-temperature",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "uint16",
+          "code": 0,
+          "value": 85,
+          "unit": "celsius",
+          "valueRange": [
+            1,
+            100,
+            1
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 6,
+          "description": "",
+          "name": "temperature",
+          "access": [
+            "read",
+            "notify"
+          ],
+          "format": "uint16",
+          "code": 0,
+          "value": 23,
+          "unit": "celsius",
+          "valueRange": [
+            0,
+            100,
+            1
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 7,
+          "description": "",
+          "name": "auto-keep-warm",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "bool",
+          "code": 0,
+          "value": true
+        },
+        {
+          "siid": 2,
+          "piid": 8,
+          "description": "",
+          "name": "keep-warm-temperature",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "uint16",
+          "code": 0,
+          "value": 60,
+          "unit": "celsius",
+          "valueRange": [
+            40,
+            95,
+            1
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 10,
+          "description": "",
+          "name": "dechlorination",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "bool",
+          "code": 0,
+          "value": false
+        },
+        {
+          "siid": 2,
+          "piid": 12,
+          "description": "",
+          "name": "rapid-cooling",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "bool",
+          "code": 0,
+          "value": true
+        },
+        {
+          "siid": 2,
+          "piid": 13,
+          "description": "",
+          "name": "keep-warm-temperature",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "uint16",
+          "code": 0,
+          "value": 45,
+          "unit": "celsius",
+          "valueRange": [
+            40,
+            90,
+            1
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 14,
+          "description": "",
+          "name": "keep-warm-temperature",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "uint16",
+          "code": 0,
+          "value": 60,
+          "unit": "celsius",
+          "valueRange": [
+            40,
+            90,
+            1
+          ]
+        },
+        {
+          "siid": 2,
+          "piid": 17,
+          "description": "",
+          "name": "mode-id",
+          "access": [
+            "read",
+            "write",
+            "notify"
+          ],
+          "format": "string",
+          "code": 0,
+          "value": "sample-mode"
+        }
+      ],
+      "actions": [
+        {
+          "name": "start-cook",
+          "description": "",
+          "siid": 2,
+          "aiid": 1,
+          "in": [
+            17,
+            5,
+            7,
+            8,
+            10,
+            12,
+            13,
+            14
+          ],
+          "out": []
+        },
+        {
+          "name": "cancel-cooking",
+          "description": "",
+          "siid": 2,
+          "aiid": 2,
+          "in": [],
+          "out": []
+        }
+      ]
+    },
+    {
+      "siid": 4,
+      "name": "physical-controls-locked",
+      "description": "",
+      "properties": [
+        {
+          "siid": 4,
+          "piid": 2,
+          "description": "",
+          "name": "current-physical-control-lock",
+          "access": [
+            "read",
+            "notify"
+          ],
+          "format": "bool",
+          "code": 0,
+          "value": false
+        }
+      ],
+      "actions": []
+    }
+  ]
+}

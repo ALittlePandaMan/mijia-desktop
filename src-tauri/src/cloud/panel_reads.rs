@@ -59,7 +59,7 @@ fn rank(service: &str, name: &str) -> Option<u8> {
         | ("bed" | "mattress", "mode" | "lumbar-angle" | "leg-rest-angle" | "backrest-angle")
         | ("backrest-control", "backrest-angle" | "mode")
         | ("leg-rest-control", "leg-rest-angle" | "mode") => Some(1),
-        ("kettle","target-temperature"|"keep-warm-temperature"|"auto-keep-warm"|"mode"|"temperature")
+        ("kettle","target-temperature"|"keep-warm-temperature"|"auto-keep-warm"|"mode"|"temperature"|"mode-id"|"dechlorination"|"rapid-cooling")
         | ("charger","total-power") => Some(1),
         ("fan-control", "horizontal-swing" | "vertical-swing") => Some(2),
         (
