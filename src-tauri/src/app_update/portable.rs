@@ -445,6 +445,10 @@ pub fn helper_argument() -> Option<i32> {
         }
         let job: Job =
             serde_json::from_slice(&fs::read(&job_path).map_err(storage)?).map_err(storage)?;
+        // A fallback restart may only launch the same binary as this helper.
+        if sha(&fs::read(folder.join("helper.exe")).map_err(storage)?) != job.previous_sha256 {
+            return Err(issue("更新助手与原程序不一致。"));
+        }
         let package = folder.join("package.zip");
         let mut recovered = false;
         let applied = (|| {
