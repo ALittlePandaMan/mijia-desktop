@@ -8,6 +8,15 @@
 
 Windows Authenticode 商业代码签名尚未配置。应用内更新使用独立的 Tauri/Minisign 签名并校验版本。
 
+## 实验性本地构建
+
+以下配置仅用于源码构建，尚未在对应平台验收。请在目标系统安装 Tauri 2 的构建依赖、仓库指定的 Node.js 和 Rust，运行 `npm ci`。
+
+- Linux x64 需要 WebKitGTK 4.1、Secret Service、DEB 和 RPM 打包工具。运行 `npm run tauri -- build --ci --target x86_64-unknown-linux-gnu -- --locked`，再运行 `node scripts/package-artifacts.mjs linux-x64`。如需额外收集 AppImage，请在同一次构建中指定 `--bundles deb,rpm,appimage`，收集时设置 `MIJIA_INCLUDE_APPIMAGE=1`。
+- 在 Apple Silicon Mac 上用原生 ARM64 终端运行 `bash scripts/build-macos.sh`，生成应用和 DMG。构建沿用本地签名配置，未做公证。
+
+实验包不参与 Windows 发布和自动更新，不包含 Windows 专用硬件代理和解码器。
+
 ## 账号与数据
 
 Windows 用户数据目录为 `%LOCALAPPDATA%/io.mijiadesktop.client`。账号、各业务会话、助手令牌及 MCP 密钥由系统凭据库或后端的系统保护存储管理，不回退为公开明文文件。
