@@ -312,7 +312,9 @@ try {
   await supplyCheck('Scoped labels, freshness and zero',`
     const text=document.querySelector('.scene-supplies').innerText;
     return rows().length===6 && find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%'&&
-      !text.includes('外部房间')&&['未分配','客厅','云端上报','上次读取'].every(t=>text.includes(t));`);
+      !text.includes('外部房间')&&!text.includes('云端上报')&&text.includes('未分配')&&
+      find('.supplies-context').textContent==='客厅 · 扫地机器人 X20'&&
+      rows().filter(r=>r.querySelector('.supplies-source')).length===1&&text.includes('上次读取');`);
   await capture('supplies');
   await supplyCheck('Only categories and pagination in the toolbar',`
     const bar=find('.supplies-toolbar'),paging=find('.supplies-paging');

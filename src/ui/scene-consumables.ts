@@ -22,8 +22,7 @@ function symbol(row:SupplyRow) {
 
 function supplyRow(row:SupplyRow) {
   const {reading:r,alert}=row, battery=row.category==='battery';
-  const time=r?.updatedAt?new Date(r.updatedAt*1000):null;
-  const source=r?.source==='reported'?'云端上报':'上次读取';
+  const time=r?.source==='previous'&&r.updatedAt?new Date(r.updatedAt*1000):null;
   const date=time && (time.getFullYear()===new Date().getFullYear()?'':time.getFullYear()+'/')+
     (time.getMonth()+1)+'/'+time.getDate();
   const context=[row.roomName,battery?row.label:row.device].join(' · ');
@@ -42,7 +41,7 @@ function supplyRow(row:SupplyRow) {
       element('div','supplies-line',element('span','supplies-name',battery?row.device:row.label),
         !!alert&&r?.value!=null&&element('span','supplies-alert',alert)),
       element('div','supplies-context',element('span','supplies-device',context),
-        r&&element('span','supplies-source',' · '+source+(date?' '+date:'')))),
+        r?.source==='previous'&&element('span','supplies-source',' · 上次读取'+(date?' '+date:'')))),
     gauge);
   node.dataset.category=row.category;
   if(alert)node.dataset.alert=r?.status==='empty'||r?.value===0?'empty':'low';
