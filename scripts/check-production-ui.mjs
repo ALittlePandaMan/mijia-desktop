@@ -237,7 +237,8 @@ try {
     const history={did:device.did,model:device.model,start:end-86400,end,channels:[{name:'temperature',unit:'℃',points}]};
     const environment=new Map([[device.did,{device,history,temperature:0,humidity:null}]]);
     const view=new HomeScenesView();
-    const scene=view.render({devices:[device],cards:[],rooms:[],state:{environment,environmentRevision:1,usage:{show(){},hide(){}}}});
+    const state={environment,environmentRevision:1,usage:{show(){},hide(){}},loadEnvironment(){},hideEnvironment(){}};
+    const scene=view.render({devices:[device],cards:[],rooms:[],state});
     const chart=historyChart(sensorHistorySlots(history).temperature,'℃',1);
     chart.style.cssText='width:540px;height:240px';
     const root=document.createElement('div');
@@ -250,14 +251,19 @@ try {
       const meters=[...energyEntrance(undefined,panel,false,false).querySelectorAll('.energy-metric strong')].map(el=>el.textContent);
       const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
       for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
-      return {meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
+      const results={meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
         count:chart.dataset.points,legend:[...scene.querySelectorAll('.scene-legend-item strong')].map(el=>el.textContent)};
+      const moved={...device,roomId:'r2',roomName:'卧室'};
+      const current=view.render({devices:[moved],cards:[],rooms:[{id:'r2',name:'主卧'}],state});
+      const labels=[...current.querySelectorAll('.scene-legend-item')];
+      return {...results,roomMoved:labels.length===2&&labels.every(el=>el.textContent.startsWith('主卧'))};
     } finally {view.dispose();root.remove();}
   })()`);
   check('One unresolved meter keeps its row without changing zero or current', readings.meters.join('|')==='0.0|—|0.12');
   check('Both sensor curves distinguish carried hours and retain the measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
   check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');
+  check('Both scene legends use the current room before another sensor read',readings.roomMoved);
   const resize=async width=>{
     await browser.call('Emulation.setDeviceMetricsOverride',{width,height:width<900?970:650,deviceScaleFactor:1,mobile:false});
     await browser.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');

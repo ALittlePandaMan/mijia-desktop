@@ -181,7 +181,7 @@ export const api = {
   readClimateMode: (context: DeviceContext) => call<Property>('read_climate_mode', { ...context }),
   observeProperties: (context: DeviceContext) => call<DevicePanel>('read_properties', { ...context, observed:true }),
   confirmWasherRuntime: (context: DeviceContext, expectedState?:string, intent?:string) => call<DevicePanel>('read_properties', { ...context, washerConfirmation:true, washerExpectedState:expectedState, washerIntent:intent }),
-  sensorHistory: (context: DeviceContext) => call<SensorHistory>('sensor_history', { ...context }),
+  sensorHistory: (context: DeviceContext,metric?:'temperature'|'humidity') => call<SensorHistory>('sensor_history', { ...context,metric }),
   scaleHistory: (context:DeviceContext,query:import('./scale-history').ScaleQuery) =>
     call<import('./scale-history').ScaleHistory>('scale_history',{...context,query}),
   changeScalePending: (context:DeviceContext,change:import('./scale-history').ScaleRecordUpdate) =>

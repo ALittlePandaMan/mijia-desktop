@@ -4,7 +4,7 @@ use crate::{
     cloud::Cloud,
     error::{AppError, Result},
     models::{
-        epoch_secs, id, Device, DevicePanel, HistoryChannel, HistoryPoint, Property, SensorHistory,
+        epoch_secs, id, Device, DevicePanel, HistoryChannel, HistoryMetric, HistoryPoint, Property, SensorHistory,
     },
 };
 use chrono::{Local, TimeZone, Timelike};
@@ -16,6 +16,23 @@ use tokio::time::{Duration, Instant};
 struct Pages {
     rows: Vec<Value>,
     incomplete: bool,
+    retryable: bool,
+}
+
+fn stops_batch(error: &AppError) -> bool {
+    crate::cloud_backoff::limited(error)
+        || matches!(error.kind.as_str(), "authExpired" | "permissionDenied")
+}
+
+fn transient(error: &AppError) -> bool {
+    error.retryable && matches!(error.kind.as_str(), "network" | "timeout" | "protocol")
+}
+
+fn retryable_source(source: &Result<Pages>) -> bool {
+    match source {
+        Ok(pages) => pages.retryable,
+        Err(error) => transient(error),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +140,19 @@ fn channels_for<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Option<B
     pair.iter().any(Option::is_some).then_some(pair)
 }
 
+fn selected_channels<'a>(
+    device: &Device,
+    panel: &'a DevicePanel,
+    metric: Option<HistoryMetric>,
+) -> Option<[Option<Binding<'a>>; 2]> {
+    let [temperature, humidity] = channels_for(device, panel)?;
+    Some(match metric {
+        Some(HistoryMetric::Temperature) => [Some(temperature?), None],
+        Some(HistoryMetric::Humidity) => [None, Some(humidity?)],
+        None => [temperature, humidity],
+    })
+}
+
 fn bindings<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Binding<'a>; 2]> {
     let [temperature, humidity] = channels_for(device,panel)?;
     Some([temperature?,humidity?])
@@ -180,11 +210,12 @@ where
             .unwrap_or_else(|_| Err(AppError::new("network", "读取历史记录超时，请重试。", true)));
         let batch = match result {
             Ok(rows) => rows,
-            Err(error) if error.kind == "authExpired" || output.rows.is_empty() => {
+            Err(error) if stops_batch(&error) || output.rows.is_empty() => {
                 return Err(error)
             }
-            Err(_) => {
+            Err(error) => {
                 output.incomplete = true;
+                output.retryable = transient(&error);
                 return Ok(output);
             }
         };
@@ -397,6 +428,8 @@ fn channel(
         complete: !missing,
         sources: vec!["cloudSummary".into(), binding.source().into()],
         completeness: completeness.into(),
+        // Malformed rows, empty successes and page limits aren't network failures.
+        retryable: retryable_source(common) || retryable_source(gateway),
     }
 }
 
@@ -405,8 +438,9 @@ pub async fn load(
     device: &Device,
     owner: &str,
     panel: &DevicePanel,
+    metric: Option<HistoryMetric>,
 ) -> Result<SensorHistory> {
-    load_with_budget(cloud, device, owner, panel, (8, Instant::now() + Duration::from_secs(18))).await
+    load_with_budget(cloud, device, owner, panel, metric, (8, Instant::now() + Duration::from_secs(18))).await
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -431,7 +465,7 @@ pub(crate) async fn card_hourly_readings(
     panel: &DevicePanel,
     deadline: Instant,
 ) -> Result<[Option<HourlyReading>; 2]> {
-    let history = load_with_budget(cloud, device, owner, panel, (1, deadline)).await?;
+    let history = load_with_budget(cloud, device, owner, panel, None, (1, deadline)).await?;
     Ok(["temperature","humidity"].map(|name| {
         let channel = history.channels.iter().find(|c| c.name == name)?;
         latest_hourly(channel,history.end)
@@ -443,9 +477,10 @@ async fn load_with_budget(
     device: &Device,
     owner: &str,
     panel: &DevicePanel,
+    metric: Option<HistoryMetric>,
     budget: (usize, Instant),
 ) -> Result<SensorHistory> {
-    let [temperature_binding, humidity_binding] = channels_for(device, panel).ok_or_else(|| {
+    let [temperature_binding, humidity_binding] = selected_channels(device, panel, metric).ok_or_else(|| {
         AppError::new(
             "unsupported",
             "此设备没有可读取的标准温湿度历史能力。",
@@ -465,9 +500,10 @@ async fn load_with_budget(
         read(temperature_binding.as_ref().map(|b|b.key.clone())),
         read(humidity_binding.as_ref().map(|b|b.key.clone())),
     );
-    if let Some(error) = [&common, &temp, &humidity]
-        .iter()
-        .find_map(|r| r.as_ref().err().filter(|e| e.kind == "authExpired"))
+    if let Some(error) = [&common, &temp, &humidity].into_iter()
+        .filter_map(|r| r.as_ref().err())
+        .filter(|e| stops_batch(e))
+        .min_by_key(|e| e.kind != "authExpired")
     {
         return Err(error.clone());
     }
@@ -520,7 +556,7 @@ mod tests {
             rows: vec![test_row("historykey", hour - 3600, json!({
                 "temperaturelow": -2.0, "temperaturehigh": -1.5,
             }))],
-            incomplete: false,
+            ..Pages::default()
         });
         let mut foreign = test_row("2.1001", hour - 1, json!([14.0]));
         foreign["uid"] = json!("other-owner");
@@ -530,7 +566,7 @@ mod tests {
                 test_row("2.1001", hour + 50, json!([19.5])),
                 foreign,
             ],
-            incomplete: false,
+            ..Pages::default()
         });
         let input = ChannelInput { device: &device, owner: "b", start: hour - 7200, end };
         let bindings = bindings(&device, &panel).unwrap();
@@ -587,7 +623,7 @@ mod tests {
                 json!({"did":"a","uid":"b","key":"4100","time":1001,"value":"[\"0000\"]"}),
                 json!({"did":"a","uid":"b","key":"4100","time":1002,"value":"[\"0080\"]"}),
             ],
-            incomplete: false,
+            ..Pages::default()
         });
         let channel = channel(
             &ChannelInput {
@@ -608,6 +644,19 @@ mod tests {
         assert!(channel.error.is_none());
     }
     #[test]
+    fn targeted_retry_only_reads_the_validated_metric_and_shared_summary() {
+        let (device, mut panel) = fixture();
+        let metric = Some(HistoryMetric::Humidity);
+        let [temp, humidity] = selected_channels(&device, &panel, metric).unwrap();
+        assert!(temp.is_none());
+        assert_eq!(humidity.unwrap().key, "4102");
+        panel.services[0].properties.retain(|p| p.name == "temperature");
+        assert!(selected_channels(&device, &panel, metric).is_none());
+        assert!(selected_channels(&device, &panel, None).is_some());
+        assert!(serde_json::from_str::<HistoryMetric>("\"other\"").is_err());
+    }
+
+    #[test]
     fn empty_success_and_failed_channel_remain_distinct_and_model_bound() {
         let (mut device, panel) = fixture();
         let empty = Ok(Pages::default());
@@ -624,7 +673,7 @@ mod tests {
             &empty,
             &empty,
         );
-        assert!(success.points.is_empty() && success.complete && success.error.is_none());
+        assert!(success.points.is_empty() && success.complete && success.error.is_none() && !success.retryable);
         assert_eq!(success.completeness, "complete");
         let failed = channel(
             &input,
@@ -635,6 +684,7 @@ mod tests {
         );
         assert!(failed.points.is_empty() && !failed.complete && failed.error.is_some());
         assert_eq!(failed.completeness, "failed");
+        assert!(failed.retryable);
         device.model = "other.sensor".into();
         assert!(!supported(&device, &panel));
     }
@@ -750,11 +800,12 @@ mod tests {
         };
         let common = Ok(Pages {
             rows: vec![test_row("historykey", 1001, json!({"unrelated":28.7}))],
-            incomplete: false,
+            ..Pages::default()
         });
         let result = channel(&input, &temperature, true, &common, &Ok(Pages::default()));
         assert!(!result.complete && result.points.is_empty() && result.error.is_some());
         assert_eq!(result.completeness, "failed");
+        assert!(!result.retryable);
     }
 
     #[test]
@@ -780,7 +831,7 @@ mod tests {
                     json!({"lowHumidity":0,"highHumidity":60}),
                 ),
             ],
-            incomplete: false,
+            ..Pages::default()
         });
         let gateway = Ok(Pages {
             rows: vec![
@@ -789,7 +840,7 @@ mod tests {
                 test_row("2.1001", 1001, json!([0])),
                 test_row("2.1001", 1001, json!([-1])),
             ],
-            incomplete: false,
+            ..Pages::default()
         });
         let temp = channel(&input, &temperature, true, &common, &gateway);
         let humi = channel(&input, &humidity, false, &common, &Ok(Pages::default()));
@@ -860,7 +911,7 @@ mod tests {
 
     #[tokio::test]
     async fn pagination_partial_data_survives_later_failure_but_auth_error_does_not() {
-        for kind in ["network", "authExpired"] {
+        for kind in ["network", "authExpired", "permissionDenied", "rateLimited", "clientWithdrawn"] {
             let full = vec![test_row("2.1001", 2001, json!([0])); 1000];
             let mut batches = std::collections::VecDeque::from([
                 Ok(full),
@@ -873,12 +924,12 @@ mod tests {
                 |_| std::future::ready(batches.pop_front().unwrap()),
             )
             .await;
-            if kind == "authExpired" {
-                assert_eq!(result.err().unwrap().kind, "authExpired");
+            if kind != "network" {
+                assert_eq!(result.err().unwrap().kind, kind);
             } else {
                 let result = result.unwrap();
                 assert_eq!(result.rows.len(), 1000);
-                assert!(result.incomplete);
+                assert!(result.incomplete && result.retryable);
             }
         }
     }

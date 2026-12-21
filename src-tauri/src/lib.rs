@@ -1118,8 +1118,9 @@ mod desktop {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
-        state.sensor_history(home_id, generation, did).await
+        state.sensor_history(home_id, generation, did, metric).await
     }
     #[tauri::command]
     async fn scale_history(

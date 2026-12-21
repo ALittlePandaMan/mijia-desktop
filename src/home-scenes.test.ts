@@ -138,6 +138,94 @@ describe('home scene request lifecycle',()=>{
 describe('environment hourly refresh',()=>{
  afterEach(()=>{vi.useRealTimers();vi.clearAllMocks();});
  const thermometer=device('t','temperature-humidity-sensor');
+ function observations(temperature:number,humidity:number|null,retryable=true):SensorHistory{
+  const end=Date.now()/1000,time=Math.floor(end/3600)*3600;
+  return {did:'t',model:thermometer.model,fetchedAt:end,start:end-30*3600,end,warnings:[],
+   channels:(['temperature','humidity'] as const).map(name=>{
+    const value=name==='temperature'?temperature:humidity;
+    return {name,unit:name==='temperature'?'℃':'%',complete:value!==null,retryable:value===null&&retryable,
+     error:value===null?'failed':null,completeness:value===null?'failed':'complete',
+     points:value===null?[]:[{time,low:value,high:value,gateway:false}]};
+   })};
+ }
+ const measuredPanel=async()=>({...thermometer,services:[{siid:2,name:'temperature-humidity-sensor',properties:[
+  {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:23,code:0},
+ ]}]} as unknown as DevicePanel);
+ it('keeps prior humidity across a transient failure and retries only humidity once',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const panel=vi.fn(measuredPanel);
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>observations(25,55))
+   .mockImplementationOnce(async()=>observations(26,null)).mockImplementationOnce(async()=>{
+    const result=observations(0,0);result.channels.shift();return result;
+   });
+  const {s}=state({panel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentLegend(reading,'humidity')).toEqual({value:55,label:'上次读取'});
+  expect(environmentLegend(reading,'temperature')).toEqual({value:26,label:''});
+  expect(environmentSeries(reading.history,'humidity')[0][1]).toBe(55);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(history).toHaveBeenLastCalledWith({homeId:'h',generation:1,did:'t'},'humidity');
+  expect(environmentLegend(s.environment.get('t')!,'humidity')).toEqual({value:0,label:''});
+  expect(environmentLegend(s.environment.get('t')!,'temperature')?.value).toBe(26);
+  await vi.advanceTimersByTimeAsync(10*60_000);
+  expect(history).toHaveBeenCalledTimes(3);expect(panel).toHaveBeenCalledTimes(2);s.reset();
+ });
+ it('merges only missing hours and cancels a pending channel retry when the household changes',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>{
+   const old=observations(23,59);
+   const point=old.channels[1].points[0];
+   old.channels[1].points.push({...point,time:point.time-3600,low:51,high:51});
+   return old;
+  }).mockImplementationOnce(async()=>{
+   const next=observations(22,54),humidity=next.channels[1];
+   humidity.points[0].time-=3600;
+   humidity.complete=false;humidity.completeness='partial';humidity.retryable=true;
+   return next;
+  });
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentSeries(reading.history,'humidity').map(p=>p[1])).toEqual([51,54,54]);
+  expect(reading.history?.channels[1].points).toHaveLength(2);
+  s.connect({homeId:'other',generation:2});await vi.advanceTimersByTimeAsync(90_000);
+  expect(history).toHaveBeenCalledTimes(2);expect(s.environment.size).toBe(0);s.reset();
+ });
+ it('does not loop on partial errors, retry invalid rows, or erase the healthy sibling',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>observations(25,null))
+   .mockRejectedValueOnce({kind:'timeout',message:'timeout'}).mockImplementation(async()=>observations(26,null,false));
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(10*60_000);
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(environmentLegend(s.environment.get('t')!,'temperature')).toEqual({value:25,label:''});
+  await vi.advanceTimersByTimeAsync(55*60_000);
+  expect(history).toHaveBeenCalledTimes(3);s.reset();
+ });
+ it('prefers a fresh panel over failed or stale history and never inserts the panel into the curve',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockResolvedValueOnce(observations(25,55))
+   .mockRejectedValue({kind:'network',message:'offline'});
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentLegend(reading,'temperature')).toEqual({value:23,label:''});
+  expect(environmentLegend({...reading,error:undefined},'temperature')?.value).toBe(23);
+  expect(environmentLegend(reading,'humidity')).toEqual({value:55,label:'上次读取'});
+  expect(environmentSeries(reading.history,'temperature').at(-1)?.[1]).toBe(25);s.reset();
+ });
+ it('updates room metadata during a read and on cache hits without additional transport',async()=>{
+  vi.useFakeTimers();const reply=deferred<SensorHistory>(),history=vi.fn(()=>reply.promise);
+  const {s}=state({panel:measuredPanel,history});
+  const pending=s.loadEnvironment([thermometer]);
+  const moved={...thermometer,roomId:'r2',roomName:'卧室'};
+  const next=s.loadEnvironment([moved]);reply.resolve(observations(21,51));await Promise.all([pending,next]);
+  expect(s.environment.get('t')!.device.roomId).toBe('r2');
+  await s.loadEnvironment([{...moved,roomName:'主卧'}]);
+  expect(s.environment.get('t')!.device.roomName).toBe('主卧');
+  expect(history).toHaveBeenCalledTimes(1);s.reset();
+ });
  const responses={panel:vi.fn(async()=>({services:[]} as unknown as DevicePanel)),history:vi.fn(async()=>({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory))};
  it('fetches initially then exactly on clock hours, including after navigation',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:42:10Z'));const {s,transport}=state(responses);

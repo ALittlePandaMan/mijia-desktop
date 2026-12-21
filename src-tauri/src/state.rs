@@ -1856,8 +1856,9 @@ impl AppState {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
-        let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone()));
+        let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone(), metric));
         // Include ownership and Spec lookup in the same history deadline.
         let work = Box::pin(async move {
             tokio::time::timeout(Duration::from_secs(25), work).await
@@ -1872,6 +1873,7 @@ impl AppState {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let owner = self.device_history_owner(&home_id, generation, &device).await?;
@@ -1880,8 +1882,7 @@ impl AppState {
             .lock()
             .await
             .check_panel(&home_id, generation, &panel)?;
-        let load = crate::history::load(&cloud, &device, &owner, &panel);
-        let result = load.await;
+        let result = Box::pin(crate::history::load(&cloud, &device, &owner, &panel, metric)).await;
         let history = self.handle(&cloud, result).await?;
         self.inner
             .lock()

@@ -239,6 +239,13 @@ pub struct HistoryPoint {
     pub state: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryMetric {
+    Temperature,
+    Humidity,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryChannel {
@@ -249,6 +256,7 @@ pub struct HistoryChannel {
     pub complete: bool,
     pub sources: Vec<String>,
     pub completeness: String,
+    pub retryable: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -74,7 +74,7 @@ export class HomeScenesView {
  private acceptInput(input:ScenePageInput){this.input=input;this.devicesById.clear();this.cardsById.clear();for(const d of input.devices)if(!this.devicesById.has(d.did))this.devicesById.set(d.did,d);for(const c of input.cards)if(!this.cardsById.has(c.did))this.cardsById.set(c.did,c);}
  render(input:ScenePageInput):HTMLElement {
   const {state,devices,rooms,cards}=input,lighting=sceneRooms(devices,rooms,cards,'light'),curtains=sceneRooms(devices,rooms,cards,'curtain');
-  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,d.roomName,d.model,d.specType])));
+  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,rooms.find(r=>r.id===d.roomId)?.name??d.roomName,d.model,d.specType])));
   if(this.root?.isConnected&&structure===this.structure){this.acceptInput(input);for(const update of this.updates)update();this.updateEnvironment();this.updateReports(this.root,input);return this.root;}
   this.dispose();this.acceptInput(input);this.structure=structure;const root=element('div','scene-dashboard');this.root=root;
   if(lighting.length)root.append(this.controlSection('照明',lighting,'light'));
@@ -127,8 +127,17 @@ export class HomeScenesView {
   this.environmentRevision=state.environmentRevision;this.environmentLoading=state.environmentLoading;
   for(const entry of this.charts){this.updateLegend(entry);if(entry.chart)this.updateChart(entry);else this.initializeChart(entry);}
  }
- private readings(){const {state,devices}=this.input!;return devices.filter(thermometer).map(d=>state.environment.get(d.did)).filter(r=>r!==undefined);}
- private roomName(device:Device){return device.roomName||this.input!.rooms.find(room=>room.id===device.roomId)?.name||'未分配';}
+ private readings(){
+  const {state,devices}=this.input!;
+  return devices.filter(thermometer).flatMap(device=>{
+   const reading=state.environment.get(device.did);
+   if(!reading||reading.device.model!==device.model||reading.device.specType!==device.specType)return [];
+   return [{...reading,device}];
+  });
+ }
+ private roomName(device:Device){
+  return this.input!.rooms.find(room=>room.id===device.roomId)?.name||device.roomName||'未分配';
+ }
  private colors=['#5999fc','#23b9f4','#926ffc','#8b9eae','#32bca4','#ec9e53','#e6759b','#7485d9'];
  private updateLegend(entry:EnvironmentChart):void{
   entry.legend.replaceChildren();

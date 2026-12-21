@@ -89,11 +89,30 @@ export function environmentHours(history:SensorHistory|undefined,metric:Environm
  return series;
 }
 
+// Only fill gaps in incomplete channels. Never average a cached sample into
+// an hour that has already been replaced by this response.
+function mergeEnvironmentHistory(previous:SensorHistory|undefined,next:SensorHistory,only?:EnvironmentMetric):SensorHistory {
+ if(!previous||previous.did!==next.did||previous.model!==next.model)return next;
+ const channels=next.channels.map(channel=>{
+  if(channel.complete||!channel.retryable)return channel;
+  const old=previous.channels.find(c=>c.name===channel.name&&c.unit===channel.unit);
+  if(!old)return channel;
+  const bucket=(point:HistoryPoint)=>localHour(pointBucket(point));
+  const observed=new Set(channel.points.map(bucket));
+  const retained=old.points.filter(p=>p.time>=next.start&&validHistoryPoint(channel,p,next.end)&&!observed.has(bucket(p)));
+  return retained.length?{...channel,points:[...retained,...channel.points]}:channel;
+ });
+ if(only)for(const channel of previous.channels)if(channel.name!==only)channels.push(channel);
+ return {...next,channels};
+}
+
 // The legend uses one measurement at or before the latest local hour.
 // Gateway samples already carry their display hour in bucketTime. Neither
 // a carried chart value nor the midpoint of a summary is a measurement.
 export function environmentLegend(reading:EnvironmentReading,metric:EnvironmentMetric,now=Date.now()){
  const {device,history}=reading;
+ const source=reading.sources?.[metric],value=reading[metric];
+ const live=source==='live'&&value!=null&&Number.isFinite(value);
  const channels=history?.channels.filter(c=>c.name===metric);
  if(history&&history.did===device.did&&history.model===device.model&&channels?.length===1){
   const [channel]=channels;
@@ -107,9 +126,10 @@ export function environmentLegend(reading:EnvironmentReading,metric:EnvironmentM
    if(time<start||point.time<history.start)continue;
    if(!latest||time>pointBucket(latest)||(time===pointBucket(latest)&&point.time>latest.time))latest=point;
   }
-  if(latest)return {value:latest.low,label:''};
+  const failed=!!reading.error||channel.complete===false||!!channel.error;
+  if(live&&(failed||!latest||localHour(pointBucket(latest))<localHour(now/1000)))return {value,label:''};
+  if(latest)return {value:latest.low,label:failed?'上次读取':''};
  }
- const source=reading.sources?.[metric],value=reading[metric];
  if(value!=null&&Number.isFinite(value))return {value,label:source==='reported'?'云端记录':source==='recent'?'上次读取':''};
 }
 export interface SceneTransport {
@@ -118,7 +138,7 @@ export interface SceneTransport {
  list:(homeId:string,generation:number)=>Promise<HomeSceneReport>;
  run:(homeId:string,generation:number,sceneId:string,requestId:string)=>Promise<void>;
  panel:(context:DeviceContext)=>Promise<DevicePanel>;
- history:(context:DeviceContext)=>Promise<SensorHistory>;
+ history:(context:DeviceContext,metric?:EnvironmentMetric)=>Promise<SensorHistory>;
  /** Queue an optimistic device intent synchronously, using the same controller as its card. */
  write:(device:Device,intent:HomeCardIntent)=>void;
  refresh:()=>Promise<void>;
@@ -173,7 +193,7 @@ export class HomeScenesState {
   const epoch=this.epoch;this.roomMessage=undefined;
   for(const device of targets){if(epoch!==this.epoch)break;this.transport.write(device,intent);}
  }
- private environmentDue=new Map<string,{at:number;retry:boolean}>();
+ private environmentDue=new Map<string,{at:number;retry:boolean;metric?:EnvironmentMetric}>();
  private environmentRun?:AbortController;
  private stopEnvironment(){
   this.environmentRun?.abort();
@@ -200,6 +220,11 @@ export class HomeScenesState {
    for(const id of this.environmentDue.keys())if(!keep.has(id))this.environmentDue.delete(id);
    for(const [id,reading] of this.environment)if(!keys.has(identity(reading.device)))this.environment.delete(id);
    ++this.environmentRevision;
+  }
+  // A room move or rename does not invalidate samples or in-flight reads.
+  for(const device of targets){
+   const reading=this.environment.get(device.did);
+   if(reading)this.environment.set(device.did,{...reading,device});
   }
   if(this.resourcePaused||!targets.length)return;
   if(this.environmentRead)return this.environmentRead;
@@ -231,14 +256,22 @@ export class HomeScenesState {
    const key=identity(device)+part;
    if(!due(key))return;
    const request={...context,did:device.did};
+   const scheduled=this.environmentDue.get(key);
+   const retry=scheduled?.retry&&scheduled.at>=nextHour-3600000;
+   const only=retry?scheduled.metric:undefined;
+   let retryMetric:EnvironmentMetric|undefined;
    let again=false;
    try{
-    const result=await boundedEnvironmentRead(()=>this.transport[part](request),signal);
+    const result=await boundedEnvironmentRead(()=>only?this.transport.history(request,only):this.transport[part](request),signal);
     if(signal.aborted)return;
     const old=this.environment.get(device.did)!;
     if(result.did!==device.did||result.model!==device.model)throw {kind:'staleContext',message:''};
     if(part==='history'&&'channels' in result){
-     this.environment.set(device.did,{...old,history:result,error:undefined});
+     if(only&&(result.channels.length!==1||result.channels[0].name!==only))throw {kind:'protocol',message:''};
+     const failed=result.channels.filter(c=>!c.complete&&c.retryable);
+     again=!retry&&failed.length>0;
+     if(failed.length===1)retryMetric=failed[0].name;
+     this.environment.set(device.did,{...old,history:mergeEnvironmentHistory(old.history,result,only),error:undefined});
     }else if('services' in result&&(!device.specType||result.specType===device.specType)){
      const t=environmentSample(result,'temperature'),h=environmentSample(result,'humidity');
      this.environment.set(device.did,{...old,temperature:t?.value??null,humidity:h?.value??null,
@@ -247,18 +280,24 @@ export class HomeScenesState {
    }catch(reason){
     if(signal.aborted)return;
     const error=normalizeError(reason);
-    const transient=['network','timeout','protocol'].includes(error.kind);
+    const transient=error.retryable&&['network','timeout','protocol'].includes(error.kind);
     if(['authExpired','permissionDenied','rateLimited','clientWithdrawn'].includes(error.kind))halt=true;
     if(error.kind==='authExpired'){this.stopEnvironment();this.changed();this.sessionError(error);return;}
-    again=transient&&!this.environmentDue.get(key)?.retry;
+    again=transient&&!retry;
     const old=this.environment.get(device.did)!;
-    if(part==='history')this.environment.set(device.did,{...old,history:transient?old.history:undefined,error});
+    if(part==='history'){
+     if(only&&old.history&&error.kind!=='staleContext'){
+      // The failed channel is already marked incomplete. A failed retry
+      // must not poison the healthy sibling or change its legend.
+      if(!transient)this.environment.set(device.did,{...old,history:{...old.history,channels:old.history.channels.filter(c=>c.name!==only)}});
+     }else this.environment.set(device.did,{...old,history:transient?old.history:undefined,error});
+    }
     else this.environment.set(device.did,{...old,temperature:transient?old.temperature:null,humidity:transient?old.humidity:null,
      sources:transient?{temperature:'recent',humidity:'recent'}:undefined});
    }
    if(signal.aborted)return;
    const at=again?Math.min(nextHour,Date.now()+60_000):nextHour;
-   this.environmentDue.set(key,{at,retry:at<nextHour});
+   this.environmentDue.set(key,{at,retry:at<nextHour,metric:retryMetric});
    notify();
   };
   const worker=async()=>{
