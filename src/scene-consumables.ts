@@ -51,13 +51,13 @@ export function supplyRows(items:Supply[],devices:Device[],rooms:Room[]){
 }
 export type SupplyRow=ReturnType<typeof supplyRows>[number];
 
-export function supplyPage(rows:SupplyRow[],filter:SupplyFilter){
+export function supplyPage(rows:SupplyRow[],filter:SupplyFilter,pageSize:3|6=6){
   const matches=(r:SupplyRow,tab:SupplyTab)=>tab==='all'||tab===r.category||tab==='attention'&&!!r.alert;
   const counts={all:0,attention:0,battery:0,filter:0,cleaning:0};
   for(const tab of Object.keys(counts) as SupplyTab[])counts[tab]=rows.filter(r=>matches(r,tab)).length;
   const selected=rows.filter(r=>matches(r,filter.tab));
   const rank=(r:SupplyReading|null)=>r?.value==null? (r?.status?5:6):['percent','days','hours','minutes','liters'].indexOf(r.unit);
   selected.sort((a,b)=>rank(a.reading)-rank(b.reading)||(a.reading?.value??0)-(b.reading?.value??0));
-  const pages=Math.max(1,Math.ceil(selected.length/6)),page=Math.min(pages,Math.max(1,filter.page));
-  return {counts,pages,page,items:selected.slice(6*(page-1),6*page)};
+  const pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(pages,Math.max(1,filter.page));
+  return {counts,pages,page,items:selected.slice(pageSize*(page-1),pageSize*page)};
 }

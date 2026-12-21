@@ -370,29 +370,41 @@ try {
       checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
   await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
   await capture('supplies-dark');
-  await showSupplies('usage=none&supplies=7&missing');
+  await showSupplies('usage=energy&supplies=7&missing');
+  await until(browser,'!!document.querySelector(".scene-usage-plot svg")');
   for(const width of [1280,390]){
     await resize(width);
-    await supplyCheck('Full-height last page and empty category '+width,`
-      const card=find('.supplies-card'),grid=find('.supplies-grid'),height=card.offsetHeight;
+    const size=width===1280?6:3;
+    await until(browser,`document.querySelectorAll('.supplies-row').length===${size}`);
+    await supplyCheck('Consumables match energy on full, last and empty pages '+width,`
+      const card=find('.supplies-card'),grid=find('.supplies-grid');
+      const height=document.querySelector('[data-usage="energy"] .scene-usage-card').offsetHeight;
       const first=rows()[0].getBoundingClientRect();
-      if(rows().length!==6||grid.offsetHeight<first.height*(innerWidth<870?6:3))return false;
-      find('.supplies-next').click();
+      if(height!==296||card.offsetHeight!==height||grid.scrollHeight>grid.clientHeight+1)return false;
+      if(Math.abs(first.height*3-(grid.clientHeight-3))>1)return false;
+      for(let i=0;i<2&&!find('.supplies-next').disabled;i++)find('.supplies-next').click();
       if(rows().length!==1||card.offsetHeight!==height||rows()[0].getBoundingClientRect().top!==first.top)return false;
       find('[data-tab=attention]').click();
       const empty=find('.supplies-empty').getBoundingClientRect(),box=grid.getBoundingClientRect();
       const centered=Math.abs((empty.top+empty.bottom-box.top-box.bottom)/2)<2;
       const stable=centered&&rows().length===0&&card.offsetHeight===height;
       find('[data-tab=all]').click();
-      return stable&&rows().length===6&&card.offsetHeight===height;`);
+      return stable&&rows().length===${size}&&card.offsetHeight===height;`);
   }
+  await browser.evaluate('document.querySelector(".supplies-next").click()');
+  await resize(1280);
+  await until(browser,'document.querySelector(".supplies-page").textContent==="1 / 2"');
+  await browser.evaluate('document.querySelector(".supplies-next").click()');
+  await resize(390);
+  await until(browser,'document.querySelector(".supplies-page").textContent==="3 / 3"');
+  await supplyCheck('Resizing keeps the last item on screen',`return rows().length===1&&find('.supplies-next').disabled;`);
   await showSupplies('usage=none&supplies=1&missing');
   await supplyCheck('Narrow toolbar keeps the pager beside scrollable categories',`
     const tabs=find('.supplies-tabs').getBoundingClientRect(),paging=find('.supplies-paging').getBoundingClientRect();
     return tabs.right<=paging.left&&paging.right<=innerWidth&&Math.abs(tabs.top+tabs.height/2-paging.top-paging.height/2)<1;`);
   await supplyCheck('Single missing reading without chart or link',`
     const card=find('.supplies-card');
-    return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&
+    return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&card.offsetHeight===296&&
       find('.supplies-value').textContent==='—'&&!find('.supplies-row :is(a,button,.supplies-track)')&&
       card.scrollWidth<=card.clientWidth+1 && card.getBoundingClientRect().right<=innerWidth;`);
   await capture('supplies-single');

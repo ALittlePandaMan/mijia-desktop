@@ -81,7 +81,9 @@ class UsageCard {
     this.draw();
     this.observer=new ResizeObserver(()=>{
       const chart=this.chart;
-      if(!chart || !this.plot.clientWidth || Math.abs(chart.getWidth()-this.plot.clientWidth)<1)return;
+      const {clientWidth,clientHeight}=this.plot;
+      if(!chart || !clientWidth || !clientHeight)return;
+      if(Math.abs(chart.getWidth()-clientWidth)<1 && Math.abs(chart.getHeight()-clientHeight)<1)return;
       chart.resize({silent:true});
       this.draw();
     });

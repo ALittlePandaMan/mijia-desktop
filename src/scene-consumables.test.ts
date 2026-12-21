@@ -50,6 +50,10 @@ describe('scene consumables',()=>{
     const last=supplyPage(rows,{tab:'filter',page:17});
     expect(last.items).toHaveLength(4);
     expect(last.items[3].reading?.unit).toBe('liters');
+    const narrow=supplyPage(rows,{tab:'filter',page:33},3);
+    expect(narrow.pages).toBe(34);
+    expect(narrow.items).toEqual(last.items.slice(0,3));
+    expect(supplyPage(rows,{tab:'filter',page:34},3).items).toEqual(last.items.slice(3));
     expect(supplyPage(rows,{tab:'battery',page:3})).toMatchObject({items:[],page:1,pages:1});
   });
   it('shares pending lists, drops stale results and forwards only current auth errors',async()=>{

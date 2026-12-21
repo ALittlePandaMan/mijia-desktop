@@ -51,10 +51,10 @@
 .supplies-prev svg {transform:rotate(90deg)}
 .supplies-next svg {transform:rotate(-90deg)}
 .supplies-grid {
-  --page-rows:3;
+  --supply-columns:2;
   display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
-  grid-template-rows:repeat(var(--page-rows),minmax(61px,auto));
+  grid-template-columns:repeat(var(--supply-columns),minmax(0,1fr));
+  grid-template-rows:repeat(3,minmax(0,1fr));
   column-gap:46px;
   position:relative;
   padding-top:3px;
@@ -92,7 +92,7 @@
   .supplies-grid {column-gap:30px}
 }
 @container supplies (width < 870px) {
-  .supplies-grid {--page-rows:6;grid-template-columns:minmax(0,1fr)}
+  .supplies-grid {--supply-columns:1}
   .supplies-grid:has(.supplies-row:nth-child(2)):after {display:none}
   .supplies-row+.supplies-row {border-top:1px solid var(--supply-rule)}
 }
@@ -101,9 +101,7 @@
   .supplies-tabs {gap:15px}
   .supplies-tab {font-size:13px;gap:4px}
   .supplies-row {grid-template-columns:38px minmax(0,1fr) minmax(85px,30%)}
-  .supplies-context {display:block;overflow-wrap:anywhere}
-  .supplies-device {white-space:normal}
-  .supplies-copy {padding:9px 0}
+  .supplies-context {flex-direction:column}
   .supplies-gauge {gap:4px}
   .supplies-paging {gap:4px}
 }

@@ -56,12 +56,16 @@ export class SceneConsumablesView {
   private inventory='';
   private toolbar=element('div','supplies-toolbar');
   private grid=element('div','supplies-grid');
+  private observer?:ResizeObserver;
+  private pageSize:3|6=6;
   private tabs=new Map<SupplyTab,HTMLButtonElement>();
   private page=element('span','supplies-page');
   private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();},'chevron');
   private next=button('','supplies-next',()=>{this.filter.page++;this.draw();},'chevron');
 
   dispose() {
+    this.observer?.disconnect();
+    this.observer=undefined;
     this.root?.remove();
     this.root=undefined;
     this.toolbar.replaceChildren();
@@ -103,9 +107,18 @@ export class SceneConsumablesView {
       element('div','scene-section-heading',element('h2','','耗材检测')),
       element('div','supplies-card',this.toolbar,this.grid));
     root.insertBefore(this.root,root.querySelector('.scene-control-status'));
+    this.observer=new ResizeObserver(()=>{
+      const size=getComputedStyle(this.grid).getPropertyValue('--supply-columns').trim()==='1'?3:6;
+      if(size===this.pageSize)return;
+      // Keep the first item of the current page visible across column changes.
+      this.filter.page=Math.floor((this.filter.page-1)*this.pageSize/size)+1;
+      this.pageSize=size;
+      this.draw();
+    });
+    this.observer.observe(this.grid);
   }
   private draw() {
-    const {counts,pages,page,items}=supplyPage(this.rows,this.filter);
+    const {counts,pages,page,items}=supplyPage(this.rows,this.filter,this.pageSize);
     for(const [key,tab] of this.tabs) {
       tab.setAttribute('aria-pressed',String(key===this.filter.tab));
       tab.lastElementChild!.textContent=String(counts[key]);
