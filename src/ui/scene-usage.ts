@@ -1,7 +1,7 @@
 import type {EChartsType} from 'echarts/core';
 import type {SceneUsageReport,UsageKind,UsageSeries} from '../scene-usage';
 import {missingReadingText} from '../logic';
-import {element,button} from './dom';
+import {element} from './dom';
 import {releaseSvgChartPointer} from './chart-pointer';
 import {curveEntranceOptions} from './curve-motion';
 import './scene-usage.css';
@@ -25,30 +25,14 @@ function comparison(rate:number|null) {
 }
 
 function header(kind:UsageKind,series:UsageSeries,unit:string) {
-  const name=kind==='water'?'用水':'用电', devices=series.source==='devices';
-  const note=element('div','scene-usage-note',
-    `统计今天之前 7 天的日均${name}量，与此前 7 天比较。`,
-    devices ? (kind==='energy'?'按天合计有读数的设备，无读数的日期留空。':'仅合计已接入的计量设备，缺报日期留空。') : '使用米家家庭总量。');
-  note.hidden=true;
-  const toggle=(open:boolean)=>{
-    note.hidden=!open;
-    info.setAttribute('aria-expanded',String(open));
-  };
-  const info=button('','scene-usage-info',()=>toggle(note.hidden),'info');
-  info.setAttribute('aria-label',name+'统计口径');
-  toggle(false);
-  info.addEventListener('blur',()=>toggle(false));
-  info.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&!note.hidden){toggle(false);event.stopPropagation();}
-  });
+  const name=kind==='water'?'用水':'用电';
   return element('div','scene-usage-overview',
     element('div','scene-usage-stat',
-      element('div','scene-usage-label','7 日平均'+name,info),
+      element('div','scene-usage-label','7 日平均'+name),
       element('div','scene-usage-value',reading(series.average,unit),comparison(series.changeRate))),
     element('div','scene-usage-stat',
-      element('div','scene-usage-label','今日'+name,devices&&element('span','scene-usage-source','设备合计')),
-      element('div','scene-usage-value',reading(series.values[7],unit))),
-    note);
+      element('div','scene-usage-label','今日'+name),
+      element('div','scene-usage-value',reading(series.values[7],unit))));
 }
 
 // Four equal, readable intervals with room for fractional daily totals.

@@ -249,6 +249,7 @@ try {
         [['electric-power','watt',0],['power-consumption','W',55],['electric-current','mA',120]].map(([name,unit,value],i)=>
           ({siid:4,piid:i+1,format:'uint16',access:['read'],name,unit,value,code:0}))}]};
       const meters=[...energyEntrance(undefined,panel,false,false).querySelectorAll('.energy-metric strong')].map(el=>el.textContent);
+      await document.fonts.ready;
       const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
       for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
       const results={meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
@@ -290,11 +291,10 @@ try {
     if(mode==='gaps')check('Zero, dash and unavailable comparisons',await browser.evaluate(
       '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—,—,0L" && !document.querySelector(".scene-usage-change")'));
     if(mode!=='both')continue;
-    check('Both sources and small positive values',await browser.evaluate(`document.querySelectorAll('.scene-usage-source').length===1&&
-      document.querySelector('[data-usage="water"] .scene-usage-source').textContent==='设备合计'&&document.querySelector('.scene-usage').innerText.includes('<0.01')`));
-    await browser.evaluate('document.querySelector(".scene-usage-info").click()');
-    check('Average explanation on demand',await browser.evaluate('!document.querySelector(".scene-usage-note").hidden'));
-    await browser.evaluate('document.querySelector(".scene-usage-info").click()');
+    check('Usage headers only contain the average and today labels',await browser.evaluate(`
+      [...document.querySelectorAll('.scene-usage-label')].map(el=>el.textContent).join('|')==='7 日平均用电|今日用电|7 日平均用水|今日用水'&&
+      !document.querySelector('.scene-usage-overview :is(button,svg)')&&!document.querySelector('.scene-usage').textContent.includes('设备合计')&&
+      document.querySelector('.scene-usage').innerText.includes('<0.01')`));
     for(const width of [1280,1920,900,800,480]){
       await resize(width);
       check('Layout '+width,await browser.evaluate(`(()=>{
@@ -370,7 +370,22 @@ try {
       checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
   await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
   await capture('supplies-dark');
-  await resize(390);
+  await showSupplies('usage=none&supplies=7&missing');
+  for(const width of [1280,390]){
+    await resize(width);
+    await supplyCheck('Full-height last page and empty category '+width,`
+      const card=find('.supplies-card'),grid=find('.supplies-grid'),height=card.offsetHeight;
+      const first=rows()[0].getBoundingClientRect();
+      if(rows().length!==6||grid.offsetHeight<first.height*(innerWidth<870?6:3))return false;
+      find('.supplies-next').click();
+      if(rows().length!==1||card.offsetHeight!==height||rows()[0].getBoundingClientRect().top!==first.top)return false;
+      find('[data-tab=attention]').click();
+      const empty=find('.supplies-empty').getBoundingClientRect(),box=grid.getBoundingClientRect();
+      const centered=Math.abs((empty.top+empty.bottom-box.top-box.bottom)/2)<2;
+      const stable=centered&&rows().length===0&&card.offsetHeight===height;
+      find('[data-tab=all]').click();
+      return stable&&rows().length===6&&card.offsetHeight===height;`);
+  }
   await showSupplies('usage=none&supplies=1&missing');
   await supplyCheck('Narrow toolbar keeps the pager beside scrollable categories',`
     const tabs=find('.supplies-tabs').getBoundingClientRect(),paging=find('.supplies-paging').getBoundingClientRect();

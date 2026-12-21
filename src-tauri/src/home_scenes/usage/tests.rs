@@ -156,6 +156,37 @@ async fn device_fallback_deduplicates_and_keeps_reporting_devices() {
 }
 
 #[tokio::test]
+async fn acpartner_daily_history_matches_its_legacy_request_and_converts_wh_once() {
+    let raw: Value = serde_json::from_str(include_str!(
+        "../../fixtures/gallery/air-conditioner--lumi.acpartner.mcn02.json"
+    ))
+    .unwrap();
+    let d = device("lumi.acpartner.mcn02", raw["type"].as_str().unwrap());
+    let repo = specs(raw).await;
+    for kind in ["stat_day", "stat_day_v3", "stat_month"] {
+        let cloud = mock(move |path, body| match path {
+            MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+            "/v2/user/statistics" => {
+                assert_eq!(body["key"], "powerCost");
+                assert_eq!(body["data_type"], "stat_day");
+                Ok(json!([{
+                    "did":body["did"], "key":"powerCost", "data_type":kind,
+                    "time":crate::models::epoch_secs(), "value":"[3600]"
+                }]))
+            }
+            _ => panic!("unexpected read"),
+        });
+        let report = load(&cloud, &home(), 1, std::slice::from_ref(&d), &repo, current)
+            .await
+            .unwrap();
+        assert_eq!(
+            report.energy.unwrap().values[7],
+            (kind == "stat_day").then_some(3.6)
+        );
+    }
+}
+
+#[tokio::test]
 async fn embedded_meter_requires_unambiguous_energy_units_and_real_daily_rows() {
     let urn = "urn:miot-spec-v2:device:power-strip:0000A002:test-strip:1";
     let d = device("test.powerstrip.meter", urn);
@@ -543,6 +574,39 @@ async fn circuit_meters_must_not_be_added_together() {
         .unwrap();
     assert!(r.energy.is_none());
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn daily_spike_stays_on_its_reported_date_without_carrying_or_double_counting() {
+    let cal = Calendar::new(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap()).unwrap();
+    let at = |day, hour| {
+        Local
+            .with_ymd_and_hms(2026, 12, day, hour, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp()
+    };
+    let mut meters = Electricity::default();
+    let base: Vec<_> = (14..=20)
+        .map(|day| json!({"time":at(day, 0),"value":"[0.51]"}))
+        .collect();
+    meters.add(cal.read(&base, false, 1.));
+    // A second meter only has readings for three days, in Wh.
+    let rows = [
+        json!({"time":at(21, 0),"value":"[3330]"}),
+        json!({"time":at(20, 0),"value":"[6500]"}),
+        json!({"time":at(18, 23),"value":"[35500]"}),
+        json!({"time":at(18, 23),"value":"[35500]"}),
+    ];
+    meters.add(cal.read(&rows, false, 1000.));
+    let series = meters.series().unwrap();
+    let expected = [0.51, 0.51, 0.51, 0.51, 36.01, 0.51, 7.01, 3.33];
+    assert_eq!(series.values.len(), expected.len());
+    for (value, expected) in series.values.iter().zip(expected) {
+        assert!((value.unwrap() - expected).abs() < 1e-9);
+    }
+    assert!((series.average.unwrap() - 6.51).abs() < 1e-9);
+    assert_eq!(series.change_rate, None);
 }
 
 #[test]

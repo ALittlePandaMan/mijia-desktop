@@ -507,7 +507,9 @@ struct Binding<'a> {
 
 impl Binding<'_> {
     async fn read(&self, cloud: &Cloud, cal: &Calendar) -> Result<DaysRead> {
-        let rows = if self.device.model == "lumi.acpartner.mcn02" {
+        let legacy = self.device.model == "lumi.acpartner.mcn02";
+        let kind = if legacy { "stat_day" } else { "stat_day_v3" };
+        let rows = if legacy {
             cloud
                 .acpartner_statistics(self.device, false, cal.start, cal.tomorrow, 15)
                 .await?
@@ -516,7 +518,7 @@ impl Binding<'_> {
                 .statistics(
                     self.device,
                     &self.key,
-                    "stat_day_v3",
+                    kind,
                     cal.start,
                     (cal.tomorrow - 1).min(crate::models::epoch_secs()),
                     15,
@@ -528,7 +530,7 @@ impl Binding<'_> {
                 r.get("did")
                     .is_some_and(|v| crate::models::id(v) != self.device.control_did())
                     || r.get("key").is_some_and(|v| v != &self.key)
-                    || r.get("data_type").is_some_and(|v| v != "stat_day_v3")
+                    || r.get("data_type").is_some_and(|v| v != kind)
             })
         {
             return Err(AppError::protocol());
