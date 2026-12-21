@@ -15,6 +15,9 @@ use std::{
 };
 use tauri_plugin_updater::Update;
 
+#[cfg(windows)]
+mod handoff;
+
 #[derive(Serialize, Deserialize)]
 struct Job {
     parent: u32,
@@ -101,8 +104,10 @@ pub fn launch(update: &Update, bytes: &[u8], restart: bool) -> Result<()> {
             use std::os::windows::process::CommandExt;
             helper.creation_flags(0x08000000);
         }
-        helper.spawn().map_err(storage)?;
-        Ok(())
+        #[cfg(windows)]
+        { handoff::launch(&mut helper, &folder) }
+        #[cfg(not(windows))]
+        { Err(issue("当前平台不支持便携更新。")) }
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&folder);
@@ -377,32 +382,6 @@ fn replace(job: &Job, bytes: &[u8]) -> Result<()> {
     let _ = fs::remove_dir_all(&work);
     result
 }
-#[cfg(windows)]
-fn wait_parent(pid: u32) -> Result<()> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, WAIT_OBJECT_0},
-        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
-    };
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        // ERROR_INVALID_PARAMETER is returned when the old PID is already gone.
-        return if std::io::Error::last_os_error().raw_os_error() == Some(87) {
-            Ok(())
-        } else {
-            Err(issue("无法确认旧程序已退出，未替换文件。"))
-        };
-    }
-    let result = unsafe { WaitForSingleObject(handle, 120000) };
-    unsafe { CloseHandle(handle) };
-    if result != WAIT_OBJECT_0 {
-        return Err(issue("等待旧程序退出超时，未替换文件。"));
-    }
-    Ok(())
-}
-#[cfg(not(windows))]
-fn wait_parent(_: u32) -> Result<()> {
-    Err(issue("当前平台不支持便携更新。"))
-}
 
 fn restart_after_rollback(job: &Job, error: &crate::error::AppError) -> bool {
     if error.kind == "updateRollbackIncomplete" || safe_directory(&job.directory).is_err() {
@@ -413,6 +392,37 @@ fn restart_after_rollback(job: &Job, error: &crate::error::AppError) -> bool {
         && fs::read(old).is_ok_and(|bytes| sha(&bytes) == job.previous_sha256)
 }
 
+fn finish_update(
+    cache: &Path,
+    job: &Job,
+    applied: Result<()>,
+    recovered: bool,
+    restart: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
+    let path = cache.join("last-result.json");
+    let record = |restart_failed: bool| {
+        let summary = serde_json::json!({
+            "success": applied.is_ok() && !restart_failed,
+            "version": job.version,
+            "installed": applied.is_ok(),
+            "restartFailed": restart_failed,
+        });
+        let _ = crate::app_settings::atomic_write(&path, &serde_json::to_vec(&summary).unwrap());
+    };
+    // A restored executable may read the outcome as soon as it starts.
+    if applied.is_err() {
+        record(false);
+    } else {
+        let _ = fs::remove_file(&path);
+    }
+    if job.restart && (applied.is_ok() || recovered) && restart().is_err() {
+        record(true);
+        return Err(issue("无法重新启动米家 Desktop，请手动打开程序。"));
+    }
+    applied
+}
+
+#[cfg(windows)]
 pub fn helper_argument() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--apply-portable-update")) {
@@ -450,47 +460,66 @@ pub fn helper_argument() -> Option<i32> {
             return Err(issue("更新助手与原程序不一致。"));
         }
         let package = folder.join("package.zip");
+        if fs::metadata(&package).map_err(storage)?.len() > super::MAX_PACKAGE {
+            return Err(issue("更新包过大。"));
+        }
+        let bytes = fs::read(&package).map_err(storage)?;
+        verify(&bytes, &job)?;
+        // Until the parent commits, it owns the receipt and error reporting.
+        // Retain the verified bytes and process handle across shutdown.
+        let parent = handoff::Parent::accept(folder, job.parent)?;
         let mut recovered = false;
-        let applied = (|| {
-            if fs::metadata(&package).map_err(storage)?.len() > super::MAX_PACKAGE {
-                return Err(issue("更新包过大。"));
-            }
-            let bytes = fs::read(&package).map_err(storage)?;
-            verify(&bytes, &job)?;
-            wait_parent(job.parent)?;
+        let applied = parent.wait().and_then(|()| {
             let replacement = replace(&job, &bytes);
             if let Err(error) = &replacement {
                 recovered = restart_after_rollback(&job, error);
             }
             replacement
-        })();
-        let summary = serde_json::json!({"success":applied.is_ok(),"version":job.version,"message":applied.as_ref().err().map(|e|e.message.clone())});
+        });
         if applied.is_err() {
             super::result::clear_failed();
         }
-        let _ = crate::app_settings::atomic_write(
-            &cache.join("last-result.json"),
-            &serde_json::to_vec(&summary).unwrap(),
-        );
-        if job.restart && (applied.is_ok() || recovered) {
-            let _ = Command::new(job.directory.join("mijia-desktop.exe"))
-                .current_dir(&job.directory)
-                .spawn();
-        }
         let _ = fs::remove_file(package);
         let _ = fs::remove_file(job_path);
-        applied
+        let mut restart_failed = false;
+        let outcome = finish_update(&cache, &job, applied, recovered, || {
+            let result = Command::new(job.directory.join("mijia-desktop.exe"))
+                .current_dir(&job.directory)
+                .spawn().map(|_| ());
+            restart_failed = result.is_err();
+            result
+        });
+        if restart_failed {
+            // Persist the outcome before displaying a blocking notice. The
+            // user may reopen the app while this dialog is still visible.
+            use windows::core::w;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    w!("无法自动重启，请在便携版目录中手动打开 mijia-desktop.exe。").as_ptr(),
+                    w!("米家 Desktop").as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+        outcome
     })();
     Some(if result.is_ok() { 0 } else { 1 })
 }
 pub fn previous_failure() -> Option<String> {
-    let path = cache_directory().ok()?.join("last-result.json");
+    read_failure(&cache_directory().ok()?)
+}
+fn read_failure(cache: &Path) -> Option<String> {
+    let path = cache.join("last-result.json");
     if fs::metadata(&path).ok()?.len() > 32768 {
         return None;
     }
     let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
     let _ = fs::remove_file(path);
-    if value["success"] == false {
+    if value["restartFailed"] == true && value["installed"] == true {
+        Some("便携版已更新，上次自动重启失败。".into())
+    } else if value["success"] == false {
         Some("便携版更新未完成，请检查程序目录权限和文件占用后重试。".into())
     } else {
         None
@@ -499,6 +528,28 @@ pub fn previous_failure() -> Option<String> {
 
 #[cfg(test)]mod decoder_payload_tests{
  use super::*;
+ #[test]
+ fn launch_failure_is_distinct_from_replacement_failure_and_is_reported_once() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    let job = Job { parent: 0, directory: root.clone(), version: "1.0.1".into(),
+        signature: String::new(), previous_sha256: sha(b"old"), restart: true };
+    assert!(finish_update(&root, &job, Ok(()), false, || Err(std::io::ErrorKind::PermissionDenied.into())).is_err());
+    assert!(read_failure(&root).unwrap().contains("自动重启失败"));
+    assert!(read_failure(&root).is_none());
+    assert!(finish_update(&root, &job, Err(issue("wait")), false, || panic!("unconfirmed exit")).is_err());
+    assert!(read_failure(&root).unwrap().contains("未完成"));
+    let mut restarted = false;
+    assert!(finish_update(&root, &job, Err(issue("rollback")), true, || {
+        restarted = true;
+        assert!(read_failure(&root).unwrap().contains("未完成"));
+        Ok(())
+    }).is_err());
+    assert!(restarted);
+    finish_update(&root, &job, Ok(()), false, || Ok(())).unwrap();
+    assert!(read_failure(&root).is_none());
+    fs::remove_dir(root).unwrap();
+ }
  #[test]
  fn portable_broker_is_flat_and_matches_the_new_client() {
   assert!(payload_path("mijia-hardware-broker.exe").is_ok());

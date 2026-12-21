@@ -245,7 +245,12 @@ impl Runtime {
             // The portable helper waits for this process. Hand it a validated job
             // before interrupting any live sessions or stopping automation.
             if portable {
-                if let Err(error) = updates.apply(&app, true) {
+                let handle = app.clone();
+                let updater = updates.inner().clone();
+                let handoff = tauri::async_runtime::spawn_blocking(move || updater.apply(&handle, true))
+                    .await
+                    .unwrap_or_else(|_| Err(crate::error::AppError::new("appUpdate", "更新助手启动失败。", true)));
+                if let Err(error) = handoff {
                     rt.exiting.store(false, Ordering::Release);
                     updates.install_failed(&app, &error);
                     Self::show(&app, "open");
