@@ -394,7 +394,7 @@ export class Tile {
     this.page.applySessionTransport(event.evidence);
     if(!this.page.canSwitchLiveQuality)this.hideQuality();
    }
-   if(event.file)this.mediaSaved(event.file);
+   if(event.file&&!event.error)this.mediaSaved(event.file);
    if(event.file||event.state==='recording-stopped')this.recording=false;
    if(event.state==='recording')this.recording=true;
    if(event.state==='operation-error'&&event.error)this.showNotice(event.error.message);

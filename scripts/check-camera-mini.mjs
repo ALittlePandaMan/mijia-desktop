@@ -20,6 +20,8 @@ function mock(){
  window.dragPoints=[];window.actions=[];window.q=s=>document.querySelector(s);
  const leases=new Map(),events=[{state:'shared-live'},{state:'authenticated'},...[0,1].map(lensId=>({state:'media',codec:'hevc',lensId,keyframe:true,data:'RwE='}))];
  window.disconnect=()=>events.push({state:'error',error:{kind:'videoConnection',message:'mock-only',retryable:true}});
+ window.failSegment=()=>events.push({state:'operation-error',error:{kind:'mediaSaveFailed',message:'mock-only',retryable:false},
+  file:{id:'partial',kind:'recording',fileName:'partial.mp4'}});
  let next=1,pin=true,full=false;
  window.__TAURI_INTERNALS__={transformCallback:()=>next++,unregisterCallback:()=>{},invoke:async(cmd,args={})=>{
   if(cmd==='plugin:event|listen')return args.handler;
@@ -144,6 +146,12 @@ try{
  await client.evaluate("q('.monitor-tile-tools button:nth-child(3)').click()");
  await delay(3300);
  await check('recording keeps controls visible',"actions.includes('record')&&!q('.monitor-recording-mark').hidden&&getComputedStyle(q('.monitor-tile-tools')).visibility==='visible'");
+ await client.evaluate("window.savedCount=0; q('.device-stage').addEventListener('camera-recording-saved',()=>savedCount++); failSegment()");
+ await until(client,"q('.monitor-recording-mark').hidden&&!!q('button[data-recording=false]:enabled')",40);
+ await check('a partial recording on a segment failure never emits a saved event or success toast',
+  "savedCount===0&&![...document.querySelectorAll('.camera-media-toast')].some(node=>node.textContent.includes('录像已保存'))");
+ await client.evaluate("q('.monitor-tile-tools button:nth-child(3)').click()");
+ await until(client,"!q('.monitor-recording-mark').hidden",30);
  await client.evaluate("q('.monitor-tile-tools button:nth-child(3)').click()");
  await delay(160);
  await client.evaluate("q('.monitor-tile-tools button').click()");

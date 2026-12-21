@@ -111,6 +111,10 @@ function monitorFixture(label) {
    if(command==='monitor_command'&&args.operation.kind==='record'){
     if(!roster.includes(args.target.did)||args.target.viewerId!=='fixture-group-'+group||args.target.revision!==1)
      throw Error('Wrong recording target');
+    if(!args.operation.enabled&&fixture.failStop){
+     fixture.failStop=false;
+     throw {kind:'mediaSaveFailed',message:'录像文件名已存在，已停止分段录像。',retryable:false};
+    }
     return args.operation.enabled?{state:'recording'}:{state:'recorded',file:{id:'test-recording',kind:'recording',fileName:'offline.mp4'}};
    }
    if(['stop_monitor','stop_monitor_all','monitor_window'].includes(command))return;
@@ -828,6 +832,12 @@ async function checkWindows(checks){
      &&!!document.querySelector('.monitor-secondary-tile .monitor-recording-mark:not([hidden])')
      &&document.querySelector('[data-lens-id="0"] button[data-recording]').disabled;
    })()`);
+   await child.evaluate(`monitorFixture.failStop=true;document.querySelector('${secondaryRecord}').click()`);
+   await until(child,`!monitorFixture.failStop&&!!document.querySelector('${secondaryRecord}[data-recording=false]:enabled')`);
+   await check('a segment error at stop releases the secondary recording indicator',child,
+    '!document.querySelector(".monitor-secondary-tile .monitor-recording-mark:not([hidden])")');
+   await child.evaluate(`document.querySelector('${secondaryRecord}').click()`);
+   await until(child,`!!document.querySelector('${secondaryRecord}[data-recording=true]:enabled')`);
    await changeSplit(false);
    await check('split changes wait for the active lens recording to finish',child,
     '!!document.querySelector(".monitor-secondary-tile button[data-recording=true]:enabled")');

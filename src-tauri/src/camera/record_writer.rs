@@ -115,11 +115,18 @@ impl Writer {
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Message::Finish(self.end));
         }
-        self.worker
+        let saved = self.worker
             .take()
             .ok_or_else(AppError::stale)?
             .join()
-            .map_err(|_| err("mediaSaveFailed", "录像写入线程意外结束。"))?
+            .map_err(|_| err("mediaSaveFailed", "录像写入线程意外结束。"))?;
+        // The final queued frame can fail without another push to poll the
+        // error. Finalize the valid prefix first, then surface any unseen error.
+        // When push already delivered it, the event still needs the saved path.
+        match self.errors.try_recv() {
+            Ok(error) => Err(error),
+            Err(_) => saved,
+        }
     }
 }
 fn backpressure() -> AppError {
@@ -263,6 +270,23 @@ mod tests {
             .collect();
         assert_eq!(counts, vec![120, 150]);
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn stopping_immediately_after_a_segment_collision_reports_it_and_keeps_the_prefix() {
+        let (dir, mut recorder) = recorder();
+        recorder.continuous();
+        let occupied = dir.join("record-002.mp4");
+        std::fs::write(&occupied, b"original").unwrap();
+        let mut writer = Writer::start(recorder).unwrap();
+        writer.push(H264, 0, KEY).unwrap();
+        writer.push(H264, 60 * 60 * 1000, KEY).unwrap();
+        assert_eq!(writer.finish().unwrap_err().kind, "mediaSaveFailed");
+        let first = dir.join("record.mp4");
+        assert_eq!(samples(&std::fs::read(&first).unwrap()), 1);
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"original");
+        std::fs::remove_file(occupied).unwrap();
+        std::fs::remove_file(first).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
     #[test]

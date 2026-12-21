@@ -58,6 +58,7 @@ export interface CameraPageData{
  takeGesture?:()=>boolean;panel?:DevicePanel;loading?:boolean;cached?:boolean;busy?:boolean;error?:string;power?:(property:Property,value:boolean)=>Promise<void>;handoff?:CameraCardHandoff}
 export interface CameraFrameNotice{lensId:number;count:number}
 type CameraView='live'|'playback'|'care';
+const recordingFailures=new Set(['recordingCodecChanged','recordingLimit','recordingBackpressure','mediaSaveFailed','recordingEmpty']);
 /** One owner keeps video, overlays and audio alive across state polling. */
 export class CameraPlayer{
  private frames=new CameraFrameWatchdog(()=>{
@@ -1006,8 +1007,17 @@ export class CameraPlayer{
     }
     continue;
    }
+   if(event.error){
+    if(event.state==='operation-error'){
+     // A partial file in an error event is not a successful recording.
+     if(event.file||recordingFailures.has(event.error.kind)){
+      this.setRecording(false);this.showRecordingNotice(event.error.message);
+     }
+     this.showError(event.error);this.updateButtons();continue;
+    }
+    this.streamFailure(event.error,this.browserView==='live');return;
+   }
    if(event.state==='recording'){this.setRecording(true);continue;}if(event.state==='recording-stopped'){this.setRecording(false,event.file);continue;}
-   if(event.error){if(event.state==='operation-error'){if(event.file||['recordingCodecChanged','recordingLimit','recordingBackpressure','mediaSaveFailed','recordingEmpty'].includes(event.error.kind)){this.setRecording(false,event.file);this.showRecordingNotice(event.error.message,event.file);}this.showError(event.error);this.updateButtons();continue;}this.streamFailure(event.error,this.browserView==='live');return;}
    if(event.state==='stopped'){if(this.source.miniLens!==undefined||this.sharedViewing)this.streamFailure({kind:'cameraSessionClosed',message:'播放已停止，请重新连接。',retryable:true},false);else this.stop();return;}
    if(event.state==='waiting-frame'&&!this.replayEmpty&&!this.player?.waitingForDecoder&&(!this.dualLive()||this.stage.dataset.videoState!=='error'))this.setState('waiting-frame','等待首帧…');
    if(event.file)this.setRecording(false,event.file);
@@ -1184,7 +1194,13 @@ export class CameraPlayer{
   const context=this.context,session=this.session,point=this.pointForLens(lensId);if(enabled){this.recordingLens=lensId;}this.operation=true;this.updateButtons();
   if(!enabled)this.showRecordingNotice('正在保存录像…');
   try{const reply=await this.command(enabled?{kind:'record',enabled:true,width:mediaView(video).videoWidth,height:mediaView(video).videoHeight,lensId,...point}:{kind:'record',enabled:false,...point},true);if(reply&&reply.state!=='cancelled')this.setRecording(reply.state==='recording',reply.file);}
-  catch(error){if(sameContext(context,this.context))this.showRecordingNotice(normalizeError(error).message);}
+  catch(error){
+   if(sameContext(context,this.context)&&session===this.session){
+    const failure=normalizeError(error);
+    if(!enabled&&recordingFailures.has(failure.kind))this.setRecording(false);
+    this.showRecordingNotice(failure.message);
+   }
+  }
   finally{if(sameContext(context,this.context)&&session===this.session){if(!this.recording)this.recordingLens=undefined;this.operation=false;this.updateButtons();}}
  }
  applyFeatures(features:CameraFeatures):void{

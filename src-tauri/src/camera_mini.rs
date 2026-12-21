@@ -397,6 +397,14 @@ pub async fn camera_mini_info(window: WebviewWindow) -> Result<Value> {
     "pinned":v.pinned.load(Acquire),"ready":v.ready.load(Acquire)}),
     )
 }
+fn recording_ended(error: &AppError) -> bool {
+    matches!(
+        error.kind.as_str(),
+        "recordingCodecChanged" | "recordingLimit" | "recordingBackpressure"
+            | "mediaSaveFailed" | "recordingEmpty"
+    )
+}
+
 #[tauri::command]
 pub async fn camera_mini_read(window: WebviewWindow, session_id: String) -> Result<Vec<Event>> {
     let v = lookup(window.label())?;
@@ -418,16 +426,7 @@ pub async fn camera_mini_read(window: WebviewWindow, session_id: String) -> Resu
         }
         if event.state == "recording-stopped"
             || event.file.is_some()
-            || event.error.as_ref().is_some_and(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "recordingCodecChanged"
-                        | "recordingLimit"
-                        | "recordingBackpressure"
-                        | "mediaSaveFailed"
-                        | "recordingEmpty"
-                )
-            })
+            || event.error.as_ref().is_some_and(recording_ended)
         {
             v.recording.store(false, Release);
         }
@@ -584,7 +583,14 @@ pub async fn camera_mini_action(
         Operation::Quality { quality } => Some(quality.clone()),
         _ => None,
     };
-    let reply = v.command(session_id, op, path).await?;
+    let stopping_recording = matches!(op, Operation::Record { enabled: false, .. });
+    let reply = v.command(session_id, op, path).await.inspect_err(|error| {
+        // A failed finalization has already consumed the recorder. A transport
+        // timeout, on the other hand, doesn't establish that recording stopped.
+        if stopping_recording && recording_ended(error) {
+            v.recording.store(false, Release);
+        }
+    })?;
     if let Some(q) = quality.filter(|_| reply.state == "confirmed") {
         *v.quality.lock().unwrap() = q;
     }
@@ -870,6 +876,14 @@ pub(crate) fn guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_terminal_recorder_failures_release_the_mini_recording_guard() {
+        assert!(recording_ended(&AppError::new("mediaSaveFailed", "", false)));
+        assert!(recording_ended(&AppError::new("recordingCodecChanged", "", false)));
+        assert!(!recording_ended(&AppError::new("timeout", "", true)));
+        assert!(!recording_ended(&AppError::stale()));
+    }
+
     #[test]
     fn mini_admission_limits_distinct_devices_without_a_duplicate_slot() {
         assert!(admission(["a", "b", "c"].into_iter(), "d").is_ok());
