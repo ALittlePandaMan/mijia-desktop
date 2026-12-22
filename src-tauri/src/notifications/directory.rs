@@ -213,29 +213,16 @@ pub async fn read(
                         .as_deref()
                         .or_else(|| raw["type"].as_str())
                         .unwrap_or_default();
-                    let mut signals = catalog::compile(
+                    let signals = catalog::compile(
                         &d.model,
                         typ,
                         &raw,
                         d.split_route.as_ref().map(|r| r.service_iid),
                     );
-                    if signals.is_empty() {
+                    // Only the worker needs to distinguish a resolved device whose old
+                    // rules have retired from a device missing due to a failed read.
+                    if signals.is_empty() && selected.is_none() {
                         continue;
-                    }
-                    if !typ.split(':').nth(3).is_some_and(catalog::health_device) {
-                        signals.push(Signal {
-                            id: "online".into(),
-                            label: "连接状态".into(),
-                            source: "miot-online".into(),
-                            unit: String::new(),
-                            range: None,
-                            event_iid: None,
-                            low: None,
-                            high: None,
-                            siid: 0,
-                            iid: 0,
-                            kind: catalog::Kind::Online,
-                        });
                     }
                     house.devices.push(Entry {
                         id,

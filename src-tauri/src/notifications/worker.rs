@@ -174,6 +174,7 @@ async fn run<T: NotificationTransport>(
     let mut connected = false;
     let mut failed = 0u32;
     let mut incomplete = false;
+    let mut idle = false;
     let mut job: Option<DirectoryJob> = None;
     loop {
         // Directory changes may cancel reads, never a heartbeat write.
@@ -194,6 +195,7 @@ async fn run<T: NotificationTransport>(
                 // Replace the receiver too. Late results of the previous selection cannot
                 // overwrite permissions or re-add a removed subscription.
                 job = None;
+                idle = false;
                 (tx, rx) = mpsc::channel(3);
                 let cached = shared.directory.lock().unwrap().clone().unwrap_or_default();
                 if p.rules.iter().any(|r| cached.find(r).is_none()) {
@@ -201,7 +203,7 @@ async fn run<T: NotificationTransport>(
                 }
                 let _ = tx.try_send(cached);
             }
-            _ = sleep_until(refresh), if job.is_none() => {
+            _ = sleep_until(refresh), if !idle && job.is_none() => {
                 let (c, progress, rules) = (cloud.clone(), tx.clone(), p.clone());
                 let partial = active.is_empty().then(|| progress.clone());
                 let handle = tokio::spawn(Box::pin(async move {
@@ -240,13 +242,16 @@ async fn run<T: NotificationTransport>(
             Some(d) = rx.recv() => {
                 let bindings = d.bindings(&p);
                 incomplete = d.incomplete || p.rules.iter().any(|r| d.find(r).is_none());
+                // Retired selections are resolved but have no subscription. A missing
+                // device or partial directory must still be eligible for a retry.
+                idle = bindings.is_empty() && !incomplete;
                 activate(&mut active,&bindings,now());
                 engine.retain(|k| active.contains_key(k));
                 *shared.directory.lock().unwrap() = Some(d);
                 if active.is_empty() {
                     io.close().await;
                     connected = false;
-                    shared.state("offline")
+                    shared.state(if idle { "disabled" } else { "offline" })
                 } else if connected {
                     match io.change(&bindings).await {
                         Ok(()) => shared.state(io.status(incomplete)),

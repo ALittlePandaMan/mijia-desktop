@@ -20,6 +20,7 @@ fn offline_public_matrix() {
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(recovered.len(), 44);
     let mut supported = std::collections::HashSet::new();
+    let mut eligible = std::collections::HashSet::new();
     let mut n = 0;
     for line in
         std::io::BufReader::new(std::fs::File::open(path.join("scan-input.ndjson")).unwrap())
@@ -61,15 +62,18 @@ fn offline_public_matrix() {
                 assert!(!events.iter().any(|s| s.siid == 4));
             }
             "chuangmi.camera.046b02" | "mijia.camera.v3" => {
-                assert!(!events.iter().any(Signal::event))
+                assert!(events.is_empty())
             }
             _ => {}
         }
         events.sort_by_key(|s| s.id.clone());
         assert!(events.windows(2).all(|p| p[0].id != p[1].id));
         writeln!(out, "{}", json!([m, t, events])).unwrap();
-        if !events.is_empty() && recovered.contains(m.as_str()) {
-            supported.insert(m.clone());
+        if !events.is_empty() {
+            eligible.insert(m.clone());
+            if recovered.contains(m.as_str()) {
+                supported.insert(m.clone());
+            }
         }
         models.insert(m);
         n += 1;
@@ -79,7 +83,17 @@ fn offline_public_matrix() {
         recovered.iter().filter(|m| models.contains(**m)).count(),
         43
     );
-    assert_eq!(supported.len(), 38);
+    assert_eq!(eligible.len(), 4304);
+    assert_eq!(supported.len(), 17);
+    for model in [
+        "yeelink.light.light3",
+        "xiaomi.router.rd08",
+        "xiaomi.curtain.acn009",
+        "xiaomi.tv.mih1",
+        "yeelink.switch.ylsw6",
+    ] {
+        assert!(!supported.contains(model), "{model}");
+    }
     for model in [
         "xiaomi.ysj.gxj",
         "linp.sensor_occupy.hb01",
@@ -190,6 +204,21 @@ fn independent_settings() {
     );
     f.save(&path).unwrap();
     assert!(File::read(&path).unwrap().current().is_some());
+    let mut only_online = enabled_file(true);
+    only_online.accounts.get_mut("a").unwrap().rules[0].event = "online".into();
+    only_online.save(&path).unwrap();
+    assert!(!worker::allowed(&File::read(&path).unwrap(), true));
+    only_online
+        .accounts
+        .get_mut("a")
+        .unwrap()
+        .rules
+        .push(fake_rule());
+    only_online.save(&path).unwrap();
+    assert_eq!(
+        File::read(&path).unwrap().current().unwrap().rules,
+        [fake_rule()]
+    );
     f.active = "scope2".into();
     assert!(f.current().is_none());
     for data in [b"{".to_vec(), vec![0; 2_097_153]] {
@@ -239,12 +268,12 @@ fn disable_with_pending_edits_requires_the_same_account_and_owner() {
 }
 #[test]
 fn version_channel_vendor_and_health_guards() {
-    let typ = "urn:miot-spec-v2:device:switch:0000A003:fixture:2";
+    let typ = "urn:miot-spec-v2:device:magnet-sensor:0000A016:fixture:2";
     let service = |i| {
-        json!({"iid":i,"type":"urn:miot-spec-v2:service:switch:0000780C:fixture:2","properties":[
-        {"iid":1,"type":"urn:miot-spec-v2:property:on:00000006:fixture:2","access":["read","notify"],"format":"bool"},
-        {"iid":2,"type":"urn:private-spec:property:on:00000006:fixture:2","access":["notify"],"format":"bool"},
-        {"iid":3,"type":"urn:miot-spec-v2:property:on:00000006:fixture:2","access":["read"],"format":"bool"}
+        json!({"iid":i,"type":"urn:miot-spec-v2:service:magnet-sensor:00007827:fixture:2","properties":[
+        {"iid":1,"type":"urn:miot-spec-v2:property:contact-state:0000007C:fixture:2","access":["read","notify"],"format":"bool"},
+        {"iid":2,"type":"urn:private-spec:property:contact-state:0000007C:fixture:2","access":["notify"],"format":"bool"},
+        {"iid":3,"type":"urn:miot-spec-v2:property:contact-state:0000007C:fixture:2","access":["read"],"format":"bool"}
         ]})
     };
     let mut spec = json!({"type":typ,"services":[service(2),service(3)]});
@@ -270,6 +299,12 @@ fn version_channel_vendor_and_health_guards() {
         incomplete: false,
     };
     let mut pref = enabled_file(true).current().unwrap().clone();
+    // The same legacy 2.1.yes ID is valid on a contact sensor, but has
+    // no binding on an ordinary light or a device with unrelated alerts.
+    let mut retired = dir.clone();
+    retired.homes[0].devices[0].signals.clear();
+    assert!(retired.bindings(&pref).is_empty());
+    assert_eq!(dir.bindings(&pref)[0].signal.label, "门窗已关闭");
     pref.rules.push(fake_rule());
     let mut alias = dir.homes[0].clone();
     alias.id = "shared".into();
@@ -287,7 +322,7 @@ fn version_channel_vendor_and_health_guards() {
     assert!(!serde_json::to_string(&dir).unwrap().contains("physical"));
     dir.homes.clear();
     assert!(dir.bindings(&pref).is_empty());
-    let health = typ.replace("switch", "scale");
+    let health = typ.replace("magnet-sensor", "scale");
     spec["type"] = json!(health);
     spec["services"].as_array_mut().unwrap().push(json!({"iid":4,"type":"urn:miot-spec-v2:service:battery:00007805:fixture:2","properties":[{"iid":1,"type":"urn:miot-spec-v2:property:battery-level:00000014:fixture:2","access":["notify"],"format":"uint8","value-range":[0,100,1],"unit":"percentage"}]}));
     let values = compile("x", &health, &spec, None);

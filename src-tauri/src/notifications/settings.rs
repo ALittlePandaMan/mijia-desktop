@@ -95,9 +95,14 @@ impl File {
         if data.len() as u64 > LIMIT {
             return Err(storage("size"));
         }
-        let file: File = serde_json::from_slice(&data).map_err(storage)?;
+        let mut file: File = serde_json::from_slice(&data).map_err(storage)?;
         if file.version != 1 || file.accounts.values().any(|v| v.rules.len() > 4096) {
             return Err(storage("format"));
+        }
+        // This legacy ID was global. Numeric IDs are device-specific and must
+        // be matched against the exact spec (e.g. 2.1.yes can be a door sensor).
+        for preferences in file.accounts.values_mut() {
+            preferences.rules.retain(|r| r.event != "online");
         }
         Ok(file)
     }

@@ -30,7 +30,6 @@ pub enum Kind {
     Gas(GasCodes),
     State(Vec<Value>, Vec<Value>),
     Threshold(f64),
-    Online,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GasCodes {
@@ -237,9 +236,6 @@ fn event(s: &str, n: &str) -> Option<&'static str> {
         ("gas-sensor", "high-concentration-of-gas-detected") => "燃气报警",
         ("submersion-sensor", "submersion-detected") => "水浸报警",
         ("submersion-sensor", "no-submersion") => "水浸报警解除",
-        ("switch-sensor" | "switch-sensor-for-ble", "click") => "按键单击",
-        ("switch-sensor" | "switch-sensor-for-ble", "double-click") => "按键双击",
-        ("switch-sensor" | "switch-sensor-for-ble", "long-press") => "按键长按",
         ("battery" | "single-use-battery" | "video-doorbell", "low-battery") => "设备报告低电量",
         ("washer" | "dishwasher", "wash-end") => "洗涤完成",
         ("dryer", "dry-complete") => "烘干完成",
@@ -270,10 +266,6 @@ fn event(s: &str, n: &str) -> Option<&'static str> {
             "cooker" | "air-fryer" | "oven" | "rice-cooker" | "electric-steamer" | "juicer",
             "keep-warm-finished",
         ) => "保温结束",
-        ("router", "device-connect") => "终端已连接",
-        ("router", "device-disconnect") => "终端已断开",
-        ("curtain", "curtain-manually-closed") => "手动关闭窗帘",
-        ("curtain", "curtain-manually-opened") => "手动打开窗帘",
         _ => return None,
     })
 }
@@ -420,9 +412,6 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                 ("power-consumption" | "electricity" | "outlet", "electric-power" | "power") => {
                     Some(("功率", "watt", "W", 1., None))
                 }
-                ("airer" | "curtain" | "window-opener", "current-position") => {
-                    Some(("位置", "percentage", "%", 1., None))
-                }
                 _ => None,
             };
             if let Some((label, u, unit, h, default)) = number {
@@ -518,6 +507,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                 }
                 continue;
             }
+            // A notifiable control is not necessarily an alert. Only expose sensor transitions.
             let pair = match (s, n) {
                 ("magnet-sensor", "contact-state") if boolean => Some(("门窗已关闭", "门窗已打开")),
                 ("motion-sensor", "motion-state") if boolean => {
@@ -527,34 +517,8 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                     Some(("水浸报警", "水浸报警解除"))
                 }
                 ("smoke-sensor", "fire-alarm") if boolean => Some(("烟雾报警", "烟雾报警解除")),
-                ("speaker" | "intelligent-speaker", "mute") if boolean => {
-                    Some(("已静音", "已取消静音"))
-                }
-                ("speaker" | "intelligent-speaker" | "television", "sleep-mode") if boolean => {
-                    Some(("已休眠", "已结束休眠"))
-                }
-                ("ptc-bath-heater", "heating") if boolean => Some(("开启暖风", "关闭暖风")),
-                ("ptc-bath-heater", "ventilation") if boolean => Some(("开启换气", "关闭换气")),
-                (
-                    "light"
-                    | "switch"
-                    | "outlet"
-                    | "air-conditioner"
-                    | "fan"
-                    | "air-purifier"
-                    | "heater"
-                    | "ceiling-fan"
-                    | "humidifier"
-                    | "dehumidifier"
-                    | "camera-control"
-                    | "mosquito-dispeller"
-                    | "bath-heater"
-                    | "air-condition-outlet",
-                    "on",
-                ) if boolean => Some(("已开启", "已关闭")),
                 ("occupancy-sensor", "occupancy-status") => Some(("检测到有人", "检测到无人")),
                 ("smoke-sensor", "status") => Some(("烟雾报警", "烟雾报警解除")),
-                ("play-control", "playing-state") => Some(("开始播放", "暂停播放")),
                 ("fridge", "door-not-close-remind") => Some(("冰箱门未关", "冰箱门已关")),
                 _ => None,
             };
@@ -579,7 +543,6 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                             &["normal", "normal monitoring", "monitoring", "in monitoring"],
                         ),
                     ),
-                    ("play-control", _) => (codes(p, &["playing"]), codes(p, &["pause", "paused"])),
                     ("fridge", _) => (codes(p, &["some"]), codes(p, &["none"])),
                     _ if boolean => (vec![true.into()], vec![false.into()]),
                     _ => continue,

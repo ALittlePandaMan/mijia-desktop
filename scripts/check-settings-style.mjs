@@ -23,7 +23,11 @@ try{
  const stableNotice="!document.querySelector('.notice-settings')?.hasAttribute('aria-busy')";
  await until(client,stableNotice+"&&document.querySelectorAll('.notice-house').length===5");
  await check('unselected households collapse',"!document.querySelector('.notice-device')");
- await click('notice-h0');await click('notice-d0-0');
+ await click('notice-h0');
+ await check('empty notification devices and households stay out of the list and counts',`document.querySelectorAll('.notice-device').length===11&&document.querySelector('[data-focus-key=notice-h0] .notice-sub').textContent==='11 台'&&!document.querySelector('[data-focus-key=notice-no-alerts]')`);
+ await field('notice-search','测试台灯');
+ await check('search cannot reveal a device with no alerts',"!document.querySelector('.notice-house')&&!!document.querySelector('.notice-list .settings-empty')");
+ await field('notice-search','');await click('notice-d0-0');
  await check('notification defaults',"document.querySelector('[data-focus-key=notice-d0-0-batterylow]').value==='10'");
  await check('notification text inputs preserve their ordinary border without a focus halo',`(()=>{
   const inputs=[...document.querySelectorAll('.notice-search,.notice-limit')];

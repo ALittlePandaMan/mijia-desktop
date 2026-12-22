@@ -24,6 +24,11 @@ describe('device notifications',()=>{
   for(const search of ['公寓',' 客厅','温度','a'])expect(noticeMatches(house,search)).toHaveLength(1);
   expect(noticeMatches(house,'门铃')).toHaveLength(0);
   expect(house.devices).toHaveLength(1);
+  const empty={id:'light',name:'台灯',room:'客厅',signals:[]};
+  const mixed={...house,devices:[empty,...house.devices]};
+  expect(noticeMatches(mixed,'')).toEqual(house.devices);
+  expect(noticeMatches(mixed,'台灯')).toEqual([]);
+  expect(noticeMatches({...house,devices:[empty]},'公寓')).toEqual([]);
  });
  it('routes only a validated activation, including cross-home cameras with no autoplay',()=>{
   const action={homeId:'b',did:'camera',shared:false};

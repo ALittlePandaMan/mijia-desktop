@@ -19,7 +19,7 @@ export function validNoticeRule(signal:NoticeSignal,rule:NoticeRule){
 }
 export function noticeMatches(home:NoticeHouse,q:string){
  const query=q.trim().toLocaleLowerCase();
- return home.devices.filter(d=>[home.name,d.name,d.room,...d.signals.map(s=>s.label)].some(name=>name.toLocaleLowerCase().includes(query)));
+ return home.devices.filter(d=>d.signals.length>0&&[home.name,d.name,d.room,...d.signals.map(s=>s.label)].some(name=>name.toLocaleLowerCase().includes(query)));
 }
 export function noticeDestination(action:NoticeAction,homes:string[],active?:string){
  if(!action||!('homeId' in action)||!action.did)return;

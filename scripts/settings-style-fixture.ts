@@ -95,7 +95,13 @@ const invoke=async(command:string,args:any={})=>{
  switch(command){
   case'plugin:device-notifications|settings':return structuredClone(notice);
   case'plugin:device-notifications|status':return 'connected';
-  case'plugin:device-notifications|catalog':return {homes:noticeHomes,incomplete:false};
+  case'plugin:device-notifications|catalog':{
+   const empty={id:'lamp',name:'测试台灯',room:'书房',signals:[]};
+   const homes=structuredClone(noticeHomes);
+   homes[0].devices.push(empty);
+   homes.push({id:'no-alerts',name:'无提醒家庭',devices:[empty]});
+   return {homes,incomplete:false};
+  }
   case'plugin:device-notifications|save':
    if(args.revision!==notice.revision||args.account!==notice.scope)throw Error('stale');
    notice.revision++;notice.settings=structuredClone(args.preferences);return structuredClone(notice);

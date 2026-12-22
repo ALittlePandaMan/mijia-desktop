@@ -147,18 +147,6 @@ impl Engine {
                 m.property_alert = Some(msg.time);
                 String::new()
             }
-            Kind::Online => {
-                let v = msg.value.as_bool()?;
-                m.stamp = msg.time;
-                if m.state.replace(v)? == v {
-                    return None;
-                }
-                if v {
-                    "已上线".into()
-                } else {
-                    "已离线".into()
-                }
-            }
             Kind::Threshold(h) => {
                 let v = msg.value.as_f64()?;
                 let [a, b] = s.range?;

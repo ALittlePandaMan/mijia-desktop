@@ -7,7 +7,7 @@ use rumqttc::{
     Connect, ConnectReturnCode, Packet, QoS, Subscribe, SubscribeFilter, SubscribeReasonCode,
     Unsubscribe,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -88,12 +88,6 @@ pub struct Mqtt {
 fn paths(b: &Binding) -> Vec<String> {
     let s = &b.signal;
     let root = format!("device/{}", b.did);
-    if matches!(s.kind, Kind::Online) {
-        return vec![
-            format!("{root}/state/online"),
-            format!("{root}/state/offline"),
-        ];
-    }
     let (k, v3) = if s.event() {
         ("event_occured", "event_occurred_v3")
     } else {
@@ -166,7 +160,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
                 .or_else(|| timestamp(&row[2]));
             break;
         }
-        if value.is_none() && !(s.event() && matched) && !matches!(s.kind, Kind::Online) {
+        if value.is_none() && !(s.event() && matched) {
             return None;
         }
     } else if let Some(params) = body.get("params").or_else(|| data.get("params")) {
@@ -185,7 +179,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         }
         stamp = timestamp(&row["timeMillis"]).or_else(|| timestamp(&row["time"]));
         value = row.get("value").or_else(|| row.get("arguments")).cloned();
-    } else if !matches!(s.kind, Kind::Online) {
+    } else {
         if body["siid"] != s.siid || body[if s.event() { "eiid" } else { "piid" }] != s.iid {
             return None;
         }
@@ -196,16 +190,11 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         .or_else(|| timestamp(&body["time"]))
         .or_else(|| timestamp(&body["sndtime"]))
         .or_else(|| timestamp(&data["sndtime"]))?;
-    let value = if matches!(s.kind, Kind::Online) {
-        json!(p.topic.ends_with("/online"))
-    } else {
-        value.unwrap_or(Value::Null)
-    };
     Some(Report {
         instant: s.event(),
         index,
         time,
-        value,
+        value: value.unwrap_or(Value::Null),
         retained: false,
         duplicate: false,
     })

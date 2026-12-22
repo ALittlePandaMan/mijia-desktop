@@ -261,3 +261,71 @@ fn gas_type_changes_and_reconnect_do_not_inherit_a_baseline() {
         );
     }
 }
+
+#[test]
+fn ordinary_controls_are_not_alerts_even_when_the_device_can_report_them() {
+    let mut services = Vec::new();
+    for (service, prop) in [
+        ("switch", "on"),
+        ("light", "on"),
+        ("camera-control", "on"),
+        ("outlet", "on"),
+        ("speaker", "mute"),
+        ("television", "sleep-mode"),
+        ("ptc-bath-heater", "heating"),
+        ("ptc-bath-heater", "ventilation"),
+        ("play-control", "playing-state"),
+        ("curtain", "current-position"),
+    ] {
+        let format = if matches!(prop, "playing-state" | "current-position") {
+            "uint8"
+        } else {
+            "bool"
+        };
+        services.push(json!({"iid":services.len()+1,"type":format!("urn:miot-spec-v2:service:{service}:00007801:t:1"),
+            "properties":[{"iid":1,"type":format!("urn:miot-spec-v2:property:{prop}:00000006:t:1"),
+            "access":["notify"],"format":format,"value-list":[{"value":1,"description":"Playing"},{"value":2,"description":"Paused"}],
+            "unit":"percentage","value-range":[0,100,1]}]}));
+    }
+    services.extend([
+        event_service(
+            11,
+            "switch-sensor:00007828",
+            &[
+                "click:00005001",
+                "double-click:00005002",
+                "long-press:00005003",
+            ],
+        ),
+        event_service(
+            12,
+            "curtain:00007816",
+            &[
+                "curtain-manually-opened:00005001",
+                "curtain-manually-closed:00005002",
+            ],
+        ),
+        event_service(
+            13,
+            "router:00007801",
+            &["device-connect:00005001", "device-disconnect:00005002"],
+        ),
+    ]);
+    assert!(spec("test", "switch", json!(services)).is_empty());
+    services[3]["properties"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "iid":2,"type":"urn:miot-spec-v2:property:electric-power:00000034:t:1",
+            "access":["notify"],"format":"float","unit":"watt","value-range":[0,3000,1]
+        }));
+    services.push(event_service(
+        14,
+        "ai-detection:00007801",
+        &["someone-appeared:00005001"],
+    ));
+    let alerts = spec("test", "camera", json!(services));
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(signal(&alerts, "4.2.limit").label, "功率");
+    assert_eq!(signal(&alerts, "14.1.event").label, "检测到人形");
+}
