@@ -18,9 +18,7 @@ fn check(e: &mut Engine, s: &Signal, time: u64, value: Value, instant: bool) -> 
         time,
         value,
         instant,
-        index: 0,
-        duplicate: false,
-        retained: false,
+        ..Default::default()
     };
     e.check(s.id.clone(), s, &r, &msg, time, 1)
 }

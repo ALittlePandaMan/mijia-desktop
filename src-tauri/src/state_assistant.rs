@@ -1,5 +1,15 @@
 use super::*;
 use crate::cloud_assistant::{self, authorization::Poll, Status};
+// Both a silent SID refresh and an assistant revalidation scan replace
+// the same MiJia session. The worker reloads secrets from the OS store.
+fn adopt_mijia_session(inner: &mut Inner, refreshed: Arc<Cloud>) -> Result<()> {
+    auth::save(&refreshed.credentials)?;
+    inner.cloud = Some(refreshed);
+    #[cfg(all(windows, feature = "desktop", not(test)))]
+    crate::notifications::network_changed();
+    Ok(())
+}
+
 impl AppState {
     /// Refresh account transport credentials only. The caller must decide whether
     /// its original operation is safe to retry; this helper never replays it.
@@ -24,13 +34,9 @@ impl AppState {
         let refreshed = Arc::new(renewed);
         let mut inner=self.session_state().lock().await;
         if !inner.authenticated()||inner.auth_version!=epoch||!inner.cloud.as_ref().is_some_and(|v|Arc::ptr_eq(v,cloud)){return Err(AppError::stale());}
-        auth::save(&refreshed.credentials)?;
-        inner.cloud=Some(refreshed);
-        #[cfg(all(windows,feature="desktop",not(test)))]
-        crate::notifications::network_changed();
         // Same account and permissions: keep auth_version/auth_epoch and logical
         // assistant generation stable; only the transport SID was renewed.
-        Ok(())
+        adopt_mijia_session(&mut inner, refreshed)
     }
     pub(crate) async fn assistant_identity(&self) -> Result<(Arc<Cloud>, u64)> {
         let inner = self.inner.lock().await;
@@ -92,7 +98,7 @@ impl AppState {
             let refreshed = Arc::new(renewed);
             let mut inner=self.session_state().lock().await;
             if !inner.authenticated()||inner.auth_version!=epoch||!inner.cloud.as_ref().is_some_and(|v|Arc::ptr_eq(v,&cloud)){return Err(AppError::stale());}
-            auth::save(&refreshed.credentials)?;inner.cloud=Some(refreshed);
+            adopt_mijia_session(&mut inner, refreshed)?;
         }
         Ok(result)
     }

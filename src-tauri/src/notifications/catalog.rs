@@ -18,6 +18,8 @@ pub struct Signal {
     pub siid: u32,
     pub iid: u32,
     pub kind: Kind,
+    #[serde(skip)]
+    pub readable: bool,
     /// Paired instantaneous event or equivalent event in the same service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_iid: Option<u32>,
@@ -349,6 +351,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                         siid,
                         iid: i,
                         kind,
+                        readable: false,
                         event_iid: None,
                     },
                 )
@@ -716,6 +719,14 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             s.id == "2.1001.yes" && s.event_iid == Some(1016) && matches!(s.kind, Kind::Gas(_))
         }) {
             gas.id = "2.1016.event".into();
+        }
+    }
+    for s in values.iter_mut().filter(|s| !s.event()) {
+        let mut properties = list(services[&s.siid], "properties")
+            .iter()
+            .filter(|p| iid(p) == Some(s.iid));
+        if let (Some(p), None) = (properties.next(), properties.next()) {
+            s.readable = list(p, "access").iter().any(|v| v == "read");
         }
     }
     labels::apply(model, typ, &services, &mut values);

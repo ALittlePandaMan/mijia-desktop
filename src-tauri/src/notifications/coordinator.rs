@@ -197,6 +197,7 @@ pub struct Reply {
 pub struct Shared {
     // Sequence of the most recent unacknowledged delivery failure.
     pub delivery_failed: AtomicU64,
+    pub(super) lifetimes: Mutex<super::delivery::RuleLifetimes>,
     pub status: Mutex<&'static str>,
     pub tokens: Mutex<native::Tokens>,
     pub cancel: CancellationToken,
@@ -211,7 +212,10 @@ pub struct Shared {
 }
 impl Shared {
     pub fn new(file: &File) -> Self {
+        let mut lifetimes = super::delivery::RuleLifetimes::default();
+        lifetimes.update(file);
         Self {
+            lifetimes: Mutex::new(lifetimes),
             delivery_failed: AtomicU64::new(0),
             status: Mutex::new("connecting"),
             tokens: Default::default(),
@@ -373,6 +377,7 @@ async fn handle(
                 Ordering::Release,
             );
             if f.revision != reply.revision {
+                s.lifetimes.lock().unwrap().update(&f);
                 s.changes.notify_one()
             }
         }

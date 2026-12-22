@@ -1,4 +1,5 @@
 use super::{
+    baseline,
     coordinator::{self, Shared},
     delivery::{self, Outbox},
     directory::{self, Binding, Directory},
@@ -13,7 +14,7 @@ use crate::{
     error::{AppError, Result},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
@@ -82,6 +83,7 @@ async fn supervise(
         shared
             .background
             .store(file.current().unwrap().background, Ordering::Release);
+        shared.lifetimes.lock().unwrap().update(&file);
         shared.revision.store(file.revision, Ordering::Release);
         shared.state("connecting");
         let session = async {
@@ -140,9 +142,10 @@ pub(super) fn activate(
     active: &mut HashMap<String, (Binding, u64)>,
     bindings: &[Binding],
     enabled_at: u64,
-) {
+) -> HashSet<String> {
     // A new rule on a long-lived socket must not inherit its connection time.
     // Keep the cutoff only for an unchanged, continuously authorized selection.
+    let mut added = HashSet::new();
     *active = bindings
         .iter()
         .map(|b| {
@@ -150,10 +153,17 @@ pub(super) fn activate(
             let since = active
                 .get(&key)
                 .filter(|(old, _)| old.selection == b.selection && old.signal == b.signal)
-                .map_or(enabled_at, |(_, t)| *t);
+                .map_or_else(
+                    || {
+                        added.insert(key.clone());
+                        enabled_at
+                    },
+                    |(_, t)| *t,
+                );
             (key, (b.clone(), since))
         })
         .collect();
+    added
 }
 
 async fn run<T: NotificationTransport>(
@@ -191,6 +201,7 @@ async fn run<T: NotificationTransport>(
                     return Err(AppError::stale());
                 }
                 p = file.current().ok_or_else(AppError::stale)?.clone();
+                shared.lifetimes.lock().unwrap().update(&file);
                 shared.revision.store(file.revision, Ordering::Release);
                 // Replace the receiver too. Late results of the previous selection cannot
                 // overwrite permissions or re-add a removed subscription.
@@ -225,6 +236,7 @@ async fn run<T: NotificationTransport>(
                         shared.state("offline");
                         *shared.directory.lock().unwrap() = None;
                         active.clear();
+                        engine = Engine::default();
                         io.close().await;
                         connected = false;
                         while rx.try_recv().is_ok() {}
@@ -245,8 +257,9 @@ async fn run<T: NotificationTransport>(
                 // Retired selections are resolved but have no subscription. A missing
                 // device or partial directory must still be eligible for a retry.
                 idle = bindings.is_empty() && !incomplete;
-                activate(&mut active,&bindings,now());
-                engine.retain(|k| active.contains_key(k));
+                let start = now();
+                let added = activate(&mut active,&bindings,start);
+                engine.retain(|k| active.contains_key(k) && !added.contains(k));
                 *shared.directory.lock().unwrap() = Some(d);
                 if active.is_empty() {
                     io.close().await;
@@ -254,7 +267,12 @@ async fn run<T: NotificationTransport>(
                     shared.state(if idle { "disabled" } else { "offline" })
                 } else if connected {
                     match io.change(&bindings).await {
-                        Ok(()) => shared.state(io.status(incomplete)),
+                        Ok(()) => {
+                            shared.state(io.status(incomplete));
+                            if !added.is_empty() {
+                                Box::pin(baseline::seed(&mut engine, &cloud, added.iter().map(|k| &active[k].0), start)).await;
+                            }
+                        }
                         Err(reason) => {
                             io.close().await;
                             connected = false;
@@ -288,7 +306,8 @@ async fn run<T: NotificationTransport>(
                     }
                     retry = backoff(&mut failed);
                 } else {
-                    connected = true
+                    connected = true;
+                    Box::pin(baseline::seed(&mut engine, &cloud, bindings.iter(), start)).await;
                 }
             }
             got = io.next(), if connected => {
@@ -303,7 +322,7 @@ async fn run<T: NotificationTransport>(
                             if let Some(message) =
                                 engine.check(key, &b.signal, &b.selection, &msg, now(), *start)
                             {
-                                outbox.enqueue(shared, &session, b, message);
+                                outbox.enqueue(shared, &session, b, message, p.private);
                             }
                         }
                     }

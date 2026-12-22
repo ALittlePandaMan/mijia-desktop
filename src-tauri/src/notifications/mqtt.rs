@@ -101,11 +101,12 @@ fn paths(b: &Binding) -> Vec<String> {
         format!("{root}/up/{v3}/{suffix}/+"),
     ]
 }
-fn timestamp(v: &Value) -> Option<u64> {
+// Preserve precision. A millisecond timestamp on a whole second is still precise.
+fn timestamp(v: &Value) -> Option<(u64, bool)> {
     let t = v.as_u64().or_else(|| v.as_str()?.parse().ok())?;
     match t {
-        1_000_000_000..=9_999_999_999 => Some(t * 1000),
-        1_000_000_000_000..=9_999_999_999_999 => Some(t),
+        1_000_000_000..=9_999_999_999 => Some((t * 1000, true)),
+        1_000_000_000_000..=9_999_999_999_999 => Some((t, false)),
         _ => None,
     }
 }
@@ -120,7 +121,8 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
     if body.get("did").is_some_and(wrong_device) || data.get("did").is_some_and(wrong_device) {
         return None;
     }
-    let index = if p.topic.contains("_v3/") {
+    let v3 = p.topic.contains("_v3/");
+    let index = if v3 {
         p.topic.rsplit_once('/')?.1.parse::<u8>().ok()?
     } else {
         0
@@ -185,13 +187,15 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         }
         value = body.get("value").or_else(|| body.get("arguments")).cloned()
     }
-    let time = stamp
+    let (time, seconds) = stamp
         .or_else(|| timestamp(&body["timeMillis"]))
         .or_else(|| timestamp(&body["time"]))
         .or_else(|| timestamp(&body["sndtime"]))
         .or_else(|| timestamp(&data["sndtime"]))?;
     Some(Report {
         instant: s.event(),
+        v3,
+        seconds,
         index,
         time,
         value: value.unwrap_or(Value::Null),
@@ -230,6 +234,9 @@ impl Mqtt {
                 self.socket = Some(socket);
                 self.last = Some(Instant::now());
                 Ok(())
+            }
+            Packet::ConnAck(ack) if ack.code == ConnectReturnCode::ServiceUnavailable => {
+                Err(Fault::Network)
             }
             _ => Err(Fault::Denied),
         }

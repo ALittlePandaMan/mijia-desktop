@@ -52,6 +52,7 @@ fn binding() -> Binding {
         signal: Signal {
             id: "2.1.event".into(),
             kind: Kind::Event,
+            readable: false,
             label: "按铃".into(),
             source: "miot-event".into(),
             unit: "".into(),
@@ -100,16 +101,16 @@ async fn exchange(mode: u8) {
             .login
             .is_some_and(|l| l.username == "local" && l.password == "fake"));
         sock.send(Packet::ConnAck(ConnAck::new(
-            if mode == 4 {
-                ConnectReturnCode::NotAuthorized
-            } else {
-                ConnectReturnCode::Success
+            match mode {
+                4 => ConnectReturnCode::NotAuthorized,
+                7 => ConnectReturnCode::ServiceUnavailable,
+                _ => ConnectReturnCode::Success,
             },
             false,
         )))
         .await
         .unwrap();
-        if mode == 4 {
+        if matches!(mode, 4 | 7) {
             return;
         }
         let Packet::Subscribe(s) = sock.read().await.unwrap() else {
@@ -198,6 +199,8 @@ async fn exchange(mode: u8) {
     let login = mqtt.login(wire, &session()).await;
     if mode == 4 {
         assert_eq!(login, Err(Fault::Denied))
+    } else if mode == 7 {
+        assert_eq!(login, Err(Fault::Network))
     } else {
         login.unwrap();
         mqtt.change(&[binding()]).await.unwrap();
@@ -235,7 +238,7 @@ async fn exchange(mode: u8) {
 }
 #[tokio::test]
 async fn local_tls_direct_system_authenticated_connect_and_denials() {
-    for mode in 0..=6 {
+    for mode in 0..=7 {
         timeout(Duration::from_secs(6), exchange(mode))
             .await
             .unwrap()
@@ -289,6 +292,46 @@ fn topic_identity_and_account_scope() {
     p.dup = false;
     b.did = "456".into();
     assert!(super::mqtt::decode(&p, &b).is_none());
+}
+
+#[test]
+fn one_press_across_both_protocols_does_not_silence_the_next_press() {
+    let b = binding();
+    let start = 1_800_000_000_000u64;
+    let mut engine = super::rules::Engine::default();
+    let mut check = |v3: bool, channel: u8, time: u64, arg: serde_json::Value| {
+        let (path, data) = if v3 {
+            (
+                format!("event_occurred_v3/2/1/{channel}"),
+                json!({"sndtime":time,"params":{"siid":2,"eiid":1,"arguments":arg}}),
+            )
+        } else {
+            (
+                "event_occured/2/1".into(),
+                json!({"body":{"attrs":[{"key":"event.2.1","time":time,"value":arg}]}}),
+            )
+        };
+        let p = Publish::new(
+            format!("device/123/up/{path}"),
+            QoS::AtMostOnce,
+            data.to_string(),
+        );
+        let msg = decode(&p, &b).unwrap();
+        engine
+            .check(b.key(), &b.signal, &b.selection, &msg, start + 4000, start)
+            .is_some()
+    };
+    assert!(check(false, 0, start / 1000, json!(null)));
+    assert!(check(true, 1, start + 100, json!([])));
+    assert!(!check(true, 0, start + 145, json!([])));
+    assert!(!check(true, 0, start + 145, json!([])));
+    assert!(check(true, 0, start + 180, json!([])));
+    assert!(check(true, 0, start + 1400, json!([])));
+    assert!(!check(false, 0, start / 1000 + 1, json!([])));
+    assert!(check(false, 0, start / 1000 + 2, json!([1])));
+    assert!(check(true, 0, start + 2010, json!([2])));
+    assert!(check(false, 0, start + 3000, json!([])));
+    assert!(check(true, 0, start + 3005, json!([])));
 }
 
 #[test]
@@ -477,6 +520,28 @@ async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32
             "offset {offset}"
         );
     }
+    // A paired alarm can arrive over both event topics, followed by a
+    // duplicate of the millisecond packet. The next alarm must still pass.
+    for (offset, seconds, alert) in [
+        (1000, true, true),
+        (1050, false, false),
+        (1050, false, false),
+        (1100, false, true),
+    ] {
+        let msg = super::rules::Report {
+            instant: true,
+            seconds,
+            v3: !seconds,
+            time: start + offset,
+            ..Default::default()
+        };
+        assert_eq!(
+            engine
+                .check(b.key(), &b.signal, &b.selection, &msg, start + 1100, start)
+                .is_some(),
+            alert
+        );
+    }
 }
 
 #[tokio::test]
@@ -554,22 +619,23 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
     let (release, blocked) = mpsc::channel();
     let (mut out, rx) = delivery::Outbox::new();
     let session = shared.cancel.child_token();
-    let config = serde_json::to_vec(&file).unwrap();
+    let config = Arc::new(Mutex::new(file));
+    let saved = config.clone();
     let task = tokio::spawn(delivery::deliver(
         shared.clone(),
         rx,
         Slow(tx, Mutex::new(blocked)),
-        move || Ok(serde_json::from_slice(&config).unwrap()),
+        move || Ok(saved.lock().unwrap().clone()),
     ));
-    out.enqueue(&shared, &session, &b, "blocked".into());
+    out.enqueue(&shared, &session, &b, "blocked".into(), false);
     let wait = Duration::from_secs(5);
     timeout(wait, logs.recv()).await.unwrap().unwrap();
     assert!(shared.tokens.try_lock().is_ok());
     for _ in 0..64 {
-        out.enqueue(&shared, &session, &b, "old".into());
+        out.enqueue(&shared, &session, &b, "old".into(), false);
     }
     assert_eq!(shared.status(), "connected");
-    out.enqueue(&shared, &session, &b, "dropped".into());
+    out.enqueue(&shared, &session, &b, "dropped".into(), false);
     assert_eq!(shared.status(), "deliveryFailed");
 
     // Exercise a real PINGRESP, subscription ACK and publication while Show is blocked.
@@ -612,6 +678,19 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
     .await
     .unwrap();
     assert_eq!(mqtt.next().await.unwrap().len(), 1);
+    // An unrelated household edit must not invalidate the 64 waiting alerts.
+    {
+        let mut f = config.lock().unwrap();
+        f.accounts.get_mut("scope").unwrap().rules.push(Selection {
+            home: "other".into(),
+            ..b.selection.clone()
+        });
+        f.revision += 1;
+        shared.lifetimes.lock().unwrap().update(&f);
+        shared
+            .revision
+            .store(f.revision, std::sync::atomic::Ordering::Release);
+    }
     release.send(()).unwrap();
     for _ in 0..64 {
         assert!(timeout(wait, logs.recv())
@@ -621,7 +700,7 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
             .contains("old"));
     }
     assert_eq!(shared.status(), "deliveryFailed");
-    out.enqueue(&shared, &session, &b, "new".into());
+    out.enqueue(&shared, &session, &b, "new".into(), false);
     assert!(timeout(wait, logs.recv())
         .await
         .unwrap()
@@ -636,8 +715,24 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
     .unwrap();
     let stale = session.child_token();
     stale.cancel();
-    out.enqueue(&shared, &stale, &b, "stale".into());
-    out.enqueue(&shared, &session, &b, "failure".into());
+    out.enqueue(&shared, &stale, &b, "stale".into(), false);
+    for (queued_private, send_private) in [(true, false), (false, true)] {
+        {
+            let mut f = config.lock().unwrap();
+            f.accounts.get_mut("scope").unwrap().private = send_private;
+            f.revision += 1;
+        }
+        out.enqueue(&shared, &session, &b, "sensitive".into(), queued_private);
+        let xml = timeout(wait, logs.recv()).await.unwrap().unwrap();
+        assert!(xml.contains("收到一条设备通知"));
+        assert!(!xml.contains("sensitive") && !xml.contains("mock"));
+    }
+    {
+        let mut f = config.lock().unwrap();
+        f.accounts.get_mut("scope").unwrap().private = false;
+        f.revision += 1;
+    }
+    out.enqueue(&shared, &session, &b, "failure".into(), false);
     let failed = timeout(wait, logs.recv()).await.unwrap().unwrap();
     assert!(failed.contains("failure"));
     let token = failed

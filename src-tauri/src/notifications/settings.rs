@@ -50,7 +50,7 @@ impl Preferences {
         self.enabled && !self.rules.is_empty()
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct File {
     pub version: u32,

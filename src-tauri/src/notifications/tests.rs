@@ -127,6 +127,7 @@ fn transition_filter_and_rearming() {
         siid: 2,
         iid: 1,
         kind: Kind::Threshold(1.),
+        readable: true,
     };
     let rule = Selection {
         event: "a".into(),
@@ -139,8 +140,7 @@ fn transition_filter_and_rearming() {
         instant: false,
         time,
         value,
-        retained: false,
-        duplicate: false,
+        ..Default::default()
     };
     for (idx, v) in [31., 29., 30., 29.5, 30., 28., 31.].into_iter().enumerate() {
         assert_eq!(
@@ -376,6 +376,7 @@ fn baseline_reconnect_and_history() {
         siid: 2,
         iid: 3,
         kind: Kind::State(vec![json!(true)], vec![json!(false)]),
+        readable: true,
         label: "有人".into(),
         unit: "".into(),
         source: "miot-property".into(),
@@ -407,8 +408,7 @@ fn baseline_reconnect_and_history() {
             instant: false,
             time,
             value: json!(v),
-            retained: false,
-            duplicate: false,
+            ..Default::default()
         };
         assert_eq!(
             engine
@@ -595,6 +595,66 @@ fn editing_another_home_preserves_saved_rules_and_active_subscription_time() {
             }
         );
     }
+}
+
+#[tokio::test]
+async fn confirmed_cache_only_seeds_new_rules_and_never_emits_an_alert() {
+    use directory::Binding;
+    let typ = "urn:miot-spec-v2:device:magnet-sensor:0000A016:fixture:2";
+    let spec = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:magnet-sensor:00007827:fixture:2","properties":[
+        {"iid":1,"type":"urn:miot-spec-v2:property:contact-state:0000007C:fixture:2","access":["read","notify"],"format":"bool"}
+    ]}]});
+    let mut bindings: Vec<_> = compile("fixture", typ, &spec, None)
+        .into_iter()
+        .map(|signal| Binding {
+            selection: Selection {
+                event: signal.id.clone(),
+                ..fake_rule()
+            },
+            did: "123".into(),
+            signal,
+        })
+        .collect();
+    assert_eq!(bindings.len(), 2);
+    let start = 1_800_000_000_000u64;
+    let mut engine = Engine::default();
+    for (i, (age, code, count, expected)) in [
+        (10, 0, 1, true),
+        (0, 0, 1, false),
+        (901, 0, 1, false),
+        (2, 0, 2, false),
+        (1, -1, 1, false),
+        (3, 0, 1, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = start + (i as u64) * 60000;
+        engine.reconnect();
+        let cloud=crate::cloud::Cloud::new(wire_tests::session()).unwrap().with_test_request(move|path,body| {
+            assert_eq!(path,"/miotspec/prop/get");
+            assert_eq!(body.unwrap(),json!({"datasource":3,"params":[{"did":"123","siid":2,"piid":1}]}));
+            let row=json!({"did":123,"siid":2,"piid":1,"value":false,"code":code,"updateTime":now/1000-age});
+            Ok(serde_json::Value::Array(vec![row;count]))
+        });
+        baseline::seed(&mut engine, &cloud, bindings.iter(), now).await;
+        let msg = Report {
+            time: now + 500,
+            value: json!(true),
+            ..Default::default()
+        };
+        for b in &bindings {
+            let got = engine.check(b.key(), &b.signal, &b.selection, &msg, msg.time, now);
+            assert_eq!(got.is_some(), expected && b.signal.id == "2.1.yes");
+        }
+    }
+    let cloud = crate::cloud::Cloud::new(wire_tests::session())
+        .unwrap()
+        .with_test_request(|_, _| panic!("notify-only"));
+    for b in &mut bindings {
+        b.signal.readable = false
+    }
+    baseline::seed(&mut engine, &cloud, bindings.iter(), start).await;
 }
 
 #[tokio::test]
