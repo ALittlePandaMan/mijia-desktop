@@ -21,12 +21,25 @@ try{
  await check('disabled notifications skip inventory',"!settingsFixture.calls.some(c=>c.command==='plugin:device-notifications|catalog')");
  await click('notice-enabled');
  const stableNotice="!document.querySelector('.notice-settings')?.hasAttribute('aria-busy')";
- await until(client,stableNotice+"&&document.querySelectorAll('.notice-house').length===5");
- await check('unselected households collapse',"!document.querySelector('.notice-device')");
- await click('notice-h0');
- await check('empty notification devices and households stay out of the list and counts',`document.querySelectorAll('.notice-device').length===11&&document.querySelector('[data-focus-key=notice-h0] .notice-sub').textContent==='11 台'&&!document.querySelector('[data-focus-key=notice-no-alerts]')`);
+ await until(client,stableNotice+"&&!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ await check('only the active home appears, initially showing all eligible rooms',`document.querySelector('.notice-home-name').textContent==='11楼'&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-title .notice-sub').textContent==='11 台'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
+ const chooseRoom=async value=>{
+  await click('notice-room');
+  await client.evaluate(`document.querySelector('.dropdown-popup [role=option][value="${value}"]').click()`);
+ };
+ await click('notice-room');
+ await check('the picker includes unassigned devices and skips rooms with no alerts',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,玄关,未分配'`);
+ await client.evaluate("document.querySelector('.dropdown-popup [value=room-r1]').click()");
+ await check('room filter updates list and count',`document.querySelectorAll('.notice-device').length===1&&document.querySelector('.notice-title .notice-sub').textContent==='1 台'&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
+ await field('notice-search','门铃');
+ await check('search stays within the selected room',"!!document.querySelector('.notice-list .settings-empty')");
+ await field('notice-search','');
+ await chooseRoom('room-');
+ await check('unassigned room filter',`document.querySelectorAll('.notice-device').length===1&&!!document.querySelector('[data-focus-key=notice-d0-10]')`);
+ await chooseRoom('');
+ await check('room changes are local, with no new requests or settings writes',`['catalog','save'].every(cmd=>settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|'+cmd).length===1)`);
  await field('notice-search','测试台灯');
- await check('search cannot reveal a device with no alerts',"!document.querySelector('.notice-house')&&!!document.querySelector('.notice-list .settings-empty')");
+ await check('search cannot reveal a device with no alerts',"!document.querySelector('.notice-device')&&!!document.querySelector('.notice-list .settings-empty')");
  await field('notice-search','');await click('notice-d0-0');
  await check('notification defaults',"document.querySelector('[data-focus-key=notice-d0-0-batterylow]').value==='10'");
  await check('notification text inputs preserve their ordinary border without a focus halo',`(()=>{
@@ -39,7 +52,7 @@ try{
   });
  })()`);
  await check('notification toggles and disclosures retain keyboard focus',`(()=>{
-  return ['enabled','h0','d0-0'].every(key=>{
+  return ['enabled','room','d0-0'].every(key=>{
    const button=document.querySelector('[data-focus-key=notice-'+key+']');
    button.focus();return button.matches(':focus-visible')&&parseFloat(getComputedStyle(button).outlineWidth)>0;
   });
@@ -59,8 +72,26 @@ try{
  await check('crossed thresholds do not persist',"settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2");
  await field('notice-d0-0-templow','15');
  await field('notice-search','门铃');
- await check('notification search',"document.querySelectorAll('.notice-device').length===5");
+ await check('notification search stays within one home',"document.querySelectorAll('.notice-device').length===1");
  await field('notice-search','');
+ await chooseRoom('room-r1');
+ await client.evaluate("settingsFixture.switchHome(1)");
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d1-1]')");
+ await check('another home defaults to all rooms without editing the previous home',`document.querySelector('.notice-home-name').textContent==='9楼'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('[data-focus-key=notice-d0-0]')&&document.querySelector('.notice-status').textContent==='已连接'&&settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2`);
+ await click('notice-d1-1');
+ await client.evaluate(`settingsFixture.setDelay(100);document.querySelector('[data-focus-key=notice-d1-1-ring]').click();settingsFixture.switchHome(0)`);
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ await click('notice-d0-0');
+ await check('a save in flight across a home change preserves both homes and restores thresholds',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===2&&p.rules.some(r=>r.home==='h1'&&r.event==='ring')&&p.rules.some(r=>r.home==='h0'&&r.high===32)&&document.querySelector('[data-focus-key=notice-d0-0-temp]').getAttribute('aria-checked')==='true'&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='32';
+ })()`);
+ await client.evaluate('settingsFixture.setDelay(30);settingsFixture.switchHome(4)');
+ await until(client,"document.querySelector('.notice-list .settings-empty')?.textContent==='暂无可用设备'");
+ await check('no fallback to a different home with eligible devices',"!document.querySelector('.notice-device')");
+ await client.evaluate("settingsFixture.switchHome(0)");
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ await click('notice-d0-0');
  await client.evaluate("document.documentElement.dataset.theme='dark'");
  await until(client,"!document.querySelector('.camera-media-toast')");
  await viewport(780,820);await image('notifications-dark');
@@ -80,7 +111,7 @@ try{
  await check('rapid notification changes coalesce with the latest acknowledged revision',`(()=>{
   const writes=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save');
   const {revision,preferences:p}=writes.at(-1).args;
-  return revision===writes.at(-2).args.revision+1&&!p.private&&!p.background&&p.rules.length===2&&p.rules.some(r=>r.event==='battery'&&r.low===10);
+  return revision===writes.at(-2).args.revision+1&&!p.private&&!p.background&&p.rules.length===3&&p.rules.some(r=>r.event==='battery'&&r.low===10)&&p.rules.some(r=>r.home==='h1'&&r.event==='ring');
  })()`);
  await client.evaluate(`(()=>{
   document.querySelector('[data-focus-key=notice-private]').click();

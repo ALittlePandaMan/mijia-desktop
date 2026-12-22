@@ -12,7 +12,7 @@ import type {
 import type {NoticeView,NoticeDirectory,NoticeAction} from './notifications';
 export const notificationApi={
  settings:()=>call<NoticeView>('plugin:device-notifications|settings'),
- catalog:()=>call<NoticeDirectory>('plugin:device-notifications|catalog'),
+ catalog:(homeId:string,account:string)=>call<NoticeDirectory>('plugin:device-notifications|catalog',{homeId,account}),
  status:()=>call<string>('plugin:device-notifications|status'),
  save:(view:NoticeView)=>call<NoticeView>('plugin:device-notifications|save',{account:view.scope,revision:view.revision,preferences:view.settings}),
  take:()=>call<NoticeAction>('plugin:device-notifications|take_activation')

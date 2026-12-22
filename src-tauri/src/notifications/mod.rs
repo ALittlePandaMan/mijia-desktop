@@ -55,11 +55,16 @@ async fn settings(
 async fn catalog(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
+    home_id: String,
+    account: String,
 ) -> Result<directory::Directory> {
     main_only(&window)?;
     let (cloud, epoch) = state.assistant_identity().await?;
     let file = File::load()?;
-    let account = scope(&cloud.credentials);
+    if account != scope(&cloud.credentials) {
+        return Err(AppError::stale());
+    }
+    let (owner, shared) = state.notification_home(&home_id, epoch).await?;
     if !file.owned() || !file.accounts.get(&account).is_some_and(|p| p.enabled) {
         return Ok(Default::default());
     }
@@ -74,10 +79,21 @@ async fn catalog(
             }
         }
     }
-    let d = Box::pin(CACHE.get(cloud, epoch)).await?;
-    if state.assistant_identity().await?.1 != epoch {
+    let mut keys =
+        std::collections::BTreeSet::from([directory::home_key(&account, &home_id, &owner)]);
+    if !shared.is_empty() {
+        keys.insert(directory::home_key(
+            &account,
+            crate::models::SHARED_DEVICES_HOME_ID,
+            "",
+        ));
+    }
+    let mut d = Box::pin(CACHE.get(cloud, epoch, keys)).await?;
+    let (current_owner, current_shared) = state.notification_home(&home_id, epoch).await?;
+    if current_owner != owner {
         return Err(AppError::stale());
     }
+    d.restrict_shared(&current_shared);
     Ok(d)
 }
 #[tauri::command]
@@ -110,14 +126,20 @@ async fn save(
     }
     let before = File::load()?;
     let old = before.accounts.get(&account).cloned().unwrap_or_default();
-    if preferences.rules.iter().any(|r| !old.rules.contains(r)) {
+    let edits: Vec<_> = preferences
+        .rules
+        .iter()
+        .filter(|r| !old.rules.contains(r))
+        .collect();
+    if !edits.is_empty() {
         // A final edit and disable can share one revision. Validate those
         // edits exactly as usual, only for the account already editing them.
         if !preferences.enabled && !before.editing(&account) {
             return Err(AppError::invalid("请先开启设备通知"));
         }
-        let d = Box::pin(CACHE.get(cloud, epoch)).await?;
-        for rule in preferences.rules.iter().filter(|r| !old.rules.contains(r)) {
+        let keys = edits.iter().map(|r| r.home.clone()).collect();
+        let d = Box::pin(CACHE.get(cloud, epoch, keys)).await?;
+        for rule in edits {
             if !d
                 .find(rule)
                 .is_some_and(|e| e.signals.iter().any(|s| rule.validate(s)))
@@ -212,7 +234,7 @@ async fn take_activation(
     };
     let Ok(d) = Box::pin(directory::read(
         cloud,
-        Some(&Preferences {
+        directory::Filter::Subscribed(&Preferences {
             rules: vec![r.clone()],
             ..Default::default()
         }),

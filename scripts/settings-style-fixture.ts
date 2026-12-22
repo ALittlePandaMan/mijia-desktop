@@ -81,8 +81,10 @@ const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='ba
 let route:{mode:string;address?:string;username?:string;hasPassword?:boolean}={mode:'system'};
 let routeFailure:string|undefined;
 const notice={scope:'mock',revision:0,settings:{enabled:false,background:false,private:false,rules:[]}};
-const noticeHomes=Array.from({length:5},(_,h)=>({id:'h'+h,name:['我的家','父母家','办公室','公寓','工作室'][h],
- devices:Array.from({length:11},(_,i)=>({id:'d'+h+'-'+i,name:i===0?'客厅温湿度计':i===1?'玄关门铃':'门窗传感器 '+i,room:i===0?'客厅':'玄关',
+let noticeHome=0;
+const noticeHomes=Array.from({length:5},(_,h)=>({id:'h'+h,name:['11楼','9楼','办公室','公寓','工作室'][h],
+ devices:Array.from({length:11},(_,i)=>({id:'d'+h+'-'+i,name:i===0?'客厅温湿度计':i===1?'玄关门铃':'门窗传感器 '+i,
+ roomId:i===0?'r1':i===10?'':'r2',room:i===0?'客厅':i===10?'未分配':'玄关',
  signals:i===0?[{id:'temp',label:'温度',unit:'°C',range:[-30,60],low:null,high:null},{id:'battery',label:'低电量',unit:'%',range:[0,100],low:10,high:null}]:
  [{id:'ring',label:i===1?'有人按响门铃':'门窗已打开',unit:'',range:null,low:null,high:null}]}))}));
 const invoke=async(command:string,args:any={})=>{
@@ -96,11 +98,12 @@ const invoke=async(command:string,args:any={})=>{
   case'plugin:device-notifications|settings':return structuredClone(notice);
   case'plugin:device-notifications|status':return 'connected';
   case'plugin:device-notifications|catalog':{
-   const empty={id:'lamp',name:'测试台灯',room:'书房',signals:[]};
-   const homes=structuredClone(noticeHomes);
-   homes[0].devices.push(empty);
-   homes.push({id:'no-alerts',name:'无提醒家庭',devices:[empty]});
-   return {homes,incomplete:false};
+   if(args.account!==notice.scope)throw Error('stale');
+   const home=structuredClone(noticeHomes.find((_,i)=>args.homeId==='home-'+i));
+   if(!home)throw Error('unknown home');
+   if(home.id==='h4')home.devices=[];
+   home.devices.push({id:'lamp',name:'测试台灯',roomId:'r3',room:'书房',signals:[]});
+   return {homes:[home],incomplete:false};
   }
   case'plugin:device-notifications|save':
    if(args.revision!==notice.revision||args.account!==notice.scope)throw Error('stale');
@@ -328,8 +331,11 @@ controller.data={settings:{version:1,startupMonitor:false,startupHome:null,close
 const storedData=structuredClone(controller.data);
 const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
 const plugins=new PluginsController(()=>render());
-function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
+function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,
+ notificationHomeId:'home-'+noticeHome,homeName:noticeHomes[noticeHome].name,
+ devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
 (window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},failNextRoute(kind='storage'){routeFailure=kind;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
+(window as any).settingsFixture.switchHome=(index:number)=>{noticeHome=index;render();};
 if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 if(pluginApp){
  const {App}=await import('../src/main');

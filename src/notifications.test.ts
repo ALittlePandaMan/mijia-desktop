@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {noticeLimitText,noticeDestination,noticeMatches,validNoticeRule,type NoticeSignal} from './notifications';
+import {noticeLimitText,noticeDestination,noticeMatches,noticeRooms,validNoticeRule,type NoticeSignal} from './notifications';
 const temp:NoticeSignal={id:'2.1.limit',label:'温度',unit:'°C',range:[-20,60],low:null,high:null,source:'miot-property'};
 const rule={home:'a',device:'d',event:temp.id,low:null,high:null};
 describe('device notifications',()=>{
@@ -20,15 +20,27 @@ describe('device notifications',()=>{
   }
  });
  it('filters by household, room, label or device without dropping saved devices',()=>{
-  const house={id:'a',name:'公寓',devices:[{id:'d',name:'温湿度计 A',room:'客厅',signals:[temp]}]};
+  const house={id:'a',name:'公寓',devices:[{id:'d',name:'温湿度计 A',roomId:'1',room:'客厅',signals:[temp]}]};
   for(const search of ['公寓',' 客厅','温度','a'])expect(noticeMatches(house,search)).toHaveLength(1);
   expect(noticeMatches(house,'门铃')).toHaveLength(0);
   expect(house.devices).toHaveLength(1);
-  const empty={id:'light',name:'台灯',room:'客厅',signals:[]};
+  const empty={id:'light',name:'台灯',roomId:'1',room:'客厅',signals:[]};
   const mixed={...house,devices:[empty,...house.devices]};
   expect(noticeMatches(mixed,'')).toEqual(house.devices);
   expect(noticeMatches(mixed,'台灯')).toEqual([]);
   expect(noticeMatches({...house,devices:[empty]},'公寓')).toEqual([]);
+ });
+ it('combines room IDs and search, including unassigned devices and rooms with identical names',()=>{
+  const house={id:'a',name:'11楼',devices:['1','1','2','','3'].map((roomId,i)=>({
+   id:'d'+i,name:'传感器 '+i,roomId,room:roomId?'卧室':'未分配',signals:i===4?[]:[temp]
+  }))};
+  const rooms=noticeRooms({homes:[house],incomplete:false});
+  expect(rooms.map(r=>r.label)).toEqual(['全屋','卧室','卧室 (2)','未分配']);
+  expect(noticeMatches(house,'',rooms[0].value)).toHaveLength(4);
+  expect(noticeMatches(house,'温度',rooms[1].value)).toHaveLength(2);
+  expect(noticeMatches(house,'传感器 2',rooms[1].value)).toHaveLength(0);
+  expect(noticeMatches(house,'',rooms[2].value)[0].id).toBe('d2');
+  expect(noticeMatches(house,'',rooms[3].value)[0].id).toBe('d3');
  });
  it('routes only a validated activation, including cross-home cameras with no autoplay',()=>{
   const action={homeId:'b',did:'camera',shared:false};

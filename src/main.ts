@@ -2392,6 +2392,7 @@ export class App {
       const error=this.preferencesError||this.preferences.error;
       return settingsRenderer.settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,monitorOrder:this.settingsView.category==='monitor'?this.monitorSettingsSorting():undefined,preferences:this.preferences.view?{...this.preferences.view,monitor:{...this.preferences.view.monitor,enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading,pending:this.preferences.pendingCount>0,error,homeRetry:!this.snapshot&&!!this.homeError,
       hiddenRooms:this.settingsView.category==='hidden'?this.hiddenRooms(orderKey):undefined,restoreRoom:id=>this.setRoomHidden(orderKey,id,false),
+      notificationHomeId:this.snapshot?.homeId===this.selectedHomeId?this.selectedHomeId:undefined,
       monitorWindow:this.application.data?{separate:this.application.data.desktopOptions.monitorSeparateWindow,
         splitLenses:this.application.data.desktopOptions.monitorSplitLenses,opening:this.detachedMonitorBusy,saving:this.application.saving,
         change:value=>this.application.changeDesktopOption('monitorSeparateWindow',value),

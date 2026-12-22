@@ -11,6 +11,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -32,6 +33,8 @@ pub struct Entry {
     pub id: String,
     pub name: String,
     pub room: String,
+    #[serde(rename = "roomId")]
+    pub room_id: String,
     pub signals: Vec<Signal>,
     #[serde(skip)]
     pub did: String,
@@ -58,7 +61,36 @@ impl Binding {
         ))
     }
 }
+pub fn home_key(account: &str, id: &str, owner: &str) -> String {
+    hash((account, id, owner))
+}
+
+fn room(home: &Home, id: &str) -> (String, String) {
+    if home.is_shared_devices() {
+        return (
+            crate::models::SHARED_DEVICES_ROOM_ID.into(),
+            crate::models::SHARED_DEVICES_ROOM_NAME.into(),
+        );
+    }
+    home.rooms
+        .iter()
+        .find(|r| !id.is_empty() && r.id == id && id != crate::models::SHARED_DEVICES_ROOM_ID)
+        .map(|r| (r.id.clone(), r.name.clone()))
+        .unwrap_or_else(|| (String::new(), "未分配".into()))
+}
+
 impl Directory {
+    // Shared devices appear as a room of the current home. Keep their
+    // original subscription keys and only expose members in its snapshot.
+    pub fn restrict_shared(&mut self, shared: &BTreeSet<(String, String)>) {
+        for h in &mut self.homes {
+            h.devices.retain(|d| {
+                d.home != crate::models::SHARED_DEVICES_HOME_ID
+                    || shared.contains(&(d.target.clone(), d.did.clone()))
+            });
+        }
+        self.homes.retain(|h| !h.devices.is_empty());
+    }
     pub fn find(&self, r: &Selection) -> Option<&Entry> {
         self.homes
             .iter()
@@ -86,32 +118,51 @@ impl Directory {
             .collect()
     }
 }
+struct Cached {
+    account: String,
+    at: Instant,
+    homes: BTreeSet<String>,
+    directory: Directory,
+}
 #[derive(Default)]
 pub struct Cache(
-    Mutex<Option<(String, Instant, Directory)>>,
+    Mutex<Option<Cached>>,
     std::sync::Mutex<tokio_util::sync::CancellationToken>,
 );
 impl Cache {
-    pub async fn get(&self, cloud: Arc<Cloud>, epoch: u64) -> Result<Directory> {
+    pub async fn get(
+        &self,
+        cloud: Arc<Cloud>,
+        epoch: u64,
+        homes: BTreeSet<String>,
+    ) -> Result<Directory> {
         let key = hash((scope(&cloud.credentials), epoch));
         let cancel = self.1.lock().unwrap().clone();
         let mut lock = self.0.lock().await;
         if cancel.is_cancelled() {
             return Err(AppError::stale());
         }
-        if let Some((_, _, d)) = lock
-            .as_ref()
-            .filter(|(k, t, _)| k == &key && t.elapsed() < Duration::from_secs(300))
-        {
-            return Ok(d.clone());
+        if let Some(cached) = lock.as_ref().filter(|c| {
+            c.account == key
+                && c.at.elapsed() < Duration::from_secs(300)
+                && homes.is_subset(&c.homes)
+        }) {
+            let mut d = cached.directory.clone();
+            d.homes.retain(|h| homes.contains(&h.id));
+            return Ok(d);
         }
         let d = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(AppError::stale()),
-            result = Box::pin(read(cloud, None, None)) => result?,
+            result = Box::pin(read(cloud, Filter::Catalog(&homes), None)) => result?,
         };
         if !d.incomplete {
-            *lock = Some((key, Instant::now(), d.clone()))
+            *lock = Some(Cached {
+                account: key,
+                at: Instant::now(),
+                homes,
+                directory: d.clone(),
+            })
         }
         Ok(d)
     }
@@ -123,9 +174,13 @@ impl Cache {
     }
 }
 const MAX_PARALLEL: usize = 3;
+pub enum Filter<'a> {
+    Catalog(&'a BTreeSet<String>),
+    Subscribed(&'a Preferences),
+}
 pub async fn read(
     cloud: Arc<Cloud>,
-    only: Option<&Preferences>,
+    filter: Filter<'_>,
     progress: Option<tokio::sync::mpsc::Sender<Directory>>,
 ) -> Result<Directory> {
     if let Some(e) = cloud.backoff.pause() {
@@ -139,14 +194,18 @@ pub async fn read(
         .cloned()
         .chain([Home::shared_devices()])
         .filter_map(|home| {
-            let id = hash((&scope, &home.id, &home.owner_id));
-            let selected = only.map(|p| {
-                p.rules
-                    .iter()
-                    .filter(|r| r.home == id)
-                    .map(|r| r.device.clone())
-                    .collect::<Vec<_>>()
-            });
+            let id = home_key(&scope, &home.id, &home.owner_id);
+            let selected = match &filter {
+                Filter::Catalog(keys) if !keys.contains(&id) => return None,
+                Filter::Catalog(_) => None,
+                Filter::Subscribed(p) => Some(
+                    p.rules
+                        .iter()
+                        .filter(|r| r.home == id)
+                        .map(|r| r.device.clone())
+                        .collect::<Vec<_>>(),
+                ),
+            };
             if selected.as_ref().is_some_and(Vec::is_empty) {
                 return None;
             }
@@ -224,13 +283,15 @@ pub async fn read(
                     if signals.is_empty() && selected.is_none() {
                         continue;
                     }
+                    let (room_id, room) = room(&home, &d.room_id);
                     house.devices.push(Entry {
                         id,
                         did: physical.to_string(),
                         target: d.did.clone(),
                         home: home.id.clone(),
                         name: d.name,
-                        room: d.room_name,
+                        room_id,
+                        room,
                         signals,
                     })
                 }
@@ -256,4 +317,26 @@ pub async fn read(
     }
     result.homes.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Room, SHARED_DEVICES_ROOM_ID};
+
+    #[test]
+    fn rooms_use_verified_membership_even_when_names_collide() {
+        let mut home = Home::shared_devices();
+        assert_eq!(room(&home, "elsewhere").0, SHARED_DEVICES_ROOM_ID);
+        home.id = "11".into();
+        home.virtual_shared = false;
+        home.rooms = ["1", "2"]
+            .map(|id| Room {
+                id: id.into(),
+                name: "卧室".into(),
+            })
+            .to_vec();
+        assert_eq!(room(&home, "2"), ("2".into(), "卧室".into()));
+        assert_eq!(room(&home, "foreign"), (String::new(), "未分配".into()));
+    }
 }

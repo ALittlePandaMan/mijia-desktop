@@ -207,7 +207,7 @@ async fn run<T: NotificationTransport>(
                 let (c, progress, rules) = (cloud.clone(), tx.clone(), p.clone());
                 let partial = active.is_empty().then(|| progress.clone());
                 let handle = tokio::spawn(Box::pin(async move {
-                    let r = directory::read(c, Some(&rules), partial).await;
+                    let r = directory::read(c, directory::Filter::Subscribed(&rules), partial).await;
                     if let Ok(d) = &r {
                         let _ = progress.send(d.clone()).await;
                     }

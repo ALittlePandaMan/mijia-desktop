@@ -37,6 +37,7 @@ interface SettingsProps{
  monitorWindow?:{separate:boolean;splitLenses?:boolean;opening:boolean;saving:boolean;change:(enabled:boolean)=>void;changeSplitLenses?:(enabled:boolean)=>void};
  homeAvailable:boolean;changed:()=>void;
  homeName:string;devices:readonly Device[];preferences?:LocalPreferences;loading:boolean;pending:boolean;error?:AppError;homeRetry?:boolean;
+ notificationHomeId?:string;
  hiddenRooms?:readonly Room[];restoreRoom?:(id:string)=>void;
  view:SettingsViewState;back:()=>void;retry:()=>void;change:(change:PreferenceChange)=>void;artwork:(device:Device)=>HTMLElement;
 }
@@ -83,7 +84,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   content.append(retry);
  }
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
- if(category==='notifications'){section(category,'通知',notificationSettings(view));return page;}
+ if(category==='notifications'){section(category,'通知',notificationSettings(view,props.notificationHomeId,props.homeName,props.loading));return page;}
  if(category==='network'){section(category,'网络',networkSettings(view));return page;}
  if(category==='plugins'){
   section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));

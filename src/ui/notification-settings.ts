@@ -1,26 +1,34 @@
 import {notificationApi as api} from '../api';
-import {noticeLimitText,noticeMatches,validNoticeRule,type NoticeDirectory,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {noticeLimitText,noticeMatches,noticeRooms,validNoticeRule,type NoticeDirectory,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {dropdownSelect} from './dropdown';
 import {settingsSwitch,settingsCopy} from './settings-content';
 import {element,button} from './dom';
 import {showToast} from './toast';
 import type {SettingsViewState} from './settings-view-state';
 import './notification-settings.css';
 
-const panels=new WeakMap<SettingsViewState,HTMLElement>();
+const panels=new WeakMap<SettingsViewState,{root:HTMLElement;homeId?:string;name:string;loading:boolean}>();
+// A new settings view can mount while the previous home's edits are still
+// being saved. Read the account snapshot only after the last write settles.
+let pendingSave:Promise<void>|undefined;
 const labels:Record<string,string>={disabled:'未启用',connected:'已连接',connecting:'连接中',offline:'未接通',partial:'部分接通',deliveryFailed:'通知发送失败'};
-export function notificationSettings(owner:SettingsViewState){
+export function notificationSettings(owner:SettingsViewState,homeId:string|undefined,name:string,loading:boolean){
  const previous=panels.get(owner);
- if(previous)return previous;
+ if(previous&&previous.homeId===homeId&&previous.name===name&&(homeId||previous.loading===loading))return previous.root;
  const root=element('div','settings-groups notice-settings');
- panels.set(owner,root);
+ panels.set(owner,{root,homeId,name,loading});
+ const currentPanel=()=>panels.get(owner)?.root===root;
  const card=element('div','settings-card'),groups=element('div','notice-groups');
  const status=element('span','notice-status');status.setAttribute('role','status');
  const search=element('input','notice-search');search.type='search';search.placeholder='搜索设备';search.setAttribute('aria-label','搜索设备');search.dataset.focusKey='notice-search';
- const list=element('div','notice-list');
- groups.append(element('div','notice-heading',element('h2','settings-group-title','通知设备'),search),list);
+ const list=element('div','notice-list'),count=element('span','notice-sub');
+ const filters=element('div','notice-filters',search);
+ const heading=element('div','notice-title',element('h2','settings-group-title','通知设备'),element('span','notice-home-name',name),count);
+ groups.append(element('div','notice-heading',heading,filters),list);
  root.append(card,groups);groups.hidden=true;
  let view:NoticeView, data:NoticeDirectory|undefined,busy=false,started=false;
- const expanded=new Set<string>(),closed=new Set<string>();
+ const expanded=new Set<string>();
+ let room:HTMLButtonElement|undefined;
  const drafts=new Map<string,NoticeRule>();
  function state(value:string){status.textContent=labels[value]??'未接通';status.dataset.state=value;}
  async function refresh(){
@@ -30,29 +38,34 @@ export function notificationSettings(owner:SettingsViewState){
   if(!busy&&revision===view.revision)state(value);
  }
  async function load(){
+  if(pendingSave)await pendingSave;
+  if(!currentPanel())return;
   const current=await api.settings();
-  if(busy)return;
-  if(view&&current.scope!==view.scope){data=undefined;expanded.clear();closed.clear();drafts.clear();search.value=""}
+  if(busy||!currentPanel())return;
+  if(view&&current.scope!==view.scope){data=undefined;expanded.clear();drafts.clear();search.value=""}
   if(view&&current.scope===view.scope&&view.revision>current.revision)return;
   view=current;render();void refresh();
-  if(view.settings.enabled&&!data){
+  if(view.settings.enabled&&homeId&&!data){
    const scope=view.scope;
    try{
-    const catalog=await api.catalog();
-    if(scope!==view.scope||!view.settings.enabled)return;
+    const catalog=await api.catalog(homeId,scope);
+    if(!currentPanel()||scope!==view.scope||!view.settings.enabled)return;
     data=catalog;
    }catch{
-    if(scope!==view.scope||!view.settings.enabled)return;
+    if(!currentPanel()||scope!==view.scope||!view.settings.enabled)return;
     list.replaceChildren(button('重试','button button-small button-secondary',()=>void load().catch(()=>showToast(root,'暂时无法读取通知设置',false))));
-    showToast(root,'暂时无法读取设备目录',false);return;
+    if(root.isConnected)showToast(root,'暂时无法读取设备目录',false);return;
    }
-   if(data.incomplete)showToast(root,'部分设备目录暂时无法读取',false);
+   if(data.incomplete&&root.isConnected)showToast(root,'部分设备目录暂时无法读取',false);
+   room=dropdownSelect({label:'选择房间',value:'',options:noticeRooms(data),className:'settings-select notice-room',change:renderList});
+   room.dataset.focusKey='notice-room';
+   filters.replaceChildren(search,room);
    renderList();
   }
  }
  // The controls always reflect the newest draft. Write one snapshot at a
  // time and coalesce intervening edits using the last acknowledged revision.
- async function change(edit:(p:NoticeView['settings'])=>void){
+ function change(edit:(p:NoticeView['settings'])=>void){
   const settings=structuredClone(view.settings);
   edit(settings);
   view={...view,settings};
@@ -62,6 +75,9 @@ export function notificationSettings(owner:SettingsViewState){
   }
   if(busy)return;
   busy=true;
+  pendingSave=save();
+ }
+ async function save(){
   root.setAttribute('aria-busy','true');
   try{
    for(;;){
@@ -71,12 +87,13 @@ export function notificationSettings(owner:SettingsViewState){
     if(view===pending){view=saved;break}
     view={...view,revision:saved.revision};
    }
-   if(!view.settings.enabled){data=undefined;drafts.clear();list.replaceChildren()}
+   if(!view.settings.enabled){data=undefined;drafts.clear();renderList()}
   }catch(error){
    showToast(root,(error as {message?:string}).message??'通知设置保存失败',false);
    data=undefined;drafts.clear();
    try{view=await api.settings();render()}catch{state('offline');return}
-  }finally{busy=false;root.removeAttribute('aria-busy')}
+  }finally{busy=false;pendingSave=undefined;root.removeAttribute('aria-busy')}
+  if(!currentPanel())return;
   void refresh();
   if(view.settings.enabled&&!data)void load().catch(()=>showToast(root,'暂时无法读取通知设置',false));
  }
@@ -126,10 +143,10 @@ export function notificationSettings(owner:SettingsViewState){
   }
   row.append(toggle(s.label,!!saved,id,commit));return row;
  }
- function section(title:string,id:string,open:boolean,sub:string,content:()=>HTMLElement[],type:string){
-  const box=element('div',type),body=element('div','notice-body');
+ function deviceRow(title:string,id:string,sub:string,content:()=>HTMLElement[]){
+  const box=element('div','notice-device'),body=element('div','notice-body');
   const head=button('','settings-row notice-disclosure',()=>{
-   if(body.hidden){expanded.add(id);closed.delete(id)}else{expanded.delete(id);closed.add(id)}
+   if(body.hidden)expanded.add(id);else expanded.delete(id);
    show(body.hidden);
   });
   head.append(settingsCopy(title),element('span','notice-sub',sub),element('span','notice-chevron'));
@@ -138,31 +155,32 @@ export function notificationSettings(owner:SettingsViewState){
    head.setAttribute('aria-expanded',String(value));body.hidden=!value;
    if(value&&!body.childElementCount)body.append(...content());
   }
-  box.append(head,body);show(open);return box;
+  box.append(head,body);show(expanded.has(id));return box;
  }
  function renderList(){
-  list.replaceChildren();if(groups.hidden)return;
+  list.replaceChildren();count.textContent='';
+  if(!data){room?.remove();room=undefined}
+  filters.hidden=!data;
+  if(groups.hidden)return;
+  if(!homeId){list.append(element('div','settings-empty',loading?'正在读取家庭…':'暂无可用设备'));return}
   if(!data){list.append(element('div','settings-empty','正在读取设备…'));return}
-  for(const h of data.homes){
-   const devices=noticeMatches(h,search.value);if(!devices.length)continue;
-   const enabled=new Set(view.settings.rules.filter(r=>r.home===h.id).map(r=>r.device));
-   const open=!!search.value||expanded.has(h.id)||(!closed.has(h.id)&&(enabled.size>0||data.homes.length===1));
-   list.append(section(h.name,h.id,open,devices.length+' 台',()=>devices.map(d=>
-    section(d.name,d.id,expanded.has(d.id),d.room,()=>d.signals.map(s=>event(h.id,d.id,s)),'notice-device')
-   ),'settings-card notice-house'));
-  }
-  if(!list.childElementCount)list.append(element('div','settings-empty',search.value?'暂无匹配设备':'暂无可用设备'));
+  const rows=data.homes.flatMap(h=>noticeMatches(h,search.value,room?.value).map(d=>
+   deviceRow(d.name,d.id,d.room,()=>d.signals.map(s=>event(h.id,d.id,s)))
+  ));
+  count.textContent=rows.length+' 台';
+  list.append(rows.length?element('div','settings-card',...rows):
+   element('div','settings-empty',search.value||room?.value?'暂无匹配设备':'暂无可用设备'));
  }
  search.oninput=renderList;
  async function mount(){
-  if(started||!root.isConnected)return;
+  if(started||!currentPanel())return;
   started=true;
   try{await load()}catch(error){showToast(root,(error as {message?:string}).message??'暂时无法读取通知设置',false)}
   while(root.isConnected){
    await new Promise(resolve=>setTimeout(resolve,3000));
    if(root.isConnected&&view?.settings.enabled&&!document.hidden)await refresh();
   }
-  started=false;panels.delete(owner);
+  started=false;if(panels.get(owner)?.root===root)panels.delete(owner);
  }
  queueMicrotask(()=>void mount());
  return root;

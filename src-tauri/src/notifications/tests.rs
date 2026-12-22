@@ -287,6 +287,7 @@ fn version_channel_vendor_and_health_guards() {
         signals: capabilities,
         did: "physical".into(),
         room: "".into(),
+        room_id: "".into(),
         target: "member".into(),
         home: "1".into(),
     };
@@ -308,8 +309,15 @@ fn version_channel_vendor_and_health_guards() {
     pref.rules.push(fake_rule());
     let mut alias = dir.homes[0].clone();
     alias.id = "shared".into();
+    alias.devices[0].home = crate::models::SHARED_DEVICES_HOME_ID.into();
     alias.devices[0].target = "shared-view".into();
     dir.homes.push(alias);
+    let mut page = dir.clone();
+    page.restrict_shared(&[("shared-view".into(), "physical".into())].into());
+    assert_eq!(page.homes.len(), 2);
+    page.restrict_shared(&Default::default());
+    assert_eq!(page.homes.len(), 1);
+    assert_eq!(page.homes[0].id, "house");
     pref.rules.push(Selection {
         home: "shared".into(),
         ..fake_rule()
@@ -502,6 +510,55 @@ fn desktop_permissions_and_exit_paths() {
     assert!(!worker::allowed(&f, true));
     assert!(worker::allowed(&enabled_file(true), false));
 }
+#[test]
+fn editing_another_home_preserves_saved_rules_and_active_subscription_time() {
+    let typ = "urn:miot-spec-v2:device:magnet-sensor:0000A016:fixture:2";
+    let spec = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:magnet-sensor:00007827:fixture:2","properties":[
+        {"iid":1,"type":"urn:miot-spec-v2:property:contact-state:0000007C:fixture:2","access":["read","notify"],"format":"bool"}
+    ]}]});
+    let homes = ["house", "other"].map(|home| directory::House {
+        id: home.into(),
+        name: "我的家".into(),
+        devices: vec![directory::Entry {
+            id: "unit".into(),
+            name: "门窗".into(),
+            signals: compile("x", typ, &spec, None),
+            did: format!("device-{home}"),
+            room: "客厅".into(),
+            room_id: "1".into(),
+            target: "member".into(),
+            home: home.into(),
+        }],
+    });
+    let dir = directory::Directory {
+        homes: homes.into(),
+        incomplete: false,
+    };
+    let mut active = std::collections::HashMap::new();
+    let mut file = enabled_file(true);
+    worker::activate(&mut active, &dir.bindings(file.current().unwrap()), 10);
+    file.accounts.get_mut("a").unwrap().rules.push(Selection {
+        home: "other".into(),
+        ..fake_rule()
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("notifications-v1.json");
+    file.save(&path).unwrap();
+    let saved = File::read(&path).unwrap();
+    worker::activate(&mut active, &dir.bindings(saved.current().unwrap()), 20);
+    assert_eq!(active.len(), 2);
+    for (binding, since) in active.values() {
+        assert_eq!(
+            *since,
+            if binding.selection.home == "house" {
+                10
+            } else {
+                20
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn worker_directory_reads_only_selected_homes_and_respects_backoff() {
     use std::sync::Arc;
@@ -515,6 +572,14 @@ async fn worker_directory_reads_only_selected_homes_and_respects_backoff() {
  }
  }));
     let id = scope(&cloud.credentials);
+    // Page reads are limited to the selected household. Its cache must
+    // never constrain the worker's multi-home subscriptions below.
+    let cache = directory::Cache::default();
+    for home in ["10", "10", "20"] {
+        let keys = [directory::home_key(&id, home, "1")].into();
+        Box::pin(cache.get(cloud.clone(), 1, keys)).await.unwrap();
+    }
+    assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [10, 20]);
     let p = Preferences {
         enabled: true,
         rules: ["10", "30"]
@@ -525,9 +590,13 @@ async fn worker_directory_reads_only_selected_homes_and_respects_backoff() {
             .to_vec(),
         ..Default::default()
     };
-    let result = Box::pin(directory::read(cloud.clone(), Some(&p), None))
-        .await
-        .unwrap();
+    let result = Box::pin(directory::read(
+        cloud.clone(),
+        directory::Filter::Subscribed(&p),
+        None,
+    ))
+    .await
+    .unwrap();
     assert!(result.homes.is_empty() && !result.incomplete);
     let mut got = calls.lock().unwrap().clone();
     got.sort();
@@ -537,8 +606,12 @@ async fn worker_directory_reads_only_selected_homes_and_respects_backoff() {
         .enter(false)
         .unwrap()
         .finish::<()>(Err(AppError::new("rateLimited", "fixture", false)));
-    assert!(Box::pin(directory::read(cloud.clone(), Some(&p), None))
-        .await
-        .is_err());
+    assert!(Box::pin(directory::read(
+        cloud.clone(),
+        directory::Filter::Subscribed(&p),
+        None
+    ))
+    .await
+    .is_err());
     assert_eq!(calls.lock().unwrap().len(), 2);
 }

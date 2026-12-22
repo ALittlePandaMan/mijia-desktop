@@ -539,6 +539,7 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
         home: "1".into(),
         target: String::new(),
         room: String::new(),
+        room_id: String::new(),
     };
     *shared.directory.lock().unwrap() = Some(Directory {
         homes: vec![House {

@@ -1,8 +1,13 @@
 .notice-settings .notice-list{display:grid;gap:12px}
-.notice-heading,.notice-fields,.notice-field,.notice-status{display:flex;align-items:center;gap:10px}
-.notice-heading{justify-content:space-between;margin:0 0 11px}
+.notice-heading,.notice-title,.notice-filters:not([hidden]),.notice-fields,.notice-field,.notice-status{display:flex;align-items:center;gap:10px;min-width:0}
+.notice-heading{justify-content:space-between;margin:0 0 11px;flex-wrap:wrap}
+.notice-title{flex:1 1 140px}
+.notice-title .settings-group-title,.notice-title .notice-sub{flex:none}
+.notice-home-name{font-size:13px;color:var(--settings-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.notice-filters{flex:0 1 390px;max-width:100%;margin-left:auto}
 .notice-settings input{min-width:0;border:1px solid var(--settings-border);border-radius:8px;color:var(--settings-text);background:var(--surface-input);padding:0 12px;height:36px;font:inherit;font-size:14px}
-.notice-settings .notice-search{width:min(55%,240px)}
+.notice-settings .notice-search{flex:1;width:0}
+.notice-settings .notice-room{width:140px}
 .notice-status,.notice-sub,.notice-field{font-size:12px;color:var(--settings-secondary)}
 .notice-status{gap:6px;white-space:nowrap}
 .notice-status:before{content:"";width:7px;height:7px;background:var(--settings-muted);border-radius:50%}
@@ -12,7 +17,7 @@
 .notice-settings .notice-disclosure:hover{background:var(--settings-hover)}
 .notice-chevron{width:9px;height:9px;margin-right:4px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
 .notice-disclosure[aria-expanded=true] .notice-chevron{transform:rotate(45deg)}
-.notice-settings .notice-device,.notice-settings .notice-device>.notice-body{border-top:1px solid var(--settings-border)}
+.notice-settings .notice-device+.notice-device,.notice-settings .notice-device>.notice-body{border-top:1px solid var(--settings-border)}
 .notice-device>.notice-body{background:var(--settings-page-bg)}
 .notice-settings .notice-event{min-height:54px;flex-wrap:wrap;row-gap:8px;padding-inline-start:36px}
 .notice-field{gap:6px;white-space:nowrap}
@@ -23,4 +28,5 @@
  .notice-settings .notice-event{padding-inline-start:20px}
  .notice-fields{order:3;width:100%}
 }
-@media(pointer:coarse){.notice-settings input{height:44px}.notice-settings .settings-toggle{--ui-switch-hit-inset:10px}}
+@media(max-width:820px){.notice-filters{flex-basis:100%}}
+@media(pointer:coarse){.notice-settings input,.notice-settings .notice-room{height:44px}.notice-settings .settings-toggle{--ui-switch-hit-inset:10px}}
