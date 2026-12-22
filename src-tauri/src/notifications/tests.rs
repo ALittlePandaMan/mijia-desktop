@@ -1,6 +1,9 @@
 use super::{catalog::*, rules::*, *};
 use serde_json::json;
 
+#[path = "catalog_tests.rs"]
+mod catalog_tests;
+
 #[test]
 fn offline_public_matrix() {
     let Ok(dir) = std::env::var("MIJIA_NOTIFICATION_AUDIT") else {
@@ -27,7 +30,40 @@ fn offline_public_matrix() {
         let mut events = compile(&m, &t, &v, None);
         for s in &events {
             assert!(s.iid > 0 && s.siid > 0);
+            if health_device(t.split(':').nth(3).unwrap()) {
+                let service = v["services"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|svc| svc["iid"] == s.siid)
+                    .unwrap();
+                assert!(
+                    matches!(
+                        service["type"].as_str().unwrap().split(':').nth(3),
+                        Some("battery" | "single-use-battery")
+                    ),
+                    "{m}: {}",
+                    s.id
+                );
+            }
             assert!(!s.label.is_empty())
+        }
+        match m.as_str() {
+            "bkxh.sensor_gas.s2" => assert!(events
+                .iter()
+                .any(|s| s.id == "2.1016.event" && s.event_iid == Some(1016))),
+            "xiaomi.ysj.gxj" => assert_eq!(
+                events.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+                ["杀菌完成", "缺水", "制水完成", "自检完成"]
+            ),
+            "xiaomi.vacuum.d103cn" => {
+                assert!(events.iter().any(|s| s.id == "18.1.limit"));
+                assert!(!events.iter().any(|s| s.siid == 4));
+            }
+            "chuangmi.camera.046b02" | "mijia.camera.v3" => {
+                assert!(!events.iter().any(Signal::event))
+            }
+            _ => {}
         }
         events.sort_by_key(|s| s.id.clone());
         assert!(events.windows(2).all(|p| p[0].id != p[1].id));
@@ -43,8 +79,9 @@ fn offline_public_matrix() {
         recovered.iter().filter(|m| models.contains(**m)).count(),
         43
     );
-    assert_eq!(supported.len(), 37);
+    assert_eq!(supported.len(), 38);
     for model in [
+        "xiaomi.ysj.gxj",
         "linp.sensor_occupy.hb01",
         "madv.cateye.mi3iot",
         "chuangmi.camera.81ac1",
@@ -338,10 +375,7 @@ fn native_registration_and_single_use_private_launch() {
     let fake = Fake::default();
     let mut table = native::Tokens::default();
     for (private, expired) in [(false, false), (true, false), (true, true)] {
-        table
-            .deliver(&fake, &fake_rule(), "玄关<&>", "打开", private)
-            .unwrap();
-        let xml = fake.0.borrow();
+        let (_, xml) = table.prepare(&fake_rule(), "玄关<&>", "打开", private);
         assert_eq!(xml.contains("玄关&lt;&amp;&gt;"), !private);
         assert_eq!(xml.contains("打开"), !private);
         let launch = xml
@@ -360,13 +394,21 @@ fn native_registration_and_single_use_private_launch() {
     }
     let shared = coordinator::Shared::new(&enabled_file(false));
     *fake.0.borrow_mut() = "fail".into();
-    worker::send_notice(&shared, &fake, &fake_rule(), "开关", "已开启", true);
+    delivery::record(
+        &shared,
+        1,
+        delivery::send_notice(&shared, &fake, &fake_rule(), "开关", "已开启", true),
+    );
     shared.state("connected");
     assert_eq!(shared.status(), "deliveryFailed");
     shared.state("partial");
     assert_eq!(shared.status(), "deliveryFailed");
     fake.0.borrow_mut().clear();
-    worker::send_notice(&shared, &fake, &fake_rule(), "开关", "已关闭", true);
+    delivery::record(
+        &shared,
+        2,
+        delivery::send_notice(&shared, &fake, &fake_rule(), "开关", "已关闭", true),
+    );
     assert_eq!(shared.status(), "partial");
     let mut keys = std::collections::BTreeMap::new();
     for (exe, on, background) in [

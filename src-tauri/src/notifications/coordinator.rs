@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -195,7 +195,8 @@ pub struct Reply {
     pub withdrawn: bool,
 }
 pub struct Shared {
-    pub delivery_failed: AtomicBool,
+    // Sequence of the most recent unacknowledged delivery failure.
+    pub delivery_failed: AtomicU64,
     pub status: Mutex<&'static str>,
     pub tokens: Mutex<native::Tokens>,
     pub cancel: CancellationToken,
@@ -211,7 +212,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(file: &File) -> Self {
         Self {
-            delivery_failed: AtomicBool::new(false),
+            delivery_failed: AtomicU64::new(0),
             status: Mutex::new("connecting"),
             tokens: Default::default(),
             cancel: CancellationToken::new(),
@@ -227,7 +228,8 @@ impl Shared {
     }
     pub fn status(&self) -> &'static str {
         let state = *self.status.lock().unwrap();
-        if self.delivery_failed.load(Ordering::Acquire) && matches!(state, "connected" | "partial")
+        if self.delivery_failed.load(Ordering::Acquire) != 0
+            && matches!(state, "connected" | "partial")
         {
             "deliveryFailed"
         } else {

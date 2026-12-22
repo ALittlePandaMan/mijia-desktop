@@ -6,6 +6,9 @@ export interface NoticeDirectory{homes:NoticeHouse[];incomplete:boolean}
 export interface NoticeSettings{enabled:boolean;background:boolean;private:boolean;rules:NoticeRule[]}
 export interface NoticeView{scope:string;revision:number;settings:NoticeSettings}
 export type NoticeAction={homeId:string;did:string;shared:boolean}|{settings:true}|{home:true}|null;
+export function noticeLimitText(value:number|null){
+ return Number.isFinite(value)?String(value):'';
+}
 export function validNoticeRule(signal:NoticeSignal,rule:NoticeRule){
  const {low,high}=rule;
  if(!signal.range)return low===null&&high===null;

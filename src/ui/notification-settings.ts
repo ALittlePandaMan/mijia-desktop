@@ -1,5 +1,5 @@
 import {notificationApi as api} from '../api';
-import {noticeMatches,validNoticeRule,type NoticeDirectory,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {noticeLimitText,noticeMatches,validNoticeRule,type NoticeDirectory,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
 import {settingsSwitch,settingsCopy} from './settings-content';
 import {element,button} from './dom';
 import {showToast} from './toast';
@@ -115,9 +115,9 @@ export function notificationSettings(owner:SettingsViewState){
    for(const side of (s.low===null?['low','high']:['low']) as ('low'|'high')[]){
     const label=side==='low'?'下限':'上限',input=element('input','notice-limit');
     input.type='number';input.step='any';input.inputMode='decimal';input.placeholder=label;
-    input.min=String(s.range[0]);input.max=String(s.range[1]);input.value=draft[side]?.toString()??'';
+    input.min=String(s.range[0]);input.max=String(s.range[1]);input.value=noticeLimitText(draft[side]);
     input.dataset.focusKey='notice-'+id+side;input.setAttribute('aria-label',s.label+label);
-    input.oninput=()=>{draft[side]=input.value===''?null:input.valueAsNumber;drafts.set(id,draft)};
+    input.oninput=()=>{draft[side]=input.value===''&&!input.validity.badInput?null:input.valueAsNumber;drafts.set(id,draft)};
     input.onchange=()=>{if(view.settings.rules.some(match))commit(true)};
     input.onkeydown=e=>{if(e.key==='Enter')input.blur()};
     fields.append(element('label','notice-field',label,input,s.unit));

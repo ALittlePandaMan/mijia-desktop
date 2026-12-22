@@ -1,5 +1,6 @@
 mod catalog;
 mod coordinator;
+mod delivery;
 mod directory;
 mod mqtt;
 mod native;

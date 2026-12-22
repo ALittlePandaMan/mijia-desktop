@@ -144,14 +144,13 @@ impl Tokens {
             .filter(|(t, _)| now.saturating_duration_since(*t) < Duration::from_secs(3600))
             .map(|(_, s)| s)
     }
-    pub fn deliver(
+    pub fn prepare(
         &mut self,
-        platform: &impl Platform,
         selection: &Selection,
         name: &str,
         message: &str,
         private: bool,
-    ) -> io::Result<()> {
+    ) -> (String, String) {
         self.0
             .retain(|_, (t, _)| t.elapsed() < Duration::from_secs(3600));
         if self.0.len() >= 512 {
@@ -187,9 +186,9 @@ impl Tokens {
             r#"<toast activationType="protocol" launch="{}://open/{id}"><visual><binding template="ToastGeneric"><text>米家 Desktop</text>{content}</binding></visual></toast>"#,
             identity().1
         );
-        platform.send(&xml)?;
-        self.0.insert(id, (Instant::now(), selection.clone()));
-        Ok(())
+        self.0
+            .insert(id.clone(), (Instant::now(), selection.clone()));
+        (id, xml)
     }
 }
 

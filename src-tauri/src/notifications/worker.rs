@@ -1,8 +1,9 @@
 use super::{
     coordinator::{self, Shared},
+    delivery::{self, Outbox},
     directory::{self, Binding, Directory},
     mqtt::{Fault, Mqtt, NotificationTransport},
-    native::{self, Windows},
+    native,
     rules::Engine,
     settings::*,
 };
@@ -40,11 +41,13 @@ pub fn boot(attached: bool) -> Result<()> {
         .map_err(crate::app_settings::storage)?;
     rt.block_on(async {
         let mut socket = Mqtt::default();
+        let (mut outbox, receiver) = Outbox::new();
         let (tx, mut routes) = mpsc::channel(1);
         tokio::select! {
             _ = shared.cancel.cancelled() => {},
             _ = coordinator::serve(shared.clone(),tx) => {},
-            _ = Box::pin(supervise(&shared, attached, &mut socket, &mut routes)) => {}
+            _ = delivery::deliver(shared.clone(), receiver, native::Windows, File::load) => {}
+            _ = Box::pin(supervise(&shared, attached, &mut socket, &mut routes, &mut outbox)) => {}
         }
         shared.cancel.cancel();
         socket.close().await;
@@ -59,6 +62,7 @@ async fn supervise(
     attached: bool,
     socket: &mut Mqtt,
     routes: &mut mpsc::Receiver<tokio::net::windows::named_pipe::NamedPipeServer>,
+    outbox: &mut Outbox,
 ) {
     let until = Instant::now() + Duration::from_secs(if attached { 6 } else { 2 });
     while !shared.attached.load(Ordering::Acquire) && Instant::now() < until {
@@ -103,6 +107,7 @@ async fn supervise(
                 Arc::new(cloud),
                 file.current().unwrap(),
                 socket,
+                outbox,
             ))
             .await
         };
@@ -131,38 +136,6 @@ async fn supervise(
     }
 }
 
-fn deliver(shared: &Shared, b: &Binding, message: &str) {
-    // A queued publish cannot cross an account, permission or privacy change.
-    let Ok(f) = File::load() else { return };
-    let Some(p) = f.current() else { return };
-    if shared.cancel.is_cancelled()
-        || !f.owned()
-        || f.active != shared.scope
-        || f.revision != shared.revision.load(Ordering::Acquire)
-        || !p.rules.contains(&b.selection)
-    {
-        return;
-    }
-    send_notice(shared, &Windows, &b.selection, &b.name, message, p.private);
-}
-
-pub(super) fn send_notice(
-    shared: &Shared,
-    platform: &impl native::Platform,
-    selection: &Selection,
-    name: &str,
-    message: &str,
-    private: bool,
-) {
-    let delivered = shared
-        .tokens
-        .lock()
-        .unwrap()
-        .deliver(platform, selection, name, message, private)
-        .is_ok();
-    shared.delivery_failed.store(!delivered, Ordering::Release);
-}
-
 pub(super) fn activate(
     active: &mut HashMap<String, (Binding, u64)>,
     bindings: &[Binding],
@@ -188,7 +161,10 @@ async fn run<T: NotificationTransport>(
     cloud: Arc<Cloud>,
     p: &Preferences,
     io: &mut T,
+    outbox: &mut Outbox,
 ) -> Result<()> {
+    let session = shared.cancel.child_token();
+    let _cancel = session.clone().drop_guard();
     let mut p = p.clone();
     let mut engine = Engine::default();
     let mut active = HashMap::<String, (Binding, u64)>::new();
@@ -200,6 +176,13 @@ async fn run<T: NotificationTransport>(
     let mut incomplete = false;
     let mut job: Option<DirectoryJob> = None;
     loop {
+        // Directory changes may cancel reads, never a heartbeat write.
+        if connected && io.heartbeat().await.is_err() {
+            io.close().await;
+            connected = false;
+            shared.state("offline");
+            retry = backoff(&mut failed);
+        }
         tokio::select! {
             _ = shared.changes.notified() => {
                 let file = File::load()?;
@@ -315,7 +298,7 @@ async fn run<T: NotificationTransport>(
                             if let Some(message) =
                                 engine.check(key, &b.signal, &b.selection, &msg, now(), *start)
                             {
-                                deliver(shared, b, &message);
+                                outbox.enqueue(shared, &session, b, message);
                             }
                         }
                     }

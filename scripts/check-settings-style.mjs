@@ -25,10 +25,30 @@ try{
  await check('unselected households collapse',"!document.querySelector('.notice-device')");
  await click('notice-h0');await click('notice-d0-0');
  await check('notification defaults',"document.querySelector('[data-focus-key=notice-d0-0-batterylow]').value==='10'");
+ await check('notification text inputs preserve their ordinary border without a focus halo',`(()=>{
+  const inputs=[...document.querySelectorAll('.notice-search,.notice-limit')];
+  return inputs.length>=3&&inputs.every(input=>{
+   const border=getComputedStyle(input).borderColor;
+   input.focus();
+   const style=getComputedStyle(input);
+   return document.activeElement===input&&input.matches(':focus-visible')&&style.outlineStyle==='none'&&style.boxShadow==='none'&&border===style.borderColor;
+  });
+ })()`);
+ await check('notification toggles and disclosures retain keyboard focus',`(()=>{
+  return ['enabled','h0','d0-0'].every(key=>{
+   const button=document.querySelector('[data-focus-key=notice-'+key+']');
+   button.focus();return button.matches(':focus-visible')&&parseFloat(getComputedStyle(button).outlineWidth)>0;
+  });
+ })()`);
+ await field('notice-d0-0-templow','');
+ await field('notice-d0-0-temphigh','0');
+ await field('notice-search','温度');await field('notice-search','');
+ await check('empty and zero thresholds survive a list redraw',`document.querySelector('[data-focus-key=notice-d0-0-templow]').value===''&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='0'`);
  await field('notice-d0-0-templow','15');await field('notice-d0-0-temphigh','32');
  await click('notice-d0-0-temp');
  await until(client,stableNotice+"&&document.querySelector('.notice-status').textContent==='已连接'");
  await check('notification settings saved',"settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences.rules[0].high===32");
+ await client.evaluate("document.querySelector('[data-focus-key=notice-d0-0-templow]').focus()");
  await image('notifications-light');
  await field('notice-d0-0-templow','44');
  await client.evaluate("document.querySelector('[data-focus-key=notice-d0-0-templow]').dispatchEvent(new Event('change'))");
@@ -38,6 +58,7 @@ try{
  await check('notification search',"document.querySelectorAll('.notice-device').length===5");
  await field('notice-search','');
  await client.evaluate("document.documentElement.dataset.theme='dark'");
+ await until(client,"!document.querySelector('.camera-media-toast')");
  await viewport(780,820);await image('notifications-dark');
  await check('notification narrow layout',overflow);
  await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});

@@ -17,7 +17,7 @@ pub struct Signal {
     pub siid: u32,
     pub iid: u32,
     pub kind: Kind,
-    /// Matching instantaneous event, exposed through the existing property rule.
+    /// Paired instantaneous event or equivalent event in the same service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_iid: Option<u32>,
 }
@@ -26,13 +26,25 @@ pub enum Kind {
     Event,
     Camera,
     Lock(u32, Vec<i64>),
+    Fault(u32, Vec<i64>),
+    Gas(GasCodes),
     State(Vec<Value>, Vec<Value>),
     Threshold(f64),
     Online,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GasCodes {
+    pub normal: Vec<Value>,
+    pub alarm: Vec<Value>,
+    pub co: Vec<Value>,
+    pub natural: Vec<Value>,
+}
 impl Signal {
     pub fn event(&self) -> bool {
-        matches!(self.kind, Kind::Event | Kind::Camera | Kind::Lock(..))
+        matches!(
+            self.kind,
+            Kind::Event | Kind::Camera | Kind::Lock(..) | Kind::Fault(..)
+        )
     }
 }
 fn urn<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -60,6 +72,9 @@ fn iid(v: &Value) -> Option<u32> {
 fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
+fn standard_code(v: &Value, code: &str) -> bool {
+    v["type"].as_str().and_then(|u| u.split(':').nth(4)) == Some(code)
+}
 fn codes(p: &Value, names: &[&str]) -> Vec<Value> {
     list(p, "value-list")
         .iter()
@@ -76,6 +91,129 @@ fn codes(p: &Value, names: &[&str]) -> Vec<Value> {
         .map(|v| v["value"].clone())
         .collect()
 }
+// "fault" may instead be an opaque numeric range. Only known fault choices
+// from this service's event argument can generate a notification.
+fn vacuum_fault(service: &Value, event: &Value) -> Option<Kind> {
+    let [arg] = list(event, "arguments") else {
+        return None;
+    };
+    let mut props = list(service, "properties")
+        .iter()
+        .filter(|p| p["iid"] == *arg);
+    let p = props.next()?;
+    if props.next().is_some()
+        || urn(p, "property") != Some("fault")
+        || !standard_code(p, "00000009")
+    {
+        return None;
+    }
+    let values = codes(
+        p,
+        &[
+            "low battery find charge",
+            "low bat need poweroff",
+            "wheel trap",
+            "collision error",
+            "lidar point err",
+            "front wall err",
+            "along wall err",
+            "mid brush err",
+            "side brush err",
+            "fan err",
+            "garbage full",
+            "trapped",
+            "cannot arrive",
+            "start from forbid",
+            "find charge failed",
+            "no mop clean",
+            "low battery cant clean",
+            "water box empty",
+            "left wheel dangle",
+            "right wheel dang",
+            "left wheel trap",
+            "right wheel trap",
+            "main brush struck",
+            "side brush struck",
+            "charge error",
+            "cliff error",
+            "bump error",
+            "vacuum motor error",
+            "no dust box",
+            "no water tank",
+            "robot pick up",
+            "robot trapped",
+            "laser bump error",
+            "laser data error",
+            "tof data error",
+            "virtual wall error",
+            "target unreachable",
+            "laser stuck",
+            "no find cradle",
+            "water pump open circuit",
+            "robot tilt",
+        ],
+    );
+    let known: Vec<_> = values
+        .iter()
+        .filter(|v| {
+            list(p, "value-list")
+                .iter()
+                .filter(|r| r["value"] == **v)
+                .count()
+                == 1
+        })
+        .filter_map(Value::as_i64)
+        .filter(|code| *code > 0)
+        .collect();
+    if known.is_empty() {
+        return None;
+    }
+    Some(Kind::Fault(iid(p)?, known))
+}
+
+fn occupancy(model: &str, p: &Value) -> (Vec<Value>, Vec<Value>) {
+    // Vendor annotations may invalidate a standard option, never grant a new one.
+    if matches!(model, "ainice.sensor_occupy.bt" | "xiaomi.light.ceil60") {
+        return Default::default();
+    }
+    let (mut present, mut absent) = (Vec::new(), Vec::new());
+    for row in list(p, "value-list") {
+        let note = row["comment"].as_str().unwrap_or("");
+        if row["value"].as_i64().is_none()
+            || ["作废", "勿用", "不启用", "确认中", "快检中"]
+                .iter()
+                .any(|x| note.contains(x))
+        {
+            continue;
+        }
+        // Some metadata caches omit the original comment on obsolete code 1.
+        if matches!(model, "rhj.sensor_occupy.l730" | "rhj.sensor_occupy.l730a")
+            && row["value"] == 1
+        {
+            continue;
+        }
+        let value = row["value"].clone();
+        match row["description"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "no one" | "no one exists" | "unoccupied" | "absence" => absent.push(value),
+            "has someone" | "has one" | "someone exists" | "someone" | "occupied" | "presence"
+            | "presence detected" | "moveless" | "in movement" | "minor motion" | "moving"
+            | "moving away" | "approaching" | "static motion" | "enter in" | "static"
+            | "smallmove" | "micromove" | "moveaway" | "move away" | "inching" | "far from"
+            | "near" | "move" | "enter" | "one" => present.push(value),
+            "two" | "three" | "four" | "five" if model == "ainice.sensor_occupy.3b" => {
+                present.push(value)
+            }
+            _ => {}
+        }
+    }
+    (present, absent)
+}
+
 fn event(s: &str, n: &str) -> Option<&'static str> {
     Some(match (s, n) {
         ("motion-sensor", "motion-detected") => "检测到移动",
@@ -139,17 +277,8 @@ fn event(s: &str, n: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec<Signal> {
-    if model == "chuangmi.gateway.ipc011" && typ.contains(":camera:")
-        || model.is_empty()
-        || raw["type"].as_str() != Some(typ)
-    {
-        return vec![];
-    }
-    let Some(category) = urn(raw, "device") else {
-        return vec![];
-    };
-    let health = matches!(
+pub(super) fn health_device(category: &str) -> bool {
+    matches!(
         category,
         "sphygmomanometer"
             | "blood-pressure-monitor"
@@ -168,9 +297,22 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             | "massage"
             | "massager"
             | "treadmill"
+            | "walking-pad"
             | "walking-machine"
             | "fitness-bike"
-    );
+    )
+}
+pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec<Signal> {
+    if model == "chuangmi.gateway.ipc011" && typ.contains(":camera:")
+        || model.is_empty()
+        || raw["type"].as_str() != Some(typ)
+    {
+        return vec![];
+    }
+    let Some(category) = urn(raw, "device") else {
+        return vec![];
+    };
+    let health = health_device(category);
     let mut signals = BTreeMap::new();
     let mut dupe = false;
     let mut services = std::collections::HashSet::new();
@@ -195,7 +337,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                        low: Option<f64>| {
             let source = match kind {
                 Kind::Camera => "miot-camera-event",
-                Kind::Event | Kind::Lock(..) => "miot-event",
+                Kind::Event | Kind::Lock(..) | Kind::Fault(..) => "miot-event",
                 _ => "miot-property",
             };
             let id = format!("{siid}.{i}.{key}");
@@ -236,6 +378,22 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                 continue;
             }
             let number = match (s, n) {
+                ("mop", "mop-life-level")
+                    if standard_code(service, "000078C2") && standard_code(p, "00000175") =>
+                {
+                    Some(("拖布余量", "percentage", "%", 2., Some(15.)))
+                }
+                ("dust-bag", "dust-bag-life-level")
+                    if standard_code(service, "000078F9") && standard_code(p, "00000384") =>
+                {
+                    Some(("尘袋余量", "percentage", "%", 2., Some(15.)))
+                }
+                ("environment", "hcho-density") if standard_code(p, "000000B0") => {
+                    Some(("甲醛", "mg/m3", "mg/m³", 0.01, None))
+                }
+                ("environment", "pm10-density") if standard_code(p, "00000035") => {
+                    Some(("PM10", "μg/m3", "μg/m³", 3., None))
+                }
                 (_, "battery-level") => Some(("低电量", "percentage", "%", 2., Some(10.))),
                 (
                     "filter" | "brush-cleaner" | "vacuum" | "repellent",
@@ -274,6 +432,19 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                 let (Some(a), Some(b), Some(step)) = (a.as_f64(), b.as_f64(), step.as_f64()) else {
                     continue;
                 };
+                // Some filter specs advertise 101. It is not a usable percentage.
+                let b = if (s, n) == ("filter", "filter-life-level")
+                    && standard_code(service, "0000780B")
+                    && standard_code(p, "0000001E")
+                    && format == "uint8"
+                    && p["unit"] == "percentage"
+                    && [a, b, step] == [0., 101., 1.]
+                {
+                    100.
+                } else {
+                    b
+                };
+                let h = if n == "hcho-density" { step.max(h) } else { h };
                 if !boolean
                     && (p["unit"] == u || (u == "μg/m3" && p["unit"] == "μg/m³"))
                     && a < b
@@ -289,6 +460,61 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                         Some([a, b]),
                         default,
                     )
+                }
+                continue;
+            }
+            if (s, n) == ("gas-sensor", "status") {
+                let gas = GasCodes {
+                    normal: codes(
+                        p,
+                        &[
+                            "normal",
+                            "normal monitoring",
+                            "monitoring",
+                            "in monitoring",
+                            "normal status",
+                        ],
+                    ),
+                    alarm: codes(
+                        p,
+                        &[
+                            "alarm",
+                            "alarming",
+                            "gas alarm",
+                            "gas leakage alarm",
+                            "in gas alarm",
+                            "in gas leakage alarm",
+                        ],
+                    ),
+                    co: codes(p, &["co leak alarm"]),
+                    natural: codes(p, &["natural gas leak alarm"]),
+                };
+                let alarms = [
+                    gas.alarm.as_slice(),
+                    gas.co.as_slice(),
+                    gas.natural.as_slice(),
+                ]
+                .concat();
+                if !gas.normal.is_empty()
+                    && !alarms.is_empty()
+                    && alarms.iter().chain(&gas.normal).all(|v| {
+                        list(p, "value-list")
+                            .iter()
+                            .filter(|row| row["value"] == *v)
+                            .count()
+                            == 1
+                    })
+                {
+                    add(
+                        i,
+                        "no",
+                        "燃气报警解除",
+                        Kind::State(gas.normal.clone(), alarms),
+                        "",
+                        None,
+                        None,
+                    );
+                    add(i, "yes", "燃气报警", Kind::Gas(gas), "", None, None);
                 }
                 continue;
             }
@@ -327,7 +553,6 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                     "on",
                 ) if boolean => Some(("已开启", "已关闭")),
                 ("occupancy-sensor", "occupancy-status") => Some(("检测到有人", "检测到无人")),
-                ("gas-sensor", "status") => Some(("燃气报警", "燃气报警解除")),
                 ("smoke-sensor", "status") => Some(("烟雾报警", "烟雾报警解除")),
                 ("play-control", "playing-state") => Some(("开始播放", "暂停播放")),
                 ("fridge", "door-not-close-remind") => Some(("冰箱门未关", "冰箱门已关")),
@@ -335,23 +560,8 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             };
             if let Some((yes, no)) = pair {
                 let (y, z) = match (s, n) {
-                    ("occupancy-sensor", _) if !boolean => (
-                        codes(
-                            p,
-                            &[
-                                "has someone",
-                                "has one",
-                                "someone exists",
-                                "someone",
-                                "occupied",
-                                "presence",
-                                "moveless",
-                                "in movement",
-                            ],
-                        ),
-                        codes(p, &["no one", "no one exists", "unoccupied", "absence"]),
-                    ),
-                    ("smoke-sensor" | "gas-sensor", "status") => (
+                    ("occupancy-sensor", _) if !boolean => occupancy(model, p),
+                    ("smoke-sensor", "status") => (
                         codes(
                             p,
                             &[
@@ -426,7 +636,59 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                     }
                 }
             }
-            if let Some(label) = event(s, n) {
+            let water = matches!(category, "water-dispenser" | "water-purifier");
+            let oven = matches!(category, "oven" | "integrated-stove" | "hood");
+            let label = match (s, n) {
+                ("water-dispenser", "low-water-level") if water && standard_code(e, "0000500A") => {
+                    Some("缺水")
+                }
+                ("water-use-details", "water-production-completed")
+                    if water && standard_code(e, "00005066") && model != "xiaomi.ysj.v2" =>
+                {
+                    Some(if model == "xiaomi.ysj.2zx" {
+                        "出水完成"
+                    } else {
+                        "制水完成"
+                    })
+                }
+                ("water-dispenser", "sterilization-complete-remind")
+                    if water
+                        && standard_code(e, "0000506E")
+                        && matches!(
+                            model,
+                            "xiaomi.ysj.gxj" | "xiaomi.ysj.ymmax" | "xiaomi.ysj.zbgxj"
+                        ) =>
+                {
+                    Some("杀菌完成")
+                }
+                ("self-check", "self-check-complete") if water && standard_code(e, "00005079") => {
+                    Some("自检完成")
+                }
+                ("oven", "low-water-level") if oven && standard_code(e, "0000500A") => Some("缺水"),
+                ("oven", "preheat-complete") if oven && standard_code(e, "0000507A") => {
+                    Some("预热完成")
+                }
+                ("lock", "lock-opened")
+                    if matches!(category, "door" | "lock") && standard_code(e, "0000500E") =>
+                {
+                    Some("门已解锁")
+                }
+                ("lock", "lock-locked")
+                    if matches!(category, "door" | "lock") && standard_code(e, "0000500F") =>
+                {
+                    Some("门已锁定")
+                }
+                ("vacuum", "exception-occurred")
+                    if category == "vacuum" && standard_code(e, "00005011") =>
+                {
+                    if let Some(kind) = vacuum_fault(service, e) {
+                        add(i, "event", "扫地机异常", kind, "", None, None);
+                    }
+                    continue;
+                }
+                _ => event(s, n),
+            };
+            if let Some(label) = label {
                 add(
                     i,
                     "event",
@@ -443,6 +705,16 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             }
         }
     }
+    // Q1000 v2 reports the same completion with two argument layouts.
+    if typ == "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-q1000:2"
+        && model == "xiaomi.waterpuri.q1000"
+        && ["8.1.event", "8.2.event"]
+            .iter()
+            .all(|id| signals.get(*id).is_some_and(|s| s.label == "制水完成"))
+    {
+        signals.remove("8.2.event");
+        signals.get_mut("8.1.event").unwrap().event_iid = Some(2);
+    }
     if dupe {
         return vec![];
     }
@@ -457,7 +729,9 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
         .collect::<Vec<_>>()
     {
         let mut matches = values.iter_mut().filter(|v| {
-            matches!(v.kind, Kind::State(..)) && v.siid == event.siid && v.label == event.label
+            matches!(v.kind, Kind::State(..) | Kind::Gas(_))
+                && v.siid == event.siid
+                && v.label == event.label
         });
         if let (Some(state), None) = (matches.next(), matches.next()) {
             if state.event_iid.is_none() {
@@ -468,6 +742,17 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
         }
     }
     values.retain(|v| !merged.contains(&v.id));
+    // S2 previously exposed only the event. Retain its persisted selection
+    // while subscribing to both the new property and its paired event.
+    if model == "bkxh.sensor_gas.s2"
+        && typ == "urn:miot-spec-v2:device:gas-sensor:0000A022:bkxh-s2:1"
+    {
+        if let Some(gas) = values.iter_mut().find(|s| {
+            s.id == "2.1001.yes" && s.event_iid == Some(1016) && matches!(s.kind, Kind::Gas(_))
+        }) {
+            gas.id = "2.1016.event".into();
+        }
+    }
     let labels = values.iter().map(|v| v.label.clone()).collect::<Vec<_>>();
     for s in &mut values {
         if labels.iter().filter(|v| **v == s.label).count() > 1 {

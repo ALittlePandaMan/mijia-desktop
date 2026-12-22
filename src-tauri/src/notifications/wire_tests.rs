@@ -48,7 +48,6 @@ pub(super) fn session() -> Credentials {
 fn binding() -> Binding {
     Binding {
         did: "123".into(),
-        name: "传感器".into(),
         selection: Default::default(),
         signal: Signal {
             id: "2.1.event".into(),
@@ -215,6 +214,7 @@ async fn exchange(mode: u8) {
             assert!(mqtt.ready());
             mqtt.change(&[binding()]).await.unwrap();
             mqtt.force_heartbeat();
+            mqtt.heartbeat().await.unwrap();
             assert!(mqtt.next().await.unwrap().is_empty());
             for t in [1800000000000u64, 1800000001000] {
                 let events = mqtt.next().await.unwrap();
@@ -334,7 +334,6 @@ fn incremental_enable_rejects_history_and_preserves_existing_bindings() {
 
 #[tokio::test]
 async fn paired_alarm_topics_report_the_first_alarm_once() {
-    use super::rules::Engine;
     let typ = "urn:miot-spec-v2:device:smoke-sensor:0000A023:xiaomi-yg2:1:0000D020";
     let raw = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:smoke-sensor:00007838:xiaomi-yg2:1",
         "properties":[{"iid":1004,"type":"urn:miot-spec-v2:property:status:00000007:xiaomi-yg2:1:0000D020",
@@ -348,6 +347,53 @@ async fn paired_alarm_topics_report_the_first_alarm_once() {
     let mut b = binding();
     b.signal = signals.into_iter().find(|s| s.id == "2.1004.yes").unwrap();
     assert_eq!(b.signal.event_iid, Some(1017));
+    paired_topics(b, 1004, 1017, 1, 2).await;
+}
+
+#[tokio::test]
+async fn gas_properties_and_paired_events_share_one_edge_after_reconnect() {
+    for (model, pi, ei, normal, alarm, description) in [
+        (
+            "bkxh.sensor_gas.s2",
+            1001,
+            1016,
+            0,
+            1,
+            "In Gas Leakage Alarm",
+        ),
+        ("rttrp.sensor_gas.jy500", 1, 2, 1, 2, "Alarm"),
+    ] {
+        let typ = if pi == 1001 {
+            "urn:miot-spec-v2:device:gas-sensor:0000A022:bkxh-s2:1"
+        } else {
+            "urn:miot-spec-v2:device:gas-sensor:0000A022:rttrp-jy500:1"
+        };
+        let raw = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:gas-sensor:00007837:fixture:1",
+        "properties":[{"iid":pi,"type":"urn:miot-spec-v2:property:status:00000007:fixture:1","access":["read","notify"],"format":"uint8",
+        "value-list":[{"value":normal,"description":"Normal"},{"value":alarm,"description":description}]}],
+        "events":[{"iid":ei,"type":"urn:miot-spec-v2:event:high-concentration-of-gas-detected:00005026:fixture:1","arguments":[]}]}]});
+        let mut b = binding();
+        let signals = compile(model, typ, &raw, None);
+        assert_eq!(signals.len(), 2);
+        b.signal = signals
+            .into_iter()
+            .find(|s| matches!(s.kind, Kind::Gas(_)))
+            .unwrap();
+        assert_eq!(b.signal.event_iid, Some(ei));
+        assert_eq!(
+            b.signal.id,
+            if pi == 1001 {
+                "2.1016.event"
+            } else {
+                "2.1.yes"
+            }
+        );
+        paired_topics(b, pi, ei, normal, alarm).await;
+    }
+}
+
+async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32) {
+    use super::rules::Engine;
     b.selection.event = b.signal.id.clone();
     let (local, server) = tokio::io::duplex(8192);
     let mut sock = Socket {
@@ -393,18 +439,26 @@ async fn paired_alarm_topics_report_the_first_alarm_once() {
         (11, false, true, true),
         (11, true, true, false),
         (12, true, true, true),
+        (13, false, false, false),
+        (14, true, true, true),
+        (15, false, true, false),
+        (16, false, false, false),
+        (17, false, true, false),
+        (18, false, false, false),
+        (19, false, true, true),
+        (20, true, true, true),
     ] {
-        if offset == 8 {
+        if matches!(offset, 8 | 17 | 20) {
             engine.reconnect();
         }
         let (path, key) = if event {
-            ("event_occured/2/1017", "event.2.1017")
+            (format!("event_occured/2/{ei}"), format!("event.2.{ei}"))
         } else {
-            ("properties_changed/2/1004", "prop.2.1004")
+            (format!("properties_changed/2/{pi}"), format!("prop.2.{pi}"))
         };
         let mut row = json!({"key":key,"timeMillis":start+offset});
         if !event {
-            row["value"] = json!(if value { 2 } else { 1 });
+            row["value"] = json!(if value { alarm } else { normal });
         }
         sock.send(Packet::Publish(Publish::new(
             format!("device/123/up/{path}"),
@@ -423,4 +477,176 @@ async fn paired_alarm_topics_report_the_first_alarm_once() {
             "offset {offset}"
         );
     }
+}
+
+#[tokio::test]
+async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow() {
+    use super::{
+        coordinator::Shared,
+        delivery,
+        directory::{Directory, Entry, House},
+        native::Platform,
+    };
+    use std::sync::{mpsc, Mutex};
+    use tokio::sync::mpsc as channel;
+    struct Slow(channel::UnboundedSender<String>, Mutex<mpsc::Receiver<()>>);
+    impl Platform for Slow {
+        fn register(&self, _: bool, _: bool) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn send(&self, xml: &str) -> std::io::Result<()> {
+            self.0.send(xml.to_owned()).unwrap();
+            if xml.contains("blocked") {
+                self.1
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            }
+            if xml.contains("failure") {
+                return Err(std::io::Error::other("mock failure"));
+            }
+            Ok(())
+        }
+    }
+    let mut b = binding();
+    b.selection = Selection {
+        home: "home".into(),
+        device: "device".into(),
+        event: b.signal.id.clone(),
+        ..Default::default()
+    };
+    let mut file = File {
+        owner: std::env::current_exe().unwrap(),
+        active: "scope".into(),
+        ..Default::default()
+    };
+    file.accounts.insert(
+        file.active.clone(),
+        Preferences {
+            enabled: true,
+            rules: vec![b.selection.clone()],
+            ..Default::default()
+        },
+    );
+    let shared = Arc::new(Shared::new(&file));
+    shared.state("connected");
+    let entry = Entry {
+        id: b.selection.device.clone(),
+        did: b.did.clone(),
+        name: "mock".into(),
+        signals: vec![b.signal.clone()],
+        home: "1".into(),
+        target: String::new(),
+        room: String::new(),
+    };
+    *shared.directory.lock().unwrap() = Some(Directory {
+        homes: vec![House {
+            id: "home".into(),
+            name: "mock".into(),
+            devices: vec![entry],
+        }],
+        incomplete: false,
+    });
+    let (tx, mut logs) = channel::unbounded_channel();
+    let (release, blocked) = mpsc::channel();
+    let (mut out, rx) = delivery::Outbox::new();
+    let session = shared.cancel.child_token();
+    let config = serde_json::to_vec(&file).unwrap();
+    let task = tokio::spawn(delivery::deliver(
+        shared.clone(),
+        rx,
+        Slow(tx, Mutex::new(blocked)),
+        move || Ok(serde_json::from_slice(&config).unwrap()),
+    ));
+    out.enqueue(&shared, &session, &b, "blocked".into());
+    let wait = Duration::from_secs(5);
+    timeout(wait, logs.recv()).await.unwrap().unwrap();
+    assert!(shared.tokens.try_lock().is_ok());
+    for _ in 0..64 {
+        out.enqueue(&shared, &session, &b, "old".into());
+    }
+    assert_eq!(shared.status(), "connected");
+    out.enqueue(&shared, &session, &b, "dropped".into());
+    assert_eq!(shared.status(), "deliveryFailed");
+
+    // Exercise a real PINGRESP, subscription ACK and publication while Show is blocked.
+    let (local, server) = tokio::io::duplex(4096);
+    let mut peer = Socket {
+        io: Box::new(server),
+        buf: Default::default(),
+    };
+    let mut mqtt = Mqtt::default();
+    peer.send(Packet::ConnAck(ConnAck::new(
+        ConnectReturnCode::Success,
+        false,
+    )))
+    .await
+    .unwrap();
+    mqtt.login(Box::new(local), &self::session()).await.unwrap();
+    let _ = peer.read().await.unwrap();
+    mqtt.change(&[b.clone()]).await.unwrap();
+    let Packet::Subscribe(req) = peer.read().await.unwrap() else {
+        panic!()
+    };
+    peer.send(Packet::SubAck(SubAck::new(
+        req.pkid,
+        vec![SubscribeReasonCode::Success(QoS::AtMostOnce); 2],
+    )))
+    .await
+    .unwrap();
+    mqtt.next().await.unwrap();
+    mqtt.force_heartbeat();
+    mqtt.heartbeat().await.unwrap();
+    assert!(matches!(peer.read().await.unwrap(), Packet::PingReq));
+    peer.send(Packet::PingResp).await.unwrap();
+    mqtt.next().await.unwrap();
+    let payload = json!({"body":{"attrs":[{"key":"event.2.1","timeMillis":1800000000000u64}]}});
+    peer.send(Packet::Publish(Publish::new(
+        "device/123/up/event_occured/2/1",
+        QoS::AtMostOnce,
+        payload.to_string(),
+    )))
+    .await
+    .unwrap();
+    assert_eq!(mqtt.next().await.unwrap().len(), 1);
+    release.send(()).unwrap();
+    for _ in 0..64 {
+        assert!(timeout(wait, logs.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("old"));
+    }
+    assert_eq!(shared.status(), "deliveryFailed");
+    out.enqueue(&shared, &session, &b, "new".into());
+    assert!(timeout(wait, logs.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .contains("new"));
+    timeout(wait, async {
+        while shared.status() != "connected" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let stale = session.child_token();
+    stale.cancel();
+    out.enqueue(&shared, &stale, &b, "stale".into());
+    out.enqueue(&shared, &session, &b, "failure".into());
+    let failed = timeout(wait, logs.recv()).await.unwrap().unwrap();
+    assert!(failed.contains("failure"));
+    let token = failed
+        .split("://open/")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    drop(out);
+    task.await.unwrap();
+    assert!(shared.tokens.lock().unwrap().take(token).is_none());
+    assert_eq!(shared.status(), "deliveryFailed");
 }

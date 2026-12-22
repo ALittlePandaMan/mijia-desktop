@@ -28,6 +28,7 @@ type Result<T> = std::result::Result<T, Fault>;
 pub trait NotificationTransport: Send {
     async fn open(&mut self, c: &Credentials) -> Result<()>;
     async fn change(&mut self, b: &[Binding]) -> Result<()>;
+    async fn heartbeat(&mut self) -> Result<()>;
     async fn next(&mut self) -> Result<Vec<(String, Report)>>;
     fn ready(&self) -> bool;
     fn status(&self, incomplete: bool) -> &'static str;
@@ -245,11 +246,10 @@ impl Mqtt {
         }
     }
     async fn command(&mut self, packet: Packet) -> Result<()> {
-        self.socket
-            .as_mut()
-            .ok_or(Fault::Network)?
-            .send(packet)
-            .await?;
+        // Cancellation or a partial write must drop this connection.
+        let mut socket = self.socket.take().ok_or(Fault::Network)?;
+        socket.send(packet).await?;
+        self.socket = Some(socket);
         self.last = Some(Instant::now());
         Ok(())
     }
@@ -343,7 +343,7 @@ impl NotificationTransport for Mqtt {
         }
         Ok(())
     }
-    async fn next(&mut self) -> Result<Vec<(String, Report)>> {
+    async fn heartbeat(&mut self) -> Result<()> {
         let now = Instant::now();
         if self
             .pending
@@ -361,6 +361,9 @@ impl NotificationTransport for Mqtt {
             self.command(Packet::PingReq).await?;
             self.ping = Some(now)
         }
+        Ok(())
+    }
+    async fn next(&mut self) -> Result<Vec<(String, Report)>> {
         let Ok(pkt) = timeout(
             Duration::from_secs(5),
             self.socket.as_mut().ok_or(Fault::Network)?.read(),
@@ -426,4 +429,26 @@ impl NotificationTransport for Mqtt {
         let _ = timeout(Duration::from_millis(300), self.command(Packet::Disconnect)).await;
         *self = Self::default()
     }
+}
+
+#[tokio::test]
+async fn cancelled_ping_discards_the_partial_frame() {
+    use tokio::io::AsyncReadExt;
+    let (io, mut peer) = tokio::io::duplex(1);
+    let mut mqtt = Mqtt {
+        socket: Some(Socket {
+            io: Box::new(io),
+            buf: Default::default(),
+        }),
+        ..Default::default()
+    };
+    mqtt.force_heartbeat();
+    tokio::select! {
+        biased;
+        _ = mqtt.heartbeat() => panic!("one byte cannot hold a ping"),
+        byte = peer.read_u8() => assert_eq!(byte.unwrap(),0xc0),
+    }
+    assert!(!mqtt.ready());
+    assert!(mqtt.command(Packet::Disconnect).await.is_err());
+    assert!(peer.read_u8().await.is_err());
 }

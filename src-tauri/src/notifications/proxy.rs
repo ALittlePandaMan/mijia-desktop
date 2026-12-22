@@ -131,7 +131,7 @@ fn choose(server: &str, bypass: &str, host: &str) -> Result<Option<String>> {
     let mut secure = None;
     for endpoint in server.split([';', ' ']).filter(|s| !s.is_empty()) {
         match endpoint.split_once('=') {
-            Some(("https", v)) => secure = Some(v),
+            Some((key, v)) if key.eq_ignore_ascii_case("https") => secure = Some(v),
             Some(_) => {}
             None if general.is_none() => general = Some(endpoint),
             _ => {}
@@ -150,11 +150,16 @@ fn choose(server: &str, bypass: &str, host: &str) -> Result<Option<String>> {
     if url.host().is_none() || !matches!(url.scheme(), "http" | "https") {
         return Err(Fault::Route);
     }
+    let host = host.to_ascii_lowercase();
     if bypass.split([';', ' ']).any(|s| {
-        s.eq_ignore_ascii_case(host)
+        s.eq_ignore_ascii_case(&host)
             || s == "*"
-            || s.strip_prefix("*.")
-                .is_some_and(|v| host.ends_with(&format!(".{v}")))
+            || s.strip_prefix("*.").is_some_and(|v| {
+                !v.is_empty()
+                    && host
+                        .strip_suffix(&format!(".{}", v.to_ascii_lowercase()))
+                        .is_some_and(|prefix| !prefix.is_empty() && !prefix.ends_with('.'))
+            })
     }) {
         return Ok(None);
     }
@@ -222,4 +227,29 @@ fn system_proxy(host: &str, port: u16) -> Result<Option<String>> {
             _ => Err(Fault::Route),
         }
     }
+}
+
+#[test]
+fn system_proxy_matches_only_complete_subdomains() {
+    let server = "http=other:80;HTTPS=127.0.0.1:7890";
+    for (pattern, host) in [
+        ("*.IO.MI.COM", "mqtt.io.mi.com"),
+        ("*.io.mi.com", "MQTT.IO.MI.COM"),
+        ("*.Io.Mi.Com", "a.B.io.MI.com"),
+    ] {
+        assert_eq!(choose(server, pattern, host).unwrap(), None);
+    }
+    for host in [
+        "evil-io.mi.com",
+        "io.mi.com",
+        "io.mi.com.example.org",
+        ".io.mi.com",
+        "evilio.mi.com",
+    ] {
+        assert_eq!(
+            choose(server, "*.IO.MI.COM", host).unwrap().as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+    }
+    assert!(choose("HTTPS=", "*", "mqtt.io.mi.com").is_err());
 }

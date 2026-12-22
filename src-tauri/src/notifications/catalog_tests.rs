@@ -1,0 +1,263 @@
+use super::*;
+use serde_json::Value;
+
+fn spec(model: &str, category: &str, services: Value) -> Vec<Signal> {
+    let typ = format!("urn:miot-spec-v2:device:{category}:0000A000:test:1");
+    compile(model, &typ, &json!({"type":typ,"services":services}), None)
+}
+fn signal(events: &[Signal], key: &str) -> Signal {
+    events.iter().find(|s| s.id == key).unwrap().clone()
+}
+fn check(e: &mut Engine, s: &Signal, time: u64, value: Value, instant: bool) -> Option<String> {
+    let r = Selection {
+        event: s.id.clone(),
+        low: s.low,
+        ..Default::default()
+    };
+    let msg = Report {
+        time,
+        value,
+        instant,
+        index: 0,
+        duplicate: false,
+        retained: false,
+    };
+    e.check(s.id.clone(), s, &r, &msg, time, 1)
+}
+#[test]
+fn quantities_reject_bad_units_and_only_normalize_standard_filter() {
+    for (service, prop, unit, expected) in [
+        ("mop:000078C2", "mop-life-level:00000175", "percentage", 2.),
+        (
+            "dust-bag:000078F9",
+            "dust-bag-life-level:00000384",
+            "percentage",
+            2.,
+        ),
+        (
+            "filter:0000780B",
+            "filter-life-level:0000001E",
+            "percentage",
+            2.,
+        ),
+        (
+            "environment:0000780A",
+            "hcho-density:000000B0",
+            "mg/m3",
+            0.01,
+        ),
+        ("environment:0000780A", "pm10-density:00000035", "μg/m3", 3.),
+        ("environment:0000780A", "pm10-density:00000035", "μg/m³", 3.),
+        (
+            "battery:00007805",
+            "battery-level:00000014",
+            "percentage",
+            2.,
+        ),
+    ] {
+        let filter = service.starts_with("filter:");
+        let percent = unit == "percentage";
+        let mut fixture = json!([{"iid":18,"type":format!("urn:miot-spec-v2:service:{service}:t:1"),
+            "properties":[{"iid":1,"type":format!("urn:miot-spec-v2:property:{prop}:t:1"),
+            "unit":unit,"format":if percent{"uint8"}else{"float"},"access":["notify"],
+            "value-range":[0, if filter{101}else{100},if percent{1.}else{0.001}]}]}]);
+        let run = |f: &Value| spec("test", "vacuum", f.clone());
+        let s = signal(&run(&fixture), "18.1.limit");
+        assert_eq!(s.range, Some([0., 100.]));
+        assert_eq!(s.kind, Kind::Threshold(expected));
+        if percent {
+            let battery = service.starts_with("battery:");
+            assert_eq!(s.low, Some(if battery { 10. } else { 15. }));
+            assert!(!Selection {
+                event: s.id.clone(),
+                low: Some(101.),
+                ..Default::default()
+            }
+            .validate(&s));
+            let mut e = Engine::default();
+            assert!(check(&mut e, &s, 1, json!(30), false).is_none());
+            let alert = check(&mut e, &s, 2, json!(10), false).unwrap();
+            if battery {
+                assert_eq!(alert, "电量低至10%");
+            }
+            assert!(check(&mut e, &s, 3, json!(101), false).is_none());
+            assert!(check(&mut e, &s, 4, json!(9), false).is_none());
+            fixture[0]["properties"][0]["value-range"][1] = json!(101);
+            fixture[0]["properties"][0]["format"] = json!(if filter { "uint16" } else { "uint8" });
+            assert!(run(&fixture).is_empty());
+            fixture[0]["properties"][0]["value-range"][1] = json!(100);
+        }
+        fixture[0]["properties"][0]["access"] = json!(["read"]);
+        assert!(run(&fixture).is_empty());
+        fixture[0]["properties"][0]["access"] = json!(["notify"]);
+        fixture[0]["properties"][0]["unit"] = Value::Null;
+        assert!(run(&fixture).is_empty());
+    }
+}
+fn event_service(iid: u32, svc: &str, events: &[&str]) -> Value {
+    let events=events.iter().enumerate().map(|(j,e)|json!({"iid":j+1,"type":format!("urn:miot-spec-v2:event:{e}:t:1"),"arguments":[]})).collect::<Vec<_>>();
+    json!({"iid":iid,"type":format!("urn:miot-spec-v2:service:{svc}:t:1"),"events":events})
+}
+#[test]
+fn completion_events_are_scoped_to_the_actual_category() {
+    let water = json!([
+        event_service(
+            2,
+            "water-dispenser:00007891",
+            &[
+                "sterilization-complete-remind:0000506E",
+                "low-water-level:0000500A",
+                "drink-notify:00005001"
+            ]
+        ),
+        event_service(
+            6,
+            "water-use-details:000078D8",
+            &["water-production-completed:00005066"]
+        ),
+        event_service(7, "self-check:000078D7", &["self-check-complete:00005079"])
+    ]);
+    let labels = |model, cat, services| {
+        spec(model, cat, services)
+            .into_iter()
+            .map(|s| s.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels("xiaomi.ysj.gxj", "water-dispenser", water.clone()),
+        ["杀菌完成", "缺水", "制水完成", "自检完成"]
+    );
+    assert!(!labels("xiaomi.ysj.cmzb", "water-dispenser", water.clone())
+        .contains(&"杀菌完成".to_owned()));
+    assert!(spec("test", "camera", water).is_empty());
+    let oven = json!([event_service(
+        2,
+        "oven:00007862",
+        &["low-water-level:0000500A", "preheat-complete:0000507A"]
+    )]);
+    assert_eq!(labels("test", "oven", oven.clone()), ["缺水", "预热完成"]);
+    assert!(spec("test", "insect-killer", oven).is_empty());
+    let lock = json!([event_service(
+        2,
+        "lock:00007855",
+        &[
+            "lock-opened:0000500E",
+            "lock-locked:0000500F",
+            "back-locking:00005001"
+        ]
+    )]);
+    assert_eq!(labels("test", "lock", lock), ["门已解锁", "门已锁定"]);
+    let typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-q1000:2";
+    let service = event_service(
+        8,
+        "water-use-details:000078D8",
+        &["water-production-completed:00005066"; 2],
+    );
+    let q = compile(
+        "xiaomi.waterpuri.q1000",
+        typ,
+        &json!({"type":typ,"services":[service]}),
+        None,
+    );
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].event_iid, Some(2));
+    let mut engine = Engine::default();
+    assert!(check(&mut engine, &q[0], 2, Value::Null, true).is_some());
+    assert!(check(&mut engine, &q[0], 2, Value::Null, true).is_none());
+}
+#[test]
+fn vacuum_requires_a_verified_fault_argument() {
+    let mut v = event_service(2, "vacuum:00007810", &["exception-occurred:00005011"]);
+    v["events"][0]["arguments"] = json!([2]);
+    v["properties"] = json!([{"iid":2,"type":"urn:miot-spec-v2:property:fault:00000009:t:1",
+        "value-list":[{"value":0,"description":"No Error"},{"value":3,"description":"Wheel Trap"},{"value":4,"description":"Unknown"}]}]);
+    let s = signal(&spec("test", "vacuum", json!([v])), "2.1.event");
+    assert!(s.event());
+    let mut e = Engine::default();
+    for value in [
+        json!([]),
+        Value::Null,
+        json!([{"piid":1,"value":3}]),
+        json!([{"piid":2,"value":0}]),
+        json!([{"piid":2,"value":4}]),
+        json!([{"piid":2,"value":999}]),
+    ] {
+        assert!(check(&mut e, &s, 1, value, true).is_none());
+    }
+    for time in [2, 3] {
+        assert_eq!(
+            check(&mut e, &s, time, json!([{"piid":2,"value":3}]), true).as_deref(),
+            Some("扫地机异常")
+        );
+    }
+    v["properties"][0]["value-list"] = Value::Null;
+    v["properties"][0]["value-range"] = json!([0, 3000, 1]);
+    assert!(spec("test", "vacuum", json!([v])).is_empty());
+}
+#[test]
+fn occupancy_only_uses_confirmed_states() {
+    let names = [
+        "No One",
+        "Presence Detected",
+        "In Movement",
+        "Quick Check",
+        "Unknown",
+        "Disable",
+        "Slave Device",
+        "Confirm Has One",
+        "Minor Motion",
+        "Moving",
+        "Moving Away",
+        "Approaching",
+        "Static Motion",
+        "Enter In",
+        "One",
+    ];
+    let mut rows = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| json!({"value":i,"description":name}))
+        .collect::<Vec<_>>();
+    rows[1]["comment"] = json!("勿用，作废参数");
+    rows[2]["comment"] = json!("不启用");
+    let fixture = json!([{"iid":2,"type":"urn:miot-spec-v2:service:occupancy-sensor:000078C0:t:1",
+        "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:occupancy-status:00000166:t:1","access":["notify"],"format":"uint8","value-list":rows}]}]);
+    let s = signal(&spec("test", "occupancy-sensor", fixture), "2.1.yes");
+    assert_eq!(
+        s.kind,
+        Kind::State((8..15).map(|i| json!(i)).collect(), vec![json!(0)])
+    );
+}
+#[test]
+fn gas_type_changes_and_reconnect_do_not_inherit_a_baseline() {
+    let signals = spec(
+        "yuemee.sensor_gas.0605",
+        "gas-sensor",
+        json!([{"iid":2,"type":"urn:miot-spec-v2:service:gas-sensor:00007837:t:1",
+        "properties":[{"iid":3,"type":"urn:miot-spec-v2:property:status:00000007:t:1","access":["notify"],"format":"uint8","value-list":[
+          {"value":1,"description":"Device Fault"},{"value":2,"description":"Co Leak Alarm"},{"value":3,"description":"Sensor End Of Life"},
+          {"value":4,"description":"Natural Gas Leak Alarm"},{"value":5,"description":"Normal Status"},{"value":6,"description":"Busy"},{"value":7,"description":"Idle"}]}]}]),
+    );
+    assert_eq!(signals.len(), 2);
+    let yes = signal(&signals, "2.3.yes");
+    let no = signal(&signals, "2.3.no");
+    let mut e = Engine::default();
+    for (t, value) in [5, 2, 1, 3, 6, 7, 2, 4, 5, 2, 4, 2].into_iter().enumerate() {
+        if t == 10 {
+            e.reconnect();
+        }
+        let a = check(&mut e, &yes, t as u64 + 1, json!(value), false);
+        assert_eq!(
+            a.as_deref(),
+            match t {
+                1 | 9 | 11 => Some("一氧化碳泄漏报警"),
+                7 => Some("天然气泄漏报警"),
+                _ => None,
+            }
+        );
+        assert_eq!(
+            check(&mut e, &no, t as u64 + 1, json!(value), false).is_some(),
+            t == 8
+        );
+    }
+}

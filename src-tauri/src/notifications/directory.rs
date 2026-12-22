@@ -43,7 +43,6 @@ pub struct Entry {
 #[derive(Clone)]
 pub struct Binding {
     pub signal: Signal,
-    pub name: String,
     pub did: String,
     pub selection: Selection,
 }
@@ -80,7 +79,6 @@ impl Directory {
                 }
                 Some(Binding {
                     signal: signal.clone(),
-                    name: d.name.clone(),
                     did: d.did.clone(),
                     selection: r.clone(),
                 })
@@ -224,19 +222,21 @@ pub async fn read(
                     if signals.is_empty() {
                         continue;
                     }
-                    signals.push(Signal {
-                        id: "online".into(),
-                        label: "连接状态".into(),
-                        source: "miot-online".into(),
-                        unit: String::new(),
-                        range: None,
-                        event_iid: None,
-                        low: None,
-                        high: None,
-                        siid: 0,
-                        iid: 0,
-                        kind: catalog::Kind::Online,
-                    });
+                    if !typ.split(':').nth(3).is_some_and(catalog::health_device) {
+                        signals.push(Signal {
+                            id: "online".into(),
+                            label: "连接状态".into(),
+                            source: "miot-online".into(),
+                            unit: String::new(),
+                            range: None,
+                            event_iid: None,
+                            low: None,
+                            high: None,
+                            siid: 0,
+                            iid: 0,
+                            kind: catalog::Kind::Online,
+                        });
+                    }
                     house.devices.push(Entry {
                         id,
                         did: physical.to_string(),

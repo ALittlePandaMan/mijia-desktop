@@ -1,8 +1,14 @@
 import {describe,expect,it} from 'vitest';
-import {noticeDestination,noticeMatches,validNoticeRule,type NoticeSignal} from './notifications';
+import {noticeLimitText,noticeDestination,noticeMatches,validNoticeRule,type NoticeSignal} from './notifications';
 const temp:NoticeSignal={id:'2.1.limit',label:'温度',unit:'°C',range:[-20,60],low:null,high:null,source:'miot-property'};
 const rule={home:'a',device:'d',event:temp.id,low:null,high:null};
 describe('device notifications',()=>{
+ it('renders zero and finite limits but never persists a non-finite draft',()=>{
+  for(const value of [null,NaN,Infinity,-Infinity])expect(noticeLimitText(value)).toBe('');
+  for(const value of [0,0.03,-1])expect(noticeLimitText(value)).toBe(String(value));
+  for(const low of [NaN,Infinity,-Infinity])expect(validNoticeRule(temp,{...rule,low,high:33})).toBe(false);
+  expect(validNoticeRule({...temp,range:[0,100],low:15},{...rule,low:101})).toBe(false);
+ });
  it('keeps lower and upper bounds independent, including a zero limit',()=>{
   for(const [low,high] of [[null,0],[0,null],[-1,32]] as const)
    expect(validNoticeRule(temp,{...rule,low,high})).toBe(true);
