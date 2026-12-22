@@ -1,5 +1,5 @@
 import {notificationApi as api} from '../api';
-import {noticeLimitText,noticeMatches,noticeRooms,validNoticeRule,type NoticeDirectory,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {noticeLimitText,noticeList,noticeMatches,validNoticeRule,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
 import {dropdownSelect} from './dropdown';
 import {settingsSwitch,settingsCopy} from './settings-content';
 import {element,button} from './dom';
@@ -26,7 +26,7 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
  const heading=element('div','notice-title',element('h2','settings-group-title','通知设备'),element('span','notice-home-name',name),count);
  groups.append(element('div','notice-heading',heading,filters),list);
  root.append(card,groups);groups.hidden=true;
- let view:NoticeView, data:NoticeDirectory|undefined,busy=false,started=false;
+ let view:NoticeView, data:ReturnType<typeof noticeList>|undefined,busy=false,started=false;
  const expanded=new Set<string>();
  let room:HTMLButtonElement|undefined;
  const drafts=new Map<string,NoticeRule>();
@@ -50,14 +50,14 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
    try{
     const catalog=await api.catalog(homeId,scope);
     if(!currentPanel()||scope!==view.scope||!view.settings.enabled)return;
-    data=catalog;
+    data=noticeList(catalog);
    }catch{
     if(!currentPanel()||scope!==view.scope||!view.settings.enabled)return;
     list.replaceChildren(button('重试','button button-small button-secondary',()=>void load().catch(()=>showToast(root,'暂时无法读取通知设置',false))));
     if(root.isConnected)showToast(root,'暂时无法读取设备目录',false);return;
    }
    if(data.incomplete&&root.isConnected)showToast(root,'部分设备目录暂时无法读取',false);
-   room=dropdownSelect({label:'选择房间',value:'',options:noticeRooms(data),className:'settings-select notice-room',change:renderList});
+   room=dropdownSelect({label:'选择房间',value:'',options:data.options,className:'settings-select notice-room',change:renderList});
    room.dataset.focusKey='notice-room';
    filters.replaceChildren(search,room);
    renderList();
@@ -164,9 +164,9 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   if(groups.hidden)return;
   if(!homeId){list.append(element('div','settings-empty',loading?'正在读取家庭…':'暂无可用设备'));return}
   if(!data){list.append(element('div','settings-empty','正在读取设备…'));return}
-  const rows=data.homes.flatMap(h=>noticeMatches(h,search.value,room?.value).map(d=>
+  const rows=noticeMatches(data,search.value,room?.value).map(({home:h,device:d})=>
    deviceRow(d.name,d.id,d.room,()=>d.signals.map(s=>event(h.id,d.id,s)))
-  ));
+  );
   count.textContent=rows.length+' 台';
   list.append(rows.length?element('div','settings-card',...rows):
    element('div','settings-empty',search.value||room?.value?'暂无匹配设备':'暂无可用设备'));

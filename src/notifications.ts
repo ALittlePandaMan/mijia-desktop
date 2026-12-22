@@ -17,23 +17,34 @@ export function validNoticeRule(signal:NoticeSignal,rule:NoticeRule){
  (low===null||Number.isFinite(low)&&low>=min&&low<max)&&(high===null||Number.isFinite(high)&&high>min&&high<=max)&&
  (low===null||high===null||low<high);
 }
-export function noticeRooms(data:NoticeDirectory){
- const rooms=new Map<string,string>();
- for(const home of data.homes)for(const d of home.devices){
-  if(d.signals.length)rooms.set('room-'+d.roomId,d.room);
+export function noticeList(data:NoticeDirectory){
+ const rooms=new Map<string,{label:string;rows:{home:NoticeHouse;device:NoticeDevice}[]}>();
+ for(const home of data.homes)for(const device of home.devices){
+  if(!device.signals.length)continue;
+  const {roomId,room}=device;
+  let group=rooms.get(roomId);
+  if(!group){
+   group={label:room,rows:[]};
+   rooms.set(roomId,group);
+  }
+  group.rows.push({home,device});
  }
+ const names=new Intl.Collator('zh-CN-u-co-pinyin',{numeric:true});
+ // An empty room ID means unassigned. Keep it last, even after 阳台.
+ const sorted=[...rooms].sort(([a,left],[b,right])=>
+  Number(a==='')-Number(b==='')||names.compare(left.label,right.label));
  const seen=new Map<string,number>();
- const options=Array.from(rooms,([value,label])=>{
+ const options=sorted.map(([id,{label}])=>{
   const n=(seen.get(label)??0)+1;
   seen.set(label,n);
-  return {value,label:n===1?label:label+' ('+n+')'};
+  return {value:'room-'+id,label:n===1?label:label+' ('+n+')'};
  });
- return [{value:'',label:'全屋'},...options];
+ return {options:[{value:'',label:'全屋'},...options],rows:sorted.flatMap(([,group])=>group.rows),incomplete:data.incomplete};
 }
-export function noticeMatches(home:NoticeHouse,q:string,room=''){
+export function noticeMatches(list:ReturnType<typeof noticeList>,q:string,room=''){
  const query=q.trim().toLocaleLowerCase();
- return home.devices.filter(d=>d.signals.length>0&&(!room||room==='room-'+d.roomId)&&
-  [home.name,d.name,d.room,...d.signals.map(s=>s.label)].some(name=>name.toLocaleLowerCase().includes(query)));
+ return list.rows.filter(({home,device:d})=>(!room||room==='room-'+d.roomId)&&
+  (!query||[home.name,d.name,d.room,...d.signals.map(s=>s.label)].some(name=>name.toLocaleLowerCase().includes(query))));
 }
 export function noticeDestination(action:NoticeAction,homes:string[],active?:string){
  if(!action||!('homeId' in action)||!action.did)return;

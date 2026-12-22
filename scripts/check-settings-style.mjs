@@ -23,12 +23,13 @@ try{
  const stableNotice="!document.querySelector('.notice-settings')?.hasAttribute('aria-busy')";
  await until(client,stableNotice+"&&!!document.querySelector('[data-focus-key=notice-d0-0]')");
  await check('only the active home appears, initially showing all eligible rooms',`document.querySelector('.notice-home-name').textContent==='11楼'&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-title .notice-sub').textContent==='11 台'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
+ await check('all devices are grouped by room in the same order as the picker',`[...document.querySelectorAll('.notice-device .notice-sub')].map(n=>n.textContent).join(',')==='客厅,书房,书房,书房,书房,玄关,玄关,玄关,玄关,玄关,未分配'`);
  const chooseRoom=async value=>{
   await click('notice-room');
   await client.evaluate(`document.querySelector('.dropdown-popup [role=option][value="${value}"]').click()`);
  };
  await click('notice-room');
- await check('the picker includes unassigned devices and skips rooms with no alerts',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,玄关,未分配'`);
+ await check('the picker sorts by pinyin, skips rooms with no alerts and ends with unassigned',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,书房,玄关,未分配'`);
  await client.evaluate("document.querySelector('.dropdown-popup [value=room-r1]').click()");
  await check('room filter updates list and count',`document.querySelectorAll('.notice-device').length===1&&document.querySelector('.notice-title .notice-sub').textContent==='1 台'&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
  await field('notice-search','门铃');
