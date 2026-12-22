@@ -183,7 +183,7 @@ impl Tokens {
             )
         };
         let xml = format!(
-            r#"<toast activationType="protocol" launch="{}://open/{id}"><visual><binding template="ToastGeneric"><text>米家 Desktop</text>{content}</binding></visual></toast>"#,
+            r#"<toast activationType="protocol" launch="{}://open/{id}"><visual><binding template="ToastGeneric">{content}</binding></visual></toast>"#,
             identity().1
         );
         self.0

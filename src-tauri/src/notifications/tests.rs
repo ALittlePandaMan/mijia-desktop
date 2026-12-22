@@ -450,8 +450,14 @@ fn native_registration_and_single_use_private_launch() {
     let mut table = native::Tokens::default();
     for (private, expired) in [(false, false), (true, false), (true, true)] {
         let (_, xml) = table.prepare(&fake_rule(), "玄关<&>", "打开", private);
-        assert_eq!(xml.contains("玄关&lt;&amp;&gt;"), !private);
-        assert_eq!(xml.contains("打开"), !private);
+        let expected = if private {
+            "<text>收到一条设备通知</text>"
+        } else {
+            "<text>玄关&lt;&amp;&gt;</text><text>打开</text>"
+        };
+        assert!(xml.contains(&format!(
+            r#"<binding template="ToastGeneric">{expected}</binding>"#
+        )));
         let launch = xml
             .split("launch=\"")
             .nth(1)
