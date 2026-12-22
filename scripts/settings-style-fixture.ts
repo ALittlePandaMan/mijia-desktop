@@ -80,6 +80,11 @@ const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;
 const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
 let route:{mode:string;address?:string;username?:string;hasPassword?:boolean}={mode:'system'};
 let routeFailure:string|undefined;
+const notice={scope:'mock',revision:0,settings:{enabled:false,background:false,private:false,rules:[]}};
+const noticeHomes=Array.from({length:5},(_,h)=>({id:'h'+h,name:['我的家','父母家','办公室','公寓','工作室'][h],
+ devices:Array.from({length:11},(_,i)=>({id:'d'+h+'-'+i,name:i===0?'客厅温湿度计':i===1?'玄关门铃':'门窗传感器 '+i,room:i===0?'客厅':'玄关',
+ signals:i===0?[{id:'temp',label:'温度',unit:'°C',range:[-30,60],low:null,high:null},{id:'battery',label:'低电量',unit:'%',range:[0,100],low:10,high:null}]:
+ [{id:'ring',label:i===1?'有人按响门铃':'门窗已打开',unit:'',range:null,low:null,high:null}]}))}));
 const invoke=async(command:string,args:any={})=>{
  const recorded=structuredClone(args);
  if(command==='save_network_settings'&&recorded.settings?.mode==='custom'){
@@ -88,6 +93,12 @@ const invoke=async(command:string,args:any={})=>{
  }
  calls.push({command,args:recorded});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
+  case'plugin:device-notifications|settings':return structuredClone(notice);
+  case'plugin:device-notifications|status':return 'connected';
+  case'plugin:device-notifications|catalog':return {homes:noticeHomes,incomplete:false};
+  case'plugin:device-notifications|save':
+   if(args.revision!==notice.revision||args.account!==notice.scope)throw Error('stale');
+   notice.revision++;notice.settings=structuredClone(args.preferences);return structuredClone(notice);
   case'plugin:event|listen':listeners.set(args.event,args.handler);return args.handler;
   case'plugin:event|unlisten':return null;
   case'session':return {loggedIn:!params.has('loggedOut'),region:'cn',userId:'mock-account'};

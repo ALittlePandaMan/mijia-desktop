@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 // Credentials are bound to one exact proxy endpoint. The OS vault stores both
 // fields; neither a plaintext password nor a prepared header belongs in JSON.
 pub(crate) struct Credentials {
-    username: String,
-    password: Zeroizing<String>,
+    pub(crate) username: String,
+    pub(crate) password: Zeroizing<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -325,6 +325,12 @@ fn active() -> Result<std::sync::MutexGuard<'static, (u64, Result<Route>)>> {
         .lock()
         .map_err(app_settings::storage)
 }
+#[cfg(all(windows, feature="desktop"))]
+pub(crate) fn reload_worker_route() -> Result<()> {
+    let mut state = active()?;
+    *state = (state.0.wrapping_add(1), load());
+    state.1.clone().map(|_| ())
+}
 pub(crate) fn route() -> Result<Route> {
     active()?.1.clone()
 }
@@ -381,6 +387,9 @@ pub(crate) fn save_network_settings(
     })?;
     let view = next.view();
     *state = (state.0.wrapping_add(1), Ok(next));
+    drop(state);
+    #[cfg(all(windows,not(test)))]
+    crate::notifications::network_changed();
     Ok(view)
 }
 

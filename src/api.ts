@@ -9,6 +9,14 @@ import type {
   Json, LoginPoll, Property, QrView, SessionView, SensorHistory, EnergySelection, EnergyReport,
 } from './types';
 
+import type {NoticeView,NoticeDirectory,NoticeAction} from './notifications';
+export const notificationApi={
+ settings:()=>call<NoticeView>('plugin:device-notifications|settings'),
+ catalog:()=>call<NoticeDirectory>('plugin:device-notifications|catalog'),
+ status:()=>call<string>('plugin:device-notifications|status'),
+ save:(view:NoticeView)=>call<NoticeView>('plugin:device-notifications|save',{account:view.scope,revision:view.revision,preferences:view.settings}),
+ take:()=>call<NoticeAction>('plugin:device-notifications|take_activation')
+};
 const reads=new ReadScheduler(4);
 const accountReads=new ReadScheduler(2,8);
 const accountReadCommands=new Set(['list_homes','account_profile']);
@@ -23,6 +31,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   // remain unable to reach native writes even if an API hook targets an old URL.
   if(import.meta.env.DEV){
     const guard=(window as Window&{__MIJIA_UI_TEST_GUARD?:{blocked:number}}).__MIJIA_UI_TEST_GUARD;
+    if(guard&&command==='plugin:device-notifications|take_activation')return null as T;
     const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','device_panel','device_preview','device_ui_resources','read_properties','read_climate_mode','confirm_property','sensor_history','outlet_energy','home_preferences'];
     reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','dispenser_reminders');
     reads.push('camera_auxiliary','camera_power','fryer','ir_remote','speaker_player','camera_care','camera_care_thumbnail','camera_care_video','vacuum','bath_heater','ceiling_fan','doorbell_cloud');
@@ -30,7 +39,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
     const localOnly=['change_home_preferences'];
 
     reads.push('home_scenes','home_scene_usage','home_scene_consumables','application_settings','application_devices','application_mcp_channels');
-    reads.push('home_card_presentations');
+    reads.push('home_card_presentations','plugin:device-notifications|settings','plugin:device-notifications|catalog','plugin:device-notifications|status');
     const groupConfirmation=command==='switch_group_control'&&args?.confirmOnly===true;
     const cardConfirmation=command==='home_card_control'&&(args?.change as {confirmOnly?:boolean}|undefined)?.confirmOnly===true;
     if(guard&&!reads.includes(command)&&!localOnly.includes(command)&&!cardConfirmation&&!groupConfirmation){guard.blocked++;throw {kind:'uiTestWriteBlocked',message:'界面验证已阻止原生写入。',retryable:false} satisfies AppError;}

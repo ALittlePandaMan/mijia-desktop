@@ -1008,6 +1008,21 @@ impl Cloud {
         Ok(inventory.devices.devices.iter().filter(|device| crate::monitor::eligible(device)).cloned().collect())
     }
 
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) async fn notification_members(&self, home: &Home, homes: &[Home]) -> Result<Vec<Device>> {
+        let inventory = if home.is_shared_devices() {
+            Box::pin(self.shared_directory.read(self, Some(homes))).await?.devices.clone()
+        } else {
+            Box::pin(self.real_device_inventory(home)).await?
+        };
+        let mut devices = inventory.devices;
+        // A virtual group is not a physical MQTT publisher, even when its
+        // reported member list is incomplete or malformed.
+        devices.retain(|d| !inventory.visibility.groups.contains(&d.did));
+        assign_control_groups(&mut devices);
+        Ok(devices)
+    }
+
     async fn real_device_inventory(&self, home: &Home) -> Result<DeviceInventory> {
         let mut inventory = DeviceInventory::default();
         let mut seen = HashSet::new();

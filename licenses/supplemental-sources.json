@@ -590,6 +590,16 @@
       "url": "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-MIT",
       "commit": "e66235859a6ec0502bf6f9dcc358953eda4cafcc",
       "evidence": ".cargo_vcs_info.json from the exact published crate"
+    },
+    {
+      "ecosystem": "cargo",
+      "name": "rumqttc",
+      "version": "0.25.1",
+      "path": "licenses/cargo/rumqttc-0.25.1/upstream/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "url": "https://raw.githubusercontent.com/bytebeamio/rumqtt/f1e9e8d558783f942993046679cdf3c8c3a3d36b/LICENSE",
+      "commit": "f1e9e8d558783f942993046679cdf3c8c3a3d36b",
+      "evidence": ".cargo_vcs_info.json from the exact published crate"
     }
   ]
 }

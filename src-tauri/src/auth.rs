@@ -92,7 +92,7 @@ pub struct CredentialStore {
     entry: keyring::Entry,
 }
 impl CredentialStore {
-    fn production() -> Result<Self> {
+    pub(crate) fn production() -> Result<Self> {
         Self::open(CREDENTIAL_SERVICE)
     }
     pub fn for_verification(id: uuid::Uuid) -> Result<Self> {

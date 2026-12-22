@@ -55,7 +55,7 @@ import type {CameraCardHandoff} from './ui/camera-card';
 
 export interface CameraPageData{
  openMini?:(context:DeviceContext,sessionId:string,quality:string,listening:boolean,lensId:number)=>Promise<void>;
- takeGesture?:()=>boolean;panel?:DevicePanel;loading?:boolean;cached?:boolean;busy?:boolean;error?:string;power?:(property:Property,value:boolean)=>Promise<void>;handoff?:CameraCardHandoff}
+ pauseOnOpen?:boolean;takeGesture?:()=>boolean;panel?:DevicePanel;loading?:boolean;cached?:boolean;busy?:boolean;error?:string;power?:(property:Property,value:boolean)=>Promise<void>;handoff?:CameraCardHandoff}
 export interface CameraFrameNotice{lensId:number;count:number}
 type CameraView='live'|'playback'|'care';
 const recordingFailures=new Set(['recordingCodecChanged','recordingLimit','recordingBackpressure','mediaSaveFailed','recordingEmpty']);
@@ -552,7 +552,7 @@ export class CameraPlayer{
   const opening=!data.loading&&!!data.takeGesture?.()&&!this.source.monitor;
   if(opening&&(data.openMini||context.galleryId))this.miniReturnArmed=true;
   const gesture=opening&&!data.handoff;
-  if(!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start(true,false,gesture);});}
+  if(!data.pauseOnOpen&&!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start(true,false,gesture);});}
   return this.stage;
  }
  private powerProperty():Property|undefined{return isCloudDoorbell(this.model)?undefined:capabilityProperty(this.data.panel,'camera-control.on');}

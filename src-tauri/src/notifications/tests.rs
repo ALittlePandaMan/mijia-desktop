@@ -1,0 +1,436 @@
+use super::{catalog::*, rules::*, *};
+use serde_json::json;
+
+#[test]
+fn offline_public_matrix() {
+    let Ok(dir) = std::env::var("MIJIA_NOTIFICATION_AUDIT") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir);
+    use std::io::{BufRead, Write};
+    let mut out =
+        std::io::BufWriter::new(std::fs::File::create(path.join("scan-output.ndjson")).unwrap());
+    let mut models = std::collections::HashSet::new();
+    let recovered = std::fs::read_to_string(path.join("recovered-models.txt")).unwrap();
+    let recovered = recovered
+        .split_whitespace()
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(recovered.len(), 44);
+    let mut supported = std::collections::HashSet::new();
+    let mut n = 0;
+    for line in
+        std::io::BufReader::new(std::fs::File::open(path.join("scan-input.ndjson")).unwrap())
+            .lines()
+    {
+        let (m, t, v): (String, String, serde_json::Value) =
+            serde_json::from_str(&line.unwrap()).unwrap();
+        let mut events = compile(&m, &t, &v, None);
+        for s in &events {
+            assert!(s.iid > 0 && s.siid > 0);
+            assert!(!s.label.is_empty())
+        }
+        events.sort_by_key(|s| s.id.clone());
+        assert!(events.windows(2).all(|p| p[0].id != p[1].id));
+        writeln!(out, "{}", json!([m, t, events])).unwrap();
+        if !events.is_empty() && recovered.contains(m.as_str()) {
+            supported.insert(m.clone());
+        }
+        models.insert(m);
+        n += 1;
+    }
+    assert_eq!((models.len(), n), (15332, 16684));
+    assert_eq!(
+        recovered.iter().filter(|m| models.contains(**m)).count(),
+        43
+    );
+    assert_eq!(supported.len(), 37);
+    for model in [
+        "linp.sensor_occupy.hb01",
+        "madv.cateye.mi3iot",
+        "chuangmi.camera.81ac1",
+    ] {
+        assert!(supported.contains(model));
+    }
+}
+#[test]
+fn transition_filter_and_rearming() {
+    let mut e = Engine::default();
+    let mut s = Signal {
+        id: "a".into(),
+        label: "温度".into(),
+        source: "".into(),
+        unit: "°C".into(),
+        range: Some([0., 100.]),
+        low: None,
+        high: None,
+        siid: 2,
+        iid: 1,
+        kind: Kind::Threshold(1.),
+    };
+    let rule = Selection {
+        event: "a".into(),
+        high: Some(30.),
+        ..Default::default()
+    };
+    assert!(rule.validate(&s));
+    let report = |time, value| Report {
+        index: 0,
+        time,
+        value,
+        retained: false,
+        duplicate: false,
+    };
+    for (idx, v) in [31., 29., 30., 29.5, 30., 28., 31.].into_iter().enumerate() {
+        assert_eq!(
+            e.check(
+                "a".into(),
+                &s,
+                &rule,
+                &report(idx as u64 + 1, json!(v)),
+                12,
+                1
+            )
+            .is_some(),
+            matches!(idx, 2 | 6)
+        );
+    }
+    s.kind = Kind::State(vec![json!(1)], vec![json!(0)]);
+    for (t, v) in [(1, 0), (2, 2), (3, 1), (4, 1), (5, 0), (6, 1), (4, 0)] {
+        assert_eq!(
+            e.check("b".into(), &s, &rule, &report(t, json!(v)), 10, 1)
+                .is_some(),
+            matches!(t, 3 | 6)
+        );
+    }
+    s.kind = Kind::Event;
+    for i in [100, 101, 102] {
+        assert!(e
+            .check("ring".into(), &s, &rule, &report(i, json!(null)), i, 1)
+            .is_some())
+    }
+    let mut r = report(103, json!(null));
+    r.retained = true;
+    assert!(e.check("ring".into(), &s, &rule, &r, 103, 1).is_none());
+    s.kind = Kind::Camera;
+    for (index, notify) in [(0, true), (1, true), (1, false)] {
+        let mut lens = report(100, json!(null));
+        lens.index = index;
+        assert_eq!(
+            e.check("dual".into(), &s, &rule, &lens, 100, 1).is_some(),
+            notify
+        );
+    }
+    for (key, t, notify) in [
+        ("cam1", 100, true),
+        ("cam1", 101, false),
+        ("cam2", 101, true),
+        ("cam1", 60100, true),
+        ("cam1", 60100, false),
+    ] {
+        assert_eq!(
+            e.check(key.into(), &s, &rule, &report(t, json!(null)), t, 1)
+                .is_some(),
+            notify
+        )
+    }
+}
+#[test]
+fn independent_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("notifications-v1.json");
+    let mut f = File::read(&path).unwrap();
+    assert!(f.current().is_none());
+    f.active = "scope1".into();
+    f.accounts.insert(
+        "scope1".into(),
+        Preferences {
+            enabled: true,
+            rules: vec![Selection::default()],
+            ..Default::default()
+        },
+    );
+    f.save(&path).unwrap();
+    assert!(File::read(&path).unwrap().current().is_some());
+    f.active = "scope2".into();
+    assert!(f.current().is_none());
+    for data in [b"{".to_vec(), vec![0; 2_097_153]] {
+        std::fs::write(&path, data).unwrap();
+        assert!(File::read(&path).is_err())
+    }
+}
+
+fn fake_rule() -> Selection {
+    Selection {
+        home: "house".into(),
+        device: "unit".into(),
+        event: "2.1.yes".into(),
+        ..Default::default()
+    }
+}
+fn enabled_file(background: bool) -> File {
+    let mut file = File {
+        owner: std::env::current_exe().unwrap(),
+        active: "a".into(),
+        ..Default::default()
+    };
+    file.accounts.insert(
+        "a".into(),
+        Preferences {
+            enabled: true,
+            background,
+            rules: vec![fake_rule()],
+            ..Default::default()
+        },
+    );
+    file
+}
+#[test]
+fn version_channel_vendor_and_health_guards() {
+    let typ = "urn:miot-spec-v2:device:switch:0000A003:fixture:2";
+    let service = |i| {
+        json!({"iid":i,"type":"urn:miot-spec-v2:service:switch:0000780C:fixture:2","properties":[
+        {"iid":1,"type":"urn:miot-spec-v2:property:on:00000006:fixture:2","access":["read","notify"],"format":"bool"},
+        {"iid":2,"type":"urn:private-spec:property:on:00000006:fixture:2","access":["notify"],"format":"bool"},
+        {"iid":3,"type":"urn:miot-spec-v2:property:on:00000006:fixture:2","access":["read"],"format":"bool"}
+        ]})
+    };
+    let mut spec = json!({"type":typ,"services":[service(2),service(3)]});
+    assert!(compile("x", &typ.replace(":2", ":1"), &spec, None).is_empty());
+    let capabilities = compile("x", typ, &spec, Some(2));
+    assert_eq!(capabilities.len(), 2);
+    assert_eq!(compile("x", typ, &spec, None).len(), 4);
+    let d = directory::Entry {
+        id: "unit".into(),
+        name: "测试".into(),
+        signals: capabilities,
+        did: "physical".into(),
+        room: "".into(),
+        target: "member".into(),
+        home: "1".into(),
+    };
+    let mut dir = directory::Directory {
+        homes: vec![directory::House {
+            id: "house".into(),
+            name: "共享设备".into(),
+            devices: vec![d],
+        }],
+        incomplete: false,
+    };
+    let mut pref = enabled_file(true).current().unwrap().clone();
+    pref.rules.push(fake_rule());
+    let mut alias = dir.homes[0].clone();
+    alias.id = "shared".into();
+    alias.devices[0].target = "shared-view".into();
+    dir.homes.push(alias);
+    pref.rules.push(Selection {
+        home: "shared".into(),
+        ..fake_rule()
+    });
+    assert_eq!(dir.bindings(&pref).len(), 1);
+    dir.homes.remove(0);
+    let remaining = dir.bindings(&pref);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].selection.home, "shared");
+    assert!(!serde_json::to_string(&dir).unwrap().contains("physical"));
+    dir.homes.clear();
+    assert!(dir.bindings(&pref).is_empty());
+    let health = typ.replace("switch", "scale");
+    spec["type"] = json!(health);
+    spec["services"].as_array_mut().unwrap().push(json!({"iid":4,"type":"urn:miot-spec-v2:service:battery:00007805:fixture:2","properties":[{"iid":1,"type":"urn:miot-spec-v2:property:battery-level:00000014:fixture:2","access":["notify"],"format":"uint8","value-range":[0,100,1],"unit":"percentage"}]}));
+    let values = compile("x", &health, &spec, None);
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].low, Some(10.));
+}
+#[test]
+fn baseline_reconnect_and_history() {
+    let mut engine = Engine::default();
+    let s = Signal {
+        id: "a".into(),
+        siid: 2,
+        iid: 3,
+        kind: Kind::State(vec![json!(true)], vec![json!(false)]),
+        label: "有人".into(),
+        unit: "".into(),
+        source: "miot-property".into(),
+        low: None,
+        high: None,
+        range: None,
+    };
+    for (i, (time, v, expected)) in [
+        (1, false, false),
+        (200, true, false),
+        (201, false, false),
+        (202, true, true),
+        (201, false, false),
+        (203, true, false),
+        (204, false, false),
+        (205, true, false),
+        (206, false, false),
+        (207, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if time == 205 {
+            engine.reconnect()
+        }
+        let report = Report {
+            index: 0,
+            time,
+            value: json!(v),
+            retained: false,
+            duplicate: false,
+        };
+        assert_eq!(
+            engine
+                .check("sensor".into(), &s, &fake_rule(), &report, 210, 100)
+                .is_some(),
+            expected,
+            "report {i}"
+        );
+    }
+    let mut failures = 0;
+    for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 128] {
+        let at = tokio::time::Instant::now();
+        let delay = worker::backoff(&mut failures) - at;
+        assert!(delay.as_millis() >= (seconds * 1000) && delay.as_millis() < seconds * 1000 + 900);
+    }
+}
+#[test]
+fn native_registration_and_single_use_private_launch() {
+    use std::{
+        cell::RefCell,
+        io,
+        time::{Duration, Instant},
+    };
+    #[derive(Default)]
+    struct Fake(RefCell<String>);
+    impl Platform for Fake {
+        fn register(&self, _: bool, _: bool) -> io::Result<()> {
+            unreachable!()
+        }
+        fn send(&self, xml: &str) -> io::Result<()> {
+            *self.0.borrow_mut() = xml.to_string();
+            Ok(())
+        }
+    }
+    let fake = Fake::default();
+    let mut table = native::Tokens::default();
+    for (private, expired) in [(false, false), (true, false), (true, true)] {
+        table
+            .deliver(&fake, &fake_rule(), "玄关<&>", "打开", private)
+            .unwrap();
+        let xml = fake.0.borrow();
+        assert_eq!(xml.contains("玄关&lt;&amp;&gt;"), !private);
+        assert_eq!(xml.contains("打开"), !private);
+        let launch = xml
+            .split("launch=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let id = native::token(launch).unwrap();
+        assert!(!launch.contains("unit") && !launch.contains("house"));
+        assert!(native::token(&format!("{launch}/extra")).is_none());
+        let now = Instant::now() + Duration::from_secs(if expired { 3601 } else { 0 });
+        assert_eq!(table.consume_at(&id, now).is_some(), !expired);
+        assert!(table.take(&id).is_none());
+    }
+    let mut keys = std::collections::BTreeMap::new();
+    for (exe, on, background) in [
+        (r"C:\first.exe", true, true),
+        (r"C:\moved.exe", true, true),
+        (r"C:\moved.exe", true, false),
+        (r"C:\moved.exe", false, false),
+    ] {
+        native::register_with(exe, background, on, |_, key, value| {
+            keys.insert(key.to_string(), value.map(str::to_string));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(keys["IconUri"].as_deref(), Some(exe));
+        assert_eq!(
+            keys["MiJiaDesktopNotifications"]
+                .as_deref()
+                .is_some_and(|cmd| cmd.ends_with("--notification-worker")),
+            on && background
+        );
+    }
+}
+#[test]
+fn desktop_permissions_and_exit_paths() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
+    };
+    assert!(native::closing(WM_CLOSE, 0) && native::closing(WM_ENDSESSION, 1));
+    assert!(!native::closing(WM_ENDSESSION, 0) && !native::closing(WM_QUERYENDSESSION, 1));
+    for (name, text) in [
+        ("main", include_str!("../../capabilities/main.json")),
+        ("widget", include_str!("../../capabilities/widgets.json")),
+        ("mini", include_str!("../../capabilities/camera-mini.json")),
+        ("monitor", include_str!("../../capabilities/monitor.json")),
+    ] {
+        let data: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            data["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v
+                    .as_str()
+                    .is_some_and(|p| p.starts_with("device-notifications:")))
+                .count(),
+            if name == "main" { 5 } else { 0 }
+        );
+    }
+    let mut f = enabled_file(false);
+    assert!(worker::allowed(&f, true));
+    assert!(!worker::allowed(&f, false));
+    f.paused = true;
+    assert!(!worker::allowed(&f, true));
+    f.paused = false;
+    f.accounts.get_mut("a").unwrap().enabled = false;
+    assert!(!worker::allowed(&f, true));
+    assert!(worker::allowed(&enabled_file(true), false));
+}
+#[tokio::test]
+async fn worker_directory_reads_only_selected_homes_and_respects_backoff() {
+    use std::sync::Arc;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let log = calls.clone();
+    let cloud=Arc::new(crate::cloud::Cloud::new(wire_tests::session()).unwrap().with_test_request(move|path,payload|{
+ match path{
+ "/v2/homeroom/gethome_merged"=>Ok(json!({"homelist":[{"id":10,"uid":1,"dids":[]},{"id":20,"uid":1,"dids":[]},{"id":30,"uid":1,"dids":[]}]})),
+ "/v2/home/home_device_list"=>{log.lock().unwrap().push(payload.unwrap()["home_id"].as_u64().unwrap());Ok(json!({"device_info":[],"has_more":false}))}
+ _=>panic!("unexpected request")
+ }
+ }));
+    let id = scope(&cloud.credentials);
+    let p = Preferences {
+        enabled: true,
+        rules: ["10", "30"]
+            .map(|home| Selection {
+                home: hash((&id, home, "1")),
+                ..fake_rule()
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let result = Box::pin(directory::read(cloud.clone(), Some(&p), None))
+        .await
+        .unwrap();
+    assert!(result.homes.is_empty() && !result.incomplete);
+    let mut got = calls.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(got, [10, 30]);
+    let _ = cloud
+        .backoff
+        .enter(false)
+        .unwrap()
+        .finish::<()>(Err(AppError::new("rateLimited", "fixture", false)));
+    assert!(Box::pin(directory::read(cloud.clone(), Some(&p), None))
+        .await
+        .is_err());
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}

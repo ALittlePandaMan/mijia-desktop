@@ -66,7 +66,8 @@ import './style.css';
 import './login.css';
 import './theme.css';
 import './ui/quiet-feedback.css';
-import { api } from './api';
+import { api,notificationApi } from './api';
+import {noticeDestination} from './notifications';
 import { PropertyOperations,type PropertyReply } from './property-operations';
 import {cardActive,cardCaption,cardDisplay,cardReportedIntent} from './home-cards';
 import {RouterState,routerPageEligible,routerRefreshInterval} from './router';
@@ -291,6 +292,8 @@ export class App {
   private cameraGallery?:CameraGallery;
   private cameraHandoff?:CameraCardHandoff;
   private cameraOpenGesture=false;
+  private noticePaused=false;
+  private noticePending=false;
   private prepareOpeningCameraHandoff?:()=>CameraCardHandoff|undefined;
   private cameraCardsScheduled=false;
   private scheduleCameraCards():void {
@@ -443,7 +446,7 @@ export class App {
     this.cameraPlayer?.setWidgetFullscreen();
     void setNativeFullscreen(false).catch(()=>{});
   }
-  private async openDesktopWidget(homeId:string,did:string,fullscreen=false,pluginId?:string):Promise<void>{
+  private async openDesktopWidget(homeId:string,did:string,fullscreen=false,pluginId?:string,paused=false,sharedNotice=false):Promise<void>{
     const session=this.session;
     if(!session?.loggedIn||this.disposed||this.logoutBusy)return;
     const peripheral=isPeripheralCardId(did);
@@ -488,10 +491,10 @@ export class App {
       }
       if(!current()||this.snapshot?.homeId!==homeId)return;
       const selected=this.snapshot.devices.find(device=>device.did===did);
-      if(!selected)return;
+      if(!selected||sharedNotice&&homeId!==SHARED_DEVICES_HOME_ID&&selected.roomId!==SHARED_DEVICES_ROOM_ID)return;
       // From this point openPanel owns the route and rejects obsolete reads.
       this.widgetOpening=undefined;
-      const opening=this.openPanel(selected);
+      const opening=paused?this.openPanel(selected,undefined,true):this.openPanel(selected);
       if(request.fullscreen&&monitorEligible(selected))this.enterWidgetCameraFullscreen();
       await opening;
     }finally{
@@ -1021,6 +1024,9 @@ export class App {
       this.session = sessionResult.session;
       this.region = this.session.region;
     } catch (error) { showToast(document.body,normalizeError(error).message,false); }
+    const bootSession=this.session;
+    const notice=isTauri()?await notificationApi.take().catch(()=>null):null;
+    if(notice)this.cancelStartupMonitor();
     if(this.startupMonitorTicket===undefined)this.startupMonitorTicket=this.session?.loggedIn?ticket:null;
     this.starting = false;
     this.render();
@@ -1039,6 +1045,29 @@ export class App {
         await this.loadHomes();
       }
     }
+    if(this.noticePending){
+      this.noticePending=false;
+      const latest=await notificationApi.take().catch(()=>null);
+      if(bootSession===this.session)await this.openNotice(latest??notice);
+    }else if(notice&&bootSession===this.session)await this.openNotice(notice);
+  }
+
+  private async openNotice(action:import('./notifications').NoticeAction){
+    if(!action||this.disposed||this.logoutBusy)return;
+    this.cancelStartupMonitor();this.feedbackGuide?.interrupt();
+    this.widgetOpening=undefined;
+    if(this.monitorWall?.active)this.exitMonitor(false);
+    this.cameraGallery?.dispose();this.cameraGallery=undefined;
+    this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
+    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    if('settings' in action&&this.session?.loggedIn){
+      this.settingsView=createSettingsViewState('notifications');this.settingsOpen=true;
+      this.render();await this.application.load();return;
+    }
+    this.render();
+    if(!this.session?.loggedIn)return;
+    const dest=noticeDestination(action,this.homes.map(h=>h.id),this.selectedHomeId);
+    if(dest&&'shared' in action)await this.openDesktopWidget(dest.homeId,dest.did,false,undefined,dest.paused,action.shared);
   }
 
   private async loadAccountProfile():Promise<void>{
@@ -1632,6 +1661,12 @@ export class App {
     if(action==='open'||action==='show')this.cancelStartupMonitor();
     const wasBackground=this.inBackground;this.inBackground=false;
     if(wasBackground)this.syncWindowPolling();
+    if(action==='notification'){
+      if(this.starting){this.noticePending=true;return;}
+      const session=this.session,notice=await notificationApi.take().catch(()=>({home:true} as const));
+      if(session===this.session&&!this.starting)await this.openNotice(notice);
+      return;
+    }
     if(action==='settings'){this.cancelStartupMonitor();this.settingsView=createSettingsViewState();this.monitorSettingsReturn=undefined;this.settingsOpen=true;this.clearPanel();this.render();await this.application.load();return;}
     if(action==='monitor'){
       this.feedbackGuide?.interrupt();
@@ -3310,12 +3345,12 @@ export class App {
     this.washerConfig??=memory?.washerConfig;
   }
 
-  private async openPanel(device: Device,prepareHandoff?:()=>CameraCardHandoff|undefined): Promise<void> {
+  private async openPanel(device: Device,prepareHandoff?:()=>CameraCardHandoff|undefined,paused=false): Promise<void> {
     if (!this.snapshot) return;
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
     this.clearPanel();
     this.prepareOpeningCameraHandoff=prepareHandoff;
-    this.cameraOpenGesture=cameraPageEligible(device);
+    this.noticePaused=paused;this.cameraOpenGesture=!paused&&cameraPageEligible(device);
     const context = { homeId: this.snapshot.homeId, generation: this.snapshot.generation, did: device.did };
     const epoch = this.panelEpoch;
     const readVersion=this.propertyOps.version;
@@ -3753,7 +3788,7 @@ export class App {
       this.cameraPlayer.setWidgetFullscreen(this.widgetCameraFullscreen?()=>this.exitWidgetCameraFullscreen():undefined);
       return this.withUiResourceMetadata(this.cameraPlayer.update({...this.context},washer,{
         openMini:monitorEligible(washer)?(context,sessionId,quality,listening,lensId)=>invoke<void>('open_camera_mini',{homeId:context.homeId,generation:context.generation,did:context.did,sessionId,quality,listening,lensId}):undefined,
-        takeGesture:()=>{const gesture=this.cameraOpenGesture;this.cameraOpenGesture=false;return gesture;},panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
+        pauseOnOpen:this.noticePaused,takeGesture:()=>{const gesture=this.cameraOpenGesture;this.cameraOpenGesture=false;return gesture;},panel:this.panel,loading:!this.cameraHandoff&&this.panelLoading&&!presentationReady(washer,this.panel),handoff:this.cameraHandoff,cached:this.panelIsCached,busy:this.controlBusy,error:this.panelNotice?.tone==='error'?this.panelNotice.title:this.panelError?.message}));
     }
     const pinnedLayout=this.presentationRoute.choose(washer,this.panel);
     if(this.presentationRoute.changed){

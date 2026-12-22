@@ -49,7 +49,7 @@ pub struct Updates {
 fn issue(message: &str) -> AppError {
     AppError::new("appUpdate", message, true)
 }
-fn package_kind() -> &'static str {
+pub(crate) fn package_kind() -> &'static str {
     if std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_owned()))
