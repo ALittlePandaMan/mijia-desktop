@@ -52,6 +52,8 @@ impl Binding {
         hash((
             &self.did,
             &self.signal.id,
+            &self.selection.home,
+            &self.selection.device,
             self.selection.low,
             self.selection.high,
         ))
@@ -228,6 +230,7 @@ pub async fn read(
                         source: "miot-online".into(),
                         unit: String::new(),
                         range: None,
+                        event_iid: None,
                         low: None,
                         high: None,
                         siid: 0,

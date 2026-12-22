@@ -46,7 +46,29 @@ try{
  await client.call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
  await until(client,stableNotice+"&&document.querySelector('[data-focus-key=notice-private]')?.getAttribute('aria-checked')==='true'");
  await client.call('Emulation.setTouchEmulationEnabled',{enabled:false});
- await client.evaluate("delete document.documentElement.dataset.theme;settingsFixture.select('mcp')");
+ await client.evaluate(`(()=>{
+  settingsFixture.setDelay(120);
+  const press=key=>document.querySelector('[data-focus-key=notice-'+key+']').click();
+  press('background');press('private');press('d0-0-battery');press('background');
+ })()`);
+ await until(client,stableNotice);
+ await check('rapid notification changes coalesce with the latest acknowledged revision',`(()=>{
+  const writes=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save');
+  const {revision,preferences:p}=writes.at(-1).args;
+  return revision===writes.at(-2).args.revision+1&&!p.private&&!p.background&&p.rules.length===2&&p.rules.some(r=>r.event==='battery'&&r.low===10);
+ })()`);
+ await client.evaluate(`(()=>{
+  document.querySelector('[data-focus-key=notice-private]').click();
+  const low=document.querySelector('[data-focus-key=notice-d0-0-batterylow]');
+  low.value='8';low.dispatchEvent(new Event('input'));low.dispatchEvent(new Event('change'));
+  document.querySelector('[data-focus-key=notice-enabled]').click();
+ })()`);
+ await until(client,stableNotice+"&&document.querySelector('.notice-status').textContent==='未启用'");
+ await check('disable while a rule edit is queued keeps the last threshold without re-enabling notifications',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return !p.enabled&&p.private&&p.rules.some(r=>r.event==='battery'&&r.low===8)&&document.querySelector('.notice-groups').hidden;
+ })()`);
+ await client.evaluate("settingsFixture.setDelay(30);delete document.documentElement.dataset.theme;settingsFixture.select('mcp')");
  await viewport(1360,1080);
  await client.evaluate(`(async()=>{
   const {inlineSwitch}=await import('/src/ui-kit/controls/inline-switch.ts');
@@ -162,6 +184,10 @@ try{
  await field('network-username','');
  await saveRoute();
  await check('new address allows anonymous use and cannot inherit stored credentials',"settingsFixture.calls.filter(c=>c.command==='save_network_settings').at(-1).args.settings.keepPassword===false");
+ await client.evaluate("settingsFixture.failNextRoute('notificationRoute')");
+ await selectRoute('跟随系统');
+ await check('missing worker confirmation reads the committed route and reports a single warning',
+  "settingsFixture.calls.filter(c=>c.command.endsWith('network_settings')).at(-1).command==='network_settings'&&document.querySelector('.settings-network .settings-select').value==='system'&&"+routeToast('网络设置已保存，通知连接未确认'));
  await client.evaluate("settingsFixture.select('mcp')");
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");
  await check('MCP has three groups and actual selected household count',"document.querySelectorAll('.settings-mcp-layout>.settings-group,.settings-mcp-layout>.settings-mcp-families').length===3&&document.querySelector('.settings-mcp-family-heading').textContent.includes('已选择 2 / 3')");

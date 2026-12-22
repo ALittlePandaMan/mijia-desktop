@@ -61,6 +61,7 @@ fn transition_filter_and_rearming() {
         source: "".into(),
         unit: "°C".into(),
         range: Some([0., 100.]),
+        event_iid: None,
         low: None,
         high: None,
         siid: 2,
@@ -75,6 +76,7 @@ fn transition_filter_and_rearming() {
     assert!(rule.validate(&s));
     let report = |time, value| Report {
         index: 0,
+        instant: false,
         time,
         value,
         retained: false,
@@ -185,6 +187,20 @@ fn enabled_file(background: bool) -> File {
     file
 }
 #[test]
+fn disable_with_pending_edits_requires_the_same_account_and_owner() {
+    let mut f = enabled_file(false);
+    // The first new rule may still be queued when the user disables notifications.
+    f.accounts.get_mut("a").unwrap().rules.clear();
+    assert!(f.editing("a"));
+    assert!(!f.editing("b"));
+    f.accounts.get_mut("a").unwrap().enabled = false;
+    assert!(!f.editing("a"));
+    assert!(!worker::allowed(&f, true));
+    f.accounts.get_mut("a").unwrap().enabled = true;
+    f.owner = "other.exe".into();
+    assert!(!f.editing("a"));
+}
+#[test]
 fn version_channel_vendor_and_health_guards() {
     let typ = "urn:miot-spec-v2:device:switch:0000A003:fixture:2";
     let service = |i| {
@@ -255,6 +271,7 @@ fn baseline_reconnect_and_history() {
         low: None,
         high: None,
         range: None,
+        event_iid: None,
     };
     for (i, (time, v, expected)) in [
         (1, false, false),
@@ -276,6 +293,7 @@ fn baseline_reconnect_and_history() {
         }
         let report = Report {
             index: 0,
+            instant: false,
             time,
             value: json!(v),
             retained: false,
@@ -310,6 +328,9 @@ fn native_registration_and_single_use_private_launch() {
             unreachable!()
         }
         fn send(&self, xml: &str) -> io::Result<()> {
+            if self.0.borrow().as_str() == "fail" {
+                return Err(io::Error::other("notification mock"));
+            }
             *self.0.borrow_mut() = xml.to_string();
             Ok(())
         }
@@ -337,6 +358,16 @@ fn native_registration_and_single_use_private_launch() {
         assert_eq!(table.consume_at(&id, now).is_some(), !expired);
         assert!(table.take(&id).is_none());
     }
+    let shared = coordinator::Shared::new(&enabled_file(false));
+    *fake.0.borrow_mut() = "fail".into();
+    worker::send_notice(&shared, &fake, &fake_rule(), "开关", "已开启", true);
+    shared.state("connected");
+    assert_eq!(shared.status(), "deliveryFailed");
+    shared.state("partial");
+    assert_eq!(shared.status(), "deliveryFailed");
+    fake.0.borrow_mut().clear();
+    worker::send_notice(&shared, &fake, &fake_rule(), "开关", "已关闭", true);
+    assert_eq!(shared.status(), "partial");
     let mut keys = std::collections::BTreeMap::new();
     for (exe, on, background) in [
         (r"C:\first.exe", true, true),

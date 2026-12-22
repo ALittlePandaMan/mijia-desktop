@@ -326,10 +326,10 @@ fn active() -> Result<std::sync::MutexGuard<'static, (u64, Result<Route>)>> {
         .map_err(app_settings::storage)
 }
 #[cfg(all(windows, feature="desktop"))]
-pub(crate) fn reload_worker_route() -> Result<()> {
+pub(crate) fn reload_worker_route() -> Result<String> {
     let mut state = active()?;
     *state = (state.0.wrapping_add(1), load());
-    state.1.clone().map(|_| ())
+    state.1.as_ref().map(crate::mcp_core::fingerprint).map_err(Clone::clone)
 }
 pub(crate) fn route() -> Result<Route> {
     active()?.1.clone()
@@ -374,22 +374,27 @@ pub(crate) fn network_settings(window: tauri::WebviewWindow) -> Result<NetworkVi
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) fn save_network_settings(
+pub(crate) async fn save_network_settings(
     window: tauri::WebviewWindow,
     settings: NetworkChange,
 ) -> Result<NetworkView> {
     if window.label() != "main" {
         return Err(AppError::stale());
     }
+    #[cfg(windows)]
+    return crate::notifications::change_route(|| commit_network_settings(settings)).await;
+    #[cfg(not(windows))]
+    commit_network_settings(settings)
+}
+
+#[cfg(feature = "desktop")]
+fn commit_network_settings(settings: NetworkChange) -> Result<NetworkView> {
     let mut state = active()?;
     let next = save_route(state.1.as_ref().ok(), settings, &SystemVault, |bytes| {
         app_settings::atomic_write(&file()?, bytes)
     })?;
     let view = next.view();
     *state = (state.0.wrapping_add(1), Ok(next));
-    drop(state);
-    #[cfg(all(windows,not(test)))]
-    crate::notifications::network_changed();
     Ok(view)
 }
 

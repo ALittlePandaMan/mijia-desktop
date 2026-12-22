@@ -59,6 +59,7 @@ fn binding() -> Binding {
             siid: 2,
             iid: 1,
             range: None,
+            event_iid: None,
             low: None,
             high: None,
         },
@@ -125,7 +126,18 @@ async fn exchange(mode: u8) {
         } else {
             SubscribeReasonCode::Success(QoS::AtMostOnce)
         };
-        sock.send(Packet::SubAck(SubAck::new(s.pkid, vec![code; 2])))
+        let codes = s
+            .filters
+            .iter()
+            .map(|f| {
+                if mode == 6 && f.path.contains("_v3/") {
+                    SubscribeReasonCode::Failure
+                } else {
+                    code.clone()
+                }
+            })
+            .collect();
+        sock.send(Packet::SubAck(SubAck::new(s.pkid, codes)))
             .await
             .unwrap();
         if mode == 5 {
@@ -154,7 +166,7 @@ async fn exchange(mode: u8) {
         let Packet::Unsubscribe(u) = sock.read().await.unwrap() else {
             panic!()
         };
-        assert_eq!(u.topics.len(), 2);
+        assert_eq!(u.topics.len(), if mode == 6 { 1 } else { 2 });
         sock.send(Packet::UnsubAck(UnsubAck::new(u.pkid)))
             .await
             .unwrap();
@@ -192,16 +204,24 @@ async fn exchange(mode: u8) {
         mqtt.change(&[binding()]).await.unwrap();
         assert!(!mqtt.ready());
         let ack = mqtt.next().await;
+        ack.unwrap();
         if mode == 5 {
-            assert!(matches!(ack, Err(Fault::Denied)))
+            assert_eq!(mqtt.status(false), "offline");
         } else {
-            ack.unwrap();
+            assert_eq!(
+                mqtt.status(false),
+                if mode == 6 { "partial" } else { "connected" }
+            );
             assert!(mqtt.ready());
             mqtt.change(&[binding()]).await.unwrap();
             mqtt.force_heartbeat();
             assert!(mqtt.next().await.unwrap().is_empty());
             for t in [1800000000000u64, 1800000001000] {
                 let events = mqtt.next().await.unwrap();
+                if mode == 6 && t == 1800000001000 {
+                    assert!(events.is_empty());
+                    continue;
+                }
                 assert_eq!(events.len(), 1);
                 assert_eq!(events[0].1.time, t)
             }
@@ -215,7 +235,7 @@ async fn exchange(mode: u8) {
 }
 #[tokio::test]
 async fn local_tls_direct_system_authenticated_connect_and_denials() {
-    for mode in 0..=5 {
+    for mode in 0..=6 {
         timeout(Duration::from_secs(6), exchange(mode))
             .await
             .unwrap()
@@ -269,4 +289,138 @@ fn topic_identity_and_account_scope() {
     p.dup = false;
     b.did = "456".into();
     assert!(super::mqtt::decode(&p, &b).is_none());
+}
+
+#[test]
+fn incremental_enable_rejects_history_and_preserves_existing_bindings() {
+    use super::{rules::Engine, worker::activate};
+    let mut a = binding();
+    a.selection.event = a.signal.id.clone();
+    let mut b = a.clone();
+    b.did = "456".into();
+    let mut active = std::collections::HashMap::new();
+    let t = 1800000000000u64;
+    activate(&mut active, &[a.clone()], t);
+    activate(&mut active, &[a.clone(), b.clone()], t + 30000);
+    let mut engine = Engine::default();
+    for (entry, pass) in [(&a, true), (&b, false)] {
+        let key = entry.key();
+        let p = Publish::new(
+            format!("device/{}/up/event_occured/2/1", entry.did),
+            QoS::AtMostOnce,
+            json!({"sndtime":t+18000,"params":{"siid":2,"eiid":1,"arguments":[]}}).to_string(),
+        );
+        let msg = decode(&p, entry).unwrap();
+        let (_, since) = &active[&key];
+        assert_eq!(
+            engine
+                .check(
+                    key,
+                    &entry.signal,
+                    &entry.selection,
+                    &msg,
+                    t + 31000,
+                    *since
+                )
+                .is_some(),
+            pass
+        );
+    }
+    activate(&mut active, &[b.clone()], t + 33000);
+    activate(&mut active, &[a.clone(), b.clone()], t + 36000);
+    assert_eq!(active[&a.key()].1, t + 36000);
+    assert_eq!(active[&b.key()].1, t + 30000);
+}
+
+#[tokio::test]
+async fn paired_alarm_topics_report_the_first_alarm_once() {
+    use super::rules::Engine;
+    let typ = "urn:miot-spec-v2:device:smoke-sensor:0000A023:xiaomi-yg2:1:0000D020";
+    let raw = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:smoke-sensor:00007838:xiaomi-yg2:1",
+        "properties":[{"iid":1004,"type":"urn:miot-spec-v2:property:status:00000007:xiaomi-yg2:1:0000D020",
+            "access":["read","notify"],"format":"uint8","value-list":[
+              {"value":1,"description":"Normal Monitoring"},{"value":2,"description":"In Fire Alarm"},
+              {"value":4,"description":"In Fault"},{"value":5,"description":"Smoke Chamber Dust Warning"},
+              {"value":6,"description":"High Temperature Alarm No Smoke"}]}],
+        "events":[{"iid":1017,"type":"urn:miot-spec-v2:event:high-concentration-of-smoke-detected:00005027:xiaomi-yg2:1:0000D020","arguments":[1001,1130,8]}]}]});
+    let signals = compile("xiaomi.sensor_smoke.yg2", typ, &raw, None);
+    assert_eq!(signals.len(), 2);
+    let mut b = binding();
+    b.signal = signals.into_iter().find(|s| s.id == "2.1004.yes").unwrap();
+    assert_eq!(b.signal.event_iid, Some(1017));
+    b.selection.event = b.signal.id.clone();
+    let (local, server) = tokio::io::duplex(8192);
+    let mut sock = Socket {
+        io: Box::new(server),
+        buf: Default::default(),
+    };
+    let mut mqtt = Mqtt::default();
+    sock.send(Packet::ConnAck(ConnAck::new(
+        ConnectReturnCode::Success,
+        false,
+    )))
+    .await
+    .unwrap();
+    mqtt.login(Box::new(local), &session()).await.unwrap();
+    let _ = sock.read().await.unwrap();
+    mqtt.change(&[b.clone()]).await.unwrap();
+    let Packet::Subscribe(req) = sock.read().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(req.filters.len(), 4);
+    sock.send(Packet::SubAck(SubAck::new(
+        req.pkid,
+        vec![SubscribeReasonCode::Success(QoS::AtMostOnce); 4],
+    )))
+    .await
+    .unwrap();
+    mqtt.next().await.unwrap();
+    let mut engine = Engine::default();
+    let start = 1800000000000u64;
+    for (offset, event, value, alert) in [
+        (1u64, false, true, false),
+        (1, true, true, true),
+        (1, true, true, false),
+        (2, false, true, false),
+        (3, false, false, false),
+        (4, false, true, true),
+        (5, true, true, false),
+        (6, true, true, true),
+        (7, false, true, false),
+        (8, true, true, true),
+        (9, false, true, false),
+        (10, false, false, false),
+        (11, false, true, true),
+        (11, true, true, false),
+        (12, true, true, true),
+    ] {
+        if offset == 8 {
+            engine.reconnect();
+        }
+        let (path, key) = if event {
+            ("event_occured/2/1017", "event.2.1017")
+        } else {
+            ("properties_changed/2/1004", "prop.2.1004")
+        };
+        let mut row = json!({"key":key,"timeMillis":start+offset});
+        if !event {
+            row["value"] = json!(if value { 2 } else { 1 });
+        }
+        sock.send(Packet::Publish(Publish::new(
+            format!("device/123/up/{path}"),
+            QoS::AtMostOnce,
+            json!({"body":{"attrs":[row]}}).to_string(),
+        )))
+        .await
+        .unwrap();
+        let (key, msg) = mqtt.next().await.unwrap().pop().unwrap();
+        assert_eq!(key, b.key());
+        assert_eq!(
+            engine
+                .check(key, &b.signal, &b.selection, &msg, start + 20, start)
+                .is_some(),
+            alert,
+            "offset {offset}"
+        );
+    }
 }

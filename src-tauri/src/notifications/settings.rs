@@ -114,6 +114,11 @@ impl File {
             .get(&self.active)
             .filter(|p| p.active() && !self.paused)
     }
+    pub fn editing(&self, account: &str) -> bool {
+        self.owned()
+            && self.active == account
+            && self.accounts.get(account).is_some_and(|p| p.enabled)
+    }
     pub fn owned(&self) -> bool {
         std::env::current_exe().is_ok_and(|p| self.owner == p)
     }

@@ -287,10 +287,11 @@ const invoke=async(command:string,args:any={})=>{
   }
   case'network_settings':
   case'save_network_settings':{
-   if(routeFailure){const kind=routeFailure;routeFailure=undefined;throw {kind};}
+   if(routeFailure&&routeFailure!=='notificationRoute'){const kind=routeFailure;routeFailure=undefined;throw {kind};}
    if(command==='network_settings')return structuredClone(route);
    const {mode,address,username,password,keepPassword}=args.settings;
    route=mode==='custom'?{mode,address,username,hasPassword:!!password||!!keepPassword}:{mode};
+   if(routeFailure==='notificationRoute'){routeFailure=undefined;throw {kind:'notificationRoute'};}
    return structuredClone(route);
   }
   case'application_settings':return structuredClone(storedData);

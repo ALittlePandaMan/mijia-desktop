@@ -110,7 +110,9 @@ async fn save(
     let before = File::load()?;
     let old = before.accounts.get(&account).cloned().unwrap_or_default();
     if preferences.rules.iter().any(|r| !old.rules.contains(r)) {
-        if !preferences.enabled {
+        // A final edit and disable can share one revision. Validate those
+        // edits exactly as usual, only for the account already editing them.
+        if !preferences.enabled && !before.editing(&account) {
             return Err(AppError::invalid("请先开启设备通知"));
         }
         let d = Box::pin(CACHE.get(cloud, epoch)).await?;
@@ -362,6 +364,10 @@ pub async fn revoked() {
         }
     }
     CACHE.clear();
+}
+pub(crate) async fn change_route<T>(save: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _guard = CHANGE.lock().await;
+    coordinator::save_route(save).await
 }
 pub fn network_changed() {
     if File::load().is_ok_and(|f| f.owned() && f.current().is_some()) {

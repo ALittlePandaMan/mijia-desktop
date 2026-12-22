@@ -17,6 +17,9 @@ pub struct Signal {
     pub siid: u32,
     pub iid: u32,
     pub kind: Kind,
+    /// Matching instantaneous event, exposed through the existing property rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_iid: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
@@ -210,6 +213,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                         siid,
                         iid: i,
                         kind,
+                        event_iid: None,
                     },
                 )
                 .is_some()
@@ -443,13 +447,27 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
         return vec![];
     }
     let mut values: Vec<_> = signals.into_values().collect();
-    // A device may describe the same contact/alarm as both an event and a property.
-    let states: Vec<_> = values
+    // Preserve the saved property id. Only merge a unique state/event pair
+    // in the same service, never across physical channels.
+    let mut merged = std::collections::HashSet::new();
+    for event in values
         .iter()
-        .filter(|v| matches!(v.kind, Kind::State(..)))
-        .map(|v| (v.siid, v.label.clone()))
-        .collect();
-    values.retain(|v| !v.event() || !states.contains(&(v.siid, v.label.clone())));
+        .filter(|v| matches!(v.kind, Kind::Event))
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let mut matches = values.iter_mut().filter(|v| {
+            matches!(v.kind, Kind::State(..)) && v.siid == event.siid && v.label == event.label
+        });
+        if let (Some(state), None) = (matches.next(), matches.next()) {
+            if state.event_iid.is_none() {
+                state.event_iid = Some(event.iid);
+                state.source = "miot-property+event".into();
+                merged.insert(event.id);
+            }
+        }
+    }
+    values.retain(|v| !merged.contains(&v.id));
     let labels = values.iter().map(|v| v.label.clone()).collect::<Vec<_>>();
     for s in &mut values {
         if labels.iter().filter(|v| **v == s.label).count() > 1 {

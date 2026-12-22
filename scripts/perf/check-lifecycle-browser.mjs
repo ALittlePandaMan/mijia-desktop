@@ -123,7 +123,7 @@ async function homeSelection(checks){
      const next=window.mockNotification??null;window.mockNotification=null;return next;
     }
     case 'camera_features':return {qualities:[{id:'sd',label:'标清'}],listen:false,talk:false,ptz:false,playback:false};
-    case 'camera_power':return {awake:true,supported:true,writable:false,reason:null};
+    case 'camera_power':return {awake:window.noticeAwake??true,supported:true,writable:false,reason:null};
     case 'desktop_bootstrap':return {reveal:true,startupMonitorTicket:null};
     case 'application_settings':
      if(params.has('slow-settings'))await new Promise(resolve=>{window.releaseApplicationSettings=resolve;});
@@ -382,6 +382,9 @@ async function homeSelection(checks){
  await record('notification opens a camera in another household without starting a stream',`(async()=>{ ${settle}
   return mockCommands.includes('device_panel')&&!mockCommands.includes('start_camera')&&!mockCommands.includes('change_camera_power')&&!startupErrors.length;
  })()`);
+ const noticePlay="document.querySelector('.camera-video-overlay .camera-retry')";
+ await until(c,noticePlay+"?.checkVisibility()&&!"+noticePlay+".disabled");
+ await record('first online notification offers manual playback',noticePlay+".textContent==='播放'");
  await c.evaluate("window.mockNotification={home:true};emitFixtureEvent('desktop-action','notification')");
  await until(c,"!document.querySelector('.device-stage video')&&!!document.querySelector('.home-screen')");
  await record('expired notification returns home without playing or navigating', "selectedHomes.at(-1)==='second'&&!mockCommands.includes('start_camera')");
@@ -389,6 +392,15 @@ async function homeSelection(checks){
  await record('revoked shared camera cannot fall back to an owned device with the same identifier',`(async()=>{ ${settle}
   return !document.querySelector('.device-stage video')&&!!document.querySelector('.home-screen')&&!mockCommands.includes('start_camera');
  })()`);
+ await open('notice-camera&account=notice-sleep','first');
+ await c.evaluate("window.noticeAwake=false;window.mockNotification={homeId:'second',did:'mock-camera',shared:false};emitFixtureEvent('desktop-action','notification')");
+ await until(c,"mockCommands.includes('camera_power')&&document.querySelector('.camera-wake')?.checkVisibility()");
+ await c.evaluate("window.noticeAwake=true");
+ await until(c,noticePlay+"?.checkVisibility()&&!"+noticePlay+".disabled",60);
+ await record('external camera wake still waits for play',noticePlay+".textContent==='播放'&&!mockCommands.includes('start_camera')&&!mockCommands.includes('change_camera_power')");
+ await c.evaluate(noticePlay+".click()");
+ await until(c,"mockCommands.includes('start_camera')");
+ await record('manual play starts exactly one simulated stream', "mockCommands.filter(c=>c==='start_camera').length===1&&!startupErrors.length");
  await open('sensor&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelector('.sensor-history-card')?.dataset.fetchedAt==='21'&&!!document.querySelector('[data-reading=temperature]')");

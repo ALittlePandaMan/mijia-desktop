@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 pub struct Report {
     pub index: u8,
+    pub instant: bool,
     pub time: u64,
     pub value: Value,
     pub retained: bool,
@@ -18,7 +19,9 @@ struct Memory {
     state: Option<bool>,
     low: Option<bool>,
     high: Option<bool>,
-    last_alert: Option<u64>,
+    last_camera_alert: Option<u64>,
+    state_alert: Option<u64>,
+    property_alert: Option<u64>,
 }
 #[derive(Default)]
 pub struct Engine {
@@ -29,6 +32,7 @@ impl Engine {
     pub fn reconnect(&mut self) {
         for m in self.state.values_mut() {
             m.state = None;
+            m.property_alert = None;
             m.low = None;
             m.high = None
         }
@@ -53,10 +57,27 @@ impl Engine {
             return None;
         }
         let m = self.state.entry((key, msg.index)).or_default();
-        if m.stamp >= msg.time {
+        // A property may establish the initial baseline at exactly the
+        // instant of a fresh alarm. It must not mask the explicit event.
+        let paired = msg.instant && s.event_iid.is_some();
+        if msg.time < m.stamp || msg.time == m.stamp && !paired {
             return None;
         }
         let extra = match &s.kind {
+            Kind::State(..) if paired => {
+                m.stamp = msg.time;
+                m.state = Some(true);
+                // A seconds-resolution property and a millisecond event may
+                // describe the same edge. Never cool down distinct events.
+                // Consume the matching property even on an exact timestamp
+                // match, so a second explicit alert is not swallowed.
+                let same_edge = m.property_alert.take().is_some_and(|t| msg.time - t < 1000);
+                if same_edge || m.state_alert == Some(msg.time) {
+                    m.state_alert = Some(msg.time);
+                    return None;
+                }
+                String::new()
+            }
             Kind::State(on, off) => {
                 let new = if on.contains(&msg.value) {
                     true
@@ -66,9 +87,13 @@ impl Engine {
                     return None;
                 };
                 m.stamp = msg.time;
+                if !new {
+                    m.property_alert = None;
+                }
                 if m.state.replace(new) != Some(false) || !new {
                     return None;
                 }
+                m.property_alert = Some(msg.time);
                 String::new()
             }
             Kind::Online => {
@@ -123,7 +148,9 @@ impl Engine {
             }
             Kind::Camera => {
                 m.stamp = msg.time;
-                if m.last_alert.is_some_and(|v| now.saturating_sub(v) < 60_000) {
+                if m.last_camera_alert
+                    .is_some_and(|v| now.saturating_sub(v) < 60_000)
+                {
                     return None;
                 }
                 String::new()
@@ -131,7 +158,11 @@ impl Engine {
             Kind::Event => String::new(),
         };
         m.stamp = msg.time;
-        m.last_alert = Some(now);
+        if matches!(s.kind, Kind::State(..)) {
+            m.state_alert = Some(msg.time);
+        } else if matches!(s.kind, Kind::Camera) {
+            m.last_camera_alert = Some(now);
+        }
         Some(format!("{}{}", s.label, extra))
     }
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {

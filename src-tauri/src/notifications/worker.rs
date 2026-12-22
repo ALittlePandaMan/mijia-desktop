@@ -40,10 +40,11 @@ pub fn boot(attached: bool) -> Result<()> {
         .map_err(crate::app_settings::storage)?;
     rt.block_on(async {
         let mut socket = Mqtt::default();
+        let (tx, mut routes) = mpsc::channel(1);
         tokio::select! {
             _ = shared.cancel.cancelled() => {},
-            _ = coordinator::serve(shared.clone()) => {},
-            _ = Box::pin(supervise(&shared, attached, &mut socket)) => {}
+            _ = coordinator::serve(shared.clone(),tx) => {},
+            _ = Box::pin(supervise(&shared, attached, &mut socket, &mut routes)) => {}
         }
         shared.cancel.cancel();
         socket.close().await;
@@ -53,7 +54,12 @@ pub fn boot(attached: bool) -> Result<()> {
     Ok(())
 }
 
-async fn supervise(shared: &Shared, attached: bool, socket: &mut Mqtt) {
+async fn supervise(
+    shared: &Shared,
+    attached: bool,
+    socket: &mut Mqtt,
+    routes: &mut mpsc::Receiver<tokio::net::windows::named_pipe::NamedPipeServer>,
+) {
     let until = Instant::now() + Duration::from_secs(if attached { 6 } else { 2 });
     while !shared.attached.load(Ordering::Acquire) && Instant::now() < until {
         sleep(Duration::from_millis(75)).await
@@ -100,9 +106,11 @@ async fn supervise(shared: &Shared, attached: bool, socket: &mut Mqtt) {
             ))
             .await
         };
-        let rejected = tokio::select! {
-            _ = shared.reload.notified() => false,
-            _ = Box::pin(session) => true,
+        let (rejected, mut route) = tokio::select! {
+            biased;
+            Some(pipe) = routes.recv() => (false, Some(pipe)),
+            _ = shared.reload.notified() => (false, None),
+            _ = Box::pin(session) => (true, None),
         };
         socket.close().await;
         *shared.directory.lock().unwrap() = None;
@@ -111,7 +119,14 @@ async fn supervise(shared: &Shared, attached: bool, socket: &mut Mqtt) {
             tokio::select! {
                 _ = shared.reload.notified() => {},
                 _ = shared.changes.notified() => {}
+                pipe = routes.recv() => route = pipe,
             }
+        }
+        if let Some(pipe) = route {
+            shared.state("connecting");
+            // Even on an interrupted handshake the next iteration reloads
+            // from disk before creating any HTTP or MQTT transport.
+            let _ = coordinator::route_barrier(pipe).await;
         }
     }
 }
@@ -128,15 +143,44 @@ fn deliver(shared: &Shared, b: &Binding, message: &str) {
     {
         return;
     }
-    if shared
+    send_notice(shared, &Windows, &b.selection, &b.name, message, p.private);
+}
+
+pub(super) fn send_notice(
+    shared: &Shared,
+    platform: &impl native::Platform,
+    selection: &Selection,
+    name: &str,
+    message: &str,
+    private: bool,
+) {
+    let delivered = shared
         .tokens
         .lock()
         .unwrap()
-        .deliver(&Windows, &b.selection, &b.name, message, p.private)
-        .is_err()
-    {
-        shared.state("offline")
-    }
+        .deliver(platform, selection, name, message, private)
+        .is_ok();
+    shared.delivery_failed.store(!delivered, Ordering::Release);
+}
+
+pub(super) fn activate(
+    active: &mut HashMap<String, (Binding, u64)>,
+    bindings: &[Binding],
+    enabled_at: u64,
+) {
+    // A new rule on a long-lived socket must not inherit its connection time.
+    // Keep the cutoff only for an unchanged, continuously authorized selection.
+    *active = bindings
+        .iter()
+        .map(|b| {
+            let key = b.key();
+            let since = active
+                .get(&key)
+                .filter(|(old, _)| old.selection == b.selection && old.signal == b.signal)
+                .map_or(enabled_at, |(_, t)| *t);
+            (key, (b.clone(), since))
+        })
+        .collect();
 }
 
 async fn run<T: NotificationTransport>(
@@ -147,13 +191,12 @@ async fn run<T: NotificationTransport>(
 ) -> Result<()> {
     let mut p = p.clone();
     let mut engine = Engine::default();
-    let mut active = HashMap::<String, Binding>::new();
+    let mut active = HashMap::<String, (Binding, u64)>::new();
     let (mut tx, mut rx) = mpsc::channel::<Directory>(3);
     let mut refresh = Instant::now();
     let mut retry = refresh;
     let mut connected = false;
     let mut failed = 0u32;
-    let mut start = now();
     let mut incomplete = false;
     let mut job: Option<DirectoryJob> = None;
     loop {
@@ -214,7 +257,7 @@ async fn run<T: NotificationTransport>(
             Some(d) = rx.recv() => {
                 let bindings = d.bindings(&p);
                 incomplete = d.incomplete || p.rules.iter().any(|r| d.find(r).is_none());
-                active = bindings.iter().map(|b| (b.key(), b.clone())).collect();
+                activate(&mut active,&bindings,now());
                 engine.retain(|k| active.contains_key(k));
                 *shared.directory.lock().unwrap() = Some(d);
                 if active.is_empty() {
@@ -223,13 +266,7 @@ async fn run<T: NotificationTransport>(
                     shared.state("offline")
                 } else if connected {
                     match io.change(&bindings).await {
-                        Ok(()) => shared.state(if !io.ready() {
-                            "connecting"
-                        } else if incomplete {
-                            "partial"
-                        } else {
-                            "connected"
-                        }),
+                        Ok(()) => shared.state(io.status(incomplete)),
                         Err(reason) => {
                             io.close().await;
                             connected = false;
@@ -244,9 +281,12 @@ async fn run<T: NotificationTransport>(
             }
             _ = sleep_until(retry), if !connected && !active.is_empty() => {
                 shared.state("connecting");
-                start = now();
+                let start = now();
+                for (_,time) in active.values_mut() {
+                    *time = start;
+                }
                 engine.reconnect();
-                let bindings = active.values().cloned().collect::<Vec<_>>();
+                let bindings = active.values().map(|(b,_)|b.clone()).collect::<Vec<_>>();
                 let res = async {
                     io.open(&cloud.credentials).await?;
                     io.change(&bindings).await
@@ -268,12 +308,12 @@ async fn run<T: NotificationTransport>(
                     Ok(messages) => {
                         if io.ready() {
                             failed = 0;
-                            shared.state(if incomplete { "partial" } else { "connected" })
+                            shared.state(io.status(incomplete))
                         }
                         for (key, msg) in messages {
-                            let Some(b) = active.get(&key) else { continue };
+                            let Some((b,start)) = active.get(&key) else { continue };
                             if let Some(message) =
-                                engine.check(key, &b.signal, &b.selection, &msg, now(), start)
+                                engine.check(key, &b.signal, &b.selection, &msg, now(), *start)
                             {
                                 deliver(shared, b, &message);
                             }

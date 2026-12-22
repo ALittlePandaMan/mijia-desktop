@@ -30,6 +30,7 @@ pub trait NotificationTransport: Send {
     async fn change(&mut self, b: &[Binding]) -> Result<()>;
     async fn next(&mut self) -> Result<Vec<(String, Report)>>;
     fn ready(&self) -> bool;
+    fn status(&self, incomplete: bool) -> &'static str;
     async fn close(&mut self);
 }
 const MAX: usize = 256 * 1024;
@@ -78,6 +79,7 @@ pub struct Mqtt {
     topics: BTreeMap<String, Vec<Binding>>,
     pending: BTreeMap<u16, (Vec<String>, Instant)>,
     awaiting: BTreeMap<String, u16>,
+    rejected: BTreeSet<String>,
     ping: Option<Instant>,
     last: Option<Instant>,
     counter: u16,
@@ -135,6 +137,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
     let mut stamp = None;
     let attrs = body["attrs"].as_array();
     if let Some(rows) = attrs {
+        let mut matched = false;
         for row in rows {
             let name = row["key"].as_str().or_else(|| row.get(0)?.as_str());
             let keyed = name.is_some_and(|k| {
@@ -151,6 +154,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
             {
                 continue;
             }
+            matched = true;
             value = row
                 .get("value")
                 .or_else(|| row.get("arguments"))
@@ -161,7 +165,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
                 .or_else(|| timestamp(&row[2]));
             break;
         }
-        if value.is_none() && !matches!(s.kind, Kind::Online) {
+        if value.is_none() && !(s.event() && matched) && !matches!(s.kind, Kind::Online) {
             return None;
         }
     } else if let Some(params) = body.get("params").or_else(|| data.get("params")) {
@@ -197,6 +201,7 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         value.unwrap_or(Value::Null)
     };
     Some(Report {
+        instant: s.event(),
         index,
         time,
         value,
@@ -267,6 +272,17 @@ impl NotificationTransport for Mqtt {
     fn ready(&self) -> bool {
         self.ready()
     }
+    fn status(&self, incomplete: bool) -> &'static str {
+        if !self.ready() {
+            "connecting"
+        } else if self.topics.len() == self.rejected.len() {
+            "offline"
+        } else if incomplete || !self.rejected.is_empty() {
+            "partial"
+        } else {
+            "connected"
+        }
+    }
     async fn open(&mut self, c: &Credentials) -> Result<()> {
         if c.c_user_id.is_empty()
             || c.service_token.is_empty()
@@ -283,14 +299,32 @@ impl NotificationTransport for Mqtt {
     async fn change(&mut self, b: &[Binding]) -> Result<()> {
         let mut next = BTreeMap::<String, Vec<Binding>>::new();
         for entry in b {
-            for topic in paths(entry) {
-                next.entry(topic).or_default().push(entry.clone())
+            let mut subscribe = |binding: &Binding| {
+                for topic in paths(binding) {
+                    next.entry(topic).or_default().push(binding.clone());
+                }
+            };
+            subscribe(entry);
+            if let Some(iid) = entry.signal.event_iid {
+                // Keep id/selection unchanged so the engine sees one logical rule.
+                let mut event = entry.clone();
+                event.signal.kind = Kind::Event;
+                event.signal.iid = iid;
+                subscribe(&event);
             }
         }
         let old: BTreeSet<_> = self.topics.keys().cloned().collect();
         let new: BTreeSet<_> = next.keys().cloned().collect();
         self.topics = next;
-        for chunk in old.difference(&new).cloned().collect::<Vec<_>>().chunks(64) {
+        let removed = old
+            .difference(&new)
+            .filter(|key| {
+                self.awaiting.remove(*key);
+                !self.rejected.remove(*key)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for chunk in removed.chunks(64) {
             let pkid = self.ticket(vec![]);
             self.command(Packet::Unsubscribe(Unsubscribe {
                 pkid,
@@ -340,17 +374,16 @@ impl NotificationTransport for Mqtt {
                 let Some((topics, _)) = self.pending.remove(&a.pkid) else {
                     return Err(Fault::Denied);
                 };
-                if topics.is_empty()
-                    || topics.len() != a.return_codes.len()
-                    || a.return_codes
-                        .iter()
-                        .any(|v| matches!(v, SubscribeReasonCode::Failure))
-                {
-                    return Err(Fault::Denied);
+                if topics.is_empty() || topics.len() != a.return_codes.len() {
+                    return Err(Fault::Network);
                 }
-                for key in topics {
-                    if self.awaiting.get(&key) == Some(&a.pkid) {
-                        self.awaiting.remove(&key);
+                for (key, code) in topics.into_iter().zip(a.return_codes) {
+                    if self.awaiting.get(&key) != Some(&a.pkid) {
+                        continue;
+                    }
+                    self.awaiting.remove(&key);
+                    if matches!(code, SubscribeReasonCode::Failure) {
+                        self.rejected.insert(key);
                     }
                 }
             }
@@ -376,7 +409,7 @@ impl NotificationTransport for Mqtt {
                     p.topic.clone()
                 };
                 // A pending change in another home must not interrupt existing subscriptions.
-                if !self.awaiting.contains_key(&key) {
+                if !self.awaiting.contains_key(&key) && !self.rejected.contains(&key) {
                     if let Some(bindings) = self.topics.get(&key) {
                         return Ok(bindings
                             .iter()

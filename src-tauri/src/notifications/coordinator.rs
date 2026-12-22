@@ -179,6 +179,7 @@ fn peer(raw: HANDLE, client: bool, expected: Option<&std::path::Path>) -> io::Re
 pub enum Request {
     Attach,
     Reload,
+    ChangeRoute,
     Rules,
     Stop,
     Status,
@@ -194,6 +195,7 @@ pub struct Reply {
     pub withdrawn: bool,
 }
 pub struct Shared {
+    pub delivery_failed: AtomicBool,
     pub status: Mutex<&'static str>,
     pub tokens: Mutex<native::Tokens>,
     pub cancel: CancellationToken,
@@ -209,6 +211,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(file: &File) -> Self {
         Self {
+            delivery_failed: AtomicBool::new(false),
             status: Mutex::new("connecting"),
             tokens: Default::default(),
             cancel: CancellationToken::new(),
@@ -220,6 +223,15 @@ impl Shared {
             backoff: Default::default(),
             scope: file.active.clone(),
             revision: file.revision.into(),
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        let state = *self.status.lock().unwrap();
+        if self.delivery_failed.load(Ordering::Acquire) && matches!(state, "connected" | "partial")
+        {
+            "deliveryFailed"
+        } else {
+            state
         }
     }
     pub fn state(&self, value: &'static str) {
@@ -266,7 +278,57 @@ impl Shared {
         }
     }
 }
-async fn handle(mut conn: NamedPipeServer, s: Arc<Shared>) -> io::Result<()> {
+// During a route change the pipe is a two-phase barrier. The worker
+// acknowledges only after dropping the directory job and the old socket.
+// EOF also releases it (e.g. if the main process dies during the save).
+pub async fn route_barrier(mut pipe: NamedPipeServer) -> io::Result<()> {
+    timeout(WAIT, write(&mut pipe, &Reply::default())).await??;
+    // The OS closes the pipe on process exit. Do not reopen a stale route
+    // on a timeout while credential storage is still committing the change.
+    pipe.read_u8().await?;
+    timeout(WAIT, async {
+        let route = crate::network::reload_worker_route().map_err(|_| invalid())?;
+        write(&mut pipe, &route).await
+    })
+    .await?
+}
+
+pub async fn save_route<T>(save: impl FnOnce() -> Result<T>) -> Result<T> {
+    // Also exclude a worker being started independently by Windows.
+    let idle = exclusive("worker");
+    match idle {
+        Ok(_lock) => return save(),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(failure()),
+    }
+    let (_, mut pipe, _) = send(
+        Request::ChangeRoute,
+        std::env::current_exe().map_err(crate::app_settings::storage)?,
+    )
+    .await
+    .map_err(|_| failure())?;
+    let saved = save();
+    let ack = timeout(WAIT, async {
+        pipe.write_u8(1).await?;
+        read::<String>(&mut pipe, 128).await
+    })
+    .await;
+    let result = saved?;
+    if !matches!(ack, Ok(Ok(ref version)) if crate::network::route().is_ok_and(|r| &super::hash(r)==version))
+    {
+        return Err(AppError::new(
+            "notificationRoute",
+            "网络设置已保存，通知连接未确认",
+            true,
+        ));
+    }
+    Ok(result)
+}
+async fn handle(
+    mut conn: NamedPipeServer,
+    s: Arc<Shared>,
+    routes: tokio::sync::mpsc::Sender<NamedPipeServer>,
+) -> io::Result<()> {
     let req: Request = timeout(WAIT, read(&mut conn, 256)).await??;
     // An upgraded executable may have moved. Same-SID peers at a different
     // path may only request termination; never return account data to them.
@@ -277,7 +339,7 @@ async fn handle(mut conn: NamedPipeServer, s: Arc<Shared>) -> io::Result<()> {
         (!matches!(req, Request::Stop)).then_some(exe.as_path()),
     )?;
     let mut reply = Reply {
-        status: s.status.lock().unwrap().to_string(),
+        status: s.status().to_string(),
         scope: s.scope.clone(),
         revision: s.revision.load(Ordering::Acquire),
         ..Default::default()
@@ -290,6 +352,10 @@ async fn handle(mut conn: NamedPipeServer, s: Arc<Shared>) -> io::Result<()> {
         Request::Stop => {
             let _ = write(&mut conn, &Reply::default()).await;
             s.cancel.cancel();
+            return Ok(());
+        }
+        Request::ChangeRoute => {
+            routes.try_send(conn).map_err(|_| invalid())?;
             return Ok(());
         }
         Request::Reload => s.reload.notify_one(),
@@ -330,13 +396,16 @@ async fn handle(mut conn: NamedPipeServer, s: Arc<Shared>) -> io::Result<()> {
     }
     timeout(WAIT, write(&mut conn, &reply)).await?
 }
-pub async fn serve(s: Arc<Shared>) -> io::Result<()> {
+pub async fn serve(
+    s: Arc<Shared>,
+    routes: tokio::sync::mpsc::Sender<NamedPipeServer>,
+) -> io::Result<()> {
     let mut listener = server(true)?;
     loop {
         listener.connect().await?;
         let conn = listener;
         listener = server(false)?;
-        tokio::spawn(handle(conn, s.clone()));
+        tokio::spawn(handle(conn, s.clone(), routes.clone()));
     }
 }
 async fn send(req: Request, owner: PathBuf) -> io::Result<(Reply, NamedPipeClient, OwnedHandle)> {
@@ -447,7 +516,8 @@ mod tests {
         for bg in [true, false] {
             let s = Arc::new(Shared::new(&File::default()));
             s.background.store(bg, Ordering::Release);
-            let server_task = tokio::spawn(serve(s.clone()));
+            let (tx, mut routes) = tokio::sync::mpsc::channel(1);
+            let server_task = tokio::spawn(serve(s.clone(), tx));
             tokio::task::yield_now().await;
             assert!(server(true).is_err());
             let owner = std::env::current_exe().unwrap();
@@ -455,6 +525,34 @@ mod tests {
             assert!(s.attached.load(Ordering::Acquire));
             assert!(send(Request::Attach, owner.clone()).await.is_err());
             assert!(!s.cancel.is_cancelled());
+            let mut switched = false;
+            let (saved, confirmed) = tokio::join!(
+                save_route(|| {
+                    switched = true;
+                    Ok(())
+                }),
+                async { route_barrier(routes.recv().await.unwrap()).await }
+            );
+            assert!(switched && saved.is_ok() && confirmed.is_ok());
+            let mut committed = false;
+            let (failed, _) = tokio::join!(
+                save_route(|| {
+                    committed = true;
+                    Ok(())
+                }),
+                async { drop(routes.recv().await.unwrap()) }
+            );
+            assert!(
+                !committed && failed.is_err(),
+                "cannot save with an unpaused worker"
+            );
+            let (failed, _) = tokio::join!(save_route(|| Ok(())), async {
+                let mut pipe = routes.recv().await.unwrap();
+                write(&mut pipe, &Reply::default()).await.unwrap();
+                pipe.read_u8().await.unwrap();
+                write(&mut pipe, &"outdated").await.unwrap();
+            });
+            assert_eq!(failed.unwrap_err().kind, "notificationRoute");
             drop(lease);
             timeout(WAIT, async {
                 while s.attached.load(Ordering::Acquire) {

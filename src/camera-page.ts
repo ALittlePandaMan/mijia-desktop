@@ -113,6 +113,7 @@ export class CameraPlayer{
  private cloudLive=false;
  private closeDiagnostic?:()=>boolean;
  private diagnosticButton=button('脱敏诊断','camera-retry camera-diagnostic-export',()=>{void this.previewDiagnostic();});
+ private waitingForPlay=false;
  private retry=button('重新连接','camera-retry',()=>{void this.retryConnection();});
  private powerButton=tool('休眠摄像机','power',()=>{void this.changePower();});private soundButton=tool('打开声音','volume-off',()=>{void this.toggleSound();});
  private wake=button('唤醒摄像机','camera-retry camera-wake',()=>{void this.changePower(true);});
@@ -424,7 +425,7 @@ export class CameraPlayer{
  private acceptPower(state:CameraPower):void{
   const previous=this.powerSnapshot?.awake;this.powerSnapshot=state;
   if(this.powerValue()===false){if(this.busy)this.stop();this.setState('stopped','摄像机休眠中');}
-  else if(this.powerValue()===true&&state.awake===true&&previous===false){this.autoAttempted=false;if(!this.source.monitor&&this.online&&!this.data.loading)void this.start();}
+  else if(!this.waitingForPlay&&this.powerValue()===true&&state.awake===true&&previous===false){this.autoAttempted=false;if(!this.source.monitor&&this.online&&!this.data.loading)void this.start();}
   this.updateButtons();
  }
  private updateAuxiliary():void{
@@ -534,6 +535,7 @@ export class CameraPlayer{
    void this.loadFeatures(context);
   }
   if(!this.mounted){window.addEventListener('blur',this.blur);window.addEventListener('desktop-fullscreen-state',this.fullscreenChanged);document.addEventListener('fullscreenchange',this.fullscreenChanged);this.mounted=true;}
+  if(changed||data.pauseOnOpen!==this.data.pauseOnOpen)this.waitingForPlay=!!data.pauseOnOpen;
   this.data=data;this.online=device.online;this.name.textContent=device.name;
   const doorbell=isCloudDoorbell(this.model);if(changed)this.viewport.style.aspectRatio=doorbell?'4/3':'';this.stage.classList.toggle('doorbell-live',doorbell);this.stage.querySelector<HTMLElement>('.device-page')!.dataset.presentationTemplate=doorbell?'doorbell-live':'camera';
   for(const b of [this.powerButton,this.ptzButton,this.playbackButton,this.careButton,this.talkButton,this.qualityButton])b.hidden=doorbell;
@@ -625,7 +627,11 @@ export class CameraPlayer{
   this.playbackPause.disabled=(!active||!this.clip)&&!this.cloudEvent||mediaView(this.video).readyState<2||this.operation||this.recording;this.stage.dataset.playbackPaused=String(this.clipPaused);
   this.talkButton.setAttribute('aria-pressed',String(this.talking));this.talkButton.setAttribute('aria-label',this.talkPending?'正在建立通话，点击取消':this.talking?'结束通话':'开始通话');this.talkButton.setAttribute('aria-description',this.talkButton.getAttribute('aria-label')!);this.talkButton.dataset.pending=String(this.talkPending);
   this.updateTalkActivity();this.renderLenses();this.updateAuxiliary();this.updateMediaButtons(active);
-  this.retry.disabled=this.cloudEvent?this.operation:!!this.stopping||!this.online;
+  if(this.waitingForPlay&&this.browserView==='live'&&this.online&&power!==false&&!this.busy){
+   this.setState('stopped','');
+   this.retry.textContent='播放';
+  }
+  this.retry.disabled=this.cloudEvent?this.operation:!!this.stopping||!this.online||this.waitingForPlay&&!!this.data.loading;
   this.updateQualityLabels();
   this.emitAudioState();
  }
@@ -854,10 +860,18 @@ export class CameraPlayer{
  }
  private async start(allowRenewal=true,manual=false,singleWake=manual):Promise<void>{
   const requested=this.context;
+  // A notification opens the details only. All live start paths, including
+  // wake reports and background restoration, share this explicit play gate.
+  if(this.waitingForPlay&&!manual)return;
   if(!requested||this.busy||!this.online||this.backgrounded||this.powerValue()===false)return;
   if(this.stopping){
    await this.stopping.catch(()=>{});
    if(!sameContext(requested,this.context)||this.busy||!this.online||this.backgrounded||this.powerValue()===false)return;
+  }
+  if(this.waitingForPlay){
+   if(!manual)return;
+   this.waitingForPlay=false;
+   this.autoAttempted=true;
   }
   this.cleanup();this.observeStart(requested);this.diagnosticButton.hidden=true;this.playingElsewhere=false;this.primaryMediaKey=undefined;this.switchingMedia=false;this.clip=undefined;this.renderLenses();this.stage.dataset.videoMode=this.replayEmpty?'playback':'live';const context={...requested},epoch=this.epoch;
   const handoff=this.data.handoff===this.usedHandoff?undefined:this.data.handoff;
