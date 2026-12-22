@@ -24,6 +24,144 @@ fn check(e: &mut Engine, s: &Signal, time: u64, value: Value, instant: bool) -> 
     };
     e.check(s.id.clone(), s, &r, &msg, time, 1)
 }
+fn metric(siid: u32, service: &str, name: &str, piid: u32, property: &str) -> Value {
+    let temperature = property.starts_with("temperature:");
+    json!({"iid":siid,"type":format!("urn:miot-spec-v2:service:{service}:t:1"),"description":name,
+        "properties":[{"iid":piid,"type":format!("urn:miot-spec-v2:property:{property}:t:1"),
+        "unit":if temperature{"celsius"}else{"percentage"},"format":"int16",
+        "access":["notify"],"value-range":[if temperature{-50}else{0},100,1]}]})
+}
+#[test]
+fn chamber_names_follow_the_spec_and_do_not_rebind_saved_thresholds() {
+    let chamber = |id, name| {
+        metric(
+            id,
+            "fridge-chamber:0000781A",
+            name,
+            1,
+            "temperature:00000020",
+        )
+    };
+    let services = json!([
+        chamber(3, "Freezing Chamber"),
+        chamber(4, "Refrigerating Chamber"),
+        chamber(6, "Maternal-infant Chamber"),
+        chamber(7, "Change Chamber")
+    ]);
+    let alerts = spec("test", "fridge", services);
+    for (id, label) in [
+        ("3.1.limit", "冷冻室温度"),
+        ("4.1.limit", "冷藏室温度"),
+        ("6.1.limit", "母婴室温度"),
+        ("7.1.limit", "变温室温度"),
+    ] {
+        let s = signal(&alerts, id);
+        assert_eq!(s.label, label);
+        assert!(Selection {
+            event: id.into(),
+            high: Some(-15.),
+            ..Default::default()
+        }
+        .validate(&s));
+    }
+    let typ = "urn:miot-spec-v2:device:fridge:0000A00F:midjd-f01:1";
+    let fixture = json!({"type":typ,"services":[chamber(3,""),chamber(4,""),chamber(6,"")]});
+    let alerts = compile("midjd.fridge.f01", typ, &fixture, None);
+    assert_eq!(signal(&alerts, "3.1.limit").label, "冷藏室温度");
+    assert_eq!(signal(&alerts, "4.1.limit").label, "冷冻室温度");
+    assert_eq!(signal(&alerts, "6.1.limit").label, "母婴室温度");
+    assert!(compile("other", typ, &fixture, None)
+        .iter()
+        .all(|s| s.label.starts_with("冰箱温区温度")));
+}
+#[test]
+fn consumable_names_reach_both_settings_and_alerts_without_exposing_wire_ids() {
+    let brush = |id, name| {
+        metric(
+            id,
+            "brush-cleaner:0000784C",
+            name,
+            2,
+            "brush-life-level:00000085",
+        )
+    };
+    let filter = |id| {
+        metric(
+            id,
+            "filter:0000780B",
+            "Filter",
+            1,
+            "filter-life-level:0000001E",
+        )
+    };
+    let services = json!([
+        brush(9, "Main Cleaning Brush"),
+        brush(10, "Side Cleaning Brush"),
+        filter(11)
+    ]);
+    let alerts = spec("test", "vacuum", services);
+    for (id, label) in [
+        ("9.2.limit", "主刷余量"),
+        ("10.2.limit", "边刷余量"),
+        ("11.1.limit", "滤芯余量"),
+    ] {
+        let s = signal(&alerts, id);
+        assert_eq!(s.label, label);
+        let mut e = Engine::default();
+        assert_eq!(check(&mut e, &s, 1, json!(40), false), None);
+        assert_eq!(
+            check(&mut e, &s, 2, json!(15), false),
+            Some(format!("{label}低至15%"))
+        );
+    }
+    let mut filters = json!([filter(3), filter(5)]);
+    filters[0]["comment"] = json!("复合滤芯");
+    filters[1]["comment"] = json!("RO滤芯");
+    let alerts = spec("test", "water-purifier", filters);
+    assert_eq!(signal(&alerts, "3.1.limit").label, "复合滤芯余量");
+    assert_eq!(signal(&alerts, "5.1.limit").label, "RO滤芯余量");
+    let mut unknown = json!([filter(10), filter(2)]);
+    unknown[0]["comment"] = json!("调试文本 · 10.1");
+    let alerts = spec("test", "water-purifier", unknown);
+    assert_eq!(signal(&alerts, "2.1.limit").label, "滤芯余量（第 1 项）");
+    assert_eq!(signal(&alerts, "10.1.limit").label, "滤芯余量（第 2 项）");
+}
+#[test]
+fn name_duplicate_channels_by_their_actual_location() {
+    let zone = |piid, comment| {
+        let mut service = metric(
+            3,
+            "fridge-chamber:0000781A",
+            "Change Chamber",
+            piid,
+            "temperature:00000020",
+        );
+        service["comment"] = json!("微冰鲜");
+        service["properties"][0]["comment"] = json!(comment);
+        service
+    };
+    let mut chamber = zone(1, "微冰室底部温度");
+    chamber["properties"]
+        .as_array_mut()
+        .unwrap()
+        .push(zone(2, "微冰室顶部温度")["properties"][0].clone());
+    let alerts = spec("test", "fridge", json!([chamber]));
+    assert_eq!(signal(&alerts, "3.1.limit").label, "微冰鲜室底部温度");
+    assert_eq!(signal(&alerts, "3.2.limit").label, "微冰鲜室顶部温度");
+
+    let camera = |id, note| {
+        let mut s = event_service(id, "ai-detection:00007801", &["someone-appeared:00005001"]);
+        s["comment"] = json!(note);
+        s
+    };
+    let alerts = spec(
+        "test",
+        "camera",
+        json!([camera(6, "球机-仅双摄适用"), camera(7, "枪机-仅双摄适用")]),
+    );
+    assert_eq!(signal(&alerts, "6.1.event").label, "球机检测到人形");
+    assert_eq!(signal(&alerts, "7.1.event").label, "枪机检测到人形");
+}
 #[test]
 fn quantities_reject_bad_units_and_only_normalize_standard_filter() {
     for (service, prop, unit, expected) in [

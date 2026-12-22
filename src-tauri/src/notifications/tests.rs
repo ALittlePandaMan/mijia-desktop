@@ -47,8 +47,17 @@ fn offline_public_matrix() {
                     s.id
                 );
             }
-            assert!(!s.label.is_empty())
+            assert!(
+                !s.label.is_empty() && !s.label.contains(" · "),
+                "{m}: {}",
+                s.label
+            );
         }
+        let labels = events
+            .iter()
+            .map(|s| &s.label)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(labels.len(), events.len(), "ambiguous labels: {m} {t}");
         match m.as_str() {
             "bkxh.sensor_gas.s2" => assert!(events
                 .iter()

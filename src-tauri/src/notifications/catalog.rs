@@ -1,5 +1,6 @@
 //! Compile only explicit notify properties and standard MIoT events. The audit
-//! invokes this exact compiler. No private namespaces or translated labels.
+//! invokes this exact compiler. Display names never grant capabilities.
+mod labels;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -231,7 +232,8 @@ fn event(s: &str, n: &str) -> Option<&'static str> {
         ("ai-detection", "object-motion") => "画面移动",
         ("ai-detection", "car-detected") => "检测到车辆",
         ("ai-detection", "detected-babycry-event") => "检测到宝宝哭声",
-        ("ai-detection", "abnormal-sound" | "louder-sound") => "检测到异常声音",
+        ("ai-detection", "abnormal-sound") => "检测到异常声音",
+        ("ai-detection", "louder-sound") => "检测到较大声响",
         ("smoke-sensor", "high-concentration-of-smoke-detected") => "烟雾报警",
         ("gas-sensor", "high-concentration-of-gas-detected") => "燃气报警",
         ("submersion-sensor", "submersion-detected") => "水浸报警",
@@ -307,12 +309,12 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
     let health = health_device(category);
     let mut signals = BTreeMap::new();
     let mut dupe = false;
-    let mut services = std::collections::HashSet::new();
+    let mut services = BTreeMap::new();
     for service in list(raw, "services") {
         let (Some(s), Some(siid)) = (urn(service, "service"), iid(service)) else {
             continue;
         };
-        if !services.insert(siid) {
+        if services.insert(siid, service).is_some() {
             return vec![];
         }
         if health && !matches!(s, "battery" | "single-use-battery")
@@ -716,11 +718,6 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             gas.id = "2.1016.event".into();
         }
     }
-    let labels = values.iter().map(|v| v.label.clone()).collect::<Vec<_>>();
-    for s in &mut values {
-        if labels.iter().filter(|v| **v == s.label).count() > 1 {
-            s.label = format!("{} · {}.{}", s.label, s.siid, s.iid)
-        }
-    }
+    labels::apply(model, typ, &services, &mut values);
     values
 }

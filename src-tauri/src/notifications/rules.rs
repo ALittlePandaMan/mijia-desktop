@@ -175,7 +175,7 @@ impl Engine {
                         m.high = Some(false)
                     }
                 }
-                if s.low.is_some() && (label == "低电量" || label.starts_with("低电量 · ")) {
+                if s.low.is_some() && label.starts_with("低电量") {
                     label = label.trim_start_matches('低');
                 }
                 format!("{}{}{}", crossing?, v, s.unit)
