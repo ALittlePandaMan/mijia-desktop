@@ -550,18 +550,16 @@ impl AppState {
         })
     }
     #[cfg(all(windows, feature = "desktop"))]
-    pub(crate) async fn notification_home(
-        &self, home_id: &str, epoch: u64,
-    ) -> Result<(String, std::collections::BTreeSet<(String, String)>)> {
+    pub(crate) async fn notification_home<T>(
+        &self, home_id: &str, epoch: u64, inspect: impl FnOnce(&[Device]) -> T,
+    ) -> Result<(String, T)> {
         let inner = self.inner.lock().await;
         inner.check(home_id, inner.generation)?;
         if inner.auth_version != epoch {
             return Err(AppError::stale());
         }
         let home = inner.homes.iter().find(|h| h.id == home_id).ok_or_else(AppError::stale)?;
-        let shared = inner.devices.iter().filter(|d| d.is_individually_shared())
-            .map(|d| (d.did.clone(), d.control_did().to_owned())).collect();
-        Ok((home.owner_id.clone(), shared))
+        Ok((home.owner_id.clone(), inspect(&inner.devices)))
     }
     #[cfg(all(windows, feature = "desktop"))]
     pub(crate) async fn notification_session(&self, epoch: u64) -> Result<impl Send + '_> {

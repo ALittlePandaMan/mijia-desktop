@@ -1,5 +1,6 @@
 // Offline UI fixture: every IPC is mocked; device and assistant execution are denied.
 import '../src/style.css';import '../src/theme.css';import '../src/ui/app-font.css';
+import thermometer from '../website/public/devices/thermo.png?inline';
 import {PluginsController} from '../src/plugins';
 import toolManifest from '../plugins/example-tool/manifest.json';
 import demoManifest from '../plugins/example/manifest.json';
@@ -84,6 +85,7 @@ const notice={scope:'mock',revision:0,settings:{enabled:false,background:false,p
 let noticeHome=0;
 const noticeHomes=Array.from({length:5},(_,h)=>({id:'h'+h,name:['11楼','9楼','办公室','公寓','工作室'][h],
  devices:Array.from({length:11},(_,i)=>({id:'d'+h+'-'+i,name:i===0?'客厅温湿度计':i===1?'玄关门铃':'门窗传感器 '+i,
+ artwork:i===0?{model:'fixture.sensor',productIcon:thermometer}:i===1?{model:'fixture.camera.ring'}:{model:'fixture.magnet'},
  roomId:i===0?'r1':i===10?'':i%2?'r2':'r4',room:i===0?'客厅':i===10?'未分配':i%2?'玄关':'书房',
  signals:i===0?[{id:'temp',label:'温度',unit:'°C',range:[-30,60],low:null,high:null},{id:'battery',label:'低电量',unit:'%',range:[0,100],low:10,high:null}]:
  [{id:'ring',label:i===1?'有人按响门铃':'门窗已打开',unit:'',range:null,low:null,high:null}]}))}));

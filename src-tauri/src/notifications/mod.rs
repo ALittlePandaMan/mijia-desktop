@@ -64,7 +64,11 @@ async fn catalog(
     if account != scope(&cloud.credentials) {
         return Err(AppError::stale());
     }
-    let (owner, shared) = state.notification_home(&home_id, epoch).await?;
+    let (owner, has_shared) = state
+        .notification_home(&home_id, epoch, |devices| {
+            devices.iter().any(|d| d.is_individually_shared())
+        })
+        .await?;
     if !file.owned() || !file.accounts.get(&account).is_some_and(|p| p.enabled) {
         return Ok(Default::default());
     }
@@ -81,7 +85,7 @@ async fn catalog(
     }
     let mut keys =
         std::collections::BTreeSet::from([directory::home_key(&account, &home_id, &owner)]);
-    if !shared.is_empty() {
+    if has_shared {
         keys.insert(directory::home_key(
             &account,
             crate::models::SHARED_DEVICES_HOME_ID,
@@ -89,11 +93,12 @@ async fn catalog(
         ));
     }
     let mut d = Box::pin(CACHE.get(cloud, epoch, keys)).await?;
-    let (current_owner, current_shared) = state.notification_home(&home_id, epoch).await?;
+    let (current_owner, ()) = state
+        .notification_home(&home_id, epoch, |devices| d.apply_inventory(devices))
+        .await?;
     if current_owner != owner {
         return Err(AppError::stale());
     }
-    d.restrict_shared(&current_shared);
     Ok(d)
 }
 #[tauri::command]

@@ -6,12 +6,12 @@ use crate::{
     cloud::Cloud,
     cloud_backoff,
     error::{AppError, Result},
-    models::Home,
+    models::{Device, Home},
     spec::SpecRepository,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -29,9 +29,31 @@ pub struct House {
     pub devices: Vec<Entry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artwork {
+    model: String,
+    spec_type: Option<String>,
+    icon: Option<String>,
+    custom_icon: Option<String>,
+    product_icon: Option<String>,
+}
+impl From<&Device> for Artwork {
+    fn from(d: &Device) -> Self {
+        Self {
+            model: d.model.clone(),
+            spec_type: d.spec_type.clone(),
+            icon: d.icon.clone(),
+            custom_icon: d.custom_icon.clone(),
+            product_icon: d.product_icon.clone(),
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<Artwork>,
     pub room: String,
     #[serde(rename = "roomId")]
     pub room_id: String,
@@ -80,13 +102,37 @@ fn room(home: &Home, id: &str) -> (String, String) {
 }
 
 impl Directory {
-    // Shared devices appear as a room of the current home. Keep their
-    // original subscription keys and only expose members in its snapshot.
-    pub fn restrict_shared(&mut self, shared: &BTreeSet<(String, String)>) {
+    // Apply the active home's artwork to the returned copy only. Shared
+    // devices must still belong to its snapshot, even on a catalog cache hit.
+    pub fn apply_inventory(&mut self, devices: &[Device]) {
+        let inventory: HashMap<_, _> = devices
+            .iter()
+            .map(|d| {
+                (
+                    (d.did.as_str(), d.control_did(), d.is_individually_shared()),
+                    d,
+                )
+            })
+            .collect();
         for h in &mut self.homes {
-            h.devices.retain(|d| {
-                d.home != crate::models::SHARED_DEVICES_HOME_ID
-                    || shared.contains(&(d.target.clone(), d.did.clone()))
+            h.devices.retain_mut(|entry| {
+                let shared = entry.home == crate::models::SHARED_DEVICES_HOME_ID;
+                let key = (entry.target.as_str(), entry.did.as_str(), shared);
+                let Some(&device) = inventory.get(&key) else {
+                    return !shared;
+                };
+                if let Some(art) = entry.artwork.as_mut().filter(|a| a.model == device.model) {
+                    if let Some(custom) = &device.custom_icon {
+                        art.custom_icon = Some(custom.clone());
+                    }
+                    if let Some(icon) = &device.icon {
+                        art.icon = Some(icon.clone());
+                    }
+                    if let Some(product) = &device.product_icon {
+                        art.product_icon = Some(product.clone());
+                    }
+                }
+                true
             });
         }
         self.homes.retain(|h| !h.devices.is_empty());
@@ -289,6 +335,7 @@ pub async fn read(
                         did: physical.to_string(),
                         target: d.did.clone(),
                         home: home.id.clone(),
+                        artwork: selected.is_none().then(|| Artwork::from(&d)),
                         name: d.name,
                         room_id,
                         room,

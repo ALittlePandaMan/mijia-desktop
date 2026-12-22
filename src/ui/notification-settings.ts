@@ -1,5 +1,6 @@
 import {notificationApi as api} from '../api';
-import {noticeLimitText,noticeList,noticeMatches,validNoticeRule,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {noticeLimitText,noticeList,noticeMatches,validNoticeRule,type NoticeDevice,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
+import {deviceArtwork} from './device-artwork';
 import {dropdownSelect} from './dropdown';
 import {settingsSwitch,settingsCopy} from './settings-content';
 import {element,button} from './dom';
@@ -143,13 +144,15 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   }
   row.append(toggle(s.label,!!saved,id,commit));return row;
  }
- function deviceRow(title:string,id:string,sub:string,content:()=>HTMLElement[]){
+ function deviceRow({id,name,room,artwork={model:''}}:NoticeDevice,content:()=>HTMLElement[]){
   const box=element('div','notice-device'),body=element('div','notice-body');
   const head=button('','settings-row notice-disclosure',()=>{
    if(body.hidden)expanded.add(id);else expanded.delete(id);
    show(body.hidden);
   });
-  head.append(settingsCopy(title),element('span','notice-sub',sub),element('span','notice-chevron'));
+  const art=deviceArtwork({...artwork,did:id},'settings-device-artwork');
+  art.setAttribute('aria-hidden','true');
+  head.append(element('span','notice-identity',art,settingsCopy(name)),element('span','notice-sub',room),element('span','notice-chevron'));
   head.dataset.focusKey='notice-'+id;
   function show(value:boolean){
    head.setAttribute('aria-expanded',String(value));body.hidden=!value;
@@ -165,7 +168,7 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   if(!homeId){list.append(element('div','settings-empty',loading?'正在读取家庭…':'暂无可用设备'));return}
   if(!data){list.append(element('div','settings-empty','正在读取设备…'));return}
   const rows=noticeMatches(data,search.value,room?.value).map(({home:h,device:d})=>
-   deviceRow(d.name,d.id,d.room,()=>d.signals.map(s=>event(h.id,d.id,s)))
+   deviceRow(d,()=>d.signals.map(s=>event(h.id,d.id,s)))
   );
   count.textContent=rows.length+' 台';
   list.append(rows.length?element('div','settings-card',...rows):

@@ -22,6 +22,13 @@ try{
  await click('notice-enabled');
  const stableNotice="!document.querySelector('.notice-settings')?.hasAttribute('aria-busy')";
  await until(client,stableNotice+"&&!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ const noticeArt=`[...document.querySelectorAll('.notice-disclosure')].every(row=>{
+  const art=row.querySelector('.settings-device-artwork'),name=row.querySelector('.settings-row-label');
+  return art?.getAttribute('aria-hidden')==='true'&&art.offsetWidth===34&&art.offsetHeight===34&&row.offsetHeight===58&&
+   art.getBoundingClientRect().right<name.getBoundingClientRect().left&&name.getBoundingClientRect().right<=row.querySelector('.notice-sub').getBoundingClientRect().left;
+ })`;
+ await until(client,"document.querySelector('.notice-disclosure .device-product-image')?.naturalWidth>0");
+ await check('notification rows keep the artwork slot before the name for both images and category icons',noticeArt+`&&!!document.querySelector('[data-focus-key=notice-d0-1] .settings-device-artwork>.icon')`);
  await check('only the active home appears, initially showing all eligible rooms',`document.querySelector('.notice-home-name').textContent==='11楼'&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-title .notice-sub').textContent==='11 台'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
  await check('all devices are grouped by room in the same order as the picker',`[...document.querySelectorAll('.notice-device .notice-sub')].map(n=>n.textContent).join(',')==='客厅,书房,书房,书房,书房,玄关,玄关,玄关,玄关,玄关,未分配'`);
  const chooseRoom=async value=>{
@@ -41,7 +48,13 @@ try{
  await check('room changes are local, with no new requests or settings writes',`['catalog','save'].every(cmd=>settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|'+cmd).length===1)`);
  await field('notice-search','测试台灯');
  await check('search cannot reveal a device with no alerts',"!document.querySelector('.notice-device')&&!!document.querySelector('.notice-list .settings-empty')");
- await field('notice-search','');await click('notice-d0-0');
+ await field('notice-search','');
+ await check('pressing the icon area expands the device without adding a control',`(()=>{
+  const head=document.querySelector('[data-focus-key=notice-d0-0]'),art=head.querySelector('.settings-device-artwork');
+  const r=art.getBoundingClientRect();
+  document.elementFromPoint(r.x+r.width/2,r.y+r.height/2).click();
+  return head.getAttribute('aria-expanded')==='true'&&!art.querySelector('button,[tabindex]');
+ })()`);
  await check('notification defaults',"document.querySelector('[data-focus-key=notice-d0-0-batterylow]').value==='10'");
  await check('notification text inputs preserve their ordinary border without a focus halo',`(()=>{
   const inputs=[...document.querySelectorAll('.notice-search,.notice-limit')];
@@ -96,6 +109,7 @@ try{
  await client.evaluate("document.documentElement.dataset.theme='dark'");
  await until(client,"!document.querySelector('.camera-media-toast')");
  await viewport(780,820);await image('notifications-dark');
+ await check('notification artwork stays aligned when expanded in a narrow dark window',noticeArt);
  await check('notification narrow layout',overflow);
  await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
  const point=await client.evaluate("(()=>{const r=document.querySelector('[data-focus-key=notice-private]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");

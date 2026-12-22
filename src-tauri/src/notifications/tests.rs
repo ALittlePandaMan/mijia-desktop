@@ -291,6 +291,7 @@ fn version_channel_vendor_and_health_guards() {
     assert_eq!(capabilities.len(), 2);
     assert_eq!(compile("x", typ, &spec, None).len(), 4);
     let d = directory::Entry {
+        artwork: None,
         id: "unit".into(),
         name: "测试".into(),
         signals: capabilities,
@@ -322,9 +323,30 @@ fn version_channel_vendor_and_health_guards() {
     alias.devices[0].target = "shared-view".into();
     dir.homes.push(alias);
     let mut page = dir.clone();
-    page.restrict_shared(&[("shared-view".into(), "physical".into())].into());
+    let mut shared: crate::models::Device = serde_json::from_value(json!({
+        "did":"shared-view","model":"fixture.sensor","name":"测试","online":true,
+        "roomId":crate::models::SHARED_DEVICES_ROOM_ID,"roomName":"共享设备",
+        "icon":"list.png"
+    }))
+    .unwrap();
+    shared.split_route = Some(crate::models::SplitRoute {
+        parent_did: "physical".into(),
+        service_iid: 2,
+    });
+    for home in &mut page.homes {
+        home.devices[0].artwork = Some(directory::Artwork::from(&shared));
+    }
+    shared.custom_icon = Some("selected.png".into());
+    shared.product_icon = Some("product.png".into());
+    page.apply_inventory(&[shared]);
     assert_eq!(page.homes.len(), 2);
-    page.restrict_shared(&Default::default());
+    let row = json!(page.homes[1].devices[0]);
+    assert_eq!(row["artwork"]["customIcon"], "selected.png");
+    assert_eq!(row["artwork"]["productIcon"], "product.png");
+    assert_eq!(row["artwork"]["icon"], "list.png");
+    assert!(!row.to_string().contains("physical") && !row.to_string().contains("shared-view"));
+    assert!(json!(page.homes[0].devices[0])["artwork"]["customIcon"].is_null());
+    page.apply_inventory(&[]);
     assert_eq!(page.homes.len(), 1);
     assert_eq!(page.homes[0].id, "house");
     pref.rules.push(Selection {
@@ -529,6 +551,7 @@ fn editing_another_home_preserves_saved_rules_and_active_subscription_time() {
         id: home.into(),
         name: "我的家".into(),
         devices: vec![directory::Entry {
+            artwork: None,
             id: "unit".into(),
             name: "门窗".into(),
             signals: compile("x", typ, &spec, None),

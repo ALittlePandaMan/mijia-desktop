@@ -532,6 +532,7 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
     let shared = Arc::new(Shared::new(&file));
     shared.state("connected");
     let entry = Entry {
+        artwork: None,
         id: b.selection.device.clone(),
         did: b.did.clone(),
         name: "mock".into(),

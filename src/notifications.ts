@@ -1,6 +1,8 @@
+import type {DeviceArtwork} from './device-artwork';
+
 export interface NoticeRule{home:string;device:string;event:string;low:number|null;high:number|null}
 export interface NoticeSignal{id:string;label:string;unit:string;range:[number,number]|null;low:number|null;high:number|null;source:string}
-export interface NoticeDevice{id:string;name:string;roomId:string;room:string;signals:NoticeSignal[]}
+export interface NoticeDevice{id:string;name:string;roomId:string;room:string;artwork?:DeviceArtwork;signals:NoticeSignal[]}
 export interface NoticeHouse{id:string;name:string;devices:NoticeDevice[]}
 export interface NoticeDirectory{homes:NoticeHouse[];incomplete:boolean}
 export interface NoticeSettings{enabled:boolean;background:boolean;private:boolean;rules:NoticeRule[]}
