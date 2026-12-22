@@ -84,7 +84,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
   content.append(retry);
  }
  if(category==='application'||category==='mcp'||category==='about'){section(category,category==='application'?'应用与启动':category==='about'?'关于':'MCP',props.application?.card(category,panelView)??element('p','settings-empty','设置暂不可用'));return page;}
- if(category==='notifications'){section(category,'通知',notificationSettings(view,props.notificationHomeId,props.homeName,props.loading));return page;}
+ if(category==='notifications'){section(category,'通知',notificationSettings(view,props.notificationHomeId,props.loading));return page;}
  if(category==='network'){section(category,'网络',networkSettings(view));return page;}
  if(category==='plugins'){
   section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));

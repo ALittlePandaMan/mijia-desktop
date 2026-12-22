@@ -1,9 +1,6 @@
 .notice-settings .notice-list{display:grid;gap:12px}
-.notice-heading,.notice-title,.notice-filters:not([hidden]),.notice-fields,.notice-field,.notice-status{display:flex;align-items:center;gap:10px;min-width:0}
+.notice-heading,.notice-filters:not([hidden]),.notice-fields,.notice-field,.notice-status{display:flex;align-items:center;gap:10px;min-width:0}
 .notice-heading{justify-content:space-between;margin:0 0 11px;flex-wrap:wrap}
-.notice-title{flex:1 1 140px}
-.notice-title .settings-group-title,.notice-title .notice-sub{flex:none}
-.notice-home-name{font-size:13px;color:var(--settings-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .notice-filters{flex:0 1 390px;max-width:100%;margin-left:auto}
 .notice-settings input{min-width:0;border:1px solid var(--settings-border);border-radius:8px;color:var(--settings-text);background:var(--surface-input);padding:0 12px;height:36px;font:inherit;font-size:14px}
 .notice-settings .notice-search{flex:1;width:0}

@@ -29,7 +29,8 @@ try{
  })`;
  await until(client,"document.querySelector('.notice-disclosure .device-product-image')?.naturalWidth>0");
  await check('notification rows keep the artwork slot before the name for both images and category icons',noticeArt+`&&!!document.querySelector('[data-focus-key=notice-d0-1] .settings-device-artwork>.icon')`);
- await check('only the active home appears, initially showing all eligible rooms',`document.querySelector('.notice-home-name').textContent==='11楼'&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-title .notice-sub').textContent==='11 台'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
+ const noticeHeading=`document.querySelector('.notice-heading>.settings-group-title')?.textContent==='通知设备'&&document.querySelector('.notice-heading').childElementCount===2&&!!document.querySelector('.notice-heading>.notice-filters')`;
+ await check('the header shows just the title and filters for the active home',noticeHeading+`&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
  await check('all devices are grouped by room in the same order as the picker',`[...document.querySelectorAll('.notice-device .notice-sub')].map(n=>n.textContent).join(',')==='客厅,书房,书房,书房,书房,玄关,玄关,玄关,玄关,玄关,未分配'`);
  const chooseRoom=async value=>{
   await click('notice-room');
@@ -38,7 +39,7 @@ try{
  await click('notice-room');
  await check('the picker sorts by pinyin, skips rooms with no alerts and ends with unassigned',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,书房,玄关,未分配'`);
  await client.evaluate("document.querySelector('.dropdown-popup [value=room-r1]').click()");
- await check('room filter updates list and count',`document.querySelectorAll('.notice-device').length===1&&document.querySelector('.notice-title .notice-sub').textContent==='1 台'&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
+ await check('room filter updates just the list',noticeHeading+`&&document.querySelectorAll('.notice-device').length===1&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
  await field('notice-search','门铃');
  await check('search stays within the selected room',"!!document.querySelector('.notice-list .settings-empty')");
  await field('notice-search','');
@@ -91,7 +92,7 @@ try{
  await chooseRoom('room-r1');
  await client.evaluate("settingsFixture.switchHome(1)");
  await until(client,"!!document.querySelector('[data-focus-key=notice-d1-1]')");
- await check('another home defaults to all rooms without editing the previous home',`document.querySelector('.notice-home-name').textContent==='9楼'&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('[data-focus-key=notice-d0-0]')&&document.querySelector('.notice-status').textContent==='已连接'&&settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2`);
+ await check('another home defaults to all rooms without editing the previous home',noticeHeading+`&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('[data-focus-key=notice-d0-0]')&&document.querySelector('.notice-status').textContent==='已连接'&&settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2`);
  await click('notice-d1-1');
  await client.evaluate(`settingsFixture.setDelay(100);document.querySelector('[data-focus-key=notice-d1-1-ring]').click();settingsFixture.switchHome(0)`);
  await until(client,"!!document.querySelector('[data-focus-key=notice-d0-0]')");

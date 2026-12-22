@@ -8,23 +8,23 @@ import {showToast} from './toast';
 import type {SettingsViewState} from './settings-view-state';
 import './notification-settings.css';
 
-const panels=new WeakMap<SettingsViewState,{root:HTMLElement;homeId?:string;name:string;loading:boolean}>();
+const panels=new WeakMap<SettingsViewState,{root:HTMLElement;homeId?:string;loading:boolean}>();
 // A new settings view can mount while the previous home's edits are still
 // being saved. Read the account snapshot only after the last write settles.
 let pendingSave:Promise<void>|undefined;
 const labels:Record<string,string>={disabled:'未启用',connected:'已连接',connecting:'连接中',offline:'未接通',partial:'部分接通',deliveryFailed:'通知发送失败'};
-export function notificationSettings(owner:SettingsViewState,homeId:string|undefined,name:string,loading:boolean){
+export function notificationSettings(owner:SettingsViewState,homeId:string|undefined,loading:boolean){
  const previous=panels.get(owner);
- if(previous&&previous.homeId===homeId&&previous.name===name&&(homeId||previous.loading===loading))return previous.root;
+ if(previous&&previous.homeId===homeId&&(homeId||previous.loading===loading))return previous.root;
  const root=element('div','settings-groups notice-settings');
- panels.set(owner,{root,homeId,name,loading});
+ panels.set(owner,{root,homeId,loading});
  const currentPanel=()=>panels.get(owner)?.root===root;
  const card=element('div','settings-card'),groups=element('div','notice-groups');
  const status=element('span','notice-status');status.setAttribute('role','status');
  const search=element('input','notice-search');search.type='search';search.placeholder='搜索设备';search.setAttribute('aria-label','搜索设备');search.dataset.focusKey='notice-search';
- const list=element('div','notice-list'),count=element('span','notice-sub');
+ const list=element('div','notice-list');
  const filters=element('div','notice-filters',search);
- const heading=element('div','notice-title',element('h2','settings-group-title','通知设备'),element('span','notice-home-name',name),count);
+ const heading=element('h2','settings-group-title','通知设备');
  groups.append(element('div','notice-heading',heading,filters),list);
  root.append(card,groups);groups.hidden=true;
  let view:NoticeView, data:ReturnType<typeof noticeList>|undefined,busy=false,started=false;
@@ -161,7 +161,7 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   box.append(head,body);show(expanded.has(id));return box;
  }
  function renderList(){
-  list.replaceChildren();count.textContent='';
+  list.replaceChildren();
   if(!data){room?.remove();room=undefined}
   filters.hidden=!data;
   if(groups.hidden)return;
@@ -170,7 +170,6 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   const rows=noticeMatches(data,search.value,room?.value).map(({home:h,device:d})=>
    deviceRow(d,()=>d.signals.map(s=>event(h.id,d.id,s)))
   );
-  count.textContent=rows.length+' 台';
   list.append(rows.length?element('div','settings-card',...rows):
    element('div','settings-empty',search.value||room?.value?'暂无匹配设备':'暂无可用设备'));
  }
