@@ -58,7 +58,7 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
     if(root.isConnected)showToast(root,'暂时无法读取设备目录',false);return;
    }
    if(data.incomplete&&root.isConnected)showToast(root,'部分设备目录暂时无法读取',false);
-   room=dropdownSelect({label:'选择房间',value:'',options:data.options,className:'settings-select notice-room',change:renderList});
+   room=dropdownSelect({label:'选择房间',value:'',options:data.options,className:'settings-select notice-room',maxPopupHeight:204,change:renderList});
    room.dataset.focusKey='notice-room';
    filters.replaceChildren(search,room);
    renderList();
@@ -121,17 +121,28 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
   const id=device+'-'+s.id;
   const match=(x:NoticeRule)=>x.home===home&&x.device===device&&x.event===s.id;
   const saved=view.settings.rules.find(match);
-  const draft=drafts.get(id)??{home,device,event:s.id,low:saved?saved.low:s.low,high:saved?saved.high:s.high};
+  const limits=()=>{
+   const current=view.settings.rules.find(match);
+   return {home,device,event:s.id,low:current?current.low:s.low,high:current?current.high:s.high};
+  };
+  let draft=drafts.get(id)??limits();
   const row=element('div','settings-row notice-event',settingsCopy(s.label));
   const fields=element('div','notice-fields');
   function commit(on:boolean){
-   if(on&&!validNoticeRule(s,draft)){showToast(root,'请输入有效的通知阈值',false);fields.querySelector('input')?.focus();return false}
    drafts.delete(id);
+   if(on&&!validNoticeRule(s,draft)){
+    draft=limits();
+    for(const [side,input] of inputs)input.value=noticeLimitText(draft[side]);
+    showToast(root,'请输入有效的通知阈值',false);
+    return false;
+   }
    void change(p=>{p.rules=p.rules.filter(r=>!match(r));if(on)p.rules.push({...draft})});
   }
+  const inputs=new Map<'low'|'high',HTMLInputElement>();
   if(s.range){
    for(const side of (s.low===null?['low','high']:['low']) as ('low'|'high')[]){
     const label=side==='low'?'下限':'上限',input=element('input','notice-limit');
+    inputs.set(side,input);
     input.type='number';input.step='any';input.inputMode='decimal';input.placeholder=label;
     input.min=String(s.range[0]);input.max=String(s.range[1]);input.value=noticeLimitText(draft[side]);
     input.dataset.focusKey='notice-'+id+side;input.setAttribute('aria-label',s.label+label);

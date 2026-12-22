@@ -46,6 +46,7 @@ export function dropdownMenu(options:MenuOptions):HTMLElement {
 
 export interface DropdownSelectOptions {
  label:string;options:readonly DropdownOption[];value?:string;className?:string;placeholder?:string;change?:(value:string)=>void;
+ maxPopupHeight?:number;
 }
 /** A button-valued form control; no native select or hidden native popup. */
 export function dropdownSelect(options:DropdownSelectOptions,chevron:Node):HTMLButtonElement {
@@ -81,10 +82,11 @@ export function dropdownSelect(options:DropdownSelectOptions,chevron:Node):HTMLB
    if(!trigger.isConnected||trigger.disabled){close();return;}
    const anchor=trigger.getBoundingClientRect(),edge=12,gap=6,viewport=window.visualViewport;
    const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0,width=viewport?.width??innerWidth,height=viewport?.height??innerHeight;
-   panel.style.minWidth=`${Math.min(anchor.width,width-edge*2)}px`;panel.style.maxWidth=`${Math.max(0,width-edge*2)}px`;panel.style.maxHeight=`${Math.max(0,height-edge*2)}px`;
-   const box=panel.getBoundingClientRect(),below=top+height-edge-anchor.bottom-gap,above=anchor.top-top-edge-gap,up=box.height>below&&above>below;
-   panel.style.maxHeight=`${Math.max(0,Math.min(320,up?above:below))}px`;
-   const measured=panel.getBoundingClientRect();panel.style.left=`${Math.max(left+edge,Math.min(anchor.left,left+width-edge-measured.width))}px`;panel.style.top=`${up?Math.max(top+edge,anchor.top-gap-measured.height):Math.max(top+edge,anchor.bottom+gap)}px`;
+   const limit=options.maxPopupHeight??320;
+   panel.style.minWidth=`${Math.min(anchor.width,width-edge*2)}px`;panel.style.maxWidth=`${Math.max(0,width-edge*2)}px`;panel.style.maxHeight=`${Math.max(0,Math.min(options.maxPopupHeight??height,height-edge*2))}px`;
+   const below=top+height-edge-anchor.bottom-gap,above=anchor.top-top-edge-gap,up=panel.offsetHeight>below&&above>below;
+   panel.style.maxHeight=`${Math.max(0,Math.min(limit,up?above:below))}px`;
+   panel.style.left=`${Math.max(left+edge,Math.min(anchor.left,left+width-edge-panel.offsetWidth))}px`;panel.style.top=`${up?Math.max(top+edge,anchor.top-gap-panel.offsetHeight):Math.max(top+edge,anchor.bottom+gap)}px`;
    panel.dataset.placement=up?'above':'below';
   };
   position();

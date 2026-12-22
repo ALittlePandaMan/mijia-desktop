@@ -37,6 +37,18 @@ try{
   await client.evaluate(`document.querySelector('.dropdown-popup [role=option][value="${value}"]').click()`);
  };
  await click('notice-room');
+ await delay(180);
+ await check('notification room list fits four rows below the picker and scrolls internally',`(()=>{
+  const popup=document.querySelector('.dropdown-popup'),anchor=document.querySelector('.notice-room').getBoundingClientRect();
+  const r=popup.getBoundingClientRect();
+  return r.height<=204&&r.top>=anchor.bottom&&popup.scrollHeight>popup.clientHeight&&popup.children[3].getBoundingClientRect().bottom<=r.bottom;
+ })()`);
+ await image('notifications-rooms');
+ await check('keyboard users can reach the last room without scrolling the page',`(()=>{
+  const trigger=document.querySelector('.notice-room'),popup=document.querySelector('.dropdown-popup');
+  trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+  return popup.scrollTop>0&&popup.lastElementChild.id===trigger.getAttribute('aria-activedescendant');
+ })()`);
  await check('the picker sorts by pinyin, skips rooms with no alerts and ends with unassigned',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,书房,玄关,未分配'`);
  await client.evaluate("document.querySelector('.dropdown-popup [value=room-r1]').click()");
  await check('room filter updates just the list',noticeHeading+`&&document.querySelectorAll('.notice-device').length===1&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
@@ -85,10 +97,12 @@ try{
  await field('notice-d0-0-templow','44');
  await client.evaluate("document.querySelector('[data-focus-key=notice-d0-0-templow]').dispatchEvent(new Event('change'))");
  await check('crossed thresholds do not persist',"settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2");
- await field('notice-d0-0-templow','15');
+ const savedLimits="document.querySelector('[data-focus-key=notice-d0-0-templow]').value==='15'&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='32'&&document.querySelector('[data-focus-key=notice-d0-0-temp]').getAttribute('aria-checked')==='true'";
+ await check('invalid threshold restores both applied limits immediately',savedLimits);
  await field('notice-search','门铃');
  await check('notification search stays within one home',"document.querySelectorAll('.notice-device').length===1");
  await field('notice-search','');
+ await check('a discarded threshold cannot return after a search',savedLimits);
  await chooseRoom('room-r1');
  await client.evaluate("settingsFixture.switchHome(1)");
  await until(client,"!!document.querySelector('[data-focus-key=notice-d1-1]')");
