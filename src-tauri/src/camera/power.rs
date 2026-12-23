@@ -312,12 +312,13 @@ pub(crate) async fn inspect_for_playback(
             let property = signal.property;
             // A failed whole-camera power read is not an instruction to wake the device.
             // This exception never covers privacy switches, passive previews or writes.
-            let unavailable_4g_power = |error: &AppError| {
+            let unavailable_power = |error: &AppError| {
                 // A user opening details can retry the read. Only a manual play
                 // can proceed with Unknown, enforced separately by allow_playback.
                 intent.single_wake && panel.unsupported_reason.is_none()
-                    && panel.model == "xiaomi.camera.093ac1"
-                    && panel.spec_type.as_deref() == Some(CAMERA_4G_SPEC)
+                    && matches!((panel.model.as_str(), panel.spec_type.as_deref()),
+                        ("xiaomi.camera.093ac1", Some(CAMERA_4G_SPEC)) |
+                        ("isa.camera.isc5", Some("urn:miot-spec-v2:device:camera:0000A01C:isa-isc5:1")))
                     && property.name == "on" && (property.siid, property.piid) == (2, 1)
                     && matches!(error.kind.as_str(), "deviceError" | "cloud")
                     && error.cloud_business_code == Some(-704002000)
@@ -327,8 +328,8 @@ pub(crate) async fn inspect_for_playback(
                 && property.unsupported_reason.is_none()
             {
                 match read_signal(cloud, panel, property).await {
-                    Err(error) if !retried && (read_timed_out(&error) || unavailable_4g_power(&error)) => {
-                        if unavailable_4g_power(&error) {
+                    Err(error) if !retried && (read_timed_out(&error) || unavailable_power(&error)) => {
+                        if unavailable_power(&error) {
                             prior = Some(error.clone());
                         }
                         // One fresh read per inspection, never a write, wake or cached value.
@@ -353,8 +354,12 @@ pub(crate) async fn inspect_for_playback(
                         break;
                     }
                 }
-                Err(error) if is_unknown_read(&error) || unavailable_4g_power(&error) => {
+                Err(error) if is_unknown_read(&error) || unavailable_power(&error) => {
                     privacy = PrivacyState::Unknown;
+                    if panel.model == "isa.camera.isc5" {
+                        // The new retry does not grant manual access with unknown privacy.
+                        return Err(AppError::new("cameraPrivacyUnknown", "无法确认摄像机隐私状态，请稍后重试。", true));
+                    }
                     prior.get_or_insert(error);
                 }
                 Err(error) => return Err(error),
@@ -435,6 +440,27 @@ mod tests {
                 ],"actions":[]
             }]
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn isc5_never_uses_a_cached_switch_or_opens_on_a_failed_retry() {
+        for (direct, success) in [(false,true),(true,false),(true,true)] {
+            let mut p=panel();
+            p.model="isa.camera.isc5".into();
+            p.spec_type=Some("urn:miot-spec-v2:device:camera:0000A01C:isa-isc5:1".into());
+            p.services[0].properties[0].value=Some(json!(true));
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen=calls.clone();
+            let cloud=fixture_cloud(move |path,data| {
+                assert_eq!(path,"/miotspec/prop/get");
+                let id=data.unwrap()["params"][0]["piid"].as_u64().unwrap();
+                let code=if id==1 && (seen.fetch_add(1,Ordering::Relaxed)==0 || !success) {-704002000} else {0};
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":id,"code":code,"value":id==1}]))
+            });
+            let result=inspect_for_playback(&cloud,&p,false,true,PlaybackIntent{manual:direct,single_wake:direct}).await;
+            assert_eq!(result.is_ok(),direct && success);
+            assert_eq!(calls.load(Ordering::Relaxed),if direct {2} else {1});
+        }
     }
 
     #[tokio::test]
