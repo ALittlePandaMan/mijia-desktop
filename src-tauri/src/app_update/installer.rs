@@ -22,11 +22,16 @@ fn stage(dir: &Path, bytes: &[u8], run: impl FnOnce(&Path) -> Result<()>) -> Res
     result
 }
 
-fn accepted(code: isize) -> Result<()> {
-    match code {
-        33.. => Ok(()),
-        32 => Err(issue("更新文件被占用，请稍后重试。")),
-        5 => Err(issue("安装授权被取消或拒绝，请重试。")),
+// ShellExecuteW returns a legacy SE_ERR_* code. Its value 32 means a
+// missing DLL, whereas GetLastError uses 32 for a sharing violation.
+#[cfg(any(windows, test))]
+fn accepted(shell: isize, last_error: u32) -> Result<()> {
+    match (shell, last_error) {
+        (33.., _) => Ok(()),
+        (_, 1223) => Err(issue("已取消安装授权。")),
+        (26, _) | (_, 32) => Err(issue("更新文件被占用，请稍后重试。")),
+        (5, _) | (_, 5) => Err(issue("安装授权被拒绝，请重试。")),
+        (32, _) => Err(issue("安装程序缺少所需的系统组件。")),
         _ => Err(issue("更新安装未启动，请重试。")),
     }
 }
@@ -44,8 +49,14 @@ pub(super) fn launch(update: &tauri_plugin_updater::Update, bytes: &[u8], restar
             let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             // Keep NSIS quiet update/restart flags, never forward process arguments.
             let args = if restart { windows_sys::w!("/S /UPDATE /R") } else { windows_sys::w!("/S /UPDATE") };
-            accepted(unsafe { ShellExecuteW(std::ptr::null_mut(), windows_sys::w!("open"),
-                file.as_ptr(), args, null(), SW_SHOW) } as isize)
+            use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+            let (shell, last_error) = unsafe {
+                SetLastError(0);
+                let code = ShellExecuteW(std::ptr::null_mut(), windows_sys::w!("open"),
+                    file.as_ptr(), args, null(), SW_SHOW) as isize;
+                (code, GetLastError())
+            };
+            accepted(shell, last_error)
         }
         #[cfg(not(windows))]
         { let _ = (path, restart); Err(issue("当前平台不支持安装程序更新。")) }
@@ -73,13 +84,17 @@ fn handoff_requires_shell_acceptance_and_cleans_up_only_failed_attempts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap();
     assert!(stage(&path, b"PK", |_| panic!("wrong format")).is_err());
-    for code in [0, 5, 32] {
-        assert!(stage(&path, b"MZfixture", |p| {
+    for (shell, last_error, message) in [
+        (0, 0, "未启动"), (5, 1223, "取消"), (5, 5, "拒绝"),
+        (26, 0, "被占用"), (0, 32, "被占用"), (32, 0, "缺少"),
+    ] {
+        let error = stage(&path, b"MZfixture", |p| {
             assert_eq!(fs::read(p).unwrap(), b"MZfixture");
-            accepted(code)
-        }).is_err());
+            accepted(shell, last_error)
+        }).unwrap_err();
+        assert!(error.message.contains(message));
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
     }
-    stage(&path, b"MZfixture", |_| accepted(33)).unwrap();
+    stage(&path, b"MZfixture", |_| accepted(33, 1223)).unwrap();
     assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
 }
