@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub mod portable;
+mod installer;
 pub mod result;
 const REPOSITORY: &str = "ALittlePandaMan/mijia-desktop";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
@@ -178,6 +179,7 @@ impl Updates {
             client: std::sync::OnceLock::new(),
         });
         app.manage(updates.clone());
+        if supported { installer::cleanup(); }
         if let Some(message) = supported.then(|| portable::previous_failure().or_else(result::unchanged_version)).flatten() {
             updates.change(app, |s| {
                 s.state = "error";
@@ -421,12 +423,7 @@ impl Updates {
         let result = if self.status().package_kind == "portable" {
             portable::launch(&ready.update, &ready.bytes, restart)
         } else {
-            ready
-                .update
-                .clone()
-                .restart_after_install(restart)
-                .install(&ready.bytes)
-                .map_err(|_| issue("更新安装未启动，请重试。"))
+            installer::launch(&ready.update, &ready.bytes, restart)
         };
         if let Err(error) = result {
             result::clear_failed();

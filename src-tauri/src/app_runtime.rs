@@ -252,10 +252,9 @@ impl Runtime {
                     return;
                 }
             }
-            let portable = install_update && updates.status().package_kind == "portable";
-            // The portable helper waits for this process. Hand it a validated job
-            // before interrupting any live sessions or stopping automation.
-            if portable {
+
+            // Both packages must be accepted before tearing down live sessions.
+            if install_update {
                 let handle = app.clone();
                 let updater = updates.inner().clone();
                 let handoff = tauri::async_runtime::spawn_blocking(move || updater.apply(&handle, true))
@@ -279,18 +278,6 @@ impl Runtime {
             rt.detached_monitor.shutdown(&app).await;
             crate::camera_gallery::reset();
             app.state::<AppState>().finish_camera_sessions().await;
-            // Tauri exits the process as soon as Windows accepts the installer.
-            if install_update && !portable {
-                if let Err(error) = updates.apply(&app, true) {
-                    #[cfg(windows)]
-                    crate::notifications::update_cancelled().await;
-                    rt.exiting.store(false, Ordering::Release);
-                    updates.install_failed(&app, &error);
-                    rt.mcp.apply().await;
-                    Self::show(&app, "open");
-                    return;
-                }
-            }
             if let Some(widgets) = app.try_state::<Arc<crate::desktop_widgets::Widgets>>() {
                 widgets.shutdown();
             }

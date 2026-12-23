@@ -33,7 +33,7 @@ fn sha(bytes: &[u8]) -> String {
 fn storage(_: impl std::fmt::Display) -> crate::error::AppError {
     issue("无法写入更新文件，请确认程序目录可写后重试。")
 }
-fn safe_directory(path: &Path) -> Result<()> {
+pub(super) fn safe_directory(path: &Path) -> Result<()> {
     if !path.is_absolute() {
         return Err(issue("更新目录无效。"));
     }
