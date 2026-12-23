@@ -245,6 +245,82 @@ pub(super) fn partition(panel: &DevicePanel, mut params: Vec<Value>) -> (Vec<Val
     (params, extra)
 }
 
+// These BLE records are reported by a gateway. Never address a sleeping
+// sensor or use a permission failure as authority to query another route.
+pub(crate) fn passive_sensor_params(panel: &DevicePanel, device: &crate::models::Device, owner: &str) -> Vec<Value> {
+    if !panel.did.starts_with("blt.") || panel.did != device.did || device.model != panel.model
+        || device.shared_read_only || device.is_individually_shared() || device.split_route.is_some()
+        || device.owner_id.as_deref().is_some_and(|v| v != owner)
+        || panel.route_did.is_some() || device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
+        || device.spec_type.as_ref().is_some_and(|s| Some(s) != panel.spec_type.as_ref()) {
+        return vec![];
+    }
+    let bindings: &[(Key, &str, &str, &str, Option<&str>)] = match (panel.model.as_str(), panel.spec_type.as_deref()) {
+        ("miaomiaoce.sensor_ht.t9", Some("urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t9:1")) => &[
+            ((3,1001),"temperature-humidity-sensor","temperature","float",Some("celsius")),
+            ((3,1002),"temperature-humidity-sensor","relative-humidity","uint8",Some("percentage")),
+            ((2,1003),"battery","battery-level","uint8",Some("percentage"))],
+        ("miaomiaoce.sensor_ht.t2", Some("urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t2:1")) => &[
+            ((2,1),"temperature-humidity-sensor","temperature","float",Some("celsius")),
+            ((2,2),"temperature-humidity-sensor","relative-humidity","float",Some("percentage")),
+            ((3,1),"battery","battery-level","uint8",Some("percentage"))],
+        ("linp.flood.rs1bb", Some("urn:miot-spec-v2:device:submersion-sensor:0000A024:linp-rs1bb:1")) => &[
+            ((2,1006),"submersion-sensor","submersion-state","bool",None),
+            ((3,1003),"battery","battery-level","uint8",Some("percentage"))],
+        _ => return vec![],
+    };
+    bindings.iter().filter_map(|&(address, service, name, format, unit)| {
+        let (s,p) = binding(panel, address)?;
+        (s == service && p.name == name && p.format == format && p.unit.as_deref() == unit
+            && !p.access.iter().any(|a| a == "write")).then(|| serde_json::json!({
+                "did":panel.did, "siid":address.0, "piid":address.1
+            }))
+    }).collect()
+}
+
+pub(crate) fn passive_records(panel: &DevicePanel, params: &[Value], rows: &[Value]) -> Vec<Value> {
+    params.iter().filter_map(|param| {
+        let address = key(param)?;
+        let (_, property) = binding(panel, address)?;
+        let mut matching = rows.iter().filter(|r| r["did"] == panel.did && key(r) == Some(address));
+        let row = matching.next()?;
+        (matching.next().is_none() && row["code"] == 0
+            && spec::validate_value(property, &row["value"]).is_ok()).then(|| row.clone())
+    }).collect()
+}
+
+#[test]
+fn only_an_owned_exact_ble_binding_can_supply_cache_only_readings() {
+    use serde_json::json;
+    let mut panel: DevicePanel = serde_json::from_value(json!({
+        "did":"blt.fixture","model":"miaomiaoce.sensor_ht.t9","name":"test",
+        "specType":"urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t9:1",
+        "services":[{"siid":2,"name":"battery","description":"","actions":[],"properties":[
+            {"siid":2,"piid":1003,"name":"battery-level","format":"uint8","access":["read"],
+             "description":"","unit":"percentage","valueRange":[0,100,1],"code":-704010000}]}]
+    })).unwrap();
+    let mut device: crate::models::Device = serde_json::from_value(json!({
+        "did":panel.did,"name":"test","model":panel.model,"online":false,"roomId":"a","roomName":"a"
+    })).unwrap();
+    let params = passive_sensor_params(&panel,&device,"owner");
+    assert_eq!(params.len(),1);
+    let mut row = params[0].clone();
+    row["code"]=json!(0);row["value"]=json!(0);row["updateTime"]=json!(1600000000);
+    let rows = passive_records(&panel,&params,&[row.clone()]);
+    spec::apply_reported(&mut panel,&rows,1700000000);
+    let p=&panel.services[0].properties[0];
+    assert_eq!(p.code,Some(-704010000));
+    assert_eq!(p.last_reported.as_ref().unwrap().value,json!(0));
+    assert_eq!(p.last_reported.as_ref().unwrap().updated_at,Some(1600000000));
+    row["value"]=json!(101);
+    assert!(passive_records(&panel,&params,&[row]).is_empty());
+    device.shared_read_only=true;
+    assert!(passive_sensor_params(&panel,&device,"owner").is_empty());
+    device.shared_read_only=false;
+    panel.services[0].properties[0].unit=None;
+    assert!(passive_sensor_params(&panel,&device,"owner").is_empty());
+}
+
 pub(crate) fn display_cache_params(panel: &DevicePanel) -> Vec<Value> {
     if crate::cooking::steam_fryer(panel) || crate::bed::bed(panel) {return Vec::new();}
     let allowed = display_params(panel).iter().filter_map(key).collect::<std::collections::HashSet<_>>();

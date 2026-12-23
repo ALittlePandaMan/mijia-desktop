@@ -3050,18 +3050,30 @@ impl AppState {
         &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,mut panel:DevicePanel,
         display_records:bool,observed:bool,
     )->Result<DevicePanel>{
-        let (read_version, allow_compatible) = {
+        let (read_version, allow_compatible, passive) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, &panel)?;
             let allow = inner.devices.iter().find(|device| device.did == panel.did)
                 .is_some_and(crate::cloud::CompatibleRead::permits_device);
-            (inner.state_revision, allow)
+            let passive = if display_records && inner.homes.iter().any(|h| h.id == home_id && !h.shared
+                && !h.is_shared_devices() && h.owner_id == cloud.credentials.user_id) {
+                inner.devices.iter().find(|d| d.did == panel.did)
+                    .map(|d| crate::cloud::passive_sensor_params(&panel,d,&cloud.credentials.user_id))
+                    .unwrap_or_default()
+            } else { vec![] };
+            (inner.state_revision, allow, passive)
         };
         let fridge_params = display_records
             .then(|| crate::fridge::detail_read_params(&panel))
             .flatten();
         let fridge_detail = fridge_params.is_some();
-        let rows = if let Some(params) = fridge_params {
+        let rows = if !passive.is_empty() {
+            let result = Box::pin(cloud.read_cached(passive.clone())).await;
+            let records = crate::cloud::passive_records(&panel, &passive, &self.handle(cloud,result).await?);
+            spec::apply_reads(&mut panel, &[]);
+            spec::apply_reported(&mut panel, &records, epoch_secs());
+            Vec::new()
+        } else if let Some(params) = fridge_params {
             let result = if observed {
                 cloud.read_observed(home_id, params).await
             } else {
@@ -3081,7 +3093,7 @@ impl AppState {
             rows
         } else { Vec::new() };
         // Fridge detail uses live values. Missing readings remain unavailable.
-        if display_records && !fridge_detail {
+        if display_records && !fridge_detail && passive.is_empty() {
             self.inner
                 .lock()
                 .await
