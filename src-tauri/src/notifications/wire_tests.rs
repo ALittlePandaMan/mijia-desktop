@@ -45,6 +45,24 @@ pub(super) fn session() -> Credentials {
         device_id: "local".into(),
     }
 }
+#[test]
+fn broker_id_stays_local_to_the_desktop_installation_account_and_region() {
+    let mut c = session();
+    let original = client_id(&c);
+    c.service_token = "renewed".into();
+    c.c_user_id = "renewed-user".into();
+    assert_eq!(client_id(&c), original);
+    let mut other = session();
+    other.device_id = "other-install".into();
+    assert_ne!(client_id(&other), original);
+    let mut other = session();
+    other.user_id = "2".into();
+    assert_ne!(client_id(&other), original);
+    let mut other = session();
+    other.region = "de".into();
+    assert_ne!(client_id(&other), original);
+}
+
 fn binding() -> Binding {
     Binding {
         did: "123".into(),
@@ -97,7 +115,11 @@ async fn exchange(mode: u8) {
         let Packet::Connect(c) = sock.read().await.unwrap() else {
             panic!()
         };
-        assert!(c.client_id.starts_with("desktop-") && c.clean_session);
+        let id = c.client_id.strip_prefix("app.xiaomi:").unwrap();
+        assert_eq!(id.len(), 30);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(c.client_id, client_id(&session()));
+        assert!(c.clean_session);
         assert!(c
             .login
             .is_some_and(|l| l.username == "local" && l.password == "fake"));
@@ -199,9 +221,11 @@ async fn exchange(mode: u8) {
     let mut mqtt = Mqtt::default();
     let login = mqtt.login(wire, &session()).await;
     if mode == 4 {
-        assert_eq!(login, Err(Fault::Denied))
+        assert_eq!(login, Err(Fault::Denied));
+        assert!(!mqtt.ready());
     } else if mode == 7 {
-        assert_eq!(login, Err(Fault::Network))
+        assert_eq!(login, Err(Fault::Network));
+        assert!(!mqtt.ready());
     } else {
         login.unwrap();
         mqtt.change(&[binding()]).await.unwrap();

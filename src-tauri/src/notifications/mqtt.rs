@@ -218,6 +218,14 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         duplicate: false,
     })
 }
+// MqttConnHelper.configMqttOptions uses the broker's app.xiaomi: namespace
+// followed by a 30-character id. Use the generic form (no phone/TV prefix).
+// Keep Desktop's installation/account scope independent of mobile sessions.
+pub(super) fn client_id(c: &Credentials) -> String {
+    let id = super::hash((&c.device_id, &c.region, &c.user_id, "notifications"));
+    format!("app.xiaomi:{}", &id[..30])
+}
+
 impl Mqtt {
     #[cfg(test)]
     pub fn force_heartbeat(&mut self) {
@@ -231,10 +239,7 @@ impl Mqtt {
             io,
             buf: BytesMut::new(),
         };
-        let mut connect = Connect::new(format!(
-            "desktop-{}",
-            &super::hash((&c.device_id, &c.region, &c.user_id, "notifications"))[..22]
-        ));
+        let mut connect = Connect::new(client_id(c));
         connect.clean_session = true;
         connect.keep_alive = 60;
         connect.set_login(&c.c_user_id, &c.service_token);
