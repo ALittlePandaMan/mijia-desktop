@@ -95,14 +95,18 @@ function monitorFixture(label) {
     if(fixture.renew){fixture.renew=false;throw {kind:'monitorSessionRenewed',message:'登录已更新',retryable:true};}
     return roster.map(did=>({did,revision:revisions.get(did)??1,state:fixture.inUse||fixture.connectionFailed||fixture.monitorFailures[did]?'error':'live',
      events:fixture.monitorPackets?.[did]?.splice(0,4)??[],error:fixture.inUse?{kind:'cameraInUse',retryable:false}:fixture.monitorFailures[did]??null,
-     preferredQuality:savedQualities.get(did)??'sd',qualities,features:{qualities,listen:true,talk:false,playback:true,
-      lenses:did==='camera-b'&&fixture.singleLensHomeB?[{id:0,label:'镜头'}]:[{id:0,label:'云台镜头'},{id:10,label:'固定镜头'}]}}));
+     preferredQuality:savedQualities.get(did)??'sd',qualities,features:{qualities,listen:true,talk:false,ptz:true,playback:true,
+      lenses:did==='camera-b'&&fixture.singleLensHomeB?[{id:0,label:'镜头'}]:[{id:0,label:'云台镜头',ptz:true},{id:10,label:'固定镜头',ptz:false}]}}));
    }
    if(['retry_monitor','retry_monitor_all'].includes(command)){
     if(!roster.includes(args.did))throw Error('Unknown camera recovery target');
     revisions.set(args.did,(revisions.get(args.did)??1)+1);delete fixture.monitorFailures[args.did];return;
    }
    if(command==='monitor_screenshot')return null;
+   if(command==='monitor_command'&&args.operation.kind==='ptz'){
+    if(args.target.did!=='camera-a'||args.target.revision!==1||args.target.viewerId!=='fixture-group-'+group)throw Error('Wrong PTZ target');
+    return {state:'confirmed'};
+   }
    if(command==='monitor_command'&&args.operation.kind==='quality'){
     if(!roster.includes(args.target.did)||args.target.viewerId!=='fixture-group-'+group||args.target.revision!==(revisions.get(args.target.did)??1))
      throw Error('Wrong quality target');
@@ -777,7 +781,7 @@ async function checkWindows(checks){
   };
   await until(child,'!!document.querySelector(".camera-lens-swap:not([hidden])")');
   if(packets.length){
-   await child.evaluate('monitorFixture.monitorPackets='+JSON.stringify({'camera-a':[...packets,...secondaryPackets]}));
+   await child.evaluate('monitorFixture.monitorPackets='+JSON.stringify({'camera-a':[{state:'authenticated',evidence:{protocolId:4,route:'relay',controls:{talk:false,ptz:true}}},...packets,...secondaryPackets]}));
    await until(child,'[...document.querySelectorAll(".camera-lens-deck video")].filter(video=>video.readyState>=2).length===2',70);
   }
   await child.evaluate(`(() => {
@@ -859,11 +863,28 @@ async function checkWindows(checks){
   await touchWall(child,'detached');
   await enterMonitorFullscreen(child);
   await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
+  if(packets.length){
+   await child.evaluate(`document.querySelector('.monitor-tile[data-lens-id="0"] button[aria-label=画面全屏]').click()`);
+   await until(child,'!!document.querySelector("[data-wall-fullscreen]")');
+   await child.evaluate(`(()=>{
+    const tile=document.querySelector('[data-wall-fullscreen]'),button=tile.querySelector('button');
+    monitorFixture.arrow=(repeat=false)=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',cancelable:true,repeat}));
+    button.focus();monitorFixture.arrow();button.blur();monitorFixture.arrow(true);
+    const dialog=document.createElement('dialog');document.body.append(dialog);dialog.showModal();
+    monitorFixture.arrow();dialog.close();dialog.remove();monitorFixture.arrow();
+   })()`);
+   await delay(160);
+   await check('only one manual arrow on a live motor lens moves the PTZ',child,
+    "monitorFixture.calls.filter(c=>c.command==='monitor_command'&&c.args.operation.kind==='ptz'&&c.args.operation.direction==='left').length===1");
+   await escapeMonitor(child);
+  }
   await child.evaluate('document.querySelector(".monitor-secondary-tile button[aria-label=画面全屏]").click()');
   await check('secondary lens can fill the fullscreen wall independently',child,`(() => {
    const secondary=document.querySelector('.monitor-secondary-tile[data-wall-fullscreen]'),box=secondary?.getBoundingClientRect();
    return !!box&&box.width===innerWidth&&box.height===innerHeight&&document.querySelector('.monitor-tile[data-lens-id="0"]').inert;
   })()`);
+  if(packets.length)await check('a fixed lens ignores arrow keys',child,
+   "(monitorFixture.arrow(),monitorFixture.calls.filter(c=>c.command==='monitor_command'&&c.args.operation.kind==='ptz').length===1)");
   if(packets.length)await verifyZoom(child,'.monitor-secondary-tile[data-wall-fullscreen]','the fullscreen monitoring lens');
   await changeSplit(false);
   await check('a split preference change waits for the fullscreen lens',child,'!!document.querySelector(".monitor-secondary-tile[data-wall-fullscreen]")');

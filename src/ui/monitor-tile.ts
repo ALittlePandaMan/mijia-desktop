@@ -188,10 +188,27 @@ export class Tile {
   control.setAttribute('aria-label',label);control.setAttribute('aria-description',label);control.setAttribute('aria-pressed',String(full));
  }
  private fullView?:HTMLElement;
+ private readonly moveByKey=(event:KeyboardEvent):void=>{
+  const direction=event.key==='ArrowLeft'?'left':event.key==='ArrowRight'?'right':
+   event.key==='ArrowUp'?'up':event.key==='ArrowDown'?'down':undefined;
+  if(!direction||event.defaultPrevented||event.repeat||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+   this.actions.mini||this.disposed||this.busy||this.isBorrowed||this.qualityWriting||this.resourcePaused||this.presentationHidden||
+   this.failed||this.fullView!==this.root||!this.viewIsFullscreen(this.root)||this.root.inert||!this.root.isConnected||
+   this.root.dataset.state!=='live'||!this.page.canStepMonitorLens||!hasMediaFrame(this.page.primaryVideo)||
+   !this.qualityMenu.hidden||document.hidden||Array.from(document.querySelectorAll<HTMLElement>('dialog[open],[role="dialog"],[role="menu"]'))
+    .some(panel=>panel.getClientRects().length>0&&getComputedStyle(panel).visibility==='visible'))return;
+  const interactive='button,input,textarea,select,a[href],[contenteditable]:not([contenteditable="false"]),[role="button"],[role="slider"],[role="combobox"]';
+  if(document.activeElement?.closest(interactive)||event.target instanceof Element&&event.target.closest(interactive))return;
+  event.preventDefault();
+  const revision=this.revision;
+  void this.perform(async()=>{await this.actions.command(revision,{kind:'ptz',direction});});
+ };
  private fullscreenChanged=()=>{
   const next=this.orderedViews.find(view=>this.viewIsFullscreen(view));
   if(next!==this.fullView){
+   document.removeEventListener('keydown',this.moveByKey);
    this.fullView=next;
+   if(next===this.root&&!this.actions.mini)document.addEventListener('keydown',this.moveByKey);
    if(this.orderedViews.some(v=>v.hasAttribute('data-touch-tools')))this.hideQuality();
    this.toolsActivity.resetTouch();this.secondView?.toolsActivity.resetTouch();
   }
@@ -456,5 +473,5 @@ export class Tile {
  private fail(issue?:AppError):void {if(this.disposed||this.failed)return;this.failed=true;this.disposePlayer();this.status('error',issue);this.root.dataset.decoderFailed='true';this.decoderFailed(issue);}
  private disposePlayer():void{this.viewKey='';this.events=[];this.page.stop();delete this.root.dataset.playing;this.root.removeAttribute('data-monitor-widescreen');}
 
- dispose():void{this.disposed=true;++this.actionEpoch;this.toolsActivity.dispose();this.hideQuality();clearCameraMediaToast(this.root);document.removeEventListener('fullscreenchange',this.fullscreenChanged);if(document.fullscreenElement===this.root)void document.exitFullscreen().catch(()=>{});this.setSplitLenses(false);this.zoom.close();this.disposePlayer();this.page.dispose();this.poster?.remove();this.root.remove();}
+ dispose():void{document.removeEventListener('keydown',this.moveByKey);this.disposed=true;++this.actionEpoch;this.toolsActivity.dispose();this.hideQuality();clearCameraMediaToast(this.root);document.removeEventListener('fullscreenchange',this.fullscreenChanged);if(document.fullscreenElement===this.root)void document.exitFullscreen().catch(()=>{});this.setSplitLenses(false);this.zoom.close();this.disposePlayer();this.page.dispose();this.poster?.remove();this.root.remove();}
 }

@@ -201,6 +201,10 @@ export class CameraPlayer{
  }
  get primaryLensId():number{return this.splitMonitorHost?0:this.selectedLens;}
  get qualityProfiles():CameraFeatures['qualities']{return this.features?.qualities??[];}
+ get canStepMonitorLens():boolean{
+  return !!this.session&&this.busy&&!this.stopping&&!this.operation&&!this.videoOnly&&this.controls.mode==='live'
+   &&canMoveLens(this.features,this.primaryLensId,this.liveControls);
+ }
  get canSwitchLiveQuality():boolean{return !this.sharedViewing&&!this.cloudLive&&this.sessionTutkVersion!==18;}
  get videoOnly():boolean{return this.cloudLive||this.sharedViewing;}
  applySessionTransport(evidence?:CameraMediaEvidence):void{

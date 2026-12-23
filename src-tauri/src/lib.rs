@@ -635,7 +635,7 @@ mod desktop {
     async fn monitor_command(
         window: tauri::WebviewWindow,
         target: crate::monitor::actions::Target,
-        operation: crate::monitor::actions::Operation,
+        operation: crate::monitor::actions::WallOperation,
     ) -> Result<crate::camera::media_control::Reply> {
         let state = media_state(window.app_handle(), window.label()).await?;
         let destination = if operation.starts_recording() {

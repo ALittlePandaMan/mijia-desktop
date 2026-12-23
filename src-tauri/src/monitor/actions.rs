@@ -36,6 +36,39 @@ pub enum Operation {
         media_generation: Option<u64>,
     },
 }
+/// Only monitor_command accepts a step. The mini-window IPC keeps the smaller Operation schema.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum WallOperation {
+    Media(Operation),
+    Step(WallStep),
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(tag="kind",rename_all="camelCase",deny_unknown_fields)]
+pub enum WallStep {
+    Ptz { direction: Direction },
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all="lowercase")]
+pub enum Direction { Up, Down, Left, Right }
+
+impl WallOperation {
+    pub fn starts_recording(&self)->bool {
+        matches!(self,Self::Media(op) if op.starts_recording())
+    }
+    pub fn into_camera(self)->media_control::Operation {
+        match self {
+            Self::Media(op)=>op.into_camera(),
+            Self::Step(WallStep::Ptz{direction})=>media_control::Operation::Ptz {
+                direction:match direction {
+                    Direction::Up=>"up", Direction::Down=>"down",
+                    Direction::Left=>"left", Direction::Right=>"right",
+                }.into()
+            },
+        }
+    }
+}
+
 impl Operation {
     pub fn starts_recording(&self) -> bool {
         matches!(self, Self::Record { enabled: true, .. })
@@ -64,6 +97,16 @@ impl Operation {
     }
 }
 impl Registry {
+    pub(crate) fn live_step_route(&self,target:&Target)->Result<(Arc<Sessions>,String)> {
+        let group=self.group(&target.home_id,target.generation,&target.viewer_id)?;
+        let entries=group.entries.lock().map_err(|_|AppError::stale())?;
+        if entries.values().any(|e|e.detail.is_some()) {return Err(AppError::stale());}
+        let entry=entries.get(&target.did).filter(|e|e.revision==target.revision &&
+            e.home.id==target.home_id && e.membership.load(Ordering::Acquire) && e.state=="live"
+            && e.device.online && !e.device.shared_read_only && media_control::device_features(&e.device).ptz)
+            .ok_or_else(AppError::stale)?;
+        Ok((entry.stream.clone(),entry.session.clone().ok_or_else(AppError::stale)?))
+    }
     pub(crate) fn route(&self, target: &Target) -> Result<(Arc<Sessions>, String)> {
         let group = self.group(&target.home_id, target.generation, &target.viewer_id)?;
         let entries = group.entries.lock().map_err(|_| AppError::stale())?;
@@ -314,6 +357,39 @@ mod tests {
             .is_none());
         registry.finish_detail(&target, &d.lease_id);
         assert!(registry.open_detail(&target).is_ok());
+    }
+    #[test]
+    fn ptz_requires_the_live_owned_revision_without_a_detail_lease() {
+        let (registry,group,_,_)=super::super::tests::group();
+        let mut target=Target{home_id:"h".into(),generation:1,viewer_id:"opaque".into(),did:"a".into(),revision:1};
+        assert!(registry.live_step_route(&target).is_err());
+        {
+            let mut entries=group.entries.lock().unwrap();
+            let entry=entries.get_mut("a").unwrap();
+            entry.device.model="chuangmi.camera.81ac1".into();
+            entry.state="live".into();
+        }
+        assert!(registry.live_step_route(&target).is_ok());
+        target.revision+=1;
+        assert!(registry.live_step_route(&target).is_err());
+        target.revision-=1;
+        group.entries.lock().unwrap().get_mut("a").unwrap().device.shared_read_only=true;
+        assert!(registry.live_step_route(&target).is_err());
+        group.entries.lock().unwrap().get_mut("a").unwrap().device.shared_read_only=false;
+        let _detail=registry.open_detail(&target).unwrap();
+        assert!(registry.live_step_route(&target).is_err());
+    }
+    #[test]
+    fn only_the_wall_accepts_single_direction_steps() {
+        for d in ["up","down","left","right"] {
+            let step=serde_json::json!({"kind":"ptz","direction":d});
+            assert!(serde_json::from_value::<Operation>(step.clone()).is_err());
+            let op=serde_json::from_value::<WallOperation>(step).unwrap();
+            assert!(matches!(op.into_camera(),media_control::Operation::Ptz{direction} if direction==d));
+        }
+        for input in [r#"{"kind":"ptz","direction":"stop"}"#,r#"{"kind":"ptz","direction":"left","repeat":true}"#] {
+            assert!(serde_json::from_str::<WallOperation>(input).is_err());
+        }
     }
     #[test]
     fn monitor_operations_accept_audio_but_not_unrelated_device_controls() {
