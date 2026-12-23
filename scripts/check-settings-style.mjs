@@ -115,7 +115,25 @@ try{
   const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
   return p.rules.length===2&&p.rules.some(r=>r.home==='h1'&&r.event==='ring')&&p.rules.some(r=>r.home==='h0'&&r.high===32)&&document.querySelector('[data-focus-key=notice-d0-0-temp]').getAttribute('aria-checked')==='true'&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='32';
  })()`);
- await client.evaluate('settingsFixture.setDelay(30);settingsFixture.switchHome(4)');
+ await client.evaluate('settingsFixture.setDelay(30);settingsFixture.switchHome(2)');
+ await until(client,"!!document.querySelector('[data-focus-key=notice-y2]')");
+ await field('notice-search','Y2');
+ await click('notice-y2');
+ await check('Y2 shows just its two camera alerts, both opt-in',`(()=>{
+  const rows=[...document.querySelectorAll('.notice-event')];
+  return rows.length===2&&['画面移动','检测到人形'].every((label,i)=>
+   rows[i].textContent===label&&rows[i].querySelector('[aria-checked=false]')&&!rows[i].querySelector('input'));
+ })()`);
+ await click('notice-y2-7.2.event');
+ await until(client,stableNotice+"&&!document.querySelector('.camera-media-toast')");
+ await check('Y2 saves only the selected alert and keeps both previous households',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===3&&p.rules.some(r=>r.home==='h2'&&r.device==='y2'&&r.event==='7.2.event')&&p.rules.some(r=>r.home==='h0')&&p.rules.some(r=>r.home==='h1');
+ })()`);
+ await image('notifications-y2');
+ await click('notice-y2-7.2.event');
+ await until(client,stableNotice);
+ await client.evaluate('settingsFixture.switchHome(4)');
  await until(client,"document.querySelector('.notice-list .settings-empty')?.textContent==='暂无可用设备'");
  await check('no fallback to a different home with eligible devices',"!document.querySelector('.notice-device')");
  await client.evaluate("settingsFixture.switchHome(0)");

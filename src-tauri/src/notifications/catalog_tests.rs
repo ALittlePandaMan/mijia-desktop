@@ -1,6 +1,74 @@
 use super::*;
 use serde_json::Value;
 
+#[test]
+fn y2_private_alerts_require_the_exact_device_service_and_event() {
+    let model = "chuangmi.camera.046b02";
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-046b02:1";
+    let raw = json!({"type":typ,"services":[{
+    "iid":7,"type":"urn:chuangmi-spec:service:ai-scene:00007801:chuangmi-046b02:1",
+    "events":[
+        {"iid":1,"type":"urn:chuangmi-spec:event:object-motion:00005001:chuangmi-046b02:1","arguments":[]},
+        {"iid":2,"type":"urn:chuangmi-spec:event:people-motion:00005002:chuangmi-046b02:1","arguments":[]},
+        {"iid":3,"type":"urn:chuangmi-spec:event:ir-on:00005003:chuangmi-046b02:1","arguments":[]},
+        {"iid":5,"type":"urn:chuangmi-spec:event:loud-voice:00005005:chuangmi-046b02:1","arguments":[]}
+    ]}]});
+    let events = compile(model, typ, &raw, Some(7));
+    assert_eq!(events.len(), 2);
+    assert_eq!(signal(&events, "7.1.event").label, "画面移动");
+    assert_eq!(signal(&events, "7.2.event").label, "检测到人形");
+    assert!(events.iter().all(|e| e.kind == Kind::Camera && !e.readable));
+    assert!(compile(model, typ, &raw, Some(6)).is_empty());
+    assert!(compile("chuangmi.camera.046d02", typ, &raw, None).is_empty());
+    let mut bad = raw.clone();
+    let future = typ.replace("046b02:1", "046b02:2");
+    bad["type"] = json!(future);
+    assert!(compile(model, &future, &bad, None).is_empty());
+    for (ptr, value) in [
+        (
+            "/services/0/type",
+            json!("urn:other-spec:service:ai-scene:00007801:chuangmi-046b02:1"),
+        ),
+        ("/services/0/iid", json!(8)),
+    ] {
+        let mut bad = raw.clone();
+        *bad.pointer_mut(ptr).unwrap() = value;
+        assert!(compile(model, typ, &bad, None).is_empty());
+    }
+    for (ptr, value) in [
+        ("/services/0/events/0/arguments", json!([1])),
+        (
+            "/services/0/events/0/type",
+            json!("urn:chuangmi-spec:event:object-motion:00005009:chuangmi-046b02:1"),
+        ),
+        ("/services/0/events/2/iid", json!(1)),
+    ] {
+        let mut bad = raw.clone();
+        *bad.pointer_mut(ptr).unwrap() = value;
+        assert_eq!(compile(model, typ, &bad, None), [events[1].clone()]);
+    }
+}
+
+#[test]
+fn dual_camera_detections_keep_separate_cooldowns_per_lens() {
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:isa-500dh:1";
+    let raw = json!({"type":typ,"services":[{"iid":6,"type":"urn:isa-spec:service:other-functions:00007801:isa-500dh:1",
+    "events":[
+        {"iid":1,"type":"urn:isa-spec:event:event-motion-dome:00005001:isa-500dh:1","arguments":[]},
+        {"iid":2,"type":"urn:isa-spec:event:event-motion-box:00005002:isa-500dh:1","arguments":[]}
+    ]}]});
+    let events = compile("isa.camera.500dh", typ, &raw, None);
+    assert_eq!(events.len(), 2);
+    let mut engine = Engine::default();
+    for (s, label) in events.iter().zip(["球机画面移动", "枪机画面移动"]) {
+        assert_eq!(
+            check(&mut engine, s, 10, json!([]), true).as_deref(),
+            Some(label)
+        );
+        assert!(check(&mut engine, s, 500, json!([]), true).is_none());
+    }
+}
+
 fn spec(model: &str, category: &str, services: Value) -> Vec<Signal> {
     let typ = format!("urn:miot-spec-v2:device:{category}:0000A000:test:1");
     compile(model, &typ, &json!({"type":typ,"services":services}), None)

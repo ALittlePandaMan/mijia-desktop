@@ -60,6 +60,7 @@ fn binding() -> Binding {
             iid: 1,
             range: None,
             event_iid: None,
+            camera_routes: vec![],
             low: None,
             high: None,
         },
@@ -435,9 +436,109 @@ async fn gas_properties_and_paired_events_share_one_edge_after_reconnect() {
     }
 }
 
-async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32) {
-    use super::rules::Engine;
+#[tokio::test]
+async fn camera_aliases_keep_the_saved_selection_and_accept_both_wire_formats() {
+    // The existing CW500 motion rule is 13.1. Its additional event is 6.1.
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:isa-cw500:1";
+    let raw = json!({"type":typ,"services":[
+        {"iid":6,"type":"urn:isa-spec:service:other-functions:00007801:isa-cw500:1","events":[
+            {"iid":1,"type":"urn:isa-spec:event:event-motion:00005001:isa-cw500:1","arguments":[]},
+            {"iid":2,"type":"urn:isa-spec:event:people-motion:00005002:isa-cw500:1","arguments":[]}]},
+        {"iid":13,"type":"urn:miot-spec-v2:service:ai-detection:000078C8:isa-cw500:1","events":[
+            {"iid":1,"type":"urn:miot-spec-v2:event:object-motion:00005055:isa-cw500:1","arguments":[]}]}
+    ]});
+    let mut b = binding();
+    b.selection.event = "13.1.event".into();
+    let signals = compile("isa.camera.cw500", typ, &raw, None);
+    assert_eq!(signals.len(), 2);
+    b.signal = signals
+        .into_iter()
+        .find(|s| b.selection.validate(s))
+        .unwrap();
+    let (mut mqtt, mut sock) = subscribed(&b, &["6/1", "13/1"]).await;
+    let mut engine = super::rules::Engine::default();
+    let start = 1_800_000_000_000u64;
+    for (path, offset, key, notify) in [
+        ("event_occured/6/1", 1, "event.6.1", true),
+        ("event_occurred_v3/13/1/0", 2, "event.13.1.0", false),
+        ("event_occurred_v3/6/1/0", 60001, "event.6.1.0", true),
+    ] {
+        let time = start + offset;
+        let p =
+            json!({"body":{"did":"123","timeMillis":time,"attrs":[{"key":key,"arguments":[]}]}});
+        sock.send(Packet::Publish(Publish::new(
+            format!("device/123/up/{path}"),
+            QoS::AtMostOnce,
+            p.to_string(),
+        )))
+        .await
+        .unwrap();
+        let reports = mqtt.next().await.unwrap();
+        assert_eq!(reports.len(), 1);
+        let (id, report) = &reports[0];
+        assert_eq!(id, &b.key());
+        assert_eq!(
+            engine
+                .check(id.clone(), &b.signal, &b.selection, report, time, start)
+                .is_some(),
+            notify
+        );
+    }
+}
+
+#[tokio::test]
+async fn multiplexed_camera_events_only_match_the_selected_detection() {
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:loock-c1k:2";
+    let raw = json!({"type":typ,"services":[{"iid":7,"type":"urn:loock-spec:service:home-help:00007802:loock-c1k:1",
+        "events":[
+            {"iid":2,"type":"urn:loock-spec:event:ai-event:00005002:loock-c1k:1","arguments":[9]},
+            {"iid":3,"type":"urn:loock-spec:event:ai-push-event:00005003:loock-c1k:2","arguments":[10,11]}],
+        "properties":[
+            {"iid":9,"format":"uint32","type":"urn:loock-spec:property:motion:00000009:loock-c1k:1",
+                "value-list":[{"value":1,"description":"Motion"},{"value":9,"description":"Human"}]},
+            {"iid":10,"format":"uint32","type":"urn:loock-spec:property:event-time:0000000a:loock-c1k:2"},
+            {"iid":11,"format":"uint32","type":"urn:loock-spec:property:event-type:0000000b:loock-c1k:2",
+                "value-list":[{"value":1,"description":"PeopleMotion"},{"value":3,"description":"Unknown"}]}]}]});
+    let signals = compile("loock.camera.c1k", typ, &raw, None);
+    assert_eq!(signals.len(), 2);
+    let mut b = binding();
+    b.signal = signals
+        .into_iter()
+        .find(|s| s.id == "7.2.event.person")
+        .unwrap();
     b.selection.event = b.signal.id.clone();
+    let (mut mqtt, mut sock) = subscribed(&b, &["7/2", "7/3"]).await;
+    for (eiid, args, matched) in [
+        (2, json!([{"piid":9,"value":9}]), true),
+        (2, json!([{"piid":9,"value":1}]), false),
+        (
+            3,
+            json!([{"piid":11,"value":1},{"piid":10,"value":1800000000}]),
+            true,
+        ),
+        (3, json!([{"piid":11,"value":7}]), false),
+        (
+            3,
+            json!([{"piid":11,"value":1},{"piid":11,"value":0}]),
+            false,
+        ),
+        (3, json!([{"piid":9,"value":1}]), false),
+        (3, json!([]), false),
+    ] {
+        let p = json!({"params":{"siid":7,"eiid":eiid,"time":1800000000,"arguments":args}});
+        sock.send(Packet::Publish(Publish::new(
+            format!("device/123/up/event_occured/7/{eiid}"),
+            QoS::AtMostOnce,
+            p.to_string(),
+        )))
+        .await
+        .unwrap();
+        let reports = mqtt.next().await.unwrap();
+        assert_eq!(reports.len(), usize::from(matched));
+    }
+}
+
+async fn subscribed(b: &Binding, expected_events: &[&str]) -> (Mqtt, Socket) {
     let (local, server) = tokio::io::duplex(8192);
     let mut sock = Socket {
         io: Box::new(server),
@@ -452,11 +553,19 @@ async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32
     .unwrap();
     mqtt.login(Box::new(local), &session()).await.unwrap();
     let _ = sock.read().await.unwrap();
-    mqtt.change(&[b.clone()]).await.unwrap();
+    mqtt.change(std::slice::from_ref(b)).await.unwrap();
     let Packet::Subscribe(req) = sock.read().await.unwrap() else {
         panic!()
     };
     assert_eq!(req.filters.len(), 4);
+    for path in expected_events {
+        for topic in [
+            format!("device/123/up/event_occured/{path}"),
+            format!("device/123/up/event_occurred_v3/{path}/+"),
+        ] {
+            assert!(req.filters.iter().any(|f| f.path == topic));
+        }
+    }
     sock.send(Packet::SubAck(SubAck::new(
         req.pkid,
         vec![SubscribeReasonCode::Success(QoS::AtMostOnce); 4],
@@ -464,6 +573,13 @@ async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32
     .await
     .unwrap();
     mqtt.next().await.unwrap();
+    (mqtt, sock)
+}
+
+async fn paired_topics(mut b: Binding, pi: u32, ei: u32, normal: u32, alarm: u32) {
+    use super::rules::Engine;
+    b.selection.event = b.signal.id.clone();
+    let (mut mqtt, mut sock) = subscribed(&b, &[&format!("2/{ei}")]).await;
     let mut engine = Engine::default();
     let start = 1800000000000u64;
     for (offset, event, value, alert) in [

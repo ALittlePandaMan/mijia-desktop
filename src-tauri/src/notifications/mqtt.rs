@@ -139,9 +139,8 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
             let name = row["key"].as_str().or_else(|| row.get(0)?.as_str());
             let keyed = name.is_some_and(|k| {
                 k == expected
-                    || k.strip_prefix(&expected).is_some_and(|rest| {
-                        rest.starts_with('.') && p.topic.ends_with(&format!("/{}", &rest[1..]))
-                    })
+                    || k.strip_prefix(&expected)
+                        .is_some_and(|rest| v3 && rest == format!(".{index}"))
             });
             let id = if s.event() { "eiid" } else { "piid" };
             if row.get("did").is_some_and(wrong_device)
@@ -186,6 +185,22 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
             return None;
         }
         value = body.get("value").or_else(|| body.get("arguments")).cloned()
+    }
+    if !s.camera_routes.is_empty() {
+        let route = s
+            .camera_routes
+            .iter()
+            .find(|r| (r.siid, r.eiid) == (s.siid, s.iid))?;
+        if let Some((piid, code)) = route.filter {
+            let mut args = value
+                .as_ref()?
+                .as_array()?
+                .iter()
+                .filter(|arg| arg["piid"] == piid);
+            if args.next()?["value"].as_u64()? != u64::from(code) || args.next().is_some() {
+                return None;
+            }
+        }
     }
     let (time, seconds) = stamp
         .or_else(|| timestamp(&body["timeMillis"]))
@@ -300,6 +315,16 @@ impl NotificationTransport for Mqtt {
                     next.entry(topic).or_default().push(binding.clone());
                 }
             };
+            if !entry.signal.camera_routes.is_empty() {
+                // Route all aliases back to the original rule key, even across services.
+                for route in &entry.signal.camera_routes {
+                    let mut event = entry.clone();
+                    event.signal.siid = route.siid;
+                    event.signal.iid = route.eiid;
+                    subscribe(&event);
+                }
+                continue;
+            }
             subscribe(entry);
             if let Some(iid) = entry.signal.event_iid {
                 // Keep id/selection unchanged so the engine sees one logical rule.

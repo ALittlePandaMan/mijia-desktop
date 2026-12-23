@@ -1,5 +1,6 @@
-//! Compile only explicit notify properties and standard MIoT events. The audit
+//! Compile only explicit notify properties and verified MIoT events. The audit
 //! invokes this exact compiler. Display names never grant capabilities.
+mod camera;
 mod labels;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,9 @@ pub struct Signal {
     /// Paired instantaneous event or equivalent event in the same service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_iid: Option<u32>,
+    /// Verified camera event routes, rebuilt from the spec, never from IPC.
+    #[serde(skip)]
+    pub camera_routes: Vec<camera::Route>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
@@ -313,13 +317,20 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
     let mut dupe = false;
     let mut services = BTreeMap::new();
     for service in list(raw, "services") {
-        let (Some(s), Some(siid)) = (urn(service, "service"), iid(service)) else {
+        let Some(siid) = iid(service) else {
             continue;
         };
+        let standard = urn(service, "service");
+        if standard.is_none() && category != "camera" {
+            continue;
+        }
         if services.insert(siid, service).is_some() {
             return vec![];
         }
-        if health && !matches!(s, "battery" | "single-use-battery")
+        let Some(s) = standard else { continue };
+        // Some test camera specs contain an unrelated washer service.
+        if category == "camera" && s == "washer"
+            || health && !matches!(s, "battery" | "single-use-battery")
             || channel.is_some_and(|i| i != siid)
         {
             continue;
@@ -353,6 +364,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                         kind,
                         readable: false,
                         event_iid: None,
+                        camera_routes: vec![],
                     },
                 )
                 .is_some()
@@ -728,6 +740,9 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
         if let (Some(p), None) = (properties.next(), properties.next()) {
             s.readable = list(p, "access").iter().any(|v| v == "read");
         }
+    }
+    if category == "camera" {
+        camera::extend(model, typ, &services, channel, &mut values);
     }
     labels::apply(model, typ, &services, &mut values);
     values

@@ -21,6 +21,8 @@ fn offline_public_matrix() {
     assert_eq!(recovered.len(), 44);
     let mut supported = std::collections::HashSet::new();
     let mut eligible = std::collections::HashSet::new();
+    let mut cameras = std::collections::HashSet::new();
+    let mut camera_specs = 0;
     let mut n = 0;
     for line in
         std::io::BufReader::new(std::fs::File::open(path.join("scan-input.ndjson")).unwrap())
@@ -29,6 +31,10 @@ fn offline_public_matrix() {
         let (m, t, v): (String, String, serde_json::Value) =
             serde_json::from_str(&line.unwrap()).unwrap();
         let mut events = compile(&m, &t, &v, None);
+        if t.contains(":camera:") && events.iter().any(|s| s.kind == Kind::Camera) {
+            cameras.insert(m.clone());
+            camera_specs += 1;
+        }
         for s in &events {
             assert!(s.iid > 0 && s.siid > 0);
             if health_device(t.split(':').nth(3).unwrap()) {
@@ -70,7 +76,15 @@ fn offline_public_matrix() {
                 assert!(events.iter().any(|s| s.id == "18.1.limit"));
                 assert!(!events.iter().any(|s| s.siid == 4));
             }
-            "chuangmi.camera.046b02" | "mijia.camera.v3" => {
+            "chuangmi.camera.046b02" => assert_eq!(
+                events.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+                ["画面移动", "检测到人形"]
+            ),
+            "chuangmi.camera.046d02" => assert_eq!(
+                events.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+                ["画面移动", "检测到人形", "检测到较大声响"]
+            ),
+            "qazwsx.camera.y0412" | "mijia.camera.v3" => {
                 assert!(events.is_empty())
             }
             _ => {}
@@ -92,8 +106,9 @@ fn offline_public_matrix() {
         recovered.iter().filter(|m| models.contains(**m)).count(),
         43
     );
-    assert_eq!(eligible.len(), 4304);
-    assert_eq!(supported.len(), 17);
+    assert_eq!((cameras.len(), camera_specs), (146, 214));
+    assert_eq!(eligible.len(), 4352);
+    assert_eq!(supported.len(), 18);
     for model in [
         "yeelink.light.light3",
         "xiaomi.router.rd08",
@@ -122,6 +137,7 @@ fn transition_filter_and_rearming() {
         unit: "°C".into(),
         range: Some([0., 100.]),
         event_iid: None,
+        camera_routes: vec![],
         low: None,
         high: None,
         siid: 2,
@@ -384,6 +400,7 @@ fn baseline_reconnect_and_history() {
         high: None,
         range: None,
         event_iid: None,
+        camera_routes: vec![],
     };
     for (i, (time, v, expected)) in [
         (1, false, false),

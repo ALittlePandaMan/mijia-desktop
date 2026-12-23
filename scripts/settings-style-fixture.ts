@@ -103,6 +103,10 @@ const invoke=async(command:string,args:any={})=>{
    if(args.account!==notice.scope)throw Error('stale');
    const home=structuredClone(noticeHomes.find((_,i)=>args.homeId==='home-'+i));
    if(!home)throw Error('unknown home');
+   if(home.id==='h2')home.devices=[{
+    id:'y2',name:'小白智能摄像机 云台版Y2',roomId:'r1',room:'宿舍',artwork:{model:'chuangmi.camera.046b02'},
+    signals:['画面移动','检测到人形'].map((label,i)=>({id:'7.'+(i+1)+'.event',label,unit:'',range:null,low:null,high:null}))
+   }];
    if(home.id==='h4')home.devices=[];
    home.devices.push({id:'lamp',name:'测试台灯',roomId:'r3',room:'书房',signals:[]});
    return {homes:[home],incomplete:false};
