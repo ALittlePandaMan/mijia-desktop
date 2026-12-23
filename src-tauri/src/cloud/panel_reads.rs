@@ -80,7 +80,8 @@ fn rank(service: &str, name: &str) -> Option<u8> {
 /// existing schema so dedicated or generic settings keep their read bindings.
 pub(crate) fn display_params(panel: &DevicePanel) -> Vec<Value> {
     let params = crate::router::display_read_params(panel, spec::read_params(panel));
-    if crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
+    if crate::capabilities::auxiliary_heat(panel).is_some() ||
+        crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
         return detail_fields(panel,params,true);
     }
     // Object names, tracks and positions belong to the scoped map request.
@@ -149,6 +150,7 @@ fn detail_fields(panel: &DevicePanel, params: Vec<Value>, climate: bool) -> Vec<
         if !climate {
             return service == "light" && matches!(p.name.as_str(), "on" | "brightness" | "color-temperature" | "color");
         }
+        if (p.siid,p.piid)==(2,9) && crate::capabilities::auxiliary_heat(panel).is_some() { return true; }
         if service == "power-consumption" {
             return matches!(p.name.as_str(), "power-consumption" | "electric-power" | "voltage" | "electric-current");
         }
@@ -400,7 +402,8 @@ where
     let mut error = None;
     let did = panel.control_did();
     let core_deadline = tokio::time::Instant::now() + CORE_BUDGET;
-    let size = if outlet { 1 } else { core_batch_size(panel) };
+    // KTBL02LM can reject its power endpoint even while reporting the other four fields.
+    let size = if outlet || panel.model=="lumi.acpartner.v2" { 1 } else { core_batch_size(panel) };
     let mut attempted = Vec::new();
     // Match the independent shortcut read. Optional settings must not mask
     // the live power gate, even when their entire request fails.
@@ -593,6 +596,24 @@ mod tests {
     use serde_json::json;
     use std::cell::RefCell;
 
+    #[tokio::test]
+    async fn ktbl02lm_missing_power_does_not_hide_mode_temperature_fan_or_swing() {
+        let raw:Value=serde_json::from_str(include_str!("../fixtures/acpartner-v2.json")).unwrap();
+        let d=serde_json::from_value(json!({"did":"fixture","name":"AC","model":"lumi.acpartner.v2","online":true,"specType":raw["type"],"roomId":"","roomName":""})).unwrap();
+        let panel=spec::parse_panel(&d,&raw).unwrap();
+        let rows=read_display(&panel,display_params(&panel),|mut batch|{
+            assert_eq!(batch.len(),1);
+            for p in &mut batch {
+                let addr=(p["siid"].as_u64().unwrap(),p["piid"].as_u64().unwrap());
+                p["code"]=json!(if addr==(2,1){-706012014}else{0});
+                p["value"]=match addr{(2,1)=>Value::Null,(2,2)=>json!(3),(2,3)=>json!(25),
+                    (3,1)=>json!(1),(3,2)=>json!(false),_=>panic!("unexpected property")};
+            }
+            std::future::ready(Ok(batch))
+        }).await.unwrap();
+        assert_eq!(rows.iter().filter(|p|p["code"]==0).count(),4);
+        assert_eq!(rows.iter().filter(|p|p["code"]==-706012014).count(),1);
+    }
     #[tokio::test]
     async fn companion_retries_only_a_transient_ac_read_without_touching_the_relay() {
         let raw:Value=serde_json::from_str(include_str!("../fixtures/catalog/air-condition-outlet--cuco.acpartner.cp6.json")).unwrap();

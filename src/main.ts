@@ -4481,8 +4481,9 @@ export class App {
       if(bindings?.favorite&&bindings.mode&&same(bindings.fan))prerequisites.push(bindings.mode);
     }else if(device&&(category==='air-conditioner'||category==='air-condition-outlet')){
       const bindings=climateBindings(panel,undefined,device.controlServiceId);
-      if(bindings&&[bindings.mode,bindings.target,bindings.fan,bindings.horizontal,bindings.vertical].some(same))
+      if(bindings&&[bindings.mode,bindings.target,bindings.fan,bindings.horizontal,bindings.vertical,bindings.heater].some(same))
         prerequisites.push(bindings.on);
+      if(bindings?.mode&&same(bindings.heater))prerequisites.push(bindings.mode);
     }else if(device&&(appliance==='hood'||appliance==='integrated-stove'||appliance==='ceiling-fan')){
         const bindings=kitchenFanBindings(device,panel,appliance);
         if(bindings.on&&[bindings.mode,bindings.speed,bindings.swing?.property].some(same))prerequisites.push(bindings.on.property);

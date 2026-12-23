@@ -94,3 +94,11 @@ describe('shared air-conditioner controls', () => {
     expect(climateBindings(panel)?.horizontal).toBeUndefined();
   });
 });
+
+it('only binds the audited auxiliary heater on h09r00 v1-v4',()=>{
+ const properties=[property(2,1,'on'),property(2,2,'mode',{format:'uint8',valueList:[{value:2,description:'Cool'},{value:5,description:'Heat'}]}),property(2,9,'heater')];
+ for(const v of [1,2,3,4,5]){
+  const panel:DevicePanel={did:'test',model:'xiaomi.airc.h09r00',specType:'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h09r00:'+v,services:[{siid:2,name:'air-conditioner',description:'',properties,actions:[]}]};
+  expect(climateBindings(panel)?.heater).toBe(v===5?undefined:properties[2]);
+ }
+});

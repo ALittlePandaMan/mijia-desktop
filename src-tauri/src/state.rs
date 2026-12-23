@@ -3354,6 +3354,25 @@ impl AppState {
             Box::pin(crate::kettle::preflight(&cloud,&schema,operation)).await?;
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
         }
+        // The companion relay is never a substitute for the AC power reading.
+        let heater = device.model=="xiaomi.airc.h09r00" && (siid,piid)==(2,9);
+        let companion = device.model=="lumi.acpartner.v2" && (siid,piid)!=(2,1);
+        if heater || companion {
+            let targets=ui_control::targets().await;
+            let requirements=if heater {vec![(1,serde_json::json!(true)),(2,serde_json::json!(5))]}
+                else {vec![(1,serde_json::json!(true))]};
+            for (id,expected) in requirements {
+                let valid=if let Some(t)=targets.iter().find(|t|t.siid==2 && t.piid==id) {
+                    t.value==expected
+                } else {
+                    let rows=Box::pin(cloud.read_panel_property(&schema,2,id)).await?;
+                    rows.len()==1 && crate::models::id(&rows[0]["did"])==schema.control_did()
+                        && rows[0]["siid"]==2 && rows[0]["piid"]==id && rows[0]["code"]==0
+                        && rows[0]["value"]==expected
+                };
+                if !valid {return Err(AppError::new("unavailable","",false));}
+            }
+        }
         if crate::bed::bed(&schema) {
             Box::pin(crate::bed::preflight(&cloud, &schema)).await?;
         }

@@ -124,7 +124,7 @@ function appendMeter(host: DevicePresenterHost, view: HTMLElement, device: Devic
 
 export function renderAirConditionerPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const core=climateBindings(this.panel,undefined,device.controlServiceId);
-    const {on,mode,target,fan,indoor,horizontal,vertical}=core??{};
+    const {on,mode,target,fan,indoor,horizontal,vertical,heater}=core??{};
     const state = booleanValue(on);
     const locked = state !== true;
     const value = numericValue(target);
@@ -154,6 +154,7 @@ export function renderAirConditionerPage(this: DevicePresenterHost, device: Devi
         { name: 'Selector', props: { property: target, label: '目标温度', locked } }),
       mode && airConditionerChoices(mode, 'mode', locked),
       fan && airConditionerFanControl(fan, locked),
+      heater && { name:'Power', props:{property:heater,label:'辅热',compact:true,locked:locked||!isReadableValue(mode)||mode.value!==5} },
       horizontal && fanSwingControl(horizontal, 'horizontal', locked),
       vertical && fanSwingControl(vertical, 'vertical', locked),
     ];

@@ -181,9 +181,32 @@ pub(crate) fn climate_partner(model:&str, spec:Option<&str>) -> bool {
 
 /// A partial settings adapter never grants access to the remaining private
 /// commands on a lock or stove. This check is independent of the renderer.
+pub(crate) fn auxiliary_heat(panel: &DevicePanel) -> Option<&Property> {
+    if panel.model!="xiaomi.airc.h09r00" || panel.route_did.is_some()
+        || !(1..=4).any(|v| panel.spec_type.as_deref()==Some(format!(
+            "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h09r00:{v}").as_str())) { return None; }
+    let mut services=panel.services.iter().filter(|s|s.siid==2);
+    let service=services.next()?;
+    if services.next().is_some() || service.name!="air-conditioner" {return None;}
+    let field=|id| {
+        let mut fields=service.properties.iter().filter(|p|p.piid==id&&p.siid==2);
+        let p=fields.next()?;
+        (fields.next().is_none() && p.unsupported_reason.is_none()
+            && p.access.iter().any(|a|a=="read")).then_some(p)
+    };
+    let (on,mode,heater)=(field(1)?,field(2)?,field(9)?);
+    (on.name=="on" && on.format=="bool" && mode.name=="mode"
+        && mode.value_list.as_ref()?.iter().any(|o|o.value==5&&o.description.eq_ignore_ascii_case("Heat"))
+        && heater.name=="heater" && heater.format=="bool" && heater.access.iter().any(|a|a=="write"))
+        .then_some(heater)
+}
+
 pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
     if panel.model=="njcuk.enstor.ap01" { return false; }
+    if panel.model=="xiaomi.airc.h09r00" && (siid,piid)==(2,9) {
+        return auxiliary_heat(panel).is_some();
+    }
     if caps.category.as_deref()==Some("kettle") {
         return crate::kettle::writable(panel,siid,piid);
     }
