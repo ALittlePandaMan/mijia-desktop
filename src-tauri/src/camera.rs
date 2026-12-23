@@ -303,8 +303,9 @@ pub(crate) async fn open_live(
         gate.check(revision)
     };
     check()?;
-    let can_wake = intent.manual && reading.privacy == PrivacyState::Allowed
-        && !device.shared_read_only;
+    // A whole-wall open may be manual, but it never carries a single-device wake.
+    let can_wake = intent.manual && intent.single_wake && reading.privacy == PrivacyState::Allowed
+        && owns_battery_camera(cloud, home, device, panel);
     if let Some(request) = can_wake.then(|| battery_wake_request(&device.model)).flatten() {
         cloud.request(&format!("/home/rpc/{}", device.control_did()), request).await
             .map_err(|e| at_stage(e, CameraStage::Wake))?;
@@ -2434,6 +2435,35 @@ mod tests {
             .any(|d| Arc::ptr_eq(d, &done)));
         done.store(true, Ordering::Release);
         assert!(sessions.pending_stops().is_empty());
+    }
+    #[tokio::test]
+    async fn wall_and_revoked_doorbells_never_wake_the_video_host() {
+        use power::{PlaybackIntent, PrivacyGate, PrivacyState, Reading};
+        let device: Device = serde_json::from_value(json!({
+            "did":"fixture","model":"madv.cateye.mi3iot","name":"fixture","roomId":"","roomName":"","online":true
+        })).unwrap();
+        let panel: crate::models::DevicePanel = serde_json::from_value(json!({
+            "did":"fixture","model":device.model,"services":[]
+        })).unwrap();
+        for (single_wake, shared) in [(false,false),(true,true),(true,false)] {
+            let home: Home = serde_json::from_value(json!({
+                "id":"fixture","name":"test","rooms":[],"ownerId":"1","shared":shared
+            })).unwrap();
+            let count = Arc::new(AtomicU64::new(0));
+            let sent = count.clone();
+            let cloud = fixture_cloud(move |path, _| {
+                if path.starts_with("/home/rpc/") {
+                    sent.fetch_add(1,Ordering::Relaxed);
+                    return Ok(json!({}));
+                }
+                Err(AppError::cloud_rejected(-5))
+            });
+            let reading = Reading { privacy: PrivacyState::Allowed, prior: None, snapshot: power::snapshot(&panel, false, true) };
+            let gate = Arc::new(PrivacyGate::default());
+            let _ = open_live(&cloud,&home,&device,&panel,None,&reading,
+                PlaybackIntent{manual:true,single_wake},gate.clone(),gate.revision().unwrap(),||true).await;
+            assert_eq!(count.load(Ordering::Relaxed),u64::from(single_wake && !shared));
+        }
     }
     #[test]
     fn doorbell_three_wakes_the_video_host_not_only_the_wifi_controller() {

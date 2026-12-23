@@ -165,6 +165,10 @@ impl PrivacyGate {
     }
 }
 
+fn unknown_privacy() -> AppError {
+    super::at_stage(AppError::new("cameraPrivacyUnknown", "无法确认摄像机隐私状态，请稍后重试。", true), CameraStage::Power)
+}
+
 fn blocked() -> AppError {
     AppError::new("cameraOff", "摄像机休眠中", false)
 }
@@ -305,6 +309,12 @@ pub(crate) async fn inspect_for_playback(
     let mut retried = false;
     if online {
         let signals = bindings(panel);
+        let strict = matches!(panel.model.as_str(), "chuangmi.camera.v6" | "madv.cateye.mi3iot" | "isa.camera.isc5");
+        // A write-only switch, a doorbell operating state or an LED does not grant playback.
+        if signals.is_empty() && strict {
+            return Err(unknown_privacy());
+        }
+        let has_privacy_switch = signals.iter().any(|s| s.property.name != "on");
         if !signals.is_empty() {
             privacy = PrivacyState::Allowed;
         }
@@ -356,9 +366,9 @@ pub(crate) async fn inspect_for_playback(
                 }
                 Err(error) if is_unknown_read(&error) || unavailable_power(&error) => {
                     privacy = PrivacyState::Unknown;
-                    if panel.model == "isa.camera.isc5" {
-                        // The new retry does not grant manual access with unknown privacy.
-                        return Err(AppError::new("cameraPrivacyUnknown", "无法确认摄像机隐私状态，请稍后重试。", true));
+                    if strict || property.name != "on"
+                        || (panel.model == "xiaomi.camera.093ac1" && !has_privacy_switch && intent.manual) {
+                        return Err(unknown_privacy());
                     }
                     prior.get_or_insert(error);
                 }
@@ -440,6 +450,22 @@ mod tests {
                 ],"actions":[]
             }]
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn write_only_switch_led_and_work_status_never_authorize_live_video() {
+        for model in ["chuangmi.camera.v6", "madv.cateye.mi3iot"] {
+            let mut p = panel();
+            p.model = model.into();
+            let props = &mut p.services[0].properties;
+            props[0].access = vec!["write".into()];
+            props[1].name = if model.ends_with("v6") { "indicator-light" } else { "status" }.into();
+            props[1].value = Some(json!(true));
+            props[1].code = Some(0);
+            let cloud = fixture_cloud(|_,_| panic!("unrelated property read"));
+            let result = inspect_for_playback(&cloud,&p,false,true,PlaybackIntent{manual:true,single_wake:true}).await;
+            assert_eq!(result.err().unwrap().kind,"cameraPrivacyUnknown");
+        }
     }
 
     #[tokio::test]
