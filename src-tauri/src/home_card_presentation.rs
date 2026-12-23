@@ -205,7 +205,7 @@ fn compile(config: &ConfigBundle, device: &Device, panel: &DevicePanel) -> Optio
     let category = urn_name(urn)?;
     if device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
         || device.hidden_on_home && !device.split_display_available
-        || category=="kettle" || device.model=="njcuk.enstor.ap01"
+        || category=="kettle" || matches!(device.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p"|crate::switch_mode::GIOT)
         || (!crate::capabilities::climate_partner(&device.model,Some(urn)) &&
         (category_entry(config, category).is_some_and(|entry| contains_urn(&entry["disable_type"], urn))
         || config.profiles.as_array().into_iter().flatten()

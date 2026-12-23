@@ -203,7 +203,10 @@ pub(crate) fn auxiliary_heat(panel: &DevicePanel) -> Option<&Property> {
 
 pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
-    if panel.model=="njcuk.enstor.ap01" { return false; }
+    if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p") { return false; }
+    if panel.model==crate::switch_mode::GIOT {
+        return (siid,piid)==(2,1) && crate::switch_mode::giot_fields(panel).is_some();
+    }
     if panel.model=="xiaomi.airc.h09r00" && (siid,piid)==(2,9) {
         return auxiliary_heat(panel).is_some();
     }
@@ -234,7 +237,7 @@ pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool
 
 pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
-    if panel.model=="njcuk.enstor.ap01" || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
+    if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p"|crate::switch_mode::GIOT) || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
     if caps.category.as_deref()==Some("kettle") { return !caps.read_only && (crate::kettle::cancellation(panel,_siid,_aiid) || crate::kettle::can_start(panel,_siid,_aiid)); }
     !caps.read_only
         && !matches!(

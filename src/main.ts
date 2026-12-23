@@ -123,6 +123,7 @@ import {visibleSceneShortcuts,addSceneShortcuts,removeSceneShortcuts,type SceneS
 import {sceneShortcutPicker,updateSceneShortcutPicker} from './ui/scene-shortcut-picker';
 import type { DirectCommand, AppError, Device, DeviceContext, DevicePanel, Home, HomeSnapshot, Json, Property, QrView, Service, SessionView, SensorHistory } from './types';
 
+import {isBreaker,breakerPage} from './ui/breaker';
 import {chargingStationPage,isChargingStation} from './ui/charging-station';
 import { button, element, emptyState } from './ui/dom';
 import {enter,leave} from './ui/motion';
@@ -3541,7 +3542,7 @@ export class App {
       if(isSessionError(failure))return;
       const device=this.currentDevice();
       // A failed refresh invalidates the station's live watts until the next successful read.
-      if(!device||!isChargingStation(device,this.panel)){
+      if(!device||!isChargingStation(device,this.panel)&&!isBreaker(device,this.panel)){
         if(automatic||stateOnly&&(!device||applianceDetailCategory(device,this.panel)!=='water-purifier'))return;
       }else if(automatic&&this.panelError)return;
       this.panelError=failure;this.render(true);
@@ -3688,6 +3689,8 @@ export class App {
     if(this.openingDevice)return deviceOpeningStage(washer?.name??'设备',()=>this.closePanel());
     const panel=washer?matchingPanel(washer,this.panel):undefined;
     const appliance=washer&&applianceDetailCategory(washer,panel);
+    if(washer&&isBreaker(washer,panel))
+      return this.withUiResourceMetadata(breakerPage(washer,this.panelIsCached||this.panelError?undefined:panel,()=>this.closePanel()));
     if(washer&&isChargingStation(washer,panel))
       return this.withUiResourceMetadata(chargingStationPage(washer,this.panelIsCached||this.panelError?undefined:panel,()=>this.closePanel()));
     if(washer&&unavailableApplianceDetail(appliance,washer.model))

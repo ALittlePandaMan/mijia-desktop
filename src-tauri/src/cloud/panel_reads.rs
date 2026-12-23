@@ -80,6 +80,22 @@ fn rank(service: &str, name: &str) -> Option<u8> {
 /// existing schema so dedicated or generic settings keep their read bindings.
 pub(crate) fn display_params(panel: &DevicePanel) -> Vec<Value> {
     let params = crate::router::display_read_params(panel, spec::read_params(panel));
+    if panel.model=="fiser.valve.bhq2p" {
+        if panel.spec_type.as_deref()!=Some("urn:miot-spec-v2:device:electronic-valve:0000A0A7:fiser-bhq2p:1")
+            || panel.route_did.is_some() {return vec![];}
+        return params.into_iter().filter(|row|key(row).is_some_and(|address|
+            binding(panel,address).is_some_and(|(s,p)|matches!((address,s,p.name.as_str(),p.format.as_str(),p.unit.as_deref()),
+                ((2,1),"electronic-valve","valve-switch","bool",None)
+                | ((3,1),"power-consumption","power-consumption","float",Some("kWh"))
+                | ((3,2),"power-consumption","electric-current","float",Some("A"))
+                | ((3,3),"power-consumption","electric-power","int32",Some("watt"))
+                | ((5,9),"custom","temperature","float",Some("celsius"))
+                | ((5,36),"custom","humidity","uint8",Some("percentage"))
+                | ((5,47),"custom","alert","uint8",None))))).collect();
+    }
+    if panel.model==crate::switch_mode::GIOT {
+        return params.into_iter().filter(|p|matches!(key(p),Some((2,1|5)|(3,1)|(5,1|2)))).collect();
+    }
     if crate::capabilities::auxiliary_heat(panel).is_some() ||
         crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
         return detail_fields(panel,params,true);
@@ -595,6 +611,16 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    #[test]
+    fn breaker_requests_only_verified_readings() {
+        let raw:Value=serde_json::from_str(include_str!("../fixtures/fiser.valve.bhq2p.json")).unwrap();
+        let d=serde_json::from_value(json!({"did":"fixture","name":"AC","model":"fiser.valve.bhq2p","online":true,"specType":raw["type"],"roomId":"","roomName":""})).unwrap();
+        let panel=spec::parse_panel(&d,&raw).unwrap();
+        let fields=display_params(&panel);
+        assert_eq!(fields.len(),7,"{fields:?}");
+        assert!(!fields.iter().any(|p|p["siid"]==4));
+    }
 
     #[tokio::test]
     async fn ktbl02lm_missing_power_does_not_hide_mode_temperature_fan_or_swing() {

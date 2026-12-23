@@ -3454,11 +3454,13 @@ impl AppState {
             // Fresh mode preflight also protects direct commands and non-panel
             // callers. Cached/last-reported mode never authorizes a write.
             let mode = crate::switch_mode::property(&schema, siid).unwrap();
-            let rows = cloud
-                .read(vec![
-                    serde_json::json!({"did":schema.control_did(),"siid":siid,"piid":mode.piid}),
-                ])
-                .await?;
+            let guards=crate::switch_mode::giot_fields(&schema).map(Vec::from).unwrap_or_else(||vec![mode]);
+            let rows=Box::pin(cloud.read(guards.iter().map(|p|
+                serde_json::json!({"did":schema.control_did(),"siid":p.siid,"piid":p.piid})).collect())).await?;
+            if guards.iter().any(|p|rows.iter().filter(|row|id(&row["did"])==schema.control_did()
+                && row["siid"]==p.siid && row["piid"]==p.piid).count()!=1){
+                return Err(AppError::new("switchModeUnavailable","",true));
+            }
             let mut current = schema.clone();
             spec::apply_reads(&mut current, &rows);
             crate::switch_mode::validate(&current, siid)?;
