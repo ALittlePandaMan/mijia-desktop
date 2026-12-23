@@ -188,7 +188,7 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
     }:undefined,
    });
    if(!current()){detachSurface(video,next);return;}
-   soft=next;enter('software');setDecoderWaiting(false);
+   soft=next;soft.setPresentationHidden(hidden);enter('software');setDecoderWaiting(false);
    if(!current())return;
    const pending=live?gop.take():{packets:replayCache,needsKeyframe:false};
    clearInput();needsKeyframe=pending.needsKeyframe;
@@ -281,7 +281,7 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
  };
  const setPresentationHidden=(value:boolean)=>{
   if(hidden===value)return;
-  hidden=value;
+  hidden=value;soft?.setPresentationHidden(value);
   if(hidden)stopWatching();else{watch();arm();}
  };
  const pause=()=>{if(!closed){wantsPlayback=false;++playSerial;mediaView(video).pause();}};

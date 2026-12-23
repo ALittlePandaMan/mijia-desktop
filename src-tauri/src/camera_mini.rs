@@ -107,6 +107,7 @@ struct View {
     state: AppState,
     alive: Arc<AtomicBool>,
     ready: AtomicBool,
+    media_progress: AtomicBool,
     ack: Mutex<Option<oneshot::Sender<()>>>,
     session: Mutex<String>,
     lens_id: u8,
@@ -333,6 +334,7 @@ pub async fn open_camera_mini(
         recording: false.into(),
         talking: false.into(),
         ready: false.into(),
+        media_progress: false.into(),
     });
     {
         let mut all = registry().lock().unwrap();
@@ -347,7 +349,12 @@ pub async fn open_camera_mini(
         build(app, &v, &p).await?;
         // Serialize timeout with the ready transaction. A frame arriving on
         // the deadline must never demote detail and then destroy its new owner.
-        let _ = tokio::time::timeout(Duration::from_secs(15), rx).await;
+        let mut rx = rx;
+        let started = tokio::time::Instant::now();
+        if tokio::time::timeout_at(started + Duration::from_secs(15), &mut rx).await.is_err()
+            && v.media_progress.load(Acquire) && v.alive.load(Acquire) && !v.closing.load(Acquire) {
+            let _ = tokio::time::timeout_at(started + Duration::from_secs(35), rx).await;
+        }
         let mut ack = v.ack.lock().unwrap();
         if !v.ready.load(Acquire) || !v.alive.load(Acquire) {
             ack.take();
@@ -397,6 +404,21 @@ pub async fn camera_mini_info(window: WebviewWindow) -> Result<Value> {
     "pinned":v.pinned.load(Acquire),"ready":v.ready.load(Acquire)}),
     )
 }
+fn preview_progress(event: &Event, lens: u8) -> bool {
+    event.state == "media" && event.lens_id.unwrap_or(0) == lens && event.keyframe == Some(true)
+        && event.data.as_ref().is_some_and(|bytes| !bytes.is_empty())
+}
+
+#[test]
+fn extend_handoff_only_on_a_selected_video_keyframe() {
+    let mut event = Event::state("media");
+    assert!(!preview_progress(&event,0));
+    event.data=Some("fixture".into());
+    event.keyframe=Some(true);
+    assert!(!preview_progress(&event,1));
+    assert!(preview_progress(&event,0));
+}
+
 fn recording_ended(error: &AppError) -> bool {
     matches!(
         error.kind.as_str(),
@@ -419,6 +441,7 @@ pub async fn camera_mini_read(window: WebviewWindow, session_id: String) -> Resu
         )
         .await?;
     for event in &events {
+        if preview_progress(event, v.lens_id) { v.media_progress.store(true, Release); }
         if matches!(event.state, "error" | "stopped") && event.lens_id.is_none() {
             v.recording.store(false, Release);
             v.talking.store(false, Release);

@@ -14,7 +14,9 @@ function mock(){
  addEventListener('error',e=>fixtureErrors.push(e.message));
  addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
  const bridge=new EventTarget();
- bridge.releaseBuffer=()=>{};
+ window.acks=0;
+ const released=new WeakSet();
+ bridge.releaseBuffer=b=>{if(released.has(b))fixtureErrors.push('duplicate release');released.add(b);};
  window.chrome??={};window.chrome.webview=bridge;
  window.isTauri=true;window.__MIJIA_CAMERA_FORCE_SOFTWARE__=true;
  window.dragPoints=[];window.actions=[];window.q=s=>document.querySelector(s);
@@ -51,7 +53,7 @@ function mock(){
   }
   if(cmd==='camera_mini_shot'){actions.push('shot');return null;}
   if(cmd==='camera_decode_open'){leases.set(args.id,{seq:0,ack:0});return;}
-  if(cmd==='camera_decode_ack'){const l=leases.get(args.id);if(l)l.ack=args.sequence;return;}
+  if(cmd==='camera_decode_ack'){const l=leases.get(args.id);if(l){if(l.ack+1!==args.sequence)fixtureErrors.push('duplicate ACK');l.ack=args.sequence;acks++;}return;}
   if(cmd==='camera_decode_close'){leases.delete(args.id);return;}
   if(cmd==='camera_decode_feed'||cmd==='camera_decode_viewport')return;
   fixtureErrors.push(cmd);throw Error(cmd);
@@ -78,6 +80,13 @@ try{
  await until(client,"!!document.querySelector('.mini-top')||window.fixtureErrors?.length||window.actions?.includes('close')");
  await until(client,"window.actions?.includes('ready')||window.fixtureErrors?.length",60);
  await delay(280);
+ await client.evaluate("window.originalRAF=requestAnimationFrame;window.before=acks;window.requestAnimationFrame=()=>-1");
+ await delay(970);
+ await check('occluded live video releases frames without rAF',"acks>=before+2");
+ await client.evaluate("window.before=acks;Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))");
+ await delay(440);
+ await check('hidden live buffers are acknowledged once without waiting for paint',"acks>=before+3&&!fixtureErrors.length");
+ await client.evaluate("delete document.hidden;window.requestAnimationFrame=originalRAF;document.dispatchEvent(new Event('visibilitychange'))");
  await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
  const touch=async(type,...xs)=>{
   await client.call('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:xs.map((x,i)=>({id:i+1,x,y:78}))});

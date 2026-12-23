@@ -1541,6 +1541,45 @@ mod tests {
         )
     }
     #[test]
+    fn hidden_preview_preserves_original_audio_video_and_sample_tables() {
+        fn capture(hidden: bool) -> Vec<u8> {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = RecordSettings {
+                path: dir.path().join("camera.mp4"), home:"home".into(), generation:1,
+                did:"fixture".into(), exports:Arc::new(saved_media::Exports::default()),
+            };
+            let recorder=mp4::Recorder::new(&settings.path,640,360).unwrap();
+            let (_,rx)=std::sync::mpsc::sync_channel(1);
+            let (events,_)=super::super::queue::channel();
+            let mut control=Control::new(rx,"chuangmi.camera.81ac1".into());
+            control.recording=Some((super::super::record_writer::Writer::start(recorder).unwrap(),settings,0));
+            let mut mux=super::super::ts::Mux::default();
+            for i in 0..130u64 {
+                let key=i%10==0;
+                let delta=[0,0,1,0x41,(i+1) as u8];
+                let video:&[u8]=if key { &[0,0,1,0x67,0x42,0,0x1e,1,0,0,1,0x68,1,0,0,1,0x65,2] } else { &delta };
+                let ts=1000+i*100;
+                control.media(4,ts,0,video,&events).unwrap();
+                control.media(1026,ts+20,0,&[i as u8;800],&events).unwrap();
+                if hidden && (5..125).contains(&i) { continue; }
+                mux.video(4,ts,video,key).unwrap();
+            }
+            let file=control.finish_recording().unwrap().unwrap();
+            std::fs::read(dir.path().join(file.file_name)).unwrap()
+        }
+        let visible=capture(false);
+        let hidden=capture(true);
+        // Compare the complete container including offsets, times, payload and sync tables.
+        assert!(visible == hidden);
+        let sizes:Vec<_>=hidden.windows(16).filter(|b| &b[..4]==b"stsz")
+            .map(|b|u32::from_be_bytes(b[12..16].try_into().unwrap())).collect();
+        assert_eq!(sizes,vec![130,130*800]);
+        assert!(hidden.windows(4).any(|b|b==b"stss"));
+        assert!(hidden.windows(4).any(|b|b==[0,2,0x41,130]));
+        assert!(hidden.windows(800).any(|b|b==[129;800]));
+    }
+
+    #[test]
     fn original_audio_survives_muted_replay_preroll_and_recording() {
         let video = [
             0, 0, 1, 0x67, 0x42, 0, 0x1e, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2,

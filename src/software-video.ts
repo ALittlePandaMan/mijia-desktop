@@ -124,6 +124,23 @@ class Renderer{
 export class CompatVideo implements SoftwareSurface{
  private renderer:Renderer;private disposed=false;private failed=false;private chain=Promise.resolve();private queued=0;private count=0;private stamp=0;private needsKeyframe=false;
  private pausedValue=true;private rate=1;private base=0;private started=0;private sourceWidth=0;private sourceHeight=0;private pending?:{frame:Frame;buffer:ArrayBuffer;sequence:number};private animation?:number;private context?:AudioContext;private audio=new Set<AudioBufferSourceNode>();private complete=false;
+ private releaseTimer?:ReturnType<typeof setTimeout>;
+ private presentationHidden=false;
+ private get realtime(){return this.options.format==='mpegts'&&!this.options.replay;}
+ private visibilityChanged=()=>{if(this.realtime&&(this.presentationHidden||document.hidden))this.discardPreview();};
+ setPresentationHidden(hidden:boolean){this.presentationHidden=hidden;this.visibilityChanged();}
+ private release(buffer:ArrayBuffer,sequence:number){
+  try{bridge()?.releaseBuffer(buffer);}
+  finally{if(!this.disposed)void invoke('camera_decode_ack',{id:this.id,sequence}).catch(()=>this.fail('decodeClosed'));}
+ }
+ private discardPreview(){
+  const pending=this.pending;
+  if(!pending||pending.frame.kind!==1)return;
+  this.pending=undefined;
+  if(this.animation!==undefined)cancelAnimationFrame(this.animation);
+  this.animation=undefined;clearTimeout(this.releaseTimer);
+  this.release(pending.buffer,pending.sequence);
+ }
  private renderTimer?:ReturnType<typeof setTimeout>;
  private viewportObserver?:ResizeObserver;private dpi?:MediaQueryList;private viewportTimer?:ReturnType<typeof setTimeout>;
  private viewportWriting=false;private viewportDirty=false;private viewportSent='';
@@ -133,6 +150,7 @@ export class CompatVideo implements SoftwareSurface{
   try{this.renderer=new Renderer(canvas);}
   catch(error){canvas.remove();throw error;}
   this.canvas.setAttribute('role','img');this.canvas.setAttribute('aria-label',video.getAttribute('aria-label')??'摄像机画面');this.rate=video.playbackRate;this.pausedValue=!video.autoplay;this.video.style.visibility='hidden';this.video.dataset.decoder='software';this.base=options.offset??0;
+  if(this.realtime)document.addEventListener('visibilitychange',this.visibilityChanged);
  }
  static async open(video:HTMLVideoElement,options:Options):Promise<CompatVideo>{
   options.signal?.throwIfAborted();
@@ -268,20 +286,27 @@ export class CompatVideo implements SoftwareSurface{
   if(frame.bytes!==buffer.byteLength||!Number.isFinite(frame.pts)||frame.bytes>3840*2160*4){bridge()?.releaseBuffer(buffer);this.fail('decodeProtocol');return;}
   if(this.pending){bridge()?.releaseBuffer(buffer);this.fail('decodeBackpressure');return;}
   if(frame.kind===1&&!this.count)this.progress('frame');
-  this.pending={frame,buffer,sequence};this.schedule();
+  const pending=this.pending={frame,buffer,sequence};
+  if(this.realtime&&frame.kind===1){
+   if(this.presentationHidden||document.hidden){this.discardPreview();return;}
+   // WebView may suppress rAF even when its document still reports visible.
+   this.releaseTimer=setTimeout(()=>{if(this.pending===pending)this.discardPreview();},350);
+  }
+  this.schedule();
  }
  private schedule(delay=0):void{
   if(this.disposed||!this.pending)return;
   clearTimeout(this.renderTimer);this.renderTimer=undefined;
   if(delay>32){this.renderTimer=setTimeout(()=>this.schedule(),delay-16);return;}
-  if(this.animation===undefined)this.animation=requestAnimationFrame(()=>{this.animation=undefined;this.render();});
+  const pending=this.pending;
+  if(this.animation===undefined)this.animation=requestAnimationFrame(()=>{if(this.pending!==pending)return;this.animation=undefined;this.render();});
  }
  private render():void{
   const pending=this.pending;if(!pending||this.disposed)return;const {frame,buffer,sequence}=pending;
   const paced=this.options.replay||this.options.format==='mp4';
   if(paced&&this.count&&this.pausedValue)return;
   if(paced&&this.count&&frame.pts>this.clockTime+.025){this.schedule((frame.pts-this.clockTime)*1000/this.rate);return;}
-  this.pending=undefined;
+  this.pending=undefined;clearTimeout(this.releaseTimer);
   try{
    if(frame.kind===1){if(frame.width<1||frame.height<1||frame.width*frame.height*4!==frame.bytes)throw Error();this.renderer.draw(frame,buffer);this.stamp=frame.pts;this.sourceWidth=frame.sourceWidth;this.sourceHeight=frame.sourceHeight;
     if(++this.count===1){
@@ -295,7 +320,7 @@ export class CompatVideo implements SoftwareSurface{
    }else if(frame.kind===2)this.sound(frame,buffer);
    else if(frame.kind===4){this.complete=true;this.pausedValue=true;this.base=frame.pts;this.video.dispatchEvent(new Event('ended'));}
   }catch{this.fail('decodeRender');}
-  finally{bridge()?.releaseBuffer(buffer);if(!this.disposed)void invoke('camera_decode_ack',{id:this.id,sequence}).catch(()=>this.fail('decodeClosed'));}
+  finally{this.release(buffer,sequence);}
  }
  private sound(frame:Frame,buffer:ArrayBuffer):void{
   if(this.muted||this.rate!==1||this.pausedValue||frame.rate!==48000||buffer.byteLength%8)return;
@@ -307,7 +332,7 @@ export class CompatVideo implements SoftwareSurface{
  }
  private stopAudio():void{for(const source of this.audio){try{source.stop();}catch{/* Already ended. */}source.disconnect();}this.audio.clear();}
  fail(kind:string):void{if(this.disposed||this.failed)return;this.failed=true;try{this.options.error(kind==='staleContext'?'视频会话已关闭。':'视频暂时无法解码，请重试。',kind);}finally{detachSurface(this.video,this);}}
- dispose():void{if(this.disposed)return;this.disposed=true;this.viewportObserver?.disconnect();this.dpi?.removeEventListener('change',this.dpiChanged);document.removeEventListener('fullscreenchange',this.queueViewport);window.removeEventListener('resize',this.queueViewport);clearTimeout(this.viewportTimer);clearTimeout(this.renderTimer);
+ dispose():void{if(this.disposed)return;this.disposed=true;clearTimeout(this.releaseTimer);document.removeEventListener('visibilitychange',this.visibilityChanged);this.viewportObserver?.disconnect();this.dpi?.removeEventListener('change',this.dpiChanged);document.removeEventListener('fullscreenchange',this.queueViewport);window.removeEventListener('resize',this.queueViewport);clearTimeout(this.viewportTimer);clearTimeout(this.renderTimer);
   if(this.animation!==undefined)cancelAnimationFrame(this.animation);if(this.pending){bridge()?.releaseBuffer(this.pending.buffer);this.pending=undefined;}this.stopAudio();void this.context?.close();this.context=undefined;this.renderer.dispose();this.video.style.visibility='';delete this.video.dataset.decoder;active.delete(this.id);this.closing=closeDecoder(this.id);
  }
 }
