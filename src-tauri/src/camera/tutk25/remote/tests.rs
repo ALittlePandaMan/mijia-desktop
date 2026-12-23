@@ -317,6 +317,34 @@ fn relay_ignores_short_or_unmatched_replies_and_rejects_other_dialects() {
 }
 
 #[test]
+fn same_subnet_relay_session_needs_matching_sid_not_just_uid() {
+    let node=socket();
+    let addr=node.local_addr().unwrap();
+    let server=std::thread::spawn(move || {
+        let (_,peer)=receive(&node);
+        node.send_to(&exchange_wire(&result_packet(0),false),peer).unwrap();
+        let (req,peer)=receive(&node);
+        assert_eq!(&req[8..11], &[9,2,0x24]);
+        let mut wrong=allocated();
+        wrong[72]^=1;
+        for b in [wrong,result_packet(-7)] {
+            node.send_to(&exchange_wire(&b,false),peer).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1900));
+    });
+    let attempt=Attempt{uid:UID,sid:SID,stop:&AtomicBool::new(false)};
+    let mut net=CameraNetworkEvidence::tutk();
+    net.phase=CameraTransportPhase::Punch;
+    net.same_subnet=Some(true);
+    let e=attempt.relay(&socket(),addr,&mut net).err().unwrap();
+    assert_eq!(e.kind,"videoTutkRemoteUnavailable");
+    assert_eq!(net.relay_status,Some("pending"));
+    assert!(matches!(net.direct_phase,Some(CameraTransportPhase::Punch)));
+    assert_eq!(net.remote_probe.unwrap().matching_replies,2);
+    server.join().unwrap();
+}
+
+#[test]
 fn relay_denial_is_final_and_never_becomes_a_cloud_retry() {
     let node = socket();
     let addr = node.local_addr().unwrap();
