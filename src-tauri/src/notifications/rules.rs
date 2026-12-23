@@ -30,7 +30,7 @@ struct Memory {
     gas: Option<Gas>,
     low: Option<bool>,
     high: Option<bool>,
-    last_camera_alert: Option<u64>,
+    last_detection: Option<u64>,
     state_alert: Option<u64>,
     property_alert: Option<u64>,
     coarse_event: Option<(u64, bool, String)>,
@@ -274,10 +274,17 @@ impl Engine {
                 }
                 String::new()
             }
-            Kind::Camera => {
+            Kind::Camera | Kind::Completion => {
+                // Several vacuum firmwares publish completion, sweep and mop
+                // as separate events in one burst, without a common task id.
+                let interval = if s.kind == Kind::Completion {
+                    5000
+                } else {
+                    60_000
+                };
                 m.stamp = msg.time;
-                if m.last_camera_alert
-                    .is_some_and(|v| now.saturating_sub(v) < 60_000)
+                if m.last_detection
+                    .is_some_and(|v| now.saturating_sub(v) < interval)
                 {
                     return None;
                 }
@@ -291,8 +298,8 @@ impl Engine {
         }
         if matches!(s.kind, Kind::State(..) | Kind::Gas(_)) {
             m.state_alert = Some(msg.time);
-        } else if matches!(s.kind, Kind::Camera) {
-            m.last_camera_alert = Some(now);
+        } else if matches!(s.kind, Kind::Camera | Kind::Completion) {
+            m.last_detection = Some(now);
         }
         Some(format!("{}{}", label, extra))
     }

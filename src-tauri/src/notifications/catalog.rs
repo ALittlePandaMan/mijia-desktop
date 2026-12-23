@@ -1,7 +1,11 @@
 //! Compile only explicit notify properties and verified MIoT events. The audit
 //! invokes this exact compiler. Display names never grant capabilities.
+mod alerts;
 mod camera;
+mod faults;
 mod labels;
+mod profiles;
+mod vendor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -24,14 +28,15 @@ pub struct Signal {
     /// Paired instantaneous event or equivalent event in the same service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_iid: Option<u32>,
-    /// Verified camera event routes, rebuilt from the spec, never from IPC.
+    /// Verified event routes, rebuilt from the spec, never from IPC.
     #[serde(skip)]
-    pub camera_routes: Vec<camera::Route>,
+    pub event_routes: Vec<camera::Route>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Event,
     Camera,
+    Completion,
     Lock(u32, Vec<i64>),
     Fault(u32, Vec<i64>),
     Gas(GasCodes),
@@ -49,7 +54,7 @@ impl Signal {
     pub fn event(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Event | Kind::Camera | Kind::Lock(..) | Kind::Fault(..)
+            Kind::Event | Kind::Camera | Kind::Completion | Kind::Lock(..) | Kind::Fault(..)
         )
     }
 }
@@ -314,6 +319,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
     };
     let health = health_device(category);
     let mut signals = BTreeMap::new();
+    let mut extra = vec![];
     let mut dupe = false;
     let mut services = BTreeMap::new();
     for service in list(raw, "services") {
@@ -321,9 +327,6 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             continue;
         };
         let standard = urn(service, "service");
-        if standard.is_none() && category != "camera" {
-            continue;
-        }
         if services.insert(siid, service).is_some() {
             return vec![];
         }
@@ -344,7 +347,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                        low: Option<f64>| {
             let source = match kind {
                 Kind::Camera => "miot-camera-event",
-                Kind::Event | Kind::Lock(..) | Kind::Fault(..) => "miot-event",
+                Kind::Event | Kind::Completion | Kind::Lock(..) | Kind::Fault(..) => "miot-event",
                 _ => "miot-property",
             };
             let id = format!("{siid}.{i}.{key}");
@@ -364,7 +367,7 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                         kind,
                         readable: false,
                         event_iid: None,
-                        camera_routes: vec![],
+                        event_routes: vec![],
                     },
                 )
                 .is_some()
@@ -377,6 +380,12 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                 continue;
             }
             let format = p["format"].as_str().unwrap_or("");
+            if n == "fault" && vendor::unique(service, "properties", i).is_some() {
+                for (key, label, kind) in faults::states(category, service, s, p) {
+                    add(i, &format!("fault.{key}"), label, kind, "", None, None);
+                }
+                continue;
+            }
             let boolean = format == "bool";
             if !boolean
                 && !matches!(
@@ -583,6 +592,33 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             let (Some(n), Some(i)) = (urn(e, "event"), iid(e)) else {
                 continue;
             };
+            if !alerts::supported(model, typ, s, siid, i, e)
+                || vendor::unique(service, "events", i).is_none()
+            {
+                continue;
+            }
+            if (s, n) == ("ai-detection", "event-detected") && category == "camera" {
+                extra.extend(alerts::detections(service, e));
+                continue;
+            }
+            if let Some((label, kind)) = alerts::standard(category, service, s, e, n) {
+                add(i, "event", label, kind, "", None, None);
+                continue;
+            }
+            if s == "ai-detection"
+                && matches!(n, "louder-sound" | "abnormal-sound")
+                && (!standard_code(service, "000078C8")
+                    || !standard_code(
+                        e,
+                        if n == "louder-sound" {
+                            "0000506D"
+                        } else {
+                            "000050E2"
+                        },
+                    ))
+            {
+                continue;
+            }
             if (s, n) == ("lock", "lock-event") {
                 for p in list(service, "properties") {
                     if urn(p, "property") != Some("lock-action")
@@ -699,6 +735,29 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
         return vec![];
     }
     let mut values: Vec<_> = signals.into_values().collect();
+    values.extend(extra);
+    // These two feeders publish the same completion on the old and new
+    // event paths with identical arguments. Keep one choice and both topics.
+    if matches!(model, "xiaomi.feeder.iv2001" | "xiaomi.feeder.pi2001")
+        && category == "pet-feeder"
+        && values
+            .iter()
+            .filter(|s| s.siid == 2 && matches!(s.iid, 3 | 5) && s.label == "出粮完成")
+            .count()
+            == 2
+    {
+        values.retain(|s| s.id != "2.5.event");
+        if let Some(first) = values.iter_mut().find(|s| s.id == "2.3.event") {
+            first.kind = Kind::Completion;
+            first.event_routes = [3, 5]
+                .map(|eiid| camera::Route {
+                    siid: 2,
+                    eiid,
+                    filter: None,
+                })
+                .into();
+        }
+    }
     // Preserve the saved property id. Only merge a unique state/event pair
     // in the same service, never across physical channels.
     let mut merged = std::collections::HashSet::new();
@@ -743,6 +802,9 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
     }
     if category == "camera" {
         camera::extend(model, typ, &services, channel, &mut values);
+    }
+    if !health {
+        vendor::extend(model, typ, &services, channel, &mut values);
     }
     labels::apply(model, typ, &services, &mut values);
     values

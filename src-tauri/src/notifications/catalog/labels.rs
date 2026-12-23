@@ -194,6 +194,11 @@ fn name(model: &str, typ: &str, service: &Value, signal: &Signal) -> Option<Stri
         return Some(format!("{part}余量"));
     }
     let prefix = match (kind, note, description) {
+        ("airer", _, _) if signal.id.contains(".fault.") => match text(prop()?, "comment") {
+            "杆1故障" => "晾杆1",
+            "杆2故障" => "晾杆2",
+            _ => return None,
+        },
         (
             "battery",
             "猫眼电池" | "锂电池" | "干电池" | "充电电池" | "副锂电池" | "上电池" | "下电池"
@@ -218,8 +223,8 @@ fn name(model: &str, typ: &str, service: &Value, signal: &Signal) -> Option<Stri
         ("detergent-management", "洗碗液管理" | "洗碗液暂代", _) => {
             return Some("洗碗液不足".into())
         }
-        ("ai-detection", "球机-仅双摄适用", _) => "球机",
-        ("ai-detection", "枪机-仅双摄适用", _) => "枪机",
+        ("ai-detection" | "virtual-fence" | "fire-smoke", "球机-仅双摄适用", _) => "球机",
+        ("ai-detection" | "virtual-fence" | "fire-smoke", "枪机-仅双摄适用", _) => "枪机",
         ("video-doorbell", _, _) if label == "有人按响门铃" => {
             return Some("有人按响可视门铃".into())
         }
@@ -250,6 +255,11 @@ fn name(model: &str, typ: &str, service: &Value, signal: &Signal) -> Option<Stri
             "室外"
         }
         _ => return None,
+    };
+    let label = if kind == "airer" {
+        label.trim_start_matches("晾衣架")
+    } else {
+        label
     };
     Some(format!("{prefix}{label}"))
 }

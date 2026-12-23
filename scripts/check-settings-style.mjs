@@ -119,9 +119,9 @@ try{
  await until(client,"!!document.querySelector('[data-focus-key=notice-y2]')");
  await field('notice-search','Y2');
  await click('notice-y2');
- await check('Y2 shows just its two camera alerts, both opt-in',`(()=>{
+ await check('Y2 shows verified motion and fence events only, all opt-in',`(()=>{
   const rows=[...document.querySelectorAll('.notice-event')];
-  return rows.length===2&&['画面移动','检测到人形'].every((label,i)=>
+  return rows.length===6&&['画面移动','检测到人形','有人进入围栏','有人离开围栏','有人穿越围栏','检测到越界'].every((label,i)=>
    rows[i].textContent===label&&rows[i].querySelector('[aria-checked=false]')&&!rows[i].querySelector('input'));
  })()`);
  await click('notice-y2-7.2.event');
@@ -130,7 +130,15 @@ try{
   const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
   return p.rules.length===3&&p.rules.some(r=>r.home==='h2'&&r.device==='y2'&&r.event==='7.2.event')&&p.rules.some(r=>r.home==='h0')&&p.rules.some(r=>r.home==='h1');
  })()`);
+ await click('notice-y2-8.3.alert');
+ await until(client,stableNotice);
+ await check('Y2 fence crossing and person detection save independently',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===4&&['7.2.event','8.3.alert'].every(id=>p.rules.some(r=>r.home==='h2'&&r.device==='y2'&&r.event===id));
+ })()`);
  await image('notifications-y2');
+ await click('notice-y2-8.3.alert');
+ await until(client,stableNotice);
  await click('notice-y2-7.2.event');
  await until(client,stableNotice);
  await client.evaluate('settingsFixture.switchHome(4)');

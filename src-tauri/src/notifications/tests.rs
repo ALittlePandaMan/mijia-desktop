@@ -74,11 +74,20 @@ fn offline_public_matrix() {
             ),
             "xiaomi.vacuum.d103cn" => {
                 assert!(events.iter().any(|s| s.id == "18.1.limit"));
-                assert!(!events.iter().any(|s| s.siid == 4));
+                assert!(events.iter().any(|s| s.siid == 4
+                    && s.kind == Kind::Completion
+                    && s.event_routes.len() == 3));
             }
             "chuangmi.camera.046b02" => assert_eq!(
                 events.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
-                ["画面移动", "检测到人形"]
+                [
+                    "画面移动",
+                    "检测到人形",
+                    "有人进入围栏",
+                    "有人离开围栏",
+                    "有人穿越围栏",
+                    "检测到越界"
+                ]
             ),
             "chuangmi.camera.046d02" => assert_eq!(
                 events.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
@@ -107,11 +116,10 @@ fn offline_public_matrix() {
         43
     );
     assert_eq!((cameras.len(), camera_specs), (146, 214));
-    assert_eq!(eligible.len(), 4352);
-    assert_eq!(supported.len(), 18);
+    assert_eq!(eligible.len(), 4665);
+    assert_eq!(supported.len(), 23);
     for model in [
         "yeelink.light.light3",
-        "xiaomi.router.rd08",
         "xiaomi.curtain.acn009",
         "xiaomi.tv.mih1",
         "yeelink.switch.ylsw6",
@@ -120,6 +128,11 @@ fn offline_public_matrix() {
     }
     for model in [
         "xiaomi.ysj.gxj",
+        "qmi.plug.psv3",
+        "zimi.mosq.v2",
+        "adp.robot.ad",
+        "xiaomi.router.rn02",
+        "xiaomi.router.rd08",
         "linp.sensor_occupy.hb01",
         "madv.cateye.mi3iot",
         "chuangmi.camera.81ac1",
@@ -137,7 +150,7 @@ fn transition_filter_and_rearming() {
         unit: "°C".into(),
         range: Some([0., 100.]),
         event_iid: None,
-        camera_routes: vec![],
+        event_routes: vec![],
         low: None,
         high: None,
         siid: 2,
@@ -400,7 +413,7 @@ fn baseline_reconnect_and_history() {
         high: None,
         range: None,
         event_iid: None,
-        camera_routes: vec![],
+        event_routes: vec![],
     };
     for (i, (time, v, expected)) in [
         (1, false, false),

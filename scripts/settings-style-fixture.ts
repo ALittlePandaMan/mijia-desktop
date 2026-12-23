@@ -105,7 +105,10 @@ const invoke=async(command:string,args:any={})=>{
    if(!home)throw Error('unknown home');
    if(home.id==='h2')home.devices=[{
     id:'y2',name:'小白智能摄像机 云台版Y2',roomId:'r1',room:'宿舍',artwork:{model:'chuangmi.camera.046b02'},
-    signals:['画面移动','检测到人形'].map((label,i)=>({id:'7.'+(i+1)+'.event',label,unit:'',range:null,low:null,high:null}))
+    signals:[
+     ['7.1.event','画面移动'],['7.2.event','检测到人形'],['8.1.alert','有人进入围栏'],
+     ['8.2.alert','有人离开围栏'],['8.3.alert','有人穿越围栏'],['8.4.alert','检测到越界']
+    ].map(([id,label])=>({id,label,unit:'',range:null,low:null,high:null}))
    }];
    if(home.id==='h4')home.devices=[];
    home.devices.push({id:'lamp',name:'测试台灯',roomId:'r3',room:'书房',signals:[]});

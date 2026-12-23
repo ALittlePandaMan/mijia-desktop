@@ -212,14 +212,14 @@ fn add(
             .iter_mut()
             .find(|s| s.kind == Kind::Camera && s.siid == siid && s.iid == eiid && s.label == label)
         {
-            if s.camera_routes.is_empty() {
-                s.camera_routes.push(Route {
+            if s.event_routes.is_empty() {
+                s.event_routes.push(Route {
                     siid,
                     eiid,
                     filter: None,
                 });
             }
-            s.camera_routes.push(route);
+            s.event_routes.push(route);
             return;
         }
     }
@@ -236,7 +236,7 @@ fn add(
         kind: Kind::Camera,
         readable: false,
         event_iid: None,
-        camera_routes: vec![route],
+        event_routes: vec![route],
     });
 }
 
@@ -353,11 +353,14 @@ fn loock(service: &Value, version: u32, signals: &mut Vec<Signal>) {
             (
                 9,
                 "urn:loock-spec:property:motion:00000009:loock-c1k:1",
-                [
+                &[
                     (1, "Motion", MOTION, ".motion"),
                     (9, "Human", PERSON, ".person"),
                     (7, "Pet", PET, ".pet"),
-                ],
+                    (4, "Stranger", "检测到陌生人脸", ".stranger"),
+                    (5, "Knowface", "识别到熟人", ".known"),
+                    (6, "Fall", "检测到跌倒", ".fall"),
+                ][..],
             )
         } else {
             let Some(time) = unique(service, "properties", 10) else {
@@ -373,11 +376,15 @@ fn loock(service: &Value, version: u32, signals: &mut Vec<Signal>) {
             (
                 11,
                 "urn:loock-spec:property:event-type:0000000b:loock-c1k:2",
-                [
+                &[
                     (0, "ObjectMotion", MOTION, ".motion"),
                     (1, "PeopleMotion", PERSON, ".person"),
                     (3, "Pet", PET, ".pet"),
-                ],
+                    (2, "Face", "检测到人脸", ".face"),
+                    (7, "KnownFace", "识别到熟人", ".known"),
+                    (6, "HumanFall", "检测到跌倒", ".fall"),
+                    (5, "Fire", "检测到烟火", ".fire"),
+                ][..],
             )
         };
         let Some(p) = unique(service, "properties", piid) else {
@@ -386,7 +393,7 @@ fn loock(service: &Value, version: u32, signals: &mut Vec<Signal>) {
         if p["type"] != prop || p["format"] != "uint32" {
             continue;
         }
-        for (code, name, label, suffix) in variants {
+        for &(code, name, label, suffix) in variants {
             let mut options = list(p, "value-list")
                 .iter()
                 .filter(|v| v["value"] == code || v["description"] == name);

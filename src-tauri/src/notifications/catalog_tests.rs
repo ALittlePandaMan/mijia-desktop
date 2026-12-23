@@ -533,3 +533,110 @@ fn ordinary_controls_are_not_alerts_even_when_the_device_can_report_them() {
     assert_eq!(signal(&alerts, "4.2.limit").label, "功率");
     assert_eq!(signal(&alerts, "14.1.event").label, "检测到人形");
 }
+
+#[test]
+fn private_face_events_need_matching_firmware_and_argument_layout() {
+    let model = "chuangmi.camera.051a01";
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-051a01:1";
+    let mut raw = json!({"type":typ,"services":[{"iid":8,"type":"urn:chuangmi-spec:service:ai-scene:00007802:chuangmi-051a01:1",
+        "properties":[{"iid":1,"format":"string","type":"urn:chuangmi-spec:property:figureid:00000001:chuangmi-051a01:1"}],
+        "events":[
+            {"iid":7,"type":"urn:chuangmi-spec:event:unkonw-face:00005007:chuangmi-051a01:1","arguments":[]},
+            {"iid":8,"type":"urn:chuangmi-spec:event:known-face:00005008:chuangmi-051a01:1","arguments":[1]}]}]});
+    let events = compile(model, typ, &raw, None);
+    assert_eq!(events.len(), 2);
+    assert_eq!(signal(&events, "8.7.alert").label, "检测到陌生人脸");
+    assert_eq!(signal(&events, "8.8.alert").label, "识别到熟人");
+    assert!(compile(model, typ, &raw, Some(7)).is_empty());
+    assert!(compile("chuangmi.camera.046b02", typ, &raw, None).is_empty());
+    raw["services"][0]["properties"][0]["format"] = json!("uint32");
+    assert_eq!(compile(model, typ, &raw, None).len(), 1);
+    let future = typ.replace(":1", ":2");
+    raw["type"] = json!(future);
+    assert!(compile(model, &future, &raw, None).is_empty());
+}
+
+#[test]
+fn sound_settings_identity_and_night_mode_do_not_establish_alerts() {
+    let svc = json!({"iid":8,"type":"urn:miot-spec-v2:service:ai-detection:000078C8:test:1",
+        "properties":[
+            {"iid":3,"type":"urn:chuangmi-spec:property:abnormal-snd-dectect:00000003:test:1","format":"string","access":["read","notify","write"]},
+            {"iid":4,"type":"urn:miot-spec-v2:property:identity-id:0000019D:test:1","format":"string","access":["notify"]}],
+        "events":[
+            {"iid":1,"type":"urn:miot-spec-v2:event:someone-appeared:0000504A:test:1","arguments":[4]},
+            {"iid":2,"type":"urn:miot-spec-v2:event:abnormal-sound:000050E2:test:1","arguments":[]},
+            {"iid":3,"type":"urn:miot-spec-v2:event:louder-sound:0000506D:test:1","arguments":[]},
+            {"iid":4,"type":"urn:miot-spec-v2:event:abnormal-sound:00005001:test:1","arguments":[]},
+            {"iid":5,"type":"urn:miot-spec-v2:event:night-open:00005002:test:1","arguments":[]}]});
+    let events = spec("test", "camera", json!([svc]));
+    assert_eq!(events.len(), 3);
+    let mut engine = Engine::default();
+    for (i, label) in [
+        (1, "检测到人形"),
+        (2, "检测到异常声音"),
+        (3, "检测到较大声响"),
+    ] {
+        let s = signal(&events, &format!("8.{i}.event"));
+        assert_eq!(
+            check(
+                &mut engine,
+                &s,
+                100,
+                json!([{"piid":4,"value":"private"}]),
+                true
+            )
+            .as_deref(),
+            Some(label)
+        );
+        assert!(check(&mut engine, &s, 101, json!([]), true).is_none());
+    }
+}
+
+#[test]
+fn vacuum_completion_aliases_share_one_short_burst_window() {
+    let typ = "urn:miot-spec-v2:device:vacuum:0000A006:xiaomi-d103cn:1";
+    let raw = json!({"type":typ,"services":[{"iid":4,"type":"urn:xiaomi-spec:service:vacuum-extend:00007801:xiaomi-d103cn:1",
+        "events":[
+            {"iid":1,"type":"urn:xiaomi-spec:event:cleanup-completed:00005001:xiaomi-d103cn:1","arguments":[]},
+            {"iid":2,"type":"urn:xiaomi-spec:event:finish-withwaternox:00005002:xiaomi-d103cn:1","arguments":[]},
+            {"iid":3,"type":"urn:xiaomi-spec:event:finish-clean:00005003:xiaomi-d103cn:1","arguments":[]}]}]});
+    let events = compile("xiaomi.vacuum.d103cn", typ, &raw, None);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_routes.len(), 3);
+    let mut engine = Engine::default();
+    for (time, expected) in [(100, true), (101, false), (201, false), (5100, true)] {
+        assert_eq!(
+            check(&mut engine, &events[0], time, json!([]), true).is_some(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn appliance_faults_need_a_normal_code_and_never_arm_from_an_unknown_value() {
+    let mut services = json!([{"iid":2,"type":"urn:miot-spec-v2:service:washer:00007834:test:1",
+        "properties":[{"iid":3,"type":"urn:miot-spec-v2:property:fault:00000009:test:1","format":"uint8","access":["read","notify"],
+        "value-list":[{"value":0,"description":"No Faults"},{"value":1,"description":"Water Draining Malfunction"},
+        {"value":2,"description":"Motor Fault"},{"value":3,"description":"Motor Fault"},{"value":4,"description":"E4"}]}]}]);
+    let events = spec("test", "washer", services.clone());
+    assert_eq!(events.len(), 2);
+    let mut engine = Engine::default();
+    let s = signal(&events, "2.3.fault.motor");
+    assert!(s.readable);
+    for (i, v) in [2, 4, 3, 0, 4, 2, 3, 1, 2].into_iter().enumerate() {
+        assert_eq!(
+            check(&mut engine, &s, 100 + i as u64, json!(v), false).is_some(),
+            matches!(i, 5 | 8)
+        );
+    }
+    assert!(spec("test", "camera", services.clone()).is_empty());
+    let field = &mut services[0]["properties"][0];
+    field["access"] = json!(["write", "notify"]);
+    assert!(spec("test", "washer", services.clone()).is_empty());
+    services[0]["properties"][0]["access"] = json!(["notify"]);
+    services[0]["properties"][0]["value-list"][0]["description"] = json!("Unknown");
+    assert!(spec("test", "washer", services.clone()).is_empty());
+    services[0]["properties"][0]["value-list"][0] = json!({"value":0,"description":"No Faults"});
+    services[0]["properties"][0]["value-list"][1]["value"] = json!(2);
+    assert!(spec("test", "washer", services).is_empty());
+}

@@ -78,7 +78,7 @@ fn binding() -> Binding {
             iid: 1,
             range: None,
             event_iid: None,
-            camera_routes: vec![],
+            event_routes: vec![],
             low: None,
             high: None,
         },
@@ -519,13 +519,40 @@ async fn multiplexed_camera_events_only_match_the_selected_detection() {
             {"iid":3,"type":"urn:loock-spec:event:ai-push-event:00005003:loock-c1k:2","arguments":[10,11]}],
         "properties":[
             {"iid":9,"format":"uint32","type":"urn:loock-spec:property:motion:00000009:loock-c1k:1",
-                "value-list":[{"value":1,"description":"Motion"},{"value":9,"description":"Human"}]},
+                "value-list":[{"value":1,"description":"Motion"},{"value":9,"description":"Human"},{"value":5,"description":"Knowface"}]},
             {"iid":10,"format":"uint32","type":"urn:loock-spec:property:event-time:0000000a:loock-c1k:2"},
             {"iid":11,"format":"uint32","type":"urn:loock-spec:property:event-type:0000000b:loock-c1k:2",
-                "value-list":[{"value":1,"description":"PeopleMotion"},{"value":3,"description":"Unknown"}]}]}]});
+                "value-list":[{"value":1,"description":"PeopleMotion"},{"value":3,"description":"Unknown"},{"value":7,"description":"KnownFace"}]}]}]});
     let signals = compile("loock.camera.c1k", typ, &raw, None);
-    assert_eq!(signals.len(), 2);
+    assert_eq!(signals.len(), 3);
     let mut b = binding();
+    b.signal = signals
+        .iter()
+        .find(|s| s.id == "7.2.event.known")
+        .unwrap()
+        .clone();
+    b.selection.event = b.signal.id.clone();
+    {
+        let (mut mqtt, mut sock) = subscribed(&b, &["7/2", "7/3"]).await;
+        for (eid, piid, code, matched) in [
+            (2, 9, 5, true),
+            (3, 11, 7, true),
+            (3, 11, 2, false),
+            (2, 9, 7, false),
+            (3, 11, 5, false),
+        ] {
+            let body = json!({"params":{"siid":7,"eiid":eid,"time":1800000000,"arguments":[{"piid":piid,"value":code}]}});
+            sock.send(Packet::Publish(Publish::new(
+                format!("device/123/up/event_occurred_v3/7/{eid}/0"),
+                QoS::AtMostOnce,
+                body.to_string(),
+            )))
+            .await
+            .unwrap();
+            let reports = mqtt.next().await.unwrap();
+            assert_eq!(reports.len(), usize::from(matched));
+        }
+    }
     b.signal = signals
         .into_iter()
         .find(|s| s.id == "7.2.event.person")
@@ -886,4 +913,38 @@ async fn stalled_toasts_do_not_block_reads_and_old_success_cannot_clear_overflow
     task.await.unwrap();
     assert!(shared.tokens.lock().unwrap().take(token).is_none());
     assert_eq!(shared.status(), "deliveryFailed");
+}
+
+#[test]
+fn event_type_selection_is_strict_and_identity_payloads_are_discarded() {
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-pc02:1:0000D070";
+    let mut raw = json!({"type":typ,"services":[{"iid":8,"type":"urn:miot-spec-v2:service:ai-detection:000078C8:xiaomi-pc02:1",
+        "events":[{"iid":9,"type":"urn:miot-spec-v2:event:event-detected:000050FB:xiaomi-pc02:1","arguments":[31]}],
+        "properties":[{"iid":31,"type":"urn:miot-spec-v2:property:event-type:000004B3:xiaomi-pc02:1","format":"uint8",
+        "value-list":[{"value":8,"description":"Warning Area Invasion"},{"value":3,"description":"Unknown"}]}]}]});
+    let mut b = binding();
+    let mut signals = compile("xiaomi.camera.pc02", typ, &raw, None);
+    assert_eq!(signals.len(), 1);
+    b.signal = signals.pop().unwrap();
+    assert_eq!(b.signal.label, "警戒区域入侵");
+    for (args, ok) in [
+        (
+            json!([{"piid":31,"value":8},{"piid":1,"value":"private"}]),
+            true,
+        ),
+        (json!([{"piid":31,"value":8},{"piid":31,"value":3}]), false),
+        (json!([{"piid":31,"value":3}]), false),
+        (json!([]), false),
+    ] {
+        let packet = Publish::new(
+            "device/123/up/event_occured/8/9",
+            QoS::AtMostOnce,
+            json!({"params":{"siid":8,"eiid":9,"time":1800000000,"arguments":args}}).to_string(),
+        );
+        let report = decode(&packet, &b);
+        assert_eq!(report.is_some(), ok);
+        assert!(report.is_none_or(|r| r.value.is_null()));
+    }
+    raw["services"][0]["properties"][0]["value-list"][1]["value"] = json!(8);
+    assert!(compile("xiaomi.camera.pc02", typ, &raw, None).is_empty());
 }

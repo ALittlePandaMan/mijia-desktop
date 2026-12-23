@@ -186,9 +186,9 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
         }
         value = body.get("value").or_else(|| body.get("arguments")).cloned()
     }
-    if !s.camera_routes.is_empty() {
+    if !s.event_routes.is_empty() {
         let route = s
-            .camera_routes
+            .event_routes
             .iter()
             .find(|r| (r.siid, r.eiid) == (s.siid, s.iid))?;
         if let Some((piid, code)) = route.filter {
@@ -201,6 +201,11 @@ pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
                 return None;
             }
         }
+    }
+    // These rules only consume the verified event type. Never forward
+    // identity strings, clip references or task logs to the rule engine.
+    if matches!(s.kind, Kind::Camera | Kind::Completion) {
+        value = None;
     }
     let (time, seconds) = stamp
         .or_else(|| timestamp(&body["timeMillis"]))
@@ -320,9 +325,9 @@ impl NotificationTransport for Mqtt {
                     next.entry(topic).or_default().push(binding.clone());
                 }
             };
-            if !entry.signal.camera_routes.is_empty() {
+            if !entry.signal.event_routes.is_empty() {
                 // Route all aliases back to the original rule key, even across services.
-                for route in &entry.signal.camera_routes {
+                for route in &entry.signal.event_routes {
                     let mut event = entry.clone();
                     event.signal.siid = route.siid;
                     event.signal.iid = route.eiid;
