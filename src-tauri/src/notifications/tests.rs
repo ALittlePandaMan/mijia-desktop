@@ -508,18 +508,36 @@ fn native_registration_and_single_use_private_launch() {
     );
     assert_eq!(shared.status(), "partial");
     let mut keys = std::collections::BTreeMap::new();
+    let assets = tempfile::tempdir().unwrap();
     for (exe, on, background) in [
         (r"C:\first.exe", true, true),
         (r"C:\moved.exe", true, true),
         (r"C:\moved.exe", true, false),
         (r"C:\moved.exe", false, false),
     ] {
-        native::register_with(exe, background, on, |_, key, value| {
+        keys.clear();
+        native::register_with(exe, background, on, assets.path(), |_, key, value| {
             keys.insert(key.to_string(), value.map(str::to_string));
             Ok(())
         })
         .unwrap();
-        assert_eq!(keys["IconUri"].as_deref(), Some(exe));
+        if on {
+            let icon = std::path::Path::new(keys["IconUri"].as_deref().unwrap());
+            assert_eq!(icon.parent(), Some(assets.path()));
+            assert_eq!(icon.extension().unwrap(), "png");
+            let png = include_bytes!("../../icons/128x128.png");
+            assert_eq!(std::fs::read(icon).unwrap(), png);
+            assert!(keys[""]
+                .as_deref()
+                .unwrap()
+                .starts_with(&format!("\"{exe}\" ")));
+            if exe == r"C:\first.exe" {
+                // A stale or damaged file gets replaced on registration.
+                std::fs::write(icon, vec![0; png.len()]).unwrap();
+            }
+        } else {
+            assert!(!keys.contains_key("IconUri"));
+        }
         assert_eq!(
             keys["MiJiaDesktopNotifications"]
                 .as_deref()

@@ -4,6 +4,7 @@ use mijia_hardware_broker::peer::wide;
 use std::{
     collections::HashMap,
     io,
+    path::Path,
     ptr::{null, null_mut},
     sync::atomic::{AtomicIsize, Ordering},
     time::{Duration, Instant},
@@ -11,6 +12,7 @@ use std::{
 use windows::{
     core::HSTRING,
     Data::Xml::Dom::XmlDocument,
+    Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
     UI::Notifications::{ToastNotification, ToastNotificationManager},
 };
 use windows_sys::Win32::{
@@ -24,6 +26,52 @@ pub trait Platform {
     fn send(&self, xml: &str) -> io::Result<()>;
 }
 pub struct Windows;
+
+// windows-rs caches agile activation factories across sends. Keep the MTA
+// alive on the worker's entry thread even when Tokio retires a blocking thread.
+// Each sending thread also needs its own balanced WinRT initialization.
+pub(super) struct Apartment(std::marker::PhantomData<*mut ()>);
+impl Apartment {
+    pub(super) fn enter() -> io::Result<Self> {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+            .map_err(|_| io::Error::other("notification runtime"))?;
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
+}
+
+fn with_toast(
+    xml: &str,
+    send: impl FnOnce(&ToastNotification) -> windows::core::Result<()>,
+) -> io::Result<()> {
+    let _thread = Apartment::enter()?;
+    let notify = || -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        send(&toast)
+    };
+    notify().map_err(|_| io::Error::other("notification"))
+}
+
+#[test]
+fn toast_factories_survive_replacing_the_sending_thread() {
+    let _worker = Apartment::enter().unwrap();
+    for _ in 0..8 {
+        std::thread::spawn(|| {
+            let xml = r#"<toast><visual><binding template="ToastGeneric"><text>Offline</text></binding></visual></toast>"#;
+            // Exercise the real factory cache without creating a notifier or showing a banner.
+            with_toast(xml, |_| Ok(())).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+}
+
 fn identity() -> (&'static str, &'static str) {
     if cfg!(debug_assertions) {
         ("io.mijiadesktop.client.Debug", "mijia-notice-debug")
@@ -34,6 +82,11 @@ fn identity() -> (&'static str, &'static str) {
     }
 }
 fn registry(key: &str, name: &str, value: Option<&str>) -> io::Result<()> {
+    let kind = if name == "IconUri" {
+        REG_EXPAND_SZ
+    } else {
+        REG_SZ
+    };
     unsafe {
         let key = wide(key);
         let name = wide(name);
@@ -58,7 +111,7 @@ fn registry(key: &str, name: &str, value: Option<&str>) -> io::Result<()> {
                 handle,
                 name.as_ptr(),
                 0,
-                REG_SZ,
+                kind,
                 data.as_ptr().cast(),
                 (2 * data.len()) as u32,
             );
@@ -74,18 +127,44 @@ fn registry(key: &str, name: &str, value: Option<&str>) -> io::Result<()> {
         }
     }
 }
+// The notification header is resolved by the shell from the AUMID. IconUri
+// needs an image file that remains available after the executable exits.
+fn register_icon(
+    dir: &Path,
+    mut write: impl FnMut(&str, &str, Option<&str>) -> io::Result<()>,
+) -> io::Result<()> {
+    const PNG: &[u8] = include_bytes!("../../icons/128x128.png");
+    let id = identity().0;
+    let icon = dir.join(format!("notification-{id}.png"));
+    let current = std::fs::symlink_metadata(&icon)
+        .is_ok_and(|m| m.is_file() && m.len() == PNG.len() as u64)
+        && std::fs::read(&icon).is_ok_and(|bytes| bytes == PNG);
+    if !current {
+        crate::app_settings::atomic_write(&icon, PNG)
+            .map_err(|_| io::Error::other("notification icon"))?;
+    }
+    let path = format!(r"Software\Classes\AppUserModelId\{id}");
+    let image = icon.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    write(&path, "DisplayName", Some("米家 Desktop"))?;
+    write(&path, "IconUri", Some(image))?;
+    write(&path, "IconBackgroundColor", Some("transparent"))
+}
+
+pub(super) fn refresh_icon() -> io::Result<()> {
+    let dir = crate::app_settings::directory().map_err(|_| io::ErrorKind::NotFound)?;
+    register_icon(&dir, registry)
+}
+
 pub(super) fn register_with(
     exe: &str,
     background: bool,
     enabled: bool,
+    dir: &Path,
     mut registry: impl FnMut(&str, &str, Option<&str>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (id, scheme) = identity();
+    let (_, scheme) = identity();
     if enabled {
-        let path = format!(r"Software\Classes\AppUserModelId\{id}");
-        registry(&path, "DisplayName", Some("米家 Desktop"))?;
-        registry(&path, "IconUri", Some(exe))?;
-        registry(&path, "IconBackgroundColor", Some("transparent"))?;
+        register_icon(dir, &mut registry)?;
         let protocol = format!(r"Software\Classes\{scheme}");
         registry(&protocol, "", Some("URL:米家 Desktop"))?;
         registry(&protocol, "URL Protocol", Some(""))?;
@@ -109,23 +188,15 @@ impl Platform for Windows {
             exe.to_str().ok_or(io::ErrorKind::InvalidInput)?,
             background,
             enabled,
+            &crate::app_settings::directory().map_err(|_| io::ErrorKind::NotFound)?,
             registry,
         )
     }
     fn send(&self, xml: &str) -> io::Result<()> {
-        use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
-            .map_err(|_| io::Error::other("notification runtime"))?;
-        let notify = || -> windows::core::Result<()> {
-            let doc = XmlDocument::new()?;
-            doc.LoadXml(&HSTRING::from(xml))?;
-            let toast = ToastNotification::CreateToastNotification(&doc)?;
+        with_toast(xml, |toast| {
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(identity().0))?
-                .Show(&toast)
-        };
-        let result = notify();
-        unsafe { RoUninitialize() }
-        result.map_err(|_| io::Error::other("notification"))
+                .Show(toast)
+        })
     }
 }
 pub fn token(arg: &str) -> Option<String> {

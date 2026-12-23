@@ -32,6 +32,11 @@ pub fn boot(attached: bool) -> Result<()> {
     if !allowed(&f, attached) {
         return Ok(());
     }
+    let _apartment = native::Apartment::enter().map_err(crate::app_settings::storage)?;
+    if !attached {
+        // Standalone startup may precede the first GUI launch after an update.
+        let _ = native::refresh_icon();
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
     let shared = Arc::new(Shared::new(&f));
     native::window(shared.cancel.clone()).map_err(crate::app_settings::storage)?;
