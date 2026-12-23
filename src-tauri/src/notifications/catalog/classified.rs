@@ -11,7 +11,30 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn security(desc: &str) -> Option<&'static str> {
     Some(match desc {
-        "fire alarm" => "火警",
+        "fire alarm" | "fire waring" => "火警",
+        "vibration alarm" => "检测到震动",
+        "battery high temperature alarm" | "battery hight temperature alarm" => "高温报警",
+        "cover abnormal" | "key cover err" => "钥匙盖异常",
+        "frequent wrong finger vein"
+        | "frequent wrong key"
+        | "multiple unlock fail"
+        | "frequent unlock failed by multiply method"
+        | "frequent unlocking fail by mulitiple method"
+        | "frequent unlocking failed"
+        | "frequent unlocking failed by palm vein"
+        | "too many door opening failures"
+        | "too many fingerprint recognition failures"
+        | "too many nfc card recognition failures"
+        | "duozhong-kaisuoshibai" => "多次验证失败",
+        "overstay alarm" | "door stay alarm" => "检测到异常逗留",
+        "leave home unlock" | "no one at home hasbeen opened" => "离家模式下门被打开",
+        "key not pulled out" => "钥匙未拔出",
+        "door open error" => "开锁异常",
+        "door close error" | "door coverfalse" => "门未关好",
+        "over time unlock" => "门长时间未关",
+        "batter less 15" => "电量低于 15%",
+        "batter less 25" => "电量低于 25%",
+        "coerec" | "corecion fingerprint unlock" | "forced unlocking" => "安全异常",
         "lithium battery overcharge" => "锂电池过充",
         "battery less 15" => "电量低于 15%",
         "battery less 25" => "电量低于 25%",
@@ -96,9 +119,74 @@ fn security(desc: &str) -> Option<&'static str> {
     })
 }
 
+// These revisions use numeric or repeated English descriptions. Their
+// published Chinese enum tables distinguish the alarms from clear codes.
+// Never apply the numeric mapping to another product or revision.
+fn legacy_lock_code(
+    model: &str,
+    typ: &str,
+    s: &Value,
+    e: &Value,
+    p: &Value,
+    code: i64,
+    desc: &str,
+) -> Option<&'static str> {
+    let tag = match model {
+        "ynsur.lock.m1" => "ynsur-m1",
+        "ynsur.lock.q16v1" => "ynsur-q16v1",
+        "ynsur.lock.s11m" => "ynsur-s11m",
+        "ynsur.lock.s12m" => "ynsur-s12m",
+        "kkd.lock.ss1" => "kkd-ss1",
+        "ynsur.lock.t13" => "ynsur-t13",
+        _ => return None,
+    };
+    let t13 = tag == "ynsur-t13";
+    let (si, pi, time) = if t13 { (3, 5, 6) } else { (2, 1, 4) };
+    if typ != format!("urn:miot-spec-v2:device:lock:0000A038:{tag}:1")
+        || iid(s)? != si
+        || iid(e)? != 1007
+        || iid(p)? != pi
+        || s["type"] != format!("urn:miot-spec-v2:service:lock:00007855:{tag}:1")
+        || e["type"] != format!("urn:miot-spec-v2:event:exception-occurred:00005011:{tag}:1")
+        || p["type"] != format!("urn:miot-spec-v2:property:abnormal-condition:00000095:{tag}:1")
+        || e["arguments"] != json!([pi, time])
+        || unique(s, "properties", time)?["type"]
+            != format!("urn:miot-spec-v2:property:current-time:00000098:{tag}:1")
+    {
+        return None;
+    }
+    if t13 {
+        // Code 1 contradicts its Normal label. 24 is a recovery.
+        return Some(match (code, desc) {
+            (2..=4, "frequesnt") => "多次验证失败",
+            (9, "frequesnt") => "检测到撬锁或破坏",
+            (12, "door") => "门锁已重置",
+            (19, "door") => "电池电量不足",
+            (20, "door") => "电池电量即将耗尽",
+            (23, "door") => "门未关好",
+            (25, "unlock") => "布防期间从室内开锁",
+            _ => return None,
+        });
+    }
+    if desc != code.to_string() {
+        return None;
+    }
+    Some(match code {
+        1 => "多次验证失败",
+        2 if matches!(tag, "ynsur-m1" | "ynsur-s11m" | "ynsur-s12m") => "检测到撬锁或破坏",
+        3 => "门锁已重置",
+        7 | 11 => "门未关好",
+        9 => "门长时间未关",
+        12 => "开锁异常",
+        14 => "锂电池电量不足",
+        15 => "锂电池电量即将耗尽",
+        _ => return None,
+    })
+}
+
 fn options(
     p: &Value,
-    label: impl Fn(&str) -> Option<&'static str>,
+    label: impl Fn(i64, &str) -> Option<&'static str>,
 ) -> Option<BTreeMap<i64, String>> {
     let max = match p["format"].as_str()? {
         "uint8" => 255,
@@ -112,7 +200,10 @@ fn options(
         if !(0..=max).contains(&code) || !seen.insert(code) {
             return None;
         }
-        if let Some(text) = label(&row["description"].as_str()?.trim().to_ascii_lowercase()) {
+        if let Some(text) = label(
+            code,
+            &row["description"].as_str()?.trim().to_ascii_lowercase(),
+        ) {
             values.insert(code, text.to_string());
         }
     }
@@ -139,8 +230,8 @@ pub(super) fn events(model: &str, typ: &str, c: &str, s: &Value, e: &Value) -> O
     }
     if event == "exception-occurred" && standard_code(e, "00005011") {
         let (sc, label, map): (_, _, fn(&str) -> Option<&'static str>) = match (c, svc) {
-            ("lock" | "door", "lock") => ("00007855", "门锁异常", security),
-            ("lock" | "door", "door") => ("00007856", "门状态异常", security),
+            ("lock" | "door" | "safe-box", "lock") => ("00007855", "门锁异常", security),
+            ("lock" | "door" | "safe-box", "door") => ("00007856", "门状态异常", security),
             ("safe-box", "safe-box") => ("0000785B", "保险箱异常", security),
             ("camera", "battery")
                 if model == "xiaomi.camera.bw701a"
@@ -165,13 +256,23 @@ pub(super) fn events(model: &str, typ: &str, c: &str, s: &Value, e: &Value) -> O
         if !standard_code(s, sc) {
             return None;
         }
+        // An explicitly argument-free lock exception carries only the alarm.
+        // Never fall back to this for a malformed or unknown discriminator.
+        if c == "lock" && svc == "lock" && e["arguments"] == json!([]) {
+            return Some(vec![signal(si, i, "event", label, Kind::Event)]);
+        }
         let p = arg(s, e, "abnormal-condition", "00000095")?;
         return Some(vec![signal(
             si,
             i,
             "event",
             label,
-            Kind::Classified(iid(p)?, options(p, map)?),
+            Kind::Classified(
+                iid(p)?,
+                options(p, |code, desc| {
+                    map(desc).or_else(|| legacy_lock_code(model, typ, s, e, p, code, desc))
+                })?,
+            ),
         )]);
     }
     if c == svc && svc == "pet-feeder" && event == "food-out-complete" {
@@ -187,7 +288,7 @@ pub(super) fn events(model: &str, typ: &str, c: &str, s: &Value, e: &Value) -> O
                 for (key, label, success) in
                     [("event", "出粮完成", true), ("trouble", "出粮异常", false)]
                 {
-                    if let Some(details) = options(p, |v| match (success, v) {
+                    if let Some(details) = options(p, |_, v| match (success, v) {
                         (true, "success" | "normal") => Some("出粮完成"),
                         (false, "stuck" | "stuck food") => Some("出粮卡住"),
                         (false, "block") => Some("出粮口堵塞"),
@@ -490,7 +591,7 @@ fn filters(model: &str, typ: &str, si: u32, s: &Value, out: &mut Vec<Signal>) {
     {
         return;
     }
-    let Some(parts) = options(p, |v| {
+    let Some(parts) = options(p, |_, v| {
         Some(match v {
             "composite filter" | "composit" | "composite" => "复合",
             "ro filter" | "ro" => "RO",

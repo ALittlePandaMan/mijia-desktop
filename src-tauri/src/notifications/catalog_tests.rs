@@ -2,6 +2,34 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn lock_exceptions_keep_the_legacy_switch_but_reject_unknown_and_clear_codes() {
+    let typ = "urn:miot-spec-v2:device:lock:0000A038:ynsur-m1:1";
+    let mut raw = json!({"type":typ,"services":[{
+        "iid":2,"type":"urn:miot-spec-v2:service:lock:00007855:ynsur-m1:1",
+        "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:abnormal-condition:00000095:ynsur-m1:1","format":"uint8",
+            "value-list":[{"value":2,"description":"2"},{"value":10,"description":"10"},{"value":20,"description":"20"}]},
+            {"iid":4,"type":"urn:miot-spec-v2:property:current-time:00000098:ynsur-m1:1","format":"uint32"}],
+        "events":[{"iid":1007,"type":"urn:miot-spec-v2:event:exception-occurred:00005011:ynsur-m1:1","arguments":[1,4]}]
+    }]});
+    let events = compile("ynsur.lock.m1", typ, &raw, None);
+    let s = signal(&events, "2.1007.event");
+    assert_eq!(
+        s.kind,
+        Kind::Classified(1, [(2, "检测到撬锁或破坏".into())].into())
+    );
+    assert!(compile("ynsur.lock.other", typ, &raw, None).is_empty());
+    let mut newer = raw.clone();
+    let next = typ.replace("m1:1", "m1:2");
+    newer["type"] = json!(next);
+    assert!(compile("ynsur.lock.m1", &next, &newer, None).is_empty());
+    raw["services"][0]["events"][0]["arguments"] = json!([99]);
+    assert!(compile("ynsur.lock.m1", typ, &raw, None).is_empty());
+    raw["services"][0]["events"][0]["arguments"] = json!([]);
+    let bare = compile("ynsur.lock.m1", typ, &raw, None);
+    assert_eq!(signal(&bare, "2.1007.event").kind, Kind::Event);
+}
+
+#[test]
 fn y2_private_alerts_require_the_exact_device_service_and_event() {
     let model = "chuangmi.camera.046b02";
     let typ = "urn:miot-spec-v2:device:camera:0000A01C:chuangmi-046b02:1";
