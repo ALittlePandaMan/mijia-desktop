@@ -969,7 +969,11 @@ fn brightness_code(control: &ControlPlan, rows: &[Value]) -> Option<i64> {
         && row["siid"] == 2 && row["piid"] == 2);
     let row = matching.next()?;
     if matching.next().is_some() { return None; }
-    row["code"].as_i64()
+    match row["code"].as_i64()? {
+        0 if crate::spec::validate_value(&control.gate.primary, &row["value"]).is_ok() => Some(0),
+        -704220043 => Some(-704220043),
+        _ => None,
+    }
 }
 fn observed_presentation(
     plan: &PresentationPlan, values: &Values, blocked: &HashSet<(String, u32, u32)>,
@@ -1267,7 +1271,8 @@ impl HomeCardRepository {
         }
         let (mut values, read_code) = if c.group_brightness {
             let (seen, params) = plan_read_params(std::slice::from_ref(&c.gate));
-            let rows = Box::pin(cloud.read_card_preflight(home,params,vec![])).await?;
+            // Preserve the first result. Only set_property may recheck 2.2, once.
+            let rows = Box::pin(cloud.read(params)).await?;
             let code = brightness_code(c,&rows).ok_or_else(|| AppError::new("unavailable","",false))?;
             c.absolute_input = code == -704220043;
             (plan_values(&seen,&rows),Some(code))
@@ -1601,6 +1606,15 @@ mod tests {
         let values=Values::from([((device.control_did().into(),2,1),json!(true))]);
         assert!(!describe_control(c,&values).enabled);
         assert_eq!(brightness_code(c,&[row.clone(),row.clone()]),None);
+        for (code, value, expected) in [
+            (-704010000, json!(30), None), (0, Value::Null, None),
+            (0, json!(0), None), (0, json!(80), Some(0)),
+        ] {
+            let mut reading = row.clone();
+            reading["code"] = json!(code);
+            reading["value"] = value;
+            assert_eq!(brightness_code(c, &[reading]), expected);
+        }
         c.absolute_input=brightness_code(c,&[row])==Some(-704220043);
         let view=describe_control(c,&values);
         assert!(view.enabled&&view.value.is_none());
