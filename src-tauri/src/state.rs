@@ -322,6 +322,17 @@ fn property_matches(panel: &DevicePanel, siid: u32, piid: u32, value: &Value) ->
     })
 }
 
+fn directory_retry_error(error: AppError) -> AppError {
+    if error.kind == "authExpired" {
+        AppError::new("sessionExchange", "续期后仍无法读取家庭，请核对账号地区和网络。", false)
+    } else { error }
+}
+
+fn requires_reauthentication(error: &AppError) -> bool {
+    matches!(error.kind.as_str(), "authExpired" | "loginVerification" |
+        "assistantSsoVerificationRequired" | "assistantAccountMismatch")
+}
+
 impl AppState {
     /// Fork account-local coordination without loading credentials or creating repositories.
     async fn shared_context(
@@ -679,10 +690,11 @@ impl AppState {
                 let view = credentials.view();
                 let cloud = Cloud::new(credentials)?;
                 let same_account=inner.cloud.as_ref().is_some_and(|old|old.credentials.user_id==cloud.credentials.user_id&&old.credentials.region==cloud.credentials.region);
+                // A failed keyring write must leave the old account and its workers intact.
+                auth::save(&cloud.credentials)?;
                 if !same_account{let _=self.assistant.logout().await;}
                 #[cfg(all(windows,feature="desktop",not(test)))]
                 if !same_account { crate::notifications::revoked().await; }
-                auth::save(&cloud.credentials)?;
                 #[cfg(feature = "desktop")]
                 let ended_epoch = inner.auth_version;
                 self.stop_camera_sessions();
@@ -778,7 +790,7 @@ impl AppState {
             if !inner.authenticated() || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud)) {
                 return Err(AppError::stale());
             }
-            if refresh_error.retryable || crate::cloud_backoff::limited(&refresh_error) {
+            if !requires_reauthentication(&refresh_error) {
                 return Err(refresh_error);
             }
             #[cfg(feature = "desktop")]
@@ -916,9 +928,32 @@ impl AppState {
             view
         })
     }
+    // Only directory GETs can consume a renewed SID. Never replay a control.
+    async fn directory_successor(&self, previous: &Arc<Cloud>, scope: (u64, u64)) -> Result<Arc<Cloud>> {
+        let inner = self.inner.lock().await;
+        let current = inner.cloud.as_ref().ok_or_else(AppError::stale)?;
+        if !inner.authenticated() || (inner.auth_version, inner.generation) != scope
+            || Arc::ptr_eq(current, previous) || !Arc::ptr_eq(&current.backoff, &previous.backoff)
+            || current.credentials.user_id != previous.credentials.user_id
+            || current.credentials.region != previous.credentials.region {
+            return Err(AppError::stale());
+        }
+        Ok(current.clone())
+    }
+
     pub async fn list_homes(&self) -> Result<Vec<Home>> {
-        let cloud = self.cloud().await?;
-        let homes = self.handle(&cloud, cloud.homes().await).await?;
+        let (mut cloud, scope) = {
+            let inner = self.inner.lock().await;
+            if !inner.authenticated() { return Err(AppError::auth()); }
+            (inner.cloud.clone().ok_or_else(AppError::auth)?, (inner.auth_version, inner.generation))
+        };
+        let result = Box::pin(cloud.homes()).await;
+        let homes = if result.as_ref().is_err_and(|e| e.kind == "authExpired") {
+            let err = Box::pin(self.handle(&cloud, result)).await.err().unwrap_or_else(AppError::stale);
+            if err.kind != "staleContext" { return Err(err); }
+            cloud = self.directory_successor(&cloud, scope).await?;
+            Box::pin(cloud.homes()).await.map_err(directory_retry_error)?
+        } else { result? };
         let mut inner = self.inner.lock().await;
         if !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud)) {
             return Err(AppError::stale());
@@ -1616,7 +1651,20 @@ impl AppState {
         generation: u64,
         require_shared: bool,
     ) -> Result<HomeSnapshot> {
-        let devices = self.handle(cloud, cloud.devices(home, require_shared).await).await?;
+        let scope = {
+            let inner = self.inner.lock().await;
+            inner.check(&home.id, generation)?;
+            (inner.auth_version, generation)
+        };
+        let first = Box::pin(cloud.devices(home, require_shared)).await;
+        let renewed;
+        let (cloud, devices) = if first.as_ref().is_err_and(|e| e.kind == "authExpired") {
+            let err = Box::pin(self.handle(cloud, first)).await.err().unwrap_or_else(AppError::stale);
+            if err.kind != "staleContext" { return Err(err); }
+            renewed = self.directory_successor(cloud, scope).await?;
+            let devices = Box::pin(renewed.devices(home, require_shared)).await.map_err(directory_retry_error)?;
+            (&renewed, devices)
+        } else { (cloud, first?) };
         self.inner.lock().await.check(&home.id, generation)?;
         let (order, order_notice) = if home.is_shared_devices()
             || (home.rooms.is_empty() && devices.iter().all(Device::is_individually_shared))
@@ -4242,6 +4290,25 @@ mod tests {
         assert!(inner.panels.contains_key(&first.did));
         assert!(!inner.panels.contains_key(&second.did));
         assert_eq!(inner.property_versions.len(), 1);
+    }
+    #[tokio::test]
+    async fn directory_retry_is_bound_to_the_same_login_and_home() {
+        for kind in ["accountSsoStore", "credentialStore", "sessionExchange", "network", "rateLimited"] {
+            assert!(!requires_reauthentication(&AppError::new(kind, "", false)));
+        }
+        assert!(requires_reauthentication(&AppError::auth()));
+        assert_eq!(directory_retry_error(AppError::auth()).kind, "sessionExchange");
+        let (inner, old, _) = light_modes_context();
+        let scope = (inner.auth_version, inner.generation);
+        let root = AppState::with_session(Some(old.clone()), None).unwrap();
+        *root.inner.lock().await = inner;
+        assert!(root.directory_successor(&old, scope).await.is_err());
+        let mut renewed = Cloud::new(old.credentials.copy_secret()).unwrap();
+        renewed.backoff = old.backoff.clone();
+        root.inner.lock().await.cloud = Some(Arc::new(renewed));
+        assert!(root.directory_successor(&old, scope).await.is_ok());
+        assert!(root.directory_successor(&old, (scope.0 + 1, scope.1)).await.is_err());
+        assert!(root.directory_successor(&old, (scope.0, scope.1 + 1)).await.is_err());
     }
     #[tokio::test]
     async fn an_expired_fork_cannot_invalidate_a_renewed_primary_session() {

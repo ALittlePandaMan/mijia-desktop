@@ -251,11 +251,10 @@ async fn login_response(response: reqwest::Response) -> Result<LoginResponse> {
 fn successful_code(data: &Value) -> Result<()> {
     match data["code"].as_i64() {
         Some(0) => Ok(()),
-        Some(_) => Err(AppError::new(
-            "loginVerification",
-            "请在手机上完成小米账号确认或验证，然后刷新二维码重试。",
-            true,
-        )),
+        Some(code) => {
+            login_security_status(data)?;
+            Err(AppError::new("loginRejected", format!("小米账号暂未接受登录请求（代码 {code}）。"), true))
+        }
         None => Err(AppError::protocol()),
     }
 }
@@ -469,8 +468,8 @@ impl LoginAttempt {
         let response = cloud_backoff::check_response(response).await?;
         if !response.status().is_success() {
             return Err(AppError::new(
-                "login",
-                "扫码确认请求失败，请刷新二维码。",
+                "loginConfirmation",
+                format!("扫码确认请求失败（HTTP {}），请检查网络和代理。", response.status().as_u16()),
                 true,
             ));
         }
@@ -579,8 +578,8 @@ impl LoginAttempt {
         let response = cloud_backoff::check_response(response).await?;
         if response.status().as_u16() != 200 && response.status().as_u16() != 302 {
             return Err(AppError::new(
-                "login",
-                "暂时无法获取米家会话，请稍后重试。",
+                "sessionExchange",
+                format!("登录会话交换失败（HTTP {}），请检查网络和代理。", response.status().as_u16()),
                 true,
             ));
         }
@@ -604,7 +603,7 @@ impl LoginAttempt {
             if response.status().is_success() {
                 cloud_backoff::check_envelope(response).await?;
             }
-            return Err(AppError::new("login", "暂时无法获取米家会话，请稍后重试。", true));
+            return Err(AppError::new("sessionExchange", "登录服务未返回有效会话，请检查地区和代理后重试。", true));
         };
         Ok((user_id,security,token,id(&data["cUserId"])))
     }
@@ -693,6 +692,13 @@ mod tests {
             "code":0,"securityStatus":"0","location":"https://api.mijia.tech/sts"
         }))
         .unwrap());
+    }
+    #[test]
+    fn business_refusal_and_account_challenge_are_distinct() {
+        let refusal = login_ready(&serde_json::json!({"code":42,"description":"secret"})).unwrap_err();
+        assert_eq!(refusal.kind, "loginRejected");
+        assert!(!refusal.message.contains("secret"));
+        assert_eq!(login_ready(&serde_json::json!({"code":42,"securityStatus":1})).unwrap_err().kind, "loginVerification");
     }
     fn credentials() -> Credentials {
         Credentials {
