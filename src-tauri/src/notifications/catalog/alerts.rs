@@ -47,7 +47,89 @@ pub(super) fn standard(
         c,
         "camera" | "door" | "video-doorbell" | "lock" | "intercom"
     );
+    let single = |name: &str, code: &str, fmt: &str| {
+        let [id] = args.as_slice() else {
+            return false;
+        };
+        id.as_u64()
+            .and_then(|i| u32::try_from(i).ok())
+            .and_then(|i| unique(svc, "properties", i))
+            .is_some_and(|p| {
+                urn(p, "property") == Some(name) && standard_code(p, code) && p["format"] == fmt
+            })
+    };
+    let car = visual && (none || single("illegal-parking-mode", "00000533", "uint8"));
     let (sc, ec, label) = match (s, n) {
+        ("key-call", "key-call-start") if c == "camera" && none => {
+            ("000078CB", "000050BE", "设备按键呼叫")
+        }
+        ("key-call", "phone-call-start") if c == "camera" && none => {
+            ("000078CB", "000050BF", "设备电话呼叫")
+        }
+        ("door-lock-camera", "key-call-start") if matches!(c, "lock" | "door") && none => {
+            ("00007930", "000050BE", "设备按键呼叫")
+        }
+        ("ai-detection", "car-entry") if car => ("000078C8", "000050EF", "车辆驶入"),
+        ("ai-detection", "car-exit") if car => ("000078C8", "000050F0", "车辆驶出"),
+        ("ai-detection", "illegal-parking") if visual && none => {
+            ("000078C8", "000050F1", "检测到违规停车")
+        }
+        ("ai-detection", "people-approaching-non-motor") if visual && none => {
+            ("000078C8", "000050F9", "有人靠近非机动车")
+        }
+        ("ai-detection", "warning-area-invasion")
+            if visual && single("identity-id", "0000019D", "string") =>
+        {
+            ("000078C8", "000050FC", "警戒区域入侵")
+        }
+        ("ai-detection", "baby-fence-in")
+            if visual && single("identity-id", "0000019D", "string") =>
+        {
+            ("000078C8", "000050FD", "宝宝进入围栏")
+        }
+        ("ai-detection", "baby-fence-out")
+            if visual && single("identity-id", "0000019D", "string") =>
+        {
+            ("000078C8", "000050FE", "宝宝离开围栏")
+        }
+        ("ai-detection", "pet-fence-in") if visual && none => {
+            ("000078C8", "00005107", "宠物进入围栏")
+        }
+        ("ai-detection", "pet-fence-out") if visual && none => {
+            ("000078C8", "00005108", "宠物离开围栏")
+        }
+        ("router", "device-connect" | "device-disconnect")
+            if c == s && single("connect-device-ids", "00000232", "string") =>
+        {
+            if n == "device-connect" {
+                ("00007864", "00005060", "终端接入")
+            } else {
+                ("00007864", "00005061", "终端断开")
+            }
+        }
+        ("ptc-bath-heater", "overtime") if c == "bath-heater" && none => {
+            ("0000783B", "00005075", "浴霸运行超时")
+        }
+        ("ptc-bath-heater", "venting-overtime") if c == "bath-heater" && none => {
+            ("0000783B", "00005077", "换气超时")
+        }
+        ("water-heater", "wash-overtime") if c == s && none => ("0000783E", "0000507C", "洗浴超时"),
+        ("kitchen-stove", "working-remind") if c == "hood" && none => {
+            ("00007869", "00005068", "灶具连续工作提醒")
+        }
+        ("hood", "working-remind") if c == s && none => {
+            ("0000782B", "00005068", "油烟机连续工作提醒")
+        }
+        ("vacuum", "call-clean-complete") if c == s && none => {
+            ("00007810", "00005041", "召唤清洁完成")
+        }
+        ("dishwasher", "preservation-complete") if c == s && none => {
+            ("0000784D", "0000508F", "保鲜完成")
+        }
+        ("water-heater", "low-supplies-softener-closed") if c == s && none => {
+            ("0000783E", "000050DA", "耗材不足，软水功能已关闭")
+        }
+        ("oven", "descaling-finished") if c == s && none => ("00007862", "0000510A", "除垢完成"),
         ("ai-detection", "someone-left") if visual => ("000078C8", "0000504B", "有人离开"),
         ("ai-detection", "goods-appeared") if visual => ("000078C8", "00005046", "有物品出现"),
         ("ai-detection", "goods-taken-away") if visual => ("000078C8", "00005047", "物品离开画面"),
@@ -202,7 +284,9 @@ pub(super) fn standard(
         }
         _ => return None,
     };
-    let kind = if matches!(s, "ai-detection" | "smart-care" | "virtual-fence") {
+    let kind = if s == "router" && n != "device-long-time-inactive" {
+        Kind::Router
+    } else if matches!(s, "ai-detection" | "smart-care" | "virtual-fence") {
         Kind::Camera
     } else {
         Kind::Event
@@ -237,6 +321,7 @@ pub(super) fn detections(s: &Value, e: &Value) -> Vec<Signal> {
     }
     let mut out = vec![];
     for (code, desc, label) in [
+        (1, "Quilt No Cover", "被子未盖好"),
         (3, "All People Leave", "所有人已离开检测区域"),
         (4, "Pet Fence In", "宠物进入围栏"),
         (5, "Pet Fence Out", "宠物离开围栏"),

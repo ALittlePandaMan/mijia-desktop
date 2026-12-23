@@ -53,6 +53,20 @@ pub(super) fn states(
     p: &Value,
 ) -> Vec<(&'static str, &'static str, Kind)> {
     let code = match (category, s) {
+        ("switch", "switch") => "0000780C",
+        ("air-fryer", "air-fryer") => "00007897",
+        ("oven", "oven") => "00007862",
+        ("air-purifier", "air-purifier") => "00007811",
+        ("dehumidifier", "dehumidifier") => "00007841",
+        ("fan", "fan") => "00007808",
+        ("heater", "heater") => "0000782E",
+        ("electric-blanket", "electric-blanket") => "00007844",
+        ("hood", "hood") => "0000782B",
+        ("cooker", "cooker") => "00007815",
+        ("water-dispenser", "water-dispenser") => "00007891",
+        ("pet-feeder", "pet-feeder") => "00007847",
+        ("curtain", "curtain") => "00007816",
+        ("vacuum", "vacuum") => "00007810",
         ("outlet", "switch") => "0000780C",
         ("airer", "airer") => "00007817",
         ("washer", "washer") => "00007834",
@@ -79,6 +93,7 @@ pub(super) fn states(
     let mut seen = BTreeSet::new();
     let mut groups = BTreeMap::<_, Vec<Value>>::new();
     let mut normal = false;
+    let mut additions = BTreeMap::<_, BTreeMap<i64, String>>::new();
     for r in list(p, "value-list") {
         let Some(value) = r["value"].as_u64().filter(|v| *v <= max && seen.insert(*v)) else {
             return vec![];
@@ -88,7 +103,10 @@ pub(super) fn states(
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if matches!(desc.as_str(), "no fault" | "no faults") {
+        if matches!(
+            desc.as_str(),
+            "no fault" | "no faults" | "nofaults" | "normal"
+        ) {
             if value != 0 {
                 return vec![];
             }
@@ -96,6 +114,11 @@ pub(super) fn states(
         } else if value > 0 {
             if let Some(key) = meaning(category, &desc) {
                 groups.entry(key).or_default().push(value.into());
+            } else if let Some((group, text)) = detail(category, &desc) {
+                additions
+                    .entry(group)
+                    .or_default()
+                    .insert(value as i64, text.into());
             }
         }
     }
@@ -104,11 +127,128 @@ pub(super) fn states(
     }
     let mut known = vec![Value::from(0)];
     known.extend(groups.values().flatten().cloned());
+    known.extend(
+        additions
+            .values()
+            .flat_map(|map| map.keys().copied().map(Value::from)),
+    );
+    let valid: Vec<_> = known.iter().filter_map(Value::as_i64).collect();
     groups
         .into_iter()
         .map(|((key, label), on)| {
             let off = known.iter().filter(|v| !on.contains(v)).cloned().collect();
             (key, label, Kind::State(on, off))
         })
+        .chain(additions.into_iter().map(|((key, label), details)| {
+            (
+                key,
+                label,
+                Kind::Issues {
+                    known: valid.clone(),
+                    details,
+                    bits: false,
+                },
+            )
+        }))
         .collect()
+}
+
+type Group = (&'static str, &'static str);
+const SAFETY: Group = ("safety", "安全异常");
+const WATER: Group = ("shortage", "缺水提醒");
+const SUPPLY: Group = ("supply", "耗材提醒");
+const WORK: Group = ("work", "工作异常");
+
+// Never change a legacy key into a catch-all. The additional families below
+// are opt-in and only known, explicitly classified numeric codes can fire.
+fn detail(c: &str, d: &str) -> Option<(Group, &'static str)> {
+    Some(match (c, d) {
+        ("washer", "doornotlock") => (SAFETY, "洗衣机门未锁好"),
+        ("washer" | "dishwasher", "aquastop") => (SAFETY, "防漏水保护触发"),
+        ("washer", "water weating tube malfunction" | "water heating tube malfunction") => {
+            (WORK, "水加热管故障")
+        }
+        ("washer", "dehydration fault") => (WORK, "脱水故障"),
+        ("washer" | "dryer", "drying heating tube malfunction") => (WORK, "烘干加热管故障"),
+        ("washer" | "dryer", "drying air inlet ntc malfunction") => (WORK, "烘干进风口传感器故障"),
+        ("washer" | "dryer", "drying air outlet ntc malfunction") => (WORK, "烘干出风口传感器故障"),
+        ("washer" | "dryer", "drying fan malfunction") => (WORK, "烘干风机故障"),
+        ("washer" | "dryer", "compressor fault") => (WORK, "压缩机故障"),
+        ("dishwasher", "the pump is short circuited or disconnected") => (WORK, "水泵短路或断路"),
+        ("switch" | "outlet", "leakage alarm") => (SAFETY, "漏电报警"),
+        ("switch" | "outlet", "overcurrent alarm") => (SAFETY, "过流报警"),
+        ("switch" | "outlet", "overheat and overload" | "overload and overheat") => {
+            (SAFETY, "过热并过载")
+        }
+        ("switch" | "outlet", "phase deficiency alarm") => (SAFETY, "缺相报警"),
+        (
+            "switch" | "dehumidifier" | "outlet",
+            "overload" | "overload protect" | "overload protection",
+        ) => (SAFETY, "过载报警"),
+        (
+            _,
+            "over temperature"
+            | "overtemperature alarm"
+            | "overheat"
+            | "over temp"
+            | "high tempreature",
+        ) => (SAFETY, "温度过高"),
+        (_, "high voltage" | "overvoltage alarm") => (SAFETY, "电压过高"),
+        (_, "low voltage" | "low volage" | "undervol" | "undervoltage alarm") => {
+            (SAFETY, "电压过低")
+        }
+        ("heater", "plug temp is too high") => (SAFETY, "插头温度过高"),
+        ("heater", "env temp is too high") => (SAFETY, "环境温度过高"),
+        ("dehumidifier", "exhaust temperature too high") => (SAFETY, "排气温度过高"),
+        ("dehumidifier", "water full") => (WORK, "水箱已满"),
+        ("dehumidifier", "lack of refrigerant") => (WORK, "制冷剂不足"),
+        ("dehumidifier", "fan motor") => (WORK, "风机电机故障"),
+        ("dehumidifier", "filter clean") => (SUPPLY, "滤网需要清洁"),
+        ("oven", "bottom heater sensor disconnected") => (WORK, "底部加热器传感器断路"),
+        ("oven", "magnetron error") => (WORK, "磁控管故障"),
+        ("oven", "inverter error") => (WORK, "变频器故障"),
+        ("oven", "ntc oven break") => (WORK, "炉腔温度传感器断路"),
+        ("oven", "ntc water break") => (WORK, "水温传感器断路"),
+        ("oven", "ntc down break") => (WORK, "下部温度传感器断路"),
+        (_, "ntc failure" | "ntcerror" | "temp error") => (WORK, "温度传感器故障"),
+        (_, "ntc disconnect" | "ntc open") => (WORK, "温度传感器断路"),
+        (_, "ntc short circuit" | "ntc short") => (WORK, "温度传感器短路"),
+        (_, "temp-hum error") => (WORK, "温湿度传感器故障"),
+        (_, "sensor malfunction" | "sensor failure" | "fault sensor") => (WORK, "传感器故障"),
+        (_, "motor stuck") => (WORK, "电机堵转"),
+        (_, "motor fault" | "motorfailure") => (WORK, "电机故障"),
+        (
+            _,
+            "communication malfunction"
+            | "communication failure"
+            | "communicateerror"
+            | "control panel and display pane communication error",
+        ) => (WORK, "通信故障"),
+        ("air-purifier", "pm error" | "sensor pm error") => (WORK, "颗粒物传感器故障"),
+        ("air-purifier", "hcho error") => (WORK, "甲醛传感器故障"),
+        ("air-purifier", "hum error") => (WORK, "湿度传感器故障"),
+        ("air-purifier", "no filter") => (SUPPLY, "未安装滤芯"),
+        ("water-purifier", "hot water shortage") => (WATER, "热水不足"),
+        ("water-purifier", "waterproabn") => (WORK, "制水异常"),
+        ("water-purifier", "heatingerror") => (WORK, "加热异常"),
+        ("water-purifier", "flow meter malfunction") => (WORK, "流量计故障"),
+        ("water-purifier", "mainboardabn") => (WORK, "主板故障"),
+        (
+            "water-dispenser" | "heater" | "electric-blanket",
+            "low water" | "water shortage" | "water shortage alarm",
+        ) => (WATER, "缺水"),
+        ("electric-blanket", "fault pump") => (WORK, "水泵故障"),
+        ("vacuum", "water box empty") => (WATER, "水箱缺水"),
+        ("vacuum", "no water box do task") => (WORK, "未安装水箱"),
+        ("vacuum", "kit water pump") => (WORK, "水泵异常"),
+        ("pet-feeder", "nofood" | "food lack") => (SUPPLY, "缺粮"),
+        ("pet-feeder", "foodblock" | "stuck grain") => (WORK, "出粮卡住"),
+        ("hood", "cleanneeded" | "cleanremind") => (SUPPLY, "需要清洁"),
+        ("hood", "motor start fault") => (WORK, "电机启动异常"),
+        ("hood", "motor running fault") => (WORK, "电机运行异常"),
+        ("cooker", "top-sensor-bad") => (WORK, "顶部传感器故障"),
+        ("cooker", "bottom sensor break") => (WORK, "底部传感器断路"),
+        ("curtain", "limit fault") => (WORK, "行程限位故障"),
+        _ => return None,
+    })
 }

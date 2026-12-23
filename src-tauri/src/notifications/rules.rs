@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub struct Report {
     pub index: u8,
     pub instant: bool,
+    pub route: Option<(u32, u32)>,
     pub v3: bool,
     pub seconds: bool,
     pub time: u64,
@@ -26,12 +27,15 @@ enum Gas {
 #[derive(Default)]
 struct Memory {
     stamp: u64,
+    seen_codes: Vec<i64>,
     state: Option<bool>,
     gas: Option<Gas>,
+    issue: Option<i64>,
     low: Option<bool>,
     high: Option<bool>,
     last_detection: Option<u64>,
     state_alert: Option<u64>,
+    alias: Option<(u64, (u32, u32))>,
     property_alert: Option<u64>,
     coarse_event: Option<(u64, bool, String)>,
 }
@@ -40,7 +44,9 @@ impl Report {
     fn arguments_key(&self) -> String {
         // Empty arguments can be absent on one topic and [] on its counterpart.
         if self.value.is_null() || self.value.as_array().is_some_and(Vec::is_empty) {
-            String::new()
+            self.route
+                .map(|(si, ei)| format!("{si}.{ei}"))
+                .unwrap_or_default()
         } else {
             super::hash(&self.value)
         }
@@ -68,6 +74,9 @@ impl Memory {
 #[derive(Default)]
 pub struct Engine {
     state: HashMap<(String, u8), Memory>,
+    // One engine per session. Pair a remaining-life crossing and its matching
+    // vendor event, never two different expiry stages or two physical parts.
+    supplies: HashMap<(String, String, u32, u8, String), (u64, bool)>,
 }
 impl Engine {
     // Only the unindexed channel can use a cache row without an index.
@@ -88,6 +97,7 @@ impl Engine {
         if m.stamp > time
             || m.state.is_some()
             || m.gas.is_some()
+            || m.issue.is_some()
             || m.low.is_some()
             || m.high.is_some()
         {
@@ -103,6 +113,7 @@ impl Engine {
                     None
                 };
             }
+            Kind::Issues { known, bits, .. } => m.issue = issue_code(&value, known, *bits),
             Kind::Gas(codes) => m.gas = codes.classify(&value),
             Kind::Threshold(_) => {
                 if let (Some(v), Some([min, max])) = (value.as_f64(), s.range) {
@@ -118,11 +129,14 @@ impl Engine {
 
     // Preserve ordering and camera cooldown across a connection break.
     pub fn reconnect(&mut self) {
+        self.supplies.clear();
         for m in self.state.values_mut() {
             m.state = None;
             m.gas = None;
+            m.issue = None;
             m.property_alert = None;
             m.coarse_event = None;
+            m.alias = None;
             m.low = None;
             m.high = None
         }
@@ -149,9 +163,21 @@ impl Engine {
         let m = self.state.entry((key, msg.index)).or_default();
         // A property may establish the initial baseline at exactly the
         // instant of a fresh alarm. It must not mask the explicit event.
-        let paired = msg.instant && s.event_iid.is_some() && !s.event();
+        let paired =
+            msg.instant && (s.event_iid.is_some() || !s.event_routes.is_empty()) && !s.event();
         if msg.time < m.stamp {
             return None;
+        }
+        if msg.instant && !s.event_routes.is_empty() && !matches!(s.kind, Kind::Routed(_)) {
+            if let Some(route) = msg.route {
+                if m.alias
+                    .is_some_and(|(stamp, last)| last != route && msg.time - stamp < 1000)
+                {
+                    m.alias = None;
+                    m.stamp = msg.time;
+                    return None;
+                }
+            }
         }
         if m.paired_copy(msg) {
             if paired {
@@ -159,7 +185,38 @@ impl Engine {
             }
             return None;
         }
-        if msg.time == m.stamp && !paired {
+        // One packet can contain several different faults with the same
+        // timestamp. Only accept discriminators present in this exact spec.
+        let mut detail = None;
+        let code = match &s.kind {
+            Kind::Routed(details) => {
+                let (si, ei) = msg.route?;
+                if si != s.siid {
+                    return None;
+                }
+                detail = Some(details.get(&ei)?);
+                Some(i64::from(ei))
+            }
+            Kind::Classified(pi, options) => {
+                let mut args = msg.value.as_array()?.iter().filter(|v| v["piid"] == *pi);
+                let code = args.next()?["value"].as_i64()?;
+                if args.next().is_some() {
+                    return None;
+                }
+                detail = Some(options.get(&code)?);
+                Some(code)
+            }
+            _ => None,
+        };
+        if let Some(code) = code {
+            if msg.time != m.stamp {
+                m.seen_codes.clear();
+            }
+            if m.seen_codes.contains(&code) {
+                return None;
+            }
+            m.seen_codes.push(code);
+        } else if msg.time == m.stamp && !paired {
             return None;
         }
         let mut label = s.label.as_str();
@@ -179,6 +236,9 @@ impl Engine {
                 // match, so a second explicit alert is not swallowed.
                 let same_edge = m.property_alert.take().is_some_and(|t| msg.time - t < 1000);
                 if same_edge || m.state_alert == Some(msg.time) {
+                    if same_edge && !s.event_routes.is_empty() {
+                        m.alias = msg.route.map(|r| (msg.time, r));
+                    }
                     if same_edge && msg.seconds {
                         m.coarse_event = Some((msg.time / 1000, msg.v3, msg.arguments_key()));
                     }
@@ -263,6 +323,32 @@ impl Engine {
                 }
                 format!("{}{}{}", crossing?, v, s.unit)
             }
+            Kind::Routed(_) | Kind::Classified(..) => {
+                label = detail?;
+                String::new()
+            }
+            Kind::Issues {
+                known,
+                details,
+                bits,
+            } => {
+                let code = issue_code(&msg.value, known, *bits)?;
+                m.stamp = msg.time;
+                let prev = m.issue.replace(code)?;
+                if code == prev {
+                    return None;
+                }
+                if *bits {
+                    let raised = code & !prev;
+                    let names = details
+                        .iter()
+                        .filter_map(|(bit, text)| (raised & bit != 0).then_some(text.as_str()))
+                        .collect::<Vec<_>>();
+                    return (!names.is_empty()).then(|| names.join("、"));
+                }
+                label = details.get(&code)?;
+                String::new()
+            }
             Kind::Lock(pi, options) | Kind::Fault(pi, options) => {
                 let mut args = msg.value.as_array()?.iter().filter(|v| v["piid"] == *pi);
                 let code = args.next()?["value"].as_i64()?;
@@ -274,10 +360,12 @@ impl Engine {
                 }
                 String::new()
             }
-            Kind::Camera | Kind::Completion => {
+            Kind::Camera | Kind::Completion | Kind::Router => {
                 // Several vacuum firmwares publish completion, sweep and mop
                 // as separate events in one burst, without a common task id.
-                let interval = if s.kind == Kind::Completion {
+                let interval = if s.kind == Kind::Router {
+                    10_000
+                } else if s.kind == Kind::Completion {
                     5000
                 } else {
                     60_000
@@ -293,18 +381,63 @@ impl Engine {
             Kind::Event => String::new(),
         };
         m.stamp = msg.time;
+        if msg.instant && !s.event_routes.is_empty() {
+            m.alias = msg.route.map(|r| (msg.time, r));
+        }
         if msg.instant && msg.seconds {
             m.coarse_event = Some((msg.time / 1000, msg.v3, msg.arguments_key()));
         }
         if matches!(s.kind, Kind::State(..) | Kind::Gas(_)) {
             m.state_alert = Some(msg.time);
-        } else if matches!(s.kind, Kind::Camera | Kind::Completion) {
+        } else if matches!(s.kind, Kind::Camera | Kind::Completion | Kind::Router) {
             m.last_detection = Some(now);
+        }
+        if let Some((part, event)) = supply(s) {
+            let id = (
+                rule.home.clone(),
+                rule.device.clone(),
+                s.siid,
+                msg.index,
+                part.to_string(),
+            );
+            if self
+                .supplies
+                .get(&id)
+                .is_some_and(|(at, kind)| *kind != event && at.abs_diff(msg.time) < 1000)
+            {
+                self.supplies.remove(&id);
+                return None;
+            }
+            self.supplies.insert(id, (msg.time, event));
         }
         Some(format!("{}{}", label, extra))
     }
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.supplies.clear();
         self.state.retain(|(k, _), _| keep(k))
+    }
+}
+
+fn supply(s: &Signal) -> Option<(&str, bool)> {
+    if matches!(s.kind, Kind::Threshold(_)) && s.unit == "%" && s.low.is_some() {
+        s.label.strip_suffix("余量").map(|v| (v, false))
+    } else if s.event() {
+        s.label
+            .strip_suffix("即将到期")
+            .or_else(|| s.label.strip_suffix("已到期"))
+            .map(|v| (v, true))
+    } else {
+        None
+    }
+}
+
+fn issue_code(value: &Value, known: &[i64], bits: bool) -> Option<i64> {
+    let code = value.as_i64()?;
+    if bits {
+        let mask = known.iter().fold(0, |acc, bit| acc | bit);
+        (code & !mask == 0).then_some(code)
+    } else {
+        known.contains(&code).then_some(code)
     }
 }
 

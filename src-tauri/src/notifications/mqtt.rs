@@ -110,117 +110,154 @@ fn timestamp(v: &Value) -> Option<(u64, bool)> {
         _ => None,
     }
 }
+#[cfg(test)]
 pub(super) fn decode(p: &rumqttc::Publish, b: &Binding) -> Option<Report> {
+    decode_all(p, std::slice::from_ref(b))
+        .into_iter()
+        .next()
+        .map(|(_, r)| r)
+}
+
+// Parse the envelope once. A publish may carry several transitions for a
+// single topic, including a return to normal before the next alarm.
+pub(super) fn decode_all(p: &rumqttc::Publish, bindings: &[Binding]) -> Vec<(String, Report)> {
     if p.retain || p.dup {
-        return None;
+        return vec![];
     }
-    let data: Value = serde_json::from_slice(&p.payload).ok()?;
+    let Ok(data) = serde_json::from_slice::<Value>(&p.payload) else {
+        return vec![];
+    };
     let body = data.get("body").unwrap_or(&data);
-    let wrong_device =
-        |id: &Value| id != &b.did && id.as_u64().map(|v| v.to_string()).as_ref() != Some(&b.did);
-    if body.get("did").is_some_and(wrong_device) || data.get("did").is_some_and(wrong_device) {
-        return None;
-    }
     let v3 = p.topic.contains("_v3/");
     let index = if v3 {
-        p.topic.rsplit_once('/')?.1.parse::<u8>().ok()?
+        let Some(i) = p
+            .topic
+            .rsplit('/')
+            .next()
+            .and_then(|v| v.parse::<u8>().ok())
+        else {
+            return vec![];
+        };
+        i
     } else {
         0
     };
-    let s = &b.signal;
-    let key = if s.event() { "event" } else { "prop" };
-    let expected = format!("{key}.{}.{}", s.siid, s.iid);
-    let mut value = None;
-    let mut stamp = None;
-    let attrs = body["attrs"].as_array();
-    if let Some(rows) = attrs {
-        let mut matched = false;
-        for row in rows {
-            let name = row["key"].as_str().or_else(|| row.get(0)?.as_str());
-            let keyed = name.is_some_and(|k| {
-                k == expected
-                    || k.strip_prefix(&expected)
-                        .is_some_and(|rest| v3 && rest == format!(".{index}"))
-            });
-            let id = if s.event() { "eiid" } else { "piid" };
-            if row.get("did").is_some_and(wrong_device)
-                || (name.is_some() && !keyed)
-                || (row.get("siid").is_some() || row.get(id).is_some() || !keyed)
-                    && (row["siid"] != s.siid || row[id] != s.iid)
-            {
-                continue;
-            }
-            matched = true;
-            value = row
-                .get("value")
-                .or_else(|| row.get("arguments"))
-                .or_else(|| row.get(1))
-                .cloned();
-            stamp = timestamp(&row["timeMillis"])
-                .or_else(|| timestamp(&row["time"]))
-                .or_else(|| timestamp(&row[2]));
-            break;
-        }
-        if value.is_none() && !(s.event() && matched) {
-            return None;
-        }
-    } else if let Some(params) = body.get("params").or_else(|| data.get("params")) {
-        let row = if let Some(rows) = params.as_array() {
-            rows.iter().find(|r| {
-                r["siid"] == s.siid && r[if s.event() { "eiid" } else { "piid" }] == s.iid
-            })?
-        } else {
-            params
+    let attrs = body.get("attrs");
+    let params = body
+        .get("params")
+        .or_else(|| data.get("params"))
+        .unwrap_or(body);
+    let rows = if let Some(a) = attrs {
+        let Some(rows) = a.as_array() else {
+            return vec![];
         };
-        if row["siid"] != s.siid
-            || row[if s.event() { "eiid" } else { "piid" }] != s.iid
-            || row.get("did").is_some_and(wrong_device)
-        {
-            return None;
-        }
-        stamp = timestamp(&row["timeMillis"]).or_else(|| timestamp(&row["time"]));
-        value = row.get("value").or_else(|| row.get("arguments")).cloned();
+        rows.as_slice()
     } else {
-        if body["siid"] != s.siid || body[if s.event() { "eiid" } else { "piid" }] != s.iid {
-            return None;
-        }
-        value = body.get("value").or_else(|| body.get("arguments")).cloned()
-    }
-    if !s.event_routes.is_empty() {
-        let route = s
-            .event_routes
-            .iter()
-            .find(|r| (r.siid, r.eiid) == (s.siid, s.iid))?;
-        if let Some((piid, code)) = route.filter {
-            let mut args = value
-                .as_ref()?
-                .as_array()?
-                .iter()
-                .filter(|arg| arg["piid"] == piid);
-            if args.next()?["value"].as_u64()? != u64::from(code) || args.next().is_some() {
-                return None;
-            }
-        }
-    }
-    // These rules only consume the verified event type. Never forward
-    // identity strings, clip references or task logs to the rule engine.
-    if matches!(s.kind, Kind::Camera | Kind::Completion) {
-        value = None;
-    }
-    let (time, seconds) = stamp
-        .or_else(|| timestamp(&body["timeMillis"]))
+        params
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(params))
+    };
+    let fallback = timestamp(&body["timeMillis"])
         .or_else(|| timestamp(&body["time"]))
         .or_else(|| timestamp(&body["sndtime"]))
-        .or_else(|| timestamp(&data["sndtime"]))?;
-    Some(Report {
-        instant: s.event(),
-        v3,
-        seconds,
-        index,
-        time,
-        value: value.unwrap_or(Value::Null),
-        retained: false,
-        duplicate: false,
+        .or_else(|| timestamp(&data["sndtime"]));
+    let mut out = vec![];
+    for b in bindings {
+        if !matches_device(body, b) || !matches_device(&data, b) {
+            continue;
+        }
+        let s = &b.signal;
+        let key = if s.event() { "event" } else { "prop" };
+        let expected = format!("{key}.{}.{}", s.siid, s.iid);
+        let indexed = format!("{expected}.{index}");
+        let mut reports = rows
+            .iter()
+            .filter_map(|row| {
+                if !matches_device(row, b) || row.get("index").is_some_and(|v| v != index) {
+                    return None;
+                }
+                let name = row["key"].as_str().or_else(|| row.get(0)?.as_str());
+                let (id, other) = if s.event() {
+                    ("eiid", "piid")
+                } else {
+                    ("piid", "eiid")
+                };
+                if row.get(other).is_some()
+                    || name.is_some_and(|k| k != expected && !(v3 && k == indexed))
+                    || (attrs.is_none()
+                        || name.is_none()
+                        || row.get("siid").is_some()
+                        || row.get(id).is_some())
+                        && (row["siid"] != s.siid || row[id] != s.iid)
+                {
+                    return None;
+                }
+                let value = row
+                    .get("value")
+                    .or_else(|| row.get("arguments"))
+                    .or_else(|| row.get(1));
+                if !s.event() && value.is_none() {
+                    return None;
+                }
+                let stamp = row
+                    .get("timeMillis")
+                    .or_else(|| row.get("time"))
+                    .or_else(|| row.get("sndtime"))
+                    .or_else(|| row.get(2));
+                let (time, seconds) = match stamp {
+                    Some(t) => timestamp(t)?,
+                    None => fallback?,
+                };
+                let value = value.unwrap_or(&Value::Null);
+                let argument = |piid: u32| {
+                    let mut args = value.as_array()?.iter().filter(|arg| arg["piid"] == piid);
+                    let code = args.next()?["value"].as_i64()?;
+                    args.next().is_none().then_some(code)
+                };
+                if s.event()
+                    && !s.event_routes.is_empty()
+                    && !s.event_routes.iter().any(|r| {
+                        (r.siid, r.eiid) == (s.siid, s.iid)
+                            && r.filter
+                                .is_none_or(|(pi, code)| argument(pi) == Some(code.into()))
+                    })
+                {
+                    return None;
+                }
+                // Strip identifiers, video references and unrelated arguments here.
+                let value = match &s.kind {
+                    Kind::Classified(pi, _) | Kind::Fault(pi, _) | Kind::Lock(pi, _) => {
+                        serde_json::json!([{"piid":pi,"value":argument(*pi)?}])
+                    }
+                    Kind::Camera | Kind::Completion | Kind::Router | Kind::Routed(_) => Value::Null,
+                    Kind::Event if !s.event_routes.is_empty() => Value::Null,
+                    _ => value.clone(),
+                };
+                Some(Report {
+                    instant: s.event(),
+                    route: Some((s.siid, s.iid)),
+                    v3,
+                    seconds,
+                    index,
+                    time,
+                    value,
+                    ..Default::default()
+                })
+            })
+            .collect::<Vec<_>>();
+        if reports.is_empty() {
+            continue;
+        }
+        reports.sort_by_key(|v| v.time);
+        let key = b.key();
+        out.extend(reports.into_iter().map(|r| (key.clone(), r)));
+    }
+    out
+}
+fn matches_device(row: &Value, b: &Binding) -> bool {
+    row.get("did").is_none_or(|id| {
+        id == &b.did || id.as_u64().map(|v| v.to_string()).as_ref() == Some(&b.did)
     })
 }
 // MqttConnHelper.configMqttOptions uses the broker's app.xiaomi: namespace
@@ -327,11 +364,21 @@ impl NotificationTransport for Mqtt {
             };
             if !entry.signal.event_routes.is_empty() {
                 // Route all aliases back to the original rule key, even across services.
+                let mut seen = BTreeSet::new();
                 for route in &entry.signal.event_routes {
+                    if !seen.insert((route.siid, route.eiid)) {
+                        continue;
+                    }
                     let mut event = entry.clone();
+                    if !event.signal.event() {
+                        event.signal.kind = Kind::Event;
+                    }
                     event.signal.siid = route.siid;
                     event.signal.iid = route.eiid;
                     subscribe(&event);
+                }
+                if !entry.signal.event() {
+                    subscribe(entry);
                 }
                 continue;
             }
@@ -445,10 +492,7 @@ impl NotificationTransport for Mqtt {
                 // A pending change in another home must not interrupt existing subscriptions.
                 if !self.awaiting.contains_key(&key) && !self.rejected.contains(&key) {
                     if let Some(bindings) = self.topics.get(&key) {
-                        return Ok(bindings
-                            .iter()
-                            .filter_map(|b| Some((b.key(), decode(&p, b)?)))
-                            .collect());
+                        return Ok(decode_all(&p, bindings));
                     }
                 }
             }

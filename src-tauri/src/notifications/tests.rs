@@ -23,6 +23,7 @@ fn offline_public_matrix() {
     let mut eligible = std::collections::HashSet::new();
     let mut cameras = std::collections::HashSet::new();
     let mut camera_specs = 0;
+    let mut routers = std::collections::HashSet::new();
     let mut n = 0;
     for line in
         std::io::BufReader::new(std::fs::File::open(path.join("scan-input.ndjson")).unwrap())
@@ -35,7 +36,38 @@ fn offline_public_matrix() {
             cameras.insert(m.clone());
             camera_specs += 1;
         }
+        if events.iter().any(|s| s.kind == Kind::Router) {
+            assert!(t.contains(":router:"));
+            assert_eq!(
+                events.iter().filter(|s| s.kind == Kind::Router).count(),
+                2,
+                "{m} {t}"
+            );
+            routers.insert(m.clone());
+        }
         for s in &events {
+            if let Kind::Routed(details) = &s.kind {
+                assert!(
+                    details.values().all(|d| !d.ends_with("完成")),
+                    "{m} {}",
+                    s.id
+                );
+                assert_eq!(details.len(), s.event_routes.len());
+            }
+            for r in &s.event_routes {
+                assert!(
+                    v["services"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|svc| svc["iid"] == r.siid
+                            && svc["events"]
+                                .as_array()
+                                .is_some_and(|es| es.iter().any(|e| e["iid"] == r.eiid))),
+                    "{m}: {}",
+                    s.id
+                );
+            }
             assert!(s.iid > 0 && s.siid > 0);
             if health_device(t.split(':').nth(3).unwrap()) {
                 let service = v["services"]
@@ -116,7 +148,8 @@ fn offline_public_matrix() {
         43
     );
     assert_eq!((cameras.len(), camera_specs), (146, 214));
-    assert_eq!(eligible.len(), 4665);
+    assert_eq!(eligible.len(), 4817);
+    assert_eq!(routers.len(), 19);
     assert_eq!(supported.len(), 23);
     for model in [
         "yeelink.light.light3",

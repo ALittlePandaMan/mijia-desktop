@@ -194,6 +194,15 @@ fn name(model: &str, typ: &str, service: &Value, signal: &Signal) -> Option<Stri
         return Some(format!("{part}余量"));
     }
     let prefix = match (kind, note, description) {
+        ("battery", _, _) if label == "电池异常" => return None,
+        ("battery", _, _) if label == "电池耗尽" => return None,
+        ("battery", _, _)
+            if model == "midr.camera.bw400p"
+                && signal.siid == 10
+                && matches!(signal.iid, 1 | 2) =>
+        {
+            return Some(format!("电量低于 {}%", signal.iid * 5))
+        }
         ("airer", _, _) if signal.id.contains(".fault.") => match text(prop()?, "comment") {
             "杆1故障" => "晾杆1",
             "杆2故障" => "晾杆2",

@@ -2,6 +2,8 @@
 //! invokes this exact compiler. Display names never grant capabilities.
 mod alerts;
 mod camera;
+mod classified;
+mod extra_profiles;
 mod faults;
 mod labels;
 mod profiles;
@@ -37,6 +39,16 @@ pub enum Kind {
     Event,
     Camera,
     Completion,
+    Router,
+    Routed(BTreeMap<u32, String>),
+    /// Only a validated event argument may select the user-facing text.
+    Classified(u32, BTreeMap<i64, String>),
+    /// Newly grouped property faults keep the actual code as their baseline.
+    Issues {
+        known: Vec<i64>,
+        details: BTreeMap<i64, String>,
+        bits: bool,
+    },
     Lock(u32, Vec<i64>),
     Fault(u32, Vec<i64>),
     Gas(GasCodes),
@@ -54,7 +66,14 @@ impl Signal {
     pub fn event(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Event | Kind::Camera | Kind::Completion | Kind::Lock(..) | Kind::Fault(..)
+            Kind::Event
+                | Kind::Camera
+                | Kind::Completion
+                | Kind::Router
+                | Kind::Routed(_)
+                | Kind::Classified(..)
+                | Kind::Lock(..)
+                | Kind::Fault(..)
         )
     }
 }
@@ -237,7 +256,6 @@ fn event(s: &str, n: &str) -> Option<&'static str> {
         ("video-doorbell", "someone-passed-by") => "有人经过",
         ("video-doorbell", "doorbell-forcibly-removed")
         | ("gas-sensor" | "magnet-sensor" | "lock", "device-forcibly-removed") => "检测到拆动",
-        ("lock", "exception-occurred") => "门锁异常",
         ("ai-detection", "someone-appeared") => "检测到人形",
         ("ai-detection", "pet-appeared") => "检测到宠物",
         ("ai-detection", "object-motion") => "画面移动",
@@ -331,8 +349,31 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             return vec![];
         }
         let Some(s) = standard else { continue };
-        // Some test camera specs contain an unrelated washer service.
-        if category == "camera" && s == "washer"
+        // Some published test products embed unrelated services. Validate
+        // both property and event sources, preserving combination appliances.
+        let relevant = match s {
+            "ai-detection" => {
+                matches!(
+                    category,
+                    "camera" | "door" | "video-doorbell" | "lock" | "intercom"
+                ) || matches!(
+                    (category, model),
+                    ("pet-feeder", "xiaomi.feeder.iv2002" | "xiaovv.feeder.fj14")
+                        | ("speaker", "xiaomi.wifispeaker.oh8")
+                )
+            }
+            "doorbell" | "video-doorbell" => matches!(
+                category,
+                "camera" | "door" | "doorbell" | "video-doorbell" | "lock" | "intercom"
+            ),
+            "washer" | "dryer" => matches!(category, "washer" | "dryer"),
+            "dishwasher" => matches!(category, "dishwasher" | "fruit-vegetable-purifier"),
+            "vacuum" => category == "vacuum",
+            "smoke-sensor" => category != "pet-toy",
+            "submersion-sensor" => !matches!(model, "miot.switch.gbkg4" | "miot.switch.xwx"),
+            _ => true,
+        };
+        if !relevant
             || health && !matches!(s, "battery" | "single-use-battery")
             || channel.is_some_and(|i| i != siid)
         {
@@ -347,7 +388,13 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
                        low: Option<f64>| {
             let source = match kind {
                 Kind::Camera => "miot-camera-event",
-                Kind::Event | Kind::Completion | Kind::Lock(..) | Kind::Fault(..) => "miot-event",
+                Kind::Event
+                | Kind::Completion
+                | Kind::Router
+                | Kind::Routed(_)
+                | Kind::Classified(..)
+                | Kind::Lock(..)
+                | Kind::Fault(..) => "miot-event",
                 _ => "miot-property",
             };
             let id = format!("{siid}.{i}.{key}");
@@ -597,6 +644,15 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             {
                 continue;
             }
+            if (model == "ainice.motion.bt" && n == "no-motion")
+                || (model == "midr.camera.bw400p" && (siid, i) == (10, 3))
+            {
+                continue;
+            }
+            if let Some(signals) = classified::events(model, typ, category, service, e) {
+                extra.extend(signals);
+                continue;
+            }
             if (s, n) == ("ai-detection", "event-detected") && category == "camera" {
                 extra.extend(alerts::detections(service, e));
                 continue;
@@ -792,6 +848,9 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
             gas.id = "2.1016.event".into();
         }
     }
+    if !health {
+        classified::extend(model, typ, &services, channel, &mut values);
+    }
     for s in values.iter_mut().filter(|s| !s.event()) {
         let mut properties = list(services[&s.siid], "properties")
             .iter()
@@ -805,6 +864,34 @@ pub fn compile(model: &str, typ: &str, raw: &Value, channel: Option<u32>) -> Vec
     }
     if !health {
         vendor::extend(model, typ, &services, channel, &mut values);
+    }
+    // A private group may describe the very same fault as one standard
+    // property. Keep the explicit event group and avoid indistinguishable
+    // new switches. Legacy property switches are never folded away here.
+    if values.iter().any(|v| matches!(v.kind, Kind::Routed(_))) {
+        let routed: Vec<_> = values
+            .iter()
+            .filter_map(|v| match &v.kind {
+                Kind::Routed(details) => Some((v.label.clone(), details.clone())),
+                _ => None,
+            })
+            .collect();
+        values.retain_mut(|v| {
+            if let Kind::Issues { details, .. } = &v.kind {
+                if let Some((_, other)) = routed.iter().find(|(label, _)| label == &v.label) {
+                    if details
+                        .values()
+                        .all(|d| other.values().any(|text| text == d))
+                    {
+                        return false;
+                    }
+                    if details.len() == 1 {
+                        v.label = details.values().next().unwrap().clone();
+                    }
+                }
+            }
+            true
+        });
     }
     labels::apply(model, typ, &services, &mut values);
     values

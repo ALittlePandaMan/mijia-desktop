@@ -640,3 +640,147 @@ fn appliance_faults_need_a_normal_code_and_never_arm_from_an_unknown_value() {
     services[0]["properties"][0]["value-list"][1]["value"] = json!(2);
     assert!(spec("test", "washer", services).is_empty());
 }
+
+#[test]
+fn camera_calls_omit_authorization_hangups_and_routine_activity() {
+    let s = spec(
+        "fixture",
+        "camera",
+        json!([
+    {"iid":12,"type":"urn:miot-spec-v2:service:key-call:000078CB:test:1","events":[
+        {"iid":1,"type":"urn:miot-spec-v2:event:key-call-start:000050BE:test:1","arguments":[]},
+        {"iid":2,"type":"urn:miot-spec-v2:event:phone-call-start:000050BF:test:1","arguments":[]},
+        {"iid":3,"type":"urn:miot-spec-v2:event:hang-up:000050C0:test:1","arguments":[]},
+        {"iid":4,"type":"urn:miot-spec-v2:event:key-call-start:000050BE:test:1","arguments":[8]}]}]),
+    );
+    assert_eq!(s.len(), 2);
+    assert_eq!(signal(&s, "12.2.event").label, "设备电话呼叫");
+    let typ = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-096ac1:1:0000D070";
+    let v = json!({"type":typ,"services":[{"iid":18,"type":"urn:xiaomi-spec:service:voip-call:00007801:xiaomi-096ac1:1","events":[
+ {"iid":5,"type":"urn:xiaomi-spec:event:video-message:00005005:xiaomi-096ac1:1","arguments":[]},
+ {"iid":1,"type":"urn:xiaomi-spec:event:require-permission:00005001:xiaomi-096ac1:1","arguments":[]}]}]});
+    let events = compile("xiaomi.camera.096ac1", typ, &v, None);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].label, "收到视频留言");
+    assert!(compile("xiaomi.camera.091ac1", typ, &v, None).is_empty());
+    assert!(spec(
+        "fixture",
+        "curtain",
+        json!([{"iid":8,"type":"urn:miot-spec-v2:service:ai-detection:000078C8:test:1","events":[
+ {"iid":1,"type":"urn:miot-spec-v2:event:someone-appeared:0000504A:test:1","arguments":[]}]}])
+    )
+    .is_empty());
+}
+
+#[test]
+fn grouped_properties_preserve_original_switches_and_rearm_only_on_recognized_codes() {
+    let events = spec(
+        "test",
+        "washer",
+        json!([{"iid":2,"type":"urn:miot-spec-v2:service:washer:00007834:test:1",
+ "properties":[{"iid":3,"type":"urn:miot-spec-v2:property:fault:00000009:test:1","format":"uint8","access":["notify","read"],
+ "value-list":[{"value":0,"description":"No Faults"},{"value":1,"description":"Water Draining Malfunction"},{"value":2,"description":"Drying Fan Malfunction"},{"value":3,"description":"Dehydration Fault"},{"value":4,"description":"E4"},{"value":5,"description":"AquaStop"}]}]}]),
+    );
+    assert_eq!(events.len(), 3);
+    assert_eq!(signal(&events, "2.3.fault.drain").label, "排水异常");
+    assert_eq!(signal(&events, "2.3.fault.safety").label, "安全异常");
+    let work = signal(&events, "2.3.fault.work");
+    let mut engine = Engine::default();
+    let messages = [0, 2, 4, 2, 3, 1, 2]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, code)| check(&mut engine, &work, 100 + i as u64, json!(code), false))
+        .collect::<Vec<_>>();
+    assert_eq!(messages, ["烘干风机故障", "脱水故障", "烘干风机故障"]);
+    engine.reconnect();
+    assert_eq!(check(&mut engine, &work, 110, json!(2), false), None);
+}
+
+#[test]
+fn refrigerator_allows_only_verified_rising_bits() {
+    let typ = "urn:miot-spec-v2:device:fridge:0000A00F:midjd-f01:1";
+    let v = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:fridge:00007819:midjd-f01:1",
+ "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:fault:00000009:midjd-f01:1","format":"uint16","access":["read","notify"],"value-range":[0,65535,1]}]}]});
+    let events = compile("midjd.fridge.f01", typ, &v, None);
+    let mut engine = Engine::default();
+    let got = [0, 3, 2, 32768, 2, 6]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, code)| check(&mut engine, &events[0], 100 + i as u64, json!(code), false))
+        .collect::<Vec<_>>();
+    assert_eq!(got, ["通信故障、冷藏室传感器故障", "冷冻室传感器故障"]);
+    assert!(compile("other.fridge.f01", typ, &v, None).is_empty());
+}
+
+#[test]
+fn part_expiry_pairs_a_crossing_but_not_another_stage() {
+    let typ = "urn:miot-spec-v2:device:vacuum:0000A006:dreame-r2104:1";
+    let v = json!({"type":typ,"services":[{"iid":9,"type":"urn:miot-spec-v2:service:brush-cleaner:0000784C:dreame-r2104:1",
+ "events":[{"iid":1,"type":"urn:miot-spec-v2:event:exception-occurred:00005011:dreame-r2104:1","arguments":[]},{"iid":2,"type":"urn:miot-spec-v2:event:exception-occurred:00005011:dreame-r2104:1","arguments":[]}]}]});
+    let events = compile("dreame.vacuum.r2104", typ, &v, None);
+    let mut engine = Engine::default();
+    let mut percent = signal(&events, "9.1.alert");
+    percent.id = "9.2.limit".into();
+    percent.kind = Kind::Threshold(2.);
+    percent.low = Some(15.);
+    percent.range = Some([0., 100.]);
+    percent.unit = "%".into();
+    percent.label = "主刷余量".into();
+    assert!(check(&mut engine, &percent, 1, json!(20), false).is_none());
+    assert!(check(&mut engine, &percent, 2, json!(15), false).is_some());
+    assert!(check(
+        &mut engine,
+        &signal(&events, "9.1.alert"),
+        3,
+        json!([]),
+        true
+    )
+    .is_none());
+    assert_eq!(
+        check(
+            &mut engine,
+            &signal(&events, "9.2.alert"),
+            4,
+            json!([]),
+            true
+        )
+        .as_deref(),
+        Some("主刷已到期")
+    );
+}
+
+#[test]
+fn food_out_event_does_not_treat_errors_or_updates_as_success() {
+    let s = spec(
+        "xiaomi.feeder.iv2002",
+        "pet-feeder",
+        json!([{"iid":2,"type":"urn:miot-spec-v2:service:pet-feeder:00007847:test:1",
+ "properties":[{"iid":13,"type":"urn:miot-spec-v2:property:status:00000007:test:1","format":"uint8","value-list":[
+ {"value":0,"description":"Success"},{"value":1,"description":"Stuck Food"},{"value":3,"description":"Updating"}]}],
+ "events":[{"iid":1,"type":"urn:miot-spec-v2:event:food-out-complete:00005082:test:1","arguments":[13]}]}]),
+    );
+    let mut engine = Engine::default();
+    for (code, text) in [
+        (0, Some("出粮完成")),
+        (1, Some("出粮卡住")),
+        (3, None),
+        (99, None),
+    ] {
+        let got = s
+            .iter()
+            .filter_map(|a| {
+                check(
+                    &mut engine,
+                    a,
+                    100 + code,
+                    json!([{"piid":13,"value":code}]),
+                    true,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(got, text.into_iter().collect::<Vec<_>>());
+    }
+    for v in &s {
+        assert!(check(&mut engine, v, 210, json!([]), true).is_none());
+    }
+}

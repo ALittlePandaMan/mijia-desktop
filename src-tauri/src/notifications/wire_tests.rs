@@ -948,3 +948,194 @@ fn event_type_selection_is_strict_and_identity_payloads_are_discarded() {
     raw["services"][0]["properties"][0]["value-list"][1]["value"] = json!(8);
     assert!(compile("xiaomi.camera.pc02", typ, &raw, None).is_empty());
 }
+
+#[test]
+fn batched_rows_keep_valid_edges_in_order_in_both_envelopes() {
+    let mut b = binding();
+    b.signal.kind = Kind::State(vec![true.into()], vec![false.into()]);
+    let t = 1_800_000_000_000u64;
+    for (v3, data) in [
+        (
+            true,
+            json!({"params":[{"siid":2,"piid":1,"time":t+2,"value":true},{"did":"other","siid":2,"piid":1,"time":t+1,"value":true},{"siid":2,"piid":1,"time":t,"value":false},{"siid":2,"eiid":1,"time":t+3,"value":false}]}),
+        ),
+        (
+            false,
+            json!({"body":{"attrs":[["prop.2.1",true,t+2],["event.2.1",true,t+1],["prop.2.1",false,t]]}}),
+        ),
+    ] {
+        let p = Publish::new(
+            if v3 {
+                "device/123/up/properties_changed_v3/2/1/0"
+            } else {
+                "device/123/up/properties_changed/2/1"
+            },
+            QoS::AtMostOnce,
+            data.to_string(),
+        );
+        let rows = decode_all(&p, std::slice::from_ref(&b));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1.value, false);
+        assert_eq!(rows[1].1.time, t + 2);
+    }
+}
+
+#[test]
+fn lock_details_are_allowlisted_and_coercion_never_reveals_method() {
+    let typ = "urn:miot-spec-v2:device:lock:0000A000:test:1";
+    let spec = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:lock:00007855:test:1",
+ "properties":[{"iid":7,"type":"urn:miot-spec-v2:property:abnormal-condition:00000095:test:1","format":"uint8",
+ "value-list":[{"value":0,"description":"Normal"},{"value":1,"description":"Coercion Fingerprint Unlock"},{"value":2,"description":"Anti-pry"},{"value":3,"description":"Door Was Ajar"}]}],
+ "events":[{"iid":1,"type":"urn:miot-spec-v2:event:exception-occurred:00005011:test:1","arguments":[7]}]}]});
+    let mut b = binding();
+    b.signal = compile("fixture", typ, &spec, None).pop().unwrap();
+    assert_eq!(b.signal.id, "2.1.event");
+    let mut engine = super::rules::Engine::default();
+    let t = 1_800_000_000_000u64;
+    for (code, expected) in [
+        (0, None),
+        (1, Some("安全异常")),
+        (2, Some("检测到撬锁或破坏")),
+        (2, None),
+        (3, Some("门未关好")),
+        (99, None),
+    ] {
+        let p=Publish::new("device/123/up/event_occured/2/1",QoS::AtMostOnce,json!({"sndtime":t,"params":{"siid":2,"eiid":1,"arguments":[{"piid":7,"value":code},{"piid":8,"value":"private"}]}}).to_string());
+        let msg = decode(&p, &b).unwrap();
+        assert!(!msg.value.to_string().contains("private"));
+        assert_eq!(
+            engine
+                .check(b.key(), &b.signal, &b.selection, &msg, t, t)
+                .as_deref(),
+            expected
+        );
+    }
+}
+#[test]
+fn router_bursts_are_scoped_by_direction_and_strip_ids() {
+    let typ = "urn:miot-spec-v2:device:router:0000A036:test:1";
+    let spec = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:router:00007864:test:1",
+ "properties":[{"iid":20,"type":"urn:miot-spec-v2:property:connect-device-ids:00000232:test:1","format":"string"}],
+ "events":[{"iid":1,"type":"urn:miot-spec-v2:event:device-connect:00005060:test:1","arguments":[20]},
+ {"iid":2,"type":"urn:miot-spec-v2:event:device-disconnect:00005061:test:1","arguments":[20]}]}]});
+    let events = compile("fixture", typ, &spec, None);
+    assert_eq!(events.len(), 2);
+    let mut engine = super::rules::Engine::default();
+    let mut b = binding();
+    let start = 1_800_000_000_000u64;
+    for (i, ms, expected) in [
+        (1, 0, Some("终端接入")),
+        (1, 300, None),
+        (2, 301, Some("终端断开")),
+        (1, 10000, Some("终端接入")),
+    ] {
+        b.signal = events.iter().find(|v| v.iid == i).unwrap().clone();
+        let p=Publish::new(format!("device/123/up/event_occured/2/{i}"),QoS::AtMostOnce,json!({"sndtime":start+ms,"params":{"siid":2,"eiid":i,"arguments":[{"piid":20,"value":"private"}]}}).to_string());
+        let msg = decode(&p, &b).unwrap();
+        assert!(msg.value.is_null());
+        assert_eq!(
+            engine
+                .check(b.key(), &b.signal, &b.selection, &msg, start + ms, start)
+                .as_deref(),
+            expected
+        );
+    }
+}
+#[test]
+fn smoke_reports_match_only_the_verified_subtype_and_pair_with_state() {
+    let typ = "urn:miot-spec-v2:device:smoke-sensor:0000A023:bkxh-s1:1:0000D020";
+    let spec = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:smoke-sensor:00007838:bkxh-s1:1",
+ "properties":[{"iid":2,"type":"urn:miot-spec-v2:property:event-type:000004B3:bkxh-s1:1","format":"uint8","value-list":[
+ {"value":0,"description":"Smoke Alarm"},{"value":1,"description":"Smoke And High Temperature Alarm"},{"value":3,"description":"Smoke Alarm Cleared"}]},
+ {"iid":1004,"type":"urn:miot-spec-v2:property:status:00000007:bkxh-s1:1","format":"uint8","access":["notify","read"],
+ "value-list":[{"value":1,"description":"Normal Monitoring"},{"value":2,"description":"In Fire Alarm"}]}],
+ "events":[{"iid":1017,"type":"urn:miot-spec-v2:event:high-concentration-of-smoke-detected:00005027:bkxh-s1:1","arguments":[2,1004]},
+ {"iid":1106,"type":"urn:miot-spec-v2:event:notification:00005110:bkxh-s1:1","arguments":[2,1004]}]}]});
+    let alarms = compile("bkxh.sensor_smoke.s1", typ, &spec, None);
+    let s = alarms.iter().find(|a| a.id == "2.1004.yes").unwrap();
+    assert_eq!(s.event_routes.len(), 4);
+    assert_eq!(s.event_iid, None);
+    let mut engine = super::rules::Engine::default();
+    let mut b = binding();
+    b.signal = s.clone();
+    let t = 1_800_000_000_000u64;
+    for (dt, eiid, code, expected) in [
+        (0, 1004, 1, false),
+        (1, 1004, 2, true),
+        (2, 1017, 1, false),
+        (3, 1106, 1, false),
+        (4, 1017, 3, false),
+        (5, 1017, 10, false),
+        (2000, 1017, 0, true),
+    ] {
+        let mut binding = b.clone();
+        let data = if eiid == 1004 {
+            json!({"siid":2,"piid":1004,"value":code})
+        } else {
+            binding.signal.kind = Kind::Event;
+            binding.signal.iid = eiid;
+            json!({"siid":2,"eiid":eiid,"arguments":[{"piid":2,"value":code}]})
+        };
+        let p = Publish::new(
+            format!("device/123/up/event_occured/2/{eiid}"),
+            QoS::AtMostOnce,
+            json!({"sndtime":t+dt,"params":data}).to_string(),
+        );
+        let result = decode(&p, &binding)
+            .and_then(|msg| engine.check(b.key(), s, &b.selection, &msg, t + dt, t));
+        assert_eq!(result.is_some(), expected, "dt={dt}");
+    }
+}
+
+#[test]
+fn routed_faults_keep_different_codes_and_exclude_other_groups() {
+    let typ = "urn:miot-spec-v2:device:washer:0000A01F:mibx2-v1:1";
+    let raw = json!({"type":typ,"services":[{"iid":5,"type":"urn:mibx2-spec:service:push:00007802:mibx2-v1:1","events":[
+ {"iid":2,"type":"urn:mibx2-spec:event:ie:00005002:mibx2-v1:1","arguments":[]},
+ {"iid":3,"type":"urn:mibx2-spec:event:oe:00005003:mibx2-v1:1","arguments":[]},
+ {"iid":5,"type":"urn:mibx2-spec:event:fe:00005005:mibx2-v1:1","arguments":[]}]}]});
+    let signals = compile("mibx2.washer.v1", typ, &raw, None);
+    assert_eq!(signals.len(), 2);
+    let mut b = binding();
+    b.signal = signals.into_iter().find(|v| v.label == "工作异常").unwrap();
+    let mut engine = super::rules::Engine::default();
+    let t = 1_800_000_000_000u64;
+    for (i, text) in [
+        (2, Some("进水异常")),
+        (3, Some("排水异常")),
+        (3, None),
+        (5, None),
+    ] {
+        let mut wire = b.clone();
+        wire.signal.iid = i;
+        let p = Publish::new(
+            format!("device/123/up/event_occured/5/{i}"),
+            QoS::AtMostOnce,
+            json!({"sndtime":t,"params":{"siid":5,"eiid":i,"arguments":[]}}).to_string(),
+        );
+        let got = decode(&p, &wire)
+            .and_then(|msg| engine.check(b.key(), &b.signal, &b.selection, &msg, t, t));
+        assert_eq!(got.as_deref(), text);
+    }
+}
+
+#[test]
+fn filter_enum_channels_do_not_leak_between_parts_or_reset_notifications() {
+    let typ = "urn:miot-spec-v2:device:water-purifier:0000A013:yunmi-s25:1";
+    let raw = json!({"type":typ,"services":[{"iid":8,"type":"urn:yunmi-spec:service:filter-custom:00007802:yunmi-s25:1",
+ "properties":[{"iid":1,"type":"urn:yunmi-spec:property:filter-type:00000001:yunmi-s25:1","format":"uint8","value-list":[
+ {"value":1,"description":"Composite Filter"},{"value":2,"description":"RO Filter"},{"value":3,"description":"Unknown"}]}],
+ "events":[{"iid":1,"type":"urn:yunmi-spec:event:filter-life-end:00005001:yunmi-s25:1","arguments":[1]},
+ {"iid":3,"type":"urn:yunmi-spec:event:filter-life-reset:00005003:yunmi-s25:1","arguments":[1]}]}]});
+    let signals = compile("yunmi.waterpuri.s25", typ, &raw, None);
+    assert_eq!(signals.len(), 2);
+    let mut b = binding();
+    b.signal = signals
+        .into_iter()
+        .find(|s| s.label == "RO滤芯已到期")
+        .unwrap();
+    let packet=Publish::new("device/123/up/event_occured/8/1",QoS::AtMostOnce,json!({"sndtime":1800000000,"params":[
+ {"siid":8,"eiid":1,"arguments":[{"piid":1,"value":1}]},{"siid":8,"eiid":1,"arguments":[{"piid":1,"value":2}]},
+ {"siid":8,"eiid":1,"arguments":[{"piid":1,"value":3}]},{"siid":8,"eiid":3,"arguments":[{"piid":1,"value":2}]}]}).to_string());
+    assert_eq!(decode_all(&packet, &[b]).len(), 1);
+}
