@@ -129,7 +129,7 @@ import {enter,leave} from './ui/motion';
 import { deviceLoading,deviceOpeningStage,deviceUnavailableStage } from './ui/device-loading';
 import { preserveDeviceArtwork } from './ui/preserve-device-artwork';
 import {type LightColorTab} from './light-color';
-import {lightChannelBindings,lightPowerWithoutReading,lightingCategory} from './light-bindings';
+import {absoluteBrightness,lightChannelBindings,lightPowerWithoutReading,lightingCategory} from './light-bindings';
 import type {AccountProfile} from './types';
 import { renderControl, type ControlNode } from './ui/controls';
 import { compilePanelDocument as compileFullPanelDocument, type DeviceUiResources, type PanelDocument } from './ui-schema';
@@ -402,10 +402,10 @@ export class App {
   }
   private acceptUiSubmission(event:UiSubmission):void{
     if(!this.snapshot||this.snapshot.homeId!==event.homeId||this.session?.userId!==event.userId||this.session.region!==event.region)return;
-    for(const did of event.dids){const device=this.snapshot.devices.find(d=>d.did===did);if(!device)continue;this.templateCards?.sessions.get(did)?.reflect(event.controlIds,event.value,event.sequence);
+    for(const did of event.dids){const device=this.snapshot.devices.find(d=>d.did===did);if(!device)continue;this.templateCards?.sessions.get(did)?.reflect(event.controlIds,event.value,event.sequence,event);
       const raw=this.homeCards?.cards.find(c=>c.did===did);if(raw?.group)this.switchGroupSession(raw)?.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);
       const property=this.confirmedPanels.get(did)?.services.flatMap(s=>s.properties).find(p=>p.siid===event.siid&&p.piid===event.piid);
-      if(property||raw&&!raw.group&&raw.binding.siid===event.siid&&raw.binding.piid===event.piid){const key=this.operationKey(did,event.siid,event.piid);this.propertyContexts.set(key,{context:{homeId:event.homeId,generation:this.snapshot.generation,did},homeEpoch:this.homeEpoch});this.propertyOps.reflect(key,property?event.value:event.value===true||event.value===1,property?.value??raw?.selected??null,event.sequence,property?this.propertyDependencies(did,property):[]);}
+      if(property||raw&&!raw.group&&raw.binding.siid===event.siid&&raw.binding.piid===event.piid){const key=this.operationKey(did,event.siid,event.piid);this.propertyContexts.set(key,{context:{homeId:event.homeId,generation:this.snapshot.generation,did},homeEpoch:this.homeEpoch});this.propertyOps.reflect(key,property?event.value:event.value===true||event.value===1,property?.value??raw?.selected??null,event.sequence,property?this.propertyDependencies(did,property):[],event);}
     }
   }
   private acceptUiReadbackFailure(event:UiReadbackFailure):void{if(this.snapshot?.homeId!==event.homeId||this.session?.userId!==event.userId||this.session.region!==event.region)return;for(const did of event.dids)for(const field of event.fields){const[siid,piid]=field.id.split(':').map(Number);this.propertyOps.rejectNative(this.operationKey(did,siid,piid),field.sequence);this.templateCards?.sessions.get(did)?.rejectNative(field.id,field.sequence);this.switchGroups?.get(did)?.rejectNative(field.id,field.sequence);}}
@@ -4502,7 +4502,7 @@ export class App {
       color?.siid===property.siid&&color.piid===property.piid))return false;
     const actual=(this.confirmedPanels.get(did)??panel)?.services.flatMap(s=>s.properties).find(p=>p.siid===property.siid&&p.piid===property.piid)??property;
     if(!panel||!device?.online||device.sharedReadOnly||!actual.access.includes('write')||
-      writeUnsupportedReason(actual)&&!(typeof value==='boolean'&&lightPowerWithoutReading(panel,actual)))return false;
+      writeUnsupportedReason(actual)&&!(typeof value==='number'&&absoluteBrightness(panel,actual))&&!(typeof value==='boolean'&&lightPowerWithoutReading(panel,actual)))return false;
     const opener=windowOpenerRails(panel,device.controlServiceId).find(rail=>rail.siid===actual.siid&&
       (rail.motor?.piid===actual.piid||rail.target?.piid===actual.piid));
     const key=this.operationKey(did,property.siid,property.piid);
@@ -4553,6 +4553,11 @@ export class App {
     })};
     this.confirmedPanels.set(panel.did,panel);
     this.confirmedPanelVersions.set(panel.did,readVersion);
+    if(observedAt!==undefined)for(const service of panel.services)for(const p of service.properties){
+      const key=this.operationKey(panel.did,p.siid,p.piid),op=this.propertyOps.get(key);
+      if(op?.pending&&op.submitOnly&&p.code===0&&p.value!=null&&!carried.has(p)&&observedAt>=(op.createdAt??Infinity))
+        this.propertyOps.observe(key,p.value,readVersion);
+    }
     if(panel.did===this.context?.did&&this._cooking?.actual&&!this._cooking.pending&&
       cookingCategory(panel.specType)&&!this.presentationRoute.changed)this.cooking.observe(panel);
     this.rememberDevice(panel);
@@ -4702,6 +4707,7 @@ export class App {
         if(controls.axes.length&&p&&cachedDetailViews.bedCommandAvailable(controls,{property:p,value,momentary:false}))
           this.followBedMotion(context,panelEpoch);
       }
+      if(!read&&result.confirmationPolicy==='submitOnly')return {outcome:'submitOnly',message:''};
       if(submitOnly)return {outcome:'submitted',message:''};
       if(writeOnlyMotor)return {outcome:read&&actual?.code===0&&actual.value===expected?'confirmed':'pending',actual:undefined,message:result.message};
       return{outcome:(position?actual&&isReadableValue(actual)&&actual.value===value:result.verified)?'confirmed':'pending',actual:actual&&isReadableValue(actual)?actual.value:undefined,message:result.message};

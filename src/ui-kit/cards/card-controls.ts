@@ -10,6 +10,7 @@ export type CardValue = number | boolean | string | null | CardValue[] | { [key:
 type Activate=(id:string,value:CardValue)=>void;
 export type CardGraphic = (purpose:'power'|'minus'|'plus'|'light'|'sun')=>Node;
 export interface CardControl {
+ absoluteInput?:boolean;
  id:string;
  kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';
  appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position'|'sensor-reading';
@@ -176,7 +177,7 @@ function createControl(graphic:CardGraphic,header=false):ControlNode{
     if(track.dataset.curtainOpening!==opening){cancel();track.dataset.curtainOpening=opening;}
    }
    const r=model.range,value=typeof model.value==='number'&&Number.isFinite(model.value)?model.value:null;
-   range.disabled=!model.enabled||!r||value===null;
+   range.disabled=!model.enabled||!r||(value===null&&!model.absoluteInput);
    if(range.disabled&&gesture?.active)cancel();
    if(!gesture?.active&&r){range.min=String(r.min);range.max=String(r.max);range.step=String(r.step);range.value=String(value??r.min);showRange(value);}
    for(const [i,step] of steps.entries()){

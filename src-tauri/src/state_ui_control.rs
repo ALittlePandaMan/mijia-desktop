@@ -12,6 +12,8 @@ pub(super) type ControlFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Submission {
+    pub confirmation_policy: Option<crate::models::ConfirmationPolicy>,
+    pub expires_at: u64,
     pub home_id: String,
     pub user_id: String,
     pub region: String,
@@ -25,6 +27,7 @@ pub(crate) struct Submission {
 
 #[derive(Clone)]
 pub(crate) struct Target {
+    submit_only: bool,
     pub sequence: u64,
     pub siid: u32,
     pub piid: u32,
@@ -102,7 +105,18 @@ pub(crate) async fn targets() -> Vec<Target> {
         .collect();
     result
 }
+// Only the native card preflight can supply this evidence. Never accept a policy from IPC.
+tokio::task_local! { pub(super) static GROUP_READ: Option<i64>; }
+pub(crate) fn expires_at() -> u64 {
+    let elapsed = FRAME.try_with(|frame| frame.created.elapsed()).unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now + Duration::from_secs(30).saturating_sub(elapsed)).as_millis() as u64
+}
 pub(crate) async fn record(siid: u32, piid: u32, value: Value, control_ids: Vec<String>) {
+    record_property(siid,piid,value,control_ids,None).await
+}
+pub(crate) async fn record_property(siid:u32, piid:u32, value:Value, control_ids:Vec<String>,
+    confirmation_policy: Option<crate::models::ConfirmationPolicy>) {
     if !current() {
         return;
     }
@@ -121,7 +135,8 @@ pub(crate) async fn record(siid: u32, piid: u32, value: Value, control_ids: Vec<
         siid,
         piid,
         value,
-        at: Instant::now(),
+        at: frame.created,
+        submit_only: confirmation_policy.is_some(),
     });
     let value = entry.last().unwrap().value.clone();
     drop(values);
@@ -129,6 +144,7 @@ pub(crate) async fn record(siid: u32, piid: u32, value: Value, control_ids: Vec<
         let publish = frame.controls.publish.lock().unwrap().clone();
         if let Some(publish) = publish {
             publish(Submission {
+                confirmation_policy, expires_at: expires_at(),
                 home_id,
                 user_id,
                 region,
@@ -287,7 +303,7 @@ impl AppState {
             .flatten()
             .filter(|t| {
                 t.at.elapsed() < Duration::from_secs(30)
-                    && fields.contains(&format!("{}:{}", t.siid, t.piid))
+                    && !t.submit_only && fields.contains(&format!("{}:{}", t.siid, t.piid))
             })
             .cloned()
             .collect();

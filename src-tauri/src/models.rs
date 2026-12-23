@@ -404,6 +404,8 @@ impl DevicePanel {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation_policy: Option<ConfirmationPolicy>,
     pub verified: bool,
     pub message: String,
     pub panel: DevicePanel,
@@ -429,4 +431,10 @@ pub struct PanelPreview {
     pub panel: DevicePanel,
     pub cached_at: Option<u64>,
     pub has_cached_state: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmationPolicy {
+    SubmitOnly,
 }

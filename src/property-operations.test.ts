@@ -31,3 +31,24 @@ describe('property operation ordering and confirmation',()=>{
  it('ignores late responses after household/account/device context reset',async()=>{const pending=deferred(),changed=vi.fn();const ops=new PropertyOperations(()=>pending.promise,vi.fn(),changed);ops.write('old-device',true,false);ops.reset();const before=changed.mock.calls.length;pending.resolve(done(true));await tick();expect(ops.get('old-device')).toBeUndefined();expect(changed.mock.calls.length).toBe(before);});
  it('allows independent properties to proceed and masks stale polling values',async()=>{const a=deferred(),b=deferred();const ops=new PropertyOperations(key=>key==='a'?a.promise:b.promise,vi.fn(),vi.fn());const poll=ops.version;ops.write('a',true,false);ops.write('b',true,false);a.resolve(done(true));await tick();expect(ops.display('a',false,poll).value).toBe(true);expect(ops.display('b',false,poll).value).toBe(true);b.resolve(done(true));await tick();expect(ops.pendingCount).toBe(0);});
 });
+
+it('keeps an accepted group target for the original deadline without polling or confirming a prediction',async()=>{
+ vi.useFakeTimers();
+ try{
+  const read=vi.fn(),ops=new PropertyOperations(async()=>({outcome:'submitOnly',message:''}),read,()=>{});
+  ops.write('brightness',80,null);await tick();
+  ops.setActive(false);ops.setActive(true);ops.rejectReadback(new Set(['brightness']),Date.now(),k=>k);
+  expect(ops.get('brightness')).toMatchObject({pending:true,confirmed:null,target:80});
+  ops.observe('brightness',32);
+  await vi.advanceTimersByTimeAsync(29999);
+  expect(ops.display('brightness',32).value).toBe(80);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ops.get('brightness')).toMatchObject({pending:false,confirmed:32});
+  ops.reflect('brightness',20,32,1,[],{confirmationPolicy:'submitOnly',expiresAt:Date.now()+1500});
+  ops.resume(); await vi.advanceTimersByTimeAsync(1500);
+  expect(ops.get('brightness')?.pending).toBe(false);
+  ops.write('brightness',40,32);await tick();ops.observe('brightness',40);
+  expect(ops.get('brightness')).toMatchObject({pending:false,confirmed:40});
+  ops.reset();expect(read).not.toHaveBeenCalled();
+ }finally{vi.useRealTimers();}
+});

@@ -43,6 +43,13 @@ export function lightPowerWithoutReading(panel:DevicePanel|undefined,property:Pr
     lightChannelBindings(panel).some(({on})=>on?.siid===property.siid&&on.piid===property.piid&&on.access.includes('write'));
 }
 
+export function absoluteBrightness(panel:DevicePanel|undefined,p:Property):boolean {
+  return panel?.model==='mijia.light.group3'&&/^urn:miot-spec-v2:device:light:0000A001:mijia-group3:[123]:0000C802$/.test(panel.specType??'')&&
+    p.code===-704220043&&p.siid===2&&p.piid===2&&p.name==='brightness'&&p.format==='uint8'&&p.unit==='percentage'&&
+    p.access.includes('read')&&p.access.includes('write')&&!p.valueList&&p.valueRange?.join(',')==='1,100,1'&&
+    lightChannelBindings(panel).some(({brightness})=>brightness?.siid===2&&brightness.piid===2);
+}
+
 export function lightChannelBindings(panel:DevicePanel|undefined,type=panel?.specType) {
   if(!lightingCategory(type))return [];
   return uniqueServices(panel).filter(s=>s.name==='light'||(s.name==='night-light'&&capabilityCategory(type)==='night-light')).map(service=>{

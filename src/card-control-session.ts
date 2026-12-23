@@ -16,7 +16,7 @@ export class CardControlSession {
  private expiry?:ReturnType<typeof setTimeout>;
  private external:readonly DisplayIntent[]=[];
  setExternalIntents(intents:readonly DisplayIntent[]){this.external=intents;}
- private foreign=new Map<string,{value:Json;sequence:number;order:number;at:number;dependencies:{id:string;sequence:number}[];timer:ReturnType<typeof setTimeout>}>();private sequences=new Map<string,number>();
+ private foreign=new Map<string,{submitOnly:boolean;value:Json;sequence:number;order:number;at:number;dependencies:{id:string;sequence:number}[];timer:ReturnType<typeof setTimeout>}>();private sequences=new Map<string,number>();
  constructor(private transport:(change:CardControlChange)=>Promise<CardControlResult>,private changed:()=>void){
   this.operations=new PropertyOperations((id,value)=>this.request(id,value,false),(id,value)=>this.request(id,value,true),changed);
  }
@@ -31,8 +31,8 @@ export class CardControlSession {
   for(const[key,op]of this.operations.entries())if(op.pending)append(this.actionKeys.get(key)??key,op.target,op.displayOrder??0);
   return intents;
  }
- rejectReadback(fields:ReadonlySet<string>,startedAt:number){const p=this.current;if(!p)return;const idFor=(key:string)=>p.controls.find(c=>c.id===(this.actionKeys.get(key)??key))?.fieldId??'';this.operations.rejectReadback(fields,startedAt,idFor);for(const[id,item]of this.foreign){const c=p.controls.find(c=>c.id===id);if(item.at<=startedAt&&c?.fieldId&&fields.has(c.fieldId))this.removeForeign(id,item.sequence);}this.changed();}
- reflect(controlIds:string[],value:Json,sequence:number){for(const id of controlIds){const c=this.current?.controls.find(c=>c.id===id);if(!c)continue;this.receive({homeId:'',did:this.current!.did,controlId:id,requestId:`native:${sequence}:${id}`,sequence,submitted:true,target:c.kind==='toggle'?value===true||value===1:value,verified:false,actual:null,message:'',presentation:null,card:null,status:null});}}
+ rejectReadback(fields:ReadonlySet<string>,startedAt:number){const p=this.current;if(!p)return;const idFor=(key:string)=>p.controls.find(c=>c.id===(this.actionKeys.get(key)??key))?.fieldId??'';this.operations.rejectReadback(fields,startedAt,idFor);for(const[id,item]of this.foreign){const c=p.controls.find(c=>c.id===id);if(!item.submitOnly&&item.at<=startedAt&&c?.fieldId&&fields.has(c.fieldId))this.removeForeign(id,item.sequence);}this.changed();}
+ reflect(controlIds:string[],value:Json,sequence:number,policy?:Pick<CardControlResult,'confirmationPolicy'|'expiresAt'>){for(const id of controlIds){const c=this.current?.controls.find(c=>c.id===id);if(!c)continue;this.receive({...policy,homeId:'',did:this.current!.did,controlId:id,requestId:`native:${sequence}:${id}`,sequence,submitted:true,target:c.kind==='toggle'?value===true||value===1:value,verified:false,actual:null,message:'',presentation:null,card:null,status:null});}}
  receive(result:CardControlResult):void{
   if(result.confirmation){this.acceptConfirmation(result);return;}
   if(!result.submitted||result.target==null||!this.current?.controls.some(c=>c.id===result.controlId))return;
@@ -40,7 +40,9 @@ export class CardControlSession {
   if([...this.requests.values()].some(r=>r.id===result.requestId))return;
   const previous=this.foreign.get(result.controlId);clearTimeout(previous?.timer);
   const dependencies=[...this.foreign].filter(([id,item])=>this.current?.projections?.some(p=>p.controlId===id&&JSON.stringify(p.value)===JSON.stringify(item.value)&&p.controls.some(c=>c.id===result.controlId&&c.enabled))).map(([id,item])=>({id,sequence:item.sequence}));
-  this.foreign.set(result.controlId,{value:result.target,sequence,order:nextDisplayOrder(),at:Date.now(),dependencies,timer:setTimeout(()=>{this.removeForeign(result.controlId,sequence);this.changed();},30000)});for(const[key,op]of this.operations.entries())if((this.actionKeys.get(key)??key)===result.controlId&&op.pending&&op.phase==='uncertain')this.operations.cancel(key,false);this.changed();
+  const ttl=Math.min(30000,(result.expiresAt??Date.now()+30000)-Date.now());
+  if(ttl<=0){this.foreign.delete(result.controlId);return;}
+  this.foreign.set(result.controlId,{submitOnly:result.confirmationPolicy==='submitOnly',value:result.target,sequence,order:nextDisplayOrder(),at:Date.now(),dependencies,timer:setTimeout(()=>{this.removeForeign(result.controlId,sequence);this.changed();},ttl)});for(const[key,op]of this.operations.entries())if((this.actionKeys.get(key)??key)===result.controlId&&op.pending&&op.phase==='uncertain')this.operations.cancel(key,false);this.changed();
  }
  private acceptConfirmation(result:CardControlResult){
   const reading=result.confirmation!,p=this.current,c=p?.controls.find(c=>c.id===reading.control.id);
@@ -70,6 +72,11 @@ export class CardControlSession {
   for(const c of value.controls){
    if(!(c.kind==='reading'?this.readAccess:this.access))continue;
    if(c.readBlocked){this.recent.delete(c.id);this.confirmations.delete(c.id);continue;}
+   const op=this.operations.get(c.id),foreign=this.foreign.get(c.id);
+   if(c.value!==null&&value.observedAt){
+    if(op?.submitOnly&&op.pending&&value.observedAt>=(op.createdAt??Infinity))this.operations.observe(c.id,c.value);
+    if(foreign?.submitOnly&&value.observedAt>=foreign.at&&foreign.value===c.value)this.removeForeign(c.id,foreign.sequence);
+   }
    if(c.value!==null)this.recent.set(c.id,{value:c.value,state:c.state,at:value.observedAt??Date.now()});
    if(c.value!==null&&(this.confirmations.get(c.id)?.revision??-1)<=value.revision)this.confirmations.delete(c.id);
   }
@@ -139,6 +146,6 @@ export class CardControlSession {
    if(!result.submitted&&!result.confirmation)this.accept(result.presentation??undefined);
   }
   this.changed();
-  return {outcome:result.verified?'confirmed':'pending',actual:result.actual??undefined,message:result.message};
+  return {outcome:result.confirmationPolicy==='submitOnly'?'submitOnly':result.verified?'confirmed':'pending',actual:result.actual??undefined,message:result.message};
  }
 }

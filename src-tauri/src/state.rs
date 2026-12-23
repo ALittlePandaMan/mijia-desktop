@@ -2055,6 +2055,7 @@ impl AppState {
             inner.check_control(&home_id, generation, &panel)?;
             protect_runtime_panel(&mut inner, &panel);
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前设备设置与目标一致。".into(),
                 panel,
@@ -2106,6 +2107,7 @@ impl AppState {
                 inner.check_control(&home_id, generation, &panel)?;
                 protect_runtime_panel(&mut inner, &panel);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备已实时回读目标设置，请同时核实设备实际反馈。".into(),
                     panel,
@@ -2116,6 +2118,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "管线机设置结果待确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2603,12 +2606,14 @@ impl AppState {
                     .await
                     .insert(key.clone(), pending);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "自检阶段已回读，请结合设备实际反馈确认。".into(),
                     panel,
                 });
             }
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: false,
                 message: "上次自检操作尚未回读确认，正在查询，不会重复发送。".into(),
                 panel,
@@ -2624,6 +2629,7 @@ impl AppState {
             if completed.as_ref() == Some(&change) {
                 let verified = check::target_matches(&panel, change.operation);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified,
                     message: if verified {
                         "自检阶段已回读，请结合设备实际反馈确认。"
@@ -2692,6 +2698,7 @@ impl AppState {
                 drop(inner);
                 self.dispenser_selfcheck_pending.lock().await.remove(&key);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "自检阶段已回读，请结合设备实际反馈确认。".into(),
                     panel,
@@ -2702,6 +2709,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "自检操作尚未回读确认，只会继续查询，不会重复发送。".into(),
             panel,
@@ -2771,6 +2779,7 @@ impl AppState {
                 inner.check_control(&home_id, generation, &panel)?;
                 protect_runtime_panel(&mut inner, &panel);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备状态已实时回读，请以设备提示和实际反馈为准。".into(),
                     panel,
@@ -2781,6 +2790,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "杀菌动作结果待确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2810,6 +2820,7 @@ impl AppState {
         let (siid, piid) = (property.siid, property.piid);
         if crate::fridge::target_matches(&panel, &change) && !ui_control::dispatch_only() {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前设备设置与目标一致。".into(),
                 panel,
@@ -2858,6 +2869,7 @@ impl AppState {
             }
             if crate::fridge::target_matches(&panel, &change) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "目标设置已由设备实时回读确认，请同时核实设备实际反馈。".into(),
                     panel,
@@ -2865,6 +2877,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "冰箱设置结果尚未确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2894,6 +2907,7 @@ impl AppState {
         if plan.no_op {
             let verified = crate::airer::lift_confirmed(&panel, change.intent);
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified,
                 message: if verified {
                     plan.message.into()
@@ -2939,6 +2953,7 @@ impl AppState {
             }
             if crate::airer::lift_confirmed(&panel, change.intent) {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "升降状态已由设备实时回读确认。".into(),
                     panel,
@@ -2946,6 +2961,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "升降结果尚未确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2974,6 +2990,7 @@ impl AppState {
         let params = crate::airer::night_params(&panel, &change)?;
         if crate::airer::night(&panel).as_ref() == Some(&change.target) && !ui_control::dispatch_only() {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前夜灯设置与目标一致。".into(),
                 panel,
@@ -3013,6 +3030,7 @@ impl AppState {
             }
             if crate::airer::night(&panel).as_ref() == Some(&change.target) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "六项夜灯设置均已由设备回读确认。".into(),
                     panel,
@@ -3020,6 +3038,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "夜灯设置尚未全部确认，请重新读取；未重复发送。".into(),
             panel,
@@ -3445,6 +3464,7 @@ impl AppState {
                 .check_control(&home_id, generation, &schema)?;
             if property_matches(&current, siid, piid, &value) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备当前设置与目标一致。".into(),
                     panel: current,
@@ -3472,12 +3492,35 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| schema.clone())
         };
-        let read_code = latest.services.iter().flat_map(|s| &s.properties)
+        let mut read_code = latest.services.iter().flat_map(|s| &s.properties)
             .find(|p| p.siid == siid && p.piid == piid).and_then(|p| p.code);
+        let group = device.online && !device.shared_read_only && ui_control::dispatch_only()
+            && crate::capabilities::group_brightness(&schema, property);
+        let mut confirmation_policy = None;
+        if group {
+            if let Some(code) = ui_control::GROUP_READ.try_with(|code| *code).ok().flatten() {
+                read_code = Some(code);
+            }
+            let power = ui_control::targets().await.into_iter().find(|t| (t.siid,t.piid)==(2,1));
+            let on = match power {
+                Some(t) => t.value == true,
+                None => {
+                    let rows = Box::pin(cloud.read_panel_property(&schema,2,1)).await?;
+                    rows.len()==1 && id(&rows[0]["did"]) == schema.control_did()
+                        && rows[0]["siid"]==2 && rows[0]["piid"]==1
+                        && rows[0]["code"]==0 && rows[0]["value"]==true
+                }
+            };
+            if !on { return Err(AppError::new("unavailable","",false)); }
+        }
         if readable && read_code.is_some_and(|code| code != 0) {
             latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &schema, siid, piid)).await?;
             if latest.services.iter().flat_map(|s| &s.properties)
                 .find(|p| p.siid == siid && p.piid == piid).is_none_or(|p| {
+                    if group && read_code == Some(-704220043) && p.code == read_code {
+                        confirmation_policy = Some(crate::models::ConfirmationPolicy::SubmitOnly);
+                        return false;
+                    }
                     let explicit = read_code == Some(-704220043) && p.code == read_code && value.is_boolean()
                         && crate::capabilities::absolute_light_power(&schema, property);
                     !explicit && (p.code != Some(0)
@@ -3531,6 +3574,10 @@ impl AppState {
             )
             .await;
         let uncertain = match sent {
+            Ok(code) if confirmation_policy.is_some() && code != 0 =>
+                return Err(AppError::new("unavailable","",false)),
+            Err(e) if confirmation_policy.is_some() && e.kind!="authExpired" =>
+                return Err(AppError::new("unavailable","",true)),
             Ok(_) => false,
             Err(error) if write_error_is_uncertain(&error) => true,
             Err(error) => return Err(error),
@@ -3539,8 +3586,8 @@ impl AppState {
             if uncertain{return Err(AppError::new("timeout","",true));}
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
             let controls=self.home_cards.presentation_controls_for_property(&device,&schema,siid,piid).await;
-            ui_control::record(siid,piid,value.clone(),controls).await;
-            return Ok(ControlResult{verified:false,message:String::new(),panel:latest});
+            ui_control::record_property(siid,piid,value.clone(),controls,confirmation_policy).await;
+            return Ok(ControlResult {confirmation_policy,verified:false,message:String::new(),panel:latest});
         }
         if let Some(control) = runtime {
             return self
@@ -3549,6 +3596,7 @@ impl AppState {
         }
         if !readable {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: false,
                 message: "命令已提交；此属性没有读取权限，无法确认设备实际状态。".into(),
                 panel: latest,
@@ -3585,6 +3633,7 @@ impl AppState {
             }
             if property_matches(&latest, siid, piid, &value) {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备实时回读与目标值一致，请同时核实设备实际反馈。".into(),
                     panel: latest,
@@ -3592,6 +3641,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: if uncertain {
                 "命令响应超时或无法识别，执行结果待确认；正在查询，未重复下发。"
@@ -3638,6 +3688,7 @@ impl AppState {
         ).await?;
         let verified = property_matches(&latest, siid, piid, &value);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified,
             message: if verified {
                 "设备实时状态已确认。"
@@ -3746,6 +3797,7 @@ impl AppState {
                         inner.check_panel(home_id, generation, &latest)?;
                         protect_runtime_panel(&mut inner, &latest);
                         return Ok(ControlResult {
+                            confirmation_policy: None,
                             verified: true,
                             message: "已回读确认设备运行状态变更，请结合洗衣机实际反馈核对。"
                                 .into(),
@@ -3761,6 +3813,7 @@ impl AppState {
         inner.check_panel(home_id, generation, &latest)?;
         protect_runtime_panel(&mut inner, &latest);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "操作请求已发出，但目标运行状态尚未确认。请重新读取，勿重复提交。".into(),
             panel: latest,
@@ -3926,7 +3979,7 @@ impl AppState {
                     })).await;
                 }
             }
-            return Ok(ControlResult { verified: false, message: String::new(), panel });
+            return Ok(ControlResult { confirmation_policy: None, verified: false, message: String::new(), panel });
         }
         if let Some(control) = runtime {
             if let Err(error) = &sent {
@@ -3948,6 +4001,7 @@ impl AppState {
             Err(e) if e.kind == "authExpired" || e.kind == "staleContext" => return Err(e),
             Err(_) => {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: false,
                     message: "动作请求已被接受，但状态回读失败；请核实设备实际反馈。".into(),
                     panel,
@@ -3955,6 +4009,7 @@ impl AppState {
             }
         };
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message:
                 "动作请求已被接受并已重新读取属性；通用面板无法判断动作实际效果，请核实设备反馈。"

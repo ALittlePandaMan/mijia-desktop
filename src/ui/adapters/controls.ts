@@ -41,6 +41,7 @@ interface PowerProps extends BoundControl {
   unreadTarget?: boolean;
 }
 interface SliderProps extends BoundControl {
+  absoluteInput?:boolean;
   style?: 'temperature'|'stepper';
   unit?: string;
   theme?: string;
@@ -157,7 +158,7 @@ function sliderBinding(props:SliderProps,env:ControlEnvironment) {
   if(property&&range&&value!==undefined&&value>=range[0]&&value<=range[1]){
     try{coercePropertyInput(property,inputValue(value));usable=true;}catch{/* Retain the device reading without rounding it. */}
   }
-  return {property,range,value,text,inputValue,usable,choices,reason:reasonFor(props,env)};
+  return {property,range,value,text,inputValue,usable,choices,reason:reasonFor(props.absoluteInput&&property?{...props,property:{...property,code:undefined}}:props,env)};
 }
 
 function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement {
@@ -205,7 +206,7 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
     const {property,range,value,text,inputValue,usable,choices,reason}=resolved;
     const bounds=range??initial.range!;
     const [min,max,step]=bounds;
-    const blocked=!usable||!!reason||!!next.locked;
+    const blocked=(!usable&&!next.absoluteInput)||!!reason||!!next.locked;
     const autoSelected=next.automatic!==undefined&&isReadableValue(property)&&property.value===next.automatic;
     const reading=(position:number)=>(illumination?'亮度':'')+text(position);
     const caption=next.liveReadout!==undefined?reading(next.liveReadout):usable&&value!==undefined?
@@ -239,7 +240,7 @@ function renderSlider(props: SliderProps, env: ControlEnvironment): HTMLElement 
             if(stepper)stepper.buttons[index].disabled=blocked||atLimit;
           }
         }
-        if(!usable){
+        if(!usable&&!(preview&&next.absoluteInput)){
           setRangeReadout(slider);
           if(autoSelected)slider.setAttribute('aria-valuetext',switchState.label);
           slider.style.removeProperty('--fill');
