@@ -86,6 +86,33 @@ fn prefer_tutk_lan<T>(
     Err(error)
 }
 
+// An authenticated directory plus an exact UID/SID punch reply identifies
+// generation 18. It does not authorize DaFang's private start commands.
+// Only an already prepared, owned, awake HLS request can be used here.
+pub(super) fn ipc009_cloud_fallback(model: &str, firmware: Option<&str>, error: &AppError) -> bool {
+    model == "chuangmi.camera.ipc009" && firmware == Some("4.0.9_0409")
+        && error.kind == "videoProtocolUnsupported"
+        && error.camera_diagnostic.as_ref().is_some_and(|d| d.protocol_id == Some(1)
+            && matches!(d.stage,CameraStage::Transport)
+            && d.network.as_ref().is_some_and(|n| n.route == "punch"
+                && matches!(n.phase,crate::error::CameraTransportPhase::Punch)
+                && n.observed_version == Some(18) && n.unrecognized_replies == 0))
+}
+
+#[test]
+fn ipc009_only_falls_back_before_any_handshake_on_the_observed_firmware() {
+    let mut net=CameraNetworkEvidence::tutk();
+    net.route="punch";
+    net.observed_version=Some(18);
+    net.phase=crate::error::CameraTransportPhase::Punch;
+    let gate=|fw,kind,net| ipc009_cloud_fallback("chuangmi.camera.ipc009",Some(fw),&tutk_failure(err(kind,""),net));
+    assert!(gate("4.0.9_0409","videoProtocolUnsupported",net.clone()));
+    assert!(!gate("4.0.9_0408","videoProtocolUnsupported",net.clone()));
+    assert!(!gate("4.0.9_0409","videoAuthRejected",net.clone()));
+    net.route="relay";
+    assert!(!gate("4.0.9_0409","videoProtocolUnsupported",net));
+}
+
 pub(super) fn can_try_alternate(error: &AppError) -> bool {
     use crate::error::CameraTransportPhase::{Directory, Rendezvous, Punch, RelayRequest, RelaySession};
     cloud_live::no_direct_path(error) || (error.kind == "videoTutkRemoteUnavailable"

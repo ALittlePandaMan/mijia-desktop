@@ -849,6 +849,7 @@ struct LensStream {
     revision: u64,
     unavailable_since: Option<Instant>,
     codec_unsupported: bool,
+    bad_preview_frames: u8,
     quality: Option<u8>,
     quality_keyframes: u8,
 }
@@ -863,6 +864,7 @@ impl LensStream {
             revision: 0,
             unavailable_since: None,
             codec_unsupported: false,
+            bad_preview_frames: 0,
             quality: None,
             quality_keyframes: 0,
         }
@@ -887,12 +889,38 @@ impl LensStream {
         !self.needs_keyframe || keyframe && (playback || codec != 5 || self.format.has_hevc_parameters())
     }
 
+    fn recover_preview(&mut self, error: &AppError, playback: bool) -> bool {
+        if playback || self.bad_preview_frames >= 2 || !matches!(error.kind.as_str(), "videoFrameMalformed" | "videoFrameTooLarge") {
+            return false;
+        }
+        self.bad_preview_frames += 1;
+        self.needs_keyframe = true;
+        self.revision_pending = true;
+        self.quality_keyframes = 0;
+        true
+    }
     fn received_frame(&mut self, now: Instant) {
+        self.bad_preview_frames = 0;
         self.last_frame = now;
         self.unavailable_since = None;
         self.codec_unsupported = false;
     }
 }
+#[test]
+fn malformed_live_frames_wait_for_a_keyframe_with_a_bounded_budget() {
+    let mut stream = LensStream::new();
+    let error = err("videoFrameMalformed", "");
+    assert!(!stream.recover_preview(&error, true));
+    assert!(!stream.recover_preview(&video_codec_unsupported(), false));
+    assert!(stream.recover_preview(&error, false));
+    assert!(!stream.ready_for_preview(4,false,false));
+    assert!(stream.ready_for_preview(4,true,false));
+    assert!(stream.recover_preview(&error, false));
+    assert!(!stream.recover_preview(&error, false));
+    stream.received_frame(Instant::now());
+    assert!(stream.recover_preview(&error, false));
+}
+
 /// A camera can have only one stream reader across the app's two windows.
 /// A claim spans negotiation, streaming and the worker's final transport cleanup.
 #[derive(Default)]
@@ -1336,7 +1364,8 @@ impl Sessions {
                 let tutk = if config.protocol == Protocol::Tutk {
                     match connect::tutk(&config, &worker_stop) {
                         Ok((connection, route)) => Some((session::Connection::Tutk(connection), route)),
-                        Err(error) if connect::can_try_alternate(&error) => {
+                        Err(error) if connect::can_try_alternate(&error)
+                            || connect::ipc009_cloud_fallback(&config.model, config.firmware.as_deref(), &error) => {
                             let Some(request) = config.cloud_live.take() else { return Err(error) };
                             config.prior = error.camera_diagnostic;
                             let offer = request.remote_offer(&mut config, &worker_stop)?;
@@ -1685,7 +1714,11 @@ impl Sessions {
                         } else {
                             &payload
                         };
-                        let bytes = stream.mux.video(codec, timestamp, video, keyframe)?;
+                        let bytes = match stream.mux.video(codec, timestamp, video, keyframe) {
+                            Ok(bytes) => bytes,
+                            Err(e) if stream.recover_preview(&e, controls.playback_active()) => continue,
+                            Err(e) => return Err(e),
+                        };
                         stream.received_frame(Instant::now());
                         if let Some(startup) = config.startup.as_ref() {
                             startup.mark(|t, ms| {

@@ -64,16 +64,18 @@ impl Mux {
         self.packet(pid, true, &bytes, None, out);
     }
     pub fn video(&mut self, codec: u32, time: u64, payload: &[u8], keyframe: bool) -> Result<Vec<u8>> {
-        if !matches!(codec, 4 | 5)
-            || payload.len() > 2 * 1024 * 1024
-            || payload.len() < 4
-            || !payload.starts_with(&[0, 0, 0, 1]) && !payload.starts_with(&[0, 0, 1])
-        {
+        if !matches!(codec, 4 | 5) {
             return Err(AppError::new(
                 "videoCodecUnsupported",
                 "摄像机返回的媒体格式尚不能播放。",
                 false,
             ));
+        }
+        if payload.len() > 2 * 1024 * 1024 {
+            return Err(AppError::new("videoFrameTooLarge", "视频帧超过预览限制。", true));
+        }
+        if payload.len() < 4 || !payload.starts_with(&[0,0,0,1]) && !payload.starts_with(&[0,0,1]) {
+            return Err(AppError::new("videoFrameMalformed", "视频帧不完整。", true));
         }
         let mut out = Vec::with_capacity(payload.len() + 512);
         // A renderer can rejoin an already running lens at any keyframe.
@@ -177,7 +179,8 @@ mod tests {
     #[test]
     fn refuses_unknown_or_non_annex_b() {
         assert!(Mux::default().video(6, 0, &[0, 0, 1, 1], false).is_err());
-        assert!(Mux::default().video(4, 0, &[1, 2, 3, 4], false).is_err());
+        assert_eq!(Mux::default().video(4, 0, &[1, 2, 3, 4], false).unwrap_err().kind,"videoFrameMalformed");
+        assert_eq!(Mux::default().video(5,0,&vec![0;2*1024*1024+1],true).unwrap_err().kind,"videoFrameTooLarge");
     }
     #[test]
     fn a_midstream_keyframe_includes_the_tables_for_a_reattaching_renderer() {
