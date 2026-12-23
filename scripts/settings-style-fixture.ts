@@ -324,8 +324,9 @@ const invoke=async(command:string,args:any={})=>{
   case'mcp_connection_config':return JSON.stringify({mcpServers:{mijia:{url:`http://127.0.0.1:${storedData.settings.mcp.localPort}/mcp`,headers:{Authorization:'Bearer mock-only'}}}});
   case'mcp_rotate_key':return structuredClone(storedData);
   case'desktop_widget_grids':{
+   const activated=args.enabled===true&&displays.displays.some(d=>d.id===args.monitor&&!d.enabled);
    if(args.monitor){if(failSave){failSave=false;throw{message:'留白过大，已保留原设置'};}const screen=displays.displays.find(s=>s.id===args.monitor);if(screen)for(const key of ['enabled','padding','preset']as const)if(args[key]!==undefined)(screen as any)[key]=structuredClone(args[key]);}
-   return structuredClone(displays);
+   return {...structuredClone(displays),emptyEnabledMonitorId:activated?args.monitor:undefined};
   }
   default:throw Error('Mock denied unsupported command: '+command);
  }

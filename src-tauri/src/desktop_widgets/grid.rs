@@ -342,6 +342,11 @@ impl Widgets {
     }
 }
 
+fn empty_activation(layout:&Layout, monitor:&str, scope:&str, was_enabled:bool, requested:Option<bool>)->bool {
+    !was_enabled && requested==Some(true) && layout.display(monitor).enabled
+        && !layout.pins.values().any(|p|p.scope==scope && p.geometry.monitor==monitor)
+}
+
 /// Read-only display metadata keeps native enumeration and identifiers intact.
 fn settings_snapshot(layout: &Layout, screens: &[platform::Display]) -> serde_json::Value {
     serde_json::json!({"supported":platform::supported(),"displays":screens.iter().enumerate().map(|(i,s)|serde_json::json!({"id":s.id,"name":format!("显示器 {}{}",i+1,if s.primary{" · 主屏幕"}else{""}),"primary":s.primary,"width":s.rect().width,"height":s.rect().height,"scale":s.scale,"enabled":layout.display(&s.id).enabled,"padding":layout.display(&s.id).padding,"preset":layout.grids.get(&s.id).copied().unwrap_or_default(),"available":([Preset::Six,Preset::Eight].into_iter().filter(|p|Grid::padded(*p,s.rect().width/s.scale,s.rect().height/s.scale,layout.display(&s.id).padding).is_ok()).collect::<Vec<_>>())})).collect::<Vec<_>>()})
@@ -358,7 +363,10 @@ pub async fn desktop_widget_grids(
 ) -> Result<serde_json::Value> {
     main_only(&window)?;
     let w = app.state::<Arc<Widgets>>();
+    let mut activation=None;
+    let mut host_failed=false;
     if let Some(monitor) = monitor {
+        let scope=w.current_scope().ok();
         let _lifecycle = w.lifecycle.lock().await;
         if !w.gestures.lock().unwrap().is_empty()
             || w.hosts
@@ -381,6 +389,7 @@ pub async fn desktop_widget_grids(
                 next.grids.insert(monitor.clone(), p);
             }
             let mut preferences = next.display(&monitor);
+            let was_enabled=preferences.enabled;
             if let Some(value) = enabled {
                 preferences.enabled = value;
             }
@@ -388,7 +397,7 @@ pub async fn desktop_widget_grids(
                 value.validate()?;
                 preferences.padding = value;
             }
-            next.displays.insert(monitor, preferences);
+            next.displays.insert(monitor.clone(), preferences);
             next.version = 3;
             // A disabled screen can still be configured, but invalid padding never commits.
             if enabled != Some(false) || preset.is_some() || padding.is_some() {
@@ -401,21 +410,31 @@ pub async fn desktop_widget_grids(
                 next = Widgets::normalized(next, &scope, &screens)?;
             }
             store.save(next)?;
+            if !was_enabled && enabled==Some(true) {
+                activation=scope.map(|account|(monitor,account));
+            }
         }
         drop(_lifecycle);
         w.contexts.lock().await.clear();
         w.refresh_deadlines.lock().unwrap().clear();
-        if let Err(e) = w.reconcile().await {
-            let _ = app.emit_to("main", "desktop-widget-error", e);
-        }
-        if let Err(e) = w.sync_hosts().await {
-            let _ = app.emit_to("main", "desktop-widget-error", e);
-        }
+        // The layout has committed. Return its new state even if the host failed.
+        host_failed=w.reconcile().await.is_err() || w.sync_hosts().await.is_err();
         w.refresh_wake.notify_one();
         let _ = app.emit_to("main", "desktop-widgets-changed", ());
     }
     let layout = w.store.lock().unwrap().layout.clone();
-    Ok(settings_snapshot(&layout, &platform::displays()))
+    let screens=platform::displays();
+    let mut result=settings_snapshot(&layout,&screens);
+    if host_failed {
+        result["hostFailed"]=true.into();
+    } else if let Some((monitor,scope))=activation {
+        if screens.iter().any(|s|s.id==monitor) && w.check_scope(&scope).await.is_ok()
+            && w.current_scope().as_deref().ok()==Some(scope.as_str())
+            && empty_activation(&layout,&monitor,&scope,false,enabled) {
+            result["emptyEnabledMonitorId"]=monitor.into();
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(all(test, windows))]
@@ -706,6 +725,18 @@ mod tests {
         let detached =
             Widgets::normalized(l.clone(), "account", &[screen("elsewhere", 0, 1.5)]).unwrap();
         assert_eq!(detached.pins["p1"].geometry, l.pins["p1"].geometry);
+    }
+    #[test]
+    fn guide_only_for_explicit_empty_activation_in_this_account() {
+        let mut layout=Layout::default();
+        let s=screen("a",0,1.0);
+        let g=geometry(&layout,&s,a(0,0,Medium));
+        put(&mut layout,"other","other","home",g.clone());
+        assert!(empty_activation(&layout,"a","current",false,Some(true)));
+        assert!(!empty_activation(&layout,"a","current",true,Some(true)));
+        assert!(!empty_activation(&layout,"a","current",false,None));
+        put(&mut layout,"mine","current","home",g);
+        assert!(!empty_activation(&layout,"a","current",false,Some(true)));
     }
     #[test]
     fn disabled_screens_preserve_anchors_and_reenable_with_new_padding() {

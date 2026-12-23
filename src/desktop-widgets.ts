@@ -11,7 +11,7 @@ export interface GridHint{x:number;y:number;width:number;height:number;state:str
 export interface HostFrame{revision:number;reset:boolean;viewport:HostViewport;cards:HostCard[];removed:string[];hints?:GridHint[]}
 export interface DesktopPadding{top:number;right:number;bottom:number;left:number}
 export interface DesktopDisplayPatch{enabled?:boolean;padding?:DesktopPadding}
-export interface DesktopGridSettings{supported:boolean;displays:{id:string;name:string;primary?:boolean;width:number;height:number;scale:number;enabled:boolean;padding:DesktopPadding;preset:DesktopGridPreset;available:DesktopGridPreset[]}[]}
+export interface DesktopGridSettings{emptyEnabledMonitorId?:string;hostFailed?:boolean;supported:boolean;displays:{id:string;name:string;primary?:boolean;width:number;height:number;scale:number;enabled:boolean;padding:DesktopPadding;preset:DesktopGridPreset;available:DesktopGridPreset[]}[]}
 export interface WidgetSupport{enabledDisplays?:number;supported:boolean;reason:string|null;pins:{id:string;homeId:string;did:string}[]}
 export interface WidgetInputRegion{kind:'body'|'shortcut'|'control';x:number;y:number;width:number;height:number;controlId?:number}
 /** Availability is visual only; the native save rechecks the current layout. */
