@@ -1,4 +1,4 @@
-<h1 align="center">Mijia Desktop · Xiaomi Home desktop client for Windows</h1>
+<h1 align="center">Mijia Desktop · Xiaomi Home desktop client</h1>
 
 <p align="center">Control smart home devices by room, pin desktop widgets and watch multiple Xiaomi cameras on one screen.</p>
 
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>Download the app</strong></a> ·
   <a href="https://mijia.panda626.site/">Website</a> ·
   <a href="https://mijia.panda626.site/demo/">Live demo</a> ·
   <a href="docs/MCP.md">MCP guide</a> ·
@@ -23,10 +23,15 @@ Mijia Desktop (米家桌面版) is an independent, open-source client for Xiaomi
 
 ## Download and get started
 
-Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime. Get the installer or portable ZIP from GitHub. [Download for Windows](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
+Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge WebView2 Runtime. Get the installer or portable ZIP from GitHub. [Download the app](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
-- **Installer (`.exe`).** Run setup and confirm the administrator prompt once. On systems with .NET Framework 4.7.2 or newer, setup registers the read-only telemetry service and fetches the PawnIO driver when needed. The app still installs on systems with an older framework and uses Windows user-mode APIs or AIDA64 shared memory when enabled. Setup can install WebView2 when needed.
+- **Installer (`.exe`).** Run setup and confirm the administrator prompt once. Only x64 setup includes the telemetry service. On x64 systems with .NET Framework 4.7.2 or newer, setup registers the read-only telemetry service and fetches the PawnIO driver when needed. The app still installs on systems with an older framework and uses Windows user-mode APIs or AIDA64 shared memory when enabled. Setup can install WebView2 when needed.
 - **Portable (`.zip`).** Extract the entire archive and run `mijia-desktop.exe`. The app can use an installed telemetry service, or fall back to Windows user-mode APIs and AIDA64 shared memory when enabled.
+- **Windows ARM64 (experimental)** offers native setup and portable packages with matching updates. It excludes the x64 telemetry service and PawnIO.
+- **Linux (experimental)** provides x64 and ARM64 DEB and RPM packages. Install WebKitGTK 4.1 and enable Secret Service.
+- **macOS 12+ (experimental)** offers Intel and Apple Silicon DMG and app archives. The app uses an ad-hoc signature and is not notarized. Verify the source and SHA-256 before opening. If blocked, try opening once, then choose **System Settings → Privacy & Security → Open Anyway**.
+
+Linux and macOS require manual updates. They omit desktop widgets, native Windows device notifications and the built-in FFmpeg software decoder. Some H.265 and nonstandard camera streams may not play. Choose a file listed on the latest release page.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
@@ -66,7 +71,7 @@ npm ci
 npm run tauri -- dev
 ```
 
-To build the Windows installer, use .NET SDK 10.0.404 and run `pwsh -File scripts/stage-windows-telemetry.ps1` to stage the telemetry service before running the Tauri bundler.
+To build the Windows x64 installer, use .NET SDK 10.0.404 and run `pwsh -File scripts/stage-windows-telemetry.ps1` to stage the telemetry service before applying `tauri.windows-x64.conf.json` as described in the [build guide](docs/RELEASING.md).
 
 ## Feedback and license
 
@@ -74,6 +79,15 @@ If a device displays incorrect information or a control fails, go to **Settings 
 
 The app includes redacted device specifications, readings and diagnostic details. Only administrators can see the original submission. Visit the [feedback page](https://mijia.panda626.site/feedback/?lang=en) to see reports and screenshots approved for publication and track their progress.
 
-Read the [changelog](CHANGELOG.md) or report an issue with the app version, Windows version and steps to reproduce. Remove personal information before posting. [GitHub Issues](https://github.com/ALittlePandaMan/mijia-desktop/issues)
+Read the [changelog](CHANGELOG.md) or report an issue with the app version, operating system version and steps to reproduce. Remove personal information before posting. [GitHub Issues](https://github.com/ALittlePandaMan/mijia-desktop/issues)
 
 Mijia Desktop is a third-party project unaffiliated with Xiaomi. The original code is distributed under the [MIT license](LICENSE). Assets, fonts and dependencies retain their respective licenses. [Third-party notices](docs/THIRD_PARTY_NOTICES.md)
+
+## Star history
+
+<a href="https://www.star-history.com/#ALittlePandaMan/mijia-desktop&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ALittlePandaMan/mijia-desktop&amp;type=Date&amp;theme=dark">
+    <img alt="GitHub stars over time" src="https://api.star-history.com/svg?repos=ALittlePandaMan/mijia-desktop&amp;type=Date">
+  </picture>
+</a>

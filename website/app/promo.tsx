@@ -7,7 +7,7 @@ import Icon, {type Glyph} from './site-icon';
 import GithubStats from './github-stats';
 import {siteAsset} from './site-path';
 import githubStats from '../data/github-stats.json';
-import {latestReleaseEndpoint,latestReleasePage,releasesPage,repository as repo,windowsRelease,type WindowsRelease} from './windows-release';
+import {latestReleaseEndpoint,latestReleasePage,releasesPage,repository as repo,desktopRelease,type DesktopRelease} from './windows-release';
 
 // Match the desktop caption SVGs; these spans are decorative, with no actions.
 function WindowCaptionIcons(){return <span className="window-caption-icons" aria-hidden="true">{(['minimize','maximize','close'] as const).map(kind=><span className="window-caption-icon" key={kind}><svg viewBox="0 0 16 16" data-icon-name={'desktop:'+kind} data-icon-source="desktop-window" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{kind==='maximize'?<rect x="3.5" y="3.5" width="9" height="9" rx="1"/>:<path d={kind==='minimize'?'M3 8h10':'M3 3l10 10M13 3L3 13'}/>}</svg></span>)}</span>;}
@@ -102,25 +102,36 @@ const enMirrors=[
  {name:'123Pan',href:'https://1813366365.share.123pan.cn/123pan/RYuUVv-Btc5A'},
 ];
 
-function Downloads({release,locale}:{release:WindowsRelease|null;locale:SiteLocale}){
+function Downloads({release,locale}:{release:DesktopRelease|null;locale:SiteLocale}){
  const isEn=locale==='en';
  const releasePage=release?`${releasesPage}/tag/${release.tag}`:latestReleasePage;
+ const platforms=[...new Set(release?.downloads.map(file=>file.platform))];
+ const [selected,select]=useState('');
+ const current=platforms.includes(selected)?selected:platforms[0];
+ const files=release?.downloads.filter(file=>file.platform===current)??[];
+ const windows=current?.startsWith('windows');
+ const mac=current?.startsWith('macos');
+ const names:Record<string,string>={'windows-x64':'Windows x64','windows-arm64':'Windows ARM64','linux-x64':'Linux x64','linux-arm64':'Linux ARM64','macos-x64':'macOS Intel','macos-arm64':'macOS Apple Silicon'};
+ const label=(value:string)=>value==='setup.exe'?(isEn?'Installer':'安装版'):value==='portable.zip'?(isEn?'Portable ZIP':'便携版 ZIP'):value.toUpperCase();
  const mirrors=isEn?enMirrors:zhMirrors;
  return (
   <section className="download-section" id="download" aria-labelledby="download-title">
    <div className="shell download-content" data-reveal="download">
     <h2 id="download-title">{isEn?'Download Mijia Desktop':'下载米家Desktop'}</h2>
-    <p className="download-description">{isEn?'An open-source Xiaomi Home Desktop & Mi Home Windows client offering both x64 installer and portable ZIP packages. Install or extract, then scan the QR code with the Xiaomi Home mobile app.':'米家电脑版提供 x64 安装版和便携版。安装或解压后，用手机米家 App 扫码登录，即可在电脑上管理设备。'}</p>
+    <p className="download-description">{isEn?'Choose your system and architecture. After installation, scan the QR code with the Xiaomi Home app.':'选择系统和处理器架构。安装或解压后，用手机米家 App 扫码登录。'}</p>
+    {platforms.length>1&&<div className="download-selector" role="group" aria-label={isEn?'Platform':'系统与架构'}>
+     {platforms.map(id=><button type="button" key={id} aria-pressed={current===id} onClick={()=>select(id)}>{names[id]}</button>)}
+    </div>}
     <div className="download-actions">
-     <a className="button download-primary" href={release?.installer??releasePage}><Icon name="download"/>{isEn?'Download for Windows':'下载 Windows 版'}</a>
+     <a className="button download-primary" href={files[0]?.url??releasePage}><Icon name="download"/>{files.length?names[current]+' · '+label(files[0].label):'GitHub Releases'}</a>
      <a className="button download-secondary" href={repo} target="_blank" rel="noreferrer">{isEn?'View Source':'查看源码'}<Icon name="arrow"/></a>
     </div>
     <div className="download-meta">
      {release?<a href={releasePage}>{isEn?`Latest release ${release.tag}`:`最新正式版 ${release.tag}`}</a>:null}
-     {release?.portable?<a href={release.portable}>{isEn?'Download Portable ZIP':'下载便携版'}</a>:null}
+     {files.slice(1).map(file=><a key={file.url} href={file.url}>{names[current]} · {label(file.label)}</a>)}
      <a href={releasesPage}>{isEn?'Release History':'历史版本'}</a>
     </div>
-    <div className="download-mirrors">
+    {current==='windows-x64'&&<div className="download-mirrors">
      <h3>{isEn?'Cloud Mirrors (China)':'网盘下载'}</h3>
      <ul>
       {mirrors.map(({name,href,code})=>(
@@ -132,8 +143,14 @@ function Downloads({release,locale}:{release:WindowsRelease|null;locale:SiteLoca
        </li>
       ))}
      </ul>
-    </div>
-    <p className="download-platform">{isEn?<>Windows 10 / 11 (x64) · Requires Microsoft Edge WebView2 Runtime · <span>macOS and Linux ports in progress</span></>:<>Windows 10 / 11（x64）· 需要 Microsoft Edge WebView2 Runtime · <span>macOS 和 Linux 正在适配中</span></>}</p>
+    </div>}
+    {current&&<p className="download-platform">{windows
+     ? current==='windows-x64'?(isEn?'Windows 10 / 11 · WebView2 required · Mirrors may lag behind GitHub':'Windows 10 / 11 · 需要 WebView2 · 网盘版本可能滞后')
+       :(isEn?'Experimental · ARM64 WebView2 required. Excludes the x64 telemetry service and PawnIO.':'实验版 · 需要 ARM64 WebView2，不含 x64 遥测服务与 PawnIO。')
+     :isEn?'Experimental · Manual updates. No Windows desktop widgets, native Windows alerts or built-in FFmpeg fallback. Some H.265 or unusual camera streams may not play.':'实验版 · 手动更新。暂不含桌面卡片、Windows 原生实时通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。'}
+     {mac&&<span>{isEn?'macOS 12+ · Ad-hoc signed, not notarized. Verify the source and SHA-256 first. If blocked, try to open the app once, then choose System Settings → Privacy & Security → Open Anyway.':'macOS 12 及以上 · 临时签名，未经 Apple 公证。请核对来源和 SHA-256，首次打开若被拦截，在系统设置 → 隐私与安全性中选择「仍要打开」。'}</span>}
+     {current.startsWith('linux')&&<span>Linux · WebKitGTK 4.1 · Secret Service</span>}
+    </p>}
    </div>
   </section>
  );
@@ -146,7 +163,7 @@ export default function Promo({locale='zh-CN'}:{locale?:SiteLocale}){
  const feedbackHref=(siteAsset('')==='/'?'':'https://mijia.panda626.site')+'/feedback/'+(isEn?'?lang=en':'');
  const benefits=isEn?enBenefits:zhBenefits;
  const [mode,setMode]=useState<DemoMode>('devices'),[menu,setMenu]=useState(false),page=useRef<HTMLDivElement>(null);
- const [release,setRelease]=useState<WindowsRelease|null>(githubStats.latestRelease);
+ const [release,setRelease]=useState<DesktopRelease|null>(githubStats.latestRelease);
  useEffect(()=>{
   const controller=new AbortController();
   const timeout=window.setTimeout(()=>controller.abort(),5000);
@@ -157,7 +174,7 @@ export default function Promo({locale='zh-CN'}:{locale?:SiteLocale}){
      return;
     }
     if(!response.ok)return;
-    const latest=windowsRelease(await response.json());
+    const latest=desktopRelease(await response.json());
     if(!controller.signal.aborted)setRelease(latest);
    })
    .catch(()=>{})
@@ -169,7 +186,7 @@ export default function Promo({locale='zh-CN'}:{locale?:SiteLocale}){
  return <div id="top" ref={page} className={isEn?'locale-en':undefined}><a className="skip" href="#main">{isEn?'Skip to main content':'跳到主要内容'}</a>
   <SiteHeader locale={locale} feedbackHref={feedbackHref} languageHref={siteAsset(isEn?'':'en/')} menu={menu} setMenu={setMenu}/>
   <main id="main" inert={menu}>
-   <section className="hero shell"><div className="hero-copy"><h1 className="hero-brand" aria-labelledby="hero-brand-name"><img src={siteAsset('app-icon-blue.svg')} width="52" height="52" alt={isEn?'Mijia Desktop application icon':'米家 Desktop 应用图标'}/><span id="hero-brand-name">{isEn?'Mijia Desktop':'米家Desktop'}</span></h1><p className="hero-tagline">{isEn?<>Control Xiaomi Home on your PC,<br/>pin widgets &amp; watch multiple cameras.</>:<>在电脑上用米家，<br/>管理设备，查看多路监控。</>}</p><div className="hero-actions"><a className="button primary" href={release?.installer??latestReleasePage}><Icon name="download"/>{isEn?'Download for Windows':'下载 Windows 版'}</a><a className="button secondary" href={docs} target="_blank" rel="noreferrer">{isEn?'User Guide':'使用指南'}<Icon name="arrow"/></a></div><div className="availability">{isEn?'Windows 10 / 11 (x64) · Free & Open Source':'Windows 10 / 11（x64）· 免费开源'}</div></div><div className="hero-product"><Preview instance="hero" mode="devices" locale={locale}/></div></section>
+   <section className="hero shell"><div className="hero-copy"><h1 className="hero-brand" aria-labelledby="hero-brand-name"><img src={siteAsset('app-icon-blue.svg')} width="52" height="52" alt={isEn?'Mijia Desktop application icon':'米家 Desktop 应用图标'}/><span id="hero-brand-name">{isEn?'Mijia Desktop':'米家Desktop'}</span></h1><p className="hero-tagline">{isEn?<>Control Xiaomi Home on your PC,<br/>pin widgets &amp; watch multiple cameras.</>:<>在电脑上用米家，<br/>管理设备，查看多路监控。</>}</p><div className="hero-actions"><a className="button primary" href="#download"><Icon name="download"/>{isEn?'Download':'免费下载'}</a><a className="button secondary" href={docs} target="_blank" rel="noreferrer">{isEn?'User Guide':'使用指南'}<Icon name="arrow"/></a></div><div className="availability">{(release?.downloads.some(file=>file.platform!=='windows-x64')?'Windows · macOS · Linux':'Windows 10 / 11 (x64)')+(isEn?' · Free & Open Source':' · 免费开源')}</div></div><div className="hero-product"><Preview instance="hero" mode="devices" locale={locale}/></div></section>
    <section className="features shell" id="features"><div className="section-heading" data-reveal="heading"><h2>{isEn?'Key Features':'功能亮点'}</h2><GithubStats locale={locale}/></div><div className="benefit-grid">{benefits.map(([icon,title,copy])=><article className="benefit-card" data-reveal="card" key={title}><span className="benefit-icon"><Icon name={icon}/></span><h3>{title}</h3><p>{copy}</p></article>)}</div></section>
    <section className="showcase-section shell" id="showcase"><div className="section-heading" data-reveal="heading"><h2>{isEn?'Try Mijia Desktop':'体验米家Desktop'}</h2></div><div className="mode-tabs" data-reveal="tabs" role="tablist" aria-label={isEn?'Interactive demo mode':'交互演示模式'}>{tabs.map(([id,icon,label])=><button key={id} type="button" id={'tab-'+id} role="tab" aria-selected={mode===id} aria-controls="showcase-panel" tabIndex={mode===id?0:-1} onClick={()=>setMode(id)} onKeyDown={event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?'devices':event.key==='End'?'monitor':mode==='devices'?'monitor':'devices';setMode(next);document.getElementById('tab-'+next)?.focus();}}}><Icon name={icon}/>{label}</button>)}</div><div id="showcase-panel" data-reveal="preview" role="tabpanel" aria-labelledby={'tab-'+mode}><Preview instance="showcase" mode={mode} locale={locale} onMode={setMode}/></div></section>
    <McpSection locale={locale}/>
@@ -180,7 +197,7 @@ export default function Promo({locale='zh-CN'}:{locale?:SiteLocale}){
     <nav className="footer-column" aria-labelledby="footer-resources"><h3 id="footer-resources">{isEn?'Resources':'使用帮助'}</h3><a href={docs} target="_blank" rel="noreferrer">{isEn?'User Guide':'使用指南'}</a><a href={repo+'/blob/main/docs/PLATFORMS.md'} target="_blank" rel="noreferrer">{isEn?'Platform Support':'平台支持'}</a><a href={repo+'/blob/main/CHANGELOG.md'} target="_blank" rel="noreferrer">{isEn?'Changelog':'更新日志'}</a><a href={siteAsset('licenses/THIRD_PARTY_NOTICES.md')} target="_blank" rel="noreferrer">{isEn?'Third-Party Notices':'第三方说明'}</a></nav>
     <nav className="footer-column" aria-labelledby="footer-community"><h3 id="footer-community">{isEn?'Community':'开源社区'}</h3><a href={repo} target="_blank" rel="noreferrer">{isEn?'View Source':'查看源码'}</a><a href={repo+'/pulls'} target="_blank" rel="noreferrer">{isEn?'Contribute':'参与贡献'}</a><a href={feedbackHref} target="_blank" rel="noreferrer">{isEn?'Report an Issue':'问题反馈'}</a></nav>
    </div>
-   <div className="footer-bottom"><div className="footer-legal"><p>{isEn?'Mijia Desktop (mijia-desktop / 米家桌面版) is an independent third-party Xiaomi Home (Mi Home) Windows client built with Tauri 2, Rust, and TypeScript, unaffiliated with Xiaomi.':'米家 Desktop（Mijia Desktop / mijia-desktop）是基于 Tauri 2、Rust 和 TypeScript 开发的第三方开源米家 Windows 客户端（Xiaomi Home / Mi Home Windows Client），与小米或米家无隶属关系。'}</p><p>{isEn?<>© 2026 Mijia Desktop · Original source code licensed under the <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT License</a></>:<>© 2026 米家Desktop · 原创代码采用 <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT 协议</a></>}</p></div><p className="footer-credit">{isEn?'Created by ':'开发者 '}<a href="https://github.com/ALittlePandaMan" target="_blank" rel="noreferrer">ALittlePandaMan</a></p></div>
+   <div className="footer-bottom"><div className="footer-legal"><p>{isEn?'Mijia Desktop (mijia-desktop / 米家桌面版) is an independent third-party Xiaomi Home (Mi Home) desktop client built with Tauri 2, Rust, and TypeScript, unaffiliated with Xiaomi.':'米家 Desktop（Mijia Desktop / mijia-desktop）是基于 Tauri 2、Rust 和 TypeScript 开发的第三方开源米家桌面客户端，与小米或米家无隶属关系。'}</p><p>{isEn?<>© 2026 Mijia Desktop · Original source code licensed under the <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT License</a></>:<>© 2026 米家Desktop · 原创代码采用 <a href={repo+'/blob/main/LICENSE'} target="_blank" rel="noreferrer">MIT 协议</a></>}</p></div><p className="footer-credit">{isEn?'Created by ':'开发者 '}<a href="https://github.com/ALittlePandaMan" target="_blank" rel="noreferrer">ALittlePandaMan</a></p></div>
   </div></footer>
  </div>;
 }

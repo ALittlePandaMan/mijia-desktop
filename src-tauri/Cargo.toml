@@ -1,6 +1,6 @@
 [package]
 name = "mijia-desktop"
-version = "0.1.8"
+version = "0.1.9"
 default-run = "mijia-desktop"
 description = "Cross-platform desktop client for Xiaomi Home"
 edition = "2021"

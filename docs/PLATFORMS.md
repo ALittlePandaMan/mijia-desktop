@@ -2,20 +2,20 @@
 
 ## 支持平台
 
-正式版提供 Windows 10/11 x64 的 NSIS 安装程序和便携 ZIP。Linux 和 macOS 的源码适配仍在进行。
+正式版提供 Windows 10/11 x64 的 NSIS 安装程序和便携 ZIP。Windows ARM64 实验版也提供这两种包，不含 x64 遥测和 PawnIO。
 
-运行需要 WebView2 Runtime。安装程序检测缺失或低于 111.0.1661.34 的运行时，按需联网引导安装或更新。便携版需完整解压。电脑无法联网时，可先由管理员或当前用户安装微软的 WebView2 Evergreen x64 独立安装程序。[微软离线安装说明](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#offline-deployment)
+Windows 运行需要 WebView2 Runtime。安装程序检测缺失或低于 111.0.1661.34 的运行时，按需联网引导安装或更新。便携版需完整解压。电脑无法联网时，可先由管理员或当前用户安装微软的 WebView2 Evergreen 对应架构的 独立安装程序。[微软离线安装说明](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#offline-deployment)
 
 Windows Authenticode 商业代码签名尚未配置。应用内更新使用独立的 Tauri/Minisign 签名并校验版本。
 
-## 实验性本地构建
+## Linux 和 macOS 实验版
 
-以下配置仅用于源码构建，尚未在对应平台验收。请在目标系统安装 Tauri 2 的构建依赖、仓库指定的 Node.js 和 Rust，运行 `npm ci`。
+提供 x64 和 ARM64 包，尚未完成真机验收。请在目标系统安装 Tauri 2 的构建依赖、仓库指定的 Node.js 和 Rust，运行 `npm ci`。
 
 - Linux x64 需要 WebKitGTK 4.1、Secret Service、DEB 和 RPM 打包工具。运行 `npm run tauri -- build --ci --target x86_64-unknown-linux-gnu -- --locked`，再运行 `node scripts/package-artifacts.mjs linux-x64`。如需额外收集 AppImage，请在同一次构建中指定 `--bundles deb,rpm,appimage`，收集时设置 `MIJIA_INCLUDE_APPIMAGE=1`。
-- 在 Apple Silicon Mac 上用原生 ARM64 终端运行 `bash scripts/build-macos.sh`，生成应用和 DMG。构建沿用本地签名配置，未做公证。
+- 在 Intel 或 Apple Silicon Mac 上用原生终端运行 `bash scripts/build-macos.sh`，生成应用和 DMG。构建沿用本地签名配置，未做公证。
 
-实验包不参与 Windows 发布和自动更新，不包含 Windows 专用硬件代理和解码器。
+Linux 和 macOS 需手动更新，不含桌面卡片、Windows 原生通知、Windows 硬件代理及 FFmpeg 软解回退。部分 H.265 或非常规摄像机流可能无法播放。
 
 ## 账号与数据
 

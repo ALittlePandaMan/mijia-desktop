@@ -4,8 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
- countWindowsDownloads, fetchPublicReleases, latestReleasePage, project, releasesEndpoint,
- releasesPage, repository, repositoryStars, windowsRelease,
+ countDownloads, fetchPublicReleases, latestReleasePage, project, releasesEndpoint,
+ releasesPage, repository, repositoryStars, desktopRelease,
 } from '../app/windows-release.ts';
 const files=[];
 function walk(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const name=path.join(dir,entry.name);if(entry.isDirectory())walk(name);else files.push(name);}}
@@ -156,13 +156,13 @@ const assets = ['setup.exe', 'portable.zip'].map(suffix => {
 });
 const release = { tag_name: tag, draft: false, prerelease: false, assets };
 const [installer, portable] = assets;
-assert.deepEqual(windowsRelease(release), { tag, installer: installer.browser_download_url, portable: portable.browser_download_url });
-assert.equal(windowsRelease({ ...release, draft: true }), null);
-assert.equal(windowsRelease({ ...release, prerelease: true }), null);
-assert.deepEqual(windowsRelease({ ...release, assets: [
+assert.deepEqual(desktopRelease(release), { downloads:assets.map(({browser_download_url:url},i)=>({platform:'windows-x64',label:['setup.exe','portable.zip'][i],url})), tag, installer: installer.browser_download_url, portable: portable.browser_download_url });
+assert.equal(desktopRelease({ ...release, draft: true }), null);
+assert.equal(desktopRelease({ ...release, prerelease: true }), null);
+assert.deepEqual(desktopRelease({ ...release, assets: [
  { ...installer, browser_download_url: installer.browser_download_url.replace('/download/v0.2.0/', '/download/v0.1.0/') },
  { ...portable, state: 'open' },
-] }), { tag, installer: null, portable: null });
+] }), { tag, downloads:[], installer: null, portable: null });
 assert.equal(repositoryStars({ full_name: project, stargazers_count: 0 }), 0);
 assert.equal(repositoryStars({ full_name: 'wrong/repository', stargazers_count: 40 }), null);
 assert.equal(repositoryStars({ full_name: project, stargazers_count: '40' }), null);
@@ -184,9 +184,22 @@ const releases = await fetchPublicReleases(async endpoint => {
  ];
 });
 assert.deepEqual(requests, [releasesEndpoint + '&page=1', releasesEndpoint + '&page=2']);
-assert.equal(countWindowsDownloads(releases), 13);
-assert.equal(countWindowsDownloads([{ ...countable, assets: [{ ...installer, id: 1, download_count: -1 }] }]), null);
-assert.equal(countWindowsDownloads([{ tag_name: tag }]), null);
+assert.equal(countDownloads(releases), 13);
+assert.equal(countDownloads([{ ...countable, assets: [{ ...installer, id: 1, download_count: -1 }] }]), null);
+assert.equal(countDownloads([{ tag_name: tag }]), null);
+const packages = ['windows-x64-setup.exe','windows-x64-portable.zip','windows-arm64-setup.exe','windows-arm64-portable.zip',
+ ...['x64','arm64'].flatMap(cpu=>[`linux-${cpu}.deb`,`linux-${cpu}.rpm`,`macos-${cpu}.dmg`,`macos-${cpu}.app.tar.gz`])];
+const fixtures = Array.from({length:9},(_,index)=>{
+ const version=`v0.1.${index+1}`;
+ return {...release,tag_name:version,assets:[...packages.map(suffix=>`mijia-desktop-${version}-${suffix}`),
+  `mijia-desktop-${version}-windows-x64-setup.exe.sig`,`mijia-desktop-${version}-windows-x64-telemetry-sources.zip`,
+  'SHA256.json','SHA256SUMS','latest.json'].map((name,n)=>({name,state:'uploaded',id:index*100+n+1,download_count:1,
+   browser_download_url:`${releasesPage}/download/${version}/${name}`}))};
+});
+assert.equal(countDownloads(fixtures),8*2+12);
+assert.equal(desktopRelease(fixtures[7]).downloads.length,2);
+assert.equal(desktopRelease(fixtures[8]).downloads.length,12);
+assert.equal(desktopRelease({...fixtures[8],assets:fixtures[8].assets.slice(4,5)}).downloads.length,1);
 let pages = 0;
 await assert.rejects(() => fetchPublicReleases(async () => ++pages === 1 ? Array(100).fill(countable) : {}), /Invalid release response/);
 for(const asset of ['demo/index.html','demo/fonts/MiSansVF.ttf','app-icon-blue.svg','licenses/THIRD_PARTY_NOTICES.md','_next/static/']){

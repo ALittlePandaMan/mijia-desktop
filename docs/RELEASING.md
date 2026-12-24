@@ -2,19 +2,21 @@
 
 ## 版本与检查
 
-正式包面向 Windows x64。使用 `npm run version:set -- <SemVer>` 同步桌面和官网的清单、锁文件、Tauri 配置与 MCP 参考中的应用版本，再运行 `npm run version:check`。
+Windows x64 为主平台，Windows ARM64、Linux 和 macOS 为实验平台。使用 `npm run version:set -- <SemVer>` 同步桌面和官网的清单、锁文件、Tauri 配置与 MCP 参考中的应用版本，再运行 `npm run version:check`。
 
 Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运行，也可手动启动。它检查前端、Rust、离线浏览器、MCP 参考及分发文件。正式版额外检查签名包与原生启动。`development` 保留在本地，并在本地验证组件库。自动化使用模拟账号和设备传输。
 
-将通过本地验证的提交推送至 `main`，等待 CI 通过后在该提交创建 `v<版本>` 标签。标签必须与项目版本完全一致。后续正式版本使用新标签。
+先在 `codex/release-0.1.9` 分支运行 Release，保持 `publish=false`，核对六组包和汇总清单。将通过验证的提交推送至 `main`，等待 CI 通过后在该提交创建 `v<版本>` 标签。标签必须与项目版本完全一致。后续正式版本使用新标签。
 
 ## 分发内容
 
-正式 Release 包含八个附件：
+正式 Release 包含 20 个附件。
 
-- `mijia-desktop-v<版本>-windows-x64-setup.exe`
-- `mijia-desktop-v<版本>-windows-x64-portable.zip`
-- 上述两份包各自的 `.sig`
+- `mijia-desktop-v<版本>-windows-<x64|arm64>-setup.exe`
+- `mijia-desktop-v<版本>-windows-<x64|arm64>-portable.zip`
+- 上述四份包各自的 `.sig`
+- Linux x64 和 ARM64 的 `.deb`、`.rpm`
+- macOS Intel 和 Apple Silicon 的 `.dmg`、`.app.tar.gz`
 - `mijia-desktop-v<版本>-windows-x64-telemetry-sources.zip`
 - `latest.json`
 - `SHA256SUMS`
@@ -22,7 +24,7 @@ Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运�
 
 源码由 GitHub 标签归档提供。便携包内含程序、便携标记、必要的用户文档及许可；安装资源使用同源文档清单，不分发开发审查、测试输出或私有备份。文件清单定义于 `scripts/distribution-files.mjs`。
 
-发布工作流在 Windows runner 打包，核对 EXE 架构、ZIP 内程序、版本和签名；独立发布任务再核对提交、文件名、大小和 SHA-256，先创建草稿、上传全部附件后公开。普通 CI 只有读取权限，发布任务才授予 contents:write。
+发布工作流在各自系统打包，核对 EXE 架构、ZIP 内程序、版本和签名；独立发布任务再核对提交、文件名、大小和 SHA-256，先创建草稿、上传全部附件后公开。普通 CI 只有读取权限，发布任务才授予 contents:write。
 
 ## 签名与构建
 
@@ -32,10 +34,12 @@ Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运�
 
 ```bash
 npm ci
-npm run tauri -- build --target x86_64-pc-windows-msvc
+pwsh -File scripts/stage-windows-telemetry.ps1
+npm run tauri -- build --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows-x64.conf.json -- --locked
 node scripts/package-artifacts.mjs windows-x64
-node scripts/release-artifacts.mjs
 ```
+
+Windows ARM64 先在 Ubuntu 24.04 运行 `MIJIA_MEDIA_ARCH=arm64 bash scripts/build-media-decoder-linux.sh`，脚本核对 llvm-mingw 20261215 的 SHA-256 后交叉编译。将解码器目录传至 Windows ARM64，以 `aarch64-pc-windows-msvc` 为目标构建，不运行遥测准备脚本，不叠加 x64 配置。六组产物就绪后运行 `node scripts/release-artifacts.mjs`。
 
 汇总和发布脚本还校验 `GITHUB_SHA`、标签及版本，应在相应发布环境运行。`TAURI_SIGNING_PRIVATE_KEY_PATH` 仅适用于独立 signer 命令，不能替代原生构建要求的私钥内容。
 
