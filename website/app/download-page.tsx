@@ -142,15 +142,11 @@ export default function DownloadPage({en}:{en:boolean}) {
           <h3 className="system-heading">{os.name}</h3>
           <div className="package-list">{os.formats.map(format=><PackageRow key={format} en={en}
             format={format} files={packages.filter(file=>file.label===format)}/>)}</div>
-          {os.id!=='windows' && <p className="platform-limit">{en?
-            'Experimental build. Desktop widgets, Windows notifications and FFmpeg fallback are unavailable. Some H.265 cameras may not play.':
-            '实验版暂不含桌面卡片、Windows 原生通知和 FFmpeg 软解回退，部分 H.265 摄像头可能无法播放。'}</p>}
-          {os.id==='windows' && packages.some(file=>file.platform==='windows-x64') &&
-            <div className="package-mirrors">
-              {mirrors.map(([zh,name,href])=><a key={href} href={href} target="_blank" rel="noreferrer">{en?name:zh}</a>)}
-            </div>}
         </div>;
       })}
+      <div className="package-mirrors">
+        {mirrors.map(([zh,name,href])=><a key={href} href={href} target="_blank" rel="noreferrer">{en?name:zh}</a>)}
+      </div>
     </section>}
     <nav className="download-resources" aria-label={en?'Resources':'下载帮助'}>
       <a href={siteAsset(en?'en/guide/':'guide/')}>{en?'Installation guide':'安装指南'}</a>

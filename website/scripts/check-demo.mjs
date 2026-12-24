@@ -158,6 +158,10 @@ for (const provider of ['https://pan.baidu.com/s/', 'https://pan.quark.cn/s/']) 
 }
 for (const [html, labels] of [[downloadPage, ['百度网盘','夸克网盘']],
  [fs.readFileSync('out/en/download/index.html','utf8'), ['Baidu Netdisk','Quark Drive']]]) {
+ assert.equal(html.match(/class="package-mirrors"/g)?.length,1);
+ assert.ok(html.indexOf('class="package-mirrors"') > html.lastIndexOf('class="package-group"'));
+ assert.match(html, /<\/div><\/div><div class="package-mirrors">[^]*?<\/div><\/section>/);
+ assert.doesNotMatch(html,/platform-limit|实验版暂不含桌面卡片|Experimental build\. Desktop widgets/);
  const mirrors = html.match(/<div class="package-mirrors">([\s\S]*?)<\/div>/)?.[1] ?? '';
  assert.deepEqual([...mirrors.matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map(match=>match[1]),labels);
  assert.ok(mirrors.includes('?pwd=4w96'), 'Keep the Baidu access code in the link');
