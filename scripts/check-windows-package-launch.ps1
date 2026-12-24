@@ -241,7 +241,19 @@ try {
 } finally {
     if (!$process.HasExited) { $process.Kill() }
 }
-Remove-Item -LiteralPath $uninstallCopy
+$process.Dispose()
+# The NSIS image can remain mapped briefly after the process exits.
+# Retry only deletion of the isolated copy, never installation or uninstallation.
+$cleanupTimer = [Diagnostics.Stopwatch]::StartNew()
+while (Test-Path -LiteralPath $uninstallCopy -PathType Leaf) {
+    try {
+        Remove-Item -LiteralPath $uninstallCopy -ErrorAction Stop
+        break
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        if ($cleanupTimer.Elapsed.TotalSeconds -ge 15) { throw }
+        Start-Sleep -Milliseconds 250
+    }
+}
 foreach ($name in @('mijia-desktop.exe', 'mijia-hardware-broker.exe')) {
     if (Test-Path -LiteralPath (Join-Path $resolvedInstall $name)) {
         throw "NSIS removal left $name."
