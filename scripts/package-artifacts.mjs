@@ -7,7 +7,7 @@ import {verifyUpdateSignature} from './updater-signatures.mjs';
 import {copyDistributionFiles, copyWindowsHardwareBroker, telemetrySourceDirectory, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 import {copyMediaDecoder} from './media-decoder-files.mjs';
 import {checkWindowsTelemetrySize} from './windows-telemetry-size.mjs';
-const targets = {'windows-x64':'x86_64-pc-windows-msvc','linux-x64':'x86_64-unknown-linux-gnu','macos-arm64':'aarch64-apple-darwin','macos-x64':'x86_64-apple-darwin'};
+import {targets} from './release-platforms.mjs';
 const unsignedLocal = process.argv[3] === '--unsigned-local';
 if (process.argv[3] && !unsignedLocal) throw Error('Unknown packaging option.');
 const platform = process.argv[2], target = targets[platform];
@@ -33,18 +33,21 @@ function zip(stage, archivePath, portable = false) {
  return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',env:{...process.env,MIJIA_RELEASE_STAGE:stage,MIJIA_RELEASE_ZIP:archivePath}}).trim();
 }
 let telemetry, windowsTelemetrySize;
-if(platform==='windows-x64') {
- const binary=path.join(release,'mijia-desktop.exe'); machine(binary,0x8664,'pe');
- machine(path.join(release,windowsHardwareBroker),0x8664,'pe');
- telemetry=verifyWindowsTelemetryPayload('src-tauri/telemetry-payload',binary);
+const arch=platform.split('-')[1], arm=arch==='arm64';
+if(platform.startsWith('windows-')) {
+ const pe=arm?0xaa64:0x8664;
+ const binary=path.join(release,'mijia-desktop.exe'); machine(binary,pe,'pe');
+ machine(path.join(release,windowsHardwareBroker),pe,'pe');
+ if(!arm) telemetry=verifyWindowsTelemetryPayload('src-tauri/telemetry-payload',binary);
  const installer=one(walk(path.join(bundle,'nsis')).filter(name=>name.endsWith('-setup.exe')),'NSIS installer');
- windowsTelemetrySize=checkWindowsTelemetrySize(release,installer); copy(installer,'-setup.exe');
+ if(!arm) windowsTelemetrySize=checkWindowsTelemetrySize(release,installer);
+ copy(installer,'-setup.exe');
  const stage=fs.mkdtempSync(path.join(output,'.portable-'));
  fs.writeFileSync(path.join(stage,'.mijia-desktop-portable'),'1\n');
  fs.copyFileSync(binary,path.join(stage,'mijia-desktop.exe'));
  copyWindowsHardwareBroker(stage,binary);
  copyDistributionFiles(stage);
- copyMediaDecoder(stage);
+ copyMediaDecoder(stage,undefined,arch);
  const archive=prefix+'-portable.zip', archivePath=path.join(output,archive);
  const zipHash=zip(stage,archivePath,true);
  if(zipHash!==createHash('sha256').update(fs.readFileSync(binary)).digest('hex')) throw Error('Portable EXE mismatch.');
@@ -57,27 +60,31 @@ if(platform==='windows-x64') {
   verifyUpdateSignature(filename,fs.readFileSync(filename+'.sig','utf8'),version);
   files.push(file+'.sig');
  }
+ if(!arm){
  const sources=prefix+'-telemetry-sources.zip';
  zip(path.resolve(telemetrySourceDirectory),path.join(output,sources));
  files.push(sources);
-} else if(platform==='linux-x64') {
- machine(path.join(release,'mijia-desktop'),62,'elf');
+ }
+} else if(platform.startsWith('linux-')) {
+ machine(path.join(release,'mijia-desktop'),arm?183:62,'elf');
  const deb=one(walk(path.join(bundle,'deb')).filter(name=>name.endsWith('.deb')),'Debian package');
  const field=key=>execFileSync('dpkg-deb',['--field',deb,key],{encoding:'utf8'}).trim();
- if(field('Package')!=='mijia-desktop'||field('Architecture')!=='amd64') throw Error('Unexpected Debian package or architecture.');
+ if(field('Package')!=='mijia-desktop'||field('Architecture')!==(arm?'arm64':'amd64')) throw Error('Unexpected Debian package or architecture.');
  const rpm=one(walk(path.join(bundle,'rpm')).filter(name=>name.endsWith('.rpm')),'RPM package');
- if(execFileSync('rpm',['-qp','--queryformat','%{NAME} %{ARCH}',rpm],{encoding:'utf8'}).trim()!=='mijia-desktop x86_64') throw Error('Unexpected RPM package or architecture.');
+ if(execFileSync('rpm',['-qp','--queryformat','%{NAME} %{ARCH}',rpm],{encoding:'utf8'}).trim()!==(arm?'mijia-desktop aarch64':'mijia-desktop x86_64')) throw Error('Unexpected RPM package or architecture.');
  copy(deb,'.deb'); copy(rpm,'.rpm');
  // Only collect AppImage when requested explicitly. Never pick up an old build.
  if(process.env.MIJIA_INCLUDE_APPIMAGE==='1'){
   const appImage=one(walk(path.join(bundle,'appimage')).filter(name=>name.endsWith('.AppImage')),'AppImage');
-  machine(appImage,62,'elf'); copy(appImage,'.AppImage');
+  machine(appImage,arm?183:62,'elf'); copy(appImage,'.AppImage');
  }
 } else {
  const app=one(fs.readdirSync(path.join(bundle,'macos')).filter(name=>name.endsWith('.app')),'macOS app');
  const appPath=path.join(bundle,'macos',app); machine(path.join(appPath,'Contents','MacOS','mijia-desktop'),platform==='macos-arm64'?0x0100000c:0x01000007,'macho');
  execFileSync('codesign',['--verify','--deep','--strict',appPath],{stdio:'inherit'});
- copy(one(walk(path.join(bundle,'dmg')).filter(name=>name.endsWith('.dmg')),'DMG'),'.dmg');
+ const dmg=one(walk(path.join(bundle,'dmg')).filter(name=>name.endsWith('.dmg')),'DMG');
+ execFileSync('hdiutil',['verify',dmg],{stdio:'inherit'});
+ copy(dmg,'.dmg');
  const archive=prefix+'.app.tar.gz'; execFileSync('tar',['-czf',path.join(output,archive),'-C',path.dirname(appPath),path.basename(appPath)]); files.push(archive);
 }
 const artifacts=files.map(file=>{const bytes=fs.readFileSync(path.join(output,file));return {file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};});

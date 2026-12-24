@@ -15,13 +15,21 @@ concurrency:
   cancel-in-progress: false
 jobs:
   decoder:
-    if: (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && inputs.publish))) || (github.event_name == 'push' && !github.event.forced && !github.event.deleted)
+    if: >-
+      github.repository == 'ALittlePandaMan/mijia-desktop' &&
+      ((github.event_name == 'workflow_dispatch' && !inputs.publish &&
+      (github.ref == 'refs/heads/codex/release-0.1.9' || github.ref == 'refs/heads/main')) ||
+      (github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') &&
+      ((github.event_name == 'push' && !github.event.forced && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish))))
     uses: ./.github/workflows/build-decoder.yml
+    with:
+      both: true
   package:
     needs: decoder
     name: Package ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +38,28 @@ jobs:
             platform: windows-x64
             target: x86_64-pc-windows-msvc
             bundles: nsis
+            arch: x64
+          - runner: windows-11-arm
+            platform: windows-arm64
+            target: aarch64-pc-windows-msvc
+            bundles: nsis
+            arch: arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,rpm
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            target: aarch64-unknown-linux-gnu
+            bundles: deb,rpm
+          - runner: macos-15-intel
+            platform: macos-x64
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - runner: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            bundles: app,dmg
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -37,7 +67,9 @@ jobs:
       - name: Verify the official source commit
         shell: bash
         run: |
-          git fetch --no-tags --depth=1 origin refs/heads/main
+          expected=refs/heads/main
+          if [[ "$GITHUB_REF" == refs/heads/codex/release-0.1.9 ]]; then expected="$GITHUB_REF"; fi
+          git fetch --no-tags --depth=1 origin "$expected"
           test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -51,15 +83,26 @@ jobs:
         with:
           workspaces: src-tauri -> target
           key: ${{ matrix.target }}
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev rpm patchelf
       - run: npm ci
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: runner.os == 'Windows'
         with:
-          name: windows-x64-decoder
+          name: ${{ matrix.platform }}-decoder
           path: src-tauri/media-decoder/
       - run: node scripts/write-media-decoder-manifest.mjs src-tauri/media-decoder --verify
+        if: runner.os == 'Windows'
+        env:
+          MIJIA_MEDIA_ARCH: ${{ matrix.arch }}
       - name: Verify the decoder starts on Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.arch }}') { throw 'Incorrect native runner.' }
           & ./src-tauri/media-decoder/mijia-media-decoder.exe
           if ($LASTEXITCODE -ne 2) { throw "The cross-compiled decoder did not start: $LASTEXITCODE" }
           exit 0
@@ -69,34 +112,43 @@ jobs:
       - name: Check distribution contents
         run: node --test scripts/distribution-files.test.mjs
       - name: Set up the Windows telemetry SDK
+        if: matrix.platform == 'windows-x64'
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.404
       - name: Verify and stage Windows telemetry
+        if: matrix.platform == 'windows-x64'
         shell: pwsh
         run: ./scripts/stage-windows-telemetry.ps1
       - name: Build native packages
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+        shell: bash
+        run: |
+          extra=()
+          if [[ "${{ matrix.platform }}" == windows-x64 ]]; then
+            extra=(--config src-tauri/tauri.windows-x64.conf.json)
+          fi
+          npm run tauri -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${extra[@]}" -- --locked
       - name: Check the bundled Windows hardware broker
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $broker = Start-Process -FilePath ./src-tauri/target/${{ matrix.target }}/release/mijia-hardware-broker.exe -WindowStyle Hidden -Wait -PassThru
           if ($broker.ExitCode -ne 2) { throw "The hardware broker must reject launch without a bound pipe." }
-      - name: Inspect architecture and collect distribution files
+      - name: Collect Linux and macOS packages
+        if: runner.os != 'Windows'
+        run: node scripts/package-artifacts.mjs ${{ matrix.platform }}
+      - name: Inspect and sign Windows packages
+        if: runner.os == 'Windows'
         run: node scripts/package-artifacts.mjs ${{ matrix.platform }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Verify the compiled application excludes development resources
-        run: node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/${{ matrix.target }}/release/mijia-desktop.exe
+        run: node scripts/check-production-boundary.mjs --dist --binary src-tauri/target/${{ matrix.target }}/release/mijia-desktop${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Smoke-test installed and portable launches
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/check-windows-package-launch.ps1
+        run: ./scripts/check-windows-package-launch.ps1 -Platform ${{ matrix.platform }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packages-${{ matrix.platform }}
@@ -105,12 +157,46 @@ jobs:
           include-hidden-files: false
           overwrite: true
           retention-days: 14
-  publish:
-    name: Verify and prepare Windows release
-    if: (github.event_name == 'push' && !github.event.forced && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.publish)
+  verify:
+    name: Verify six platforms
     needs: package
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - run: node scripts/version.mjs --check
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: packages-*
+          path: incoming
+      - name: Verify all signed updates and package manifests
+        run: |
+          mkdir artifacts
+          for folder in incoming/packages-*; do
+            mv "$folder" "artifacts/${folder#incoming/packages-}"
+          done
+          node scripts/release-artifacts.mjs
+          cd release-assets && sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-manifests
+          path: |
+            release-assets/latest.json
+            release-assets/SHA256SUMS
+            release-assets/SHA256.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+  publish:
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -123,9 +209,20 @@ jobs:
       - run: node scripts/version.mjs --check
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: packages-windows-x64
-          path: artifacts/windows-x64
-      - run: node scripts/release-artifacts.mjs
+          pattern: packages-*
+          path: incoming
+      - name: Verify all signed updates and package manifests
+        run: |
+          mkdir artifacts
+          for folder in incoming/packages-*; do
+            mv "$folder" "artifacts/${folder#incoming/packages-}"
+          done
+          node scripts/release-artifacts.mjs
+          cd release-assets && sha256sum --check SHA256SUMS
+      - name: Check release still points at main
+        run: |
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)"
       - name: Publish only after all packages pass file checks
         run: node scripts/publish-release.mjs
         env:

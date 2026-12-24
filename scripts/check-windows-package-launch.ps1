@@ -1,5 +1,8 @@
 # Launch the signed packages on an isolated Windows release runner.
-param([string]$ArtifactDirectory = 'artifacts/windows-x64')
+param(
+    [ValidateSet('windows-x64','windows-arm64')][string]$Platform = 'windows-x64',
+    [string]$ArtifactDirectory = "artifacts/$Platform"
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -104,7 +107,7 @@ if ((Test-Path -LiteralPath $uninstallRegistry) -or (Test-Path -LiteralPath $tel
     throw 'The smoke runner must start without an existing machine installation.'
 }
 $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
-$prefix = "mijia-desktop-v$version-windows-x64"
+$prefix = "mijia-desktop-v$version-$Platform"
 $work = Join-Path $env:RUNNER_TEMP ('mijia-package-smoke-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 
@@ -118,7 +121,7 @@ try {
 }
 $releaseInfo = Get-Content -LiteralPath (Join-Path $ArtifactDirectory 'build.json') -Raw | ConvertFrom-Json
 $framework = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release -ErrorAction SilentlyContinue
-if ($framework -ge 461808) {
+if ($Platform -eq 'windows-x64' -and $framework -ge 461808) {
     $telemetry = Get-CimInstance -ClassName Win32_Service -Filter "Name='$telemetryService'"
     if ($telemetry.State -ne 'Running' -or $telemetry.StartMode -ne 'Auto' -or
         $telemetry.PathName -ne ('"' + (Join-Path $telemetryPath 'mijia-telemetry-service.exe') + '"') -or
@@ -143,7 +146,8 @@ if ($framework -ge 461808) {
     }
 } else {
     Assert-TelemetryRemoved
-    Write-Host 'installed: telemetry uses the user-mode fallback on this version of .NET Framework.'
+    if (Test-Path -LiteralPath $telemetryRegistry) { throw 'Unexpected telemetry registration.' }
+    Write-Host 'installed: no telemetry service.'
 }
 $installedBroker = Join-Path $install 'mijia-hardware-broker.exe'
 if (!(Test-Path -LiteralPath $installedBroker -PathType Leaf)) { throw 'NSIS installation is missing its hardware broker.' }
@@ -152,6 +156,17 @@ Expand-Archive -LiteralPath (Join-Path $ArtifactDirectory "$prefix-portable.zip"
 if (Get-ChildItem -LiteralPath $portable -Recurse -File |
     Where-Object Name -Match '\.(?:zip|crate)$|^(?:mijia-telemetry-service|PawnIO_setup)') {
     throw 'Portable archive contains installer-only files or nested source archives.'
+}
+if ($releaseInfo.platform -ne $Platform) { throw 'Wrong build manifest architecture.' }
+$expected = if ($Platform -eq 'windows-arm64') { 0xaa64 } else { 0x8664 }
+foreach ($file in @('mijia-desktop.exe','mijia-hardware-broker.exe','media-decoder/mijia-media-decoder.exe')) {
+    $installedFile = Join-Path $install $file
+    $bytes = [IO.File]::ReadAllBytes($installedFile)
+    $offset = [BitConverter]::ToInt32($bytes,60)
+    if ([BitConverter]::ToUInt16($bytes,($offset+4)) -ne $expected -or
+        (Get-FileHash -LiteralPath $installedFile).Hash -ne (Get-FileHash -LiteralPath (Join-Path $portable $file)).Hash) {
+        throw "Architecture or payload mismatch for $file"
+    }
 }
 $portableBroker = Join-Path $portable 'mijia-hardware-broker.exe'
 if ((Get-FileHash -LiteralPath $installedBroker).Hash -ne (Get-FileHash -LiteralPath $portableBroker).Hash) {

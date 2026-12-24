@@ -110,3 +110,32 @@ test('the installer deploys PawnIO before starting telemetry and treats driver f
   const driver = fs.readFileSync('src-tauri/telemetry-service/PawnIo.cs', 'utf8');
   assert.match(driver, /finally\s*\{\s*File\.Delete\(file\);/);
 });
+
+import {targets,releaseFiles,updaterFiles} from './release-platforms.mjs';
+
+test('six platforms include exactly twelve user downloads and four matching updater targets',()=>{
+ const version='0.1.9';
+ const files=Object.keys(targets).flatMap(platform=>releaseFiles(version,platform));
+ assert.equal(files.length,17);
+ assert.equal(new Set(files).size,17);
+ assert.equal(files.filter(name=>name.endsWith('-telemetry-sources.zip')).length,1);
+ assert.equal(files.filter(name=>name.endsWith('.sig')).length,4);
+ for(const cpu of ['x86_64','aarch64']){
+  for(const portable of [true,false]){
+   const file=updaterFiles(version)['windows-'+cpu+(portable?'-portable':'')];
+   assert.equal(file,`mijia-desktop-v${version}-windows-${cpu==='aarch64'?'arm64':'x64'}-${portable?'portable.zip':'setup.exe'}`);
+   assert.ok(files.includes(file)&&files.includes(file+'.sig'));
+  }
+ }
+});
+
+test('common installer hooks only clean up notifications and x64 opts in to telemetry',()=>{
+ const hook=profile=>JSON.parse(fs.readFileSync('src-tauri/tauri.'+profile+'.conf.json','utf8')).bundle.windows.nsis.installerHooks;
+ for(const profile of ['windows','windows-x64']){
+  const text=fs.readFileSync('src-tauri/'+hook(profile),'utf8');
+  assert.match(text,/notification-macros\.nsh/);
+  assert.match(text,/!insertmacro RemoveNotificationRegistration/);
+  assert.equal(text.includes('payload-files.nsh'),profile==='windows-x64');
+  if(profile==='windows')assert.doesNotMatch(text,/telemetry|PawnIO/i);
+ }
+});
