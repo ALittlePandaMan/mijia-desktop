@@ -44,6 +44,25 @@ describe('property operation ordering and confirmation',()=>{
  it('allows independent properties to proceed and masks stale polling values',async()=>{const a=deferred(),b=deferred();const ops=new PropertyOperations(key=>key==='a'?a.promise:b.promise,vi.fn(),vi.fn());const poll=ops.version;ops.write('a',true,false);ops.write('b',true,false);a.resolve(done(true));await tick();expect(ops.display('a',false,poll).value).toBe(true);expect(ops.display('b',false,poll).value).toBe(true);b.resolve(done(true));await tick();expect(ops.pendingCount).toBe(0);});
 });
 
+it('shares one original deadline across an IPC delay and ignores late self echoes',async()=>{
+ vi.useFakeTimers();
+ const noop=vi.fn(),source=new PropertyOperations(async()=>({outcome:'submitOnly',message:''}),noop,()=>{});
+ const other=new PropertyOperations(noop,noop,()=>{});
+ try{
+  source.write('brightness',20,null);await tick();
+  const first=source.submission('brightness')!;
+  source.write('brightness',80,null);await tick();
+  await vi.advanceTimersByTimeAsync(4900);
+  source.reflect('brightness',20,null,1,[],{...first,confirmationPolicy:'submitOnly'});
+  expect(source.display('brightness',null).value).toBe(80);
+  other.reflect('brightness',80,null,2,[],{...source.submission('brightness')!,confirmationPolicy:'submitOnly'});
+  expect(other.get('brightness')?.createdAt).toBe(source.get('brightness')?.createdAt);
+  await vi.advanceTimersByTimeAsync(25100);
+  expect([source.pendingCount,other.pendingCount]).toEqual([0,0]);
+  expect(noop).not.toHaveBeenCalled();
+ }finally{source.reset();other.reset();vi.useRealTimers();}
+});
+
 it('keeps an accepted group target for the original deadline without polling or confirming a prediction',async()=>{
  vi.useFakeTimers();
  try{

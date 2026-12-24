@@ -12,6 +12,7 @@ pub(super) type ControlFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Submission {
+    pub request_id: Option<String>,
     pub confirmation_policy: Option<crate::models::ConfirmationPolicy>,
     pub expires_at: u64,
     pub home_id: String,
@@ -60,6 +61,8 @@ pub(crate) struct FailedField {
 }
 #[derive(Clone)]
 struct Frame {
+    request_id: Option<String>,
+    deadline: u64,
     created: Instant,
     key: String,
     sequence: u64,
@@ -107,10 +110,25 @@ pub(crate) async fn targets() -> Vec<Target> {
 }
 // Only the native card preflight can supply this evidence. Never accept a policy from IPC.
 tokio::task_local! { pub(super) static GROUP_READ: Option<i64>; }
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn submission_window(requested: Option<u64>) -> Result<(Instant, u64)> {
+    let now = unix_ms();
+    let limit = now + 30_000;
+    let deadline = requested.unwrap_or(limit).min(limit);
+    if deadline <= now {
+        return Err(AppError::new("timeout", "", false));
+    }
+    // Charge time spent in the renderer queue to the monotonic native budget.
+    let created = Instant::now().checked_sub(Duration::from_millis(limit - deadline))
+        .ok_or_else(|| AppError::new("timeout", "", false))?;
+    Ok((created, deadline))
+}
+
 pub(crate) fn expires_at() -> u64 {
-    let elapsed = FRAME.try_with(|frame| frame.created.elapsed()).unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    (now + Duration::from_secs(30).saturating_sub(elapsed)).as_millis() as u64
+    FRAME.try_with(|frame| frame.deadline).unwrap_or_else(|_| unix_ms() + 30_000)
 }
 pub(crate) async fn record(siid: u32, piid: u32, value: Value, control_ids: Vec<String>) {
     record_property(siid,piid,value,control_ids,None).await
@@ -144,6 +162,7 @@ pub(crate) async fn record_property(siid:u32, piid:u32, value:Value, control_ids
         let publish = frame.controls.publish.lock().unwrap().clone();
         if let Some(publish) = publish {
             publish(Submission {
+                request_id: frame.request_id,
                 confirmation_policy, expires_at: expires_at(),
                 home_id,
                 user_id,
@@ -425,6 +444,23 @@ impl AppState {
         field: Option<String>,
         future: ControlFuture<'_, T>,
     ) -> Result<T> {
+        self.with_ui_submission(home, generation, did, field, None, None, future).await
+    }
+
+    pub(crate) async fn with_ui_submission<T>(
+        &self,
+        home: &str,
+        generation: u64,
+        did: &str,
+        field: Option<String>,
+        request_id: Option<String>,
+        expires_at: Option<u64>,
+        future: ControlFuture<'_, T>,
+    ) -> Result<T> {
+        if request_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Err(AppError::invalid("操作标识无效。"));
+        }
+        let (created, deadline) = submission_window(expires_at)?;
         let (cloud, device) = self.device(home, generation, did).await?;
         let key = scope_key(&cloud, self.inner.lock().await.auth_version, home, device.control_did());
         if FRAME
@@ -433,7 +469,6 @@ impl AppState {
         {
             return future.await;
         }
-        let created = Instant::now();
         let sequence = self
             .ui_controls
             .clock
@@ -480,6 +515,8 @@ impl AppState {
         FRAME
             .scope(
                 Frame {
+                    request_id,
+                    deadline,
                     created,
                     key,
                     sequence,
@@ -708,11 +745,37 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
     }
     #[tokio::test]
+    async fn native_broadcast_keeps_original_request_and_budget() {
+        let state = mock_state().await;
+        let events = Arc::new(std::sync::Mutex::new(vec![]));
+        let sink = events.clone();
+        *state.ui_controls.publish.lock().unwrap() =
+            Some(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        let deadline = unix_ms() + 25_100;
+        state.with_ui_submission("h", 1, "d", None, Some("card:2".into()), Some(deadline),
+            Box::pin(async {
+                assert_eq!(expires_at(), deadline);
+                record(2, 2, Value::from(80), vec![]).await;
+                assert!(targets().await[0].at.elapsed() >= Duration::from_millis(4900));
+                Ok(())
+            })).await.unwrap();
+        let event = events.lock().unwrap().pop().unwrap();
+        assert_eq!(event.request_id.as_deref(), Some("card:2"));
+        assert_eq!(event.expires_at, deadline);
+        assert!(submission_window(Some(u64::MAX)).unwrap().1 <= unix_ms() + 30_000);
+        let stale: Result<()> = state.with_ui_submission("h", 1, "d", None, None, Some(unix_ms()),
+            Box::pin(async { panic!("expired input must not be submitted") })).await;
+        assert_eq!(stale.unwrap_err().kind, "timeout");
+    }
+
+    #[tokio::test]
     async fn expired_submission_cannot_publish_or_extend_an_optimistic_target() {
         let controls = Arc::new(UiControls::default());
         FRAME
             .scope(
                 Frame {
+                    request_id: None,
+                    deadline: unix_ms() + 30_000,
                     created: Instant::now() - Duration::from_secs(31),
                     key: "a:h:d".into(),
                     sequence: 1,
@@ -797,6 +860,8 @@ mod tests {
         FRAME
             .scope(
                 Frame {
+                    request_id: None,
+                    deadline: unix_ms() + 30_000,
                     created: Instant::now(),
                     key: "a:h:d".into(),
                     sequence: 1,
@@ -816,6 +881,8 @@ mod tests {
         FRAME
             .scope(
                 Frame {
+                    request_id: None,
+                    deadline: unix_ms() + 30_000,
                     created: Instant::now(),
                     key: "b:h:d".into(),
                     sequence: 2,

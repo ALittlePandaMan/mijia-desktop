@@ -1,4 +1,4 @@
-import {nextDisplayOrder} from './local-display-intent';
+import {displayRequestId,localDisplayOrder,nextDisplayOrder} from './local-display-intent';
 import type {Json} from './types';
 export interface PropertyReply {outcome:'confirmed'|'rejected'|'pending'|'submitted'|'submitOnly';actual?:Json;message:string}
 export interface PropertyOperation {submitOnly?:boolean;displayOrder?:number;createdAt?:number;dependencies?:{key:string;revision:number}[];revision:number;settledRevision:number;confirmed:Json;observed?:Json;target:Json;pending:boolean;phase:'sending'|'uncertain';message:string;running:boolean;unresolved?:{target:Json;revision:number};retries:number;outcome?:'confirmed'|'rejected';sentRevision?:number}
@@ -14,6 +14,11 @@ export class PropertyOperations {
  private foreignVersions=new Map<string,number>();
  constructor(private send:Transport,private read:Transport,private changed:()=>void,private wait:(ms:number)=>Promise<void>=ms=>new Promise(resolve=>setTimeout(resolve,ms))){}
  get version(){return this.clock;}
+ submission(key:string){
+  const op=this.cells.get(key);
+  if(!op?.pending||op.createdAt===undefined||op.displayOrder===undefined)return;
+  return {requestId:displayRequestId(op.displayOrder),expiresAt:op.createdAt+30000};
+ }
  get pendingCount(){return [...this.cells.values()].filter(c=>c.pending).length;}
  get uncertainCount(){return [...this.cells.values()].filter(c=>c.pending&&c.phase==='uncertain').length;}
  get(key:string):Readonly<PropertyOperation>|undefined{return this.cells.get(key);}
@@ -23,11 +28,14 @@ export class PropertyOperations {
  rejectNative(key:string,sequence:number){const c=this.cells.get(key);if(c?.pending&&c.phase==='uncertain'&&this.foreignVersions.get(key)===sequence)this.reject(key,c.revision);}
  cancel(key:string,notify=true){this.cells.delete(key);clearTimeout(this.timers.get(key));this.timers.delete(key);clearTimeout(this.deadlines.get(key));this.deadlines.delete(key);this.wakes.get(key)?.();++this.clock;if(notify)this.changed();}
  get lastSettled(){return [...this.cells.values()].filter(c=>!c.pending&&c.settledRevision).sort((a,b)=>b.settledRevision-a.settledRevision)[0];}
- reflect(key:string,target:Json,confirmed:Json,sequence:number,dependencies:{key:string;revision:number}[]=[],policy?:{confirmationPolicy?:string|null;expiresAt?:number|null}):void{
-  if(sequence<=(this.foreignVersions.get(key)??-1))return;this.foreignVersions.set(key,sequence);const prior=this.cells.get(key);if(prior?.pending&&prior.phase==='sending')return;
+ reflect(key:string,target:Json,confirmed:Json,sequence:number,dependencies:{key:string;revision:number}[]=[],policy?:{confirmationPolicy?:string|null;expiresAt?:number|null;requestId?:string|null}):void{
+  if(sequence<=(this.foreignVersions.get(key)??-1))return;this.foreignVersions.set(key,sequence);const prior=this.cells.get(key);
+  const order=localDisplayOrder(policy?.requestId);
+  if(order!==undefined&&order<=(prior?.displayOrder??0))return;
+  if(prior?.pending&&prior.phase==='sending'&&order===undefined)return;
   const ttl=Math.min(30000,(policy?.expiresAt??Date.now()+30000)-Date.now());
   if(ttl<=0)return;
-  const revision=++this.clock,c:PropertyOperation={revision,submitOnly:policy?.confirmationPolicy==='submitOnly',settledRevision:0,displayOrder:nextDisplayOrder(),createdAt:Date.now()+ttl-30000,dependencies,confirmed,observed:confirmed,target:structuredClone(target),pending:true,phase:'uncertain',message:'',running:false,retries:0,sentRevision:revision};
+  const revision=++this.clock,c:PropertyOperation={revision,submitOnly:policy?.confirmationPolicy==='submitOnly',settledRevision:0,displayOrder:order??nextDisplayOrder(),createdAt:Date.now()+ttl-30000,dependencies,confirmed,observed:confirmed,target:structuredClone(target),pending:true,phase:'uncertain',message:'',running:false,retries:0,sentRevision:revision};
   clearTimeout(this.timers.get(key));clearTimeout(this.deadlines.get(key));this.cells.set(key,c);this.deadlines.set(key,setTimeout(()=>{if(this.cells.get(key)===c&&c.pending)this.reject(key,revision);},ttl));this.changed();
  }
  reset(){++this.epoch;for(const timer of this.timers.values())clearTimeout(timer);this.timers.clear();for(const timer of this.deadlines.values())clearTimeout(timer);this.deadlines.clear();for(const wake of this.wakes.values())wake();this.wakes.clear();this.cells.clear();this.foreignVersions.clear();++this.clock;}

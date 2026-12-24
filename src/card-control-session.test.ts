@@ -5,6 +5,39 @@ const ticks=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 const presentation=(revision=1,value:Json=40,kind:'slider'|'action'='slider'):HomeCardPresentation=>({did:'d',templateId:'template',revision,headerControl:null,rows:[['c']],controls:[{id:'c',kind,label:kind==='action'?'开始清扫':'亮度',value,enabled:true,reason:null,options:[],range:kind==='slider'?{min:1,max:100,step:1,unit:'%'}:null}]});
 const result=(change:CardControlChange,p:HomeCardPresentation,verified=true):CardControlResult=>({homeId:'h',did:'d',controlId:change.controlId,requestId:change.requestId,verified,actual:verified?change.value:null,message:verified?'confirmed':'pending',presentation:p,card:null,status:null});
 describe('template card control queues',()=>{
+ it.each(['broadcast-first','receipt-first','legacy-broadcast'])('keeps the newest display throughout rapid brightness changes (%s)',async order=>{
+  vi.useFakeTimers();
+  const calls:{change:CardControlChange;resolve:(r:CardControlResult)=>void}[]=[],frames:Json[]=[];
+  const local=new CardControlSession(change=>new Promise(resolve=>calls.push({change,resolve})),()=>{
+   frames.push(local.presentation?.controls[0].value??null);
+  });
+  const p=presentation(1,null);Object.assign(p.controls[0],{absoluteInput:true,fieldId:'2:2'});
+  const receipt=(index:number)=>({...result(calls[index].change,p,false),presentation:null,sequence:index+1,
+   target:calls[index].change.value,submitted:true,expiresAt:calls[index].change.expiresAt,confirmationPolicy:'submitOnly' as const});
+  try{
+   local.accept(p);
+   local.write('c',20);
+   const deadline=Date.now()+30000;
+   local.write('c',80);
+   frames.length=0;
+   await vi.advanceTimersByTimeAsync(4900);
+   const early=receipt(0);
+   if(order==='receipt-first'){calls[0].resolve(early);await ticks();}
+   local.reflect(['c'],20,1,order==='legacy-broadcast'?undefined:early);
+   if(order!=='receipt-first'){calls[0].resolve(early);await ticks();}
+   expect(calls[1].change.expiresAt).toBe(deadline);
+   local.reflect(['c'],80,2,receipt(1));
+   calls[1].resolve(receipt(1));await ticks();
+   local.receive(early);
+   expect(local.presentation?.controls[0].value).toBe(80);
+   expect(new Set(frames)).toEqual(new Set([80]));
+   expect(local.displayIntents.map(i=>i.value)).toEqual([80]);
+   await vi.advanceTimersByTimeAsync(25100);
+   expect(local.pendingCount).toBe(0);
+   expect(local.presentation?.controls[0].value).toBeNull();
+   expect(calls).toHaveLength(2);
+  }finally{local.dispose();vi.useRealTimers();}
+ });
  it('shares submit-only targets across windows without readback or extending the original deadline',async()=>{
   vi.useFakeTimers();
   const frame=(revision:number,value:number|null)=>{

@@ -1682,7 +1682,7 @@ pub async fn desktop_widget_card_control(window:WebviewWindow,app:tauri::AppHand
     let context=w.context(&pin.scope,&pin.home_id).await?;let (_,generation)=context.context_identity().await?;
     if !context.context_devices().await?.iter().any(|d|d.did==pin.did&&crate::widget_layout::device_fingerprint(d)==pin.fingerprint){return Err(AppError::stale());}
     let field=if change.value.is_boolean()||change.value.is_number(){Some(format!("template:{}:{}",change.template_id,change.control_id))}else{None};
-    let result=if change.confirm_only{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await?}else{context.with_ui_control_key(&pin.home_id,generation,&pin.did,field,Box::pin(async{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await})).await?};
+    let result=if change.confirm_only{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await?}else{context.with_ui_submission(&pin.home_id,generation,&pin.did,field,Some(change.request_id.clone()),change.expires_at,Box::pin(async{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await})).await?};
     w.check_scope(&pin.scope).await?;
     if w.store.lock().unwrap().layout.pins.get(&widget_id).is_none_or(|current|current.scope!=pin.scope||current.home_id!=pin.home_id||current.fingerprint!=pin.fingerprint){return Err(AppError::stale());}
     w.publish_presentation(&result);Ok(result)

@@ -89,6 +89,7 @@ pub struct CardControlChange {
     pub control_id: String,
     pub value: Value,
     pub request_id: String,
+    pub expires_at: Option<u64>,
     #[serde(default)]
     pub confirm_only: bool,
 }
@@ -1912,6 +1913,7 @@ mod tests {
             control_id: "c".into(),
             value: json!(true),
             request_id: "id".into(),
+            expires_at: None,
             confirm_only: false,
         };
         assert!(r

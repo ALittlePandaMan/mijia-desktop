@@ -4695,7 +4695,7 @@ export class App {
       const expected=feedback?.value??value,observed=feedback?.property??position;
       if(read&&writeOnlyMotor&&!feedback)throw {kind:'readbackFailed',message:''};
       const result=await(read?this.transport.confirmProperty(context,observed?.siid??siid,observed?.piid??piid,expected):
-        this.transport.setProperty(context,siid,piid,value));
+        this.transport.setProperty(context,siid,piid,value,this.propertyOps.submission(key)));
       if(!current())throw {kind:'staleContext',message:'家庭已经切换。'};
       if(result.panel.did!==did)throw {kind:'protocol',message:'设备回读标识不匹配，仍待确认。'};
       const actual=result.panel.services.find(service=>service.siid===(observed?.siid??siid))?.properties.find(property=>property.piid===(observed?.piid??piid));

@@ -196,8 +196,8 @@ export const api = {
   changeScalePending: (context:DeviceContext,change:import('./scale-history').ScaleRecordUpdate) =>
     call<void>('change_scale_pending',{...context,change}),
   outletEnergy:(context:DeviceContext,selection:EnergySelection)=>call<EnergyReport>('outlet_energy',{...context,selection}),
-  setProperty: (context: DeviceContext, siid: number, piid: number, value: Json) =>
-    call<ControlResult>('set_property', { ...context, siid, piid, value }),
+  setProperty: (context: DeviceContext, siid: number, piid: number, value: Json, submission?:{requestId:string;expiresAt:number}) =>
+    call<ControlResult>('set_property', { ...context, siid, piid, value, ...submission }),
   confirmProperty:(context:DeviceContext,siid:number,piid:number,value:Json)=>call<ControlResult>('confirm_property',{...context,siid,piid,value}),
   runAction: (context: DeviceContext, siid: number, aiid: number, inputs: Json[], washerIntent?:string, cookingMode?:Json) =>
     call<ControlResult>('run_action', { ...context, siid, aiid, inputs, washerIntent, cookingMode }),

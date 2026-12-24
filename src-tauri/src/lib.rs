@@ -922,7 +922,7 @@ mod desktop {
     #[tauri::command]
     async fn home_card_control(app:tauri::AppHandle,state:tauri::State<'_,AppState>,home_id:String,generation:u64,did:String,change:crate::home_cards::presentation::CardControlChange) -> Result<crate::home_cards::presentation::CardControlResult> {
         let field=if change.value.is_boolean()||change.value.is_number(){Some(format!("template:{}:{}",change.template_id,change.control_id))}else{None};
-        let result=if change.confirm_only{state.change_home_card_control(home_id,generation,did,change).await?}else{state.with_ui_control_key(&home_id.clone(),generation,&did.clone(),field,Box::pin(async{state.change_home_card_control(home_id,generation,did,change).await})).await?};
+        let result=if change.confirm_only{state.change_home_card_control(home_id,generation,did,change).await?}else{state.with_ui_submission(&home_id.clone(),generation,&did.clone(),field,Some(change.request_id.clone()),change.expires_at,Box::pin(async{state.change_home_card_control(home_id,generation,did,change).await})).await?};
         app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>().publish_presentation(&result);
         Ok(result)
     }
@@ -1307,8 +1307,10 @@ mod desktop {
         siid: u32,
         piid: u32,
         value: Value,
+        request_id: Option<String>,
+        expires_at: Option<u64>,
     ) -> Result<ControlResult> {
-        state.with_ui_control_key(&home_id.clone(),generation,&did.clone(),Some(format!("property:{siid}:{piid}")),Box::pin(async{state.set_property(home_id,generation,did,siid,piid,value).await})).await
+        state.with_ui_submission(&home_id.clone(),generation,&did.clone(),Some(format!("property:{siid}:{piid}")),request_id,expires_at,Box::pin(async{state.set_property(home_id,generation,did,siid,piid,value).await})).await
     }
     #[tauri::command]
     async fn ir_remote(

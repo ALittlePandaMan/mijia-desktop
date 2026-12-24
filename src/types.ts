@@ -73,7 +73,7 @@ export interface CardControl {absoluteInput?:boolean;fieldId?:string;id:string;k
 export interface HomeCardPresentation {did:string;templateId:string;revision:number;observedAt?:number;headerControl:string|null;rows:string[][];controls:CardControl[];projections?:{controlId:string;value:Json;effects?:{fieldId:string;value:Json}[];controls:{id:string;enabled:boolean;value:Json|null;label:string}[]}[]}
 export interface PresentationUpdate {did:string;revision:number;presentation:HomeCardPresentation|null}
 export interface CardConfirmation {templateId:string;revision:number;observedAt:number;control:CardControl;reading:Json}
-export interface CardControlChange {templateId:string;controlId:string;value:Json;requestId:string;confirmOnly?:boolean}
+export interface CardControlChange {expiresAt?:number;templateId:string;controlId:string;value:Json;requestId:string;confirmOnly?:boolean}
 export interface CardControlResult {confirmationPolicy?:'submitOnly'|'readback'|null;expiresAt?:number|null;homeId:string;did:string;controlId:string;requestId:string;sequence?:number;submitted?:boolean;target?:Json|null;verified:boolean;actual:Json|null;message:string;presentation:HomeCardPresentation|null;confirmation?:CardConfirmation|null;card:HomeCardEntry|null;status:HomeCardStatus|null}
 export interface HomeCardEntry {
     group?:{id:string;revision:number;readStartedAt?:number;members:{id:string;selected:boolean|null}[]}|null;

@@ -467,6 +467,7 @@ mod tests {
                     control_id: "brightness".into(),
                     value: serde_json::json!(60),
                     request_id: "mock-only".into(),
+                    expires_at: None,
                     confirm_only: false,
                 };
                 let control =
@@ -514,6 +515,7 @@ mod tests {
                             control_id: "brightness".into(),
                             value: serde_json::json!(index),
                             request_id: format!("mock-only-{index}"),
+                            expires_at: None,
                             confirm_only: index % 2 == 1,
                         };
                         let request =
