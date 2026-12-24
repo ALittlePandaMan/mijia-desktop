@@ -225,7 +225,7 @@ fn extract(bytes: &[u8], stage: &Path) -> Result<Vec<PathBuf>> {
         return Err(issue("便携更新包不完整。"));
     }
     let binary = fs::read(stage.join("mijia-desktop.exe")).map_err(storage)?;
-    if !is_windows_x64(&binary) {
+    if !is_native_windows_pe(&binary) {
         return Err(issue("更新程序架构无效。"));
     }
     if files.iter().any(|p| p == Path::new("mijia-hardware-broker.exe")) {
@@ -243,16 +243,18 @@ fn extract(bytes: &[u8], stage: &Path) -> Result<Vec<PathBuf>> {
     files.sort_by_key(|p| p == Path::new("mijia-desktop.exe"));
     Ok(files)
 }
-fn is_windows_x64(binary: &[u8]) -> bool {
+const PE_MACHINE: u16 = if cfg!(target_arch = "aarch64") { 0xAA64 } else { 0x8664 };
+
+fn is_native_windows_pe(binary: &[u8]) -> bool {
     let Some(offset) = binary.get(60..64) else { return false; };
     let pe = u32::from_le_bytes(offset.try_into().unwrap()) as usize;
     binary.starts_with(b"MZ")
         && binary.get(pe..pe.saturating_add(4)) == Some(b"PE\0\0")
-        && binary.get(pe.saturating_add(4)..pe.saturating_add(6)) == Some(&0x8664u16.to_le_bytes())
+        && binary.get(pe.saturating_add(4)..pe.saturating_add(6)) == Some(&PE_MACHINE.to_le_bytes())
 }
 
 fn valid_broker(binary: &[u8], broker: &[u8]) -> bool {
-    if !is_windows_x64(broker) { return false; }
+    if !is_native_windows_pe(broker) { return false; }
     let digest = sha(broker);
     binary.windows(digest.len()).any(|candidate| candidate == digest.as_bytes())
 }
@@ -274,8 +276,7 @@ fn verify_decoder_payload(stage:&Path,files:&[PathBuf])->Result<()>{
         let data=fs::read(path).map_err(storage)?;
         if entry["bytes"].as_u64()!=Some(data.len() as u64)||entry["sha256"].as_str()!=Some(sha(&data).as_str()){return Err(issue("视频组件校验失败。"));}
         if name.ends_with(".exe")||name.ends_with(".dll"){
-            let pe=data.get(60..64).map(|v|u32::from_le_bytes(v.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
-            if !data.starts_with(b"MZ")||data.get(pe..pe.saturating_add(4))!=Some(b"PE\0\0")||data.get(pe.saturating_add(4)..pe.saturating_add(6))!=Some(&0x8664u16.to_le_bytes()){return Err(issue("视频组件架构无效。"));}
+            if !is_native_windows_pe(&data){return Err(issue("视频组件架构无效。"));}
         }
     }
     Ok(())
@@ -557,7 +558,7 @@ fn read_failure(cache: &Path) -> Option<String> {
   let mut broker=vec![0u8;128];
   broker[..2].copy_from_slice(b"MZ");
   broker[60]=64;
-  broker[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+  broker[64..68].copy_from_slice(b"PE\0\0");broker[68..70].copy_from_slice(&PE_MACHINE.to_le_bytes());
   let digest=sha(&broker);
   assert!(valid_broker(digest.as_bytes(),&broker));
   broker[127]=1;
@@ -567,7 +568,15 @@ fn read_failure(cache: &Path) -> Option<String> {
   for file in ["mijia-media-decoder.exe","avcodec-63.dll","avformat-63.dll","avutil-61.dll","swscale-10.dll","swresample-7.dll","COPYING.LGPLv2.1","ffmpeg-source.tar.xz","build-decoder.sh","media-decoder.json","manifest.json"]{assert!(payload_path(&format!("media-decoder/{file}")).is_ok());}
   for path in ["media-decoder/evil.dll","media-decoder/nested/avcodec-63.dll","media-decoder/../mijia-desktop.exe","media-decoder/C:/file","media-decoder/avcodec-63.dll "]{assert!(payload_path(path).is_err(),"{path}");}
  }
- fn pe()->Vec<u8>{let mut data=vec![0;256];data[..2].copy_from_slice(b"MZ");data[60..64].copy_from_slice(&128u32.to_le_bytes());data[128..132].copy_from_slice(b"PE\0\0");data[132..134].copy_from_slice(&0x8664u16.to_le_bytes());data}
+ #[test]
+ fn reject_foreign_pe() {
+     let mut binary = pe();
+     assert!(is_native_windows_pe(&binary));
+     let other: u16 = if PE_MACHINE == 0x8664 { 0xAA64 } else { 0x8664 };
+     binary[132..134].copy_from_slice(&other.to_le_bytes());
+     assert!(!is_native_windows_pe(&binary));
+ }
+ fn pe()->Vec<u8>{let mut data=vec![0;256];data[..2].copy_from_slice(b"MZ");data[60..64].copy_from_slice(&128u32.to_le_bytes());data[128..132].copy_from_slice(b"PE\0\0");data[132..134].copy_from_slice(&PE_MACHINE.to_le_bytes());data}
  fn package(corrupt:bool)->Vec<u8>{
   let mut members=vec![("mijia-desktop.exe".to_owned(),pe()),(".mijia-desktop-portable".into(),b"1\n".to_vec())];let mut entries=Vec::new();
   for file in ["mijia-media-decoder.exe","avcodec-63.dll","avformat-63.dll","avutil-61.dll","swscale-10.dll","swresample-7.dll","COPYING.LGPLv2.1","ffmpeg-source.tar.xz","build-decoder.sh","media-decoder.json"]{

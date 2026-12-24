@@ -1,11 +1,12 @@
 {
   "bundle": {
+    "createUpdaterArtifacts": false,
     "externalBin": [
       "hardware-sidecar/mijia-hardware-broker"
     ],
     "windows": {
       "nsis": {
-        "installerHooks": "windows/telemetry-hooks.nsh"
+        "installerHooks": "windows/common-hooks.nsh"
       }
     }
   }

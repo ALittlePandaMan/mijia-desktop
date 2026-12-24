@@ -3,7 +3,9 @@ fn main() {
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
             stage_hardware_broker();
-            embed_telemetry_payload_digest();
+            if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+                embed_telemetry_payload_digest();
+            }
         }
         // Use one shared compatibility resource for the app and native tests.
         // Layered child input windows require Windows 8+ compatibility.

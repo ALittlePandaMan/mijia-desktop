@@ -4,6 +4,7 @@ import {widgetBoundary} from './scripts/widget-boundary.mjs';
 export default defineConfig({
   plugins:[widgetBoundary()],
   clearScreen: false,
+  envPrefix: ['VITE_', 'TAURI_ENV_PLATFORM'],
   optimizeDeps: {
     // Historical extracted delivery folders are not application entry points.
     entries: ['index.html', 'monitor.html', 'camera-mini.html', 'scripts/*-fixture.html'],

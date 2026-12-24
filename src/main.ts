@@ -67,6 +67,7 @@ import './login.css';
 import './theme.css';
 import './ui/quiet-feedback.css';
 import { api,notificationApi } from './api';
+import {windowsClient} from './platform';
 import {noticeDestination} from './notifications';
 import { PropertyOperations,type PropertyReply } from './property-operations';
 import {cardActive,cardCaption,cardDisplay,cardReportedIntent} from './home-cards';
@@ -1027,7 +1028,7 @@ export class App {
       this.region = this.session.region;
     } catch (error) { showToast(document.body,normalizeError(error).message,false); }
     const bootSession=this.session;
-    const notice=isTauri()?await notificationApi.take().catch(()=>null):null;
+    const notice=windowsClient&&isTauri()?await notificationApi.take().catch(()=>null):null;
     if(notice)this.cancelStartupMonitor();
     if(this.startupMonitorTicket===undefined)this.startupMonitorTicket=this.session?.loggedIn?ticket:null;
     this.starting = false;
@@ -1047,7 +1048,7 @@ export class App {
         await this.loadHomes();
       }
     }
-    if(this.noticePending){
+    if(windowsClient&&this.noticePending){
       this.noticePending=false;
       const latest=await notificationApi.take().catch(()=>null);
       if(bootSession===this.session)await this.openNotice(latest??notice);
@@ -1663,7 +1664,7 @@ export class App {
     if(action==='open'||action==='show')this.cancelStartupMonitor();
     const wasBackground=this.inBackground;this.inBackground=false;
     if(wasBackground)this.syncWindowPolling();
-    if(action==='notification'){
+    if(windowsClient&&action==='notification'){
       if(this.starting){this.noticePending=true;return;}
       const session=this.session,notice=await notificationApi.take().catch(()=>({home:true} as const));
       if(session===this.session&&!this.starting)await this.openNotice(notice);

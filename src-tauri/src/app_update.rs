@@ -47,6 +47,16 @@ pub struct Updates {
     operation: tokio::sync::Mutex<()>,
     client: std::sync::OnceLock<reqwest::Client>,
 }
+fn windows_target(cpu: &str, portable: bool) -> Option<(&'static str, &'static str)> {
+    match (cpu, portable) {
+        ("x86_64", false) => Some(("windows-x86_64", "x64")),
+        ("x86_64", true) => Some(("windows-x86_64-portable", "x64")),
+        ("aarch64", false) => Some(("windows-aarch64", "arm64")),
+        ("aarch64", true) => Some(("windows-aarch64-portable", "arm64")),
+        _ => None,
+    }
+}
+
 fn issue(message: &str) -> AppError {
     AppError::new("appUpdate", message, true)
 }
@@ -149,7 +159,7 @@ async fn json_get<T: serde::de::DeserializeOwned>(
 impl Updates {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
         let supported =
-            cfg!(all(target_os = "windows", target_arch = "x86_64")) && !cfg!(debug_assertions);
+            cfg!(target_os = "windows") && windows_target(std::env::consts::ARCH, false).is_some() && !cfg!(debug_assertions);
         let status = Status {
             revision: 0,
             state: "idle",
@@ -247,11 +257,8 @@ impl Updates {
         }
         let manifest: serde_json::Value = json_get(http, manifest_url.as_str()).await?;
         let kind = self.status().package_kind;
-        let target = if kind == "portable" {
-            "windows-x86_64-portable"
-        } else {
-            "windows-x86_64"
-        };
+        let (target, arch) = windows_target(std::env::consts::ARCH, kind == "portable")
+            .ok_or_else(|| issue("此架构不支持应用内更新。"))?;
         let update = app
             .updater_builder()
             .target(target)
@@ -261,7 +268,7 @@ impl Updates {
             .map_err(|_| issue("更新清单或签名信息无效。"))?
             .ok_or_else(|| issue("更新版本信息不一致。"))?;
         let name = format!(
-            "mijia-desktop-v{remote}-windows-x64-{}",
+            "mijia-desktop-v{remote}-windows-{arch}-{}",
             if kind == "portable" {
                 "portable.zip"
             } else {
@@ -462,4 +469,31 @@ pub async fn start_app_update(app: tauri::AppHandle) -> Result<Status> {
         Runtime::quit_for_update(&app);
     }
     Ok(status)
+}
+
+#[cfg(test)]
+#[test]
+fn four_targets_keep_legacy_windows_selectors_and_reject_cross_updates() {
+    let mut platforms = serde_json::Map::new();
+    for (cpu, arch) in [("x86_64","x64"), ("aarch64","arm64")] {
+        for (portable, file) in [(false,"setup.exe"),(true,"portable.zip")] {
+            let target = format!("windows-{cpu}{}", if portable { "-portable" } else { "" });
+            assert_eq!(windows_target(cpu, portable), Some((target.as_str(), arch)));
+            platforms.insert(target.clone(), serde_json::json!({
+                "url": format!("https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.9/mijia-desktop-v0.1.9-windows-{arch}-{file}"),
+                "signature": target
+            }));
+        }
+    }
+    let release: tauri_plugin_updater::RemoteRelease = serde_json::from_value(
+        serde_json::json!({"version":"0.1.9", "platforms": platforms})
+    ).unwrap();
+    // Exact static selectors used by clients through 0.1.8.
+    for (key, file) in [("windows-x86_64","setup.exe"),("windows-x86_64-portable","portable.zip")] {
+        let url = release.download_url(key).unwrap();
+        assert!(release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-x64-{file}")));
+        assert!(!release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-arm64-{file}")));
+        assert_eq!(release.signature(key).unwrap(), key);
+    }
+    assert_eq!(windows_target("x86", false), None);
 }
