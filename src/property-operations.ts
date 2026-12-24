@@ -4,7 +4,7 @@ export interface PropertyReply {outcome:'confirmed'|'rejected'|'pending'|'submit
 export interface PropertyOperation {submitOnly?:boolean;displayOrder?:number;createdAt?:number;dependencies?:{key:string;revision:number}[];revision:number;settledRevision:number;confirmed:Json;observed?:Json;target:Json;pending:boolean;phase:'sending'|'uncertain';message:string;running:boolean;unresolved?:{target:Json;revision:number};retries:number;outcome?:'confirmed'|'rejected';sentRevision?:number}
 type Transport=(key:string,target:Json)=>Promise<PropertyReply>;
 const equal=(a:Json|undefined,b:Json|undefined)=>JSON.stringify(a)===JSON.stringify(b);
-export function explicitRejection(error:unknown):boolean{return ['invalidInput','invalidValue','permissionDenied','unsupported','offline','authExpired','staleContext','stateSuperseded','superseded','conflict','unavailable','network','timeout','dependencyFailed'].includes((error as {kind?:string})?.kind??'');}
+export function explicitRejection(error:unknown):boolean{return ['invalidInput','invalidValue','permissionDenied','unsupported','offline','authExpired','staleContext','stateSuperseded','superseded','conflict','switchModeUnavailable','switchModeRestricted','unavailable','network','timeout','dependencyFailed'].includes((error as {kind?:string})?.kind??'');}
 /** Latest local intent owns presentation. Each intent is sent once; reads only
  * verify it, and old read values are never interpreted as command rejection. */
 export class PropertyOperations {

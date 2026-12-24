@@ -4,6 +4,18 @@ const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 const done=(actual:boolean):PropertyReply=>({outcome:'confirmed',actual,message:'confirmed'});
 const deferred=()=>{let resolve!:(value:PropertyReply)=>void;const promise=new Promise<PropertyReply>(r=>resolve=r);return{promise,resolve};};
 describe('property operation ordering and confirmation',()=>{
+ it.each(['switchModeUnavailable','switchModeRestricted'])('rolls back %s and its dependent immediately without reading',async kind=>{
+  const read=vi.fn(),pending=deferred();
+  const ops=new PropertyOperations(key=>key==='relay'?Promise.reject({kind}):pending.promise,read,vi.fn(),async()=>{});
+  ops.write('relay',true,false);
+  ops.write('dependent',true,false,[{key:'relay',revision:ops.get('relay')!.revision}]);
+  await tick();
+  expect(ops.pendingCount).toBe(0);
+  pending.resolve(done(true));await tick();
+  for(const key of ['relay','dependent'])expect(ops.display(key,false).value).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  ops.reset();
+ });
  it('settles a write-only command after submission without recording a device confirmation',async()=>{
   const send=vi.fn().mockResolvedValue({outcome:'submitted',message:''}),read=vi.fn();
   const ops=new PropertyOperations(send,read,vi.fn());
