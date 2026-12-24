@@ -55,6 +55,7 @@ const stats = {
   repository: project,
   stars,
   downloads,
+  published: releases.filter(r => desktopRelease(r)).map(r => r.tag_name),
   latestRelease: desktopRelease(latest),
   updatedAt: new Date().toISOString(),
 };

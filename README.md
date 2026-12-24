@@ -12,8 +12,10 @@
 <p align="center">
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>下载桌面版</strong></a> ·
   <a href="https://mijia.panda626.site/">官网</a> ·
+  <a href="https://mijia.panda626.site/guide/">使用指南</a> ·
+  <a href="https://mijia.panda626.site/download/">分平台下载</a> ·
   <a href="https://mijia.panda626.site/demo/">在线演示</a> ·
-  <a href="docs/MCP.md">MCP 指南</a> ·
+  <a href="https://mijia.panda626.site/mcp/">MCP 指南</a> ·
   <a href="https://mijia.panda626.site/feedback/">问题反馈</a>
 </p>
 

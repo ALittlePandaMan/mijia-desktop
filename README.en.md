@@ -11,9 +11,11 @@
 
 <p align="center">
   <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>Download the app</strong></a> ·
-  <a href="https://mijia.panda626.site/">Website</a> ·
+  <a href="https://mijia.panda626.site/en/">Website</a> ·
+  <a href="https://mijia.panda626.site/en/guide/">User guide</a> ·
+  <a href="https://mijia.panda626.site/en/download/">Platform downloads</a> ·
   <a href="https://mijia.panda626.site/demo/">Live demo</a> ·
-  <a href="docs/MCP.md">MCP guide</a> ·
+  <a href="https://mijia.panda626.site/en/mcp/">MCP guide</a> ·
   <a href="https://mijia.panda626.site/feedback/?lang=en">Feedback</a>
 </p>
 

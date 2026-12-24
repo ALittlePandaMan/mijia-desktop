@@ -7,20 +7,21 @@ export const latestReleaseEndpoint = `${repositoryEndpoint}/releases/latest`;
 const releasePageSize = 100;
 export const releasesEndpoint = `${repositoryEndpoint}/releases?per_page=${releasePageSize}`;
 
-export type Download = { platform: string; label: string; url: string };
+export type Download = { platform: string; label: string; url: string; size?: number; sha256?: string };
 export type DesktopRelease = {
   downloads: Download[];
   tag: string;
+  publishedAt?: string;
   installer: string | null;
   portable: string | null;
 };
 
 function releaseFields(release: unknown) {
   if (!release || typeof release !== 'object') return null;
-  const { tag_name, draft, prerelease, assets } = release as Record<string, unknown>;
+  const { tag_name, draft, prerelease, assets, published_at } = release as Record<string, unknown>;
   if (typeof draft !== 'boolean' || typeof prerelease !== 'boolean'
       || typeof tag_name !== 'string' || !Array.isArray(assets)) return null;
-  return { tag: tag_name, official: !draft && !prerelease && /^v\d+\.\d+\.\d+$/.test(tag_name), assets: assets as unknown[] };
+  return { tag: tag_name, publishedAt: typeof published_at === "string" && Number.isFinite(Date.parse(published_at)) ? published_at : undefined, official: !draft && !prerelease && /^v\d+\.\d+\.\d+$/.test(tag_name), assets: assets as unknown[] };
 }
 
 const formats: Record<string,readonly string[]> = {
@@ -62,9 +63,13 @@ export function desktopRelease(value: unknown): DesktopRelease | null {
   const release = releaseFields(value);
   if (!release?.official) return null;
   const { tag, assets } = release;
-  const downloads=packageAssets(tag,assets).map(({platform,label,url})=>({platform,label,url}));
+  const downloads = packageAssets(tag, assets).map(({platform, label, url, asset}) => ({
+    platform, label, url,
+    ...(isCount(asset.size) && asset.size > 0 && {size:asset.size}),
+    ...(typeof asset.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(asset.digest) && {sha256:asset.digest.slice(7)}),
+  }));
   const windows=(label:string)=>downloads.find(item=>item.platform==='windows-x64'&&item.label===label)?.url??null;
-  return { tag, installer:windows('setup.exe'), portable:windows('portable.zip'), downloads };
+  return { tag, ...(release.publishedAt && {publishedAt:release.publishedAt}), installer:windows('setup.exe'), portable:windows('portable.zip'), downloads };
 }
 
 export function countDownloads(releases: readonly unknown[]): number | null {

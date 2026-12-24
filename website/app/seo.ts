@@ -7,7 +7,6 @@ export const englishPage = homepage + 'en/';
 export const demoPage = homepage + 'demo/';
 export const baiduSiteVerification = 'codeva-guo2VT4FLW';
 
-const changelogUrl = `${repository}/blob/main/CHANGELOG.md`;
 const licenseUrl = `${repository}/blob/main/LICENSE`;
 const authorUrl = 'https://github.com/ALittlePandaMan';
 const softwareVersion = githubStats.latestRelease?.tag.replace(/^v/, '');
@@ -20,9 +19,9 @@ const languageAlternates = {
 };
 
 const zhName = '米家 Desktop';
-const zhTitle = '米家桌面版 Mijia Desktop｜米家电脑版 Windows 客户端与多路监控';
+const zhTitle = '米家桌面版 - 米家电脑版开源客户端 · Mijia Desktop';
 const zhDescription =
-  '米家桌面版（Mijia Desktop）是第三方开源米家电脑版客户端。支持米家电脑控制与房间设备管理、固定米家桌面小组件、米家摄像头电脑版多路监控同屏查看，以及通过米家 MCP 连接 AI 助手，提供安装版、便携版与在线演示。';
+  '下载米家桌面版（Mijia Desktop），在电脑上按房间管理米家设备、查看多路摄像头监控、用 MCP 连接 AI 助手。提供 Windows 安装版与便携版、macOS 和 Linux 实验版及在线演示。第三方开源项目。';
 const zhImage = {
   url: homepage + 'social-preview.png',
   width: 1200,
@@ -53,7 +52,9 @@ export const zhMetadata: Metadata = {
     languages: languageAlternates,
   },
   verification: {
+    google: process.env.GOOGLE_SITE_VERIFICATION || undefined,
     other: {
+      ...(process.env.BING_SITE_VERIFICATION ? {'msvalidate.01': process.env.BING_SITE_VERIFICATION} : {}),
       'baidu-site-verification': baiduSiteVerification,
     },
   },
@@ -77,9 +78,9 @@ export const zhMetadata: Metadata = {
 };
 
 const enName = 'Mijia Desktop';
-const enTitle = 'Mijia Desktop — Open-Source Xiaomi Home & Mi Home Windows Client';
+const enTitle = 'Mijia Desktop — Open-Source Xiaomi Home Client for PC, Mac & Linux';
 const enDescription =
-  'Mijia Desktop (mijia-desktop) is a free, open-source Xiaomi Home desktop client for Windows, macOS and Linux (Mi Home desktop client). Control smart home devices by room, pin desktop widgets, watch multi-camera feeds on one screen, and connect AI assistants via MCP.';
+  'Download the independent Xiaomi Home client for Windows or try experimental macOS and Linux builds. Manage rooms, monitor cameras and connect AI assistants via MCP.';
 const enImage = {
   url: homepage + 'social-preview.png',
   width: 1200,
@@ -176,12 +177,12 @@ export function buildStructuredData(locale: 'zh-CN' | 'en') {
           return [platform.replace('macos-','macOS 12+ ').replace('linux-','Linux ')];
         })??[])],
         processorRequirements: githubStats.latestRelease?.downloads.some(d=>d.platform.endsWith('arm64'))?'x64, ARM64':'x64',
-        softwareRequirements: 'Microsoft Edge WebView2 Runtime',
+        softwareRequirements: 'Windows: Microsoft Edge WebView2 Runtime',
         softwareVersion,
         inLanguage: ['zh-CN', 'en'],
-        installUrl: latestReleasePage,
+        installUrl: (isEn ? englishPage : homepage) + 'download/',
         downloadUrl: directDownloadUrl,
-        releaseNotes: changelogUrl,
+        releaseNotes: (isEn ? englishPage : homepage) + 'changelog/',
         featureList: isEn
           ? [
               'Room-based Xiaomi Home (Mi Home) smart device control on Windows',
