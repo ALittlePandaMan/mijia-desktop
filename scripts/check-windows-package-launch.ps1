@@ -163,14 +163,15 @@ foreach ($file in @('mijia-desktop.exe','mijia-hardware-broker.exe','media-decod
     $installedFile = Join-Path $install $file
     $bytes = [IO.File]::ReadAllBytes($installedFile)
     $offset = [BitConverter]::ToInt32($bytes,60)
-    if ([BitConverter]::ToUInt16($bytes,($offset+4)) -ne $expected -or
-        (Get-FileHash -LiteralPath $installedFile).Hash -ne (Get-FileHash -LiteralPath (Join-Path $portable $file)).Hash) {
-        throw "Architecture or payload mismatch for $file"
+    $machine = [BitConverter]::ToUInt16($bytes,($offset+4))
+    if ($machine -ne $expected) { throw "Incorrect PE machine $machine for $file" }
+    $portableFile = Join-Path $portable $file
+    if ($file -eq 'mijia-desktop.exe') {
+        node --input-type=module -e "import fs from 'node:fs'; import {verifyInstalledExecutable} from './scripts/distribution-files.mjs'; verifyInstalledExecutable(...process.argv.slice(1).map(f=>fs.readFileSync(f)))" $installedFile $portableFile
+        if ($LASTEXITCODE -ne 0) { throw 'Client differs between NSIS and portable distributions.' }
+    } elseif ((Get-FileHash -LiteralPath $installedFile).Hash -ne (Get-FileHash -LiteralPath $portableFile).Hash) {
+        throw "Payload mismatch for $file"
     }
-}
-$portableBroker = Join-Path $portable 'mijia-hardware-broker.exe'
-if ((Get-FileHash -LiteralPath $installedBroker).Hash -ne (Get-FileHash -LiteralPath $portableBroker).Hash) {
-    throw 'Broker differs between NSIS and portable distributions.'
 }
 if (!(Test-Path -LiteralPath (Join-Path $portable '.mijia-desktop-portable'))) {
     throw 'Portable archive is missing its launch marker.'

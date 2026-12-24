@@ -104,7 +104,10 @@ fn launch(id: Uuid) -> Result<OwnedHandle> {
         }
         hash.update(&bytes[..count]);
     }
-    if format!("{:x}", hash.finalize()) != env!("MIJIA_BROKER_BUILD_SHA256") {
+    // Packaging and older portable updaters look for the complete ASCII digest
+    // in the PE. Keep it addressable even when LLVM vectorizes comparisons.
+    static EXPECTED: &str = env!("MIJIA_BROKER_BUILD_SHA256");
+    if format!("{:x}", hash.finalize()) != std::hint::black_box(EXPECTED) {
         return Err(AppError::new(
             "pluginBrokerIntegrity",
             "硬件控制组件校验失败。",

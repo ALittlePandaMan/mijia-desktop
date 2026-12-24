@@ -5,6 +5,16 @@ import {createHash} from 'node:crypto';
 
 export const windowsHardwareBroker = 'mijia-hardware-broker.exe';
 
+// Tauri patches the first bundle-type marker for NSIS, then restores the
+// release executable before we create the portable archive. No other bytes may differ.
+export function verifyInstalledExecutable(installed, portable) {
+  const offset = portable.indexOf('__TAURI_BUNDLE_TYPE_VAR_UNK');
+  if (offset === -1) throw Error('Missing portable Tauri bundle type marker.');
+  const nsis = Buffer.from(portable);
+  nsis.write('__TAURI_BUNDLE_TYPE_VAR_NSS', offset, 'ascii');
+  if (!nsis.equals(installed)) throw Error('Installed executable differs beyond the NSIS bundle type.');
+}
+
 export function copyWindowsHardwareBroker(destination, executable) {
   const payload = fs.readFileSync(path.join(path.dirname(executable), windowsHardwareBroker));
   const digest = createHash('sha256').update(payload).digest('hex');

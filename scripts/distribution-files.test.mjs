@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
+import {verifyInstalledExecutable, distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 
 test('installer and portable share the exact public document list', () => {
   const resources = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle.resources;
@@ -112,6 +112,16 @@ test('the installer deploys PawnIO before starting telemetry and treats driver f
 });
 
 import {targets,releaseFiles,updaterFiles} from './release-platforms.mjs';
+
+test('NSIS may change only the first Tauri bundle type marker in the client',()=>{
+ const portable=Buffer.from('MZ..__TAURI_BUNDLE_TYPE_VAR_UNK..__TAURI_BUNDLE_TYPE_VAR_UNK..');
+ const installed=Buffer.from(portable.toString().replace('VAR_UNK','VAR_NSS'));
+ verifyInstalledExecutable(installed,portable);
+ assert.throws(()=>verifyInstalledExecutable(portable,portable));
+ installed[1]^=1;
+ assert.throws(()=>verifyInstalledExecutable(installed,portable));
+ assert.throws(()=>verifyInstalledExecutable(installed,installed.subarray(0,5)));
+});
 
 test('six platforms include exactly twelve user downloads and four matching updater targets',()=>{
  const version='0.1.9';
