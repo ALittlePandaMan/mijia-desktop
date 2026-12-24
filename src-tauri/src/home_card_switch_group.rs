@@ -13,6 +13,13 @@ pub struct SwitchMember {
     pub id: String,
     pub selected: Option<bool>,
 }
+impl SwitchMember {
+    pub(crate) fn confirms(&self, siid: u32, piid: u32, target: &Value) -> bool {
+        self.id == format!("{siid}:{piid}")
+            && self.selected.is_some()
+            && self.selected == truth(target)
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupResult {
@@ -177,6 +184,21 @@ mod tests {
         )
         .unwrap();
         (d, p)
+    }
+    #[test]
+    fn group_confirmation_matches_only_the_read_channel_and_binary_target() {
+        let mut member = SwitchMember { id: "2:1".into(), selected: Some(true) };
+        assert!(member.confirms(2, 1, &json!(true)));
+        assert!(member.confirms(2, 1, &json!(1)));
+        assert!(!member.confirms(3, 1, &json!(1)));
+        assert!(!member.confirms(2, 2, &json!(1)));
+        assert!(!member.confirms(2, 1, &json!(0)));
+        member.selected = Some(false);
+        assert!(member.confirms(2, 1, &json!(0)));
+        assert!(!member.confirms(2, 1, &json!(2)));
+        member.selected = None;
+        assert!(!member.confirms(2, 1, &Value::Null));
+        assert!(!member.confirms(2, 1, &json!(0)));
     }
     #[test]
     fn group_excludes_wireless_flex_remote_and_unknown_modes() {

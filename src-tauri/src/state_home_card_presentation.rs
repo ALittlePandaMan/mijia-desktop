@@ -76,10 +76,9 @@ impl AppState {
                     readback: true,
                 })
             }),
-            |live, t| live.card.group.as_ref().is_some_and(|g| g.members.iter().any(|m| {
-                m.id == format!("{}:{}", t.siid, t.piid)
-                    && m.selected.is_some() && m.selected == t.value.as_bool()
-            })),
+            |live, t| live.card.group.as_ref().is_some_and(|g| {
+                g.members.iter().any(|m| m.confirms(t.siid, t.piid, &t.value))
+            }),
         )
         .await
     }
