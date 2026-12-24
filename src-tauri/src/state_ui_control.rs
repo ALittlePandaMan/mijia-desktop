@@ -221,12 +221,43 @@ pub(crate) async fn washer_gate(panel: &DevicePanel, generation: u64, siid:u32) 
     }
     projected
 }
+pub(super) fn scope_key(cloud: &Cloud, login: u64, home: &str, physical: &str) -> String {
+    format!("{}:{}:{login}:{home}:{physical}", cloud.credentials.region, cloud.credentials.user_id)
+}
+
+impl UiControls {
+    // Capture before starting IO. A late read may only retire the exact
+    // submission it observed, even if a newer submission has the same value.
+    pub(super) async fn snapshot(&self, scope: &str) -> Vec<Target> {
+        self.targets.lock().await.get(scope).into_iter().flatten()
+            .filter(|t| t.at.elapsed() < Duration::from_secs(30))
+            .cloned().collect()
+    }
+
+    pub(super) async fn retire(&self, scope: &str, settled: &[Target]) {
+        if settled.is_empty() { return; }
+        let mut records = self.targets.lock().await;
+        if let Some(current) = records.get_mut(scope) {
+            current.retain(|t| !settled.iter().any(|old| {
+                old.siid == t.siid && old.piid == t.piid && old.sequence == t.sequence
+            }));
+            if current.is_empty() { records.remove(scope); }
+        }
+    }
+}
+
+pub(crate) async fn settle_preflight(matched: &[Target]) {
+    if let Ok(frame) = FRAME.try_with(Clone::clone) {
+        frame.controls.retire(&frame.key, matched).await;
+    }
+}
+
 impl AppState {
     pub(crate) async fn confirm_washer_runtime(
         &self, home: String, generation: u64, did: String, expected: Option<String>, intent: Option<String>,
     ) -> Result<DevicePanel> {
         let (cloud, device) = self.device(&home, generation, &did).await?;
-        let scope = format!("{}:{}:{}:{}", cloud.credentials.region, cloud.credentials.user_id, home, device.control_did());
+        let scope = scope_key(&cloud, self.inner.lock().await.auth_version, &home, device.control_did());
         let target = self.ui_controls.settings.lock().await.get(&scope)
             .and_then(|settings| settings.iter().find(|(key,(_,value))| (key.as_str()=="washer.state"||key.starts_with("washer.state."))
                 && value["generation"].as_u64() == Some(generation)
@@ -285,28 +316,22 @@ impl AppState {
         fields: Vec<String>,
         read: ControlFuture<'_, T>,
     ) -> Result<T> {
+        self.with_ui_readback_matching(home, generation, did, fields, read, |_, _| false).await
+    }
+
+    pub(super) async fn with_ui_readback_matching<T>(
+        &self,
+        home: &str,
+        generation: u64,
+        did: &str,
+        fields: Vec<String>,
+        read: ControlFuture<'_, T>,
+        matches: impl Fn(&T, &Target) -> bool + Send,
+    ) -> Result<T> {
         let (cloud, device) = self.device(home, generation, did).await?;
-        let scope = format!(
-            "{}:{}:{}:{}",
-            cloud.credentials.region,
-            cloud.credentials.user_id,
-            home,
-            device.control_did()
-        );
-        let targets: Vec<_> = self
-            .ui_controls
-            .targets
-            .lock()
-            .await
-            .get(&scope)
-            .into_iter()
-            .flatten()
-            .filter(|t| {
-                t.at.elapsed() < Duration::from_secs(30)
-                    && !t.submit_only && fields.contains(&format!("{}:{}", t.siid, t.piid))
-            })
-            .cloned()
-            .collect();
+        let scope = scope_key(&cloud, self.inner.lock().await.auth_version, home, device.control_did());
+        let mut targets = self.ui_controls.snapshot(&scope).await;
+        targets.retain(|t| !t.submit_only && fields.contains(&format!("{}:{}", t.siid, t.piid)));
         #[cfg(feature = "desktop")]
         let read = {
             let (siid, piid) = fields.first().filter(|_| fields.len() == 1)
@@ -332,7 +357,13 @@ impl AppState {
             Box::pin(self.observe_failure(home, generation, did, feedback::Operation::Property(siid, piid), observed))
         };
         let result = read.await;
-        if result.as_ref().is_err_and(|error| error.kind != "stateSuperseded") && !targets.is_empty() {
+        if let Ok(live) = &result {
+            targets.retain(|t| matches(live, t));
+            if !targets.is_empty() && self.device(home, generation, did).await
+                .is_ok_and(|(current, _)| Arc::ptr_eq(&current, &cloud)) {
+                self.ui_controls.retire(&scope, &targets).await;
+            }
+        } else if result.as_ref().is_err_and(|error| error.kind != "stateSuperseded") && !targets.is_empty() {
             if let Ok((current, _)) = self.device(home, generation, did).await {
                 if Arc::ptr_eq(&current, &cloud) {
                     let dids = self
@@ -359,16 +390,7 @@ impl AppState {
                     if let Some(publish) = publish {
                         publish(event);
                     }
-                    let mut records = self.ui_controls.targets.lock().await;
-                    if let Some(current) = records.get_mut(&scope) {
-                        current.retain(|t| {
-                            !targets.iter().any(|old| {
-                                old.siid == t.siid
-                                    && old.piid == t.piid
-                                    && old.sequence == t.sequence
-                            })
-                        });
-                    }
+                    self.ui_controls.retire(&scope, &targets).await;
                 }
             }
         }
@@ -404,13 +426,7 @@ impl AppState {
         future: ControlFuture<'_, T>,
     ) -> Result<T> {
         let (cloud, device) = self.device(home, generation, did).await?;
-        let key = format!(
-            "{}:{}:{}:{}",
-            cloud.credentials.region,
-            cloud.credentials.user_id,
-            home,
-            device.control_did()
-        );
+        let key = scope_key(&cloud, self.inner.lock().await.auth_version, home, device.control_did());
         if FRAME
             .try_with(|f| f.key == key && Arc::ptr_eq(&f.controls, &self.ui_controls))
             .unwrap_or(false)
@@ -604,6 +620,27 @@ mod tests {
             .unwrap();
     }
     #[tokio::test]
+    async fn only_matching_live_reads_retire_the_original_prerequisite() {
+        let state = mock_state().await;
+        mock_target(&state, 1, Value::Bool(true)).await;
+        mock_target(&state, 2, Value::from(5)).await;
+        for (value, replace, remaining) in [(false, false, 2), (true, true, 2), (true, false, 1)] {
+            state.with_ui_readback_matching("h", 1, "d", vec!["2:1".into()], Box::pin(async {
+                if replace { mock_target(&state, 1, Value::Bool(true)).await; }
+                Ok(Value::Bool(value))
+            }), |actual, t| t.value == *actual).await.unwrap();
+            let pending = state.ui_controls.snapshot("cn:0:0:h:d").await;
+            assert_eq!(pending.len(), remaining);
+            assert!(pending.iter().any(|t| t.piid == 2));
+        }
+        state.with_ui_control("h", 1, "d", Box::pin(async {
+            assert!(targets().await.iter().all(|t| t.piid != 1));
+            Ok(())
+        })).await.unwrap();
+        assert!(state.ui_controls.snapshot("cn:0:1:h:d").await.is_empty());
+    }
+
+    #[tokio::test]
     async fn first_read_error_publishes_failed_sequence_and_clears_only_that_target() {
         let state = mock_state().await;
         let events = Arc::new(std::sync::Mutex::new(vec![]));
@@ -629,8 +666,8 @@ mod tests {
         assert_eq!(events[0].fields[0].sequence, 1);
         drop(events);
         let targets = state.ui_controls.targets.lock().await;
-        assert_eq!(targets["cn:0:h:d"].len(), 1);
-        assert_eq!(targets["cn:0:h:d"][0].piid, 2);
+        assert_eq!(targets["cn:0:0:h:d"].len(), 1);
+        assert_eq!(targets["cn:0:0:h:d"][0].piid, 2);
     }
     #[tokio::test]
     async fn old_failed_read_cannot_erase_a_newer_intention_and_old_live_values_are_not_errors() {
@@ -650,8 +687,8 @@ mod tests {
             .await;
         assert_eq!(result.unwrap(), serde_json::json!(true));
         let targets = state.ui_controls.targets.lock().await;
-        assert_eq!(targets["cn:0:h:d"][0].sequence, 2);
-        assert_eq!(targets["cn:0:h:d"][0].value, serde_json::json!(false));
+        assert_eq!(targets["cn:0:0:h:d"][0].sequence, 2);
+        assert_eq!(targets["cn:0:0:h:d"][0].value, serde_json::json!(false));
     }
     #[tokio::test]
     async fn failed_read_after_context_change_cannot_publish_to_the_new_session() {
@@ -722,7 +759,7 @@ mod tests {
             .lanes
             .lock()
             .await
-            .insert("cn:0:h:d".into(), lane.clone());
+            .insert("cn:0:0:h:d".into(), lane.clone());
         let guard = lane.lock().await;
         let sent = std::sync::Mutex::new(vec![]);
         let old = state.with_ui_control_key("h", 1, "d", Some("power".into()), Box::pin(async {

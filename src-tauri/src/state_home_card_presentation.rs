@@ -47,7 +47,7 @@ impl AppState {
             .filter(|p| p.name == "on")
             .map(|p| format!("{}:{}", p.siid, p.piid))
             .collect();
-        self.with_ui_readback(
+        self.with_ui_readback_matching(
             &home,
             generation,
             &did,
@@ -76,6 +76,10 @@ impl AppState {
                     readback: true,
                 })
             }),
+            |live, t| live.card.group.as_ref().is_some_and(|g| g.members.iter().any(|m| {
+                m.id == format!("{}:{}", t.siid, t.piid)
+                    && m.selected.is_some() && m.selected == t.value.as_bool()
+            })),
         )
         .await
     }
@@ -352,7 +356,8 @@ impl AppState {
             })
         };
         let result = if change.confirm_only {
-            self.with_ui_readback(&watch_home, generation, &watch_did, fields, Box::pin(read))
+            self.with_ui_readback_matching(&watch_home, generation, &watch_did, fields, Box::pin(read),
+                |live, t| live.confirmation.as_ref().is_some_and(|c| spec::values_equal(&c.reading, &t.value)))
                 .await
         } else {
             Box::pin(read).await

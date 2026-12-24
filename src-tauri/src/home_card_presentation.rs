@@ -1269,6 +1269,7 @@ impl HomeCardRepository {
                 &change.value,
             )?,None));
         }
+        let mut pending = crate::state::ui_control::targets().await;
         let (mut values, read_code) = if c.group_brightness {
             let (seen, params) = plan_read_params(std::slice::from_ref(&c.gate));
             // Preserve the first result. Only set_property may recheck 2.2, once.
@@ -1280,6 +1281,12 @@ impl HomeCardRepository {
             (Box::pin(read_plans(cloud, home, std::slice::from_ref(&c.gate))).await?,None)
         };
         if !change.confirm_only {
+            // Use only unprojected, directly read properties to settle a prerequisite.
+            pending.retain(|t| values.get(&(device.control_did().into(), t.siid, t.piid))
+                .is_some_and(|actual| crate::spec::values_equal(actual, &t.value)));
+            if !pending.is_empty() {
+                crate::state::ui_control::settle_preflight(&pending).await;
+            }
             for target in crate::state::ui_control::targets().await {
                 for control in std::iter::once(&*c) {
                     for property in std::iter::once(&control.gate.primary)

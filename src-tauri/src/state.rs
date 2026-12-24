@@ -3083,7 +3083,7 @@ impl AppState {
         &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,mut panel:DevicePanel,
         display_records:bool,observed:bool,
     )->Result<DevicePanel>{
-        let (read_version, allow_compatible, passive) = {
+        let (read_version, allow_compatible, passive, login) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, &panel)?;
             let allow = inner.devices.iter().find(|device| device.did == panel.did)
@@ -3094,8 +3094,13 @@ impl AppState {
                     .map(|d| crate::cloud::passive_sensor_params(&panel,d,&cloud.credentials.user_id))
                     .unwrap_or_default()
             } else { vec![] };
-            (inner.state_revision, allow, passive)
+            (inner.state_revision, allow, passive, inner.auth_version)
         };
+        // The observed route can reuse a cached row. It cannot confirm a write.
+        let scope = ui_control::scope_key(cloud, login, home_id, panel.control_did());
+        let mut pending = if !observed && passive.is_empty() {
+            self.ui_controls.snapshot(&scope).await
+        } else { vec![] };
         let fridge_params = display_records
             .then(|| crate::fridge::detail_read_params(&panel))
             .flatten();
@@ -3125,6 +3130,10 @@ impl AppState {
             spec::apply_reads(&mut panel, &rows);
             rows
         } else { Vec::new() };
+        // Match before applying optional cloud reports or merging any prior panel.
+        pending.retain(|t| property_matches(&panel, t.siid, t.piid, &t.value)
+            && rows.iter().filter(|r| id(&r["did"]) == panel.control_did()
+                && r["siid"] == t.siid && r["piid"] == t.piid).count() == 1);
         // Fridge detail uses live values. Missing readings remain unavailable.
         if display_records && !fridge_detail && passive.is_empty() {
             self.inner
@@ -3167,6 +3176,8 @@ impl AppState {
         inner
             .panel_updated_at
             .insert(panel.did.clone(), epoch_secs());
+        drop(inner);
+        self.ui_controls.retire(&scope, &pending).await;
         Ok(panel)
     }
     pub async fn set_property(
@@ -3706,7 +3717,7 @@ impl AppState {
             .filter(|p| p.access.iter().any(|a| a == "read"))
             .ok_or_else(|| AppError::new("unsupported", "此属性不允许实时回读。", false))?;
         spec::validate_value(property, &value)?;
-        let latest = self.with_ui_readback(
+        let latest = self.with_ui_readback_matching(
             &home_id, generation, &did, vec![format!("{siid}:{piid}")],
             Box::pin(async {
                 let latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &panel, siid, piid)).await?;
@@ -3720,6 +3731,7 @@ impl AppState {
                 }
                 Ok(latest)
             }),
+            |live, t| property_matches(live, t.siid, t.piid, &t.value),
         ).await?;
         let verified = property_matches(&latest, siid, piid, &value);
         Ok(ControlResult {
