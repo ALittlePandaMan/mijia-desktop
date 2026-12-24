@@ -52,16 +52,16 @@ const zhBenefits:[Glyph,string,string][]=[
  ['grid','多路监控同屏','作为米家摄像头电脑版监控墙，在设置中勾选支持的摄像机，即可把单个或多个家庭的米家多路监控排在同一屏，支持放大单路或切换全屏。'],
  ['sliders','米家桌面小组件','把常用设备卡片固定到 Windows 桌面。拖动可排序，右键可切换小、中、大三种尺寸。支持快捷控制的型号可以直接调节空调温度、灯光亮度或窗帘位置。'],
  ['folder','截图录像保存到电脑','在支持的摄像机画面上可以截图或录制视频。文件默认保存在系统的「视频／米家Desktop」目录，可在设置中更改保存位置或直接打开文件夹。'],
- ['code','免费开源','提供 Windows 安装版和便携版。安装版按提示安装，便携版完整解压后运行。原创代码采用 MIT 协议，可在 GitHub 查看源码、反馈问题或贡献代码。']
+ ['code','免费开源','按系统与架构选择下载包。Windows 安装版按提示安装，便携版完整解压后运行。原创代码采用 MIT 协议，可在 GitHub 查看源码、反馈问题或贡献代码。']
 ];
 
 const enBenefits:[Glyph,string,string][]=[
- ['home','Control Devices by Room','Switch households and browse rooms in a native Mi Home Windows client. Inspect temperature and humidity history charts or adjust lights, air conditioners, fans, curtains, washers, and airers.'],
+ ['home','Control Devices by Room','Switch households and browse rooms in the Mi Home desktop client. Inspect temperature and humidity history charts or adjust lights, air conditioners, fans, curtains, washers, and airers.'],
  ['cloud','Xiaomi Home QR Sign-In','Scan the sign-in QR code with the Xiaomi Home (Mi Home) mobile app to load your homes and devices. The smart home assistant connects in the background for optional MCP integration.'],
  ['grid','Multi-Camera Monitoring','Select supported Xiaomi and Mijia security cameras across one or multiple homes to watch them together on one screen. Zoom into any single camera feed or expand the wall to full screen.'],
  ['sliders','Windows Desktop Widgets','Pin frequently used device cards directly onto the Windows desktop with independent per-monitor grid layouts. Drag to reorder and right-click to switch small, medium, or large widget sizes.'],
  ['folder','Local Snapshots & Recording','Capture snapshots or record video clips from supported camera streams directly to your PC under Videos/米家Desktop, or choose a custom local folder in Settings.'],
- ['code','Free & Open Source','Available as a Windows 10/11 x64 installer and a standalone portable ZIP. Built with Tauri 2, Rust, and TypeScript under the MIT License on GitHub (ALittlePandaMan/mijia-desktop).']
+ ['code','Free & Open Source','Choose the download for your system and architecture. Built with Tauri 2, Rust, and TypeScript under the MIT License on GitHub (ALittlePandaMan/mijia-desktop).']
 ];
 
 function McpSection({locale}:{locale:SiteLocale}){
