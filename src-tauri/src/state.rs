@@ -3136,11 +3136,30 @@ impl AppState {
                 && r["siid"] == t.siid && r["piid"] == t.piid).count() == 1);
         // Fridge detail uses live values. Missing readings remain unavailable.
         if display_records && !fridge_detail && passive.is_empty() {
-            self.inner
-                .lock()
-                .await
-                .check_panel(home_id, generation, &panel)?;
+            let owned_sensor = {
+                let inner = self.inner.lock().await;
+                inner.check_panel(home_id, generation, &panel)?;
+                if inner.homes.iter().any(|h| h.id == home_id && !h.shared
+                    && !h.is_shared_devices() && h.owner_id == cloud.credentials.user_id)
+                {
+                    inner.devices.iter().find(|d| d.did == panel.did)
+                        .map(|d| crate::cloud::owned_sensor_cache_params(&panel, d, &cloud.credentials.user_id))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            };
             let mut missing = crate::cloud::display_cache_params(&panel);
+            let mut sensor_only = Vec::new();
+            for row in owned_sensor {
+                let exists = missing.iter().any(|item| {
+                    item["did"] == row["did"] && item["siid"] == row["siid"] && item["piid"] == row["piid"]
+                });
+                if !exists {
+                    sensor_only.push(row.clone());
+                    missing.push(row);
+                }
+            }
             let purifier = crate::purifier::is_water_purifier(&panel);
             if purifier {
                 let fields = crate::purifier::display_fields(&panel);
@@ -3155,7 +3174,20 @@ impl AppState {
                 if let Ok(result) = tokio::time::timeout(timeout, cloud.read_cached(missing)).await
                 {
                     match self.handle(cloud, result).await {
-                        Ok(rows) => spec::apply_reported(&mut panel, &rows, epoch_secs()),
+                        Ok(rows) => {
+                            if sensor_only.is_empty() {
+                                spec::apply_reported(&mut panel, &rows, epoch_secs());
+                            } else {
+                                let validated = crate::cloud::passive_records(&panel, &sensor_only, &rows);
+                                let general: Vec<_> = rows.into_iter().filter(|row| {
+                                    !sensor_only.iter().any(|s| {
+                                        id(&s["did"]) == id(&row["did"]) && s["siid"] == row["siid"] && s["piid"] == row["piid"]
+                                    })
+                                }).collect();
+                                spec::apply_reported(&mut panel, &general, epoch_secs());
+                                spec::apply_reported(&mut panel, &validated, epoch_secs());
+                            }
+                        }
                         Err(error) if error.kind == "authExpired" => return Err(error),
                         Err(_) => {} // Optional records cannot hide a direct read result.
                     }

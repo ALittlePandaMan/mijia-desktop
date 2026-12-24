@@ -114,7 +114,8 @@ function renderLightChannel(this:DevicePresenterHost,view:HTMLElement,device:Dev
 function appendMeter(host: DevicePresenterHost, view: HTMLElement, device: Device): void {
   if (!hasMeter(device, host.panel)) return;
   const history = !!detailEnergySelection(device,host.panel);
-  view.append(energyEntrance(host.energyData,host.panel,history,history && host.energyLoading));
+  const card = energyEntrance(host.energyData,host.panel,history,history && host.energyLoading);
+  if (card) view.append(card);
   if (history && host.energyError) {
     const warning = notice({tone:'warning',title:host.energyError.message});
     warning.classList.add('outlet-energy-warning');

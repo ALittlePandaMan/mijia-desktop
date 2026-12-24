@@ -422,7 +422,7 @@ async function homeSelection(checks){
  await open('outlet&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelector('.outlet-energy-card')?.textContent.includes('15.0')");
- await record('verified power and the unscaled consumption placeholder remain separate',`document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="6"] strong')?.textContent==='15.0'&&document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="1"] strong.reading-unavailable')?.textContent==='—'`);
+ await record('verified power is shown while unscaled consumption is omitted',`document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="6"] strong')?.textContent==='15.0'&&!document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="1"]')`);
  await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(301000);
   window.fixtureWatts=20;holdDetailReads.add('outlet_energy');setFixtureBackground(false);`);
  await until(c,"releaseDetailReads.has('outlet_energy')&&document.querySelector('.outlet-energy-card')?.textContent.includes('20.0')",20);

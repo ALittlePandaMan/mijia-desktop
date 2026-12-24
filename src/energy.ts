@@ -163,7 +163,6 @@ export function currentMonthEnergySelection(now = new Date()): EnergySelection {
 
 export function detailEnergySelection(device: Device, panel: DevicePanel | undefined): EnergySelection | undefined {
   if (!meterContext(device,panel)) return;
-  if (climateEnergyCounter(panel)) return currentMonthEnergySelection();
   if (energySupported(device,panel)) return {period:'week',date:dateKey(new Date())};
 }
 

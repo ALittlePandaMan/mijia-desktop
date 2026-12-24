@@ -19,7 +19,8 @@ import { DoorbellState } from '../src/doorbell';
 import { doorbellPage } from '../src/ui/doorbell-page';
 import { remoteControlPage } from '../src/ui/remote-control-page';
 import { energyEntrance } from '../src/ui/energy-page';
-import type { RouterReport } from '../src/types';
+import { dateKey } from '../src/history';
+import type { EnergyReport, RouterReport } from '../src/types';
 
 const art = () => element('span', 'device-artwork');
 
@@ -104,7 +105,13 @@ export const special = {
   },
   energy() {
     const device = fixtureDevice('插座', 'outlet');
-    const panel = statusPanel(device, 'power-consumption', [fixtureProperty(2, 1, 'electric-power', 0, 'watt'), fixtureProperty(2, 2, 'power-consumption', 12, 'kilowatt-hour')]);
-    return fixturePage('page-outlet', element('div', 'outlet-page-content', energyEntrance(undefined, panel, false, false, true)));
+    const panel = statusPanel(device, 'power-consumption', [fixtureProperty(2, 1, 'electric-power', 0, 'watt')]);
+    const report: EnergyReport = {
+      did: device.did, model: device.model, fetchedAt: 0,
+      selection: { period: 'week', date: dateKey(new Date()) },
+      start: 0, end: 0, points: [], complete: true, error: null, warnings: [],
+      summary: { today: 0.8, yesterday: 1.2, month: 24.1, switches: null, switchesMore: false, complete: true },
+    };
+    return fixturePage('page-outlet', element('div', 'outlet-page-content', energyEntrance(report, panel, true, false)));
   },
 };

@@ -22,6 +22,7 @@ interface SensorReading {
  unit?:string;
  precision?:number;
  displayValue?:string;
+ showReportedSource?:boolean;
 }
 
 export function sensorDetailCategory(device:Pick<Device,'model'|'specType'>, panel?:DevicePanel):SensorCategory|undefined {

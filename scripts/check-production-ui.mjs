@@ -245,14 +245,23 @@ try {
     root.style.cssText='position:fixed;inset:0;background:white';
     root.append(scene,chart);document.body.append(root);
     try {
+      const {dateKey}=await import('/src/history.ts');
       const panel={did:'fixture',model:'test',services:[{siid:4,name:'power-consumption',properties:
         [['electric-power','watt',0],['power-consumption','W',55],['electric-current','mA',120]].map(([name,unit,value],i)=>
           ({siid:4,piid:i+1,format:'uint16',access:['read'],name,unit,value,code:0}))}]};
-      const meters=[...energyEntrance(undefined,panel,false,false).querySelectorAll('.energy-metric strong')].map(el=>el.textContent);
+      const report={did:'fixture',model:'test',fetchedAt:0,selection:{period:'week',date:dateKey(new Date())},start:0,end:0,points:[],complete:true,error:null,warnings:[],
+        summary:{today:0.001,yesterday:0,month:1.057,switches:null,switchesMore:false,complete:true}};
+      const onlyPowerCard=energyEntrance(undefined,panel,false,false);
+      const fullCard=energyEntrance(report,panel,true,false);
+      const noPowerPanel={...panel,services:[{...panel.services[0],properties:panel.services[0].properties.slice(1)}]};
+      const meters=[...(onlyPowerCard?.querySelectorAll('.energy-metric strong')??[])].map(el=>el.textContent);
+      const fullMeters=[...(fullCard?.querySelectorAll('.energy-metric')??[])].map(el=>
+        `${el.querySelector('strong')?.textContent}:${el.querySelector('span')?.textContent}`);
+      const hiddenWithoutMetrics=energyEntrance(undefined,noPowerPanel,false,false)===null;
       await document.fonts.ready;
       const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
       for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
-      const results={meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
+      const results={meters,fullMeters,hiddenWithoutMetrics,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
         count:chart.dataset.points,legend:[...scene.querySelectorAll('.scene-legend-item strong')].map(el=>el.textContent)};
       const moved={...device,roomId:'r2',roomName:'卧室'};
       const current=view.render({devices:[moved],cards:[],rooms:[{id:'r2',name:'主卧'}],state});
@@ -260,7 +269,10 @@ try {
       return {...results,roomMoved:labels.length===2&&labels.every(el=>el.textContent.startsWith('主卧'))};
     } finally {view.dispose();root.remove();}
   })()`);
-  check('One unresolved meter keeps its row without changing zero or current', readings.meters.join('|')==='0.0|—|0.12');
+  check('Energy card renders only today, month and power when available and omits missing or extra fields',
+    readings.meters.join('|')==='0.0' &&
+    readings.fullMeters.join('|')==='0.001:今日用电(度)|1.057:近一月用电(度)|0.0:当前功率(W)' &&
+    readings.hiddenWithoutMetrics);
   check('Both sensor curves distinguish carried hours and retain the measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
   check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');

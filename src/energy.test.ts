@@ -1,7 +1,8 @@
-import {expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {chargingStationPower,climateMeter,energySupported,meterRows,hasMeter,meterBindings,meterValue,detailEnergySelection} from './energy';
-import {powerReading} from './ui/energy-page';
-import type {Device,DevicePanel} from './types';
+import {dateKey} from './history';
+import {energyEntrance,powerReading} from './ui/energy-page';
+import type {Device,DevicePanel,EnergyReport} from './types';
 it('verified adapters and standard unit aliases expose the same statistics capability',()=>{
  const device:Device={did:'a',model:'cuco.plug.cp2',name:'outlet',online:true,roomId:'r',roomName:'room'};
  const prop={siid:11,piid:1,name:'power-consumption',description:'energy',format:'float',access:['read'],unit:'kilowatt-hour'};
@@ -136,4 +137,137 @@ it.each([
  const [energy,current,voltage]=meterBindings(panel);
  expect([meterValue(energy,125),meterValue(current,125),meterValue(voltage,2210)]).toEqual([1.25,amps,221]);
  expect(meterBindings({...panel,specType:panel.specType+'-unknown'})).toHaveLength(0);
+});
+
+describe('energyEntrance card presentation', () => {
+ class FakeElement {
+  readonly tag: string;
+  readonly attributes = new Map<string, string>();
+  readonly dataset: Record<string, string> = {};
+  readonly styleProps = new Map<string, string>();
+  readonly children: (FakeElement | string)[] = [];
+  private classes: string[] = [];
+  constructor(tag: string) { this.tag = tag; }
+  get className() { return this.classes.join(' '); }
+  set className(value: string) { this.classes = value.split(/\s+/).filter(Boolean); }
+  readonly classList = {
+   [Symbol.iterator]: () => this.classes[Symbol.iterator](),
+   contains: (name: string) => this.classes.includes(name),
+  };
+  readonly style = {
+   setProperty: (name: string, value: string) => { this.styleProps.set(name, value); },
+  };
+  append(...items: (FakeElement | string)[]) { this.children.push(...items); }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  get text(): string {
+   return this.children.map(child => typeof child === 'string' ? child : child.text).join('');
+  }
+ }
+
+ const fakeDoc = { createElement: (tag: string) => new FakeElement(tag) };
+
+ beforeEach(() => { vi.stubGlobal('document', fakeDoc); });
+ afterEach(() => { vi.unstubAllGlobals(); });
+
+ const metricsOf = (card: HTMLElement | null) => {
+  if (!card) return null;
+  const root = card as unknown as FakeElement;
+  const grid = root.children[1] as FakeElement;
+  return {
+   columns: grid.styleProps.get('--reading-columns'),
+   items: (grid.children as FakeElement[]).map(item => ({
+    value: (item.children[0] as FakeElement).text,
+    label: (item.children[1] as FakeElement).text,
+   })),
+  };
+ };
+
+ const makePanel = (props: DevicePanel['services'][number]['properties']): DevicePanel => ({
+  did: 'plug-1',
+  model: 'xiaomi.plug.04',
+  specType: 'urn:miot-spec-v2:device:outlet:0000A002:xiaomi-04:1',
+  services: [{ siid: 4, name: 'power-consumption', description: '用电信息', actions: [], properties: props }],
+ });
+
+ const makeReport = (today: number | null, month: number | null, complete = true): EnergyReport => ({
+  did: 'plug-1',
+  model: 'xiaomi.plug.04',
+  fetchedAt: 0,
+  selection: { period: 'week', date: dateKey(new Date()) },
+  start: 0,
+  end: 0,
+  points: [],
+  complete,
+  error: null,
+  warnings: [],
+  summary: { today, yesterday: null, month, switches: null, switchesMore: false, complete },
+ });
+
+ it('renders today, month and current power in one row and preserves zero values', () => {
+  const panel = makePanel([
+   { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: 0, value: 2 },
+   { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 12.34 },
+   { siid: 4, piid: 3, name: 'voltage', description: '电压', format: 'float', access: ['read'], unit: 'V', code: 0, value: 220 },
+   { siid: 4, piid: 4, name: 'electric-current', description: '电流', format: 'float', access: ['read'], unit: 'A', code: 0, value: 0.5 },
+  ]);
+  expect(metricsOf(energyEntrance(makeReport(0.001, 1.057, true), panel, true, false))).toEqual({
+   columns: '3',
+   items: [
+    { value: '0.001', label: '今日用电(度)' },
+    { value: '1.057', label: '近一月用电(度)' },
+    { value: '2.0', label: '当前功率(W)' },
+   ],
+  });
+  panel.services[0].properties[0].value = 0;
+  expect(metricsOf(energyEntrance(makeReport(0, 0, true), panel, true, false))).toEqual({
+   columns: '3',
+   items: [
+    { value: '0.0', label: '今日用电(度)' },
+    { value: '0.0', label: '近一月用电(度)' },
+    { value: '0.0', label: '当前功率(W)' },
+   ],
+  });
+ });
+
+ it('omits missing metrics, incomplete month totals and extra electrical counters', () => {
+  const panel = makePanel([
+   { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: 0, value: 0 },
+   { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 0 },
+  ]);
+  expect(metricsOf(energyEntrance(undefined, panel, true, false))).toEqual({
+   columns: '1',
+   items: [{ value: '0.0', label: '当前功率(W)' }],
+  });
+  expect(metricsOf(energyEntrance(makeReport(0.5, 9.9, false), panel, true, false))).toEqual({
+   columns: '2',
+   items: [
+    { value: '0.5', label: '今日用电(度)' },
+    { value: '0.0', label: '当前功率(W)' },
+   ],
+  });
+ });
+
+ it('returns null when none of the three metrics has a reading', () => {
+  const onlyExtra = makePanel([
+   { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 10 },
+   { siid: 4, piid: 3, name: 'voltage', description: '电压', format: 'float', access: ['read'], unit: 'V', code: 0, value: 221 },
+   { siid: 4, piid: 4, name: 'electric-current', description: '电流', format: 'float', access: ['read'], unit: 'A', code: 0, value: 0.2 },
+  ]);
+  expect(energyEntrance(undefined, onlyExtra, false, false)).toBeNull();
+  const unreadPower = makePanel([
+   { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: -1 },
+  ]);
+  expect(energyEntrance(makeReport(null, null, false), unreadPower, true, false)).toBeNull();
+  const climate: Device = {
+   did: 'ac-1', model: 'xiaomi.airc.h39h00', name: '空调', online: true, roomId: 'r', roomName: '客厅',
+   specType: 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h39h00:2',
+  };
+  const climatePanel: DevicePanel = {
+   did: climate.did, model: climate.model, specType: climate.specType,
+   services: [{ siid: 20, name: 'power-consumption', description: '耗电量', actions: [],
+    properties: [{ siid: 20, piid: 1, name: 'power-consumption', description: '耗电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 57.28 }] }],
+  };
+  expect(detailEnergySelection(climate, climatePanel)).toBeUndefined();
+  expect(energyEntrance(undefined, climatePanel, false, false)).toBeNull();
+ });
 });

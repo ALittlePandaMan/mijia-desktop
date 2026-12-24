@@ -3623,10 +3623,13 @@ export class App {
           if(!automatic||this.workPaused)this.render(true);
           else{
             const card=this.root.querySelector('.device-stage .outlet-energy-card[data-history-available=true]');
+            const next=detailViews().energyEntrance(this.energyData,this.panel,true,false);
             if(card){
-              const next=detailViews().energyEntrance(this.energyData,this.panel,true,false);
-              if(!card.isEqualNode(next))card.replaceWith(next);
+              if(!next)card.remove();
+              else if(!card.isEqualNode(next))card.replaceWith(next);
               this.root.querySelector('.device-stage .outlet-energy-warning')?.remove();
+            }else if(next){
+              this.render(true);
             }
           }
         }
@@ -3762,7 +3765,7 @@ export class App {
     }
     if(washer&&sensor)
       return this.withUiResourceMetadata(sharedDeviceViews.renderStatusReadingsPage.call(this.presenterHost(),washer,'sensor-readings',
-        sensorDetailReadings(sensor,this.panel),()=>this.closePanel()));
+        sensorDetailReadings(sensor,this.panel).map(reading=>({...reading,showReportedSource:true})),()=>this.closePanel()));
     const security=washer&&securityCategory(washer);
     if(washer&&security){
       const panel=washer.online&&!this.panelIsCached&&this.panel?.did===washer.did&&this.panel.model===washer.model&&!this.panel.unsupportedReason?this.panel:undefined;
@@ -4206,15 +4209,17 @@ export class App {
     const page = stage.querySelector<HTMLElement>('.device-page');
     if (!page) return stage;
     const device=this.currentDevice();
-    if (device && cachedDetailViews && !page.classList.contains('page-charging-station') && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
+    if (device && cachedDetailViews && !page.classList.contains('page-charging-station') && !page.classList.contains('page-breaker') && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
       const scroll=page.querySelector('.device-page-scroll');
       const empty=scroll?.querySelector('.device-unavailable-card');
       const stack=scroll?.querySelector('.device-card-stack') ?? scroll?.querySelector('.device-controls-region') ?? scroll;
       if (stack) {
         const history=!!detailEnergySelection(device,this.panel);
         const card=cachedDetailViews.energyEntrance(this.energyData,this.panel,history,history && this.energyLoading);
-        if (empty) empty.replaceWith(card);
-        else stack.append(card);
+        if (card) {
+          if (empty) empty.replaceWith(card);
+          else stack.append(card);
+        }
       }
     }
     this.updatePanelReadMetadata(page);

@@ -18,7 +18,7 @@ use std::{
 
 mod shared_devices;
 mod panel_reads;
-pub(crate) use panel_reads::{display_cache_params, passive_sensor_params, passive_records};
+pub(crate) use panel_reads::{display_cache_params, owned_sensor_cache_params, passive_records, passive_sensor_params};
 mod compatible_reads;
 pub(crate) use compatible_reads::CompatibleRead;
 type PropertyReadFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Value>>> + Send + 'a>>;
