@@ -63,8 +63,14 @@ impl LocalTarget {
         Ok(socket.into())
     }
 }
+// An invalid media message may be drained without decoding it. Never reserve
+// its advertised length or search encrypted bytes for the next length prefix.
+pub(super) const MEDIA_LIMIT: usize = 2 * 1024 * 1024;
+const BUFFER_LIMIT: usize = 8 * 1024 * 1024;
+
 #[derive(Default)]
 struct Channel {
+    skip_remaining: usize,
     sequence: u16,
     early: BTreeMap<u16, Vec<u8>>,
     early_bytes: usize,
@@ -108,18 +114,8 @@ impl Channel {
                 self.sequence = self.sequence.wrapping_add(1);
             }
         }
-        let limit = if channel == 1 {
-            20 * 1024 * 1024
-        } else {
-            2 * 1024 * 1024
-        };
-        if self.bytes.len()
-            > if channel == 1 {
-                limit + 65536
-            } else {
-                8 * 1024 * 1024
-            }
-        {
+        let buffer_limit = if channel == 1 { 20 * 1024 * 1024 + 65536 } else { BUFFER_LIMIT };
+        if self.bytes.len() > buffer_limit {
             return Err(err("videoProtocol", "视频消息超过安全长度。"));
         }
         self.drain(output, channel)
@@ -128,13 +124,22 @@ impl Channel {
     // fragment arrives. Leave them in the bounded channel and consume on demand.
     // A burst is not a broken connection, and encoded fragments must not be dropped.
     fn drain(&mut self, output: &mut VecDeque<(u8, Vec<u8>)>, channel: u8) -> Result<()> {
-        let limit = if channel == 1 {
-            20 * 1024 * 1024
-        } else {
-            2 * 1024 * 1024
-        };
+        if self.skip_remaining > 0 {
+            let consumed = self.skip_remaining.min(self.bytes.len());
+            self.bytes.drain(..consumed);
+            self.skip_remaining -= consumed;
+        }
+        let limit = if channel == 1 { 20 * 1024 * 1024 } else { MEDIA_LIMIT };
         while self.bytes.len() >= 4 && output.is_empty() {
             let len = u32::from_be_bytes(self.bytes[..4].try_into().unwrap()) as usize;
+            if channel == 2 && len > limit && len <= BUFFER_LIMIT - 4 {
+                // Report the gap exactly once, even when the body spans many reads.
+                let consumed = (4 + len).min(self.bytes.len());
+                self.bytes.drain(..consumed);
+                self.skip_remaining = 4 + len - consumed;
+                self.discarded = self.discarded.saturating_add(1);
+                return Err(super::oversized_media_packet());
+            }
             if len > limit {
                 return Err(err("videoProtocol", "视频消息长度无效。"));
             }
@@ -692,6 +697,44 @@ mod tests {
         channel.push(Some(1), &[3, 1, 2, 3], &mut out, 2).unwrap();
         assert!(out.is_empty());
     }
+    #[test]
+    fn oversized_media_is_drained_once_across_fragment_boundaries() {
+        let mut c = Channel::default();
+        let mut output = VecDeque::new();
+        let n = MEDIA_LIMIT + 1;
+        let length = (n as u32).to_be_bytes();
+        c.push(Some(1), &length[2..], &mut output, 2).unwrap();
+        let err = c.push(Some(0), &length[..2], &mut output, 2).unwrap_err();
+        assert_eq!(err.kind, "videoMediaPacketTooLarge");
+        assert_eq!(c.skip_remaining, n);
+        for i in 2..34 {
+            c.push(Some(i), &[0xff; 65536], &mut output, 2).unwrap();
+            assert!(c.bytes.is_empty() && output.is_empty());
+        }
+        c.push(Some(34), &[0xff, 0,0,0,2, 5,6], &mut output, 2).unwrap();
+        assert_eq!(output.pop_front(), Some((2, vec![5,6])));
+        assert_eq!((c.skip_remaining, c.discarded), (0, 1));
+    }
+
+    #[test]
+    fn limits_are_enforced_per_channel_and_exact_media_limit_is_accepted() {
+        let mut output = VecDeque::new();
+        let mut c = Channel::default();
+        for (channel, len) in [(0, MEDIA_LIMIT+1), (2, BUFFER_LIMIT), (1, 20*1024*1024+1)] {
+            let error = Channel::default().push(None, &(len as u32).to_be_bytes(), &mut output, channel).unwrap_err();
+            assert_eq!(error.kind, "videoProtocol");
+        }
+        let mut wire = (MEDIA_LIMIT as u32).to_be_bytes().to_vec();
+        wire.resize(4 + MEDIA_LIMIT, 42);
+        c.push(None, &wire, &mut output, 2).unwrap();
+        assert_eq!(output.pop_front().unwrap().1.len(), MEDIA_LIMIT);
+        wire[..4].copy_from_slice(&((MEDIA_LIMIT + 1) as u32).to_be_bytes());
+        wire.extend([1, 0,0,0,1, 7]);
+        assert_eq!(c.push(None, &wire, &mut output, 2).unwrap_err().kind, "videoMediaPacketTooLarge");
+        c.drain(&mut output, 2).unwrap();
+        assert_eq!(output.pop_front(), Some((2, vec![7])));
+    }
+
     #[test]
     fn rejects_unbounded_message() {
         assert!(Channel::default()

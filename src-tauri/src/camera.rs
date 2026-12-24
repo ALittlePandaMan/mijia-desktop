@@ -119,6 +119,33 @@ fn invalid_negotiation() -> AppError {
     at_stage(err("videoNegotiationInvalid", "小米服务返回的视频连接信息无效。"), CameraStage::Negotiation)
 }
 
+fn oversized_media_packet() -> AppError {
+    let mut error = at_stage(err("videoMediaPacketTooLarge", ""), CameraStage::MediaPacket);
+    error.message = "摄像机视频包超过传输限制。".into();
+    error.retryable = false;
+    error
+}
+
+// The carrier has already framed the message. A live viewer can skip a
+// bounded number of invalid packets. Never introduce a silent recording gap.
+#[derive(Default)]
+struct MediaGaps(u8);
+impl MediaGaps {
+    fn admit(&mut self, packet: Result<Option<(u8, Vec<u8>)>>, playback: bool, recording: bool)
+        -> Result<Option<(u8, Vec<u8>)>> {
+        let error = match packet {
+            Ok(Some((2, data))) if data.len() > transport::MEDIA_LIMIT => oversized_media_packet(),
+            Err(e) => media_packet_error(e),
+            other => return other,
+        };
+        if error.kind != "videoMediaPacketTooLarge" || playback || recording || self.0 >= 2 {
+            return Err(error);
+        }
+        self.0 += 1;
+        Ok(None)
+    }
+}
+
 fn media_packet_error(mut error: AppError) -> AppError {
     if matches!(error.kind.as_str(), "protocol" | "videoProtocol") {
         error.kind = "videoMediaPacketInvalid".into();
@@ -890,11 +917,15 @@ impl LensStream {
         !self.needs_keyframe || keyframe && (playback || codec != 5 || self.format.has_hevc_parameters())
     }
 
-    fn recover_preview(&mut self, error: &AppError, playback: bool) -> bool {
-        if playback || self.bad_preview_frames >= 2 || !matches!(error.kind.as_str(), "videoFrameMalformed" | "videoFrameTooLarge") {
+    fn recover_preview(&mut self, error: &AppError, playback: bool, recording: bool) -> bool {
+        if !matches!(error.kind.as_str(), "videoFrameMalformed" | "videoFrameTooLarge")
+            || (!recording && (playback || self.bad_preview_frames >= 2)) {
             return false;
         }
-        self.bad_preview_frames += 1;
+        // This frame has already reached the recorder. A preview mux error
+        // must not end an otherwise healthy original-media recording.
+        if recording { self.last_frame = Instant::now(); }
+        self.bad_preview_frames = self.bad_preview_frames.saturating_add(1);
         self.needs_keyframe = true;
         self.revision_pending = true;
         self.quality_keyframes = 0;
@@ -908,18 +939,37 @@ impl LensStream {
     }
 }
 #[test]
+fn raw_media_limits_are_independent_of_preview_and_cannot_silently_truncate_recordings() {
+    let mut gaps = MediaGaps::default();
+    let oversized = || Ok(Some((2, vec![0; transport::MEDIA_LIMIT + 1])));
+    assert!(gaps.admit(oversized(), false, false).unwrap().is_none());
+    assert!(gaps.admit(Ok(None), false, false).unwrap().is_none());
+    assert!(gaps.admit(Err(oversized_media_packet()), false, false).unwrap().is_none());
+    assert_eq!(gaps.admit(oversized(), false, false).unwrap_err().kind, "videoMediaPacketTooLarge");
+    for (playback, recording) in [(true, false), (false, true)] {
+        let error = MediaGaps::default().admit(oversized(), playback, recording).unwrap_err();
+        assert_eq!(error.kind, "videoMediaPacketTooLarge");
+        assert!(!error.retryable);
+    }
+    assert_eq!(MediaGaps::default().admit(Err(AppError::protocol()), false, false).unwrap_err().kind,
+        "videoMediaPacketInvalid");
+    let rdt = Ok(Some((1, vec![0; transport::MEDIA_LIMIT + 1])));
+    assert!(gaps.admit(rdt, false, false).unwrap().is_some());
+}
+
+#[test]
 fn malformed_live_frames_wait_for_a_keyframe_with_a_bounded_budget() {
     let mut stream = LensStream::new();
     let error = err("videoFrameMalformed", "");
-    assert!(!stream.recover_preview(&error, true));
-    assert!(!stream.recover_preview(&video_codec_unsupported(), false));
-    assert!(stream.recover_preview(&error, false));
+    assert!(!stream.recover_preview(&error, true, false));
+    assert!(!stream.recover_preview(&video_codec_unsupported(), false, false));
+    assert!(stream.recover_preview(&error, false, false));
     assert!(!stream.ready_for_preview(4,false,false));
     assert!(stream.ready_for_preview(4,true,false));
-    assert!(stream.recover_preview(&error, false));
-    assert!(!stream.recover_preview(&error, false));
+    assert!(stream.recover_preview(&error, false, false));
+    assert!(!stream.recover_preview(&error, false, false));
     stream.received_frame(Instant::now());
-    assert!(stream.recover_preview(&error, false));
+    assert!(stream.recover_preview(&error, false, false));
 }
 
 /// A camera can have only one stream reader across the app's two windows.
@@ -1494,6 +1544,7 @@ impl Sessions {
                     let mut was_background = false;
                     let mut was_suppressed = false;
                     let mut playback_preview_limited = false;
+                    let mut gaps = MediaGaps::default();
                     while !worker_stop.load(Ordering::Acquire) {
                         let background = config.startup.as_ref().is_some_and(|m| m.background.load(Ordering::Acquire))
                             && !shared.as_ref().is_some_and(|stream| stream.has_mirrors());
@@ -1557,6 +1608,7 @@ impl Sessions {
                         if controls.take_media_reset() {
                             tx.clear_preview();
                             playback_preview_limited = false;
+                            gaps = MediaGaps::default();
                             for stream in streams.values_mut() {
                                 stream.reset();
                             }
@@ -1592,9 +1644,19 @@ impl Sessions {
                                 ));
                             }
                         }
-                        let Some((channel, data)) = connection.next().map_err(media_packet_error)? else {
-                            continue;
-                        };
+                        let before = gaps.0;
+                        let packet = gaps.admit(connection.next(), controls.playback_active(), recording)?;
+                        if gaps.0 != before {
+                            // No trustworthy lens ID is available for an invalid envelope.
+                            tx.clear_preview();
+                            controls.discard_preroll();
+                            for stream in streams.values_mut() {
+                                stream.needs_keyframe = true;
+                                stream.revision_pending = true;
+                                stream.quality_keyframes = 0;
+                            }
+                        }
+                        let Some((channel, data)) = packet else { continue };
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
@@ -1608,9 +1670,6 @@ impl Sessions {
                                 }
                             }
                             continue;
-                        }
-                        if data.len() > 2 * 1024 * 1024 {
-                            return Err(media_packet_error(AppError::protocol()));
                         }
                         let (codec, timestamp, flags, payload) = if let Some((profile, key)) = legacy {
                             let Some(packet) = profile.media(&data, key, started)? else { continue };
@@ -1687,6 +1746,7 @@ impl Sessions {
                             stream.quality_keyframes = 0;
                         }
                         if suppress_preview {
+                            gaps = MediaGaps::default();
                             stream.received_frame(Instant::now());
                             continue;
                         }
@@ -1695,6 +1755,7 @@ impl Sessions {
                             first_keyframe.get_or_insert_with(|| started.elapsed().as_millis() as u64);
                         }
                         if !stream.ready_for_preview(codec, keyframe, controls.playback_active()) {
+                            if controls.is_recording() { stream.last_frame = Instant::now(); }
                             continue;
                         }
                         if keyframe { stream.quality_keyframes = (stream.quality_keyframes + 1).min(2); }
@@ -1717,9 +1778,13 @@ impl Sessions {
                         };
                         let bytes = match stream.mux.video(codec, timestamp, video, keyframe) {
                             Ok(bytes) => bytes,
-                            Err(e) if stream.recover_preview(&e, controls.playback_active()) => continue,
+                            Err(e) if stream.recover_preview(&e, controls.playback_active(), controls.is_recording()) => {
+                                tx.discard_live_lens(lens_id);
+                                continue;
+                            }
                             Err(e) => return Err(e),
                         };
+                        gaps = MediaGaps::default();
                         stream.received_frame(Instant::now());
                         if let Some(startup) = config.startup.as_ref() {
                             startup.mark(|t, ms| {

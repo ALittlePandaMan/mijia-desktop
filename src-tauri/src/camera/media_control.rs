@@ -377,6 +377,9 @@ pub struct Control {
     record_cache: super::record_cache::Cache,
 }
 impl Control {
+    pub(super) fn discard_preroll(&mut self) {
+        self.record_cache.clear();
+    }
     pub fn take_media_reset(&mut self) -> bool {
         if self.reset_media {
             self.last_audio = None;
@@ -1577,6 +1580,43 @@ mod tests {
         assert!(hidden.windows(4).any(|b|b==b"stss"));
         assert!(hidden.windows(4).any(|b|b==[0,2,0x41,130]));
         assert!(hidden.windows(800).any(|b|b==[129;800]));
+    }
+
+    #[test]
+    fn preview_parameter_overflow_preserves_every_original_picture() {
+        use crate::camera::{LensStream, transport::MEDIA_LIMIT, queue, record_writer::Writer};
+        let dir = tempfile::tempdir().unwrap();
+        let settings = RecordSettings {
+            path: dir.path().join("bounded.mp4"), home:"fixture".into(), generation:1,
+            did:"fixture".into(), exports:Arc::new(saved_media::Exports::default()),
+        };
+        let recorder = mp4::Recorder::new(&settings.path, 640, 360).unwrap();
+        let (_, rx) = std::sync::mpsc::sync_channel(1);
+        let (events, _receiver) = queue::channel();
+        let mut control = Control::new(rx, "chuangmi.camera.81ac1".into());
+        control.recording = Some((Writer::start(recorder).unwrap(), settings, 0));
+        let mut stream = LensStream::new();
+        let mut picture = vec![0,0,1,0x67,0x42,0,0x1e,1,0,0,1,0x68,1,0,0,1,0x65,2];
+        picture.resize(68, 0x55);
+        picture.splice(8..8, [0x11; 48]);
+        picture.resize(MEDIA_LIMIT - 40, 0x55);
+        stream.format.observe(4, &picture);
+        for time in [1000, 1100, 1200] {
+            control.media(4, time, 0, &picture, &events).unwrap();
+            let preview = stream.format.with_parameters(&picture);
+            let error = stream.mux.video(4, time, &preview, true).unwrap_err();
+            assert_eq!(error.kind, "videoFrameTooLarge");
+            assert!(stream.recover_preview(&error, false, control.is_recording()));
+            assert!(!stream.ready_for_preview(4, false, false));
+        }
+        let tail = [0,0,1,0x65,0x33];
+        control.media(4, 1300, 0, &tail, &events).unwrap();
+        assert!(stream.ready_for_preview(4, true, false));
+        let file = control.finish_recording().unwrap().unwrap();
+        let bytes = std::fs::read(dir.path().join(file.file_name)).unwrap();
+        let table = bytes.windows(16).find(|b| &b[..4] == b"stsz").unwrap();
+        assert_eq!(u32::from_be_bytes(table[12..16].try_into().unwrap()), 4);
+        assert!(bytes.windows(4).any(|b| b == [0,2,0x65,0x33]));
     }
 
     #[test]
