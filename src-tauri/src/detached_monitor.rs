@@ -294,7 +294,7 @@ fn unavailable() -> AppError {
 }
 
 fn initial_widths(app: &AppHandle) -> (f64, f64) {
-    use crate::monitor_window::{maximum_logical_width, MIN_WIDTH};
+    use crate::monitor_window::{maximum_logical_width, DETACHED_MIN_WIDTH as MIN_WIDTH};
     let monitor = app.primary_monitor().ok().flatten();
     monitor.as_ref().map_or((1120.0, MIN_WIDTH), |monitor| {
         let work = monitor.work_area().size;

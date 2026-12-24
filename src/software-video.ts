@@ -280,12 +280,15 @@ export class CompatVideo implements SoftwareSurface{
   this.chain=task.catch(()=>{if(!this.disposed)this.fail('decodeInput');}).finally(()=>{this.queued-=bytes.byteLength;});return task;
  }
  async finish():Promise<void>{await this.chain;if(!this.disposed)await invoke('camera_decode_finish',{id:this.id});}
- progress(step:WorkerProgress):void{if(!this.disposed)this.options.progress?.(step);}
+ private readonly reported=new Set<WorkerProgress>();
+ progress(step:WorkerProgress):void{
+  if(this.disposed||this.reported.has(step)||step==='frame'&&!this.count)return;
+  this.reported.add(step);this.options.progress?.(step);
+ }
  frame(frame:Frame,buffer:ArrayBuffer,sequence:number):void{
   if(this.disposed){bridge()?.releaseBuffer(buffer);return;}
   if(frame.bytes!==buffer.byteLength||!Number.isFinite(frame.pts)||frame.bytes>3840*2160*4){bridge()?.releaseBuffer(buffer);this.fail('decodeProtocol');return;}
   if(this.pending){bridge()?.releaseBuffer(buffer);this.fail('decodeBackpressure');return;}
-  if(frame.kind===1&&!this.count)this.progress('frame');
   const pending=this.pending={frame,buffer,sequence};
   if(this.realtime&&frame.kind===1){
    if(this.presentationHidden||document.hidden){this.discardPreview();return;}
@@ -303,6 +306,7 @@ export class CompatVideo implements SoftwareSurface{
  }
  private render():void{
   const pending=this.pending;if(!pending||this.disposed)return;const {frame,buffer,sequence}=pending;
+  if(this.realtime&&frame.kind===1&&(this.presentationHidden||document.hidden)){this.discardPreview();return;}
   const paced=this.options.replay||this.options.format==='mp4';
   if(paced&&this.count&&this.pausedValue)return;
   if(paced&&this.count&&frame.pts>this.clockTime+.025){this.schedule((frame.pts-this.clockTime)*1000/this.rate);return;}
@@ -310,6 +314,7 @@ export class CompatVideo implements SoftwareSurface{
   try{
    if(frame.kind===1){if(frame.width<1||frame.height<1||frame.width*frame.height*4!==frame.bytes)throw Error();this.renderer.draw(frame,buffer);this.stamp=frame.pts;this.sourceWidth=frame.sourceWidth;this.sourceHeight=frame.sourceHeight;
     if(++this.count===1){
+     this.progress('frame');
      this.base=frame.pts;this.started=performance.now();this.video.dispatchEvent(new Event('loadedmetadata'));this.video.dispatchEvent(new Event('loadeddata'));
     }else if(this.options.replay&&frame.pts<this.clockTime-.25){
      // After late delivery, do not run through all subsequent frames to catch the wall clock.
