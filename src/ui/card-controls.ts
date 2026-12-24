@@ -18,7 +18,7 @@ function cardReading(control:CardControl,status?:HomeCardStatus|null):CardReadin
  const field=status?.fields?.find(field=>field.id===control.fieldId&&field.visible&&!field.writable);
  if(field?.text && field.format?.unit?.trim()===unit.trim() && field.format.divisor==null &&
     valid(field.value)){
-  return {text:`${field.value.toFixed(1)}${unit}`,source:field.live||field.liveAt!=null?'上次读取':'云端记录'};
+  return {text:`${field.value.toFixed(1)}${unit}`,source:field.live||field.liveAt!=null?'上次读取':undefined};
  }
 }
 

@@ -203,7 +203,7 @@ describe('energyEntrance card presentation', () => {
   summary: { today, yesterday: null, month, switches: null, switchesMore: false, complete },
  });
 
- it('renders today, month and current power in one row and preserves zero values', () => {
+ it('renders today, month and current power to two decimals in one row and preserves zero values', () => {
   const panel = makePanel([
    { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: 0, value: 2 },
    { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 12.34 },
@@ -213,36 +213,44 @@ describe('energyEntrance card presentation', () => {
   expect(metricsOf(energyEntrance(makeReport(0.001, 1.057, true), panel, true, false))).toEqual({
    columns: '3',
    items: [
-    { value: '0.001', label: '今日用电(度)' },
-    { value: '1.057', label: '近一月用电(度)' },
-    { value: '2.0', label: '当前功率(W)' },
+    { value: '0.00', label: '今日用电(度)' },
+    { value: '1.06', label: '近一月用电(度)' },
+    { value: '2.00', label: '当前功率(W)' },
    ],
   });
   panel.services[0].properties[0].value = 0;
   expect(metricsOf(energyEntrance(makeReport(0, 0, true), panel, true, false))).toEqual({
    columns: '3',
    items: [
-    { value: '0.0', label: '今日用电(度)' },
-    { value: '0.0', label: '近一月用电(度)' },
-    { value: '0.0', label: '当前功率(W)' },
+    { value: '0.00', label: '今日用电(度)' },
+    { value: '0.00', label: '近一月用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
    ],
   });
  });
 
- it('omits missing metrics, incomplete month totals and extra electrical counters', () => {
+ it('omits missing metrics and extra counters while retaining partial valid monthly totals', () => {
   const panel = makePanel([
    { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: 0, value: 0 },
    { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 0 },
   ]);
   expect(metricsOf(energyEntrance(undefined, panel, true, false))).toEqual({
    columns: '1',
-   items: [{ value: '0.0', label: '当前功率(W)' }],
+   items: [{ value: '0.00', label: '当前功率(W)' }],
   });
-  expect(metricsOf(energyEntrance(makeReport(0.5, 9.9, false), panel, true, false))).toEqual({
+  expect(metricsOf(energyEntrance(makeReport(0.5, 9.956, false), panel, true, false))).toEqual({
+   columns: '3',
+   items: [
+    { value: '0.50', label: '今日用电(度)' },
+    { value: '9.96', label: '近一月用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
+   ],
+  });
+  expect(metricsOf(energyEntrance(makeReport(0.5, null, false), panel, true, false))).toEqual({
    columns: '2',
    items: [
-    { value: '0.5', label: '今日用电(度)' },
-    { value: '0.0', label: '当前功率(W)' },
+    { value: '0.50', label: '今日用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
    ],
   });
  });

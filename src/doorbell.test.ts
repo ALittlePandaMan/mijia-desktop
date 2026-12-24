@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
-import {DoorbellState,filteredDoorbellEvents,type DoorbellCloudReport} from './doorbell';
+import {DoorbellState,doorbellBattery,filteredDoorbellEvents,type DoorbellCloudReport} from './doorbell';
+import type {DevicePanel} from './types';
 const context={homeId:'home',did:'doorbell',generation:1};
 const report=(date:string):DoorbellCloudReport=>({date,complete:true,retentionDays:3,availableFrom:null,playbackAvailable:false,reason:'',events:[{id:'a',time:1,kind:'逗留',type:'Pass:Stay',duration:null},{id:'b',time:2,kind:'按门铃',type:'Bell',duration:null}]});
 function deferred<T>(){let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};}
@@ -31,5 +32,11 @@ describe('doorbell cloud state',()=>{
  });
  it('supports combined pass/stay event types without losing either filter',()=>{
   const r=report('2026-01-01');expect(filteredDoorbellEvents(r,'Stay').map(e=>e.id)).toEqual(['a']);expect(filteredDoorbellEvents(r,'Pass').map(e=>e.id)).toEqual(['a']);expect(filteredDoorbellEvents(r,'Bell').map(e=>e.id)).toEqual(['b']);expect(filteredDoorbellEvents(r,'Default')).toHaveLength(2);
+ });
+ it('reads doorbell battery from either live or cloud-reported readings and rejects out-of-range values',()=>{
+  const panel=(prop:Record<string,unknown>):DevicePanel=>({did:'doorbell',model:'madv.cateye.dlowle',services:[{siid:3,name:'battery',description:'',actions:[],properties:[{siid:3,piid:1,name:'battery-level',description:'',format:'uint8',access:['read'],...prop}]}]});
+  expect(doorbellBattery(panel({code:0,value:76}))).toBe(76);
+  expect(doorbellBattery(panel({code:-704010000,lastReported:{value:64,updatedAt:1700000000,retrievedAt:1700000010}}))).toBe(64);
+  expect(doorbellBattery(panel({code:-704010000,lastReported:{value:101,updatedAt:1700000000,retrievedAt:1700000010}}))).toBeUndefined();
  });
 });

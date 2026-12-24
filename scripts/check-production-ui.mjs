@@ -269,9 +269,9 @@ try {
       return {...results,roomMoved:labels.length===2&&labels.every(el=>el.textContent.startsWith('主卧'))};
     } finally {view.dispose();root.remove();}
   })()`);
-  check('Energy card renders only today, month and power when available and omits missing or extra fields',
-    readings.meters.join('|')==='0.0' &&
-    readings.fullMeters.join('|')==='0.001:今日用电(度)|1.057:近一月用电(度)|0.0:当前功率(W)' &&
+  check('Energy card renders only today, month and power to two decimals and omits missing or extra fields',
+    readings.meters.join('|')==='0.00' &&
+    readings.fullMeters.join('|')==='0.00:今日用电(度)|1.06:近一月用电(度)|0.00:当前功率(W)' &&
     readings.hiddenWithoutMetrics);
   check('Both sensor curves distinguish carried hours and retain the measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');

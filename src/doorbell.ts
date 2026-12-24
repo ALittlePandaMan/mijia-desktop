@@ -4,7 +4,7 @@ import {cameraDate} from './camera-time';
 import {propertyReading} from './panel-layout';
 import {cloudDoorbellProfile} from './camera-profiles';
 export function isCloudDoorbell(model:string):boolean{return !!cloudDoorbellProfile(model);}
-export function doorbellBattery(panel:DevicePanel|undefined):number|undefined{const p=panel?.services.flatMap(s=>s.properties).find(p=>p.name==='battery-level'),r=p&&propertyReading(p);return r?.source==='live'&&typeof r.value==='number'&&r.value>=0&&r.value<=100?r.value:undefined;}
+export function doorbellBattery(panel:DevicePanel|undefined):number|undefined{const p=panel?.services.flatMap(s=>s.properties).find(p=>p.name==='battery-level'||p.name==='ble-battery-level'),r=p&&propertyReading(p);return (r?.source==='live'||r?.source==='reported')&&typeof r.value==='number'&&Number.isFinite(r.value)&&r.value>=0&&r.value<=100?r.value:undefined;}
 export interface DoorbellEvent{id:string;time:number;kind:string;type:string;duration:number|null;thumbnailAvailable?:boolean;playbackAvailable?:boolean}
 export interface DoorbellCloudReport{date:string;events:DoorbellEvent[];complete:boolean;retentionDays:number|null;availableFrom:number|null;playbackAvailable:boolean;reason:string}
 export type DoorbellFilter='Default'|'Bell'|'Stay'|'Pass';

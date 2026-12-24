@@ -3,6 +3,7 @@ import {capabilityCategory, motionFeedback, speedNames, type CapabilityKind} fro
 import {readingCorrection} from '../reading-units';
 import {deviceUnit} from '../device-labels';
 import {deviceReadingDisplay} from '../device-readings';
+import {isSensorCategory} from '../sensor-presentation';
 import {icon,type IconName} from '../icons';
 import {switchPolicy} from '../switch-mode';
 import type {Action,DevicePanel,Property,Service} from '../types';
@@ -76,7 +77,7 @@ export function standardControl(field:StandardField,env:ControlEnvironment):HTML
   if(!property.access.includes('read'))return;
   if(field.kind==='reading'||!property.access.includes('write')||propertyShapeReason(property)){
     node={name:'Status',props:{property,label,unit,serviceName:service,correction:readingCorrection(panel,property),
-      displayValue:deviceReadingDisplay(panel,property),showReportedSource:true}};
+      displayValue:deviceReadingDisplay(panel,property),showReportedSource:!isSensorCategory(category)}};
   }else if(field.kind==='power'||field.kind==='toggle'){
     const power=field.kind==='power'&&service!=='indicator-light';
     const prefix=field.primaryPower?'':label+' · ';

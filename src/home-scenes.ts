@@ -130,7 +130,7 @@ export function environmentLegend(reading:EnvironmentReading,metric:EnvironmentM
   if(live&&(failed||!latest||localHour(pointBucket(latest))<localHour(now/1000)))return {value,label:''};
   if(latest)return {value:latest.low,label:failed?'上次读取':''};
  }
- if(value!=null&&Number.isFinite(value))return {value,label:source==='reported'?'云端记录':source==='recent'?'上次读取':''};
+ if(value!=null&&Number.isFinite(value))return {value,label:source==='recent'?'上次读取':''};
 }
 export interface SceneTransport {
  usage:UsageRead;

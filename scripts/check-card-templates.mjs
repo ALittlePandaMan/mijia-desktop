@@ -369,8 +369,8 @@ try{
   const readings=()=>c.evaluate(`[...document.querySelectorAll('${sensor} .card-control[data-control-kind=reading]')].map(
     node=>[node.querySelector('.card-control-value').textContent,node.querySelector('.card-control-reading-source').textContent])`);
   let [temperature,humidity]=await readings();
-  check(`${surface} thermometer displays one decimal and omits the hourly timestamp`,
-    temperature[0]==='23.7℃'&&temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1].includes('云端记录'));
+  check(`${surface} thermometer displays one decimal and omits cloud-record labels`,
+    temperature[0]==='23.7℃'&&temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1]==='');
   const row=await box(`${sensor} .card-control-row`),track=await box(`${card('b')} .air-temperature-slider`);
   const bottom=async selector=>{const bounds=await box(selector);return bounds.y+bounds.height;};
   check(`${surface} thermometer readings have the same bottom inset as the large temperature track`,
@@ -378,8 +378,8 @@ try{
   await c.evaluate('templateFixture.sensorReading("live")');
   await until(c,`document.querySelector('${sensor} [data-control-id=temperature] .card-control-value').textContent==='-1.5℃'`);
   [temperature,humidity]=await readings();
-  check(`${surface} a live temperature replaces the historic reading while humidity keeps its own source`,
-    temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1].includes('云端记录'));
+  check(`${surface} a live temperature replaces the historic reading while humidity stays clean`,
+    temperature[1]===''&&humidity[0]==='54.0%'&&humidity[1]==='');
   await c.evaluate('templateFixture.sensorReading("missing")');
   await until(c,`document.querySelectorAll('${sensor} .card-control-value.reading-unavailable').length===2`);
   check(`${surface} unavailable channels display dashes and never submit a device command`,

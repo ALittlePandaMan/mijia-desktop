@@ -2,15 +2,14 @@ import type {DevicePanel,EnergyReport} from '../types';
 import {meterBindings,meterRows,meterValue,type MeterBinding} from '../energy';
 import {dateKey} from '../history';
 import {propertyReading} from '../panel-layout';
-import {reportedTime} from '../logic';
 import {element} from './dom';
 
 function knownNumber(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function metric(value: number, label: string, precision = 1): HTMLElement {
-  const text = value.toLocaleString('en-US',{useGrouping:false,minimumFractionDigits:precision,maximumFractionDigits:6});
+function metric(value: number, label: string): HTMLElement {
+  const text = value.toLocaleString('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:2});
   return element('div','energy-metric',
     element('strong','reading-summary-value',text),
     element('span','reading-summary-label',label));
@@ -19,9 +18,7 @@ function metric(value: number, label: string, precision = 1): HTMLElement {
 function read(binding: MeterBinding) {
   const p = binding.property;
   const reading = propertyReading(p);
-  const source = reading.source === 'reported' ? '云端记录 · '+reportedTime(p)
-    : reading.source === 'recent' ? '上次读取' : undefined;
-  return {value:meterValue(binding,reading.value),source,origin:reading.source};
+  return {value:meterValue(binding,reading.value),source:undefined,origin:reading.source};
 }
 
 export function powerReading(panel?: DevicePanel) {
@@ -33,12 +30,9 @@ function powerMetric(binding: MeterBinding): HTMLElement | null {
   const {property} = binding;
   const reading = read(binding);
   if (!knownNumber(reading.value)) return null;
-  const view = metric(reading.value,'当前功率(W)',1);
+  const view = metric(reading.value,'当前功率(W)');
   Object.assign(view.dataset,{control:'Status',siid:String(property.siid),piid:String(property.piid),
     propertyName:property.name,readingSource:reading.origin});
-  if (reading.source) {
-    view.append(element('span','reading-summary-label',reading.source));
-  }
   return view;
 }
 
@@ -49,7 +43,7 @@ export function energyEntrance(report:EnergyReport|undefined,panel:DevicePanel|u
   const metrics:HTMLElement[] = [];
   if (hasHistory && !readingsOnly && summary) {
     if (knownNumber(summary.today)) metrics.push(metric(summary.today,'今日用电(度)'));
-    if (summary.complete && knownNumber(summary.month)) metrics.push(metric(summary.month,'近一月用电(度)'));
+    if (knownNumber(summary.month)) metrics.push(metric(summary.month,'近一月用电(度)'));
   }
   const power = meterRows(panel).get('power');
   const powerView = power ? powerMetric(power) : null;

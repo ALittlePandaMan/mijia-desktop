@@ -3765,7 +3765,7 @@ export class App {
     }
     if(washer&&sensor)
       return this.withUiResourceMetadata(sharedDeviceViews.renderStatusReadingsPage.call(this.presenterHost(),washer,'sensor-readings',
-        sensorDetailReadings(sensor,this.panel).map(reading=>({...reading,showReportedSource:true})),()=>this.closePanel()));
+        sensorDetailReadings(sensor,this.panel),()=>this.closePanel()));
     const security=washer&&securityCategory(washer);
     if(washer&&security){
       const panel=washer.online&&!this.panelIsCached&&this.panel?.did===washer.did&&this.panel.model===washer.model&&!this.panel.unsupportedReason?this.panel:undefined;

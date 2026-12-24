@@ -421,14 +421,14 @@ async function homeSelection(checks){
  })()`);
  await open('outlet&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
- await until(c,"document.querySelector('.outlet-energy-card')?.textContent.includes('15.0')");
- await record('verified power is shown while unscaled consumption is omitted',`document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="6"] strong')?.textContent==='15.0'&&!document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="1"]')`);
+ await until(c,"document.querySelector('.outlet-energy-card')?.textContent.includes('15.00')");
+ await record('verified power is shown while unscaled consumption is omitted',`document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="6"] strong')?.textContent==='15.00'&&!document.querySelector('.outlet-energy-card [data-siid="5"][data-piid="1"]')`);
  await c.evaluate(`document.activeElement?.blur();setFixtureBackground(true);advanceFixtureTime(301000);
   window.fixtureWatts=20;holdDetailReads.add('outlet_energy');setFixtureBackground(false);`);
- await until(c,"releaseDetailReads.has('outlet_energy')&&document.querySelector('.outlet-energy-card')?.textContent.includes('20.0')",20);
+ await until(c,"releaseDetailReads.has('outlet_energy')&&document.querySelector('.outlet-energy-card')?.textContent.includes('20.00')",20);
  await c.evaluate(`window.outletDetail=document.querySelector('.device-stage');releaseDetailReads.get('outlet_energy')();releaseDetailReads.delete('outlet_energy');`);
- await until(c,"document.querySelector('.outlet-energy-card .energy-metric strong')?.textContent==='2.0'",20);
- await record('the delayed energy report only updates the outlet summary',`outletDetail.isConnected&&document.querySelector('.device-card-stack > .outlet-energy-card.device-control-unit')?.textContent.includes('20.0')`);
+ await until(c,"document.querySelector('.outlet-energy-card .energy-metric strong')?.textContent==='2.00'",20);
+ await record('the delayed energy report only updates the outlet summary',`outletDetail.isConnected&&document.querySelector('.device-card-stack > .outlet-energy-card.device-control-unit')?.textContent.includes('20.00')`);
  await c.evaluate(`(() => {
   document.activeElement?.blur();
   window.unchangedOutlet=document.querySelector('.device-stage .device-page');

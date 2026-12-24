@@ -66,7 +66,7 @@ describe('environment hourly display',()=>{
   expect(environmentLegend(reading,'temperature',now)).toEqual({value:19,label:''});
   expect(environmentLegend(reading,'humidity',now)).toBeUndefined();
   expect(environmentLegend({...reading,humidity:0},'humidity',now)).toEqual({value:0,label:''});
-  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'reported'}},'humidity',now)).toEqual({value:0,label:'云端记录'});
+  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'reported'}},'humidity',now)).toEqual({value:0,label:''});
   expect(environmentLegend({...reading,humidity:0,sources:{humidity:'recent'}},'humidity',now)).toEqual({value:0,label:'上次读取'});
   expect(environmentLegend({...reading,history:{...history,did:'other'}},'temperature',now)).toBeUndefined();
   expect(environmentLegend(reading,'temperature',now+86400000)).toBeUndefined();

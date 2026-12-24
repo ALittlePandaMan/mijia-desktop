@@ -48,8 +48,9 @@ export function securityReadings(category:Category,panel?:DevicePanel):{metric:M
     const {value}=propertyReading(p);
     return {metric,label,property:typeof value==='number'&&value>=0&&value<=100?p:undefined,showReportedSource:true};
    }
-   const p=property('battery','battery-level',percent)??property('ble-battery','ble-battery-level',percent)??property('intercom','battery-level',percent);
-   return {metric,label,property:valid(p)&&typeof p?.value==='number'&&p.value>=0&&p.value<=100?p:undefined};
+   const p=property('battery','battery-level',percent)??property('ble-battery','ble-battery-level',percent)??property('single-use-battery','battery-level',percent)??property('intercom','battery-level',percent);
+   const {value}=propertyReading(p);
+   return {metric,label,property:typeof value==='number'&&value>=0&&value<=100?p:undefined,showReportedSource:true};
   }
   if(metric==='door'){
    const states=(p:Property)=>!!p.valueList?.some(item=>/open|clos|lock|ajar|开|关|锁/.test((item.description+' '+(item.localizedDescription??'')).toLowerCase()));
@@ -60,19 +61,26 @@ export function securityReadings(category:Category,panel?:DevicePanel):{metric:M
     return {metric,label,property:caption?p:undefined,value:caption,showReportedSource:true};
    }
    const p=property('door','door-state')??property('door','status',states)??(category==='door'?property('settings','door-status',states):undefined);
-   return {metric,label,value:valueLabel(p)};
+   const {value}=propertyReading(p);
+   const caption=valueLabel(p,value);
+   return {metric,label,property:caption?p:undefined,value:caption,showReportedSource:true};
   }
   if(category==='tracker'){
    const ride=property('custom','ride-status',p=>p.format==='bool');
+   const rideVal=propertyReading(ride).value;
+   if(typeof rideVal==='boolean')return {metric,label,property:ride,value:rideVal?'有人乘坐':'无人乘坐',showReportedSource:true};
    const direct=property('tracker','status');
-   return {metric,label,value:valid(ride)&&typeof ride?.value==='boolean'?(ride.value?'有人乘坐':'无人乘坐'):valueLabel(direct)};
+   const caption=valueLabel(direct,propertyReading(direct).value);
+   return {metric,label,property:caption?direct:undefined,value:caption,showReportedSource:true};
   }
   const status=property('alertor','status');
+  const statusCaption=valueLabel(status,propertyReading(status).value);
+  if(statusCaption)return {metric,label,property:status,value:statusCaption,showReportedSource:true};
   const on=property('alertor','on',p=>p.format==='bool');
   const alarms=['over-voltage-alarm','under-voltage-alarm','over-current-alarm','leakage-alarm','live-line-ot-alarm','null-line-ot-alarm']
    .flatMap(name=>property('custom',name,p=>p.format==='bool')??[]);
   const alarming=alarms.some(p=>valid(p)&&p.value===true);
   const clear=alarms.length>0&&alarms.every(p=>valid(p)&&p.value===false);
-  return {metric,label,value:valueLabel(status)??(alarming?'报警中':clear?'正常':valid(on)&&typeof on?.value==='boolean'?(on.value?'已开启':'已关闭'):undefined)};
+  return {metric,label,value:alarming?'报警中':clear?'正常':valid(on)&&typeof on?.value==='boolean'?(on.value?'已开启':'已关闭'):undefined};
  });
 }

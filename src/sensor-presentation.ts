@@ -22,7 +22,6 @@ interface SensorReading {
  unit?:string;
  precision?:number;
  displayValue?:string;
- showReportedSource?:boolean;
 }
 
 export function sensorDetailCategory(device:Pick<Device,'model'|'specType'>, panel?:DevicePanel):SensorCategory|undefined {
@@ -91,6 +90,7 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
    ??missingReadingText;
  };
  const readings:SensorReading[]=[];
+ let missingStateSlot=false;
  if(category==='temperature-humidity-sensor'){
   for(const [metric,name,label,unit,precision] of [['temperature','temperature','温度','celsius',1],['humidity','relative-humidity','湿度','percentage',0]] as const){
    const binding=find([category,'environment'],metric==='humidity'?[name,'humidity']:[name],p=>numeric(p)&&!p.valueList?.length);
@@ -103,7 +103,8 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
   const names=stateNames[category]??[];
   const binding=find([category],names,enumOrFlag)
    ??(category==='submersion-sensor'?find(['rain-sensor'],['rain-status'],enumOrFlag):undefined);
-  readings.push({metric:'state',...binding,label:'当前状态',displayValue:format(binding)});
+  if(binding)readings.push({metric:'state',...binding,label:'当前状态',displayValue:format(binding)});
+  else missingStateSlot=true;
  }
  const illumination=find([category,'environment','illumination-sensor','illumination'],['illumination'],p=>(numeric(p)&&p.unit==='lux')||!!p.valueList?.length);
  if(illumination)readings.push({metric:'illumination',...illumination,label:'光照',unit:illumination.property.unit==='lux'?'lx':undefined,
@@ -117,6 +118,7 @@ export function sensorDetailReadings(category:SensorCategory,panel?:DevicePanel)
   if(percent&&!valid)readings.push({metric:'battery',label:'当前电量',unit:'%',displayValue:missingReadingText});
   else readings.push({metric:'battery',...battery,label:'当前电量',unit:percent?'%':undefined,displayValue:percent?undefined:format(battery)});
  }
+ if(missingStateSlot&&!readings.length)readings.push({metric:'state',label:'当前状态',displayValue:missingReadingText});
  return readings;
 }
 

@@ -263,7 +263,7 @@ pub(super) fn partition(panel: &DevicePanel, mut params: Vec<Value>) -> (Vec<Val
     (params, extra)
 }
 
-fn is_passive_sensor_category(spec_type: Option<&str>) -> bool {
+fn is_passive_display_category(spec_type: Option<&str>) -> bool {
     matches!(
         crate::capabilities::category(spec_type).as_deref(),
         Some(
@@ -281,6 +281,14 @@ fn is_passive_sensor_category(spec_type: Option<&str>) -> bool {
                 | "pressure-sensor"
                 | "air-monitor"
                 | "air-quality-monitor"
+                | "lock"
+                | "door"
+                | "safe-box"
+                | "alertor"
+                | "intercom"
+                | "tracker"
+                | "water-faucet"
+                | "shower"
         )
     )
 }
@@ -293,12 +301,84 @@ fn is_numeric_scalar_property(p: &Property) -> bool {
         )
 }
 
-fn passive_sensor_property(service: &str, p: &Property) -> bool {
+fn is_battery_display_property(service: &str, p: &Property) -> bool {
+    let numeric = is_numeric_scalar_property(p);
+    matches!(service, "battery" | "single-use-battery" | "battery-service" | "ble-battery")
+        && match p.name.as_str() {
+            "battery-level" | "ble-battery-level" => {
+                (numeric
+                    && (p.unit.as_deref() == Some("percentage")
+                        || p.value_range.as_deref().is_some_and(|r| {
+                            r.len() == 3 && r[0] == 0.0 && r[1] == 100.0 && r[2] > 0.0
+                        })))
+                    || p.value_list.is_some()
+            }
+            "battery-state" => p.value_list.is_some(),
+            _ => false,
+        }
+}
+
+fn passive_display_property(panel: &DevicePanel, category: &str, service: &str, p: &Property) -> bool {
     if p.unsupported_reason.is_some()
         || !p.access.iter().any(|a| a == "read")
         || p.access.iter().any(|a| a == "write")
     {
         return false;
+    }
+    if panel.model == "xiaomi.lock.s20pro"
+        && panel.spec_type.as_deref()
+            == Some("urn:miot-spec-v2:device:lock:0000A038:xiaomi-s20pro:2")
+    {
+        return matches!(
+            ((p.siid, p.piid), service, p.name.as_str()),
+            ((3, 1021), "door", "door-state") | ((4, 1003), "battery", "battery-level")
+        );
+    }
+    match category {
+        "outlet" => {
+            return crate::energy::meter::display(panel, p)
+                .flatten()
+                .is_some_and(|c| c.unit == "W");
+        }
+        "doorbell" | "video-doorbell" => return is_battery_display_property(service, p),
+        "water-faucet" => {
+            return is_battery_display_property(service, p)
+                || (service == "water-faucet"
+                    && p.name == "temperature"
+                    && is_numeric_scalar_property(p)
+                    && matches!(p.unit.as_deref(), Some("celsius" | "fahrenheit" | "kelvin")));
+        }
+        "shower" => {
+            return is_battery_display_property(service, p)
+                || (service == "shower"
+                    && p.name == "water-temperature"
+                    && is_numeric_scalar_property(p)
+                    && matches!(p.unit.as_deref(), Some("celsius" | "fahrenheit" | "kelvin")));
+        }
+        "lock" | "door" | "safe-box" | "alertor" | "intercom" | "tracker" => {
+            if is_battery_display_property(service, p) {
+                return true;
+            }
+            if service == "intercom" && p.name == "battery-level" {
+                return is_numeric_scalar_property(p)
+                    && (p.unit.as_deref() == Some("percentage")
+                        || p.value_range.as_deref().is_some_and(|r| {
+                            r.len() == 3 && r[0] == 0.0 && r[1] == 100.0 && r[2] > 0.0
+                        }));
+            }
+            return match (service, p.name.as_str()) {
+                ("door", "door-state" | "status") | ("settings", "door-status") => {
+                    p.value_list.is_some()
+                }
+                ("alertor" | "tracker", "status") => p.value_list.is_some(),
+                ("custom", "ride-status") if category == "tracker" => p.format == "bool",
+                _ => false,
+            };
+        }
+        _ => {}
+    }
+    if is_battery_display_property(service, p) {
+        return true;
     }
     let allowed_service = matches!(
         service,
@@ -318,10 +398,6 @@ fn passive_sensor_property(service: &str, p: &Property) -> bool {
             | "pressure-sensor"
             | "air-monitor"
             | "air-quality-monitor"
-            | "battery"
-            | "single-use-battery"
-            | "battery-service"
-            | "ble-battery"
     );
     if !allowed_service {
         return false;
@@ -332,15 +408,6 @@ fn passive_sensor_property(service: &str, p: &Property) -> bool {
         "temperature" => numeric && matches!(p.unit.as_deref(), Some("celsius" | "fahrenheit")),
         "relative-humidity" | "humidity" => numeric && p.unit.as_deref() == Some("percentage"),
         "illumination" => (numeric && p.unit.as_deref() == Some("lux")) || p.value_list.is_some(),
-        "battery-level" | "ble-battery-level" => {
-            (numeric
-                && (p.unit.as_deref() == Some("percentage")
-                    || p.value_range.as_deref().is_some_and(|r| {
-                        r.len() == 3 && r[0] == 0.0 && r[1] == 100.0 && r[2] > 0.0
-                    })))
-                || p.value_list.is_some()
-        }
-        "battery-state" => p.value_list.is_some(),
         "occupancy-status"
         | "contact-state"
         | "motion-state"
@@ -355,8 +422,14 @@ fn passive_sensor_property(service: &str, p: &Property) -> bool {
         | "pm2.5-density"
         | "pm10-density"
         | "co2-density"
+        | "tvoc-density"
+        | "hcho-density"
+        | "air-quality-index"
+        | "uv-index"
         | "air-quality"
-        | "atmospheric-pressure" => (numeric && p.unit.is_some()) || p.value_list.is_some(),
+        | "atmospheric-pressure" => {
+            (numeric && (p.unit.is_some() || p.value_range.is_some())) || p.value_list.is_some()
+        }
         _ => false,
     }
 }
@@ -377,7 +450,7 @@ fn owned_passive_sensor(panel: &DevicePanel, device: &crate::models::Device, own
             .is_none_or(|s| Some(s) == panel.spec_type.as_ref())
 }
 
-fn collect_passive_sensor_properties(panel: &DevicePanel, only_missing: bool) -> Vec<Value> {
+fn collect_passive_sensor_properties(panel: &DevicePanel, category: &str, only_missing: bool) -> Vec<Value> {
     let mut seen = std::collections::HashSet::new();
     let mut params = Vec::new();
     for service in &panel.services {
@@ -392,7 +465,7 @@ fn collect_passive_sensor_properties(panel: &DevicePanel, only_missing: bool) ->
             let Some((owner_service, bound)) = binding(panel, address) else {
                 continue;
             };
-            if passive_sensor_property(owner_service, bound) {
+            if passive_display_property(panel, category, owner_service, bound) {
                 params.push(serde_json::json!({
                     "did": panel.did, "siid": address.0, "piid": address.1
                 }));
@@ -451,21 +524,30 @@ pub(crate) fn passive_sensor_params(panel: &DevicePanel, device: &crate::models:
                 }))
         }).collect();
     }
-    if !is_passive_sensor_category(panel.spec_type.as_deref()) {
+    let Some(category) = crate::capabilities::category(panel.spec_type.as_deref()) else {
+        return vec![];
+    };
+    if !is_passive_display_category(panel.spec_type.as_deref()) {
         return vec![];
     }
-    collect_passive_sensor_properties(panel, false)
+    collect_passive_sensor_properties(panel, &category, false)
 }
 
-/// Owned non-BLE sensors (such as Zigbee or Mesh sleeping sensors) may also
-/// reject direct datasource=2 reads with -704010000 on read-only status fields.
+/// Owned non-BLE sleeping devices, locks, doorbells and outlet power meters
+/// may reject direct datasource=2 reads with -704010000 on read-only display fields.
 pub(crate) fn owned_sensor_cache_params(panel: &DevicePanel, device: &crate::models::Device, owner: &str) -> Vec<Value> {
-    if !owned_passive_sensor(panel, device, owner)
-        || !is_passive_sensor_category(panel.spec_type.as_deref())
-    {
+    if !owned_passive_sensor(panel, device, owner) {
         return vec![];
     }
-    collect_passive_sensor_properties(panel, true)
+    let Some(category) = crate::capabilities::category(panel.spec_type.as_deref()) else {
+        return vec![];
+    };
+    let allowed = is_passive_display_category(panel.spec_type.as_deref())
+        || matches!(category.as_str(), "doorbell" | "video-doorbell" | "outlet");
+    if !allowed {
+        return vec![];
+    }
+    collect_passive_sensor_properties(panel, &category, true)
 }
 
 pub(crate) fn passive_records(panel: &DevicePanel, params: &[Value], rows: &[Value]) -> Vec<Value> {
@@ -617,18 +699,83 @@ fn owned_non_ble_sensor_cache_covers_missing_status_only_and_handles_numeric_did
     device.shared_read_only = true;
     assert!(owned_sensor_cache_params(&panel, &device, "owner").is_empty());
 
-    // Non-sensor devices remain excluded from owned_sensor_cache_params.
+    // Non-sensor switch-only outlet remains excluded from owned_sensor_cache_params,
+    // while a validated read-only watt property on an owned outlet is included (never switch.on).
     let outlet: DevicePanel = serde_json::from_value(json!({
-        "did":"999","model":"cuco.plug.cp2","name":"插座",
-        "specType":"urn:miot-spec-v2:device:outlet:0000A002:cuco-cp2:2",
-        "services":[{"siid":2,"name":"switch","description":"","actions":[],"properties":[
-            {"siid":2,"piid":1,"name":"on","format":"bool","access":["read","write"],"description":"","code":-704010000}
-        ]}]
+        "did":"999","model":"xiaomi.plug.2pro","name":"小米智能插座",
+        "specType":"urn:miot-spec-v2:device:outlet:0000A002:xiaomi-2pro:1:0000D032",
+        "services":[
+            {"siid":2,"name":"switch","description":"","actions":[],"properties":[
+                {"siid":2,"piid":1,"name":"on","format":"bool","access":["read","write"],"description":"","code":-704010000}
+            ]},
+            {"siid":3,"name":"power-consumption","description":"","actions":[],"properties":[
+                {"siid":3,"piid":2,"name":"electric-power","format":"uint16","unit":"watt","valueRange":[0,2500,1],"access":["read","notify"],"description":"","code":-704010000}
+            ]}
+        ]
     })).unwrap();
     let outlet_device: crate::models::Device = serde_json::from_value(json!({
-        "did":"999","name":"插座","model":"cuco.plug.cp2","online":true,"roomId":"a","roomName":"客厅"
+        "did":"999","name":"小米智能插座","model":"xiaomi.plug.2pro","online":true,"roomId":"a","roomName":"客厅"
     })).unwrap();
-    assert!(owned_sensor_cache_params(&outlet, &outlet_device, "owner").is_empty());
+    let outlet_cache = owned_sensor_cache_params(&outlet, &outlet_device, "owner");
+    assert_eq!(outlet_cache.iter().filter_map(key).collect::<Vec<_>>(), vec![(3, 2)]);
+
+    // Owned BLE lock reads door-state and battery-level only; doorbell reads battery only.
+    let lock_raw: Value = serde_json::from_str(include_str!("../fixtures/catalog/lock--lumi.lock.mcn002.json")).unwrap();
+    let lock_dev: crate::models::Device = serde_json::from_value(json!({
+        "did":"blt.4.lock","name":"智能门锁","model":"lumi.lock.mcn002","online":true,"specType":lock_raw["type"],"roomId":"a","roomName":"玄关"
+    })).unwrap();
+    let lock_panel = spec::parse_panel(&lock_dev, &lock_raw).unwrap();
+    assert_eq!(
+        passive_sensor_params(&lock_panel, &lock_dev, "owner").iter().filter_map(key).collect::<Vec<_>>(),
+        vec![(3, 1021), (4, 1003)]
+    );
+
+    // Air monitor unitless PM2.5 / PM10 / AQI with valueRange are included; writable fields excluded.
+    let air_raw: Value = serde_json::from_str(include_str!("../fixtures/catalog/air-monitor--heiman.airmonitor.hs2ai.json")).unwrap();
+    let air_dev: crate::models::Device = serde_json::from_value(json!({
+        "did":"blt.4.air","name":"空气检测仪","model":"heiman.airmonitor.hs2ai","online":true,"specType":air_raw["type"],"roomId":"a","roomName":"卧室"
+    })).unwrap();
+    let air_panel = spec::parse_panel(&air_dev, &air_raw).unwrap();
+    let air_keys: Vec<_> = passive_sensor_params(&air_panel, &air_dev, "owner").iter().filter_map(key).collect();
+    assert!(air_keys.contains(&(3, 1))); // air-quality-index
+    assert!(air_keys.contains(&(3, 5))); // pm10-density (no unit)
+    assert!(air_keys.contains(&(3, 6))); // pm2.5-density (no unit)
+    assert!(air_keys.contains(&(3, 9))); // tvoc-density
+    assert!(!air_keys.contains(&(1, 3))); // writable on excluded
+}
+
+#[tokio::test]
+async fn outlet_reads_switch_and_power_individually_even_when_extra_settings_fail() {
+    use serde_json::json;
+    let panel: DevicePanel = serde_json::from_value(json!({
+        "did":"plug-1","model":"xiaomi.plug.2pro",
+        "specType":"urn:miot-spec-v2:device:outlet:0000A002:xiaomi-2pro:1:0000D032",
+        "services":[
+            {"siid":2,"name":"switch","description":"switch","actions":[],"properties":[
+                {"siid":2,"piid":1,"name":"on","format":"bool","description":"on","access":["read","write"]},
+                {"siid":2,"piid":2,"name":"default-power-on-state","format":"uint8","description":"def","access":["read","write"]}
+            ]},
+            {"siid":3,"name":"power-consumption","description":"power","actions":[],"properties":[
+                {"siid":3,"piid":2,"name":"electric-power","format":"uint16","unit":"watt","valueRange":[0,2500,1],"description":"power","access":["read","notify"]}
+            ]}
+        ]
+    })).unwrap();
+    let calls = std::cell::RefCell::new(Vec::new());
+    let rows = read_display(&panel, display_params(&panel), |batch| {
+        calls.borrow_mut().push(batch.iter().filter_map(key).collect::<Vec<_>>());
+        async move {
+            if batch.len() == 1 && batch[0]["siid"] == 2 && batch[0]["piid"] == 1 {
+                Ok(vec![json!({"did":"plug-1","siid":2,"piid":1,"code":0,"value":true})])
+            } else if batch.len() == 1 && batch[0]["siid"] == 3 && batch[0]["piid"] == 2 {
+                Ok(vec![json!({"did":"plug-1","siid":3,"piid":2,"code":0,"value":18})])
+            } else {
+                Err(AppError::protocol())
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(calls.borrow()[0], vec![(2, 1)]);
+    assert_eq!(calls.borrow()[1], vec![(3, 2)]);
+    assert!(rows.iter().any(|r| r["siid"] == 3 && r["piid"] == 2 && r["value"] == 18));
 }
 
 pub(crate) fn display_cache_params(panel: &DevicePanel) -> Vec<Value> {
@@ -703,8 +850,22 @@ where
 {
     let outlet = crate::capabilities::category(panel.spec_type.as_deref()).as_deref() == Some("outlet");
     let (core, extra) = if outlet {
-        params.into_iter().partition(|row| key(row).and_then(|k| binding(panel, k))
-            .is_some_and(|(service, p)| matches!(service, "switch" | "outlet") && p.name == "on" && p.format == "bool"))
+        let mut power_switches = Vec::new();
+        let mut watts = Vec::new();
+        let mut rest = Vec::new();
+        for row in params {
+            match key(&row).and_then(|k| binding(panel, k)) {
+                Some((service, p)) if matches!(service, "switch" | "outlet") && p.name == "on" && p.format == "bool" => {
+                    power_switches.push(row);
+                }
+                Some((_, p)) if crate::energy::meter::display(panel, p).flatten().is_some_and(|c| c.unit == "W") => {
+                    watts.push(row);
+                }
+                _ => rest.push(row),
+            }
+        }
+        power_switches.extend(watts);
+        (power_switches, rest)
     } else { partition(panel, params) };
     let mut rows = HashMap::new();
     let mut error = None;
