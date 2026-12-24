@@ -328,6 +328,20 @@ fn directory_retry_error(error: AppError) -> AppError {
     } else { error }
 }
 
+// Only called for an explicit MIoT authExpired response. The assistant
+// cannot renew overseas or legacy xiaomiio sessions.
+async fn expired_session_error(
+    region: &str,
+    sid: &str,
+    refresh: impl std::future::Future<Output = Result<()>>,
+) -> AppError {
+    if region != "cn" || sid != "mijia" {
+        return AppError::auth();
+    }
+    // A new SID invalidates the original request. Never replay a write.
+    refresh.await.err().unwrap_or_else(AppError::stale)
+}
+
 fn requires_reauthentication(error: &AppError) -> bool {
     matches!(error.kind.as_str(), "authExpired" | "loginVerification" |
         "assistantSsoVerificationRequired" | "assistantAccountMismatch")
@@ -781,11 +795,11 @@ impl AppState {
                 inner.authenticated() && inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud))
             };
             if !current{return Err(AppError::stale());}
-            let refresh_error = match Box::pin(self.refresh_mijia_for(cloud)).await {
-                // Subsequent input uses the refreshed SID, with no replay.
-                Ok(()) => return Err(AppError::stale()),
-                Err(error) => error,
-            };
+            let refresh_error = expired_session_error(
+                &cloud.credentials.region,
+                &cloud.credentials.service_id,
+                Box::pin(self.refresh_mijia_for(cloud)),
+            ).await;
             let mut inner = self.session_state().lock().await;
             if !inner.authenticated() || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud)) {
                 return Err(AppError::stale());
@@ -4379,6 +4393,25 @@ mod tests {
         assert!(!inner.panels.contains_key(&second.did));
         assert_eq!(inner.property_versions.len(), 1);
     }
+    #[tokio::test]
+    async fn expired_session_refresh_is_limited_to_supported_mijia_credentials() {
+        for (region, sid) in [("de", "xiaomiio"), ("cn", "xiaomiio"), ("us", "mijia")] {
+            let error = expired_session_error(region, sid, async { panic!("unsupported SID") }).await;
+            assert_eq!(error.kind, "authExpired");
+            assert!(requires_reauthentication(&error));
+        }
+        for kind in ["network", "credentialStore", "assistantRegionUnsupported"] {
+            let error = expired_session_error("cn", "mijia", async {
+                Err(AppError::new(kind, "", false))
+            }).await;
+            assert_eq!(error.kind, kind);
+            assert!(!requires_reauthentication(&error));
+        }
+        let replaced = expired_session_error("cn", "mijia", async { Ok(()) }).await;
+        assert_eq!(replaced.kind, AppError::stale().kind);
+        assert!(!requires_reauthentication(&replaced));
+    }
+
     #[tokio::test]
     async fn directory_retry_is_bound_to_the_same_login_and_home() {
         for kind in ["accountSsoStore", "credentialStore", "sessionExchange", "network", "rateLimited"] {
