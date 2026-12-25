@@ -12,7 +12,7 @@ Windows Authenticode 商业代码签名尚未配置。应用内更新使用独�
 
 提供 x64 和 ARM64 包，尚未完成真机验收。请在目标系统安装 Tauri 2 的构建依赖、仓库指定的 Node.js 和 Rust，运行 `npm ci`。
 
-- Linux x64 需要 WebKitGTK 4.1、Secret Service、DEB 和 RPM 打包工具。运行 `npm run tauri -- build --ci --target x86_64-unknown-linux-gnu -- --locked`，再运行 `node scripts/package-artifacts.mjs linux-x64`。如需额外收集 AppImage，请在同一次构建中指定 `--bundles deb,rpm,appimage`，收集时设置 `MIJIA_INCLUDE_APPIMAGE=1`。
+- Linux x64 和 ARM64 发布包在 Ubuntu 22.04 基线构建，要求系统 glibc ≥ 2.35（如 Ubuntu 22.04+、Debian 12+、Deepin 25），并需要 WebKitGTK 4.1 与 Secret Service。本地构建需安装 DEB 和 RPM 打包工具，运行 `npm run tauri -- build --ci --target x86_64-unknown-linux-gnu -- --locked`，再运行 `node scripts/package-artifacts.mjs linux-x64`。如需额外收集 AppImage，请在同一次构建中指定 `--bundles deb,rpm,appimage`，收集时设置 `MIJIA_INCLUDE_APPIMAGE=1`。
 - 在 Intel 或 Apple Silicon Mac 上用原生终端运行 `bash scripts/build-macos.sh`，生成应用和 DMG。构建沿用本地签名配置，未做公证。
 
 Linux 和 macOS 需手动更新，不含桌面卡片、Windows 原生通知、Windows 硬件代理及 FFmpeg 软解回退。部分 H.265 或非常规摄像机流可能无法播放。
