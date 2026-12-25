@@ -246,6 +246,22 @@ describe('energyEntrance card presentation', () => {
    columns: '3',
    items: [
     { value: '0.50', label: '今日用电(度)' },
+    { value: '9.96', label: '近一月用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
+   ],
+  });
+  expect(metricsOf(energyEntrance(makeReport(null, 9.956, false), panel, true, false))).toEqual({
+   columns: '3',
+   items: [
+    { value: '—', label: '今日用电(度)' },
+    { value: '9.96', label: '近一月用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
+   ],
+  });
+  expect(metricsOf(energyEntrance(makeReport(0.5, null, false), panel, true, false))).toEqual({
+   columns: '3',
+   items: [
+    { value: '0.50', label: '今日用电(度)' },
     { value: '—', label: '近一月用电(度)' },
     { value: '0.00', label: '当前功率(W)' },
    ],

@@ -3785,8 +3785,9 @@ export class App {
       const data=await this.transport.outletEnergy(context,selection);if(!current())return;
       if(data.did!==context.did||data.model!==this.currentDevice()?.model||data.selection.period!==selection.period||data.selection.date!==selection.date)throw Error('统计记录与当前设备或周期不匹配，请重试。');
       const previous=this.energyData;
-      changed||=!!this.energyError||!previous||JSON.stringify({...previous,fetchedAt:0})!==JSON.stringify({...data,fetchedAt:0});
-      this.energyData=data;this.energyError=undefined;
+      const reportError=!automatic&&data.error&&data.summary.today===null&&data.summary.month===null?data.error:undefined;
+      changed||=!!this.energyError!==!!reportError||this.energyError?.message!==reportError?.message||!previous||JSON.stringify({...previous,fetchedAt:0})!==JSON.stringify({...data,fetchedAt:0});
+      this.energyData=data;this.energyError=reportError;
     }catch(error){if(!current())return;const failure=normalizeError(error);this.handleSessionError(failure);if(!automatic)this.energyError=failure;}
     finally{
       if(current()){

@@ -53,7 +53,7 @@ export function energyEntrance(report:EnergyReport|undefined,panel:DevicePanel|u
   if (hasHistory && !readingsOnly) {
     metrics.push(
       metric(summary?.today,'今日用电(度)'),
-      metric(summary?.complete ? summary.month : null,'近一月用电(度)'),
+      metric(summary?.month,'近一月用电(度)'),
     );
   }
   const power = meterRows(panel).get('power');

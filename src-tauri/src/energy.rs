@@ -237,6 +237,17 @@ fn complete_total(points: &[EnergyPoint], valid: bool, limit: u32) -> Option<f64
     total.is_finite().then_some(total)
 }
 
+fn monthly_total(points: &[EnergyPoint], valid: bool) -> Option<f64> {
+    if !valid || points.is_empty() { return None; }
+    let total: f64 = points.iter().map(|p| p.value).sum();
+    total.is_finite().then_some(total)
+}
+
+fn capped_request_end(start: u64, end: u64, now_secs: u64) -> u64 {
+    end.min(now_secs.saturating_add(60))
+        .max(start.saturating_add(1))
+}
+
 fn summary_window<T: TimeZone>(now: &DateTime<T>) -> Result<Window> {
     let date = now.date_naive().checked_sub_days(Days::new(29)).ok_or_else(AppError::protocol)?;
     let at = |date: NaiveDate, hour, minute, second| {
@@ -257,8 +268,9 @@ async fn load_climate_month(
         .ok_or_else(|| AppError::invalid("此设备的月用电统计尚未核实。"))?;
     let range = window(&selection, &Local::now())?;
     let key = statistics_key(device, counter);
+    let request_end = capped_request_end(range.start, range.end, epoch_secs());
     let rows = Box::pin(cloud.statistics(
-        device, &key, "stat_month_v3", range.start, range.end, range.limit,
+        device, &key, "stat_month_v3", range.start, request_end, range.limit,
     )).await?;
     let (points, valid) = points(&rows, &range, 1.0);
     if !valid || points.len() > 1 {
@@ -373,6 +385,11 @@ pub async fn load(
         }
         Ok(None)
     };
+    let now_secs = epoch_secs();
+    let range_request_end = capped_request_end(range.start, range.end, now_secs);
+    let summary_request_end = capped_request_end(summary_range.start, summary_range.end, now_secs);
+    let reuse_daily_for_chart =
+        !range.monthly && range.start >= summary_range.start && range.end <= summary_range.end;
     let (daily, chart, counts) = tokio::join!(
         async {
             if legacy {
@@ -381,7 +398,7 @@ pub async fn load(
                         device,
                         false,
                         summary_range.start,
-                        summary_range.end.saturating_add(86400),
+                        summary_request_end.saturating_add(86400),
                         summary_range.limit,
                     )
                     .await
@@ -392,23 +409,27 @@ pub async fn load(
                         &key,
                         "stat_day_v3",
                         summary_range.start,
-                        summary_range.end,
+                        summary_request_end,
                         summary_range.limit,
                     )
                     .await
             }
         },
         async {
+            if reuse_daily_for_chart {
+                return Ok(None);
+            }
             if legacy {
                 cloud
                     .acpartner_statistics(
                         device,
                         range.monthly,
                         range.start,
-                        range.end.saturating_add(86400),
+                        range_request_end.saturating_add(86400),
                         range.limit,
                     )
                     .await
+                    .map(Some)
             } else {
                 cloud
                     .statistics(
@@ -420,27 +441,47 @@ pub async fn load(
                             "stat_day_v3"
                         },
                         range.start,
-                        range.end,
+                        range_request_end,
                         range.limit,
                     )
                     .await
+                    .map(Some)
             }
         },
         counts
     );
-    if let Some(error) = [&daily, &chart]
-        .iter()
-        .find_map(|r| r.as_ref().err().filter(|e| e.kind == "authExpired"))
+    if let Some(error) = daily
+        .as_ref()
+        .err()
+        .filter(|e| e.kind == "authExpired")
+        .or_else(|| chart.as_ref().err().filter(|e| e.kind == "authExpired"))
         .or_else(|| counts.as_ref().err().filter(|e| e.kind == "authExpired"))
     {
         return Err(error.clone());
     }
-    let (chart_points, complete, error) = match chart {
-        Ok(rows) => {
+    let (chart_points, complete, mut error) = match chart {
+        Ok(Some(rows)) => {
             let (p, c) = points(&rows, &range, scale);
             let complete = c && p.len() == range.limit as usize;
             (p, complete, None)
         }
+        Ok(None) => match &daily {
+            Ok(rows) => {
+                let subset: Vec<Value> = rows
+                    .iter()
+                    .filter(|r| {
+                        r["time"]
+                            .as_u64()
+                            .is_none_or(|t| t >= range.start && t <= range.end)
+                    })
+                    .cloned()
+                    .collect();
+                let (p, c) = points(&subset, &range, scale);
+                let complete = c && p.len() == range.limit as usize;
+                (p, complete, None)
+            }
+            Err(err) => (Vec::new(), false, Some(err.clone())),
+        },
         Err(error) => (Vec::new(), false, Some(error)),
     };
     let mut warnings = Vec::new();
@@ -452,22 +493,29 @@ pub async fn load(
         switches_more: false,
         complete: false,
     };
-    if let Ok(rows) = daily {
-        let (data, valid) = points(&rows, &summary_range, scale);
-        let value = |date: NaiveDate| {
-            data.iter()
-                .find(|point| {
-                    Local
-                        .timestamp_opt(point.time as i64, 0)
-                        .single()
-                        .is_some_and(|time| time.date_naive() == date)
-                })
-                .map(|point| point.value)
-        };
-        summary.today = value(now.date_naive());
-        summary.yesterday = value(now.date_naive() - Days::new(1));
-        summary.month = complete_total(&data, valid, summary_range.limit);
-        summary.complete = summary.month.is_some();
+    match daily {
+        Ok(rows) => {
+            let (data, valid) = points(&rows, &summary_range, scale);
+            let value = |date: NaiveDate| {
+                data.iter()
+                    .find(|point| {
+                        Local
+                            .timestamp_opt(point.time as i64, 0)
+                            .single()
+                            .is_some_and(|time| time.date_naive() == date)
+                    })
+                    .map(|point| point.value)
+            };
+            summary.today = value(now.date_naive());
+            summary.yesterday = value(now.date_naive() - Days::new(1));
+            summary.month = monthly_total(&data, valid);
+            summary.complete = complete_total(&data, valid, summary_range.limit).is_some();
+        }
+        Err(err) => {
+            if error.is_none() {
+                error = Some(err);
+            }
+        }
     }
     if let (Ok(Some(rows)), Some(key)) = (counts, on_key) {
         if let Some((count, more)) =
@@ -736,6 +784,14 @@ mod tests {
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].value, 2.);
         assert_eq!(complete_total(&data, valid, range.limit), None);
+        assert_eq!(monthly_total(&data, valid), None);
+        let (partial, ok) = points(&[json!({"time":100,"value":"[1.25]"})], &range, 1.);
+        assert_eq!(complete_total(&partial, ok, range.limit), None);
+        assert_eq!(monthly_total(&partial, ok), Some(1.25));
+        assert_eq!(monthly_total(&[], true), None);
+        assert_eq!(capped_request_end(100, 86_500, 500), 560);
+        assert_eq!(capped_request_end(100, 86_500, 100_000), 86_500);
+        assert_eq!(capped_request_end(500, 86_500, 100), 501);
         for (year, month, day) in [(2026,2,28),(2026,10,31),(2024,2,29)] {
             let at = now().timezone().with_ymd_and_hms(year,month,day,12,0,0).unwrap();
             let summary = summary_window(&at).unwrap();
