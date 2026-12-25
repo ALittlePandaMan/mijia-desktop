@@ -44,11 +44,11 @@ jobs:
             target: aarch64-pc-windows-msvc
             bundles: nsis
             arch: arm64
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             platform: linux-x64
             target: x86_64-unknown-linux-gnu
             bundles: deb,rpm
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-22.04-arm
             platform: linux-arm64
             target: aarch64-unknown-linux-gnu
             bundles: deb,rpm
@@ -128,6 +128,17 @@ jobs:
             extra=(--config src-tauri/tauri.windows-x64.conf.json)
           fi
           npm run tauri -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${extra[@]}" -- --locked
+      - name: Verify Linux glibc baseline
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          binary="src-tauri/target/${{ matrix.target }}/release/mijia-desktop"
+          highest="$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)"
+          echo "Highest required GLIBC version: $highest"
+          if [[ "$(printf 'GLIBC_2.35\n%s\n' "$highest" | sort -Vu | tail -n 1)" != 'GLIBC_2.35' ]]; then
+            echo "Linux release binary requires $highest; expected <= GLIBC_2.35." >&2
+            exit 1
+          fi
       - name: Check the bundled Windows hardware broker
         if: runner.os == 'Windows'
         shell: pwsh
