@@ -329,21 +329,30 @@ impl MetadataCache {
             return Err(error.clone());
         }
         let fetched: Result<Entry> = {
-            let mut last = self.fetch_from(&self.inner.base, &key).await;
-            if last.is_err() {
-                for mirror in &self.inner.mirrors {
-                    match self.fetch_from(mirror, &key).await {
-                        Ok(entry) => {
-                            last = Ok(entry);
-                            break;
+            match self.fetch_from(&self.inner.base, &key).await {
+                Ok(entry) => Ok(entry),
+                Err(primary_err) => {
+                    let mut best_err = primary_err;
+                    let mut recovered = None;
+                    for mirror in &self.inner.mirrors {
+                        match self.fetch_from(mirror, &key).await {
+                            Ok(entry) => {
+                                recovered = Some(entry);
+                                break;
+                            }
+                            Err(err) => {
+                                if !matches!(best_err.kind.as_str(), "network" | "specUnavailable") {
+                                    best_err = err;
+                                }
+                            }
                         }
-                        Err(err) => {
-                            last = Err(err);
-                        }
+                    }
+                    match recovered {
+                        Some(entry) => Ok(entry),
+                        None => Err(best_err),
                     }
                 }
             }
-            last
         };
         let entry = match fetched {
             Ok(entry) => {
@@ -673,6 +682,40 @@ mod tests {
         )
         .unwrap();
         assert!(offline_cache.cached(&key).await.is_none());
-        assert_eq!(*offline_cache.get(key).await.unwrap(), expected);
+        assert_eq!(*offline_cache.get(key.clone()).await.unwrap(), expected);
+
+        // A mirror returning malformed content (protocol error) must not mask a
+        // primary network failure and break expired disk fallback.
+        let bad_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bad_addr = bad_listener.local_addr().unwrap();
+        let bad_server = std::thread::spawn(move || {
+            let (mut socket, _) = bad_listener.accept().unwrap();
+            let mut buffer = [0; 2048];
+            let _ = socket.read(&mut buffer);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot-json!"
+            )
+            .unwrap();
+        });
+        let mirror_dir = directory();
+        let mirror_cache = MetadataCache::configured_with_mirrors(
+            "http://127.0.0.1:1/".into(),
+            vec![format!("http://{bad_addr}/")],
+            Some(mirror_dir),
+        )
+        .unwrap();
+        write_disk(
+            mirror_cache.path(&key).unwrap(),
+            &Envelope {
+                version: 1,
+                key: key.identity(),
+                fetched_at: epoch_secs() - 120 * DAY,
+                value: expected.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(*mirror_cache.get(key).await.unwrap(), expected);
+        bad_server.join().unwrap();
     }
 }

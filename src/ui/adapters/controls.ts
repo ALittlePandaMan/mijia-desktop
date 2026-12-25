@@ -6,14 +6,14 @@ import type {ControlHeadingAction} from '../../ui-kit/controls/control-heading';
 import {inlineSwitch} from '../../ui-kit/controls/inline-switch';
 import {registerComponent} from '../../ui-kit/component-tree';
 import { bathModeIcon, icon, type IconName } from '../../icons';
-import { coercePropertyInput, formatDisplayNumber, missingReadingText, reportedTime } from '../../logic';
+import { coercePropertyInput, decimalPlacesFor, formatDisplayNumber, missingReadingText, reportedTime } from '../../logic';
 import { booleanValue, climateStepValue, controlReason, isReadableValue, numericValue, propertyReading } from '../../panel-layout';
 import type { CurtainOpening, Device, Json, Property } from '../../types';
 import { element } from '../dom';
 import { modeCard,mountModeCard } from '../mode-card';
 import { modeChoiceIcon } from '../mode-icons';
 import { powerCard,mountRoundPowerButton,type PowerState } from '../power-button';
-import {deviceChoiceLabel,deviceModeLabel,devicePropertyLabel,modePlaceholder,modeProperty} from '../../device-labels';
+import {deviceChoiceLabel,deviceModeLabel,devicePropertyLabel,deviceUnit,modePlaceholder,modeProperty} from '../../device-labels';
 import {capabilityCategory,validChoices,validRange} from '../../device-capabilities';
 import {sensorStatusLabel} from '../../sensor-status';
 import {brightnessSurface,curtainSliderSurface,setRangeReadout,temperatureSurface,type BrightnessTone} from '../adjustment-surfaces';
@@ -147,7 +147,12 @@ function sliderBinding(props:SliderProps,env:ControlEnvironment) {
       const [min,max]=property.valueRange;
       return brightnessPercent(position,min,max)+'%';
     }
-    if(!discrete)return formatDisplayNumber(position)+(['%','℃','°','档'].includes(props.unit??'')?'':props.unit?' ':'')+(props.unit??'');
+    if(!discrete){
+      const decimals=decimalPlacesFor(props.unit??(property?.unit?deviceUnit(property.unit):undefined),property?.valueRange?.[2]);
+      const formatted=formatDisplayNumber(position,decimals);
+      if(formatted===missingReadingText)return missingReadingText;
+      return formatted+(['%','℃','°','档'].includes(props.unit??'')?'':props.unit?' ':'')+(props.unit??'');
+    }
     const item=choices[position]?.choice;
     return item?deviceChoiceLabel(props.choiceLabel?.(item.description,item)??item.localizedDescription??item.description,'档位'+(position+1)):'';
   };
@@ -374,7 +379,8 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
         !validReading(property,raw.value));
       const reading = invalid ? {value:undefined,source:'missing' as const} : {value:shown,source:raw.source};
       let value = missingReadingText;
-      if (typeof reading.value === 'number' && Number.isFinite(reading.value)) value = precision == null ? formatDisplayNumber(reading.value) : reading.value.toFixed(precision);
+      const decimals = decimalPlacesFor(unit ?? (property?.unit ? deviceUnit(property.unit) : undefined), property?.valueRange?.[2]);
+      if (typeof reading.value === 'number' && Number.isFinite(reading.value)) value = precision == null ? formatDisplayNumber(reading.value, decimals) : reading.value.toFixed(precision);
       else if (typeof reading.value === 'boolean') value = reading.value ? '开启' : '关闭';
       else if (typeof reading.value === 'string') value = reading.value.trim() || missingReadingText;
       if(property&&reading.source!=='missing'){

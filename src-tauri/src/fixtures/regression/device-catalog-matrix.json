@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-25T05:50:05.188Z",
+  "generatedAt": "2026-12-25T10:37:12.046Z",
   "passed": true,
   "verificationScope": "Public real model structure and daily capability binding only; no physical device claims.",
-  "policySha256": "bace46df6ebf197693201a13fe527ca2a44fd474cc2c4e0b11fae87e01a72ee9",
+  "policySha256": "37c684bc495f9061a4efb9176088f4220fb81d2ba42206d2f84a797dc3024bf4",
   "resolverSha256": "7ff897e385ca48e1e117708730d0781578359e124016a13aae4052882c09c4d6",
   "models": 303,
   "categories": [
@@ -14551,7 +14551,7 @@
         "category": "remote-control",
         "profile": "none",
         "family": "switch",
-        "readOnly": false,
+        "readOnly": true,
         "properties": [],
         "actions": [],
         "privateFeatures": [
@@ -14577,7 +14577,7 @@
         "category": "remote-control",
         "profile": "none",
         "family": "switch",
-        "readOnly": false,
+        "readOnly": true,
         "properties": [],
         "actions": [],
         "privateFeatures": [],

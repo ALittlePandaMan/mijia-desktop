@@ -203,11 +203,11 @@ pub(crate) fn auxiliary_heat(panel: &DevicePanel) -> Option<&Property> {
 
 fn high_risk_category(category: Option<&str>) -> bool {
     category.is_some_and(|cat| {
-        cat == "safe-box"
+        matches!(cat, "safe-box" | "phone")
             || cat.split('-').any(|part| {
                 matches!(
                     part,
-                    "lock" | "door" | "garage" | "gas" | "alarm" | "stove" | "car" | "phone"
+                    "lock" | "door" | "garage" | "gas" | "alarm" | "stove" | "car"
                 )
             })
     })
@@ -967,5 +967,19 @@ mod expansion_tests {
         assert!(!property_write_allowed(&cam_extra, 2, 1));
         let cam_on = make_panel("urn:miot-spec-v2:device:camera:0000A01C:test:1", "camera-control", "on");
         assert!(property_write_allowed(&cam_on, 2, 1));
+        let holder = make_panel(
+            "urn:miot-spec-v2:device:phone-holder:0000A000:test:1",
+            "phone-holder",
+            "charge-switch",
+        );
+        assert!(property_write_allowed(&holder, 2, 1));
+        assert!(action_write_allowed(&holder, 2, 1));
+        let remote = make_panel(
+            "urn:miot-spec-v2:device:remote-control:0000A021:test:1",
+            "switch-sensor",
+            "mode",
+        );
+        assert!(!property_write_allowed(&remote, 2, 1));
+        assert!(!action_write_allowed(&remote, 2, 1));
     }
 }

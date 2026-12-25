@@ -91,15 +91,15 @@ export function dailyActionLabel(category:string|undefined,service:Service,actio
 /** Generic details retain transport shortcuts. Device commands use their dedicated controls. */
 export function desktopActionShortcut(service:Service,action:Action):boolean {
   return !action.in.length&&!action.unsupportedReason&&(service.name==='play-control'&&['play','pause','next','previous'].includes(action.name)
-    ||['television','projector'].includes(service.name)&&action.name==='turn-off');
+    ||['television','projector','split-tv'].includes(service.name)&&action.name==='turn-off');
 }
 
-const genericHighRiskCategory=/(?:^|-)(?:lock|door|garage|gas|alarm|stove|car|phone|safe-box)(?:-|$)/;
+const genericHighRiskCategory=/^(?:phone|safe-box)$|(?:^|-)(?:lock|door|garage|gas|alarm|stove|car|safe-box)(?:-|$)/;
 const genericReadOnlyHealth=new Set(['sphygmomanometer','thermometer','scale','sleep-monitor','analyzer','watch','bracelet','kitchen-scale']);
 const genericExcludedServicePrefix=['ir-','p2p-','camera-ipc-'];
 const genericSensitiveProperty=/(?:^|-)(?:mac|ip|ip-address|ssid|wifi|wlan|password|passwd|token|secret|cookie|signature|credential|imei|iccid|sim\d*|uid|did|user-id|account|phone|longitude|latitude|address|location|gps|ota|upgrade|firmware|serial-no|serial-number|debug|log|reset|reboot|factory|unbind|format|calibrate|key-id|encrypt|ble-wifi|dhcp|dns|subnet|gateway-ip|ppp-username|qrcode|stream-address|webrtc|map-ids|map-3d|map-room|map-object|backup-map|voice-url|voice-mdfive|request|response|cmd|common-params|raw-data|anti-lock|child-lock-pwd)(?:-|$)/i;
 const genericBlockedAction=/(?:^|-)(?:reset|reboot|restart|unbind|unpair|delete|remove|format|calibrate|upgrade|ota|factory|debug|log|upload|sync|pair|bind|add-user|del-user|unlock|open-door|lock|ble-awake|wake-up|post|emit-virtual|enter-remote|exit-remote|learn|start-p2p|stop-stream)(?:-|$)/i;
-const genericReadOnlyModels=new Set(['njcuk.enstor.ap01','fiser.valve.bhq2p','giot.switch.v8icm']);
+const genericReadOnlyModels=new Set(['njcuk.enstor.ap01','fiser.valve.bhq2p','giot.switch.v6oodm']);
 
 function isGenericExcludedService(name:string):boolean {
   return name==='device-information'||rules.excludedServices.includes(name)||

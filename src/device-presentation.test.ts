@@ -22,6 +22,10 @@ describe('Chinese daily presentation, separate from source values and control ID
  });
  it('preserves relevant readings and removes config/fault/duration details only from sensor presentation',()=>{
   expect(sensorReadingVisible('occupancy-sensor','battery','battery-level')).toBe(true);
+  expect(sensorReadingVisible('smoke-sensor','single-use-battery','battery-state')).toBe(true);
+  expect(sensorReadingVisible('air-monitor','air-monitor','air-quality-index')).toBe(true);
+  expect(sensorReadingVisible('air-monitor','air-monitor','hcho-density')).toBe(true);
+  expect(sensorReadingVisible('air-monitor','air-monitor','tvoc-density')).toBe(true);
   expect(sensorReadingVisible('gas-sensor','gas-sensor','status')).toBe(true);
   expect(sensorReadingVisible('gas-sensor','gas-sensor','gas-concentration')).toBe(true);
   expect(sensorReadingVisible('occupancy-sensor','occupancy-sensor','fault')).toBe(false);

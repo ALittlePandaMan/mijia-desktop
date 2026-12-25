@@ -1,3 +1,4 @@
+import {formatDisplayNumber} from './logic';
 import {validReading} from './reading-units';
 import {capabilityCategory} from './device-capabilities';
 import type {Device,DevicePanel,Property} from './types';
@@ -24,5 +25,5 @@ export function currentCleanerBattery(property:Property|undefined):number|undefi
  return property?.code===0&&validReading(property,value)?value:undefined;
 }
 export function cleanerBatteryCaption(value:unknown):string|undefined{
- return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100?`电量 ${value}%`:undefined;
+ return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=100?`电量 ${formatDisplayNumber(value)}%`:undefined;
 }

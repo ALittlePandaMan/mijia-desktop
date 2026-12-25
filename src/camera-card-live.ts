@@ -188,6 +188,7 @@ class CameraPreviewSession {
    if(!this.started){this.started=true;void this.read();}
    const target='target' in this.source?this.source.target:undefined;
    return {lensId,close:()=>this.unsubscribe(viewer),capture:()=>captureFrame(player.video),
+    redraw:()=>{viewer.desktop?.draw();},
     setSound:enabled=>this.setSound(viewer,enabled),
     quality:()=>({id:this.quality,profiles:this.videoOnly?[]:result.qualities??[],sizes:this.qualityReadings.sizes(lensId)}),
     setQuality:quality=>this.setQuality(quality,result.qualities),

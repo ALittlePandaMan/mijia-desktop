@@ -515,11 +515,10 @@ pub(super) fn allows_cloud_battery(
     {
         return false;
     }
-    let Some(spec_type) = panel
-        .spec_type
-        .as_deref()
-        .and_then(|t| t.strip_prefix("urn:miot-spec-v2:device:"))
-    else {
+    let Some(spec_type) = panel.spec_type.as_deref().and_then(|t| {
+        t.strip_prefix("urn:miot-spec-v2:device:")
+            .or_else(|| t.strip_prefix("urn:miot-spec-v3:device:"))
+    }) else {
         return false;
     };
     let category = spec_type.split(':').next().unwrap_or_default();
@@ -973,11 +972,10 @@ pub(super) fn compile(
     {
         return slots;
     }
-    let Some(spec_type) = panel
-        .spec_type
-        .as_deref()
-        .and_then(|t| t.strip_prefix("urn:miot-spec-v2:device:"))
-    else {
+    let Some(spec_type) = panel.spec_type.as_deref().and_then(|t| {
+        t.strip_prefix("urn:miot-spec-v2:device:")
+            .or_else(|| t.strip_prefix("urn:miot-spec-v3:device:"))
+    }) else {
         return slots;
     };
     let category = spec_type.split(':').next().unwrap_or_default();

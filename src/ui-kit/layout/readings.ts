@@ -5,13 +5,23 @@ export const missingReadingText = '—';
 
 export type ReadingState = { label:string; value:string | number | null | undefined; source?:string };
 
-export function readingText(value:ReadingState['value']):string {
+function decimalPlacesForUnit(unit?:string):number {
+  const normalized=unit?.trim();
+  return normalized&&['kWh','A','mg/m³','mg/m3','MPa','pH'].includes(normalized)?2:1;
+}
+
+export function readingText(value:ReadingState['value'],maxDecimals=1):string {
   if(value == null)return missingReadingText;
   if(typeof value === 'number'){
     if(!Number.isFinite(value))return missingReadingText;
     if(Number.isInteger(value))return String(Object.is(value,-0)?0:value);
-    const rounded=Number(value.toFixed(1));
-    return String(Object.is(rounded,-0)?0:rounded);
+    const decimals=Math.max(0,Math.min(4,Math.trunc(maxDecimals)));
+    const factor=10**decimals;
+    const sign=value<0?-1:1;
+    const rounded=(sign*Math.floor(Math.abs(value)*factor+0.5+1e-12))/factor;
+    const clean=Object.is(rounded,-0)||rounded===0?0:rounded;
+    if(Number.isInteger(clean))return String(clean);
+    return clean.toFixed(decimals).replace(/\.?0+$/,'');
   }
   return String(value);
 }
@@ -31,7 +41,7 @@ export function readingRow(state:ReadingState, graphic?:Child, className=''):Com
 
 export function readingSummary(heading:HTMLElement, readings:readonly (ReadingState & {unit?:string})[]):HTMLElement {
   const grid=element('div','reading-summary-grid',...readings.map(reading=>{
-    const value=readingText(reading.value);
+    const value=readingText(reading.value,decimalPlacesForUnit(reading.unit));
     const available=value!==missingReadingText;
     return element('div','energy-metric',
       element('strong',available?'reading-summary-value':'reading-summary-value reading-unavailable',value,
@@ -53,7 +63,7 @@ export function readingCard(state:ReadingCardState,className='native-card readin
   output.append(value);
   const root=element('section',className,output,heading);
   const update=(next:ReadingCardState)=>{
-    const text=readingText(next.value);
+    const text=readingText(next.value,decimalPlacesForUnit(next.unit));
     const available=text!==missingReadingText;
     output.className=available?'reading-value':'reading-value reading-unavailable';
     value.data=next.source?`${text} · ${next.source}`:text;

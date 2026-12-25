@@ -22,6 +22,7 @@ describe('daily desktop scope',()=>{
   expect(desktopActionShortcut({...service,name:'pet-feeder'},{...action,name:'pet-food-out'})).toBe(false);
   expect(desktopActionShortcut({...service,name:'play-control'},{...action,name:'play'})).toBe(true);
   expect(desktopActionShortcut({...service,name:'play-control'},{...action,name:'play',in:[1]})).toBe(false);
+  expect(desktopActionShortcut({...service,name:'split-tv'},{...action,name:'turn-off'})).toBe(true);
  });
  it('excludes device scheduling while retaining operating time readings and cooking duration',()=>{for(const [service,name]of[['fan','off-delay-time'],['delay','delay'],['light','on-delay'],['timer','on'],['outlet','countdown']])expect(desktopScheduleField(service,name)).toBe(true);for(const name of['remaining-time','target-time','left-time','current-position'])expect(desktopScheduleField('air-fryer',name)).toBe(false);});
  it('does not expose NAS or memory-card states as camera daily controls',()=>{const p=panel('camera');p.services[0].name='camera-control';for(const name of ['memory-card-management','nas']){const siid=p.services.length+2;p.services.push({...p.services[0],siid,name,properties:[{...p.services[0].properties[0],siid,name:'status',access:['read']}],actions:[]});}expect(dailyPanel(p).services.map(s=>s.name)).toEqual(['camera-control']);});

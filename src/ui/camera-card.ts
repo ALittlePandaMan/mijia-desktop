@@ -30,6 +30,7 @@ export interface CameraPreview {
  lensId?:number;
  close:()=>Promise<void>;
  setSound:(enabled:boolean)=>Promise<void>;
+ redraw?:()=>void;
  capture?:()=>HTMLCanvasElement|undefined;
  quality?:()=>CameraPreviewQuality;
  setQuality?:(quality:string)=>Promise<void>;
@@ -177,6 +178,7 @@ export class CameraCard {
   if(this.fit===fit)return;
   this.fit=fit;
   this.root.dataset.cameraFit=fit;
+  this.session?.redraw?.();
  }
 
  setHovered(hovered:boolean):void{

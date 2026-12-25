@@ -72,11 +72,26 @@ export function initialInput(property: Property): string {
   return '';
 }
 
-export function formatDisplayNumber(value: number): string {
+export function decimalPlacesFor(unit?: string | null, step?: number): number {
+  const normalized = unit?.trim();
+  const byUnit = normalized && ['kWh', 'A', 'mg/m³', 'mg/m3', 'MPa', 'pH'].includes(normalized) ? 2 : 1;
+  const byStep = typeof step === 'number' && Number.isFinite(step) && step > 0
+    ? (step < 0.01 ? 3 : step < 0.1 ? 2 : 1)
+    : 1;
+  return Math.max(byUnit, byStep);
+}
+
+export function formatDisplayNumber(value: number, maxDecimals = 1): string {
   if (!Number.isFinite(value)) return missingReadingText;
   if (Number.isInteger(value)) return String(Object.is(value, -0) ? 0 : value);
-  const rounded = Number(value.toFixed(1));
-  return String(Object.is(rounded, -0) ? 0 : rounded);
+  const decimals = Math.max(0, Math.min(4, Math.trunc(maxDecimals)));
+  const factor = 10 ** decimals;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * factor;
+  const rounded = (sign * Math.floor(scaled + 0.5 + 1e-12)) / factor;
+  const clean = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  if (Number.isInteger(clean)) return String(clean);
+  return clean.toFixed(decimals).replace(/\.?0+$/, '');
 }
 
 export function displayValue(property: Property): string {
@@ -92,8 +107,11 @@ export function displayValue(property: Property): string {
   if (property.value === true) return '开启';
   if (property.value === false) return '关闭';
   if (typeof property.value === 'object') return JSON.stringify(property.value);
-  const formatted = typeof property.value === 'number' ? formatDisplayNumber(property.value) : String(property.value);
-  const unit = property.unit && property.unit !== 'none' ? ` ${deviceUnit(property.unit)}` : '';
+  const symbol = property.unit && property.unit !== 'none' ? deviceUnit(property.unit) : '';
+  const decimals = decimalPlacesFor(symbol || undefined, property.valueRange?.[2]);
+  const formatted = typeof property.value === 'number' ? formatDisplayNumber(property.value, decimals) : String(property.value);
+  if (formatted === missingReadingText) return missingReadingText;
+  const unit = symbol ? ` ${symbol}` : '';
   return `${formatted}${unit}`;
 }
 

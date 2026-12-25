@@ -747,17 +747,37 @@ fn wide_brightness(p: &Property) -> Option<(f64,f64)> {
         && *max > 100. && max > min).then_some((*min,*max))
 }
 
-fn format_one_decimal(value: f64) -> String {
+fn format_decimal(value: f64, decimals: usize) -> String {
+    let clean_zero = |n: f64| if n == 0.0 { 0.0 } else { n };
     if value.fract() == 0.0 {
-        return format!("{:.0}", if value == 0.0 { 0.0 } else { value });
+        return format!("{:.0}", clean_zero(value));
     }
-    let rounded = (value * 10.0).round() / 10.0;
-    let clean = if rounded == 0.0 { 0.0 } else { rounded };
-    if clean.fract() == 0.0 {
-        format!("{clean:.0}")
+    let factor = 10_f64.powi(decimals as i32);
+    let rounded = clean_zero((value * factor).round() / factor);
+    let mut text = format!("{rounded:.decimals$}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
+}
+
+fn decimal_places_for(unit: &str, p: &Property) -> usize {
+    let by_unit = if matches!(unit, "kWh" | "A" | "mg/m³" | "mg/m3" | "MPa" | "pH") {
+        2
     } else {
-        format!("{clean:.1}")
-    }
+        1
+    };
+    let by_step = match p.value_range.as_deref() {
+        Some([_, _, step]) if *step > 0.0 && *step < 0.01 => 3,
+        Some([_, _, step]) if *step > 0.0 && *step < 0.1 => 2,
+        _ => 1,
+    };
+    by_unit.max(by_step)
 }
 
 fn numeric(item: &TextItem, value: &Value) -> Option<String> {
@@ -777,12 +797,14 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     }
 
     if let Some(rule)=item.correction {
-        return rule.convert(p,value).map(|n|format!("{}{}",format_one_decimal(n),rule.symbol));
+        let decimals = decimal_places_for(&rule.symbol, p);
+        return rule.convert(p,value).map(|n|format!("{}{}",format_decimal(n, decimals),rule.symbol));
     }
     if let Some(meter) = item.meter {
         if number < 0. || !crate::spec::valid_scalar(&p.format, value) { return None; }
         number /= meter.divisor;
-        return number.is_finite().then(|| format!("{}{}", format_one_decimal(number), meter.unit));
+        let decimals = decimal_places_for(meter.unit, p);
+        return number.is_finite().then(|| format!("{}{}", format_decimal(number, decimals), meter.unit));
     }
     // MR01HL publishes a string but returns the connected count as a JSON integer.
     let legacy_count = item.gate.device.model == "isa.router.mr01hl"
@@ -805,7 +827,7 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
         .filter(|&p| p <= 4);
     let value = match precision {
         Some(precision) => format!("{number:.precision$}"),
-        None => format_one_decimal(number),
+        None => format_decimal(number, decimal_places_for(unit, p)),
     };
     Some(format!("{value}{unit}"))
 }
@@ -1315,14 +1337,31 @@ mod tests {
     }
 
     #[test]
-    fn format_one_decimal_limits_fractional_digits_and_normalizes_zero() {
-        assert_eq!(format_one_decimal(16.0), "16");
-        assert_eq!(format_one_decimal(-0.0), "0");
-        assert_eq!(format_one_decimal(-0.04), "0");
-        assert_eq!(format_one_decimal(0.30000000000000004), "0.3");
-        assert_eq!(format_one_decimal(1.057), "1.1");
-        assert_eq!(format_one_decimal(12.04), "12");
-        assert_eq!(format_one_decimal(23.56), "23.6");
+    fn format_decimal_limits_fractional_digits_and_preserves_fine_units() {
+        assert_eq!(format_decimal(16.0, 1), "16");
+        assert_eq!(format_decimal(-0.0, 1), "0");
+        assert_eq!(format_decimal(-0.04, 1), "0");
+        assert_eq!(format_decimal(0.30000000000000004, 1), "0.3");
+        assert_eq!(format_decimal(1.057, 1), "1.1");
+        assert_eq!(format_decimal(12.04, 1), "12");
+        assert_eq!(format_decimal(23.56, 1), "23.6");
+        assert_eq!(format_decimal(0.04, 2), "0.04");
+        assert_eq!(format_decimal(0.08, 2), "0.08");
+        assert_eq!(format_decimal(1.20, 2), "1.2");
+        assert_eq!(format_decimal(0.005, 3), "0.005");
+        let base_prop: Property = serde_json::from_value(json!({
+            "siid": 2, "piid": 1, "name": "x", "description": "x", "format": "float", "access": ["read"]
+        })).unwrap();
+        assert_eq!(decimal_places_for("kWh", &base_prop), 2);
+        assert_eq!(decimal_places_for("A", &base_prop), 2);
+        assert_eq!(decimal_places_for("mg/m³", &base_prop), 2);
+        assert_eq!(decimal_places_for("℃", &base_prop), 1);
+        let mut fine_prop = base_prop.clone();
+        fine_prop.value_range = Some(vec![0.0, 5.0, 0.01]);
+        assert_eq!(decimal_places_for("m", &fine_prop), 2);
+        fine_prop.value_range = Some(vec![0.0, 1.0, 0.001]);
+        assert_eq!(decimal_places_for("mg/m³", &fine_prop), 3);
+        assert_eq!(decimal_places_for("m", &fine_prop), 3);
     }
 
     #[test]

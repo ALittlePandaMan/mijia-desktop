@@ -84,13 +84,23 @@ describe('设备状态和会话边界', () => {
     expect(formatDisplayNumber(-0.04)).toBe('0');
     expect(formatDisplayNumber(0.30000000000000004)).toBe('0.3');
     expect(formatDisplayNumber(1.057)).toBe('1.1');
+    expect(formatDisplayNumber(2.55)).toBe('2.6');
+    expect(formatDisplayNumber(-2.55)).toBe('-2.6');
     expect(formatDisplayNumber(12.04)).toBe('12');
+    expect(formatDisplayNumber(0.08, 2)).toBe('0.08');
+    expect(formatDisplayNumber(0.04, 2)).toBe('0.04');
+    expect(formatDisplayNumber(0.005, 3)).toBe('0.005');
     expect(formatDisplayNumber(Number.NaN)).toBe('—');
     expect(formatDisplayNumber(Number.POSITIVE_INFINITY)).toBe('—');
     expect(readingText(1.057)).toBe('1.1');
+    expect(readingText(2.55)).toBe('2.6');
+    expect(readingText(0.04, 2)).toBe('0.04');
     expect(readingText(12.04)).toBe('12');
     expect(readingText(-0.04)).toBe('0');
     expect(displayValue(property({ format: 'float', value: 1.057, unit: 'celsius' }))).toBe('1.1 ℃');
+    expect(displayValue(property({ format: 'float', value: 0.08, unit: 'mg/m3' }))).toBe('0.08 mg/m³');
+    expect(displayValue(property({ format: 'float', value: 0.04, unit: 'kWh' }))).toBe('0.04 kWh');
+    expect(displayValue(property({ format: 'float', value: 0.25, valueRange: [0, 5, 0.01], unit: 'none' }))).toBe('0.25');
     expect(displayValue(property({ format: 'float', value: 24, unit: 'celsius' }))).toBe('24 ℃');
   });
   it('解析原生结构化错误，保留重试语义', () => {

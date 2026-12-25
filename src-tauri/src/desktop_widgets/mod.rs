@@ -1523,14 +1523,24 @@ pub async fn desktop_widget_geometry(
             crate::widget_layout::CameraFit::Cover => None,
             crate::widget_layout::CameraFit::Contain => Some(fit),
         };
-        let mut store = w.store.lock().unwrap();
-        if store.layout.pins.get(&pin.id).is_some_and(|p| p.camera_fit != normalized) {
-            let mut next = store.layout.clone();
-            if let Some(entry) = next.pins.get_mut(&pin.id) {
-                entry.camera_fit = normalized;
+        let actual = {
+            let mut store = w.store.lock().unwrap();
+            let current = store.layout.pins.get(&pin.id).ok_or_else(AppError::stale)?;
+            if current.camera_fit != normalized {
+                let mut next = store.layout.clone();
+                if let Some(entry) = next.pins.get_mut(&pin.id) {
+                    entry.camera_fit = normalized;
+                }
+                store.save(next)?;
             }
-            store.save(next)?;
-        }
+            store
+                .layout
+                .pins
+                .get(&pin.id)
+                .ok_or_else(AppError::stale)?
+                .geometry
+                .clone()
+        };
         if let Some(view) = w.views.lock().unwrap().get_mut(&pin.id) {
             if view.camera_fit != normalized {
                 view.camera_fit = normalized;
@@ -1538,8 +1548,6 @@ pub async fn desktop_widget_geometry(
             }
         }
         if geometry.is_none() && size.is_none() {
-            let actual = store.layout.pins[&pin.id].geometry.clone();
-            drop(store);
             w.schedule_hosts();
             return Ok(actual);
         }
@@ -1560,7 +1568,14 @@ pub async fn desktop_widget_geometry(
     }
     let resize = size.is_some() || geometry.size != pin.geometry.size;
     w.commit_drop(&pin.id, &geometry, resize)?;
-    let actual = w.store.lock().unwrap().layout.pins[&pin.id]
+    let actual = w
+        .store
+        .lock()
+        .unwrap()
+        .layout
+        .pins
+        .get(&pin.id)
+        .ok_or_else(AppError::stale)?
         .geometry
         .clone();
     w.schedule_hosts();

@@ -28,12 +28,13 @@ function supplyRow(row:SupplyRow) {
     (time.getMonth()+1)+'/'+time.getDate();
   const context=[row.roomName,battery?row.label:row.device].join(' · ');
   const gauge=element('div','supplies-gauge');
-  if(r?.unit==='percent'&&r.value!=null) {
+  const finiteValue=r?.value!=null&&Number.isFinite(r.value)?r.value:null;
+  if(r?.unit==='percent'&&finiteValue!=null) {
     const fill=element('div','supplies-fill');
-    fill.style.width=r.value+'%';
+    fill.style.width=Math.max(0,Math.min(100,finiteValue))+'%';
     gauge.append(element('div','supplies-track',fill));
   }
-  const text=r?.value!=null ? formatDisplayNumber(r.value)+units[r.unit] :
+  const text=finiteValue!=null ? formatDisplayNumber(finiteValue)+units[r!.unit] :
     r?.status==='enough'?'正常':alert||missingReadingText;
   gauge.append(element('span','supplies-value',text));
   const node=element('div','supplies-row',

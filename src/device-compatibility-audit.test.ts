@@ -88,7 +88,34 @@ describe('full-category capability expansion, tiered generic fallback, and diagn
     };
     const remoteCaps = resolveDeviceCapabilities(remotePanel);
     expect(remoteCaps.profile).toBe('standard');
+    expect(remoteCaps.readOnly).toBe(true);
+    expect(genericFallbackReadOnly(remotePanel)).toBe(true);
     expect(remoteCaps.properties.map(p => `${p.role}:${p.kind}`)).toEqual(['battery.battery-level:reading']);
+
+    // phone-holder is controllable (not misclassified as high-risk "phone")
+    const holderPanel: DevicePanel = {
+      did: 'holder-1',
+      model: 'vendor.holder.h1',
+      specType: 'urn:miot-spec-v2:device:phone-holder:0000A000:vendor-h1:1',
+      services: [
+        {
+          siid: 2,
+          name: 'phone-holder',
+          description: '车载支架',
+          properties: [
+            { siid: 2, piid: 1, name: 'charge-switch', description: '无线充电', format: 'bool', access: ['read', 'write'], value: true, code: 0 },
+          ],
+          actions: [],
+        },
+      ],
+    };
+    expect(genericFallbackReadOnly(holderPanel)).toBe(false);
+    const holderDoc = compilePanelDocument({
+      device: baseDevice({ did: holderPanel.did, model: holderPanel.model, specType: holderPanel.specType }),
+      panel: genericFallbackPanel(holderPanel),
+      includeModelFallback: true,
+    });
+    expect(flatten(holderDoc.items).map(node => node.name)).toEqual(['Power']);
   });
 
   it('builds safe Tier-4 generic fallback controls for long-tail custom services while stripping sensitive fields', () => {

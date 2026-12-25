@@ -524,6 +524,13 @@ pub(crate) fn passive_sensor_params(panel: &DevicePanel, device: &crate::models:
                 }))
         }).collect();
     }
+    // For non-pinned BLE devices, only short-circuit live datasource=2 reads
+    // when the device is offline. Online BLE / BLE-Mesh devices must attempt
+    // live reads first (preserving live values and writable settings) and then
+    // fall back to owned_sensor_cache_params for any missing read-only fields.
+    if device.online {
+        return vec![];
+    }
     let Some(category) = crate::capabilities::category(panel.spec_type.as_deref()) else {
         return vec![];
     };
@@ -617,6 +624,17 @@ fn owned_ble_occupancy_and_smoke_sensors_read_validated_gateway_cache_without_wr
     let mut device: crate::models::Device = serde_json::from_value(json!({
         "did":occupancy.did,"name":"主卫人在传感器","model":occupancy.model,"online":true,"roomId":"a","roomName":"主卫"
     })).unwrap();
+    // Online non-pinned BLE devices keep live datasource=2 reads first and use
+    // owned_sensor_cache_params as validated fallback for missing display fields.
+    assert!(passive_sensor_params(&occupancy, &device, "owner").is_empty());
+    let fallback_keys: Vec<_> = owned_sensor_cache_params(&occupancy, &device, "owner")
+        .iter()
+        .filter_map(key)
+        .collect();
+    assert_eq!(fallback_keys, vec![(2, 1078), (2, 1005), (3, 1003)]);
+
+    // Offline BLE devices short-circuit straight to validated gateway cache.
+    device.online = false;
     let params = passive_sensor_params(&occupancy, &device, "owner");
     let keys: Vec<_> = params.iter().filter_map(key).collect();
     assert_eq!(keys, vec![(2, 1078), (2, 1005), (3, 1003)]);
@@ -719,12 +737,19 @@ fn owned_non_ble_sensor_cache_covers_missing_status_only_and_handles_numeric_did
     let outlet_cache = owned_sensor_cache_params(&outlet, &outlet_device, "owner");
     assert_eq!(outlet_cache.iter().filter_map(key).collect::<Vec<_>>(), vec![(3, 2)]);
 
-    // Owned BLE lock reads door-state and battery-level only; doorbell reads battery only.
+    // Owned BLE lock reads door-state and battery-level only; online tries live first,
+    // offline short-circuits to gateway cache, and owned_sensor_cache_params fills gaps.
     let lock_raw: Value = serde_json::from_str(include_str!("../fixtures/catalog/lock--lumi.lock.mcn002.json")).unwrap();
-    let lock_dev: crate::models::Device = serde_json::from_value(json!({
+    let mut lock_dev: crate::models::Device = serde_json::from_value(json!({
         "did":"blt.4.lock","name":"智能门锁","model":"lumi.lock.mcn002","online":true,"specType":lock_raw["type"],"roomId":"a","roomName":"玄关"
     })).unwrap();
     let lock_panel = spec::parse_panel(&lock_dev, &lock_raw).unwrap();
+    assert!(passive_sensor_params(&lock_panel, &lock_dev, "owner").is_empty());
+    assert_eq!(
+        owned_sensor_cache_params(&lock_panel, &lock_dev, "owner").iter().filter_map(key).collect::<Vec<_>>(),
+        vec![(3, 1021), (4, 1003)]
+    );
+    lock_dev.online = false;
     assert_eq!(
         passive_sensor_params(&lock_panel, &lock_dev, "owner").iter().filter_map(key).collect::<Vec<_>>(),
         vec![(3, 1021), (4, 1003)]
@@ -732,16 +757,20 @@ fn owned_non_ble_sensor_cache_covers_missing_status_only_and_handles_numeric_did
 
     // Air monitor unitless PM2.5 / PM10 / AQI with valueRange are included; writable fields excluded.
     let air_raw: Value = serde_json::from_str(include_str!("../fixtures/catalog/air-monitor--heiman.airmonitor.hs2ai.json")).unwrap();
-    let air_dev: crate::models::Device = serde_json::from_value(json!({
+    let mut air_dev: crate::models::Device = serde_json::from_value(json!({
         "did":"blt.4.air","name":"空气检测仪","model":"heiman.airmonitor.hs2ai","online":true,"specType":air_raw["type"],"roomId":"a","roomName":"卧室"
     })).unwrap();
     let air_panel = spec::parse_panel(&air_dev, &air_raw).unwrap();
+    assert!(passive_sensor_params(&air_panel, &air_dev, "owner").is_empty());
+    let air_fallback_keys: Vec<_> = owned_sensor_cache_params(&air_panel, &air_dev, "owner").iter().filter_map(key).collect();
+    assert!(air_fallback_keys.contains(&(3, 1))); // air-quality-index
+    assert!(air_fallback_keys.contains(&(3, 5))); // pm10-density (no unit)
+    assert!(air_fallback_keys.contains(&(3, 6))); // pm2.5-density (no unit)
+    assert!(air_fallback_keys.contains(&(3, 9))); // tvoc-density
+    assert!(!air_fallback_keys.contains(&(1, 3))); // writable on excluded
+    air_dev.online = false;
     let air_keys: Vec<_> = passive_sensor_params(&air_panel, &air_dev, "owner").iter().filter_map(key).collect();
-    assert!(air_keys.contains(&(3, 1))); // air-quality-index
-    assert!(air_keys.contains(&(3, 5))); // pm10-density (no unit)
-    assert!(air_keys.contains(&(3, 6))); // pm2.5-density (no unit)
-    assert!(air_keys.contains(&(3, 9))); // tvoc-density
-    assert!(!air_keys.contains(&(1, 3))); // writable on excluded
+    assert_eq!(air_keys, air_fallback_keys);
 }
 
 #[tokio::test]

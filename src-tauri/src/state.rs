@@ -3180,20 +3180,26 @@ impl AppState {
                 }
             };
             let mut missing = crate::cloud::display_cache_params(&panel);
-            let mut sensor_only = Vec::new();
-            for row in owned_sensor {
+            let mut validated_params = owned_sensor;
+            for row in &validated_params {
                 let exists = missing.iter().any(|item| {
-                    item["did"] == row["did"] && item["siid"] == row["siid"] && item["piid"] == row["piid"]
+                    id(&item["did"]) == id(&row["did"])
+                        && item["siid"] == row["siid"]
+                        && item["piid"] == row["piid"]
                 });
                 if !exists {
-                    sensor_only.push(row.clone());
-                    missing.push(row);
+                    missing.push(row.clone());
                 }
             }
             let purifier = crate::purifier::is_water_purifier(&panel);
             if purifier {
                 let fields = crate::purifier::display_fields(&panel);
                 missing.retain(|row| {
+                    let siid = row["siid"].as_u64().unwrap_or_default() as u32;
+                    let piid = row["piid"].as_u64().unwrap_or_default() as u32;
+                    fields.contains(&(siid, piid))
+                });
+                validated_params.retain(|row| {
                     let siid = row["siid"].as_u64().unwrap_or_default() as u32;
                     let piid = row["piid"].as_u64().unwrap_or_default() as u32;
                     fields.contains(&(siid, piid))
@@ -3205,12 +3211,12 @@ impl AppState {
                 {
                     match self.handle(cloud, result).await {
                         Ok(rows) => {
-                            if sensor_only.is_empty() {
+                            if validated_params.is_empty() {
                                 spec::apply_reported(&mut panel, &rows, epoch_secs());
                             } else {
-                                let validated = crate::cloud::passive_records(&panel, &sensor_only, &rows);
+                                let validated = crate::cloud::passive_records(&panel, &validated_params, &rows);
                                 let general: Vec<_> = rows.into_iter().filter(|row| {
-                                    !sensor_only.iter().any(|s| {
+                                    !validated_params.iter().any(|s| {
                                         id(&s["did"]) == id(&row["did"]) && s["siid"] == row["siid"] && s["piid"] == row["piid"]
                                     })
                                 }).collect();
@@ -3700,7 +3706,7 @@ impl AppState {
             return Ok(ControlResult {
                 confirmation_policy,
                 verified:false,
-                message:if readable { String::new() } else { "命令已提交；此属性没有读取权限，无法确认设备实际状态。".into() },
+                message:String::new(),
                 panel:latest,
             });
         }

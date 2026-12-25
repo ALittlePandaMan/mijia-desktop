@@ -321,17 +321,7 @@ impl Engine {
                 if s.low.is_some() && label.starts_with("低电量") {
                     label = label.trim_start_matches('低');
                 }
-                let formatted = if v.fract() == 0.0 {
-                    format!("{:.0}", if v == 0.0 { 0.0 } else { v })
-                } else {
-                    let rounded = (v * 10.0).round() / 10.0;
-                    let clean = if rounded == 0.0 { 0.0 } else { rounded };
-                    if clean.fract() == 0.0 {
-                        format!("{clean:.0}")
-                    } else {
-                        format!("{clean:.1}")
-                    }
-                };
+                let formatted = format_threshold_value(v, *h, &s.unit);
                 format!("{}{}{}", crossing?, formatted, s.unit)
             }
             Kind::Routed(_) | Kind::Classified(..) => {
@@ -429,6 +419,34 @@ impl Engine {
     }
 }
 
+fn format_threshold_value(value: f64, hysteresis: f64, unit: &str) -> String {
+    let clean_zero = |n: f64| if n == 0.0 { 0.0 } else { n };
+    if value.fract() == 0.0 {
+        return format!("{:.0}", clean_zero(value));
+    }
+    let decimals = if hysteresis > 0.0 && hysteresis < 0.01 {
+        3
+    } else if (hysteresis > 0.0 && hysteresis < 0.1)
+        || matches!(unit, "mg/m³" | "mg/m3" | "MPa" | "kWh" | "A" | "pH")
+    {
+        2
+    } else {
+        1
+    };
+    let factor = 10_f64.powi(decimals as i32);
+    let rounded = clean_zero((value * factor).round() / factor);
+    let mut text = format!("{rounded:.decimals$}");
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
+}
+
 fn supply(s: &Signal) -> Option<(&str, bool)> {
     if matches!(s.kind, Kind::Threshold(_)) && s.unit == "%" && s.low.is_some() {
         s.label.strip_suffix("余量").map(|v| (v, false))
@@ -465,5 +483,21 @@ impl super::catalog::GasCodes {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::format_threshold_value;
+
+    #[test]
+    fn preserves_formaldehyde_and_fine_hysteresis_precision() {
+        assert_eq!(format_threshold_value(0.08, 0.01, "mg/m³"), "0.08");
+        assert_eq!(format_threshold_value(0.04, 0.01, "mg/m³"), "0.04");
+        assert_eq!(format_threshold_value(0.10, 0.01, "mg/m³"), "0.1");
+        assert_eq!(format_threshold_value(23.56, 0.5, "℃"), "23.6");
+        assert_eq!(format_threshold_value(23.0, 0.5, "℃"), "23");
+        assert_eq!(format_threshold_value(-0.004, 0.01, "mg/m³"), "0");
+        assert_eq!(format_threshold_value(0.005, 0.001, "mg/m³"), "0.005");
     }
 }

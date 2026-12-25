@@ -218,8 +218,8 @@ describe('energyEntrance card presentation', () => {
     { value: '2.00', label: '当前功率(W)' },
    ],
   });
-  panel.services[0].properties[0].value = 0;
-  expect(metricsOf(energyEntrance(makeReport(0, 0, true), panel, true, false))).toEqual({
+  panel.services[0].properties[0].value = -0;
+  expect(metricsOf(energyEntrance(makeReport(-0, 0, true), panel, true, false))).toEqual({
    columns: '3',
    items: [
     { value: '0.00', label: '今日用电(度)' },

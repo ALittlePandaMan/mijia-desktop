@@ -2,7 +2,7 @@ import type {DevicePanel,EnergyReport} from '../types';
 import {meterBindings,meterRows,meterValue,type MeterBinding} from '../energy';
 import {dateKey} from '../history';
 import {propertyReading} from '../panel-layout';
-import {missingReadingText} from '../logic';
+import {missingReadingText,reportedTime} from '../logic';
 import {element} from './dom';
 
 function knownNumber(value: number | null | undefined): value is number {
@@ -11,8 +11,9 @@ function knownNumber(value: number | null | undefined): value is number {
 
 function metric(value: number | null | undefined, label: string): HTMLElement {
   const known = knownNumber(value);
+  const clean = known ? (Object.is(value, -0) || value === 0 ? 0 : value) : 0;
   const text = known
-    ? value.toLocaleString('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:2})
+    ? clean.toLocaleString('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:2})
     : missingReadingText;
   return element('div','energy-metric',
     element('strong','reading-summary-value'+(known?'':' reading-unavailable'),text),
@@ -36,6 +37,11 @@ function powerMetric(binding: MeterBinding): HTMLElement {
   const view = metric(reading.value,'当前功率(W)');
   Object.assign(view.dataset,{control:'Status',siid:String(property.siid),piid:String(property.piid),
     propertyName:property.name,readingSource:reading.origin});
+  if (reading.origin === 'reported') {
+    view.setAttribute('aria-description', `云端记录 · ${reportedTime(property)}`);
+  } else if (reading.origin === 'recent') {
+    view.setAttribute('aria-description', '最近一次读取');
+  }
   return view;
 }
 

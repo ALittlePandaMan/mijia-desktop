@@ -118,7 +118,7 @@ import {DispenserCommands,dispenserModel,dispenserProfile,type DispenserView} fr
 import {DispenserReminders,type ReminderView} from './dispenser-reminders';
 import {DispenserSelfCheck} from './dispenser-selfcheck';
 import {DispenserSterilization,sterilizationState} from './dispenser-sterilization';
-import { coercePropertyInput, displayValue, isSessionError, missingReadingText, normalizeError, reportedValueText, sameContext, writeUnsupportedReason } from './logic';
+import { coercePropertyInput, displayValue, formatDisplayNumber, isSessionError, missingReadingText, normalizeError, reportedValueText, sameContext, writeUnsupportedReason } from './logic';
 import { climateBindings, controlReason, findProperty, isReadableValue, numericValue, hasObservedDeviceLayout, panelLayout, propertyReading, splitChildren } from './panel-layout';
 import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,simpleClimateCategory} from './environment-controls';
 import {HomeScenesState,sceneRooms} from './home-scenes';
@@ -3938,7 +3938,10 @@ export class App {
         sensorDetailReadings(sensor,this.panel),()=>this.closePanel()));
     const security=washer&&securityCategory(washer);
     if(washer&&security){
-      const panel=washer.online&&!this.panelIsCached&&this.panel?.did===washer.did&&this.panel.model===washer.model&&!this.panel.unsupportedReason?this.panel:undefined;
+      const matched=!this.panelIsCached&&this.panel?.did===washer.did&&this.panel.model===washer.model&&!this.panel.unsupportedReason?this.panel:undefined;
+      const panel=matched&&!washer.online
+        ?{...matched,services:matched.services.map(s=>({...s,properties:s.properties.map(p=>p.code===0?{...p,code:-1,value:undefined}:p)}))}
+        :matched;
       const readings=securityReadings(security,panel).map(({metric,label,value,property,showReportedSource})=>({
         metric,label,property,unit:metric==='battery'?'%':undefined,
         displayValue:value,showReportedSource,
@@ -3949,7 +3952,7 @@ export class App {
       const property=this.panel?.did===washer.did&&this.panel.model===washer.model?cleanerBattery(this.panel):undefined;
       const value=washer.online&&!this.panelIsCached?currentCleanerBattery(property):undefined;
       const readings=property?[{metric:'battery',property:value===undefined?undefined:property,label:'当前电量',
-        unit:'%',displayValue:value===undefined?undefined:String(value)}]:[];
+        unit:'%',displayValue:value===undefined?undefined:formatDisplayNumber(value)}]:[];
       return this.withUiResourceMetadata(sharedDeviceViews.renderStatusReadingsPage.call(this.presenterHost(),washer,'cleaner-battery',readings,()=>this.closePanel(),
         property?undefined:this.panelError?.message));
     }
@@ -4453,6 +4456,10 @@ export class App {
       element('header', 'device-page-header', back, element('div', 'device-page-title', element('h2', '', device.name))),
       body,
     );
+    page.tabIndex = -1;
+    if (this.panelNotice) {
+      page.setAttribute('aria-description', [page.getAttribute('aria-description'), this.panelNotice.title, this.panelNotice.message].filter(Boolean).join(' · '));
+    }
     page.dataset.presentationVersion = String(PRESENTATION_VERSION);
     page.dataset.presentationTemplate = 'generic';
     page.dataset.visualAdapter = adapter;
@@ -4474,7 +4481,7 @@ export class App {
           page = stage.querySelector<HTMLElement>('.device-page')!;
         }
       }
-      if (page.classList.contains('page-unavailable')) {
+      if (page.classList.contains('page-unavailable') && !this.panelLoading) {
         const diagnostic = classifyDeviceDiagnostic({ device, panel: matchedPanel, error: this.panelError });
         page.dataset.diagnosticKind = diagnostic.kind;
         const card = page.querySelector<HTMLElement>('.device-unavailable-card');

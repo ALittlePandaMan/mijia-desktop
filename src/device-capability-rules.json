@@ -2652,7 +2652,7 @@
     "remote-control": {
       "title": "无线开关",
       "family": "switch",
-      "readOnly": false,
+      "readOnly": true,
       "catalogGenerated": true,
       "primary": [
         "remote-control",

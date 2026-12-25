@@ -710,9 +710,10 @@ impl Binding<'_> {
 
         for page in 0..MAX_PAGES {
             if tokio::time::Instant::now() >= deadline {
-                if page > 0 {
-                    truncated = true;
+                if page == 0 {
+                    return Err(AppError::new("timeout", "统计读取超时，请稍后重试。", true));
                 }
+                truncated = true;
                 break;
             }
             let rows = cloud
@@ -862,7 +863,7 @@ impl Binding<'_> {
                         if primary.is_ok() {
                             return Ok(days);
                         }
-                        return Ok([None; 15]);
+                        return primary;
                     }
                     Err(e) if halt(&e) || !self.optional => return Err(e),
                     Err(_) if primary.is_ok() => return primary,
