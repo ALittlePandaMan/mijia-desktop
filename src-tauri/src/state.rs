@@ -3664,8 +3664,15 @@ impl AppState {
             if uncertain{return Err(AppError::new("timeout","",true));}
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
             let controls=self.home_cards.presentation_controls_for_property(&device,&schema,siid,piid).await;
-            ui_control::record_property(siid,piid,value.clone(),controls,confirmation_policy).await;
-            return Ok(ControlResult {confirmation_policy,verified:false,message:String::new(),panel:latest});
+            if readable || !controls.is_empty() {
+                ui_control::record_property(siid,piid,value.clone(),controls,confirmation_policy).await;
+            }
+            return Ok(ControlResult {
+                confirmation_policy,
+                verified:false,
+                message:if readable { String::new() } else { "命令已提交；此属性没有读取权限，无法确认设备实际状态。".into() },
+                panel:latest,
+            });
         }
         if let Some(control) = runtime {
             return self

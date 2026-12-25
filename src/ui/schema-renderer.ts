@@ -3,7 +3,7 @@ import { customIconUrl, propertyShapeReason, resolveComponentProperty, type Comp
 import type {ControlEnvironment} from './controls';
 import {element} from './dom';
 import {devicePropertyLabel,deviceServiceLabel} from '../device-labels';
-import {dailyActionLabel,dailyPanel} from '../daily-scope';
+import {dailyActionLabel,dailyPanel,genericFallbackActionLabel,genericFallbackPanel} from '../daily-scope';
 import {resolveDeviceCapabilities} from '../device-capabilities';
 import {cardStack} from '../ui-kit/layout/detail';
 import {standardControl,standardShortcut,shortcutCard} from './standard-controls';
@@ -16,18 +16,21 @@ export interface SchemaRendererEnvironment extends ControlEnvironment {
   propertyEditor?: (property: Property, service: Service, label: string) => HTMLElement;
   /** Dedicated visual integrations are registered locally, never by cloud script. */
   adapters?: Readonly<Record<string, (node: ComponentNode) => HTMLElement | undefined>>;
+  /** When true, validates against the Tier-4 safe generic MIoT fallback scope. */
+  genericFallback?: boolean;
 }
 
 export function renderPanelDocument(document:PanelDocument,env:SchemaRendererEnvironment):HTMLElement {
   const view=cardStack('schema-panel');
   view.dataset.schemaSource=document.source;
+  if(env.genericFallback)view.dataset.genericFallback='true';
   const {panel,device}=env;
   if(document.did!==device.did||document.model!==device.model||panel.did!==document.did||
      panel.model!==document.model||panel.unsupportedReason)return view;
 
-  // Recheck the live descriptor and the daily scope even for cached layouts.
+  // Recheck the live descriptor and the active scope even for cached layouts.
   // Address uniqueness is checked before filtering away unsupported services.
-  const allowed=dailyPanel(panel);
+  const allowed=env.genericFallback?genericFallbackPanel(panel):dailyPanel(panel);
   const capabilities=resolveDeviceCapabilities(panel);
   const seen=new Set<string>();
   function renderItems(parent:HTMLElement,items:ComponentNode[]){
@@ -41,8 +44,10 @@ export function renderPanelDocument(document:PanelDocument,env:SchemaRendererEnv
         if(!env.action||owners.length!==1||seen.has(key)||
           !allowed.services.some(s=>s.siid===siid&&s.actions.some(a=>a.aiid===aiid)))continue;
         const service=owners[0],action=service.actions.find(a=>a.aiid===aiid);
-        const label=action&&dailyActionLabel(capabilities.category??undefined,service,action);
-        const button=action&&label&&standardShortcut(service,action,label,env,env.action);
+        const label=action&&(env.genericFallback
+          ?genericFallbackActionLabel(panel,service,action)
+          :dailyActionLabel(capabilities.category??undefined,service,action));
+        const button=action&&label&&standardShortcut(service,action,label,env,env.action,!!env.genericFallback);
         if(button){seen.add(key);shortcuts.push(button);}
         continue;
       }
@@ -65,7 +70,8 @@ export function renderPanelDocument(document:PanelDocument,env:SchemaRendererEnv
         continue;
       }
       const current=resolveComponentProperty(panel,node.props.binding);
-      if(!current||!resolveComponentProperty(allowed,node.props.binding))continue;
+      const allowedProperty=resolveComponentProperty(allowed,node.props.binding);
+      if(!current||!allowedProperty)continue;
       const {siid,piid}=current,key=siid+'.'+piid;
       if(seen.has(key))continue;
       const service=panel.services.find(s=>s.siid===siid)!;
@@ -75,7 +81,7 @@ export function renderPanelDocument(document:PanelDocument,env:SchemaRendererEnv
       const property=labels&&current.valueList?{...current,valueList:current.valueList.map(choice=>({
         ...choice,localizedDescription:labels.find(item=>item.value===choice.value)?.label??choice.localizedDescription
       }))}:current;
-      const passive=node.name==='Status'||binding?.kind==='reading'||!property.access.includes('write')||!!propertyShapeReason(property);
+      const passive=node.name==='Status'||binding?.kind==='reading'||!allowedProperty.access.includes('write')||!!propertyShapeReason(property);
       let item:HTMLElement|undefined;
       if(!passive&&node.name==='PropertyEditor'){
         // Motion commands use the original wire choices, feedback and interlocks.

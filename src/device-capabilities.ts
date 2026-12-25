@@ -94,6 +94,9 @@ export function resolveDeviceCapabilities(panel: DevicePanel): DeviceCapabilitie
   result.privateFeatures = rule.privateFeatures.map(feature => ({ ...feature }));
   if (category === 'television' && panel.services.some(service => service.name === 'ir-tv-control')) {
     result.privateFeatures.push({ feature: 'ir-remote', reason: '此型号的电视按键采用红外专用协议，需已验证的码库与编码适配器，不能套用其他电视指令。' });
+  } else if (panel.services.some(service => ['ir-aircondition-control', 'ir-fan-control', 'ir-stb-control', 'ir-box-control', 'ir-light-control', 'ir-projector-control', 'ir-tv-control'].includes(service.name))
+    && !result.privateFeatures.some(feature => feature.feature === 'ir-remote')) {
+    result.privateFeatures.push({ feature: 'ir-remote', reason: '此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。' });
   }
   if (!panel.services.some(service => validIid(service.siid) && rule.primary.includes(service.name))) return result;
   const serviceIds=frequencies(panel.services,s=>s.siid);

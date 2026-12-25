@@ -104,13 +104,14 @@ export function standardControl(field:StandardField,env:ControlEnvironment):HTML
 }
 
 export function standardShortcut(service:Service,action:Action,label:string,env:ControlEnvironment,
-  submit:(action:Action)=>void):HTMLButtonElement|undefined {
-  if(!desktopActionShortcut(service,action)||action.siid!==service.siid||
+  submit:(action:Action)=>void,allowGeneric=false):HTMLButtonElement|undefined {
+  if((!allowGeneric&&!desktopActionShortcut(service,action))||action.in.length||action.unsupportedReason||action.siid!==service.siid||
     ![action.siid,action.aiid].every(id=>Number.isSafeInteger(id)&&id>0&&id<=0xffffffff)||
     service.actions.filter(a=>a.aiid===action.aiid).length!==1)return;
   const name=action.name;
-  const glyph:IconName=name==='turn-off'?'power':name==='play'?'speaker:play':
-    name==='pause'?'speaker:pause':name==='previous'?'speaker:previous':'speaker:next';
+  const glyph:IconName=name==='turn-off'||name==='turn-on'||name==='toggle'?'power':name==='play'?'speaker:play':
+    name==='pause'?'speaker:pause':name==='previous'?'speaker:previous':name==='next'?'speaker:next':
+    name.includes('stop')||name.includes('cancel')?'circle-off':'check';
   const control=modeOptionButton({label,graphic:icon(glyph),
     focusKey:'action-'+action.siid+'-'+action.aiid,
     press:env.device.online&&!env.device.sharedReadOnly&&!env.busy?()=>submit(action):undefined});

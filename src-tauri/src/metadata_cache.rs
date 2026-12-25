@@ -36,17 +36,20 @@ impl Key {
             Self::Instance(_) => 90 * DAY,
         }
     }
-    fn valid(&self, value: &Value) -> bool {
+    pub(crate) fn valid(&self, value: &Value) -> bool {
         match self {
             Self::Registry => value["instances"].as_array().is_some_and(|v| {
                 !v.is_empty()
                     && v.len() <= 200000
                     && v.iter().any(|row| {
-                        row["status"] == "released"
+                        row["status"]
+                            .as_str()
+                            .is_none_or(|status| status == "released")
                             && row["model"].as_str().is_some_and(|model| !model.is_empty())
-                            && row["type"]
-                                .as_str()
-                                .is_some_and(|typ| typ.starts_with("urn:miot-spec-v2:device:"))
+                            && row["type"].as_str().is_some_and(|typ| {
+                                typ.starts_with("urn:miot-spec-v2:device:")
+                                    || typ.starts_with("urn:miot-spec-v3:device:")
+                            })
                     })
             }),
             Self::Instance(typ) => {
@@ -55,20 +58,23 @@ impl Key {
                         !v.is_empty()
                             && v.len() <= 1024
                             && v.iter().all(|service| {
-                                let iid = |value: &Value| {
-                                    value["iid"]
-                                        .as_u64()
-                                        .is_some_and(|iid| iid > 0 && iid <= u64::from(u32::MAX))
-                                };
-                                iid(service)
-                                    && ["properties", "actions"].iter().all(|key| {
+                                service.is_object()
+                                    && ["properties", "actions", "events"].iter().all(|key| {
                                         service.get(key).is_none_or(|items| {
-                                            items.is_null()
-                                                || items
-                                                    .as_array()
-                                                    .is_some_and(|items| items.iter().all(iid))
+                                            items.is_null() || items.is_array()
                                         })
                                     })
+                            })
+                            && v.iter().any(|service| {
+                                let positive_iid = service["iid"]
+                                    .as_u64()
+                                    .is_some_and(|iid| iid > 0 && iid <= u64::from(u32::MAX));
+                                let zero_dev_info = service["iid"] == 0
+                                    && service["type"]
+                                        .as_str()
+                                        .and_then(|s| s.split(':').nth(3))
+                                        == Some("device-information");
+                                positive_iid || zero_dev_info
                             })
                     })
             }
@@ -90,6 +96,7 @@ struct Envelope {
 struct Inner {
     client: crate::network::Pool,
     base: String,
+    mirrors: Vec<String>,
     directory: Option<PathBuf>,
     memory: Mutex<HashMap<String, Entry>>,
     flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -126,13 +133,26 @@ impl MetadataCache {
                 .join("io.mijiadesktop.client")
                 .join("public-spec-v1")
         });
-        Self::configured("https://miot-spec.org/miot-spec-v2/".into(), directory)
+        Self::configured_with_mirrors(
+            "https://miot-spec.org/miot-spec-v2/".into(),
+            vec!["https://home.miot-spec.com/miot-spec-v2/".into()],
+            directory,
+        )
     }
+    #[cfg(test)]
     fn configured(base: String, directory: Option<PathBuf>) -> Result<Self> {
+        Self::configured_with_mirrors(base, Vec::new(), directory)
+    }
+    fn configured_with_mirrors(
+        base: String,
+        mirrors: Vec<String>,
+        directory: Option<PathBuf>,
+    ) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
                 client: Default::default(),
                 base,
+                mirrors,
                 directory,
                 memory: Mutex::new(HashMap::new()),
                 flights: Mutex::new(HashMap::new()),
@@ -153,6 +173,14 @@ impl MetadataCache {
     }
 
     async fn cached(&self, key: &Key) -> Option<Entry> {
+        self.cached_inner(key, false).await
+    }
+
+    async fn stale_disk(&self, key: &Key) -> Option<Entry> {
+        self.cached_inner(key, true).await
+    }
+
+    async fn cached_inner(&self, key: &Key, allow_expired: bool) -> Option<Entry> {
         let identity = key.identity();
         let now = epoch_secs();
         if let Some(entry) = self
@@ -161,7 +189,7 @@ impl MetadataCache {
             .lock()
             .await
             .get(&identity)
-            .filter(|e| e.fetched_at <= now && now - e.fetched_at <= key.max_age())
+            .filter(|e| e.fetched_at <= now && (allow_expired || now - e.fetched_at <= key.max_age()))
             .cloned()
         {
             return Some(entry);
@@ -177,7 +205,7 @@ impl MetadataCache {
             if envelope.version != 1
                 || envelope.key != key.identity()
                 || envelope.fetched_at > now
-                || now - envelope.fetched_at > key.max_age()
+                || (!allow_expired && now - envelope.fetched_at > key.max_age())
                 || !key.valid(&envelope.value)
             {
                 return None;
@@ -190,7 +218,9 @@ impl MetadataCache {
         .await
         .ok()
         .flatten()?;
-        self.remember(identity, entry.clone()).await;
+        if !allow_expired {
+            self.remember(identity, entry.clone()).await;
+        }
         Some(entry)
     }
     async fn remember(&self, key: String, entry: Entry) {
@@ -217,7 +247,59 @@ impl MetadataCache {
             }
             return Ok(entry.value);
         }
-        self.refresh(key).await.map(|entry| entry.value)
+        match self.refresh(key.clone()).await {
+            Ok(entry) => Ok(entry.value),
+            Err(error)
+                if matches!(error.kind.as_str(), "network" | "specUnavailable") =>
+            {
+                if let Some(stale) = self.stale_disk(&key).await {
+                    return Ok(stale.value);
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    async fn fetch_from(&self, base: &str, key: &Key) -> Result<Entry> {
+        let mut request = self.inner.client()?.get(format!(
+            "{}{}",
+            base,
+            match key {
+                Key::Registry => "instances",
+                Key::Instance(_) => "instance",
+            }
+        ));
+        request = match key {
+            Key::Registry => request.query(&[("status", "all")]),
+            Key::Instance(typ) => request.query(&[("type", typ)]),
+        };
+        crate::mcp_core::metrics::count("specDownloads");
+        let response = request.send().await.map_err(AppError::network)?;
+        if !response.status().is_success() {
+            return Err(AppError::new(
+                "specUnavailable",
+                "MIoT描述服务暂时不可用，请稍后重试。",
+                true,
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > 32 * 1024 * 1024)
+        {
+            return Err(AppError::protocol());
+        }
+        let bytes = response.bytes().await.map_err(AppError::network)?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err(AppError::protocol());
+        }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::protocol())?;
+        if !key.valid(&value) {
+            return Err(AppError::protocol());
+        }
+        Ok(Entry {
+            value: Arc::new(value),
+            fetched_at: epoch_secs(),
+        })
     }
     async fn refresh(&self, key: Key) -> Result<Entry> {
         let identity = key.identity();
@@ -246,49 +328,23 @@ impl MetadataCache {
         {
             return Err(error.clone());
         }
-        let fetched: Result<Entry> = async {
-            let mut request = self.inner.client()?.get(format!(
-                "{}{}",
-                self.inner.base,
-                match key {
-                    Key::Registry => "instances",
-                    Key::Instance(_) => "instance",
+        let fetched: Result<Entry> = {
+            let mut last = self.fetch_from(&self.inner.base, &key).await;
+            if last.is_err() {
+                for mirror in &self.inner.mirrors {
+                    match self.fetch_from(mirror, &key).await {
+                        Ok(entry) => {
+                            last = Ok(entry);
+                            break;
+                        }
+                        Err(err) => {
+                            last = Err(err);
+                        }
+                    }
                 }
-            ));
-            request = match &key {
-                Key::Registry => request.query(&[("status", "all")]),
-                Key::Instance(typ) => request.query(&[("type", typ)]),
-            };
-            crate::mcp_core::metrics::count("specDownloads");
-            let response = request.send().await.map_err(AppError::network)?;
-            if !response.status().is_success() {
-                return Err(AppError::new(
-                    "specUnavailable",
-                    "MIoT描述服务暂时不可用，请稍后重试。",
-                    true,
-                ));
             }
-            if response
-                .content_length()
-                .is_some_and(|n| n > 32 * 1024 * 1024)
-            {
-                return Err(AppError::protocol());
-            }
-            let bytes = response.bytes().await.map_err(AppError::network)?;
-            if bytes.len() > 32 * 1024 * 1024 {
-                return Err(AppError::protocol());
-            }
-            let value: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::protocol())?;
-            if !key.valid(&value) {
-                return Err(AppError::protocol());
-            }
-            let entry = Entry {
-                value: Arc::new(value),
-                fetched_at: epoch_secs(),
-            };
-            Ok(entry)
-        }
-        .await;
+            last
+        };
         let entry = match fetched {
             Ok(entry) => {
                 self.inner.failures.lock().await.remove(&identity);
@@ -535,5 +591,88 @@ mod tests {
         assert!(a.is_ok() && b.is_ok());
         server.join().unwrap();
         assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+    #[test]
+    fn validation_accepts_iid_zero_device_info_isolated_zero_props_and_omitted_registry_status() {
+        let reg = json!({"instances":[{"model":"xiaomi.airc.v1","type":"urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-v1:1"}]});
+        assert!(Key::Registry.valid(&reg));
+        let typ = "urn:miot-spec-v2:device:scooter:0000A077:ninebot-v4:1";
+        let dev_info_zero = json!({
+            "type": typ,
+            "services": [
+                {"iid": 0, "type": "urn:miot-spec-v2:service:device-information:00007801:ninebot-v4:1", "properties": []},
+                {"iid": 2, "type": "urn:miot-spec-v2:service:battery:00007805:ninebot-v4:1", "properties": [{"iid": 1, "type": "urn:miot-spec-v2:property:battery-level:00000014:ninebot-v4:1"}]}
+            ]
+        });
+        assert!(Key::Instance(typ.into()).valid(&dev_info_zero));
+        let gateway_typ = "urn:miot-spec-v2:device:gateway:0000A019:lumi-v3:1";
+        let prop_zero = json!({
+            "type": gateway_typ,
+            "services": [
+                {"iid": 2, "type": "urn:miot-spec-v2:service:gateway:00007875:lumi-v3:1", "properties": [
+                    {"iid": 0, "type": "urn:miot-spec-v2:property:guard-mode:000000B6:lumi-v3:1"},
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:lumi-v3:1"}
+                ]}
+            ]
+        });
+        assert!(Key::Instance(gateway_typ.into()).valid(&prop_zero));
+        let broken = json!({"type": gateway_typ, "services": [{"iid": 0, "type": "urn:miot-spec-v2:service:gateway:00007875:lumi-v3:1"}]});
+        assert!(!Key::Instance(gateway_typ.into()).valid(&broken));
+    }
+    #[tokio::test]
+    async fn refresh_falls_back_to_mirror_and_expired_disk_survives_network_outage() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let typ = "urn:miot-spec-v2:device:switch:0000A003:mirror-v1:1";
+        let body = serde_json::to_string(&json!({
+            "type": typ,
+            "services": [{"iid": 2, "type": "urn:miot-spec-v2:service:switch:0000780C:mirror-v1:1", "properties": []}]
+        }))
+        .unwrap();
+        let server_body = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0; 2048];
+            let _ = socket.read(&mut buffer);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            )
+            .unwrap();
+        });
+        let dir = directory();
+        let cache = MetadataCache::configured_with_mirrors(
+            "http://127.0.0.1:1/".into(),
+            vec![format!("http://{address}/")],
+            Some(dir.clone()),
+        )
+        .unwrap();
+        let fetched = cache.get(Key::Instance(typ.into())).await.unwrap();
+        assert_eq!(fetched["type"], typ);
+        server.join().unwrap();
+
+        // Expired valid disk envelope is still returned when network refresh fails.
+        let expired_dir = directory();
+        let offline_cache = MetadataCache::configured("http://127.0.0.1:1/".into(), Some(expired_dir)).unwrap();
+        let key = Key::Instance(typ.into());
+        let expected: Value = serde_json::from_str(&body).unwrap();
+        write_disk(
+            offline_cache.path(&key).unwrap(),
+            &Envelope {
+                version: 1,
+                key: key.identity(),
+                fetched_at: epoch_secs() - 120 * DAY,
+                value: expected.clone(),
+            },
+        )
+        .unwrap();
+        assert!(offline_cache.cached(&key).await.is_none());
+        assert_eq!(*offline_cache.get(key).await.unwrap(), expected);
     }
 }

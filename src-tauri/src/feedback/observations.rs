@@ -335,6 +335,7 @@ impl Operation {
         let kind = match err.kind.as_str() {
             "readbackFailed" => "readback",
             "permission" => "permissionDenied",
+            "specUnavailable" => "unavailable",
             "deviceError" | "invalidValue" => "rejected",
             v => snapshot::known("kinds", v).unwrap_or("unknown"),
         };

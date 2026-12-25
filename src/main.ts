@@ -49,7 +49,8 @@ import {televisionPageEligible,type TelevisionCommand} from './television';
 import {SpecVacuumState,VacuumState,vacuumModel} from './vacuum';
 import {specVacuumMapEligible,vacuumPageEligible} from './vacuum-spec';
 import {CurtainMotion} from './curtain-motion';
-import {dailyPanel} from './daily-scope';
+import {dailyPanel,genericFallbackPanel} from './daily-scope';
+import {classifyDeviceDiagnostic} from './device-diagnostics';
 import {actionFooter,footerButton} from './ui-kit/layout/action-footer';
 import {cardStack,controlRegion} from './ui-kit/layout/detail';
 import { capabilityCategory,resolveDeviceCapabilities,hasCapabilityCategory,validChoices } from './device-capabilities';
@@ -101,7 +102,7 @@ import {securityCategory,securityReadings} from './security-readings';
 import {sensorDetailCategory,sensorDetailReadings} from './sensor-presentation';
 import {ScaleHistoryState} from './scale-history';
 import {FridgeCommands,fridgeModel,fridgeProfile,fridgeCurrent} from './fridge';
-import {applianceDetailCategory,cardSwitchPower,matchingPanel,simpleLivingDetail,unavailableApplianceDetail} from './appliance-details';
+import {applianceDetailCategory,cardSwitchPower,matchingPanel,simpleLivingDetail} from './appliance-details';
 import {curtainBindings,curtainExplicitlyPaused,curtainFeedback,curtainJourney,curtainMotorMeaning,curtainOpeningChoices,curtainOpeningLabels,curtainReportedTarget,curtainStatus} from './curtain-detail';
 import {windowOpenerRails} from './window-opener';
 import {clothesDryerPower} from './living-details';
@@ -138,7 +139,7 @@ import { compilePanelDocument as compileFullPanelDocument, type DeviceUiResource
 import type { PanelLayout } from './panel-layout';
 import { disposeHistoryCharts } from './ui/history-chart';
 import {setCurveMotionScope} from './ui/curve-motion';
-import { detailEnergySelection, hasMeter, meterOnlyCandidate } from './energy';
+import { detailEnergySelection, hasMeter } from './energy';
 import type { EnergyReport,EnergySelection } from './types';
 type LoginState = 'idle' | 'loading' | 'ready' | 'expired' | 'error';
 interface CardArrangement { sizes:Record<string,CardSize>; homeId: string; generation: number; roomId: string; original: string[]; order: string[]; all: string[]; selected: Set<string>; sceneOriginal:string[];sceneOrder:string[];sceneHidden:string[];sceneSelected:Set<string>;localOrderKey?:string }
@@ -3367,7 +3368,6 @@ export class App {
     this.context=context;
     this.propertyOps.setActive(true);
     const detail=applianceDetailCategory(device);
-    if(unavailableApplianceDetail(detail,device.model)&&!meterOnlyCandidate(detail,device.model)){this.render();return;}
     this.openingDevice=this.panelLoading=true;
     const viewsReady=ensureDetailViews().then(() => true, () => false);
     this.render();
@@ -3702,8 +3702,6 @@ export class App {
       return this.withUiResourceMetadata(breakerPage(washer,this.panelIsCached||this.panelError?undefined:panel,()=>this.closePanel()));
     if(washer&&isChargingStation(washer,panel))
       return this.withUiResourceMetadata(chargingStationPage(washer,this.panelIsCached||this.panelError?undefined:panel,()=>this.closePanel()));
-    if(washer&&unavailableApplianceDetail(appliance,washer.model))
-      return this.withUiResourceMetadata(deviceUnavailablePage(washer,()=>this.closePanel()));
     if(this.detailViewsFailed)
       return deviceUnavailableStage(washer?.name??'设备','设备详情加载失败。请关闭详情后重新打开，若仍无法加载，请重启软件。',()=>this.closePanel(),'返回家庭');
     if(!cachedDetailViews)return deviceOpeningStage(washer?.name??'设备',()=>this.closePanel());
@@ -4198,21 +4196,126 @@ export class App {
           error:error=>{if(current()){this.panelNotice={tone:'error',title:normalizeError(error).message};this.render();}},
           action:action=>{if(context&&current())void this.submitDirectAction(context,epoch,{action,inputs:[]});},
           interactionEnded:()=>{if(current())this.render(true);}});
-        body.append(content.querySelector('[data-capability-role]')
-          ?content:deviceUnavailableContent(device));
-        page.dataset.visualAdapter='standard-capability';
-        page.dataset.capabilityCategory=resolveDeviceCapabilities(this.panel).category??'unknown';
-      } else if (document) body.append(this.renderGenericFunctions(device, true, document));
+        if(content.querySelector('[data-capability-role]')){
+          body.append(content);
+          page.dataset.visualAdapter='standard-capability';
+          page.dataset.capabilityCategory=resolveDeviceCapabilities(this.panel).category??'unknown';
+        }else{
+          const fallback=this.renderGenericFallbackContent(device,this.panel);
+          body.append(fallback);
+          page.dataset.visualAdapter=fallback.classList.contains('device-unavailable-content')?'unavailable':'generic-fallback';
+          page.dataset.capabilityCategory=resolveDeviceCapabilities(this.panel).category??'unknown';
+        }
+      } else if (document) {
+        const rendered=this.renderGenericFunctions(device,true,document);
+        if(!rendered.classList.contains('device-unavailable-content')){
+          body.append(rendered);
+        }else{
+          const fallback=this.renderGenericFallbackContent(device,this.panel);
+          body.append(fallback);
+          if(!fallback.classList.contains('device-unavailable-content'))page.dataset.visualAdapter='generic-fallback';
+        }
+      }
       page.dataset.layoutCompared=String(hasObservedDeviceLayout(device.model));
     }
     page.append(body);
     stage.append(page); return this.withUiResourceMetadata(stage, document);
   }
 
+  private renderGenericFallbackContent(device: Device, panel: DevicePanel): HTMLElement {
+    const fallbackPanel = genericFallbackPanel(panel);
+    const genericDoc = compileFullPanelDocument({
+      device,
+      panel: fallbackPanel,
+      resources: this.uiResources,
+      includeModelFallback: true,
+    });
+    const rendered = this.renderGenericFunctions(device, true, genericDoc, true);
+    if (!rendered.classList.contains('device-unavailable-content')) return rendered;
+    return deviceUnavailableContent(
+      device,
+      () => this.deviceArtwork(device, '', 3, true),
+      classifyDeviceDiagnostic({ device, panel, error: this.panelError }),
+    );
+  }
+
+  private renderTieredFallbackStage(device: Device, panel: DevicePanel): HTMLElement | undefined {
+    if (!cachedDetailViews || panel.unsupportedReason) return undefined;
+    const context = this.context ? { ...this.context } : undefined;
+    const epoch = this.panelEpoch;
+    const current = () =>
+      epoch === this.panelEpoch && sameContext(context, this.context) && !this.presentationRoute.changed && !this.panelIsCached;
+    let bodyContent: HTMLElement | undefined;
+    let adapter: string | undefined;
+    const caps = resolveDeviceCapabilities(panel);
+    if (hasCapabilityCategory(caps.category) || caps.privateFeatures.length > 0) {
+      const categoryContent = cachedDetailViews.renderCategoryPage({
+        device,
+        panel,
+        busy: this.controlBusy,
+        cached: this.panelIsCached,
+        artwork: () => this.deviceArtwork(device),
+        write: (property, value) => { if (current()) void this.setBoundProperty(property, value, device.did); },
+        error: error => { if (current()) { this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render(); } },
+        action: action => { if (context && current()) void this.submitDirectAction(context, epoch, { action, inputs: [] }); },
+        interactionEnded: () => { if (current()) this.render(true); },
+      });
+      if (categoryContent.querySelector('[data-capability-role]')) {
+        bodyContent = categoryContent;
+        adapter = 'standard-capability';
+      }
+    }
+    if (!bodyContent) {
+      const genericContent = this.renderGenericFallbackContent(device, panel);
+      if (!genericContent.classList.contains('device-unavailable-content')) {
+        bodyContent = genericContent;
+        adapter = 'generic-fallback';
+      }
+    }
+    if (!bodyContent || !adapter) return undefined;
+    const back = button('', 'page-icon-button', () => this.closePanel(), 'back');
+    back.setAttribute('aria-label', '返回家庭');
+    const body = element('div', 'device-page-scroll');
+    if (!device.online) body.append(notice({ tone: 'warning', title: '设备离线', message: '设备恢复在线后可读取和控制。' }));
+    if (this.panelError) body.append(notice({ tone: 'error', title: this.panelError.message }));
+    body.append(bodyContent);
+    const page = element(
+      'section',
+      'device-page page-generic',
+      element('header', 'device-page-header', back, element('div', 'device-page-title', element('h2', '', device.name))),
+      body,
+    );
+    page.dataset.presentationVersion = String(PRESENTATION_VERSION);
+    page.dataset.presentationTemplate = 'generic';
+    page.dataset.visualAdapter = adapter;
+    page.dataset.capabilityCategory = caps.category ?? 'unknown';
+    page.dataset.fallbackResolved = 'true';
+    return element('div', 'device-stage', page);
+  }
+
   private withUiResourceMetadata(stage: HTMLElement, document?: PanelDocument): HTMLElement {
-    const page = stage.querySelector<HTMLElement>('.device-page');
+    let page = stage.querySelector<HTMLElement>('.device-page');
     if (!page) return stage;
     const device=this.currentDevice();
+    const matchedPanel=device?matchingPanel(device,this.panel):undefined;
+    if (device && page.classList.contains('page-unavailable') && !page.dataset.fallbackResolved) {
+      if (matchedPanel && !this.panelLoading && !this.panelError && !matchedPanel.unsupportedReason) {
+        const recovered = this.renderTieredFallbackStage(device, matchedPanel);
+        if (recovered) {
+          stage = recovered;
+          page = stage.querySelector<HTMLElement>('.device-page')!;
+        }
+      }
+      if (page.classList.contains('page-unavailable')) {
+        const diagnostic = classifyDeviceDiagnostic({ device, panel: matchedPanel, error: this.panelError });
+        page.dataset.diagnosticKind = diagnostic.kind;
+        const card = page.querySelector<HTMLElement>('.device-unavailable-card');
+        if (card && !card.dataset.diagnosticKind) {
+          card.textContent = diagnostic.summary;
+          card.dataset.diagnosticKind = diagnostic.kind;
+        }
+      }
+    }
     if (device && cachedDetailViews && !page.classList.contains('page-charging-station') && !page.classList.contains('page-breaker') && !page.querySelector('.outlet-energy-card') && hasMeter(device,this.panel)) {
       const scroll=page.querySelector('.device-page-scroll');
       const empty=scroll?.querySelector('.device-unavailable-card');
@@ -4245,12 +4348,12 @@ export class App {
     page.dataset.successfulProperties=String(readable.filter(property=>property.code===0&&property.value!==undefined&&property.value!==null).length);
   }
 
-  private renderUiDocument(document: PanelDocument, device: Device): HTMLElement {
+  private renderUiDocument(document: PanelDocument, device: Device, genericFallback = false): HTMLElement {
     const context=this.context?{...this.context}:undefined,epoch=this.panelEpoch,panel=this.panel!;
     const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context)&&
       this.panel?.did===device.did&&!this.presentationRoute.changed&&!this.panelIsCached;
     return detailViews().renderPanelDocument(document, {
-      device,panel,busy:this.panelIsCached||this.controlBusy,
+      device,panel,busy:this.panelIsCached||this.controlBusy,genericFallback,
       write:(property,value)=>{if(current())void this.setBoundProperty(property,value,device.did);},
       error:error=>{if(current()){this.panelNotice={tone:'error',title:normalizeError(error).message};this.render();}},
       propertyEditor:(property,service,label)=>this.renderPropertyEditor(property,service,device,label,current),
@@ -4300,17 +4403,22 @@ export class App {
     if (siblingOrders.size > 1) document.diagnostics.push('官方自定义顺序在同一容器内生效；跨卡片保持已验证的品类布局。');
   }
 
-  private renderGenericFunctions(device: Device, unverifiedLayout: boolean, document: PanelDocument): HTMLElement {
-    if(!document.items.length)return deviceUnavailableContent(device);
+  private renderGenericFunctions(device: Device, unverifiedLayout: boolean, document: PanelDocument, genericFallback = false): HTMLElement {
+    const diagnostic=classifyDeviceDiagnostic({device,panel:this.panel,error:this.panelError});
+    if(!document.items.length)return deviceUnavailableContent(device,()=>this.deviceArtwork(device,'',3,true),diagnostic);
     const view = controlRegion();
     view.classList.add('generic-functions');
     const stack = cardStack('generic-content');
+    if(genericFallback){
+      const hero=element('div','category-product',this.deviceArtwork(device,'',3,true),element('h1','',device.name));
+      view.append(hero);
+    }
     view.append(stack);
     view.dataset.referenceKind=unverifiedLayout?'capability':'observed';
-    stack.append(element('div', 'generic-heading', element('span', '', '设备功能')));
+    if(!genericFallback)stack.append(element('div', 'generic-heading', element('span', '', '设备功能')));
     const draftStatus = element('div', 'draft-status', element('span', '', '自动刷新已暂停，保留未提交输入。'), button('放弃编辑', 'button button-small button-quiet', () => { this.panelDrafts.clear(); this.render(); this.schedulePanelRefresh(); })); draftStatus.id = 'draft-status'; draftStatus.hidden = this.panelDrafts.size === 0; stack.append(draftStatus);
-    const controls=this.renderUiDocument(document,device);
-    if(!controls.childElementCount)return deviceUnavailableContent(device);
+    const controls=this.renderUiDocument(document,device,genericFallback);
+    if(!controls.childElementCount)return deviceUnavailableContent(device,()=>this.deviceArtwork(device,'',3,true),diagnostic);
     stack.append(controls);
     return view;
   }
@@ -4698,12 +4806,13 @@ export class App {
         p===movement?.target&&range&&typeof value==='number'&&value>=range[0]&&value<=range[1]&&
         Math.abs((value-range[0])/range[2]-Math.round((value-range[0])/range[2]))<1e-7?targetPosition:undefined;
       const writeOnlyMotor=p===movement?.motor&&!!p&&!p.access.includes('read');
+      const writeOnlyGeneric=!!p&&!p.access.includes('read')&&!writeOnlyMotor;
       const meaning=writeOnlyMotor&&p?curtainMotorMeaning(p,value):undefined;
       const feedback=movement&&meaning?
         (opener?curtainFeedback({position:opener.position},meaning):undefined)??curtainFeedback(movement,meaning):undefined;
-      const submitOnly=!!opener&&writeOnlyMotor&&!feedback;
+      const submitOnly=(!!opener&&writeOnlyMotor&&!feedback)||writeOnlyGeneric;
       const expected=feedback?.value??value,observed=feedback?.property??position;
-      if(read&&writeOnlyMotor&&!feedback)throw {kind:'readbackFailed',message:''};
+      if(read&&((writeOnlyMotor&&!feedback)||writeOnlyGeneric))throw {kind:'readbackFailed',message:''};
       const result=await(read?this.transport.confirmProperty(context,observed?.siid??siid,observed?.piid??piid,expected):
         this.transport.setProperty(context,siid,piid,value,this.propertyOps.submission(key)));
       if(!current())throw {kind:'staleContext',message:'家庭已经切换。'};

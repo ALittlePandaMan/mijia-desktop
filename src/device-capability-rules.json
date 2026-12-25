@@ -1,8 +1,29 @@
 {
   "version": 2,
-  "speedNames": ["fan-level", "speed-level", "fan-speed", "wind-speed"],
-  "speedServiceCategories": ["air-conditioner", "air-condition-outlet", "fan", "ceiling-fan", "hood", "air-purifier", "humidifier", "dehumidifier", "fresh-air", "thermostat"],
-  "washerPauseNames": ["paused", "pause", "暂停", "暂停中"],
+  "speedNames": [
+    "fan-level",
+    "speed-level",
+    "fan-speed",
+    "wind-speed"
+  ],
+  "speedServiceCategories": [
+    "air-conditioner",
+    "air-condition-outlet",
+    "fan",
+    "ceiling-fan",
+    "hood",
+    "air-purifier",
+    "humidifier",
+    "dehumidifier",
+    "fresh-air",
+    "thermostat"
+  ],
+  "washerPauseNames": [
+    "paused",
+    "pause",
+    "暂停",
+    "暂停中"
+  ],
   "aliases": {
     "relay": "switch",
     "control-panel": "switch",
@@ -256,7 +277,24 @@
     "tvoc-density": "TVOC",
     "voc-density": "VOC",
     "pm1": "PM1",
-    "gas-lefttime-left": "左炉剩余时间"
+    "gas-lefttime-left": "左炉剩余时间",
+    "target-lid-state": "盖子开关",
+    "current-lid-state": "盖子状态",
+    "garbage-bag-left-level": "垃圾袋余量",
+    "charge-switch": "无线充电",
+    "forget-reminder": "遗忘提醒",
+    "foreign-body-status": "异物检测",
+    "insecticide-self-delivery": "自动投放",
+    "insecticide-left-level": "药液余量",
+    "card-insertion-state": "插卡状态",
+    "brush-head-left-level": "刷头剩余",
+    "driving-status": "行驶状态",
+    "jump-count": "跳绳次数",
+    "exercise-time": "运动时长",
+    "workout-status": "运动状态",
+    "fire-alarm": "火灾报警",
+    "on-off": "开关",
+    "battery-state": "电量状态"
   },
   "actionLabels": {
     "open": "打开",
@@ -284,7 +322,8 @@
     "start-drying": "开始烘干",
     "start-work": "开始",
     "turn-on": "开启",
-    "pet-food-out": "手动喂食"
+    "pet-food-out": "手动喂食",
+    "package": "自动打包"
   },
   "categories": {
     "switch": {
@@ -454,7 +493,8 @@
     "air-conditioner": {
       "title": "空调",
       "primary": [
-        "air-conditioner"
+        "air-conditioner",
+        "thermostat"
       ],
       "properties": {
         "air-conditioner": [
@@ -490,13 +530,25 @@
         ],
         "alarm": [
           "alarm"
+        ],
+        "thermostat": [
+          "on",
+          "mode",
+          "target-temperature"
         ]
       },
       "actions": {},
       "privateFeatures": [],
       "family": "climate",
       "readOnly": false,
-      "catalogGenerated": false
+      "catalogGenerated": false,
+      "readings": {
+        "thermostat": [
+          "temperature",
+          "status",
+          "fault"
+        ]
+      }
     },
     "curtain": {
       "title": "窗帘",
@@ -779,7 +831,9 @@
     "water-purifier": {
       "title": "净水器",
       "primary": [
-        "water-purifier"
+        "water-purifier",
+        "filter",
+        "tds-sensor"
       ],
       "properties": {
         "water-purifier": [
@@ -957,16 +1011,37 @@
           "target-water-level",
           "mop-water-output-level"
         ],
-        "vacuum-extend": ["cleaning-mode", "mop-mode"],
-        "vacuum-custom": ["suction-level"],
-        "other-status": ["target-water-level", "only-mop"],
-        "clean": ["mode"],
-        "sweep": ["suction-state", "water-state"],
-        "viomi-vacuum": ["suction-grade", "water-grade"],
-        "custom": ["water-level", "water-set"]
+        "vacuum-extend": [
+          "cleaning-mode",
+          "mop-mode"
+        ],
+        "vacuum-custom": [
+          "suction-level"
+        ],
+        "other-status": [
+          "target-water-level",
+          "only-mop"
+        ],
+        "clean": [
+          "mode"
+        ],
+        "sweep": [
+          "suction-state",
+          "water-state"
+        ],
+        "viomi-vacuum": [
+          "suction-grade",
+          "water-grade"
+        ],
+        "custom": [
+          "water-level",
+          "water-set"
+        ]
       },
       "readings": {
-        "vacuum": ["base-station-working-status"]
+        "vacuum": [
+          "base-station-working-status"
+        ]
       },
       "actions": {
         "vacuum": [
@@ -990,7 +1065,9 @@
         "battery": [
           "start-charge"
         ],
-        "custom": ["start-dust"]
+        "custom": [
+          "start-dust"
+        ]
       },
       "privateFeatures": [],
       "family": "cleaning",
@@ -1212,7 +1289,9 @@
     "bath-heater": {
       "title": "浴霸",
       "primary": [
-        "ptc-bath-heater"
+        "ptc-bath-heater",
+        "light-bath-heater",
+        "bath-heater"
       ],
       "properties": {
         "ptc-bath-heater": [
@@ -1230,6 +1309,20 @@
           "brightness",
           "color-temperature",
           "mode"
+        ],
+        "light-bath-heater": [
+          "on",
+          "mode",
+          "heating",
+          "blow",
+          "ventilation"
+        ],
+        "bath-heater": [
+          "on",
+          "mode",
+          "heating",
+          "blow",
+          "ventilation"
         ]
       },
       "actions": {
@@ -1463,6 +1556,11 @@
         ],
         "air-purifier": [
           "fault"
+        ]
+      },
+      "readings": {
+        "smoke-sensor": [
+          "fire-alarm"
         ]
       }
     },
@@ -2557,10 +2655,30 @@
       "readOnly": false,
       "catalogGenerated": true,
       "primary": [
-        "remote-control"
+        "remote-control",
+        "switch-sensor",
+        "switch-sensor-for-ble",
+        "battery",
+        "single-use-battery"
       ],
       "properties": {},
-      "readings": {},
+      "readings": {
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ],
+        "single-use-battery": [
+          "battery-level",
+          "battery-state"
+        ],
+        "switch-sensor": [
+          "fault",
+          "mode"
+        ],
+        "switch-sensor-for-ble": [
+          "mode"
+        ]
+      },
       "actions": {},
       "privateFeatures": []
     },
@@ -2582,7 +2700,11 @@
         "card-switch": [
           "fault",
           "on",
-          "status"
+          "status",
+          "card-insertion-state"
+        ],
+        "door": [
+          "door-state"
         ]
       },
       "actions": {},
@@ -3741,6 +3863,9 @@
         "battery": [
           "battery-level",
           "charging-state"
+        ],
+        "brush-head": [
+          "brush-head-left-level"
         ]
       },
       "actions": {},
@@ -3876,12 +4001,19 @@
       "readOnly": false,
       "catalogGenerated": true,
       "primary": [
-        "electric-blanket"
+        "electric-blanket",
+        "heated-blanket"
       ],
       "properties": {
         "electric-blanket": [
           "mode",
           "on",
+          "target-temperature"
+        ],
+        "heated-blanket": [
+          "on",
+          "on-off",
+          "mode",
           "target-temperature"
         ]
       },
@@ -3891,6 +4023,11 @@
           "on",
           "temperature",
           "water-level"
+        ],
+        "heated-blanket": [
+          "on-off",
+          "temperature",
+          "fault"
         ]
       },
       "actions": {},
@@ -3934,7 +4071,8 @@
       ],
       "properties": {
         "electronic-valve": [
-          "mode"
+          "mode",
+          "valve-switch"
         ]
       },
       "readings": {
@@ -4683,7 +4821,13 @@
         "jump-rope"
       ],
       "properties": {},
-      "readings": {},
+      "readings": {
+        "jump-rope": [
+          "jump-count",
+          "exercise-time",
+          "workout-status"
+        ]
+      },
       "actions": {},
       "privateFeatures": []
     },
@@ -4819,7 +4963,11 @@
         "rearview-mirror"
       ],
       "properties": {},
-      "readings": {},
+      "readings": {
+        "rearview-mirror": [
+          "driving-status"
+        ]
+      },
       "actions": {},
       "privateFeatures": [
         {
@@ -5241,6 +5389,336 @@
       "readings": {},
       "actions": {},
       "privateFeatures": []
+    },
+    "car": {
+      "title": "智能汽车",
+      "family": "vehicle",
+      "readOnly": true,
+      "primary": [
+        "car",
+        "air-conditioner",
+        "air-condition-outlet",
+        "ai-detection"
+      ],
+      "properties": {},
+      "readings": {
+        "air-conditioner": [
+          "on",
+          "mode",
+          "target-temperature",
+          "status"
+        ],
+        "air-condition-outlet": [
+          "on",
+          "mode",
+          "status"
+        ],
+        "environment": [
+          "temperature",
+          "relative-humidity"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "phone": {
+      "title": "智能手机",
+      "family": "other",
+      "readOnly": true,
+      "primary": [
+        "phone",
+        "battery",
+        "screen",
+        "wlan"
+      ],
+      "properties": {},
+      "readings": {
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ],
+        "screen": [
+          "on",
+          "display-state"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "smart-stove": {
+      "title": "智能灶具",
+      "family": "cooking",
+      "readOnly": true,
+      "primary": [
+        "smart-stove",
+        "kitchen-stove",
+        "region"
+      ],
+      "properties": {},
+      "readings": {
+        "smart-stove": [
+          "status",
+          "fault"
+        ],
+        "kitchen-stove": [
+          "status",
+          "fault"
+        ],
+        "region": [
+          "on",
+          "zone-state",
+          "zone-left-time"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "gesture": {
+      "title": "手势传感设备",
+      "family": "vehicle",
+      "readOnly": true,
+      "primary": [
+        "gesture"
+      ],
+      "properties": {},
+      "readings": {
+        "gesture": [
+          "hand-gesture-detection-switch"
+        ],
+        "cockpit-service": [
+          "thermal-status"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "garbage-can": {
+      "title": "智能垃圾桶",
+      "family": "cleaning",
+      "readOnly": false,
+      "primary": [
+        "garbage-can"
+      ],
+      "properties": {
+        "garbage-can": [
+          "on",
+          "mode",
+          "target-lid-state"
+        ]
+      },
+      "readings": {
+        "garbage-can": [
+          "status",
+          "fault",
+          "current-lid-state"
+        ],
+        "garbage-bag": [
+          "garbage-bag-left-level"
+        ],
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ]
+      },
+      "actions": {
+        "garbage-can": [
+          "package"
+        ]
+      },
+      "privateFeatures": []
+    },
+    "phone-holder": {
+      "title": "车载手机支架",
+      "family": "vehicle",
+      "readOnly": false,
+      "primary": [
+        "phone-holder"
+      ],
+      "properties": {
+        "phone-holder": [
+          "charge-switch",
+          "forget-reminder"
+        ]
+      },
+      "readings": {
+        "phone-holder": [
+          "status",
+          "foreign-body-status"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": []
+    },
+    "split-tv": {
+      "title": "分体电视",
+      "family": "media",
+      "readOnly": false,
+      "primary": [
+        "split-tv",
+        "speaker",
+        "play-control"
+      ],
+      "properties": {
+        "split-tv": [
+          "input-control"
+        ],
+        "speaker": [
+          "volume",
+          "mute"
+        ]
+      },
+      "readings": {
+        "play-control": [
+          "playing-state"
+        ]
+      },
+      "actions": {
+        "split-tv": [
+          "turn-off"
+        ],
+        "play-control": [
+          "play",
+          "pause"
+        ]
+      },
+      "privateFeatures": []
+    },
+    "insect-killer": {
+      "title": "灭蚊灭虫器",
+      "family": "personal",
+      "readOnly": false,
+      "primary": [
+        "insect-killer",
+        "insecticide"
+      ],
+      "properties": {
+        "insect-killer": [
+          "on",
+          "mode"
+        ],
+        "insecticide": [
+          "insecticide-self-delivery"
+        ]
+      },
+      "readings": {
+        "insect-killer": [
+          "status",
+          "fault"
+        ],
+        "insecticide": [
+          "insecticide-left-level"
+        ],
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": []
+    },
+    "hand-dryer": {
+      "title": "干手器",
+      "family": "personal",
+      "readOnly": false,
+      "primary": [
+        "hand-dryer"
+      ],
+      "properties": {
+        "hand-dryer": [
+          "on",
+          "mode"
+        ]
+      },
+      "readings": {
+        "hand-dryer": [
+          "status",
+          "fault"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": []
+    },
+    "module": {
+      "title": "功能模组",
+      "family": "other",
+      "readOnly": true,
+      "primary": [
+        "module"
+      ],
+      "properties": {},
+      "readings": {},
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "photography-video": {
+      "title": "摄影摄像设备",
+      "family": "media",
+      "readOnly": true,
+      "primary": [
+        "photography-video",
+        "camera-control"
+      ],
+      "properties": {},
+      "readings": {
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
+    },
+    "uwb": {
+      "title": "UWB 定位设备",
+      "family": "other",
+      "readOnly": true,
+      "primary": [
+        "uwb"
+      ],
+      "properties": {},
+      "readings": {
+        "battery": [
+          "battery-level",
+          "charging-state"
+        ]
+      },
+      "actions": {},
+      "privateFeatures": [
+        {
+          "feature": "desktop-readonly",
+          "reason": "此类设备在桌面仅展示云端可读取的状态，相关控制请使用手机米家。"
+        }
+      ]
     }
   },
   "readingServices": [

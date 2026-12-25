@@ -51,7 +51,10 @@ export function deviceModeLabel(...descriptions:(string|undefined)[]):string|und
 export function devicePropertyLabel(property:Property,preferred?:string):string{
  const label=preferred??property.description;
  if(/[\u3400-\u9fff]/.test(label))return label;
- return (rules.labels as Record<string,string>)[property.name]??({'volume':'音量','mute':'静音','input-control':'输入源','playing-state':'播放状态','blow':'吹风','heating':'制热','ventilation':'换气','heat-level':'制热档位','off-delay':'延时关闭','target-time':'烹饪时间','left-time':'剩余时间','auto-keep-warm':'自动保温','sweep-mode':'清扫模式','suction-state':'吸力'} as Record<string,string>)[property.name]??'设备状态';
+ const mapped=(rules.labels as Record<string,string>)[property.name]??({'volume':'音量','mute':'静音','input-control':'输入源','playing-state':'播放状态','blow':'吹风','heating':'制热','ventilation':'换气','heat-level':'制热档位','off-delay':'延时关闭','target-time':'烹饪时间','left-time':'剩余时间','auto-keep-warm':'自动保温','sweep-mode':'清扫模式','suction-state':'吸力','valve-switch':'阀门开关','card-insertion-state':'插卡状态','brush-head-left-level':'刷头剩余','driving-status':'行驶状态','charge-switch':'无线充电','forget-reminder':'遗忘提醒','foreign-body-status':'异物检测','target-lid-state':'盖子开关','current-lid-state':'盖子状态','garbage-bag-left-level':'垃圾袋余量','insecticide-self-delivery':'自动投放','insecticide-left-level':'药液余量','fire-alarm':'火灾报警','jump-count':'跳绳次数','exercise-time':'运动时长','workout-status':'运动状态','on-off':'开关'} as Record<string,string>)[property.name];
+ if(mapped)return mapped;
+ const clean=label?.trim();
+ return clean&&clean.length<=48&&!/^\d+$/.test(clean)?clean:'设备状态';
 }
 export function deviceServiceLabel(service:Pick<Service,'name'|'description'>):string{
  if(/[\u3400-\u9fff]/.test(service.description))return service.description;

@@ -60,7 +60,7 @@ const text = (value: Json | undefined): string | undefined => typeof value === '
 const iid = (value: Json | undefined): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff;
 const numeric = (format: string): boolean => /^(u?int(8|16|32|64)|float|double)$/.test(format);
 const propertyKey = (property: PropertyBinding): string => `${property.siid}.${property.piid}`;
-const highRiskCategory = (category: string | undefined): boolean => /(^|[-])(lock|door|garage|gas|alarm)([-]|$)/.test(category ?? '');
+const highRiskCategory = (category: string | undefined): boolean => /(^|[-])(lock|door|garage|gas|alarm|stove|car|phone|safe-box)([-]|$)/.test(category ?? '');
 
 export function schemaUnit(unit: string | null | undefined): string {
   return deviceUnit(unit);

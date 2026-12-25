@@ -925,12 +925,39 @@ where
 
     let extra_deadline = tokio::time::Instant::now() + EXTRA_BUDGET;
     let extra_size = if outlet { 8 } else { EXTRA_BATCH };
+    let mut extra_singles = Vec::new();
     for batch in extra.chunks(extra_size) {
         let Ok(response) = tokio::time::timeout_at(extra_deadline, read(batch.to_vec())).await
         else {
             break;
         };
+        let before_count = rows.len();
         collect_batch(did, batch, response, &mut rows, &mut error)?;
+        // If an extra multi-property batch yielded no rows (e.g. one bad vendor
+        // property broke the whole batch), queue bounded individual recovery.
+        if batch.len() > 1 && rows.len() == before_count {
+            for param in batch {
+                if extra_singles.len() >= CORE_SINGLE_READS {
+                    break;
+                }
+                if key(param).is_some_and(|address| !rows.contains_key(&address)) {
+                    extra_singles.push(param.clone());
+                }
+            }
+        }
+    }
+    for param in extra_singles {
+        let now = tokio::time::Instant::now();
+        if now >= extra_deadline {
+            break;
+        }
+        let batch = vec![param];
+        if let Ok(response) =
+            tokio::time::timeout_at(extra_deadline.min(now + ONE_READ_BUDGET), read(batch.clone()))
+                .await
+        {
+            collect_batch(did, &batch, response, &mut rows, &mut error)?;
+        }
     }
     // A successful transport response with an invalid control value must not
     // seed a control after the recovery budget has been spent.
@@ -1314,5 +1341,42 @@ mod tests {
         assert_eq!(get(6)["value"], false);
         assert!(get(2)["value"].is_null());
         assert_ne!(get(8)["code"], 0);
+    }
+
+    #[tokio::test]
+    async fn extra_batch_failure_isolates_bad_vendor_property_and_recovers_siblings() {
+        let panel: DevicePanel = serde_json::from_value(json!({
+            "did":"extra-iso","model":"vendor.custom.v1",
+            "specType":"urn:miot-spec-v2:device:garbage-can:0000A000:vendor-v1:1",
+            "services":[{
+                "siid":2,"name":"garbage-can","description":"Can","actions":[],
+                "properties":(1..=8).map(|piid| json!({
+                    "siid":2,"piid":piid,"name":format!("field-{piid}"),"description":format!("Field {piid}"),
+                    "format":"uint8","access":["read"]
+                })).collect::<Vec<_>>()
+            }]
+        })).unwrap();
+        let rows = read_display(&panel, spec::read_params(&panel), |batch| async move {
+            let piids: Vec<u64> = batch.iter().map(|r| r["piid"].as_u64().unwrap()).collect();
+            if piids.len() > 1 && piids.contains(&7) {
+                return Err(AppError::protocol());
+            }
+            if piids == vec![7] {
+                return Err(AppError::protocol());
+            }
+            Ok(piids
+                .into_iter()
+                .map(|piid| json!({"did":"extra-iso","siid":2,"piid":piid,"code":0,"value":piid * 10}))
+                .collect())
+        })
+        .await
+        .unwrap();
+        let by_piid: HashMap<u64, Value> = rows
+            .into_iter()
+            .map(|r| (r["piid"].as_u64().unwrap(), r))
+            .collect();
+        assert_eq!(by_piid[&6]["value"], 60);
+        assert_eq!(by_piid[&8]["value"], 80);
+        assert!(!by_piid.contains_key(&7));
     }
 }

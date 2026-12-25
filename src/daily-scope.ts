@@ -1,6 +1,7 @@
+import rules from './device-capability-rules.json';
 import type {Action,DevicePanel,Property,Service} from './types';
 import {miotCategory} from './panel-layout';
-import {hasCapabilityCategory,resolveDeviceCapabilities,speedNames} from './device-capabilities';
+import {hasCapabilityCategory,readOnlyCategory,resolveDeviceCapabilities,speedNames} from './device-capabilities';
 import {sensorReadingVisible} from './sensor-presentation';
 import {deviceServiceLabel} from './device-labels';
 
@@ -92,6 +93,89 @@ export function desktopActionShortcut(service:Service,action:Action):boolean {
   return !action.in.length&&!action.unsupportedReason&&(service.name==='play-control'&&['play','pause','next','previous'].includes(action.name)
     ||['television','projector'].includes(service.name)&&action.name==='turn-off');
 }
+
+const genericHighRiskCategory=/(?:^|-)(?:lock|door|garage|gas|alarm|stove|car|phone|safe-box)(?:-|$)/;
+const genericReadOnlyHealth=new Set(['sphygmomanometer','thermometer','scale','sleep-monitor','analyzer','watch','bracelet','kitchen-scale']);
+const genericExcludedServicePrefix=['ir-','p2p-','camera-ipc-'];
+const genericSensitiveProperty=/(?:^|-)(?:mac|ip|ip-address|ssid|wifi|wlan|password|passwd|token|secret|cookie|signature|credential|imei|iccid|sim\d*|uid|did|user-id|account|phone|longitude|latitude|address|location|gps|ota|upgrade|firmware|serial-no|serial-number|debug|log|reset|reboot|factory|unbind|format|calibrate|key-id|encrypt|ble-wifi|dhcp|dns|subnet|gateway-ip|ppp-username|qrcode|stream-address|webrtc|map-ids|map-3d|map-room|map-object|backup-map|voice-url|voice-mdfive|request|response|cmd|common-params|raw-data|anti-lock|child-lock-pwd)(?:-|$)/i;
+const genericBlockedAction=/(?:^|-)(?:reset|reboot|restart|unbind|unpair|delete|remove|format|calibrate|upgrade|ota|factory|debug|log|upload|sync|pair|bind|add-user|del-user|unlock|open-door|lock|ble-awake|wake-up|post|emit-virtual|enter-remote|exit-remote|learn|start-p2p|stop-stream)(?:-|$)/i;
+const genericReadOnlyModels=new Set(['njcuk.enstor.ap01','fiser.valve.bhq2p','giot.switch.v8icm']);
+
+function isGenericExcludedService(name:string):boolean {
+  return name==='device-information'||rules.excludedServices.includes(name)||
+    genericExcludedServicePrefix.some(prefix=>name.startsWith(prefix))||
+    ['ble-control','ble-conn','customized-service-for-ble','customized-wifi-lock','lock-history','lock-manage'].includes(name);
+}
+
+export function genericFallbackReadOnly(panel:DevicePanel):boolean {
+  const capabilities=resolveDeviceCapabilities(panel);
+  const category=capabilities.category??miotCategory(panel.specType);
+  if(readOnlyCategory(panel.specType)||capabilities.readOnly)return true;
+  if(category&&(genericHighRiskCategory.test(category)||genericReadOnlyHealth.has(category)))return true;
+  if(['security','sensor'].includes(capabilities.family))return true;
+  if(category&&['switch','camera','kettle','washer','air-condition-outlet'].includes(category))return true;
+  return genericReadOnlyModels.has(panel.model)||panel.model.includes('.acpartner.');
+}
+
+/** Label for safe, verified parameterless MIoT actions in Tier-4 generic fallback. */
+export function genericFallbackActionLabel(panel:DevicePanel,service:Service,action:Action):string|undefined {
+  if(genericFallbackReadOnly(panel)||action.in.length||action.unsupportedReason)return undefined;
+  if(isGenericExcludedService(service.name)||desktopScheduleField(service.name,action.name))return undefined;
+  if(genericBlockedAction.test(action.name))return undefined;
+  const category=miotCategory(panel.specType);
+  const mapped=dailyActionLabel(category,service,action)??(rules.actionLabels as Record<string,string>)[action.name];
+  if(mapped)return mapped;
+  if(/[\u3400-\u9fff]/.test(action.description))return action.description.trim();
+  const clean=action.description?.trim();
+  return clean&&clean.length<=32&&!/^\d+$/.test(clean)?clean:undefined;
+}
+
+/**
+ * Tier-4 generic MIoT fallback panel: dynamically exposes verified readable
+ * status properties, bounded controls, and safe parameterless actions from the
+ * device's real MIoT Spec when no dedicated or standard category view applies.
+ * Preserves high-risk, read-only, switch, camera, schedule, and privacy guards.
+ */
+export function genericFallbackPanel(panel:DevicePanel):DevicePanel {
+  const category=miotCategory(panel.specType);
+  const readOnly=genericFallbackReadOnly(panel);
+  const hidden=desktopHiddenPropertyKeys(panel);
+  return {
+    ...panel,
+    services: panel.services
+      .filter(service=>!isGenericExcludedService(service.name))
+      .map(service=>({
+        ...service,
+        description: deviceServiceLabel(service),
+        properties: service.properties
+          .filter(property=>{
+            if(property.unsupportedReason)return false;
+            if(hidden.has(`${property.siid}.${property.piid}`))return false;
+            if(desktopHiddenProperty(category,property.name)||desktopScheduleField(service.name,property.name))return false;
+            if(genericSensitiveProperty.test(property.name))return false;
+            const readable=property.access.includes('read');
+            const writable=property.access.includes('write');
+            if(!readable&&!writable)return false;
+            if(readOnly)return readable;
+            // Write-only properties in generic fallback require bounded bool/enum/range shape.
+            if(!readable){
+              return property.format==='bool'||!!property.valueList?.length||!!property.valueRange;
+            }
+            return true;
+          })
+          .map(property=>readOnly&&property.access.includes('write')
+            ?{...property,access:property.access.filter(access=>access!=='write')}
+            :property),
+        actions: readOnly
+          ? []
+          : service.actions
+              .filter(action=>!!genericFallbackActionLabel(panel,service,action))
+              .map(action=>({...action,description:genericFallbackActionLabel(panel,service,action)??action.description})),
+      }))
+      .filter(service=>service.properties.length||service.actions.length),
+  };
+}
+
 export function dailyPanel(panel:DevicePanel):DevicePanel {
   const category=miotCategory(panel.specType);
   const capabilities=resolveDeviceCapabilities(panel);

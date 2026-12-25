@@ -201,6 +201,18 @@ pub(crate) fn auxiliary_heat(panel: &DevicePanel) -> Option<&Property> {
         .then_some(heater)
 }
 
+fn high_risk_category(category: Option<&str>) -> bool {
+    category.is_some_and(|cat| {
+        cat == "safe-box"
+            || cat.split('-').any(|part| {
+                matches!(
+                    part,
+                    "lock" | "door" | "garage" | "gas" | "alarm" | "stove" | "car" | "phone"
+                )
+            })
+    })
+}
+
 pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
     if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p") { return false; }
@@ -225,14 +237,18 @@ pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool
             .iter()
             .any(|p| p.siid == siid && p.piid == piid && p.kind != "reading");
     }
-    !caps.read_only
-        && (!matches!(
-            caps.category.as_deref(),
-            Some("lock" | "integrated-stove" | "smart-stove")
-        ) || caps
+    if matches!(caps.category.as_deref(), Some("switch" | "camera")) {
+        return caps
             .properties
             .iter()
-            .any(|p| p.siid == siid && p.piid == piid && p.kind != "reading"))
+            .any(|p| p.siid == siid && p.piid == piid && p.kind != "reading");
+    }
+    !caps.read_only
+        && (!high_risk_category(caps.category.as_deref())
+            || caps
+                .properties
+                .iter()
+                .any(|p| p.siid == siid && p.piid == piid && p.kind != "reading"))
 }
 
 pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool {
@@ -240,10 +256,8 @@ pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool
     if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p"|crate::switch_mode::GIOT) || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
     if caps.category.as_deref()==Some("kettle") { return !caps.read_only && (crate::kettle::cancellation(panel,_siid,_aiid) || crate::kettle::can_start(panel,_siid,_aiid)); }
     !caps.read_only
-        && !matches!(
-            caps.category.as_deref(),
-            Some("lock" | "integrated-stove" | "smart-stove")
-        )
+        && !matches!(caps.category.as_deref(), Some("switch" | "camera"))
+        && !high_risk_category(caps.category.as_deref())
 }
 pub fn motion_feedback(panel: &DevicePanel, siid: u32) -> Option<&Property> {
     panel
@@ -447,6 +461,26 @@ pub fn resolve_device_capabilities(panel: &DevicePanel) -> DeviceCapabilities {
         result.private_features.push(PrivateFeature {
             feature: "ir-remote".into(),
             reason: "此型号的电视按键采用红外专用协议，需已验证的码库与编码适配器，不能套用其他电视指令。".into(),
+        });
+    } else if panel.services.iter().any(|service| {
+        matches!(
+            service.name.as_str(),
+            "ir-aircondition-control"
+                | "ir-fan-control"
+                | "ir-stb-control"
+                | "ir-box-control"
+                | "ir-light-control"
+                | "ir-projector-control"
+                | "ir-tv-control"
+        )
+    }) && !result
+        .private_features
+        .iter()
+        .any(|feature| feature.feature == "ir-remote")
+    {
+        result.private_features.push(PrivateFeature {
+            feature: "ir-remote".into(),
+            reason: "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。".into(),
         });
     }
     if !panel
@@ -888,5 +922,50 @@ mod expansion_tests {
             .properties
             .iter()
             .all(|p| p.kind == "reading"));
+    }
+    #[test]
+    fn high_risk_switch_and_camera_guards_block_unverified_writes_and_actions() {
+        let make_panel = |spec_type: &str, service: &str, prop: &str| -> DevicePanel {
+            serde_json::from_value(json!({
+                "did": "guard-fixture",
+                "model": "test.vendor.v1",
+                "specType": spec_type,
+                "services": [{
+                    "siid": 2,
+                    "name": service,
+                    "description": service,
+                    "properties": [{
+                        "siid": 2, "piid": 1, "name": prop, "description": prop,
+                        "format": "bool", "access": ["read", "write"]
+                    }],
+                    "actions": [{
+                        "siid": 2, "aiid": 1, "name": "toggle", "description": "toggle",
+                        "in": [], "out": []
+                    }]
+                }]
+            }))
+            .unwrap()
+        };
+        for spec_type in [
+            "urn:miot-spec-v2:device:car:0000A000:test:1",
+            "urn:miot-spec-v2:device:phone:0000A000:test:1",
+            "urn:miot-spec-v2:device:smart-stove:0000A000:test:1",
+            "urn:miot-spec-v2:device:garage-door:0000A000:test:1",
+            "urn:miot-spec-v2:device:gas-valve:0000A000:test:1",
+            "urn:miot-spec-v2:device:safe-box:0000A000:test:1",
+        ] {
+            let p = make_panel(spec_type, "custom", "on");
+            assert!(!property_write_allowed(&p, 2, 1), "{spec_type}");
+            assert!(!action_write_allowed(&p, 2, 1), "{spec_type}");
+        }
+        let sw_mode = make_panel("urn:miot-spec-v2:device:switch:0000A003:test:1", "switch", "mode");
+        assert!(!property_write_allowed(&sw_mode, 2, 1));
+        assert!(!action_write_allowed(&sw_mode, 2, 1));
+        let sw_on = make_panel("urn:miot-spec-v2:device:switch:0000A003:test:1", "switch", "on");
+        assert!(property_write_allowed(&sw_on, 2, 1));
+        let cam_extra = make_panel("urn:miot-spec-v2:device:camera:0000A01C:test:1", "camera-control", "night-shot");
+        assert!(!property_write_allowed(&cam_extra, 2, 1));
+        let cam_on = make_panel("urn:miot-spec-v2:device:camera:0000A01C:test:1", "camera-control", "on");
+        assert!(property_write_allowed(&cam_on, 2, 1));
     }
 }

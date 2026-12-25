@@ -1,9 +1,9 @@
 {
-  "generatedAt": "2026-12-16T10:53:20.491Z",
+  "generatedAt": "2026-12-25T05:50:05.188Z",
   "passed": true,
   "verificationScope": "Public real model structure and daily capability binding only; no physical device claims.",
-  "policySha256": "b0ee47dce400bea8bfd4f59251209e724881697f397860b888a57f7ab9fece6a",
-  "resolverSha256": "06a23c6c21325262f53b4f31c386a76922dbdf5e5bdc3a9a6141484f29bfd284",
+  "policySha256": "bace46df6ebf197693201a13fe527ca2a44fd474cc2c4e0b11fae87e01a72ee9",
+  "resolverSha256": "7ff897e385ca48e1e117708730d0781578359e124016a13aae4052882c09c4d6",
   "models": 303,
   "categories": [
     {
@@ -1937,7 +1937,12 @@
         "readOnly": false,
         "properties": [],
         "actions": [],
-        "privateFeatures": [],
+        "privateFeatures": [
+          {
+            "feature": "ir-remote",
+            "reason": "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。"
+          }
+        ],
         "events": []
       },
       "limitation": "No matching public daily abilities; no private support inferred."
@@ -1958,7 +1963,12 @@
         "readOnly": false,
         "properties": [],
         "actions": [],
-        "privateFeatures": [],
+        "privateFeatures": [
+          {
+            "feature": "ir-remote",
+            "reason": "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。"
+          }
+        ],
         "events": []
       },
       "limitation": "No matching public daily abilities; no private support inferred."
@@ -4263,6 +4273,16 @@
         "readOnly": false,
         "properties": [
           {
+            "role": "card-switch.card-insertion-state",
+            "siid": 2,
+            "piid": 1,
+            "service": "card-switch",
+            "name": "card-insertion-state",
+            "label": "插卡状态",
+            "kind": "reading",
+            "unit": null
+          },
+          {
             "role": "card-switch.on",
             "siid": 2,
             "piid": 2,
@@ -4324,6 +4344,16 @@
         "family": "switch",
         "readOnly": false,
         "properties": [
+          {
+            "role": "card-switch.card-insertion-state",
+            "siid": 2,
+            "piid": 1,
+            "service": "card-switch",
+            "name": "card-insertion-state",
+            "label": "插卡状态",
+            "kind": "reading",
+            "unit": null
+          },
           {
             "role": "card-switch.on",
             "siid": 2,
@@ -7249,6 +7279,16 @@
         "readOnly": false,
         "properties": [
           {
+            "role": "electronic-valve.valve-switch",
+            "siid": 2,
+            "piid": 1,
+            "service": "electronic-valve",
+            "name": "valve-switch",
+            "label": "阀门开关",
+            "kind": "toggle",
+            "unit": null
+          },
+          {
             "role": "electronic-valve.mode",
             "siid": 2,
             "piid": 2,
@@ -7280,6 +7320,16 @@
         "family": "personal",
         "readOnly": false,
         "properties": [
+          {
+            "role": "electronic-valve.valve-switch",
+            "siid": 2,
+            "piid": 1,
+            "service": "electronic-valve",
+            "name": "valve-switch",
+            "label": "阀门开关",
+            "kind": "toggle",
+            "unit": null
+          },
           {
             "role": "switch.on",
             "siid": 3,
@@ -7365,7 +7415,12 @@
         "readOnly": false,
         "properties": [],
         "actions": [],
-        "privateFeatures": [],
+        "privateFeatures": [
+          {
+            "feature": "ir-remote",
+            "reason": "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。"
+          }
+        ],
         "events": []
       },
       "limitation": "No matching public daily abilities; no private support inferred."
@@ -7386,7 +7441,12 @@
         "readOnly": false,
         "properties": [],
         "actions": [],
-        "privateFeatures": [],
+        "privateFeatures": [
+          {
+            "feature": "ir-remote",
+            "reason": "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。"
+          }
+        ],
         "events": []
       },
       "limitation": "No matching public daily abilities; no private support inferred."
@@ -14358,10 +14418,21 @@
       "capabilities": {
         "version": 2,
         "category": "rearview-mirror",
-        "profile": "none",
+        "profile": "standard",
         "family": "vehicle",
         "readOnly": true,
-        "properties": [],
+        "properties": [
+          {
+            "role": "rearview-mirror.driving-status",
+            "siid": 2,
+            "piid": 1,
+            "service": "rearview-mirror",
+            "name": "driving-status",
+            "label": "行驶状态",
+            "kind": "reading",
+            "unit": null
+          }
+        ],
         "actions": [],
         "privateFeatures": [
           {
@@ -14483,7 +14554,12 @@
         "readOnly": false,
         "properties": [],
         "actions": [],
-        "privateFeatures": [],
+        "privateFeatures": [
+          {
+            "feature": "ir-remote",
+            "reason": "此型号采用红外专用控制协议，需已验证的码库与编码适配器，不能套用通用指令。"
+          }
+        ],
         "events": []
       },
       "limitation": "No matching public daily abilities; no private support inferred."
@@ -15407,10 +15483,21 @@
       "capabilities": {
         "version": 2,
         "category": "smoke-sensor",
-        "profile": "none",
+        "profile": "standard",
         "family": "sensor",
         "readOnly": false,
-        "properties": [],
+        "properties": [
+          {
+            "role": "smoke-sensor.fire-alarm",
+            "siid": 2,
+            "piid": 1043,
+            "service": "smoke-sensor",
+            "name": "fire-alarm",
+            "label": "火灾报警",
+            "kind": "reading",
+            "unit": null
+          }
+        ],
         "actions": [],
         "privateFeatures": [],
         "events": []
@@ -17076,6 +17163,16 @@
             "service": "battery",
             "name": "charging-state",
             "label": "充电状态",
+            "kind": "reading",
+            "unit": null
+          },
+          {
+            "role": "brush-head.brush-head-left-level",
+            "siid": 4,
+            "piid": 1041,
+            "service": "brush-head",
+            "name": "brush-head-left-level",
+            "label": "刷头剩余",
             "kind": "reading",
             "unit": null
           }

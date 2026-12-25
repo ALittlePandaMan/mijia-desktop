@@ -33,7 +33,7 @@ impl SpecRepository {
     /// The UI compiler consumes the same authenticated-model description used
     /// by controls. No live values or device identity enter this public cache.
     pub(crate) async fn instance(&self, typ: &str) -> Result<Arc<Value>> {
-        if !typ.starts_with("urn:miot-spec-v2:device:") {
+        if !is_device_spec_type(typ) {
             return Err(AppError::invalid("设备描述版本尚未支持。"));
         }
         self.metadata.get(Key::Instance(typ.to_owned())).await
@@ -90,7 +90,7 @@ impl SpecRepository {
                 "此型号没有公开的MIoT描述，需要设备插件协议适配；当前无法提供可靠控制。",
             ));
         };
-        if !typ.starts_with("urn:miot-spec-v2:device:") {
+        if !is_device_spec_type(&typ) {
             return Ok(unsupported(
                 device,
                 "此设备描述类型不受当前MIoT通用控制器支持。",
@@ -182,12 +182,35 @@ fn name(v: &Value) -> String {
 fn description(v: &Value) -> String {
     v["description"].as_str().unwrap_or("未命名").to_owned()
 }
+pub(crate) fn is_device_spec_type(typ: &str) -> bool {
+    typ.starts_with("urn:miot-spec-v2:device:") || typ.starts_with("urn:miot-spec-v3:device:")
+}
+
 fn iid(v: &Value) -> Result<u32> {
     v["iid"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n > 0)
         .ok_or_else(AppError::protocol)
+}
+
+fn parse_value_range(raw: &Value, writable: bool) -> Option<Vec<f64>> {
+    let items = raw.as_array()?;
+    if items.len() != 3 {
+        return None;
+    }
+    let values: Vec<f64> = items
+        .iter()
+        .map(|item| item.as_f64().filter(|n| n.is_finite()))
+        .collect::<Option<Vec<_>>>()?;
+    // Degenerate ranges (e.g. step <= 0 or min >= max) appear in a handful of
+    // published descriptors. Drop them on read-only fields so valid live reads
+    // are not misclassified as out-of-range; preserve them on writable fields
+    // so shape validation safely downgrades controls to read-only status.
+    if !writable && (values[2] <= 0.0 || values[0] >= values[1]) {
+        return None;
+    }
+    Some(values)
 }
 
 pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
@@ -202,11 +225,14 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
     let mut services = vec![];
     for raw in spec["services"].as_array().ok_or_else(AppError::protocol)? {
         // Some published BLE descriptors (qicyc.bike.tdp02z) put metadata
-        // under IID 0. It is not an addressable service; never query or remap it.
+        // under IID 0. Isolate any non-addressable service instead of failing
+        // the entire device.
         if raw["iid"] == 0 && name(raw) == "device-information" {
             continue;
         }
-        let siid = iid(raw)?;
+        let Ok(siid) = iid(raw) else {
+            continue;
+        };
         // SPEC_V2 split.moduleId is the service IID, not a channel index.
         // Never expose other services (including sibling relays) on this panel.
         if device
@@ -226,8 +252,13 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
             .map(Vec::as_slice)
             .unwrap_or(&[])
         {
+            // Isolate individual malformed properties (e.g. published piid == 0
+            // on lumi.gateway.v3 or leshow.fan.ss320) so valid sibling controls remain usable.
+            let Ok(piid) = iid(p) else {
+                continue;
+            };
             let property_name = name(p);
-            let access = p["access"]
+            let access: Vec<String> = p["access"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -236,13 +267,14 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let value_list = p["value-list"].as_array().map(|items| {
+            let writable = access.iter().any(|a| a == "write");
+            let value_list = p["value-list"].as_array().and_then(|items| {
                 let washer_program = service_name == "washer"
                     && matches!(
                         property_name.as_str(),
                         "mode" | "program" | "wash-program" | "washing-program"
                     );
-                items
+                let parsed: Vec<ValueLabel> = items
                     .iter()
                     .filter_map(|item| {
                         Some(ValueLabel {
@@ -255,14 +287,13 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
                                 .map(str::to_owned),
                         })
                     })
-                    .collect()
+                    .collect();
+                (!parsed.is_empty()).then_some(parsed)
             });
-            let value_range = p["value-range"]
-                .as_array()
-                .map(|r| r.iter().filter_map(Value::as_f64).collect());
+            let value_range = parse_value_range(&p["value-range"], writable);
             properties.push(Property {
                 siid,
-                piid: iid(p)?,
+                piid,
                 description: if service_name == "airer" && property_name == "target-position" {
                     p["comment"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned)
                         .unwrap_or_else(|| description(p))
@@ -283,6 +314,9 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
         }
         let mut actions = vec![];
         for a in raw["actions"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let Ok(aiid) = iid(a) else {
+                continue;
+            };
             let inputs: Vec<u32> = a["in"]
                 .as_array()
                 .map(|a| {
@@ -314,7 +348,7 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
             };
             actions.push(Action {
                 siid,
-                aiid: iid(a)?,
+                aiid,
                 name: name(a),
                 description: description(a),
                 inputs,
@@ -1018,5 +1052,79 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn parse_panel_isolates_invalid_iids_and_malformed_ranges_without_failing_device() {
+        let device: Device = serde_json::from_value(json!({
+            "did":"iso-dev","name":"fan","model":"leshow.fan.ss320","online":true,"roomId":"","roomName":""
+        }))
+        .unwrap();
+        let raw = json!({
+            "type": "urn:miot-spec-v2:device:fan:0000A005:leshow-ss320:1",
+            "services": [
+                {"iid": 0, "type": "urn:miot-spec-v2:service:device-information:00007801:leshow-ss320:1", "properties": []},
+                {"iid": 0, "type": "urn:miot-spec-v2:service:broken:00007801:leshow-ss320:1", "properties": []},
+                {"iid": 2, "type": "urn:miot-spec-v2:service:fan:00007808:leshow-ss320:1", "description": "Fan", "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:leshow-ss320:1", "format": "bool", "access": ["read","write"]},
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:timestamp:00000001:leshow-ss320:1", "format": "uint32", "access": ["read"], "value-range": [0, 4294967295_u64, 0]},
+                    {"iid": 3, "type": "urn:miot-spec-v2:property:mode:00000008:leshow-ss320:1", "format": "uint8", "access": ["read","write"], "value-list": []},
+                    {"iid": 4, "type": "urn:miot-spec-v2:property:speed:00000009:leshow-ss320:1", "format": "uint8", "access": ["read","write"], "value-range": [0, 100, 0]}
+                ], "actions": [
+                    {"iid": 0, "type": "urn:miot-spec-v2:action:broken:00002801:leshow-ss320:1", "in": [], "out": []},
+                    {"iid": 1, "type": "urn:miot-spec-v2:action:toggle:00002811:leshow-ss320:1", "in": [], "out": []}
+                ]},
+                {"iid": 3, "type": "urn:miot-spec-v2:service:alarm:00007804:leshow-ss320:1", "description": "Alarm", "properties": [
+                    {"iid": 0, "type": "urn:miot-spec-v2:property:alarm:00000012:leshow-ss320:1", "format": "bool", "access": ["read","write"]},
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:volume:00000013:leshow-ss320:1", "format": "uint8", "access": ["read","write"], "value-range": [0, 100, 1]}
+                ]}
+            ]
+        });
+        let panel = parse_panel(&device, &raw).unwrap();
+        assert!(panel.unsupported_reason.is_none());
+        assert_eq!(panel.services.len(), 2);
+        assert_eq!(panel.services[0].siid, 2);
+        assert_eq!(panel.services[0].properties.len(), 4);
+        assert_eq!(panel.services[0].properties[1].value_range, None); // read-only step=0 range dropped
+        assert!(panel.services[0].properties[2].value_list.is_none()); // empty value-list normalized
+        assert_eq!(panel.services[0].properties[3].value_range, Some(vec![0.0, 100.0, 0.0])); // writable degenerate range retained for safe downgrade
+        assert_eq!(panel.services[0].actions.len(), 1);
+        assert_eq!(panel.services[0].actions[0].aiid, 1);
+        assert_eq!(panel.services[1].siid, 3);
+        assert_eq!(panel.services[1].properties.len(), 1);
+        assert_eq!(panel.services[1].properties[0].piid, 1);
+    }
+    #[test]
+    fn optional_full_spec_corpus_validates_and_parses_without_aborting() {
+        let Ok(dir) = std::env::var("MIJIA_SPEC_CORPUS_DIR") else {
+            return;
+        };
+        let mut total = 0usize;
+        let mut standard = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("read corpus dir") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let typ = raw["type"].as_str().unwrap().to_owned();
+            assert!(
+                crate::metadata_cache::Key::Instance(typ.clone()).valid(&raw),
+                "metadata_cache rejected {}",
+                path.display()
+            );
+            let device: Device = serde_json::from_value(json!({
+                "did":"corpus","name":"corpus","model":"corpus.device.v1",
+                "online":true,"roomId":"","roomName":"","specType":typ
+            }))
+            .unwrap();
+            let panel = parse_panel(&device, &raw)
+                .unwrap_or_else(|err| panic!("parse_panel failed {}: {}", path.display(), err));
+            if panel.capabilities.as_ref().is_some_and(|c| c.profile == "standard") {
+                standard += 1;
+            }
+            total += 1;
+        }
+        assert!(total > 0);
+        println!("CORPUS_RUST_AUDIT total={total} cache_valid={total} parsed_ok={total} standard={standard}");
     }
 }
