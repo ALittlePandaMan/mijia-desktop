@@ -2,7 +2,7 @@ import {adjustableWaterTemperature,waterHeatingBindings,type WaterHeatingCategor
 import {applianceModeLabel} from '../cooking';
 import {waterHeatingFrame} from './bathroom-page';
 import {numericValue} from '../panel-layout';
-import {missingReadingText} from '../logic';
+import {formatDisplayNumber,missingReadingText} from '../logic';
 import type {ControlNode} from './controls';
 import {button} from './dom';
 import {dialogPanel} from '../ui-kit/overlays/modal';
@@ -36,7 +36,7 @@ export function waterHeatingPage(p:{device:Device;panel?:DevicePanel;category:Wa
     if(!property)return;
     const value=p.device.online?numericValue(property):undefined;
     if(p.category==='water-dispenser'||!adjustableWaterTemperature(property)){
-      if(!healthPot)cards.push(p.control({name:'Status',props:{label,unit:'℃',displayValue:value===undefined?missingReadingText:String(value)}}));
+      if(!healthPot)cards.push(p.control({name:'Status',props:{label,unit:'℃',displayValue:value===undefined?missingReadingText:formatDisplayNumber(value)}}));
     }else if(healthPot&&property.valueList){
       if(property.valueList.length>1)cards.push(p.control({name:'Slider',props:{property,label,locked,unit:'℃',discrete:true,
         choiceLabel:description=>`${property.valueList!.find(v=>v.description===description)?.value??''}℃`}}));

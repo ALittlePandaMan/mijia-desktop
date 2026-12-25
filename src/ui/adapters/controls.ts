@@ -6,7 +6,7 @@ import type {ControlHeadingAction} from '../../ui-kit/controls/control-heading';
 import {inlineSwitch} from '../../ui-kit/controls/inline-switch';
 import {registerComponent} from '../../ui-kit/component-tree';
 import { bathModeIcon, icon, type IconName } from '../../icons';
-import { coercePropertyInput, missingReadingText, reportedTime } from '../../logic';
+import { coercePropertyInput, formatDisplayNumber, missingReadingText, reportedTime } from '../../logic';
 import { booleanValue, climateStepValue, controlReason, isReadableValue, numericValue, propertyReading } from '../../panel-layout';
 import type { CurtainOpening, Device, Json, Property } from '../../types';
 import { element } from '../dom';
@@ -147,7 +147,7 @@ function sliderBinding(props:SliderProps,env:ControlEnvironment) {
       const [min,max]=property.valueRange;
       return brightnessPercent(position,min,max)+'%';
     }
-    if(!discrete)return String(position)+(['%','℃','°','档'].includes(props.unit??'')?'':props.unit?' ':'')+(props.unit??'');
+    if(!discrete)return formatDisplayNumber(position)+(['%','℃','°','档'].includes(props.unit??'')?'':props.unit?' ':'')+(props.unit??'');
     const item=choices[position]?.choice;
     return item?deviceChoiceLabel(props.choiceLabel?.(item.description,item)??item.localizedDescription??item.description,'档位'+(position+1)):'';
   };
@@ -374,7 +374,7 @@ export function renderControl(node: ControlNode, env: ControlEnvironment): HTMLE
         !validReading(property,raw.value));
       const reading = invalid ? {value:undefined,source:'missing' as const} : {value:shown,source:raw.source};
       let value = missingReadingText;
-      if (typeof reading.value === 'number' && Number.isFinite(reading.value)) value = precision == null ? String(reading.value) : reading.value.toFixed(precision);
+      if (typeof reading.value === 'number' && Number.isFinite(reading.value)) value = precision == null ? formatDisplayNumber(reading.value) : reading.value.toFixed(precision);
       else if (typeof reading.value === 'boolean') value = reading.value ? '开启' : '关闭';
       else if (typeof reading.value === 'string') value = reading.value.trim() || missingReadingText;
       if(property&&reading.source!=='missing'){

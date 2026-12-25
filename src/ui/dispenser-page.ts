@@ -3,7 +3,7 @@ import {choiceList} from '../ui-kit/overlays/choice-list';
 import {describeOperation} from './operation-feedback';
 import {deviceSurfaces} from './device-surfaces';
 import {numericValue} from '../panel-layout';
-import {missingReadingText} from '../logic';
+import {formatDisplayNumber,missingReadingText} from '../logic';
 import {waterHeatingBindings} from '../water-heating';
 import type {Device,DevicePanel} from '../types';
 import {DispenserCommands,settingChoices,volumeChoices,volumeText,modeNameError,type DispenserMode,type DispenserView,type DispenserChange,type DispenserPicker} from '../dispenser';
@@ -16,7 +16,7 @@ export function dispenserTemperaturePage(device:Device,panel:DevicePanel|undefin
  const target=waterHeatingBindings(panel,'water-dispenser').target;
  const reading=device.online&&target?.code===0?numericValue(target):undefined;
  const value=reading!==undefined&&Number.isFinite(reading)&&reading>=0&&reading<=100?reading:undefined;
- const temperature=value===undefined?missingReadingText:`${value}℃`;
+ const temperature=value===undefined?missingReadingText:`${formatDisplayNumber(value)}℃`;
  const goBack=button('','page-icon-button',back,'back');
  goBack.setAttribute('aria-label','返回家庭');
  const header=element('header','device-page-header',goBack,element('div','device-page-title',element('h2','',device.name)));

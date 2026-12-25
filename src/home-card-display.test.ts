@@ -17,6 +17,10 @@ describe('one display state for captions and controls',()=>{
   expect(projectCardStatus(snapshot,[{fieldId:'2:1',value:true,order:1}])).toBe('开 16W');
   expect(watts.value).toBe(1600);
   expect(projectCardStatus(snapshot,[])).toBe(snapshot.text);
+  const fractionalWatts=numeric('5:6',1656,'','W',false);
+  Object.assign(fractionalWatts.format,{max:6553500,precision:null,divisor:100});
+  fractionalWatts.gates=[{enable:[{field:'2:1',value:true}],disable:null,unknown:false}];
+  expect(projectCardStatus(status([field('2:1',false,'关'),fractionalWatts]),[{fieldId:'2:1',value:true,order:1}])).toBe('开 16.6W');
  });
  it('settles the group caption from the same live samples as the button without changing protected or missing fields',()=>{
   const original=status([field('2:1',true,'开'),field('3:1',true,'开'),field('4:1',true,'开')]);

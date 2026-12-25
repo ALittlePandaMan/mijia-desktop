@@ -747,6 +747,19 @@ fn wide_brightness(p: &Property) -> Option<(f64,f64)> {
         && *max > 100. && max > min).then_some((*min,*max))
 }
 
+fn format_one_decimal(value: f64) -> String {
+    if value.fract() == 0.0 {
+        return format!("{:.0}", if value == 0.0 { 0.0 } else { value });
+    }
+    let rounded = (value * 10.0).round() / 10.0;
+    let clean = if rounded == 0.0 { 0.0 } else { rounded };
+    if clean.fract() == 0.0 {
+        format!("{clean:.0}")
+    } else {
+        format!("{clean:.1}")
+    }
+}
+
 fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     if item.unavailable { return None; }
     let p = &item.gate.primary;
@@ -762,13 +775,14 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     {
         return None;
     }
+
     if let Some(rule)=item.correction {
-        return rule.convert(p,value).map(|n|format!("{n}{}",rule.symbol));
+        return rule.convert(p,value).map(|n|format!("{}{}",format_one_decimal(n),rule.symbol));
     }
     if let Some(meter) = item.meter {
         if number < 0. || !crate::spec::valid_scalar(&p.format, value) { return None; }
         number /= meter.divisor;
-        return number.is_finite().then(|| format!("{number}{}", meter.unit));
+        return number.is_finite().then(|| format!("{}{}", format_one_decimal(number), meter.unit));
     }
     // MR01HL publishes a string but returns the connected count as a JSON integer.
     let legacy_count = item.gate.device.model == "isa.router.mr01hl"
@@ -791,7 +805,7 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
         .filter(|&p| p <= 4);
     let value = match precision {
         Some(precision) => format!("{number:.precision$}"),
-        None => number.to_string(),
+        None => format_one_decimal(number),
     };
     Some(format!("{value}{unit}"))
 }
@@ -1298,6 +1312,17 @@ mod tests {
         let status = describe(&summary, &readings(&summary, &[(3, 1003, json!(0))])).unwrap();
         assert_eq!(status.text, "电量 0%");
         assert!(plan(published(include_str!("fixtures/catalog/vacuum-cleaner--haikuo.cleaner.m7.json"), "haikuo.cleaner.m7"), Value::Null).items.is_empty());
+    }
+
+    #[test]
+    fn format_one_decimal_limits_fractional_digits_and_normalizes_zero() {
+        assert_eq!(format_one_decimal(16.0), "16");
+        assert_eq!(format_one_decimal(-0.0), "0");
+        assert_eq!(format_one_decimal(-0.04), "0");
+        assert_eq!(format_one_decimal(0.30000000000000004), "0.3");
+        assert_eq!(format_one_decimal(1.057), "1.1");
+        assert_eq!(format_one_decimal(12.04), "12");
+        assert_eq!(format_one_decimal(23.56), "23.6");
     }
 
     #[test]

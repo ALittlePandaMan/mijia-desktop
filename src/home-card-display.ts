@@ -1,7 +1,7 @@
 import {brightnessPercent} from './ui-kit/controls/brightness-value';
 import type {HomeCardStatus,HomeCardStatusField,Json,HomeCardEntry} from './types';
 import type {DisplayIntent} from './local-display-intent';
-import {missingReadingText} from './logic';
+import {formatDisplayNumber,missingReadingText} from './logic';
 const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 function valid(field:HomeCardStatusField,value:Json):boolean{
  const f=field.format;if(f.kind==='raw')return typeof value==='boolean'||typeof value==='number'||typeof value==='string';
@@ -21,7 +21,7 @@ function formatted(field:HomeCardStatusField,value:Json|undefined):string{
    if(!Number.isFinite(n))return '';
   }
   if(f.percentage&&f.min!=null&&f.max!=null)n=brightnessPercent(n,f.min,f.max);
-  text=(f.precision==null?String(n):n.toFixed(f.precision))+f.unit;
+  text=(f.precision==null?formatDisplayNumber(n):n.toFixed(f.precision))+f.unit;
  }
  return text&&f.label?`${f.label} ${text}`:text;
 }

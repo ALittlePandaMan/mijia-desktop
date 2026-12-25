@@ -6,7 +6,7 @@ import type {Device,DevicePanel,Property,Json,DeviceContext,HomeSnapshot,SensorH
 import {button,element} from './dom';
 import type {IconName} from '../icons';
 import {booleanValue,numericValue,findProperty,isReadableValue,propertyReading,climateBindings,climateChoiceLabel,fanModeLabel,fanSpeedLabel,lightGroupCounts,splitChildren,switchServices,panelLayout} from '../panel-layout';
-import {missingReadingText,normalizeError,reportedValueText,sameContext} from '../logic';
+import {formatDisplayNumber,missingReadingText,normalizeError,reportedValueText,sameContext} from '../logic';
 import {deviceChoiceLabel,deviceServiceLabel,deviceUnit} from '../device-labels';
 import {airPurifierBindings,fanDetailBindings,simpleClimateBindings,type SimpleClimateCategory} from '../environment-controls';
 import {sensorHistorySlots} from '../history';
@@ -134,7 +134,7 @@ export function renderAirConditionerPage(this: DevicePresenterHost, device: Devi
     const unit = element('span', '', '℃');
     const displayTemperature = (preview?: number) => {
       const setting = preview ?? value;
-      degrees.textContent = String(setting ?? missingReadingText);
+      degrees.textContent = setting === undefined ? missingReadingText : formatDisplayNumber(setting);
       degrees.classList.toggle('reading-unavailable', setting === undefined);
       unit.hidden = setting === undefined;
     };
@@ -145,7 +145,7 @@ export function renderAirConditionerPage(this: DevicePresenterHost, device: Devi
     if (target) hero.append(element('p', '', '目标温度'));
     const indoorValue = device.online && !this.panelIsCached ? numericValue(indoor) : undefined;
     if (indoor && validReading(indoor,indoorValue)) {
-      hero.append(element('p', '', `室内温度 ${indoorValue}℃`));
+      hero.append(element('p', '', `室内温度 ${formatDisplayNumber(indoorValue)}℃`));
     }
     if(!core)hero.append(element('div','category-product',this.deviceArtwork(device,'',3,true)));
     const stack = cardStack();
@@ -376,7 +376,7 @@ export function renderFanPage(this: DevicePresenterHost, device: Device): HTMLEl
     for (const [property,label] of [[humidity,'湿度(%)'],[temperature,'室温(℃)']] as const) {
       if(property){
         const value=numericValue(property);
-        climate.append(element('div','',element('strong',value===undefined?'reading-unavailable':'',String(value??missingReadingText)),element('span','',label)));
+        climate.append(element('div','',element('strong',value===undefined?'reading-unavailable':'',value===undefined?missingReadingText:formatDisplayNumber(value)),element('span','',label)));
       }
     }
     const hero=element('div',`fan-hero${climate.childElementCount?'':' fan-hero-compact'}`,

@@ -6,7 +6,14 @@ export const missingReadingText = '—';
 export type ReadingState = { label:string; value:string | number | null | undefined; source?:string };
 
 export function readingText(value:ReadingState['value']):string {
-  return value == null || typeof value === 'number' && !Number.isFinite(value) ? missingReadingText : String(value);
+  if(value == null)return missingReadingText;
+  if(typeof value === 'number'){
+    if(!Number.isFinite(value))return missingReadingText;
+    if(Number.isInteger(value))return String(Object.is(value,-0)?0:value);
+    const rounded=Number(value.toFixed(1));
+    return String(Object.is(rounded,-0)?0:rounded);
+  }
+  return String(value);
 }
 
 export function readingRow(state:ReadingState, graphic?:Child, className=''):Component<ReadingState> {

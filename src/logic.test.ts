@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { coercePropertyInput, displayValue, initialInput, inputUnsupportedReason, isSessionError, normalizeError, sameContext, writeUnsupportedReason } from './logic';
+import { coercePropertyInput, displayValue, formatDisplayNumber, initialInput, inputUnsupportedReason, isSessionError, normalizeError, sameContext, writeUnsupportedReason } from './logic';
+import { readingText } from './ui-kit/layout/readings';
 import type { Property } from './types';
 
 const property = (overrides: Partial<Property> = {}): Property => ({ siid: 2, piid: 1, name: 'level', description: '亮度', format: 'uint8', access: ['read', 'write'], ...overrides });
@@ -75,6 +76,22 @@ describe('设备状态和会话边界', () => {
     expect(displayValue(property({ code: -704042011, value: 1 }))).toBe('读取失败（-704042011）');
     expect(displayValue(property({ format: 'bool', value: false }))).toBe('关闭');
     expect(displayValue(property({ code: null, value: null }))).toBe('—');
+  });
+  it('统一将无精度约束的小数格式化为最多一位小数并保持整数不变', () => {
+    expect(formatDisplayNumber(25)).toBe('25');
+    expect(formatDisplayNumber(0)).toBe('0');
+    expect(formatDisplayNumber(-0)).toBe('0');
+    expect(formatDisplayNumber(-0.04)).toBe('0');
+    expect(formatDisplayNumber(0.30000000000000004)).toBe('0.3');
+    expect(formatDisplayNumber(1.057)).toBe('1.1');
+    expect(formatDisplayNumber(12.04)).toBe('12');
+    expect(formatDisplayNumber(Number.NaN)).toBe('—');
+    expect(formatDisplayNumber(Number.POSITIVE_INFINITY)).toBe('—');
+    expect(readingText(1.057)).toBe('1.1');
+    expect(readingText(12.04)).toBe('12');
+    expect(readingText(-0.04)).toBe('0');
+    expect(displayValue(property({ format: 'float', value: 1.057, unit: 'celsius' }))).toBe('1.1 ℃');
+    expect(displayValue(property({ format: 'float', value: 24, unit: 'celsius' }))).toBe('24 ℃');
   });
   it('解析原生结构化错误，保留重试语义', () => {
     expect(normalizeError('{"kind":"offline","message":"设备离线","retryable":false}')).toEqual({ kind: 'offline', message: '设备离线', retryable: false });

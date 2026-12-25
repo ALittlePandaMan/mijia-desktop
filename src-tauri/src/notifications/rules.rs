@@ -321,7 +321,18 @@ impl Engine {
                 if s.low.is_some() && label.starts_with("低电量") {
                     label = label.trim_start_matches('低');
                 }
-                format!("{}{}{}", crossing?, v, s.unit)
+                let formatted = if v.fract() == 0.0 {
+                    format!("{:.0}", if v == 0.0 { 0.0 } else { v })
+                } else {
+                    let rounded = (v * 10.0).round() / 10.0;
+                    let clean = if rounded == 0.0 { 0.0 } else { rounded };
+                    if clean.fract() == 0.0 {
+                        format!("{clean:.0}")
+                    } else {
+                        format!("{clean:.1}")
+                    }
+                };
+                format!("{}{}{}", crossing?, formatted, s.unit)
             }
             Kind::Routed(_) | Kind::Classified(..) => {
                 label = detail?;

@@ -1,4 +1,4 @@
-import {missingReadingText} from '../logic';
+import {formatDisplayNumber,missingReadingText} from '../logic';
 import {initialSupplyFilter,supplyPage,supplyRows,supplyTabs,units,
   type ConsumablesReport,type SupplyRow,type SupplyTab} from '../scene-consumables';
 import type {Device,Room} from '../types';
@@ -32,7 +32,7 @@ function supplyRow(row:SupplyRow) {
     fill.style.width=r.value+'%';
     gauge.append(element('div','supplies-track',fill));
   }
-  const text=r?.value!=null ? r.value+units[r.unit] :
+  const text=r?.value!=null ? formatDisplayNumber(r.value)+units[r.unit] :
     r?.status==='enough'?'正常':alert||missingReadingText;
   gauge.append(element('span','supplies-value',text));
   const node=element('div','supplies-row',

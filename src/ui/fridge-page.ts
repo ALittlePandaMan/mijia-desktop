@@ -11,12 +11,12 @@ import {renderControl,type ControlEnvironment} from './controls';
 import {deviceUnavailablePage} from './device-unavailable';
 import {modeCard} from './mode-card';
 import {modeChoiceIcon} from './mode-icons';
-import {missingReadingText} from '../logic';
+import {formatDisplayNumber,missingReadingText} from '../logic';
 
 export function fridgeHero(zones:readonly {label:string;value:number|undefined}[]):HTMLElement {
  const metrics=element('div','fridge-setpoints');
  for(const {label,value} of zones)metrics.append(element('div','fridge-setpoint',
-  element('strong',value===undefined?'reading-unavailable':'',String(value??missingReadingText)),element('span','',`${label}(℃)`)));
+  element('strong',value===undefined?'reading-unavailable':'',value===undefined?missingReadingText:formatDisplayNumber(value)),element('span','',`${label}(℃)`)));
  return element('div','fridge-hero',metrics);
 }
 

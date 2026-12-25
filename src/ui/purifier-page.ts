@@ -5,7 +5,7 @@ import {waterHardness} from '../kitchen-controls';
 import {deviceUnit} from '../device-labels';
 import {element,button} from './dom';
 import {deviceUnavailablePage} from './device-unavailable';
-import {missingReadingText} from '../logic';
+import {formatDisplayNumber,missingReadingText} from '../logic';
 import {deviceSurfaces} from './device-surfaces';
 
 /** Desktop purifier is a status-only page. */
@@ -26,8 +26,9 @@ export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;s
    const digits=element('p','purifier-tds');
    if(property){digits.dataset.control='Status';digits.dataset.siid=String(property.siid);digits.dataset.piid=String(property.piid);digits.dataset.propertyName=property.name;}
    if(typeof value==='number'&&Number.isFinite(value)&&value>=0){
-    const padding=Math.max(0,3-String(Math.trunc(value)).length);
-    digits.append(element('span','purifier-tds-zero','0'.repeat(padding)),String(value));
+    const text=formatDisplayNumber(value);
+    const padding=Math.max(0,3-String(Math.trunc(Number(text))).length);
+    digits.append(element('span','purifier-tds-zero','0'.repeat(padding)),text);
    }else{digits.classList.add('reading-unavailable');digits.append(missingReadingText);}
    const unit=deviceUnit(hardness?.unit);
    const label=p.softener?`当前水硬度${unit?` (${unit})`:''}`:'直饮水 TDS';
@@ -36,7 +37,7 @@ export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;s
   if(!p.softener&&(temperature||report?.temperature!=null)){
    const {value,source}=temperatureReading;
    const valid=value!==undefined;
-   hero.append(element('p',valid?'purifier-temperature':'purifier-temperature reading-unavailable',valid?String(value):missingReadingText),
+   hero.append(element('p',valid?'purifier-temperature':'purifier-temperature reading-unavailable',valid?formatDisplayNumber(value):missingReadingText),
      element('p','purifier-temperature-label','自来水水温(℃)'+(valid?displayedSource(source):'')));
   }
   const wave=element('div','purifier-wave');wave.setAttribute('aria-hidden','true');
@@ -50,7 +51,7 @@ export function purifierPage(p:{device:Device;panel?:DevicePanel;back:()=>void;s
   filters.forEach((filter,index)=>{
    const badge=element('span','purifier-number device-function-disc',String(index+1));
    badge.setAttribute('aria-hidden','true');
-   const value=filter.percent===undefined?missingReadingText:'剩余'+String(filter.percent)+'%';
+   const value=filter.percent===undefined?missingReadingText:'剩余'+formatDisplayNumber(filter.percent)+'%';
    const source=displayedSource(filter.source);
    const reading=element('span',filter.percent===undefined?'reading-unavailable':'',value);
    if(filter.percent!==undefined&&source)reading.setAttribute('aria-label',value+source);

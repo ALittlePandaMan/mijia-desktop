@@ -72,6 +72,13 @@ export function initialInput(property: Property): string {
   return '';
 }
 
+export function formatDisplayNumber(value: number): string {
+  if (!Number.isFinite(value)) return missingReadingText;
+  if (Number.isInteger(value)) return String(Object.is(value, -0) ? 0 : value);
+  const rounded = Number(value.toFixed(1));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
 export function displayValue(property: Property): string {
   if (property.access.includes('write') && !property.access.includes('read')) return '不可回读';
   if (property.code != null && property.code !== 0) return `读取失败（${property.code}）`;
@@ -85,8 +92,9 @@ export function displayValue(property: Property): string {
   if (property.value === true) return '开启';
   if (property.value === false) return '关闭';
   if (typeof property.value === 'object') return JSON.stringify(property.value);
+  const formatted = typeof property.value === 'number' ? formatDisplayNumber(property.value) : String(property.value);
   const unit = property.unit && property.unit !== 'none' ? ` ${deviceUnit(property.unit)}` : '';
-  return `${property.value}${unit}`;
+  return `${formatted}${unit}`;
 }
 
 export function reportedTime(property: Property): string {
