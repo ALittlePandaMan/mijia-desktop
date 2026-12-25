@@ -695,3 +695,185 @@ async fn gas_heaters_and_pure_output_purifiers_feed_water_usage_without_double_c
         Some(vec![("3.1".into(), 1.)])
     );
 }
+
+#[tokio::test]
+async fn water_event_fallback_aggregates_purifier_dispenser_and_heater_usage() {
+    let today = Local::now().date_naive();
+    let at = |days_ago: u64, hour: u32| {
+        Local
+            .from_local_datetime(
+                &(today - Days::new(days_ago))
+                    .and_hms_opt(hour, 0, 0)
+                    .unwrap(),
+            )
+            .earliest()
+            .unwrap()
+            .timestamp()
+    };
+
+    // 1. lx32: stat_day_v3 empty -> falls back to water-production-completed event 8.1 (piid 2, mL)
+    let lx32_typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-lx32:2";
+    let lx32 = device("xiaomi.waterpuri.lx32", lx32_typ);
+    let lx32_raw = json!({"type":lx32_typ,"services":[{"iid":8,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "events":[{"iid":1,"type":"urn:miot-spec-v2:event:water-production-completed:1","arguments":[1,2,3]}],
+        "properties":[
+            {"iid":1,"type":"urn:miot-spec-v2:property:water-production-time:1","format":"uint32","access":["read","notify"],"unit":"seconds","value-range":[0,1000000000,1]},
+            {"iid":2,"type":"urn:miot-spec-v2:property:pure-water-output:1","format":"uint32","access":["read","notify"],"value-range":[0,1000000000,1],"comment":"本次制水纯水出水量(毫升)"},
+            {"iid":3,"type":"urn:miot-spec-v2:property:statistical-tds-out:1","format":"uint16","access":["read","notify"],"value-range":[0,1000,1]}
+        ]}]});
+    let lx32_repo = specs(lx32_raw).await;
+    let t0 = at(0, 0);
+    let t2 = at(2, 12);
+    let lx32_cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => {
+            assert!(matches!(body["key"].as_str(), Some("8.2" | "prop.8.2")));
+            Ok(json!([]))
+        }
+        "/user/get_user_device_data" => {
+            assert_eq!(body["type"], "event");
+            assert_eq!(body["key"], "8.1");
+            assert_eq!(body["uid"], "123");
+            Ok(json!([
+                // Standard piid objects (stringified JSON)
+                {"did":"secret-device","uid":"123","key":"8.1","type":"event","time":t0,"value":"[{\"piid\":1,\"value\":10},{\"piid\":2,\"value\":650},{\"piid\":3,\"value\":12}]"},
+                // Positional {value} array without piid
+                {"did":"secret-device","uid":"123","key":"8.1","type":"event","time":t0+1,"value":"[{\"value\":8},{\"value\":350},{\"value\":15}]"},
+                // Earlier day 2 days ago (plain primitive positional array)
+                {"did":"secret-device","uid":"123","key":"8.1","type":"event","time":t2,"value":"[12,2500,11]"},
+                // Spoofed did and wrong key must be ignored
+                {"did":"other","uid":"123","key":"8.1","type":"event","time":t0,"value":"[{\"piid\":2,\"value\":9999}]"},
+                {"did":"secret-device","uid":"123","key":"7.1","type":"event","time":t0,"value":"[{\"piid\":2,\"value\":9999}]"}
+            ]))
+        }
+        _ => panic!("unexpected path {path}"),
+    });
+    let report = load(&lx32_cloud, &home(), 1, &[lx32], &lx32_repo, current)
+        .await
+        .unwrap();
+    let series = report.water.unwrap();
+    assert!((series.values[7].unwrap() - 1.0).abs() < 1e-9);
+    // Quiet day between 2 days ago and today is verified 0 L; earlier days remain None
+    assert_eq!(series.values[6], Some(0.0));
+    assert!((series.values[5].unwrap() - 2.5).abs() < 1e-9);
+    assert_eq!(series.values[4], None);
+
+    // 2. ymm6: primary prop.4.1 returns cloud -8 -> alt 4.1 succeeds with stringified float
+    let ymm6_typ = "urn:miot-spec-v2:device:water-heater:0000A02A:xiaomi-ymm6:2:0000D06A";
+    let ymm6 = device("xiaomi.waterheater.ymm6", ymm6_typ);
+    let ymm6_raw = json!({"type":ymm6_typ,"services":[{"iid":4,"type":"urn:miot-spec-v2:service:usage-report:1",
+        "events":[{"iid":1,"type":"urn:miot-spec-v2:event:usage-record:1","arguments":[1,2,3,4]}],
+        "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:water-consumption:1","format":"float","access":["read","notify"],"value-range":[0,999999,0.1],"comment":"耗水量"}]}]});
+    let ymm6_repo = specs(ymm6_raw).await;
+    let alt_cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" if body["key"] == "prop.4.1" => Err(AppError::cloud_rejected(-8)),
+        "/v2/user/statistics" if body["key"] == "4.1" => {
+            Ok(json!([{"did":"secret-device","key":"prop.4.1","data_type":"stat_day_v3","time":t0,"value":"[\"38.5\"]"}]))
+        }
+        _ => panic!("unexpected call {path} {body}"),
+    });
+    let r = load(&alt_cloud, &home(), 1, std::slice::from_ref(&ymm6), &ymm6_repo, current)
+        .await
+        .unwrap();
+    assert_eq!(r.water.unwrap().values[7], Some(38.5));
+
+    // 3. ymm6: both stat_day_v3 keys empty -> aggregates usage-record event 4.1 (piid 1, L)
+    let event_cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => Ok(json!([])),
+        "/user/get_user_device_data" => {
+            assert_eq!(body["type"], "event");
+            assert_eq!(body["key"], "4.1");
+            Ok(json!([
+                {"did":"secret-device","uid":"123","key":"4.1","type":"event","time":t0,"value":[{"piid":1,"value":22.4},{"piid":2,"value":0.3},{"piid":3,"value":180},{"piid":4,"value":42}]},
+                {"did":"secret-device","uid":"123","key":"4.1","type":"event","time":t0+5,"value":[{"piid":1,"value":"18.6"},{"piid":2,"value":0.2},{"piid":3,"value":120},{"piid":4,"value":42}]}
+            ]))
+        }
+        _ => panic!("unexpected path {path}"),
+    });
+    let r = load(&event_cloud, &home(), 1, &[ymm6], &ymm6_repo, current)
+        .await
+        .unwrap();
+    assert!((r.water.unwrap().values[7].unwrap() - 41.0).abs() < 1e-9);
+
+    // 4. c1200: stat_day_v3 8.3 empty -> event 8.1 extracts piid 3 (tap-water-usage), never piid 2
+    let c1200_typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-c1200:1:0000D05A";
+    let c1200 = device("xiaomi.waterpuri.c1200", c1200_typ);
+    let c1200_raw = json!({"type":c1200_typ,"services":[{"iid":8,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "events":[{"iid":1,"type":"urn:miot-spec-v2:event:water-production-completed:1","arguments":[1,2,3,10,11]}],
+        "properties":[
+            {"iid":2,"type":"urn:miot-spec-v2:property:pure-water-output:1","format":"uint32","access":["read","notify"],"unit":"mL","value-range":[0,10000,1]},
+            {"iid":3,"type":"urn:miot-spec-v2:property:tap-water-usage:1","format":"uint32","access":["read","notify"],"unit":"mL","value-range":[0,10000,1]}
+        ]}]});
+    let c1200_repo = specs(c1200_raw).await;
+    let c1200_cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => Ok(json!([])),
+        "/user/get_user_device_data" => {
+            assert_eq!(body["key"], "8.1");
+            Ok(json!([
+                {"did":"secret-device","uid":"123","key":"8.1","type":"event","time":t0,"value":[{"piid":1,"value":15},{"piid":2,"value":500},{"piid":3,"value":750},{"piid":10,"value":0},{"piid":11,"value":0}]},
+                // Out-of-range value on another day invalidates only that day
+                {"did":"secret-device","uid":"123","key":"8.1","type":"event","time":t2,"value":[{"piid":3,"value":99999}]}
+            ]))
+        }
+        _ => panic!("unexpected path {path}"),
+    });
+    let r = load(&c1200_cloud, &home(), 1, &[c1200], &c1200_repo, current)
+        .await
+        .unwrap();
+    let water = r.water.unwrap();
+    assert!((water.values[7].unwrap() - 0.75).abs() < 1e-9);
+    assert_eq!(water.values[5], None);
+}
+
+#[tokio::test]
+async fn water_event_pagination_deduplicates_boundary_rows() {
+    let today = Local::now().date_naive();
+    let t_today = Local
+        .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .timestamp() as u64;
+    let t_yest = t_today - 3600;
+    let typ = "urn:miot-spec-v2:device:water-dispenser:0000A0A1:xiaomi-gxj:1";
+    let gxj = device("xiaomi.ysj.gxj", typ);
+    let raw = json!({"type":typ,"services":[{"iid":6,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "events":[{"iid":1,"type":"urn:miot-spec-v2:event:water-production-completed:1","arguments":[1,2,3]}],
+        "properties":[{"iid":2,"type":"urn:miot-spec-v2:property:pure-water-output:1","format":"uint32","access":["read","notify"],"value-range":[0,1000000000,1],"comment":"本次制水纯水出水量(毫升)"}]}]});
+    let repo = specs(raw).await;
+    let pages = Arc::new(AtomicUsize::new(0));
+    let p = pages.clone();
+    let cloud = mock(move |path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => Ok(json!([])),
+        "/user/get_user_device_data" => {
+            let call = p.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                // 999 events of 10 mL today + 1 boundary event of 500 mL yesterday = 1000 rows
+                let mut rows: Vec<Value> = (0..999)
+                    .map(|_| json!({"did":"secret-device","uid":"123","key":"6.1","type":"event","time":t_today,"value":[{"piid":2,"value":10}]}))
+                    .collect();
+                rows.push(json!({"did":"secret-device","uid":"123","key":"6.1","type":"event","time":t_yest,"value":[{"piid":2,"value":500}]}));
+                Ok(Value::Array(rows))
+            } else {
+                assert_eq!(body["time_end"], t_yest);
+                // Inclusive boundary repeats the 500 mL row plus one earlier 250 mL row
+                Ok(json!([
+                    {"did":"secret-device","uid":"123","key":"6.1","type":"event","time":t_yest,"value":[{"piid":2,"value":500}]},
+                    {"did":"secret-device","uid":"123","key":"6.1","type":"event","time":t_yest - 60,"value":[{"piid":2,"value":250}]}
+                ]))
+            }
+        }
+        _ => panic!("unexpected path {path}"),
+    });
+    let r = load(&cloud, &home(), 1, &[gxj], &repo, current)
+        .await
+        .unwrap();
+    let water = r.water.unwrap();
+    assert_eq!(pages.load(Ordering::SeqCst), 2);
+    assert!((water.values[7].unwrap() - 9.99).abs() < 1e-9);
+    // 500 mL counted once + 250 mL = 0.75 L (not 1.25 L)
+    assert!((water.values[6].unwrap() - 0.75).abs() < 1e-9);
+}

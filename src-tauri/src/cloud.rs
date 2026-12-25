@@ -714,6 +714,45 @@ impl Cloud {
         result.as_array().cloned().ok_or_else(AppError::protocol)
     }
 
+    /// APK SDK getDeviceData (type="event") -> POST /user/get_user_device_data.
+    /// Caller binds key to the authorized device's verified MIoT event spec.
+    pub async fn event_history_page(
+        &self,
+        device: &Device,
+        owner_id: Option<&str>,
+        key: &str,
+        start: u64,
+        end: u64,
+        limit: u16,
+    ) -> Result<Vec<Value>> {
+        if start >= end
+            || end > crate::models::epoch_secs().saturating_add(86400)
+            || !(1..=1000).contains(&limit)
+        {
+            return Err(AppError::invalid("事件历史时间范围无效。"));
+        }
+        let mut body = json!({
+            "did": device.control_did(),
+            "key": key,
+            "type": "event",
+            "time_start": start,
+            "time_end": end,
+            "limit": limit
+        });
+        if let Some(uid) = owner_id.filter(|uid| !uid.is_empty()) {
+            body["uid"] = json!(uid);
+        }
+        let result = self
+            .request_method(
+                Method::POST,
+                "/user/get_user_device_data",
+                body,
+                Some(&device.model),
+            )
+            .await?;
+        result.as_array().cloned().ok_or_else(AppError::protocol)
+    }
+
     /// Standard plugin 14846 -> SDK 10065/10008 -> native POST/RC4.
     /// Internal callers bind the key to the authorized device's actual MIoT spec.
     pub async fn statistics(

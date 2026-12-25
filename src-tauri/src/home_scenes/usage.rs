@@ -10,7 +10,11 @@ use crate::{
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::HashSet, future::Future, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    time::Duration,
+};
 
 pub(super) const MODULES_PATH: &str = "/smh/get_home_data_aggregation";
 pub(super) const ENERGY_PATH: &str = "/v2/user/get_energy_home_chart_data";
@@ -70,6 +74,145 @@ impl Series {
     }
 }
 
+fn stat_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) if s.len() < 64 => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|n| n.is_finite() && *n >= 0.)
+}
+
+fn stat_value(row: &Value, divisor: f64) -> Option<f64> {
+    let raw = row["value"].as_str().filter(|s| s.len() < 4096)?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let [single] = parsed.as_array()?.as_slice() else {
+        return None;
+    };
+    stat_number(single).map(|v| v / divisor)
+}
+
+fn same_stat_key(returned: &str, expected: &str) -> bool {
+    returned == expected
+        || returned.strip_prefix("prop.").unwrap_or(returned)
+            == expected.strip_prefix("prop.").unwrap_or(expected)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct UsageEvent {
+    key: String,
+    piid: u32,
+    arg_index: usize,
+    arg_count: usize,
+    max_single: f64,
+}
+
+fn usage_event(panel: &DevicePanel, key: &str) -> Option<UsageEvent> {
+    let bare = key.strip_prefix("prop.").unwrap_or(key);
+    let (siid, piid) = bare.split_once('.')?;
+    let siid: u32 = siid.parse().ok()?;
+    let piid: u32 = piid.parse().ok()?;
+    if siid == 0 || piid == 0 {
+        return None;
+    }
+    let mut services = panel.services.iter().filter(|s| s.siid == siid);
+    let service = services.next()?;
+    if services.next().is_some() {
+        return None;
+    }
+    let mut props = service
+        .properties
+        .iter()
+        .filter(|p| p.siid == siid && p.piid == piid);
+    let prop = props.next()?;
+    if props.next().is_some() {
+        return None;
+    }
+    let max_single = match prop.value_range.as_deref() {
+        Some([lo, hi, step]) if *lo == 0. && *hi > 0. && hi.is_finite() && *step > 0. => *hi,
+        _ => return None,
+    };
+    let mut events = service.events.iter().filter(|e| {
+        e.siid == siid
+            && e.eiid > 0
+            && match service.name.as_str() {
+                "water-use-details" => e.name == "water-production-completed",
+                "usage-report" | "usege-report" | "statistics" => matches!(
+                    e.name.as_str(),
+                    "usage-record" | "set-usage-record" | "wash-record"
+                ),
+                _ => false,
+            }
+    });
+    let event = events.next()?;
+    if events.next().is_some() {
+        return None;
+    }
+    let arg_index = event.arguments.iter().position(|&id| id == piid)?;
+    Some(UsageEvent {
+        key: format!("{siid}.{}", event.eiid),
+        piid,
+        arg_index,
+        arg_count: event.arguments.len(),
+        max_single,
+    })
+}
+
+fn alt_water_stat_key(key: &str, cat: Option<&str>, optional: bool) -> Option<String> {
+    if !optional || !matches!(cat, Some("water-purifier" | "water-dispenser" | "water-heater")) {
+        return None;
+    }
+    if let Some(bare) = key.strip_prefix("prop.") {
+        Some(bare.to_owned())
+    } else if key.contains('.') {
+        Some(format!("prop.{key}"))
+    } else {
+        None
+    }
+}
+
+fn extract_event_value(value: &Value, ev: &UsageEvent) -> Option<f64> {
+    let parsed = match value {
+        Value::String(s) if s.len() <= 65536 => serde_json::from_str::<Value>(s).ok()?,
+        Value::Array(_) => value.clone(),
+        _ => return None,
+    };
+    let items = parsed.as_array()?;
+    let has_piid = items.iter().any(|item| item.get("piid").is_some());
+    let raw = if has_piid {
+        let mut matched = items.iter().filter(|item| {
+            item.get("piid")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                == Some(u64::from(ev.piid))
+        });
+        let item = matched.next()?;
+        if matched.next().is_some() {
+            return None;
+        }
+        stat_number(item.get("value")?)?
+    } else if items.iter().all(|item| item.is_object()) {
+        if items.len() != ev.arg_count {
+            return None;
+        }
+        stat_number(items.get(ev.arg_index)?.get("value")?)?
+    } else if !items.iter().any(|item| item.is_object()) {
+        if items.len() != ev.arg_count {
+            return None;
+        }
+        stat_number(items.get(ev.arg_index)?)?
+    } else {
+        return None;
+    };
+    (raw <= ev.max_single).then_some(raw)
+}
+
+fn fallback_stat_error(error: &AppError) -> bool {
+    !halt(error) && error.kind == "cloud"
+}
+
 struct Calendar {
     today: NaiveDate,
     start: u64,
@@ -126,11 +269,7 @@ impl Calendar {
             let value = if household {
                 row["total_consumption"].as_f64()
             } else {
-                row["value"]
-                    .as_str()
-                    .filter(|s| s.len() < 4096)
-                    .and_then(|s| serde_json::from_str::<[f64; 1]>(s).ok())
-                    .map(|[v]| v / divisor)
+                stat_value(row, divisor)
             }
             .filter(|v| v.is_finite() && *v >= 0.);
             // Identical duplicates are harmless. A corrupt/conflicting sample
@@ -499,15 +638,18 @@ impl Support {
 
 struct Binding<'a> {
     device: &'a Device,
+    owner: Option<&'a str>,
     metric: Metric,
     key: String,
+    alt_stat_key: Option<String>,
+    event: Option<UsageEvent>,
     divisor: f64,
     optional: bool,
     upstream: bool,
 }
 
 impl Binding<'_> {
-    async fn read(&self, cloud: &Cloud, cal: &Calendar) -> Result<DaysRead> {
+    async fn read_stat(&self, cloud: &Cloud, cal: &Calendar, key: &str) -> Result<DaysRead> {
         let legacy = self.device.model == "lumi.acpartner.mcn02";
         let kind = if legacy { "stat_day" } else { "stat_day_v3" };
         let rows = if legacy {
@@ -518,7 +660,7 @@ impl Binding<'_> {
             cloud
                 .statistics(
                     self.device,
-                    &self.key,
+                    key,
                     kind,
                     cal.start,
                     (cal.tomorrow - 1).min(crate::models::epoch_secs()),
@@ -530,13 +672,202 @@ impl Binding<'_> {
             || rows.iter().any(|r| {
                 r.get("did")
                     .is_some_and(|v| crate::models::id(v) != self.device.control_did())
-                    || r.get("key").is_some_and(|v| v != &self.key)
+                    || r.get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !same_stat_key(v, key))
                     || r.get("data_type").is_some_and(|v| v != kind)
             })
         {
             return Err(AppError::protocol());
         }
         Ok(cal.read(&rows, false, self.divisor))
+    }
+
+    async fn read_events(
+        &self,
+        cloud: &Cloud,
+        cal: &Calendar,
+        ev: &UsageEvent,
+        deadline: tokio::time::Instant,
+    ) -> Result<DaysRead> {
+        const MAX_PAGES: usize = 3;
+        const PAGE_LIMIT: u16 = 1000;
+        let end = (cal.tomorrow - 1).min(crate::models::epoch_secs().saturating_add(60));
+        if cal.start >= end {
+            return Ok([None; 15]);
+        }
+        let mut cursor = end;
+        let mut seen_cursors = HashSet::new();
+        let mut prev_boundary: HashMap<String, usize> = HashMap::new();
+        let mut days: DaysRead = [None; 15];
+        let mut corrupt = [false; 15];
+        let mut earliest_day: Option<usize> = None;
+        let mut truncated = false;
+        let mut cutoff_day: Option<usize> = None;
+
+        for page in 0..MAX_PAGES {
+            if tokio::time::Instant::now() >= deadline {
+                if page > 0 {
+                    truncated = true;
+                }
+                break;
+            }
+            let rows = cloud
+                .event_history_page(self.device, self.owner, &ev.key, cal.start, cursor, PAGE_LIMIT)
+                .await?;
+            let full = rows.len() >= usize::from(PAGE_LIMIT);
+            let mut page_min_time: Option<u64> = None;
+            let mut next_boundary: HashMap<String, usize> = HashMap::new();
+
+            for row in &rows {
+                if row
+                    .get("did")
+                    .is_some_and(|v| crate::models::id(v) != self.device.control_did())
+                    || self.owner.is_some_and(|o| {
+                        row.get("uid")
+                            .is_some_and(|v| crate::models::id(v) != o)
+                    })
+                    || row
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| k != ev.key && k.strip_prefix("event.") != Some(&ev.key))
+                    || row
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t != "event")
+                {
+                    continue;
+                }
+                let Some(time) = row["time"]
+                    .as_u64()
+                    .filter(|&t| t >= cal.start && t <= cursor && t < cal.tomorrow)
+                else {
+                    continue;
+                };
+                if page > 0 && time == cursor {
+                    let sig = row["value"].to_string();
+                    if let Some(remaining) = prev_boundary.get_mut(&sig) {
+                        if *remaining > 0 {
+                            *remaining -= 1;
+                            continue;
+                        }
+                    }
+                }
+                page_min_time = Some(page_min_time.map_or(time, |m| m.min(time)));
+                let Some(date) = i64::try_from(time)
+                    .ok()
+                    .and_then(|t| Local.timestamp_opt(t, 0).single())
+                    .map(|t| t.date_naive())
+                else {
+                    continue;
+                };
+                let offset = (cal.today - date).num_days();
+                if !(0..15).contains(&offset) {
+                    continue;
+                }
+                let index = 14 - offset as usize;
+                match extract_event_value(&row["value"], ev).map(|v| v / self.divisor) {
+                    Some(litres) if litres.is_finite() => {
+                        earliest_day = Some(earliest_day.map_or(index, |m| m.min(index)));
+                        if !corrupt[index] {
+                            days[index] = Some(days[index].unwrap_or(0.) + litres);
+                        }
+                    }
+                    _ => {
+                        corrupt[index] = true;
+                        days[index] = None;
+                    }
+                }
+            }
+
+            if !full {
+                break;
+            }
+            let Some(min_time) = page_min_time else {
+                truncated = true;
+                break;
+            };
+            cutoff_day = i64::try_from(min_time)
+                .ok()
+                .and_then(|t| Local.timestamp_opt(t, 0).single())
+                .map(|t| (cal.today - t.date_naive()).num_days())
+                .filter(|offset| (0..15).contains(offset))
+                .map(|offset| 14 - offset as usize);
+            if page + 1 == MAX_PAGES
+                || min_time <= cal.start
+                || !seen_cursors.insert(min_time)
+            {
+                truncated = min_time > cal.start;
+                break;
+            }
+            for row in &rows {
+                if row["time"].as_u64() == Some(min_time) {
+                    *next_boundary.entry(row["value"].to_string()).or_insert(0) += 1;
+                }
+            }
+            prev_boundary = next_boundary;
+            cursor = min_time;
+        }
+
+        if truncated {
+            let cut = cutoff_day.unwrap_or(14);
+            for slot in &mut days[..=cut] {
+                *slot = None;
+            }
+        }
+        if let Some(first) = earliest_day {
+            let start_fill = if truncated {
+                cutoff_day.map_or(15, |c| c + 1)
+            } else {
+                first
+            };
+            for i in start_fill..15 {
+                if days[i].is_none() && !corrupt[i] {
+                    days[i] = Some(0.);
+                }
+            }
+        }
+        Ok(days)
+    }
+
+    async fn read(
+        &self,
+        cloud: &Cloud,
+        cal: &Calendar,
+        deadline: tokio::time::Instant,
+    ) -> Result<DaysRead> {
+        let primary = self.read_stat(cloud, cal, &self.key).await;
+        match &primary {
+            Ok(days) if days.iter().any(Option::is_some) => return Ok(*days),
+            Err(e) if !fallback_stat_error(e) => return Err(e.clone()),
+            _ => {}
+        }
+        if let Some(alt) = &self.alt_stat_key {
+            if tokio::time::Instant::now() < deadline {
+                match self.read_stat(cloud, cal, alt).await {
+                    Ok(days) if days.iter().any(Option::is_some) => return Ok(days),
+                    Err(e) if !fallback_stat_error(&e) => return Err(e),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(ev) = &self.event {
+            if tokio::time::Instant::now() < deadline {
+                match self.read_events(cloud, cal, ev, deadline).await {
+                    Ok(days) if days.iter().any(Option::is_some) => return Ok(days),
+                    Ok(days) => {
+                        if primary.is_ok() {
+                            return Ok(days);
+                        }
+                        return Ok([None; 15]);
+                    }
+                    Err(e) if halt(&e) || !self.optional => return Err(e),
+                    Err(_) if primary.is_ok() => return primary,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        primary
     }
 }
 
@@ -726,14 +1057,29 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
                 .map(|v| vec![v])
                 .or_else(|| probes::channels(target, &panel, raw_doc, metric));
             if let Some(keys) = keys {
+                let cat = category(target);
+                let owner = d.history_owner(Some(&home.owner_id));
                 for (key, divisor) in keys {
+                    let alt_stat_key = if metric == Metric::Water {
+                        alt_water_stat_key(&key, cat, optional)
+                    } else {
+                        None
+                    };
+                    let event = if metric == Metric::Water {
+                        usage_event(&panel, &key)
+                    } else {
+                        None
+                    };
                     bindings.push(Binding {
                         device: d,
+                        owner,
                         metric,
                         key,
+                        alt_stat_key,
+                        event,
                         divisor,
                         optional,
-                        upstream: category(target) == Some("electronic-valve"),
+                        upstream: cat == Some("electronic-valve"),
                     });
                 }
             } else if support.contains(d, metric) {
@@ -765,7 +1111,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
             if stopped || tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            Some(tokio::time::timeout_at(deadline, Box::pin(binding.read(cloud, cal))).await)
+            Some(tokio::time::timeout_at(deadline, Box::pin(binding.read(cloud, cal, deadline))).await)
         };
         let (a, b, c) = tokio::join!(read(0), read(1), read(2));
         for result in [a, b, c].into_iter().take(batch.len()) {
