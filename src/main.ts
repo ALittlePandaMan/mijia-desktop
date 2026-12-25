@@ -3072,7 +3072,9 @@ export class App {
   }
   private renderHomeScenes():HTMLElement{
     const devices=this.sceneDevices(),cards=devices.map(d=>this.displayedHomeCard(d)).filter((c):c is HomeCardEntry=>!!c);
-    return this.scenesView.render({devices,rooms:orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),cards,state:this.scenes});
+    const key=roomTabOrderKey(this.session,this.selectedHomeId);
+    const rooms=this.roomTabOrder.project(orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),key);
+    return this.scenesView.render({devices,rooms,cards,state:this.scenes});
   }
   private updateHomeScenes():void{
     if(!this.snapshot||this.settingsOpen||this.homeContentLoading)return;

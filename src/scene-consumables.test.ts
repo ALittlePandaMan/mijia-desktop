@@ -56,6 +56,40 @@ describe('scene consumables',()=>{
     expect(supplyPage(rows,{tab:'filter',page:34},3).items).toEqual(last.items.slice(3));
     expect(supplyPage(rows,{tab:'battery',page:3})).toMatchObject({items:[],page:1,pages:1});
   });
+  it('orders ordinary tabs by home room order with unassigned last, while keeping attention sorted by remaining level',()=>{
+    const orderedRooms=[{id:'living',name:'客厅'},{id:'master',name:'主卧'},{id:'guest',name:'次卧'}];
+    const devices=[
+      {...device,did:'g1',name:'次卧门磁',roomId:'guest'},
+      {...device,did:'u1',name:'未分配烟感',roomId:'missing'},
+      {...device,did:'l1',name:'客厅温度计',roomId:'living'},
+      {...device,did:'l2',name:'客厅人在',roomId:'living'},
+      {...device,did:'m1',name:'主卧门锁',roomId:'master'},
+    ];
+    const items=[
+      supply('battery',reading(5),'g1'),
+      supply('battery',reading(2),'u1'),
+      supply('battery',reading(100),'l1'),
+      supply('battery',reading(8),'l2'),
+      supply('battery',reading(5),'m1'),
+    ];
+    const rows=supplyRows(items,devices,orderedRooms);
+    expect(supplyPage(rows,{tab:'all',page:1}).items.map(r=>[r.roomName,r.device,r.reading?.value])).toEqual([
+      ['客厅','客厅人在',8],
+      ['客厅','客厅温度计',100],
+      ['主卧','主卧门锁',5],
+      ['次卧','次卧门磁',5],
+      ['未分配','未分配烟感',2],
+    ]);
+    expect(supplyPage(rows,{tab:'battery',page:1}).items.map(r=>r.did)).toEqual(['l2','l1','m1','g1','u1']);
+    expect(supplyPage(rows,{tab:'attention',page:1}).items.map(r=>[r.did,r.reading?.value])).toEqual([
+      ['u1',2],
+      ['m1',5],
+      ['g1',5],
+      ['l2',8],
+    ]);
+    const reordered=supplyRows(items,devices,[{id:'guest',name:'次卧'},{id:'living',name:'客厅'},{id:'master',name:'主卧'}]);
+    expect(supplyPage(reordered,{tab:'battery',page:1}).items.map(r=>r.roomName)).toEqual(['次卧','客厅','客厅','主卧','未分配']);
+  });
   it('shares pending lists, drops stale results and forwards only current auth errors',async()=>{
     let late!:(e:unknown)=>void;
     const error={kind:'authExpired',message:'expired',retryable:false};

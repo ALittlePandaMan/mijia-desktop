@@ -37,16 +37,19 @@ function alertLabel(kind:Kind,r:SupplyReading|null) {
 
 export function supplyRows(items:Supply[],devices:Device[],rooms:Room[]){
   const byId=new Map(devices.filter(d=>d.roomId!==SHARED_DEVICES_ROOM_ID&&!d.groupMembers&&d.controlServiceId==null&&!d.unsupportedReason).map(d=>[d.did,d]));
-  const names=new Map(rooms.filter(r=>r.id && r.id!==SHARED_DEVICES_ROOM_ID).map(r=>[r.id,r.name]));
+  const ordered=rooms.filter(r=>r.id && r.id!==SHARED_DEVICES_ROOM_ID);
+  const names=new Map(ordered.map(r=>[r.id,r.name]));
+  const roomRanks=new Map(ordered.map((r,i)=>[r.id,i]));
   return items.flatMap(item=>{
     const d=byId.get(item.did);
     if(!d)return [];
     const roomName=names.get(d.roomId)??'未分配';
+    const roomOrder=roomRanks.get(d.roomId)??ordered.length;
     const battery=item.kind==='battery';
     const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa','cottonFilter','hchoFilter','mosquitoFilter',
       'preFilter','staticFilter','ozoneFilter','pacFilter','ctoFilter','sponge','dustFilter'].includes(item.kind)?'filter':'cleaning';
     const alert=alertLabel(item.kind,item.reading);
-    return [{...item,roomName,device:d.name,category,alert}];
+    return [{...item,roomName,roomOrder,device:d.name,category,alert}];
   });
 }
 export type SupplyRow=ReturnType<typeof supplyRows>[number];
@@ -57,7 +60,11 @@ export function supplyPage(rows:SupplyRow[],filter:SupplyFilter,pageSize:3|6=6){
   for(const tab of Object.keys(counts) as SupplyTab[])counts[tab]=rows.filter(r=>matches(r,tab)).length;
   const selected=rows.filter(r=>matches(r,filter.tab));
   const rank=(r:SupplyReading|null)=>r?.value==null? (r?.status?5:6):['percent','days','hours','minutes','liters'].indexOf(r.unit);
-  selected.sort((a,b)=>rank(a.reading)-rank(b.reading)||(a.reading?.value??0)-(b.reading?.value??0));
+  const byReading=(a:SupplyRow,b:SupplyRow)=>rank(a.reading)-rank(b.reading)||(a.reading?.value??0)-(b.reading?.value??0);
+  const byName=(a:SupplyRow,b:SupplyRow)=>a.device.localeCompare(b.device,'zh-CN')||a.label.localeCompare(b.label,'zh-CN');
+  selected.sort((a,b)=>filter.tab==='attention'
+    ? byReading(a,b)||a.roomOrder-b.roomOrder||byName(a,b)
+    : a.roomOrder-b.roomOrder||byReading(a,b)||byName(a,b));
   const pages=Math.max(1,Math.ceil(selected.length/pageSize)),page=Math.min(pages,Math.max(1,filter.page));
   return {counts,pages,page,items:selected.slice(pageSize*(page-1),pageSize*page)};
 }
