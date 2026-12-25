@@ -237,8 +237,13 @@ impl Slot {
 }
 
 // Match only a unique slot. Two identical filters must never be paired by
-// response order. Keep a cloud-only item when no local property describes it.
-fn apply_household(slots: &mut Vec<Slot>, details: &[(Kind, Option<Reading>)]) {
+// response order. Keep a cloud-only item when no local property describes it,
+// while gating cloud-only battery slots through the disposable-battery check.
+fn apply_household(
+    slots: &mut Vec<Slot>,
+    details: &[(Kind, Option<Reading>)],
+    allow_cloud_battery: bool,
+) {
     let count = slots.len();
     for &(kind, reading) in details {
         let exact = slots[..count].iter().any(|s| s.kind == kind);
@@ -265,7 +270,7 @@ fn apply_household(slots: &mut Vec<Slot>, details: &[(Kind, Option<Reading>)]) {
                     s.merge(r);
                 }
             }
-        } else if kind != Kind::Battery {
+        } else if kind != Kind::Battery || allow_cloud_battery {
             slots.push(Slot {
                 kind,
                 reading,
@@ -284,19 +289,24 @@ fn candidate(d: &Device) -> bool {
             "air-conditioner"
                 | "air-fresh"
                 | "air-purifier"
+                | "clock"
                 | "dehumidifier"
                 | "fan"
                 | "fish-tank"
                 | "fridge"
                 | "humidifier"
                 | "illumination-sensor"
+                | "lock"
                 | "magnet-sensor"
                 | "mopping-machine"
+                | "mosquito-dispeller"
                 | "motion-sensor"
                 | "occupancy-sensor"
                 | "oven"
                 | "pet-drinking-fountain"
+                | "pressure-sensor"
                 | "remote-control"
+                | "safe-box"
                 | "shower"
                 | "smoke-sensor"
                 | "submersion-sensor"
@@ -320,11 +330,16 @@ fn candidate(d: &Device) -> bool {
             Some(
                 "aircondition"
                     | "airc"
+                    | "clock"
                     | "fishbowl"
+                    | "lock"
                     | "mop"
+                    | "mosq"
                     | "oven"
                     | "pet_waterer"
                     | "remote"
+                    | "safe"
+                    | "senpres"
                     | "sensor_occupy"
                     | "sensor_smoke"
                     | "shower"
@@ -449,7 +464,9 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
             // lx32 percentages require the corresponding live anti-fake
             // flag. Do not reintroduce an unchecked percentage from a list.
             if d.model != crate::purifier::MODEL {
-                apply_household(&mut slots, details)
+                let allow_cloud_battery =
+                    panel.is_some_and(|p| bindings::allows_cloud_battery(d, p, raw));
+                apply_household(&mut slots, details, allow_cloud_battery)
             }
         }
         for slot in slots {

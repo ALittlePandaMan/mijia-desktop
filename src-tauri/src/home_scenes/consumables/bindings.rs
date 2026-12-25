@@ -231,40 +231,234 @@ pub(super) fn reading(
     })
 }
 
-fn charge_field(p: &Property) -> bool {
+const DISPOSABLE_BATTERY_CATEGORIES: &[&str] = &[
+    "smoke-sensor",
+    "motion-sensor",
+    "occupancy-sensor",
+    "magnet-sensor",
+    "submersion-sensor",
+    "illumination-sensor",
+    "vibration-sensor",
+    "pressure-sensor",
+    "temperature-humidity-sensor",
+    "remote-control",
+    "safe-box",
+    "clock",
+    "mosquito-dispeller",
+];
+
+// Categories whose legacy Zigbee/BLE models often omit a MIoT battery service
+// even though Xiaomi's household consumable API tracks their replaceable cell.
+// Excludes occupancy-sensor because mains-powered radar units also omit battery.
+const CLOUD_ONLY_DISPOSABLE_CATEGORIES: &[&str] = &[
+    "smoke-sensor",
+    "motion-sensor",
+    "magnet-sensor",
+    "submersion-sensor",
+    "illumination-sensor",
+    "vibration-sensor",
+    "pressure-sensor",
+    "temperature-humidity-sensor",
+    "remote-control",
+    "safe-box",
+];
+
+fn known_rechargeable_model(model: &str) -> bool {
+    matches!(model, "trony.sensor_ht.lvws01")
+}
+
+fn is_battery_service(s: &Service) -> bool {
     matches!(
-        p.name.as_str(),
-        "charging-state" | "charge-progress" | "charging-status"
+        s.name.as_str(),
+        "battery" | "single-use-battery" | "ble-battery" | "battery-service"
     )
 }
 
-fn battery(d: &Device, panel: &DevicePanel, s: &Service, p: &Property, comment: &str) -> bool {
-    if s.properties.iter().any(charge_field) {
-        return false;
+fn charge_field(p: &Property) -> bool {
+    matches!(
+        p.name.as_str(),
+        "charging-state"
+            | "charge-progress"
+            | "charging-status"
+            | "charge-state"
+            | "battery-cycle-count"
+            | "battery-health"
+    ) || p.name.contains("charg")
+}
+
+fn raw_service<'a>(raw: Option<&'a Value>, siid: u32) -> Option<&'a Value> {
+    raw?["services"]
+        .as_array()?
+        .iter()
+        .find(|v| v["iid"] == siid)
+}
+
+fn rechargeable_text(description: &str, comment: &str) -> bool {
+    let lower = description.to_ascii_lowercase();
+    comment.contains("充电")
+        || comment.contains("锂")
+        || comment.contains("猫眼")
+        || comment.contains("太阳能")
+        || comment.contains("光伏")
+        || lower.contains("lithium")
+        || lower.contains("recharge")
+        || lower.contains("charge")
+}
+
+fn service_is_rechargeable(s: &Service, raw_svc: Option<&Value>) -> bool {
+    let comment = raw_svc
+        .and_then(|v| v["comment"].as_str())
+        .unwrap_or_default();
+    if rechargeable_text(&s.description, comment) {
+        return true;
+    }
+    if s.properties.iter().any(charge_field)
+        || s.actions.iter().any(|a| a.name.contains("charg"))
+        || s.events.iter().any(|e| e.name.contains("charg"))
+    {
+        return true;
+    }
+    raw_svc
+        .and_then(|v| v["properties"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["comment"].as_str())
+        .any(|c| c.contains("充电状态") || c.contains("充电进度") || c.contains("充电电池"))
+}
+
+fn device_has_external_charge_signal(panel: &DevicePanel, raw: Option<&Value>) -> bool {
+    panel
+        .services
+        .iter()
+        .filter(|s| !is_battery_service(s))
+        .any(|s| {
+            let raw_svc = raw_service(raw, s.siid);
+            s.properties.iter().any(charge_field)
+                || s.actions.iter().any(|a| a.name.contains("charg"))
+                || s.events.iter().any(|e| e.name.contains("charg"))
+                || raw_svc
+                    .and_then(|v| v["properties"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["comment"].as_str())
+                    .any(|c| c.contains("充电状态") || c.contains("充电进度"))
+        })
+}
+
+fn explicit_disposable_service(s: &Service, raw_svc: Option<&Value>) -> bool {
+    let comment = raw_svc
+        .and_then(|v| v["comment"].as_str())
+        .unwrap_or_default()
+        .trim();
+    if s.description.eq_ignore_ascii_case("Dry Battery") {
+        return true;
+    }
+    if comment.contains("干电池")
+        || comment.contains("纽扣电池")
+        || comment.contains("一次性电池")
+    {
+        return true;
     }
     // Some published BLE remotes declare single-use-battery but label the
-    // service as rechargeable. Don't admit those when the raw spec is absent.
-    if comment.contains("充电") {
+    // service as rechargeable in Chinese comments. Require a non-empty verified
+    // comment (already cleared by service_is_rechargeable) before trusting it.
+    s.name == "single-use-battery" && !comment.is_empty()
+}
+
+fn lock_dry_battery_bank(panel: &DevicePanel, current: &Service, raw: Option<&Value>) -> bool {
+    let has_video = panel
+        .services
+        .iter()
+        .any(|s| matches!(s.name.as_str(), "video-doorbell" | "p2p-stream"));
+    let has_other_rechargeable_bank = panel
+        .services
+        .iter()
+        .filter(|s| s.siid != current.siid && is_battery_service(s))
+        .any(|s| service_is_rechargeable(s, raw_service(raw, s.siid)));
+    has_other_rechargeable_bank || !has_video
+}
+
+fn battery(
+    d: &Device,
+    panel: &DevicePanel,
+    s: &Service,
+    p: &Property,
+    raw: Option<&Value>,
+    raw_svc: Option<&Value>,
+    category: &str,
+) -> bool {
+    if known_rechargeable_model(&d.model)
+        || service_is_rechargeable(s, raw_svc)
+        || device_has_external_charge_signal(panel, raw)
+    {
         return false;
     }
     if p.name == "battery-level" && cgllc_cell(d, panel, s, p) {
         return true;
     }
-    if (s.name == "single-use-battery" && !comment.is_empty()) || s.description == "Dry Battery" {
+    if explicit_disposable_service(s, raw_svc) {
         return true;
     }
-    // A battery service or a BLE transport alone does not imply replaceability.
-    matches!(
-        d.model.as_str(),
-        "xiaomi.magnet.03"
-            | "xiaomi.motion.pir1"
-            | "lumi.motion.bmgl01"
-            | "xiaomi.flood.oh83w"
-            | "miaomiaoce.sensor_ht.t2"
-            | "lumi.sen_ill.agl01"
-            | "lumi.sen_ill.mgl01"
-            | "lumi.vibration.agl01"
-    )
+    // Without the raw spec we cannot verify Chinese service comments such as
+    // "充电电池" or "猫眼电池" that distinguish rechargeable variants within
+    // otherwise disposable categories.
+    if raw_svc.is_none() {
+        return false;
+    }
+    if category == "lock" {
+        return lock_dry_battery_bank(panel, s, raw);
+    }
+    DISPOSABLE_BATTERY_CATEGORIES.contains(&category)
+}
+
+pub(super) fn allows_cloud_battery(
+    d: &Device,
+    panel: &DevicePanel,
+    raw: Option<&Value>,
+) -> bool {
+    if !eligible(d)
+        || panel.route_did.is_some()
+        || panel.did != d.did
+        || panel.model != d.model
+        || panel.unsupported_reason.is_some()
+        || (d.spec_type.is_some() && d.spec_type != panel.spec_type)
+        || known_rechargeable_model(&d.model)
+    {
+        return false;
+    }
+    let Some(spec_type) = panel
+        .spec_type
+        .as_deref()
+        .and_then(|t| t.strip_prefix("urn:miot-spec-v2:device:"))
+    else {
+        return false;
+    };
+    let category = spec_type.split(':').next().unwrap_or_default();
+    let raw = raw.filter(|r| r["type"].as_str() == panel.spec_type.as_deref());
+    if raw.is_none() || device_has_external_charge_signal(panel, raw) {
+        return false;
+    }
+    let battery_services: Vec<_> = panel
+        .services
+        .iter()
+        .filter(|s| is_battery_service(s))
+        .collect();
+    if battery_services.is_empty() {
+        return CLOUD_ONLY_DISPOSABLE_CATEGORIES.contains(&category);
+    }
+    battery_services.iter().any(|s| {
+        let raw_svc = raw_service(raw, s.siid);
+        if service_is_rechargeable(s, raw_svc) {
+            return false;
+        }
+        if explicit_disposable_service(s, raw_svc) {
+            return true;
+        }
+        if category == "lock" {
+            return lock_dry_battery_bank(panel, s, raw);
+        }
+        DISPOSABLE_BATTERY_CATEGORIES.contains(&category)
+    })
 }
 
 // Only the verified disposable-cell variants. Two older revisions put
@@ -292,6 +486,8 @@ fn binding(
     panel: &DevicePanel,
     s: &Service,
     p: &Property,
+    raw_doc: Option<&Value>,
+    raw_svc: Option<&Value>,
     raw: Option<&Value>,
     service_comment: &str,
     category: &str,
@@ -327,7 +523,7 @@ fn binding(
         }
         ("battery" | "single-use-battery", "battery-level" | "battery-state")
         | ("ble-battery", "ble-battery-level")
-            if battery(d, panel, s, p, service_comment) =>
+            if battery(d, panel, s, p, raw_doc, raw_svc, category) =>
         {
             Battery
         }
@@ -660,7 +856,7 @@ pub(super) fn compile(
                     .find(|x| x["iid"] == p.piid)
             });
             if let Some((kind, unit)) =
-                binding(d, panel, s, p, raw_property, service_label, category)
+                binding(d, panel, s, p, raw, service, raw_property, service_label, category)
             {
                 // Respect purifier::refresh's trust check, including a missing anti-fake flag.
                 if d.model == crate::purifier::MODEL

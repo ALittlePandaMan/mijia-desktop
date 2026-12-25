@@ -320,10 +320,11 @@ fn household_status_does_not_assign_ambiguous_values_or_create_battery_support()
             (Kind::Filter, Some(reported)),
             (Kind::Battery, Some(reported)),
         ],
+        false,
     );
     assert_eq!(slots.len(), 2);
     assert!(slots.iter().all(|s| s.reading.is_none()));
-    apply_household(&mut slots, &[(Kind::Ro, Some(reported))]);
+    apply_household(&mut slots, &[(Kind::Ro, Some(reported))], false);
     assert_eq!(slots[0].reading.unwrap().status, Some(Status::Enough));
     assert!(slots[1].reading.is_none());
 }
@@ -469,10 +470,137 @@ fn dishwasher_salt_and_special_detergent_report_state_without_percentages() {
             source: Source::Reported,
             updated_at: None,
         };
-        apply_household(&mut slots, &[(kind, Some(r))]);
+        apply_household(&mut slots, &[(kind, Some(r))], false);
         let result = slots[0].reading.unwrap();
         assert_eq!(result.status, Some(Status::Low));
         assert_eq!(result.value, None);
         assert_eq!(result.unit, Unit::State);
     }
+}
+
+#[test]
+fn distinguishes_disposable_and_rechargeable_battery_devices() {
+    // 1. Standard disposable sensors & safe-box using ordinary `battery` service
+    for (model, cat) in [
+        ("lumi.sensor_smoke.mcn02", "smoke-sensor"),
+        ("xiaomi.sensor_occupy.03", "occupancy-sensor"),
+        ("isa.magnet.dw2hl", "magnet-sensor"),
+        ("xiaomi.sensor_ht.mini", "temperature-humidity-sensor"),
+        ("lcrmcr.safe.46mn", "safe-box"),
+        ("lumi.remote.mcn001", "remote-control"),
+    ] {
+        let typ = format!("urn:miot-spec-v2:device:{cat}:0000A001:test-dev:1");
+        let d = device(model, &typ);
+        let mut bat = service(3, "battery", "Battery", vec![property(1003, "battery-level", "percentage")]);
+        bat["comment"] = json!("电池");
+        let raw = json!({"type":typ,"services":[bat]});
+        let panel = spec::parse_panel(&d, &raw).unwrap();
+        let slots = compile(&d, &panel, Some(&raw), None);
+        assert_eq!(slots.len(), 1, "{model} should be admitted as disposable battery");
+        assert_eq!(slots[0].kind, Kind::Battery);
+        // Without the raw spec, comment verification cannot run so it must stay conservative.
+        assert!(compile(&d, &panel, None, None).is_empty(), "{model} requires raw spec");
+    }
+
+    // 2. Rechargeable variants inside disposable categories must be rejected
+    let charging = json!({"iid":2,"format":"uint8","type":"urn:miot-spec-v2:property:charging-state:1","access":["read"],"value-list":[{"value":1,"description":"Charging"}]});
+    let motion_typ = "urn:miot-spec-v2:device:motion-sensor:0000A014:yeelink-ymt02:1";
+    let motion = device("yeelink.motion.ymt02", motion_typ);
+    let motion_raw = json!({"type":motion_typ,"services":[service(3,"battery","Battery",vec![property(1,"battery-level","percentage"),charging.clone()])]});
+    let motion_panel = spec::parse_panel(&motion, &motion_raw).unwrap();
+    assert!(compile(&motion, &motion_panel, Some(&motion_raw), None).is_empty());
+    assert!(!bindings::allows_cloud_battery(&motion, &motion_panel, Some(&motion_raw)));
+
+    let occ_typ = "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:hly-m04lb:1";
+    let occ = device("hly.sensor_occupy.m04lb", occ_typ);
+    let mut occ_svc = service(4, "battery", "Battery", vec![property(1, "battery-level", "percentage")]);
+    occ_svc["comment"] = json!("充电电池");
+    let occ_raw = json!({"type":occ_typ,"services":[occ_svc]});
+    let occ_panel = spec::parse_panel(&occ, &occ_raw).unwrap();
+    assert!(compile(&occ, &occ_panel, Some(&occ_raw), None).is_empty());
+    assert!(!bindings::allows_cloud_battery(&occ, &occ_panel, Some(&occ_raw)));
+
+    let solar_typ = "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:trony-lvws01:1";
+    let solar = device("trony.sensor_ht.lvws01", solar_typ);
+    let solar_raw = json!({"type":solar_typ,"services":[service(3,"battery","Battery",vec![property(1,"battery-level","percentage")])]});
+    let solar_panel = spec::parse_panel(&solar, &solar_raw).unwrap();
+    assert!(compile(&solar, &solar_panel, Some(&solar_raw), None).is_empty());
+    assert!(!bindings::allows_cloud_battery(&solar, &solar_panel, Some(&solar_raw)));
+
+    // 3. Rechargeable categories (video doorbell, curtain) rejected even without charging-state
+    for (model, cat) in [
+        ("madv.cateye.mi3iot", "video-doorbell"),
+        ("lumi.curtain.hagl04", "curtain"),
+    ] {
+        let typ = format!("urn:miot-spec-v2:device:{cat}:0000A001:test-dev:1");
+        let d = device(model, &typ);
+        let raw = json!({"type":typ,"services":[service(3,"battery","Battery",vec![property(1,"battery-level","percentage")])]});
+        let panel = spec::parse_panel(&d, &raw).unwrap();
+        assert!(compile(&d, &panel, Some(&raw), None).is_empty(), "{model} must be rejected");
+        assert!(!bindings::allows_cloud_battery(&d, &panel, Some(&raw)));
+    }
+
+    // 4. Smart locks: keep only verified dry-battery banks, exclude lithium/camera/ambiguous video locks
+    let dual_typ = "urn:miot-spec-v2:device:lock:0000A038:xiaomi-s20pro:2";
+    let dual = device("xiaomi.lock.s20pro", dual_typ);
+    let mut dry_bank = service(4, "battery", "Battery", vec![property(1003, "battery-level", "percentage")]);
+    dry_bank["comment"] = json!("电池");
+    let mut li_bank = service(9, "battery", "Lithium Battery", vec![property(1, "battery-level", "percentage")]);
+    li_bank["comment"] = json!("锂电池");
+    let dual_raw = json!({"type":dual_typ,"services":[dry_bank.clone(), li_bank.clone(), service(6, "video-doorbell", "Video Doorbell", vec![])]});
+    let dual_panel = spec::parse_panel(&dual, &dual_raw).unwrap();
+    let dual_slots = compile(&dual, &dual_panel, Some(&dual_raw), None);
+    assert_eq!(dual_slots.len(), 1);
+    assert_eq!(dual_slots[0].fields[0].0.siid, 4);
+
+    let single_vid_typ = "urn:miot-spec-v2:device:lock:0000A038:zjhdgm-m2:1";
+    let single_vid = device("zjhdgm.lock.m2", single_vid_typ);
+    let single_vid_raw = json!({"type":single_vid_typ,"services":[dry_bank.clone(), service(12, "video-doorbell", "Video Doorbell", vec![])]});
+    let single_vid_panel = spec::parse_panel(&single_vid, &single_vid_raw).unwrap();
+    assert!(compile(&single_vid, &single_vid_panel, Some(&single_vid_raw), None).is_empty());
+    assert!(!bindings::allows_cloud_battery(&single_vid, &single_vid_panel, Some(&single_vid_raw)));
+
+    let dry_only_typ = "urn:miot-spec-v2:device:lock:0000A038:lumi-mcn002:1";
+    let dry_only = device("lumi.lock.mcn002", dry_only_typ);
+    let dry_only_raw = json!({"type":dry_only_typ,"services":[dry_bank]});
+    let dry_only_panel = spec::parse_panel(&dry_only, &dry_only_raw).unwrap();
+    assert_eq!(compile(&dry_only, &dry_only_panel, Some(&dry_only_raw), None).len(), 1);
+}
+
+#[test]
+fn cloud_only_battery_slots_open_only_for_verified_disposable_sensors() {
+    let reported = Reading {
+        value: Some(85.),
+        unit: Unit::Percent,
+        status: Some(Status::Enough),
+        source: Source::Reported,
+        updated_at: Some(1700000000),
+    };
+    // Legacy magnet sensor without a MIoT battery service can use cloud consumable battery
+    let mag_typ = "urn:miot-spec-v2:device:magnet-sensor:0000A016:lumi-aq2:1";
+    let mag = device("lumi.magnet.aq2", mag_typ);
+    let mag_raw = json!({"type":mag_typ,"services":[service(2,"magnet-sensor","Magnet Sensor",vec![])]});
+    let mag_panel = spec::parse_panel(&mag, &mag_raw).unwrap();
+    let allow = bindings::allows_cloud_battery(&mag, &mag_panel, Some(&mag_raw));
+    assert!(allow);
+    let mut slots = compile(&mag, &mag_panel, Some(&mag_raw), None);
+    assert!(slots.is_empty());
+    apply_household(&mut slots, &[(Kind::Battery, Some(reported))], allow);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].kind, Kind::Battery);
+    assert_eq!(slots[0].reading.unwrap().value, Some(85.));
+
+    // Event-only motion sensor (battery service without readable battery-level) also allowed
+    let mot_typ = "urn:miot-spec-v2:device:motion-sensor:0000A014:line-tr1:1";
+    let mot = device("line.motion.tr1", mot_typ);
+    let mot_raw = json!({"type":mot_typ,"services":[service(3,"battery","Battery",vec![])]});
+    let mot_panel = spec::parse_panel(&mot, &mot_raw).unwrap();
+    assert!(bindings::allows_cloud_battery(&mot, &mot_panel, Some(&mot_raw)));
+
+    // Mains-powered occupancy radar without battery service must NOT accept cloud battery
+    let wired_typ = "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:linp-hb01:1";
+    let wired = device("linp.sensor_occupy.hb01", wired_typ);
+    let wired_raw = json!({"type":wired_typ,"services":[service(2,"occupancy-sensor","Occupancy Sensor",vec![])]});
+    let wired_panel = spec::parse_panel(&wired, &wired_raw).unwrap();
+    assert!(!bindings::allows_cloud_battery(&wired, &wired_panel, Some(&wired_raw)));
 }
