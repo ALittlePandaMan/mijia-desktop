@@ -1,4 +1,4 @@
-import {historyLines,localHour} from '../history';
+import {localHour} from '../history';
 import {missingReadingText} from '../logic';
 import type {EChartsType} from 'echarts/core';
 import {HomeScenesState,environmentSeries,environmentHours,environmentLegend,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
@@ -170,14 +170,14 @@ export class HomeScenesView {
   const readings=this.readings(),metric=entry.metric;
   const series=readings.flatMap((r,i)=>{
    const hours=environmentHours(r.history,metric);
-   const lines=historyLines(hours.map(h=>h.value),hours.map(h=>h.carried));
+   if(!hours.length)return [];
    const color=this.colors[i%this.colors.length];
-   return [lines.measured,...lines.dashed].map((line,index)=>({
-    id:JSON.stringify([r.device.did,index]),name:this.roomName(r.device),type:'line',showSymbol:false,
-    connectNulls:false,smooth:index?false:.25,tooltip:{show:!index},silent:!!index,
-    lineStyle:{width:2,color,type:index?'dashed':'solid'},itemStyle:{color},
-    data:line.map((value,j)=>[hours[j].time,value]),
-   }));
+   return [{
+    id:JSON.stringify([r.device.did,0]),name:this.roomName(r.device),type:'line',showSymbol:false,
+    connectNulls:false,smooth:.25,
+    lineStyle:{width:2,color,type:'solid'},itemStyle:{color},
+    data:hours.map(h=>[h.time,h.value]),
+   }];
   });
   const histories=readings.map(r=>r.history).filter(h=>h!==undefined);
   const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#8c99a2',line=style.getPropertyValue('--chart-grid').trim()||'#dbe4e9';
