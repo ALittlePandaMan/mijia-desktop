@@ -305,6 +305,8 @@ fn household_status_does_not_assign_ambiguous_values_or_create_battery_support()
             kind,
             fields: vec![],
             reading: None,
+            percent_gate: None,
+            hide_unread: false,
         })
         .collect();
     let reported = Reading {
@@ -603,4 +605,94 @@ fn cloud_only_battery_slots_open_only_for_verified_disposable_sensors() {
     let wired_raw = json!({"type":wired_typ,"services":[service(2,"occupancy-sensor","Occupancy Sensor",vec![])]});
     let wired_panel = spec::parse_panel(&wired, &wired_raw).unwrap();
     assert!(!bindings::allows_cloud_battery(&wired, &wired_panel, Some(&wired_raw)));
+}
+
+#[tokio::test]
+async fn lx32_verifies_antifake_from_cache_and_ac_filters_keep_specific_kinds() {
+    // 1. lx32 cold start reads anti-fake via datasource=3: allows false, blocks true
+    let typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-lx32:2";
+    let d = device(crate::purifier::MODEL, typ);
+    let mut s3 = service(3, "filter", "Filter", vec![
+        property(1, "filter-life-level", "percentage"),
+        json!({"iid":6,"format":"bool","type":"urn:miot-spec-v2:property:anti-fake:1","access":["read","notify"]}),
+    ]);
+    s3["comment"] = json!("复合滤芯");
+    let mut s5 = service(5, "filter", "Filter", vec![
+        property(1, "filter-life-level", "percentage"),
+        json!({"iid":6,"format":"bool","type":"urn:miot-spec-v2:property:anti-fake:1","access":["read","notify"]}),
+    ]);
+    s5["comment"] = json!("RO滤芯");
+    let raw = json!({"type":typ,"services":[s3, s5]});
+    let repo = specs(raw).await;
+    let cloud = mock(|path, body| match path {
+        PATH => Ok(json!({"items":[]})),
+        "/miotspec/prop/get" => {
+            assert_eq!(body["datasource"], 3);
+            Ok(json!([
+                {"did":"secret-device","siid":3,"piid":6,"code":0,"value":false},
+                {"did":"secret-device","siid":3,"piid":1,"code":0,"value":76},
+                {"did":"secret-device","siid":5,"piid":6,"code":0,"value":true},
+                {"did":"secret-device","siid":5,"piid":1,"code":0,"value":55}
+            ]))
+        }
+        _ => panic!("unexpected path"),
+    });
+    let report = load(&cloud, &home(), 1, &[d], &repo, &Panels::new(), current)
+        .await
+        .unwrap();
+    assert_eq!(report.items.len(), 2);
+    assert_eq!(report.items[0].kind, Kind::Composite);
+    assert_eq!(report.items[0].reading.unwrap().value, Some(76.));
+    assert_eq!(report.items[1].kind, Kind::Ro);
+    assert!(report.items[1].reading.is_none());
+
+    // 2. AC specialized filter kinds + filter-screen-status (0=unhandled hidden, 2=low shown)
+    let ac_typ = "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h39h00:2";
+    let ac = device("xiaomi.airc.h39h00", ac_typ);
+    let mut mosq = service(21, "filter", "Filter", vec![property(1, "filter-life-level", "percentage")]);
+    mosq["comment"] = json!("驱蚊滤芯");
+    let mut ifd = service(22, "filter", "Filter", vec![property(1, "filter-life-level", "percentage")]);
+    ifd["comment"] = json!("IFD滤芯");
+    let ac_raw = json!({"type":ac_typ,"services":[mosq, ifd]});
+    let ac_panel = spec::parse_panel(&ac, &ac_raw).unwrap();
+    let ac_slots = compile(&ac, &ac_panel, Some(&ac_raw), None);
+    assert_eq!(
+        ac_slots.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [Kind::MosquitoFilter, Kind::IfdFilter]
+    );
+
+    let ac2_typ = "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h21h00:4";
+    let ac2 = device("xiaomi.airc.h21h00", ac2_typ);
+    let screen_prop = json!({"iid":21,"format":"uint8","type":"urn:miot-spec-v2:property:filter-screen-status:1","access":["read","notify"],
+        "value-list":[{"value":0,"description":"Not Blocked","comment":"不处理"},{"value":1,"description":"Clean","comment":"滤网干净"},
+        {"value":2,"description":"Slightly Dirty And Blocked","comment":"滤网轻微脏堵"},{"value":3,"description":"Dirty And Blocked","comment":"滤网脏堵"}]});
+    let ac2_raw = json!({"type":ac2_typ,"services":[service(2,"air-conditioner","Air Conditioner",vec![screen_prop])]});
+    let ac2_repo = specs(ac2_raw).await;
+    for (val, expected) in [(0, None), (2, Some(Status::Low))] {
+        let cloud = mock(move |path, _| match path {
+            PATH => Ok(json!({"items":[]})),
+            "/miotspec/prop/get" => Ok(json!([{"did":"secret-device","siid":2,"piid":21,"code":0,"value":val}])),
+            _ => panic!("unexpected path"),
+        });
+        let r = load(&cloud, &home(), 1, std::slice::from_ref(&ac2), &ac2_repo, &Panels::new(), current)
+            .await
+            .unwrap();
+        if let Some(status) = expected {
+            assert_eq!(r.items.len(), 1);
+            assert_eq!(r.items[0].reading.unwrap().status, Some(status));
+        } else {
+            assert!(r.items.is_empty());
+        }
+    }
+
+    // 3. Mopping machine roller brush identified via property comment
+    let mop_typ = "urn:miot-spec-v2:device:mopping-machine:0000A064:xiaomi-wx4m:1";
+    let mop = device("xiaomi.mop.wx4m", mop_typ);
+    let mut brush_prop = property(1, "brush-life-level", "percentage");
+    brush_prop["comment"] = json!("滚刷剩余寿命");
+    let mut brush_svc = service(6, "brush-cleaner", "Brush Cleaner", vec![brush_prop]);
+    brush_svc["comment"] = json!("清扫刷");
+    let mop_raw = json!({"type":mop_typ,"services":[brush_svc]});
+    let mop_panel = spec::parse_panel(&mop, &mop_raw).unwrap();
+    assert_eq!(compile(&mop, &mop_panel, Some(&mop_raw), None)[0].kind, Kind::Roller);
 }

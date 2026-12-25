@@ -109,8 +109,10 @@ fn cloud_kind(s: &str) -> Option<Kind> {
         "尘袋" | "集尘袋" | "除尘袋" => DustBag,
         "清洁液" | "清洁剂" => Detergent,
         "过滤棉" => CottonFilter,
-        "除醛滤芯" => HchoFilter,
-        "驱蚊滤网" => MosquitoFilter,
+        "除醛滤芯" | "除醛滤网" | "除醛除异味健康滤网" | "除醛健康滤网" => HchoFilter,
+        "驱蚊滤网" | "驱蚊滤芯" => MosquitoFilter,
+        "新风滤芯" => FreshAirFilter,
+        "IFD滤芯" | "ifd滤芯" | "ifd静电滤芯" | "MIFD滤芯" | "MIFD健康滤网" => IfdFilter,
         "除菌模块" => Sterilizer,
         "银离子模块" => SilverIon,
         "刷头" => BrushHead,
@@ -275,6 +277,8 @@ fn apply_household(
                 kind,
                 reading,
                 fields: vec![],
+                percent_gate: None,
+                hide_unread: false,
             });
         }
     }
@@ -475,9 +479,17 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
     }
     // One explicit chunk per scope check. Only the cloud's last report is
     // permitted (DeviceCardApi.DATASOURCE_ONLYCACHE = 3). Never retry via RPC.
+    #[derive(Clone, Copy)]
+    enum CacheReq {
+        Gate(usize),
+        Field(usize, usize),
+    }
     let mut requests = vec![];
     let now = epoch_secs();
     for (i, (_, s)) in pending.iter().enumerate() {
+        if matches!(s.percent_gate, Some((_, None))) {
+            requests.push(CacheReq::Gate(i));
+        }
         // A fresh percentage can still lack an explicit low-level
         // warning. Conversely, a state alone does not supply remaining hours.
         let fresh = s.reading.filter(|r| {
@@ -494,7 +506,7 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
             }) {
                 continue;
             }
-            requests.push((i, j))
+            requests.push(CacheReq::Field(i, j))
         }
     }
     for batch in requests.chunks(90) {
@@ -505,10 +517,17 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
         }
         let keys: Vec<_> = batch
             .iter()
-            .map(|&(i, j)| {
-                let (d, s) = &pending[i];
-                let p = &s.fields[j].0;
-                json!({"did":d.did,"siid":p.siid,"piid":p.piid})
+            .map(|req| match *req {
+                CacheReq::Gate(i) => {
+                    let (d, s) = &pending[i];
+                    let p = &s.percent_gate.as_ref().unwrap().0;
+                    json!({"did":d.did,"siid":p.siid,"piid":p.piid})
+                }
+                CacheReq::Field(i, j) => {
+                    let (d, s) = &pending[i];
+                    let p = &s.fields[j].0;
+                    json!({"did":d.did,"siid":p.siid,"piid":p.piid})
+                }
             })
             .collect();
         let result = timeout_at(deadline, cloud.read_cached(keys)).await;
@@ -521,30 +540,59 @@ pub(crate) async fn load<F: Future<Output = Result<()>>>(
                 break;
             }
         };
-        for &(i, j) in batch {
-            let (d, s) = &mut pending[i];
-            let (p, unit) = &s.fields[j];
-            let mut matches = rows.iter().filter(|row| {
-                row["siid"] == p.siid
-                    && row["piid"] == p.piid
-                    && crate::models::id(&row["did"]) == d.did
-            });
-            let Some(row) = matches.next() else { continue };
-            if matches.next().is_some() || row["code"] != 0 {
-                continue;
+        for req in batch {
+            if let CacheReq::Gate(i) = *req {
+                let (d, s) = &mut pending[i];
+                if let Some((gate, state)) = s.percent_gate.as_mut() {
+                    let mut matches = rows.iter().filter(|row| {
+                        row["siid"] == gate.siid
+                            && row["piid"] == gate.piid
+                            && crate::models::id(&row["did"]) == d.did
+                    });
+                    if let Some(row) = matches.next() {
+                        if matches.next().is_none() && row["code"] == 0 {
+                            if let Some(flag) = row["value"].as_bool() {
+                                *state = Some(flag);
+                            }
+                        }
+                    }
+                }
             }
-            if let Some(r) = bindings::reading(
-                p,
-                *unit,
-                &row["value"],
-                Source::Reported,
-                timestamp(&row["updateTime"]),
-            ) {
-                s.merge(r);
+        }
+        for req in batch {
+            if let CacheReq::Field(i, j) = *req {
+                let (d, s) = &mut pending[i];
+                let (p, unit) = &s.fields[j];
+                if *unit == Unit::Percent
+                    && s.percent_gate
+                        .as_ref()
+                        .is_some_and(|(_, state)| *state != Some(false))
+                {
+                    continue;
+                }
+                let mut matches = rows.iter().filter(|row| {
+                    row["siid"] == p.siid
+                        && row["piid"] == p.piid
+                        && crate::models::id(&row["did"]) == d.did
+                });
+                let Some(row) = matches.next() else { continue };
+                if matches.next().is_some() || row["code"] != 0 {
+                    continue;
+                }
+                if let Some(r) = bindings::reading(
+                    p,
+                    *unit,
+                    &row["value"],
+                    Source::Reported,
+                    timestamp(&row["updateTime"]),
+                ) {
+                    s.merge(r);
+                }
             }
         }
     }
     check().await?;
+    pending.retain(|(_, s)| !s.hide_unread || s.reading.is_some());
     let mut counts = HashMap::new();
     for (d, s) in &pending {
         *counts.entry((d.did.clone(), s.kind)).or_insert(0) += 1;

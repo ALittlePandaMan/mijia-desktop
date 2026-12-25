@@ -504,7 +504,7 @@ async fn three_drums_require_complete_readings_and_keep_proven_support() {
     }
     let mut panel = repo.panel(&d).await.unwrap();
     panel.services[1].properties[0].unit = None;
-    assert!(probes::channels(&d, &panel, Metric::Water).is_none());
+    assert!(probes::channels(&d, &panel, None, Metric::Water).is_none());
     support.forget(&HashSet::from([d.did.clone()]));
     assert!(!support.contains(&d, Metric::Water));
 }
@@ -630,4 +630,68 @@ fn five_of_eight_meters_keep_the_average_but_not_a_misleading_comparison() {
     drums.add([Some(2.); 15]);
     drums.add([None; 15]);
     assert_eq!(drums.series().unwrap().values[7], None);
+}
+
+#[tokio::test]
+async fn gas_heaters_and_pure_output_purifiers_feed_water_usage_without_double_counting() {
+    // 1. Xiaomi gas water heater (unitless float usage-report + usage-record event)
+    let heater_typ = "urn:miot-spec-v2:device:water-heater:0000A02A:xiaomi-ymm6:2:0000D06A";
+    let heater_dev = device("xiaomi.waterheater.ymm6", heater_typ);
+    let heater_raw = json!({"type":heater_typ,"services":[{"iid":4,"type":"urn:miot-spec-v2:service:usage-report:1",
+        "events":[{"iid":1,"type":"urn:miot-spec-v2:event:usage-record:1","arguments":[1,2,3,4]}],
+        "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:water-consumption:1","format":"float","access":["read","notify"],"value-range":[0,999999,0.1],"comment":"耗水量"}]}]});
+    let heater_repo = specs(heater_raw).await;
+    let heater_cloud = mock(|path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => {
+            assert_eq!(body["key"], "prop.4.1");
+            Ok(json!([{"time":body["time_end"],"value":"[42.5]"}]))
+        }
+        _ => panic!("unexpected path"),
+    });
+    let r = load(&heater_cloud, &home(), 1, &[heater_dev], &heater_repo, current)
+        .await
+        .unwrap();
+    assert_eq!(r.water.unwrap().values[7], Some(42.5));
+
+    // 2. Pipeline dispenser (water-use-details pure-water-output in mL)
+    let gxj_typ = "urn:miot-spec-v2:device:water-dispenser:0000A0A1:xiaomi-gxj:1";
+    let gxj_dev = device("xiaomi.ysj.gxj", gxj_typ);
+    let gxj_raw = json!({"type":gxj_typ,"services":[{"iid":6,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "properties":[{"iid":2,"type":"urn:miot-spec-v2:property:pure-water-output:1","format":"uint32","access":["read","notify"],"value-range":[0,1000000000,1],"comment":"本次制水纯水出水量(毫升)"}]}]});
+    let gxj_repo = specs(gxj_raw).await;
+    let gxj_cloud = mock(|path, body| match path {
+        MODULES_PATH => Ok(json!({"modules":[],"scenes_status":[]})),
+        "/v2/user/statistics" => {
+            assert_eq!(body["key"], "6.2");
+            Ok(json!([{"time":body["time_end"],"value":"[2400]"}]))
+        }
+        _ => panic!("unexpected path"),
+    });
+    let r = load(&gxj_cloud, &home(), 1, &[gxj_dev], &gxj_repo, current)
+        .await
+        .unwrap();
+    assert_eq!(r.water.unwrap().values[7], Some(2.4));
+
+    // 3. Purifier WITH tap-water-usage (c1200) must never double-count pure-water-output
+    let c1200_typ = "urn:miot-spec-v2:device:water-purifier:0000A013:xiaomi-c1200:1:0000D05A";
+    let c1200 = device("xiaomi.waterpuri.c1200", c1200_typ);
+    let c1200_raw = json!({"type":c1200_typ,"services":[{"iid":8,"type":"urn:miot-spec-v2:service:water-use-details:1",
+        "properties":[
+            {"iid":2,"type":"urn:miot-spec-v2:property:pure-water-output:1","format":"uint32","access":["read","notify"],"unit":"mL","value-range":[0,10000,1]},
+            {"iid":3,"type":"urn:miot-spec-v2:property:tap-water-usage:1","format":"uint32","access":["read","notify"],"unit":"mL","value-range":[0,10000,1]}
+        ]}]});
+    let c1200_panel = crate::spec::parse_panel(&c1200, &c1200_raw).unwrap();
+    assert!(probes::channels(&c1200, &c1200_panel, Some(&c1200_raw), Metric::Water).is_none());
+
+    // 4. Card switch & general electronic valve with standard kWh power-consumption
+    let cs_typ = "urn:miot-spec-v2:device:card-switch:0000A0A4:topwit-rzw47:1";
+    let cs = device("topwit.cs.rzw47", cs_typ);
+    let cs_raw = json!({"type":cs_typ,"services":[{"iid":3,"type":"urn:miot-spec-v2:service:power-consumption:1",
+        "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:power-consumption:1","format":"float","access":["read","notify"],"unit":"kWh","value-range":[0,65535,0.01]}]}]});
+    let cs_panel = crate::spec::parse_panel(&cs, &cs_raw).unwrap();
+    assert_eq!(
+        probes::channels(&cs, &cs_panel, Some(&cs_raw), Metric::Electricity),
+        Some(vec![("3.1".into(), 1.)])
+    );
 }

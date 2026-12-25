@@ -1,7 +1,7 @@
 import {SHARED_DEVICES_ROOM_ID,type Device,type Room} from './types';
 
 type Kind='battery'|'filter'|'ro'|'composite'|'hepa'|'mainBrush'|'sideBrush'|'brush'|'roller'|'mop'|'dustBag'|'detergent'
-  |'cottonFilter'|'hchoFilter'|'mosquitoFilter'|'sterilizer'|'silverIon'|'brushHead'|'scraper'|'laundryDetergent'|'softener'|'rinse'|'dishLiquid'
+  |'cottonFilter'|'hchoFilter'|'mosquitoFilter'|'freshAirFilter'|'ifdFilter'|'sterilizer'|'silverIon'|'brushHead'|'scraper'|'laundryDetergent'|'softener'|'rinse'|'dishLiquid'
   |'preFilter'|'staticFilter'|'ozoneFilter'|'pacFilter'|'ctoFilter'|'sponge'|'dustFilter'|'dishSalt'|'specialDetergent'|'foam'|'garbageBag'|'catLitter'|'deodorant';
 type Unit='percent'|'days'|'hours'|'minutes'|'liters'|'state';
 export interface SupplyReading {
@@ -46,7 +46,7 @@ export function supplyRows(items:Supply[],devices:Device[],rooms:Room[]){
     const roomName=names.get(d.roomId)??'未分配';
     const roomOrder=roomRanks.get(d.roomId)??ordered.length;
     const battery=item.kind==='battery';
-    const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa','cottonFilter','hchoFilter','mosquitoFilter',
+    const category:Exclude<SupplyTab,'all'|'attention'>=battery?'battery':['filter','ro','composite','hepa','cottonFilter','hchoFilter','mosquitoFilter','freshAirFilter','ifdFilter',
       'preFilter','staticFilter','ozoneFilter','pacFilter','ctoFilter','sponge','dustFilter'].includes(item.kind)?'filter':'cleaning';
     const alert=alertLabel(item.kind,item.reading);
     return [{...item,roomName,roomOrder,device:d.name,category,alert}];

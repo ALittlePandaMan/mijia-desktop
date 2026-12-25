@@ -436,6 +436,7 @@ impl Sum {
                 .filter(|v| v.is_finite());
         }
     }
+    #[cfg(test)]
     fn series(self) -> Option<Series> {
         self.0.map(|days| Series::new(days, Source::Devices))
     }
@@ -658,7 +659,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
     let wants_power = report.energy.is_none();
     let mut bindings = Vec::new();
     let mut energy = Electricity::default();
-    let mut water = Sum::default();
+    let mut water = Electricity::default();
     let mut candidates: Vec<_> = members
         .into_iter()
         .filter(|d| {
@@ -682,9 +683,8 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
     let mut proven_energy = false;
     for d in candidates {
         let profile = appliance(&d.model);
-        let panel = raw
-            .get(d.did.as_str())
-            .and_then(|r| crate::spec::parse_panel(d, r).ok());
+        let raw_doc = raw.get(d.did.as_str()).map(|r| r.as_ref());
+        let panel = raw_doc.and_then(|r| crate::spec::parse_panel(d, r).ok());
         let Some(panel) = panel else {
             report.incomplete = true;
             proven_water |= support.contains(d, Metric::Water);
@@ -724,7 +724,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
             let optional = direct.is_none();
             let keys = direct
                 .map(|v| vec![v])
-                .or_else(|| probes::channels(target, &panel, metric));
+                .or_else(|| probes::channels(target, &panel, raw_doc, metric));
             if let Some(keys) = keys {
                 for (key, divisor) in keys {
                     bindings.push(Binding {
@@ -816,7 +816,7 @@ pub(crate) async fn load_scoped<F: Future<Output = Result<()>>>(
     if missing_energy && (proven_energy || energy.present) {
         energy.add([None; 15]);
     }
-    if missing_water && (proven_water || water.0.is_some()) {
+    if missing_water && (proven_water || water.present) {
         water.add([None; 15]);
     }
     if report.energy.is_none() {

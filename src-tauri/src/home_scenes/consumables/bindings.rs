@@ -19,6 +19,8 @@ pub(super) enum Kind {
     CottonFilter,
     HchoFilter,
     MosquitoFilter,
+    FreshAirFilter,
+    IfdFilter,
     Sterilizer,
     SilverIon,
     BrushHead,
@@ -59,6 +61,8 @@ impl Kind {
                 | Self::HchoFilter
                 | Self::CottonFilter
                 | Self::MosquitoFilter
+                | Self::FreshAirFilter
+                | Self::IfdFilter
         )
     }
     pub(super) fn label(self) -> &'static str {
@@ -79,6 +83,8 @@ impl Kind {
             CottonFilter => "过滤棉",
             HchoFilter => "除醛滤芯",
             MosquitoFilter => "驱蚊滤网",
+            FreshAirFilter => "新风滤芯",
+            IfdFilter => "IFD 滤芯",
             Sterilizer => "除菌模块",
             SilverIon => "银离子模块",
             BrushHead => "刷头",
@@ -118,6 +124,8 @@ pub(super) struct Slot {
     pub kind: Kind,
     pub reading: Option<Reading>,
     pub fields: Vec<(Property, Unit)>,
+    pub percent_gate: Option<(Property, Option<bool>)>,
+    pub hide_unread: bool,
 }
 
 fn battery_state(label: &str) -> Option<Status> {
@@ -135,6 +143,75 @@ fn supply_state(label: &str) -> Option<Status> {
         "Normal" | "Sufficient" => Some(Status::Enough),
         _ => None,
     }
+}
+
+fn filter_screen_state(p: &Property, label: &str) -> Option<Status> {
+    let has_clean = p
+        .value_list
+        .as_deref()
+        .is_some_and(|list| list.iter().any(|row| row.description == "Clean"));
+    match label {
+        "Clean" => Some(Status::Enough),
+        "Slightly Dirty And Blocked" => Some(Status::Low),
+        "Dirty And Blocked" | "Blocking" => Some(Status::Empty),
+        "Not Blocked" if !has_clean => Some(Status::Enough),
+        _ => None,
+    }
+}
+
+fn filter_screen_enum(p: &Property, raw: Option<&Value>) -> bool {
+    let Some(labels) = &p.value_list else {
+        return false;
+    };
+    let has_clean = labels.iter().any(|row| row.description == "Clean");
+    let mut enough = false;
+    let mut dirty = false;
+    for (i, row) in labels.iter().enumerate() {
+        if row.value.as_i64().is_none()
+            || labels[..i]
+                .iter()
+                .any(|v| spec::values_equal(&v.value, &row.value))
+        {
+            return false;
+        }
+        let comment = raw
+            .and_then(|v| v["value-list"].as_array())
+            .and_then(|list| list.iter().find(|entry| entry["value"] == row.value))
+            .and_then(|entry| entry["comment"].as_str())
+            .or(row.localized_description.as_deref())
+            .unwrap_or("")
+            .trim();
+        match row.description.as_str() {
+            "Not Handled" if has_clean && matches!(comment, "" | "不处理") => {}
+            "Not Blocked" if has_clean && matches!(comment, "" | "不处理") => {}
+            "Not Blocked"
+                if !has_clean && matches!(comment, "" | "未堵" | "正常" | "滤网干净") =>
+            {
+                enough = true
+            }
+            "Clean" if matches!(comment, "" | "Clean" | "滤网干净" | "干净" | "正常") => {
+                enough = true
+            }
+            "Slightly Dirty And Blocked"
+                if matches!(
+                    comment,
+                    "" | "Slightly Dirty And Blocked" | "滤网轻微脏堵" | "轻微脏堵"
+                ) =>
+            {
+                dirty = true
+            }
+            "Dirty And Blocked" | "Blocking"
+                if matches!(
+                    comment,
+                    "" | "Dirty And Blocked" | "Blocking" | "滤网脏堵" | "脏堵"
+                ) =>
+            {
+                dirty = true
+            }
+            _ => return false,
+        }
+    }
+    enough && dirty
 }
 
 // Code 1 can mean either Low or Normal, even within the same category.
@@ -211,6 +288,8 @@ pub(super) fn reading(
             .find(|row| spec::values_equal(&row.value, v))?;
         let status = if level_property(p) {
             supply_state(&label.description)?
+        } else if p.name == "filter-screen-status" {
+            filter_screen_state(p, &label.description)?
         } else {
             battery_state(&label.description)?
         };
@@ -529,13 +608,27 @@ fn binding(
         }
         ("filter", "filter-life-level" | "filter-left-time" | "filter-left-flow") => {
             remaining = p.name != "filter-life-level";
-            match (s.description.as_str(), service_comment) {
+            match (s.description.as_str(), service_comment.trim()) {
                 ("RO Filter Service", _) | (_, "RO滤芯" | "RO反渗透滤芯") => Ro,
                 (_, "复合滤芯" | "PPC复合滤芯") => Composite,
                 (_, "HEPA滤芯" | "HEPA滤网") => Hepa,
+                ("Mosquito Repellent Filter", _) | (_, "驱蚊滤芯" | "驱蚊滤网") => {
+                    MosquitoFilter
+                }
+                ("Formaldehyde Removal Filter", _)
+                | (_, "除醛滤网" | "除醛滤芯" | "除醛除异味健康滤网" | "除醛健康滤网") => {
+                    HchoFilter
+                }
+                ("Fresh Air Filter", _) | (_, "新风滤芯") => FreshAirFilter,
+                ("Ifd Electrostatic Filter", _)
+                | (
+                    _,
+                    "IFD滤芯" | "ifd滤芯" | "ifd静电滤芯" | "MIFD滤芯" | "MIFD健康滤网",
+                ) => IfdFilter,
                 _ => Filter,
             }
         }
+        ("air-conditioner", "filter-screen-status") if category == "air-conditioner" => Filter,
         ("custom-service", "hchofilter-lifelevel")
             if d.model == "zhimi.airp.ja2"
                 && s.siid == 9
@@ -704,6 +797,7 @@ fn binding(
                 | (_, _, "边刷") => SideBrush,
                 (_, "Main Cleaning Brush" | "Main Brush", _) | (_, _, "主刷") => MainBrush,
                 (_, _, "滚刷") => Roller,
+                _ if comment.starts_with("滚刷") => Roller,
                 (_, _, "洗地过滤海绵") if comment.starts_with("洗地过滤海绵剩余") => {
                     Sponge
                 }
@@ -746,6 +840,9 @@ fn binding(
                 return None;
             }
             return supply_enum(p, raw).then_some((kind, State));
+        }
+        if p.name == "filter-screen-status" {
+            return filter_screen_enum(p, raw).then_some((kind, State));
         }
         return (kind == Battery
             && labels
@@ -858,17 +955,26 @@ pub(super) fn compile(
             if let Some((kind, unit)) =
                 binding(d, panel, s, p, raw, service, raw_property, service_label, category)
             {
-                // Respect purifier::refresh's trust check, including a missing anti-fake flag.
-                if d.model == crate::purifier::MODEL
-                    && kind.filter()
-                    && unit == Unit::Percent
-                    && !s.properties.iter().any(|x| {
-                        x.name == "anti-fake"
-                            && x.code == Some(0)
-                            && x.value == Some(Value::Bool(false))
-                    })
-                {
-                    continue;
+                // Respect purifier::refresh's trust check: require anti-fake == false
+                // before trusting lx32 percentages, reading anti-fake from cache on cold start.
+                let mut percent_gate = None;
+                if d.model == crate::purifier::MODEL && kind.filter() && unit == Unit::Percent {
+                    let Some(gate) = s
+                        .properties
+                        .iter()
+                        .find(|x| x.name == "anti-fake" && x.access.iter().any(|a| a == "read"))
+                    else {
+                        continue;
+                    };
+                    let state = gate
+                        .value
+                        .as_ref()
+                        .filter(|_| gate.code == Some(0))
+                        .and_then(Value::as_bool);
+                    if state == Some(true) {
+                        continue;
+                    }
+                    percent_gate = Some((gate.clone(), state));
                 }
                 // Several purifiers publish multiple cartridges in one service.
                 // Only pair alternate units by the same explicit cartridge name.
@@ -877,7 +983,7 @@ pub(super) fn compile(
                     .filter(|_| s.name == "filter")
                     .map(|label| label.trim().replace("剩余时间", "剩余寿命"))
                     .filter(|label| label.contains("剩余寿命"));
-                fields.push((kind, unit, p, pair))
+                fields.push((kind, unit, p, pair, percent_gate))
             }
         }
         let slots = if matches!(s.name.as_str(), "sweep" | "viomi-vacuum") {
@@ -886,10 +992,10 @@ pub(super) fn compile(
             &mut slots
         };
         // Secondary units describe the same slot only when unambiguous.
-        fields.sort_by_key(|(kind, unit, p, _)| (kind.label(), *unit, p.piid));
+        fields.sort_by_key(|(kind, unit, p, _, _)| (kind.label(), *unit, p.piid));
         let start = slots.len();
         let mut primary = Vec::new();
-        for (kind, unit, p, pair) in &fields {
+        for (kind, unit, p, pair, percent_gate) in &fields {
             let (kind, unit, p) = (*kind, *unit, *p);
             let first = fields.iter().find(|v| v.0 == kind).unwrap().1;
             let index = if unit == first {
@@ -897,6 +1003,8 @@ pub(super) fn compile(
                     kind,
                     fields: vec![],
                     reading: None,
+                    percent_gate: percent_gate.clone(),
+                    hide_unread: p.name == "filter-screen-status",
                 });
                 primary.push((kind, pair));
                 slots.len() - 1
@@ -930,18 +1038,31 @@ pub(super) fn compile(
                 start + offset
             };
             let slot = &mut slots[index];
-            slot.fields.push((p.clone(), unit));
-            if let Some(r) = p
-                .value
-                .as_ref()
-                .filter(|_| p.code == Some(0))
-                .and_then(|v| reading(p, unit, v, Source::Previous, at))
-            {
-                slot.merge(r);
+            if slot.percent_gate.is_none() && percent_gate.is_some() {
+                slot.percent_gate = percent_gate.clone();
             }
-            if let Some(v) = &p.last_reported {
-                if let Some(r) = reading(p, unit, &v.value, Source::Reported, v.updated_at) {
-                    slot.merge(r)
+            if p.name != "filter-screen-status" {
+                slot.hide_unread = false;
+            }
+            slot.fields.push((p.clone(), unit));
+            let percent_allowed = unit != Unit::Percent
+                || slot
+                    .percent_gate
+                    .as_ref()
+                    .is_none_or(|(_, state)| *state == Some(false));
+            if percent_allowed {
+                if let Some(r) = p
+                    .value
+                    .as_ref()
+                    .filter(|_| p.code == Some(0))
+                    .and_then(|v| reading(p, unit, v, Source::Previous, at))
+                {
+                    slot.merge(r);
+                }
+                if let Some(v) = &p.last_reported {
+                    if let Some(r) = reading(p, unit, &v.value, Source::Reported, v.updated_at) {
+                        slot.merge(r)
+                    }
                 }
             }
         }
