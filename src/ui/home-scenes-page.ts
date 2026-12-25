@@ -123,11 +123,19 @@ export class HomeScenesView {
   section.append(grid);return section;
  }
  private environment():HTMLElement {
-  const section=element('section','scene-section scene-environment');section.append(element('div','scene-section-heading',element('h2','','环境')));
-  const panel=element('div','scene-environment-panel');
-  for(const metric of ['temperature','humidity'] as const){const label=metric==='temperature'?'温度':'湿度',legend=element('div','scene-chart-legend'),plot=element('div','scene-environment-chart');plot.setAttribute('role','img');plot.setAttribute('aria-label',`各房间近24小时${label}变化`);plot.dataset.metric=metric;
-   const area=element('article','scene-environment-detail',element('div','scene-chart-heading',element('h3','scene-chart-title',label),legend),plot);panel.append(area);this.charts.push({metric,plot,legend});
-  }section.append(panel);return section;
+  const container=element('div','scene-environment');
+  for(const metric of ['temperature','humidity'] as const){
+   const label=metric==='temperature'?'温度':'湿度';
+   const section=element('section','scene-section scene-environment-section');
+   section.dataset.metric=metric;
+   const legend=element('div','scene-chart-legend'),plot=element('div','scene-environment-chart');
+   plot.setAttribute('role','img');plot.setAttribute('aria-label',`各房间近24小时${label}变化`);plot.dataset.metric=metric;
+   const area=element('article','scene-environment-detail',element('div','scene-chart-heading',legend),plot);
+   section.append(element('div','scene-section-heading',element('h2','',label)),area);
+   container.append(section);
+   this.charts.push({metric,plot,legend});
+  }
+  return container;
  }
  private updateEnvironment():void{
   const {state}=this.input!;if(this.environmentRevision===state.environmentRevision&&this.environmentLoading===state.environmentLoading)return;
@@ -148,12 +156,23 @@ export class HomeScenesView {
  private colors=['#5999fc','#23b9f4','#926ffc','#8b9eae','#32bca4','#ec9e53','#e6759b','#7485d9'];
  private updateLegend(entry:EnvironmentChart):void{
   entry.legend.replaceChildren();
+  const unitSymbol=entry.metric==='temperature'?'°':'%';
   this.readings().forEach((r,i)=>{
    const dot=element('i');dot.style.background=this.colors[i%this.colors.length];
    const sample=environmentLegend(r,entry.metric);
-   const number=sample?sample.value.toFixed(entry.metric==='temperature'?1:0)+(entry.metric==='temperature'?'°':'%'):missingReadingText;
-   entry.legend.append(element('span','scene-legend-item',dot,element('span','',this.roomName(r.device),
-    element('strong','',number,sample?.label?element('small','scene-legend-source',sample.label):null))));
+   const valueNode=element('strong','scene-legend-value');
+   if(sample){
+    valueNode.append(
+     sample.value.toFixed(entry.metric==='temperature'?1:0),
+     element('span',entry.metric==='temperature'?'scene-legend-unit is-degree':'scene-legend-unit',unitSymbol),
+    );
+   }else{
+    valueNode.classList.add('is-missing');
+    valueNode.append(missingReadingText);
+   }
+   if(sample?.label)valueNode.append(element('small','scene-legend-source',sample.label));
+   const labelNode=element('span','scene-legend-label',dot,element('span','scene-legend-room',this.roomName(r.device)));
+   entry.legend.append(element('div','scene-legend-item',labelNode,valueNode));
   });
  }
  private initializeChart(entry:EnvironmentChart):void{
@@ -180,10 +199,11 @@ export class HomeScenesView {
    }];
   });
   const histories=readings.map(r=>r.history).filter(h=>h!==undefined);
-  const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#8c99a2',line=style.getPropertyValue('--chart-grid').trim()||'#dbe4e9';
-  chart.setOption({...curveEntranceOptions(!entry.drawn),grid:{left:16,right:46,top:16,bottom:28},tooltip:{trigger:'axis',renderMode:'richText',confine:true,backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color}},xAxis:{type:'time',...(histories.length?{min:Math.min(...histories.map(h=>localHour(Math.max(h.start,h.end-86400))))*1000,max:Math.max(...histories.map(h=>h.end))*1000}:{}),axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:(v:number)=>new Date(v).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})},splitLine:{show:false}},yAxis:{type:'value',position:'right',scale:true,splitNumber:3,axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:11,color,formatter:`{value}${metric==='temperature'?'°':'%'}`},splitLine:{lineStyle:{type:'dashed',color:line}}},series},{notMerge:true});entry.drawn=true;
+  const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#798c9c',line=style.getPropertyValue('--chart-grid').trim()||'#e3e9ed',ink=style.getPropertyValue('--text-primary').trim()||'#182431';
+  const rightGutter=metric==='temperature'?36:42;
+  chart.setOption({...curveEntranceOptions(!entry.drawn),textStyle:{fontFamily:style.fontFamily},grid:{left:0,right:rightGutter,top:10,bottom:30},tooltip:{trigger:'axis',renderMode:'richText',confine:true,backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color:ink,fontSize:13}},xAxis:{type:'time',...(histories.length?{min:Math.min(...histories.map(h=>localHour(Math.max(h.start,h.end-86400))))*1000,max:Math.max(...histories.map(h=>h.end))*1000}:{}),axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:12,margin:11,color,formatter:(v:number)=>new Date(v).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})},splitLine:{show:false}},yAxis:{type:'value',position:'right',scale:true,splitNumber:3,axisLine:{show:false},axisTick:{show:false},axisLabel:{fontSize:12,align:'right',margin:rightGutter,color,formatter:`{value}${metric==='temperature'?'°':'%'}`},splitLine:{lineStyle:{type:'dashed',color:line}}},series},{notMerge:true});entry.drawn=true;
  }
  private styleChart(entry:EnvironmentChart):void{
-  const chart=entry.chart;if(!chart||chart.isDisposed())return;const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#8c99a2',line=style.getPropertyValue('--chart-grid').trim()||'#dbe4e9';chart.setOption({tooltip:{backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color}},xAxis:{axisLabel:{color}},yAxis:{axisLabel:{color},splitLine:{lineStyle:{color:line}}}});
+  const chart=entry.chart;if(!chart||chart.isDisposed())return;const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#798c9c',line=style.getPropertyValue('--chart-grid').trim()||'#e3e9ed',ink=style.getPropertyValue('--text-primary').trim()||'#182431';chart.setOption({tooltip:{backgroundColor:style.getPropertyValue('--chart-tip').trim(),borderColor:line,textStyle:{color:ink}},xAxis:{axisLabel:{color}},yAxis:{axisLabel:{color},splitLine:{lineStyle:{color:line}}}});
  }
 }
