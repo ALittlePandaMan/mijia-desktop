@@ -21,3 +21,47 @@ export function cameraDatePicker(anchor:HTMLElement,value:string,choose:(date:st
  mountModal({dialog,backdrop:overlay,label:title,close,initial:()=>dialog.querySelector('[aria-selected=true]:not(:disabled)')??initial()});
  render();page.append(overlay);
 }
+
+/** Matching bounded month picker reusing the shared calendar dialog surface. */
+export function cameraMonthPicker(anchor:HTMLElement,valueMonth:string,choose:(month:string)=>void,minMonth:string,options:DatePickerOptions={}):void{
+ const page=options.host??anchor.closest('.device-page')??anchor.parentElement;if(!page)return;dismissCameraDatePicker(page);
+ const title=options.title??'选择月份',overlay=element('div','camera-calendar-overlay'),dialog=element('section','camera-calendar');
+ const todayMonth=(options.today??cameraDate(Date.now()/1000)).slice(0,7),maxMonth=(options.max??todayMonth).slice(0,7),minBound=minMonth.slice(0,7);
+ let year=Number(valueMonth.slice(0,4))||Number(todayMonth.slice(0,4)),restore=document.activeElement as HTMLElement|null,closed=false;
+ const minYear=Number(minBound.slice(0,4)),maxYear=Number(maxMonth.slice(0,4));
+ const close=()=>{if(closed)return;closed=true;closePickers.delete(overlay);overlay.remove();options.onClose?.();if(restore?.isConnected)restore.focus({preventScroll:true});};
+ const select=(month:string)=>{if(month<minBound||month>maxMonth)return;close();choose(month);};
+ closePickers.set(overlay,close);
+ const render=()=>{
+  dialog.replaceChildren();
+  const head=element('header','camera-calendar-heading',element('div','',element('h3','',title),element('p','',`${year}年`)));
+  const now=button('今','camera-calendar-today',()=>select(todayMonth));
+  now.setAttribute('aria-label','选择本月');
+  now.disabled=todayMonth<minBound||todayMonth>maxMonth;
+  head.append(now);dialog.append(head);
+  const nav=element('div','camera-calendar-navigation');
+  for(const [step,label] of [[-1,'上一年'],[1,'下一年']] as const){
+   const b=button('','',()=>{year+=step;render();},step===-1?'back':'arrow');
+   b.setAttribute('aria-label',label);
+   b.disabled=step===-1?year<=minYear:year>=maxYear;
+   nav.append(b);
+  }
+  dialog.append(nav);
+  const grid=element('div','camera-calendar-month-grid');grid.setAttribute('role','grid');
+  for(let m=1;m<=12;m++){
+   const key=`${year}-${String(m).padStart(2,'0')}`;
+   const b=button(`${m}月`,'camera-calendar-month',()=>select(key));
+   b.setAttribute('role','gridcell');b.setAttribute('aria-label',`${year}年${m}月`);
+   b.setAttribute('aria-selected',String(key===valueMonth.slice(0,7)));
+   b.disabled=key<minBound||key>maxMonth;
+   b.dataset.month=key;
+   if(key===todayMonth)b.setAttribute('aria-current','date');
+   grid.append(b);
+  }
+  dialog.append(grid,button('取消','camera-calendar-cancel',close));
+  queueMicrotask(()=>{if(overlay.isConnected)(dialog.querySelector<HTMLButtonElement>('[aria-selected=true]:not(:disabled)')??dialog.querySelector<HTMLButtonElement>('.camera-calendar-month:not(:disabled)')??dialog).focus({preventScroll:true});});
+ };
+ const initial=()=>dialog.querySelector<HTMLButtonElement>('[aria-selected=true]:not(:disabled),.camera-calendar-month:not(:disabled)');
+ mountModal({dialog,backdrop:overlay,label:title,close,initial:()=>dialog.querySelector('[aria-selected=true]:not(:disabled)')??initial()});
+ render();page.append(overlay);
+}

@@ -55,7 +55,7 @@
   opacity:.72;
   pointer-events:none;
 }
-.scene-usage-more > svg {width:16px;height:16px}
+.scene-usage-more > svg {width:16px;height:16px;transform:rotate(-90deg)}
 .scene-usage-overview {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));

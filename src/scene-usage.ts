@@ -70,6 +70,14 @@ function parseIsoParts(iso:string):[number,number,number]|undefined {
   return [Number(match[1]),Number(match[2]),Number(match[3])];
 }
 
+export function usageMinDate(todayIso=dateKey(new Date())):string {
+  const parts=parseIsoParts(todayIso);
+  if(!parts)return todayIso;
+  const [y,m,d]=parts;
+  const lastDay=new Date(y-1,m,0).getDate();
+  return dateKey(new Date(y-1,m-1,Math.min(d,lastDay)));
+}
+
 export function shiftUsageAnchor(
   period:UsageDetailPeriod,
   anchorDate:string,
@@ -81,16 +89,20 @@ export function shiftUsageAnchor(
   if(!parts||!todayParts)return anchorDate;
   const [y,m,d]=parts;
   const [ty,tm,td]=todayParts;
+  const minIso=usageMinDate(todayIso);
   if(period==='month'){
     const target=new Date(y,m-1+delta,1);
     const max=new Date(ty,tm-1,1);
     const clamped=target.getTime()>max.getTime()?max:target;
-    return dateKey(clamped);
+    const minMonth=minIso.slice(0,7)+'-01';
+    const next=dateKey(clamped);
+    return next<minMonth?minMonth:next;
   }
   const target=new Date(y,m-1,d+delta*7);
   const max=new Date(ty,tm-1,td);
   const clamped=target.getTime()>max.getTime()?max:target;
-  return dateKey(clamped);
+  const next=dateKey(clamped);
+  return next<minIso?minIso:next;
 }
 
 export function formatUsagePeriodRange(
@@ -121,27 +133,11 @@ export function formatUsageAmount(value:number|null):string {
   return String(Number((value===0?0:value).toFixed(2)));
 }
 
-export function usageDeltaSummary(
-  kind:UsageKind,
-  period:UsageDetailPeriod,
-  deltaAverage:number|null,
-):{direction:'more'|'less'|'flat';text:string}|null {
-  if(deltaAverage==null || !Number.isFinite(deltaAverage))return null;
-  const prev=period==='month'?'上月':'上周';
-  const unit=kind==='water'?'L':'kWh';
-  const abs=Math.abs(deltaAverage);
-  if(abs<0.005)return {direction:'flat',text:`与${prev}平均持平`};
-  const formatted=formatUsageAmount(abs);
-  return deltaAverage>0
-    ? {direction:'more',text:`较${prev}平均增加 ${formatted} ${unit}`}
-    : {direction:'less',text:`较${prev}平均减少 ${formatted} ${unit}`};
-}
-
 export function rankUsageDevices(
   entries:readonly DeviceUsageEntry[],
   devices:readonly Device[],
   rooms:readonly Room[],
-  limit=10,
+  limit?:number,
 ):RankedUsageDevice[] {
   const byId=new Map<string,Device>();
   for(const d of devices){
@@ -158,7 +154,7 @@ export function rankUsageDevices(
     resolved.push({did:entry.did,device,roomName,total:entry.total,days:entry.days});
   }
   resolved.sort((a,b)=>b.total-a.total || a.device.name.localeCompare(b.device.name,'zh-CN'));
-  const top=resolved.slice(0,limit);
+  const top=limit!=null&&Number.isFinite(limit)&&limit>0 ? resolved.slice(0,limit) : resolved;
   const maxTotal=top[0]?.total ?? 0;
   return top.map(row=>({
     ...row,

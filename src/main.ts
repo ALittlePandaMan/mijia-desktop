@@ -122,7 +122,7 @@ import { climateBindings, controlReason, findProperty, isReadableValue, numericV
 import {airPurifierBindings,environmentCategory,fanDetailBindings,simpleClimateBindings,simpleClimateCategory} from './environment-controls';
 import {HomeScenesState,sceneRooms} from './home-scenes';
 import { cloudPaused, readHomeInventory } from './home-inventory-read';
-import {HomeScenesView,sceneShortcuts,sizeSceneShortcuts} from './ui/home-scenes-page';
+import {HomeScenesView,sceneShortcuts,sizeSceneRoomGrids,sizeSceneShortcuts} from './ui/home-scenes-page';
 import {visibleSceneShortcuts,addSceneShortcuts,removeSceneShortcuts,type SceneShortcutLayout} from './scene-shortcut-preferences';
 import {sceneShortcutPicker,updateSceneShortcutPicker} from './ui/scene-shortcut-picker';
 import type { DirectCommand, AppError, Device, DeviceContext, DevicePanel, Home, HomeSnapshot, Json, Property, QrView, Service, SessionView, SensorHistory } from './types';
@@ -977,8 +977,8 @@ export class App {
     const applyDeferredUpdates=()=>{if(this.resourceInventoryPending||this.settingsRefreshPending||this.resourceRenderPending||this.peripheralChangesPending)queueMicrotask(()=>this.applyDeferredUpdates());};
     for(const event of ['focusout','pointerup','pointercancel','click','keyup'])
       this.root.addEventListener(event,applyDeferredUpdates,{signal:this.lifetime.signal});
-    document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorSettingsReorder?.cancel()){event.preventDefault();event.stopImmediatePropagation();return;}if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.cancelOrderGesture()||this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
-    window.addEventListener('resize',()=>{this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);},{signal:this.lifetime.signal});
+    document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorSettingsReorder?.cancel()){event.preventDefault();event.stopImmediatePropagation();return;}if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.cancelOrderGesture()||this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.usageDetailView?.stage.isConnected&&this.usageDetailView.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
+    window.addEventListener('resize',()=>{this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);sizeSceneRoomGrids(this.root);},{signal:this.lifetime.signal});
     document.addEventListener('click',event=>{
       const target=event.target;if(!(target instanceof Element))return;
       if(this.feedbackGuide?.contains(target))return;
@@ -992,6 +992,7 @@ export class App {
       if(event.key==='Tab'&&(this.dispenserView.picker||this.dispenserView.discard||this._dispenserSterilization?.confirming||this._dispenserSelfCheck?.confirming||this.dispenserReminderView.picker||this.dispenserReminderView.confirmation))return;
       if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.airerView.picker))return;
       if(event.key==='Tab'&&(this.context||this.pluginDeviceId||this.usageDetail)&&!this.accountOpen&&!this.settingsOpen){
+        if(this.root.querySelector('.camera-calendar-overlay'))return;
         const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
       }
@@ -1449,11 +1450,12 @@ export class App {
       this.currentDevice()?.model===dispenserModel?`dispenser/${this.dispenserView.page}/${this.dispenserView.modeId??""}/${this.dispenserView.page==='reminders'?this.dispenserReminderView.page:""}`:this.currentDevice()?.model===airerModel?`airer/${this.airerView.page}`:washerPageEligible(this.currentDevice(),this.panel)?`washer/${this.washerView}/${this.washerDraft?.program??''}`:'';
     const scrollTop=restoredScaleReturn?.scrollTop??
       (keepPeripheral||keepFocus&&this.renderedHistoryKey===historyKey?previousScroll?.scrollTop??0:0);
-    const homeScroll=this.renderedHomeId===this.selectedHomeId?this.root.querySelector('.home-screen')?.scrollTop??this.homeScrollTop:0;
-    const roomsScroll=this.renderedHomeId===this.selectedHomeId?this.root.querySelector('.room-tabs')?.scrollLeft??this.roomsScrollLeft:0;
+    const sameHome=this.renderedHomeId===this.selectedHomeId;
+    const homeScroll=sameHome?this.root.querySelector('.home-screen')?.scrollTop??this.homeScrollTop:0;
+    const roomsScroll=sameHome?this.root.querySelector('.room-tabs')?.scrollLeft??this.roomsScrollLeft:0;
     this.homeScrollTop=homeScroll;
     this.roomsScrollLeft=roomsScroll;
-    if(this.renderedHomeId!==this.selectedHomeId)this.cardPress.clear();
+    if(!sameHome)this.cardPress.clear();
     this.renderedHomeId=this.selectedHomeId;
     const previousHistoryKey=this.renderedHistoryKey;
     this.renderedHistoryKey = historyKey;
@@ -1469,8 +1471,33 @@ export class App {
       else destroyComponents(previousStage);
     };
     const createDeviceStage=()=>{this.renderedPanelDevice=this.panelDeviceSignature();const next=this.renderDrawer(keepFocus&&deviceOnly?previousStage as HTMLElement|null:undefined);if(keepFocus&&previousStage&&next!==previousStage)preserveDeviceArtwork(previousStage,next);return next;};
+    const existingShell=this.root.querySelector<HTMLElement>(':scope > .app-shell');
+    const keepScenesForUsage=
+      !!existingShell&&
+      !!existingShell.querySelector(':scope > .home-screen .scene-dashboard')&&
+      sameHome&&
+      this.roomId==='@scenes'&&
+      !!this.session?.loggedIn&&
+      !this.starting&&
+      !this.settingsOpen&&
+      !this.accountOpen&&
+      !devicesOpen&&
+      !this.context&&
+      !peripheralView&&
+      !this.deviceMenu&&
+      !this.accountMenuOpen&&
+      !this.homeMenuOpen&&
+      (!!this.usageDetail||previousStage?.dataset.usageDetail==='true')&&
+      !this.root.querySelector(':scope > .account-dialog, :scope > .device-context-menu')&&
+      !existingShell.querySelector('.account-menu, .home-menu');
     if((deviceOnly||!!this.currentDevice()&&cameraPageEligible(this.currentDevice()!))&&previousStage&&this.context&&this.session?.loggedIn&&!this.accountOpen){
       const nextStage=createDeviceStage();updateComponents(nextStage);if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
+     }else if(keepScenesForUsage){
+      const nextStage=this.usageDetail?this.ensureUsageDetailStage():undefined;
+      updateComponents(nextStage);
+      if(previousStage&&previousStage!==nextStage)previousStage.remove();
+      if(nextStage&&!nextStage.isConnected)existingShell.append(nextStage);
+      existingShell.classList.toggle('has-device-page',!!nextStage);
      }else{
      this.resourceInventoryPending=undefined;
      this.resourceRenderPending=undefined;
@@ -1491,6 +1518,7 @@ export class App {
     // from the initial single column makes browser scroll anchoring move home.
     for(const grid of shell.querySelectorAll<HTMLElement>('.home-screen .device-grid'))sizeDeviceGrid(grid);
     for(const host of shell.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);
+    sizeSceneRoomGrids(shell);
     }
     const stage=this.root.querySelector<HTMLElement>('.app-shell > .device-stage');
     if(stage&&stage!==previousStage&&stage.dataset.usageDetail!=='true'){
@@ -3109,6 +3137,7 @@ export class App {
       onClose:()=>this.closeUsageDetail(),
       onSelectPeriod:period=>this.selectUsageDetailPeriod(period),
       onStepPeriod:delta=>this.stepUsageDetailPeriod(delta),
+      onPickAnchor:anchorDate=>this.pickUsageDetailAnchor(anchorDate),
       onRetry:()=>void this.loadUsageDetail(true),
     };
   }
@@ -3165,6 +3194,16 @@ export class App {
     if(nextAnchor===currentAnchor)return;
     const epoch=++this.usageDetailEpoch;
     this.usageDetail={...detail,anchorDate:nextAnchor,loading:true,error:undefined,epoch};
+    this.usageDetailView?.update(this.usageDetailProps());
+    void this.loadUsageDetail(false);
+  }
+  private pickUsageDetailAnchor(anchorDate:string):void {
+    const detail=this.usageDetail;
+    if(!detail||detail.loading)return;
+    const currentAnchor=detail.report?.anchorDate??detail.anchorDate;
+    if(anchorDate===currentAnchor)return;
+    const epoch=++this.usageDetailEpoch;
+    this.usageDetail={...detail,anchorDate,loading:true,error:undefined,epoch};
     this.usageDetailView?.update(this.usageDetailProps());
     void this.loadUsageDetail(false);
   }

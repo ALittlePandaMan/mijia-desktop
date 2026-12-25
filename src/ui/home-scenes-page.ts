@@ -20,6 +20,13 @@ export interface SceneShortcutOptions {
  layout?:SceneShortcutLayout;order?:string[];arranging?:boolean;selected?:ReadonlySet<string>;
  activate?:(scene:HomeScene)=>void;bind?:(card:HTMLElement,scene:HomeScene)=>void;add?:()=>void;
 }
+export function sizeSceneRoomGrids(host:ParentNode):void{
+ for(const grid of host.querySelectorAll<HTMLElement>('.scene-room-grid')){
+  if(!grid.isConnected||!grid.clientWidth)continue;
+  const gap=parseFloat(getComputedStyle(grid).columnGap);
+  grid.style.setProperty('--scene-room-columns',String(sceneRoomColumns(grid.clientWidth,gap)));
+ }
+}
 export function sizeSceneShortcuts(host:HTMLElement):void{
  if(!host.isConnected||!host.clientWidth)return;
  const deviceGrid=host.parentElement?.querySelector<HTMLElement>('.device-grid');
@@ -88,9 +95,9 @@ export class HomeScenesView {
   queueMicrotask(()=>{if(version!==this.version||!root.isConnected)return;
    void state.loadEnvironment(devices);
    state.usage.show(()=>root.isConnected && version===this.version);
-   const update=(grid:HTMLElement)=>{const gap=parseFloat(getComputedStyle(grid).columnGap);grid.style.setProperty('--scene-room-columns',String(sceneRoomColumns(grid.clientWidth,gap)));};
-   this.gridObserver=new ResizeObserver(entries=>{for(const entry of entries)update(entry.target as HTMLElement);});
-   for(const grid of root.querySelectorAll<HTMLElement>('.scene-room-grid')){update(grid);this.gridObserver.observe(grid);}
+   sizeSceneRoomGrids(root);
+   this.gridObserver=new ResizeObserver(entries=>{for(const entry of entries){const grid=entry.target as HTMLElement;const gap=parseFloat(getComputedStyle(grid).columnGap);grid.style.setProperty('--scene-room-columns',String(sceneRoomColumns(grid.clientWidth,gap)));}});
+   for(const grid of root.querySelectorAll<HTMLElement>('.scene-room-grid'))this.gridObserver.observe(grid);
   });
   return root;
  }

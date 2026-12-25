@@ -57,8 +57,6 @@ struct DetailWindow {
     cur_start: NaiveDate,
     cur_end: NaiveDate,
     effective_end: NaiveDate,
-    prev_start: NaiveDate,
-    prev_end: NaiveDate,
     anchor_date: NaiveDate,
     has_previous: bool,
     has_next: bool,
@@ -111,16 +109,12 @@ impl DetailWindow {
                 }
                 let cur_start = anchor.checked_sub_days(Days::new(6)).ok_or_else(invalid)?;
                 let cur_end = anchor;
-                let prev_start = cur_start
-                    .checked_sub_days(Days::new(7))
-                    .ok_or_else(invalid)?;
                 let prev_end = cur_start
                     .checked_sub_days(Days::new(1))
                     .ok_or_else(invalid)?;
                 let dates: Vec<NaiveDate> = (0..7)
                     .map(|i| cur_start + Days::new(i))
                     .collect();
-                let stat_start = local_day_start(prev_start)?;
                 let cur_start_ts = local_day_start(cur_start)?;
                 let cur_end_ts = local_day_end(cur_end)?;
                 Ok(Self {
@@ -128,14 +122,12 @@ impl DetailWindow {
                     cur_start,
                     cur_end,
                     effective_end: cur_end,
-                    prev_start,
-                    prev_end,
                     anchor_date: cur_end,
                     has_previous: prev_end >= min_date,
                     has_next: cur_end < today,
-                    stat_start,
+                    stat_start: cur_start_ts,
                     stat_end: cur_end_ts,
-                    stat_limit: 14,
+                    stat_limit: 7,
                     cur_start_ts,
                     cur_end_ts,
                     dates,
@@ -155,16 +147,12 @@ impl DetailWindow {
                     return Err(invalid());
                 }
                 let effective_end = month_end.min(today);
-                let prev_start = month_start
-                    .checked_sub_months(Months::new(1))
-                    .ok_or_else(invalid)?;
                 let prev_end = month_start.pred_opt().ok_or_else(invalid)?;
                 let day_count = month_end.day() as u64;
                 let dates: Vec<NaiveDate> = (0..day_count)
                     .map(|i| month_start + Days::new(i))
                     .collect();
-                let total_query_days = (effective_end - prev_start).num_days().max(0) as u32 + 1;
-                let stat_start = local_day_start(prev_start)?;
+                let total_query_days = (effective_end - month_start).num_days().max(0) as u32 + 1;
                 let cur_start_ts = local_day_start(month_start)?;
                 let cur_end_ts = local_day_end(effective_end)?;
                 Ok(Self {
@@ -172,14 +160,12 @@ impl DetailWindow {
                     cur_start: month_start,
                     cur_end: month_end,
                     effective_end,
-                    prev_start,
-                    prev_end,
                     anchor_date: month_start,
                     has_previous: prev_end >= min_date,
                     has_next: month_start < current_month,
-                    stat_start,
+                    stat_start: cur_start_ts,
                     stat_end: cur_end_ts,
-                    stat_limit: total_query_days.clamp(1, 70),
+                    stat_limit: total_query_days.clamp(1, 35),
                     cur_start_ts,
                     cur_end_ts,
                     dates,
@@ -191,8 +177,6 @@ impl DetailWindow {
 
 struct ChannelSeries {
     days: BTreeMap<NaiveDate, Option<f64>>,
-    prev_covered: bool,
-    cur_complete: bool,
 }
 
 fn parse_stat_dates(
@@ -236,8 +220,6 @@ async fn read_binding_stat(
     if window.stat_start >= end {
         return Ok(ChannelSeries {
             days: BTreeMap::new(),
-            prev_covered: true,
-            cur_complete: true,
         });
     }
     let rows = if legacy {
@@ -275,9 +257,7 @@ async fn read_binding_stat(
         return Err(AppError::protocol());
     }
     Ok(ChannelSeries {
-        days: parse_stat_dates(&rows, window.prev_start, window.effective_end, binding.divisor),
-        prev_covered: true,
-        cur_complete: true,
+        days: parse_stat_dates(&rows, window.cur_start, window.effective_end, binding.divisor),
     })
 }
 
@@ -288,9 +268,9 @@ async fn read_binding_events(
     ev: &UsageEvent,
     deadline: tokio::time::Instant,
 ) -> Result<ChannelSeries> {
-    let (range_start_date, range_start_ts, max_pages, prev_covered) = match window.period {
-        DetailPeriod::Week => (window.prev_start, window.stat_start, 4usize, true),
-        DetailPeriod::Month => (window.cur_start, window.cur_start_ts, 5usize, false),
+    let (range_start_date, range_start_ts, max_pages) = match window.period {
+        DetailPeriod::Week => (window.cur_start, window.cur_start_ts, 4usize),
+        DetailPeriod::Month => (window.cur_start, window.cur_start_ts, 5usize),
     };
     const PAGE_LIMIT: u16 = 1000;
     let end = window
@@ -299,8 +279,6 @@ async fn read_binding_events(
     if range_start_ts >= end {
         return Ok(ChannelSeries {
             days: BTreeMap::new(),
-            prev_covered,
-            cur_complete: true,
         });
     }
     let mut cursor = end;
@@ -425,17 +403,9 @@ async fn read_binding_events(
     for &date in &corrupt {
         days.insert(date, None);
     }
-    let mut cur_complete = true;
-    let mut final_prev_covered = prev_covered;
     if truncated {
         let cut = cutoff_date.unwrap_or(window.effective_end);
         days.retain(|&d, _| d > cut);
-        if cut >= window.cur_start {
-            cur_complete = false;
-        }
-        if cut >= window.prev_start {
-            final_prev_covered = false;
-        }
     }
     if let Some(first) = earliest_date {
         let start_fill = if truncated {
@@ -454,11 +424,7 @@ async fn read_binding_events(
             d = next;
         }
     }
-    Ok(ChannelSeries {
-        days,
-        prev_covered: final_prev_covered,
-        cur_complete,
-    })
+    Ok(ChannelSeries { days })
 }
 
 async fn read_binding_detail(
@@ -472,8 +438,6 @@ async fn read_binding_detail(
     match &primary {
         Ok(series) if has_any(series) => return Ok(ChannelSeries {
             days: series.days.clone(),
-            prev_covered: series.prev_covered,
-            cur_complete: series.cur_complete,
         }),
         Err(e) if !fallback_stat_error(e) => return Err(e.clone()),
         _ => {}
@@ -722,8 +686,6 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
     check().await?;
 
     let mut cur_totals: BTreeMap<NaiveDate, f64> = BTreeMap::new();
-    let mut prev_totals: BTreeMap<NaiveDate, f64> = BTreeMap::new();
-    let mut compare_safe = !report.incomplete;
     let mut device_rows = Vec::new();
     let mut readings_iter = readings.into_iter();
 
@@ -731,18 +693,12 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
         let first = &group[0];
         let mut combined: Option<BTreeMap<NaiveDate, Option<f64>>> = None;
         let mut group_failed = false;
-        let mut group_prev_covered = true;
-        let mut group_cur_complete = true;
 
         for response in readings_iter.by_ref().take(group.len()) {
             let Some(series) = response else {
                 group_failed = true;
-                group_prev_covered = false;
-                group_cur_complete = false;
                 continue;
             };
-            group_prev_covered &= series.prev_covered;
-            group_cur_complete &= series.cur_complete;
             match &mut combined {
                 None => combined = Some(series.days),
                 Some(acc) => {
@@ -765,16 +721,12 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
             }
         }
         if group_failed {
-            compare_safe = false;
             continue;
         }
         let Some(days) = combined else { continue };
         let any_data = days.values().any(Option::is_some);
         if !any_data {
             continue;
-        }
-        if !group_prev_covered || !group_cur_complete {
-            compare_safe = false;
         }
 
         let mut dev_total = 0.0;
@@ -787,8 +739,6 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
                 *cur_totals.entry(date).or_insert(0.0) += amount;
                 dev_total += amount;
                 dev_days += 1;
-            } else if date >= window.prev_start && date <= window.prev_end {
-                *prev_totals.entry(date).or_insert(0.0) += amount;
             }
         }
         if dev_days > 0 && dev_total.is_finite() {
@@ -844,7 +794,6 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
                                     }
                                 }
                                 report.source = Source::Household;
-                                compare_safe = false;
                             }
                         }
                     }
@@ -879,19 +828,6 @@ pub(super) async fn load_detail_at<F: Future<Output = Result<()>>>(
         report.average = Some(sum / valid_days as f64);
     }
 
-    if compare_safe && !prev_totals.is_empty() {
-        let prev_sum: f64 = prev_totals.values().copied().sum();
-        let prev_avg = prev_sum / prev_totals.len() as f64;
-        if prev_avg.is_finite() {
-            report.previous_average = Some(prev_avg);
-            if let Some(cur_avg) = report.average {
-                let delta = cur_avg - prev_avg;
-                if delta.is_finite() {
-                    report.delta_average = Some(delta);
-                }
-            }
-        }
-    }
     report.retryable &= !refused;
     Ok(report)
 }
@@ -908,8 +844,6 @@ mod tests {
         let w = DetailWindow::build(DetailPeriod::Week, None, today).unwrap();
         assert_eq!(w.cur_start.to_string(), "2026-12-19");
         assert_eq!(w.cur_end.to_string(), "2026-12-25");
-        assert_eq!(w.prev_start.to_string(), "2026-12-12");
-        assert_eq!(w.prev_end.to_string(), "2026-12-18");
         assert_eq!(w.dates.len(), 7);
         assert!(w.has_previous);
         assert!(!w.has_next);
@@ -918,8 +852,6 @@ mod tests {
         assert_eq!(m.cur_start.to_string(), "2026-12-01");
         assert_eq!(m.cur_end.to_string(), "2026-12-31");
         assert_eq!(m.effective_end.to_string(), "2026-12-25");
-        assert_eq!(m.prev_start.to_string(), "2026-11-01");
-        assert_eq!(m.prev_end.to_string(), "2026-11-30");
         assert_eq!(m.dates.len(), 31);
         assert!(m.has_previous);
         assert!(!m.has_next);
@@ -999,8 +931,8 @@ mod tests {
         assert_eq!(report.values[25], None); // future day 12/26 stays None
         assert_eq!(report.total, Some(10.0));
         assert_eq!(report.average, Some(5.0));
-        assert_eq!(report.previous_average, Some(3.0));
-        assert_eq!(report.delta_average, Some(2.0));
+        assert_eq!(report.previous_average, None);
+        assert_eq!(report.delta_average, None);
         assert_eq!(
             report.devices,
             vec![
@@ -1037,7 +969,6 @@ mod tests {
         let repo = specs(raw).await;
         let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
         let t_cur = local_day_start(NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()).unwrap() + 3600;
-        let t_prev = local_day_start(NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()).unwrap() + 3600;
         let cloud = mock(move |path, body| match path {
             "/v2/user/statistics" => Ok(Value::Array(vec![])),
             "/user/get_user_device_data" => {
@@ -1045,8 +976,7 @@ mod tests {
                 assert_eq!(body["key"], "11.1");
                 Ok(json!([
                     {"did": "pur-1", "type": "event", "key": "event.11.1", "time": t_cur, "value": "[{\"piid\":1,\"value\":2500}]"},
-                    {"did": "pur-1", "type": "event", "key": "event.11.1", "time": t_cur + 60, "value": "[{\"piid\":1,\"value\":1500}]"},
-                    {"did": "pur-1", "type": "event", "key": "event.11.1", "time": t_prev, "value": "[{\"piid\":1,\"value\":2000}]"}
+                    {"did": "pur-1", "type": "event", "key": "event.11.1", "time": t_cur + 60, "value": "[{\"piid\":1,\"value\":1500}]"}
                 ]))
             }
             _ => panic!("unexpected path {path}"),
@@ -1068,11 +998,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(report.dates.len(), 7);
-        assert_eq!(report.values[0], Some(0.0)); // 12/19..12/23 filled 0L since earliest event was 12/15
+        assert_eq!(report.values[0], None); // no events before 12/24 in this window
         assert_eq!(report.values[5], Some(4.0)); // 12/24: 4000mL = 4L
         assert_eq!(report.values[6], Some(0.0)); // 12/25: filled 0L after earliest event
         assert_eq!(report.total, Some(4.0));
-        assert!((report.average.unwrap() - 4.0 / 7.0).abs() < 1e-9);
-        assert_eq!(report.devices, vec![DeviceUsage { did: "pur-1".into(), total: 4.0, days: 7 }]);
+        assert!((report.average.unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(report.devices, vec![DeviceUsage { did: "pur-1".into(), total: 4.0, days: 2 }]);
     }
 }

@@ -1,17 +1,19 @@
 import type {EChartsType} from 'echarts/core';
 import {dateKey} from '../history';
+import {icon} from '../icons';
 import {missingReadingText} from '../logic';
 import {
   formatUsageAmount,
   formatUsagePeriodRange,
   rankUsageDevices,
-  usageDeltaSummary,
+  usageMinDate,
   type SceneUsageDetailReport,
   type UsageDetailPeriod,
   type UsageKind,
 } from '../scene-usage';
 import type {AppError,Device,Room} from '../types';
 import {segmentedTabs} from '../ui-kit/controls/segmented-tabs';
+import {cameraDatePicker,cameraMonthPicker,dismissCameraDatePicker} from './camera-date-picker';
 import {deviceArtwork} from './device-artwork';
 import {deviceSurfaces} from './device-surfaces';
 import {button,element} from './dom';
@@ -31,6 +33,7 @@ export interface SceneUsageDetailProps {
   onClose:()=>void;
   onSelectPeriod:(period:UsageDetailPeriod)=>void;
   onStepPeriod:(delta:-1|1)=>void;
+  onPickAnchor:(anchorDate:string)=>void;
   onRetry:()=>void;
 }
 
@@ -66,15 +69,14 @@ export class SceneUsageDetailView {
   private periodTabs:ReturnType<typeof segmentedTabs<UsageDetailPeriod>>;
   private prevBtn:HTMLButtonElement;
   private nextBtn:HTMLButtonElement;
-  private rangeEl=element('span','usage-detail-range');
+  private rangeBtn:HTMLButtonElement;
+  private rangeText=element('span','usage-detail-range-text');
   private avgLabelEl=element('div','usage-detail-stat-label');
   private avgValueEl=element('div','usage-detail-stat-value');
   private totalLabelEl=element('div','usage-detail-stat-label');
   private totalValueEl=element('div','usage-detail-stat-value');
-  private deltaSlot=element('div','usage-detail-delta-slot');
   private plotHost=element('div','usage-detail-plot');
   private rankingHeading=element('h3','');
-  private rankingSubtitle=element('p','usage-detail-ranking-sub');
   private rankingList=element('div','native-card usage-ranking-card');
   private errorBanner=element('div','usage-detail-error');
   private props:SceneUsageDetailProps;
@@ -89,6 +91,23 @@ export class SceneUsageDetailView {
     this.props=props;
     const back=button('','page-icon-button',()=>this.props.onClose(),'back');
     back.setAttribute('aria-label','返回场景');
+    const header=element(
+      'header',
+      'device-page-header usage-detail-header',
+      back,
+      element('div','device-page-title',this.titleEl),
+      element('span','usage-detail-header-spacer'),
+    );
+
+    this.prevBtn=button('','usage-detail-step usage-detail-prev',()=>this.props.onStepPeriod(-1),'chevron');
+    this.prevBtn.setAttribute('aria-label','上一周期');
+    this.rangeBtn=button('','usage-detail-range-btn',()=>this.openDatePicker());
+    this.rangeBtn.setAttribute('aria-haspopup','dialog');
+    this.rangeBtn.append(this.rangeText,icon('chevron','usage-detail-range-caret'));
+    this.nextBtn=button('','usage-detail-step usage-detail-next',()=>this.props.onStepPeriod(1),'chevron');
+    this.nextBtn.setAttribute('aria-label','下一周期');
+    const dateNav=element('div','usage-detail-date-nav',this.prevBtn,this.rangeBtn,this.nextBtn);
+
     this.periodTabs=segmentedTabs<UsageDetailPeriod>(
       [['week','周'],['month','月']],
       '统计周期',
@@ -100,19 +119,7 @@ export class SceneUsageDetailView {
         select:(next)=>{if(next!==this.props.period)this.props.onSelectPeriod(next);},
       },
     );
-    const header=element(
-      'header',
-      'device-page-header usage-detail-header',
-      back,
-      element('div','device-page-title',this.titleEl),
-      this.periodTabs.root,
-    );
-
-    this.prevBtn=button('','usage-detail-step usage-detail-prev',()=>this.props.onStepPeriod(-1),'chevron');
-    this.prevBtn.setAttribute('aria-label','上一周期');
-    this.nextBtn=button('','usage-detail-step usage-detail-next',()=>this.props.onStepPeriod(1),'chevron');
-    this.nextBtn.setAttribute('aria-label','下一周期');
-    const periodBar=element('div','usage-detail-period-bar',this.prevBtn,this.rangeEl,this.nextBtn);
+    const toolbar=element('div','usage-detail-toolbar',dateNav,this.periodTabs.root);
 
     const metrics=element(
       'div',
@@ -124,20 +131,19 @@ export class SceneUsageDetailView {
       'article',
       'native-card usage-detail-overview-card',
       metrics,
-      this.deltaSlot,
       this.plotHost,
     );
     const rankingSection=element(
       'section',
       'usage-detail-ranking',
-      element('div','usage-detail-ranking-heading',this.rankingHeading,this.rankingSubtitle),
+      element('div','usage-detail-ranking-heading',this.rankingHeading),
       this.rankingList,
     );
 
     const content=element(
       'div',
       'device-controls-region usage-detail-content',
-      periodBar,
+      toolbar,
       this.errorBanner,
       overviewCard,
       rankingSection,
@@ -156,10 +162,39 @@ export class SceneUsageDetailView {
     if(!this.disposed && this.chart)this.drawChart();
   };
 
+  dismissPopup():boolean {
+    return dismissCameraDatePicker(this.page);
+  }
+
   dispose() {
     this.disposed=true;
+    this.dismissPopup();
     window.removeEventListener('appearance-change',this.handleAppearance);
     this.disposeChart();
+  }
+
+  private openDatePicker() {
+    if(this.props.loading)return;
+    const todayIso=dateKey(new Date());
+    const minIso=usageMinDate(todayIso);
+    const currentAnchor=this.props.report?.anchorDate ?? this.props.anchorDate ?? todayIso;
+    if(this.props.period==='month'){
+      cameraMonthPicker(
+        this.rangeBtn,
+        currentAnchor.slice(0,7),
+        month=>this.props.onPickAnchor(`${month}-01`),
+        minIso.slice(0,7),
+        {host:this.page,today:todayIso,max:todayIso,title:'选择月份'},
+      );
+      return;
+    }
+    cameraDatePicker(
+      this.rangeBtn,
+      currentAnchor,
+      picked=>this.props.onPickAnchor(picked),
+      minIso,
+      {host:this.page,today:todayIso,max:todayIso,title:'选择日期'},
+    );
   }
 
   private disposeChart() {
@@ -193,7 +228,9 @@ export class SceneUsageDetailView {
     const rangeLabel=report
       ? formatUsagePeriodRange(report.period,report.startDate,report.endDate,todayIso)
       : defaultRangeLabel(period,props.anchorDate);
-    this.rangeEl.textContent=rangeLabel;
+    this.rangeText.textContent=rangeLabel;
+    this.rangeBtn.disabled=loading;
+    this.rangeBtn.setAttribute('aria-label',`${period==='month'?'选择月份':'选择日期'}，当前 ${rangeLabel}`);
     this.prevBtn.disabled=loading || (report?!report.hasPrevious:false);
     this.nextBtn.disabled=loading || (report?!report.hasNext:true);
 
@@ -207,16 +244,6 @@ export class SceneUsageDetailView {
     };
     this.avgValueEl.replaceChildren(...renderMetric(report?.average ?? null));
     this.totalValueEl.replaceChildren(...renderMetric(report?.total ?? null));
-
-    const delta=usageDeltaSummary(kind,period,report?.deltaAverage ?? null);
-    this.deltaSlot.replaceChildren();
-    if(delta){
-      const arrow=delta.direction==='more'?'↑ ':delta.direction==='less'?'↓ ':'';
-      const pill=element('div','usage-detail-delta',`${arrow}${delta.text}`);
-      pill.dataset.direction=delta.direction;
-      this.deltaSlot.append(pill);
-    }
-    this.deltaSlot.hidden=!delta;
 
     this.errorBanner.replaceChildren();
     if(error){
@@ -253,7 +280,6 @@ export class SceneUsageDetailView {
     }
 
     this.rankingHeading.textContent=`${metricWord}排行`;
-    this.rankingSubtitle.textContent=`展示${metricWord}量前 10 的设备`;
     this.renderRanking(report,devices,rooms,unit,metricWord,loading);
   }
 
@@ -273,7 +299,7 @@ export class SceneUsageDetailView {
       );
       return;
     }
-    const ranked=report ? rankUsageDevices(report.devices,devices,rooms,10) : [];
+    const ranked=report ? rankUsageDevices(report.devices,devices,rooms) : [];
     if(!ranked.length){
       const emptyText=report?.source==='household'
         ? `当前家庭${metricWord}来自云端汇总，暂无单设备排行`
@@ -356,16 +382,26 @@ export class SceneUsageDetailView {
       return iso===todayIso && i===dates.length-1 ? '今天' : iso.slice(5).replace('-','/');
     });
     const avgColor=isWater ? (token('usage-detail-water-avg') || '#099e7c') : (token('usage-detail-avg') || '#dd742d');
+    const avgLabel=average==null ? '' : formatUsageAmount(average);
+    const maxTickChars=Math.max(
+      1,
+      ...[0,step,2*step,3*step,4*step].map(v=>String(Number(v.toFixed(3))).length),
+    );
+    const yLabelWidth=Math.ceil(maxTickChars*7+2);
+    const pillWidth=average==null ? 0 : Math.ceil(avgLabel.length*6.8+14);
+    const rightGutter=Math.max(yLabelWidth+10,pillWidth+6);
+
     const markLine=average==null ? undefined : {
       silent:true,
+      z:10,
       symbol:'none',
       precision:6,
       lineStyle:{color:avgColor,width:1.25,type:'dashed'},
       label:{
-        position:'insideEndTop',
-        distance:0,
+        position:'end',
+        distance:6,
         verticalAlign:'middle',
-        formatter:formatUsageAmount(average),
+        formatter:avgLabel,
         color:'#fff',
         backgroundColor:avgColor,
         padding:[3,7],
@@ -415,7 +451,7 @@ export class SceneUsageDetailView {
     chart.setOption({
       ...curveEntranceOptions(!this.drawn),
       textStyle:{fontFamily:style.fontFamily},
-      grid:{left:4,right:Math.max(46,String(Number((4*step).toFixed(3))).length*8+16),top:14,bottom:28},
+      grid:{left:isWater?6:0,right:rightGutter,top:14,bottom:28},
       tooltip:{
         trigger:'axis',
         renderMode:'richText',
@@ -434,7 +470,7 @@ export class SceneUsageDetailView {
       xAxis:{
         type:'category',
         data:labels,
-        boundaryGap:true,
+        boundaryGap:!isWater,
         axisLine:{show:false},
         axisTick:{show:false},
         axisLabel:{
@@ -442,6 +478,8 @@ export class SceneUsageDetailView {
           fontSize:11,
           margin:10,
           interval:0,
+          alignMinLabel:isWater?'left':undefined,
+          alignMaxLabel:isWater?'right':undefined,
           rich:{today:{fontSize:11,color:ink,fontWeight:600}},
           formatter:(v:string,i:number)=>{
             if(period==='month'){
@@ -460,13 +498,13 @@ export class SceneUsageDetailView {
         interval:step,
         axisLine:{show:false},
         axisTick:{show:false},
-        axisLabel:{color:axis,fontSize:11,margin:10},
+        axisLabel:{color:axis,fontSize:11,align:'right',margin:rightGutter},
         splitLine:{lineStyle:{color:grid,type:'dashed'}},
       },
       series,
     },{notMerge:true});
     this.drawn=true;
     this.plotHost.setAttribute('role','img');
-    this.plotHost.setAttribute('aria-label',`${this.titleEl.textContent} · ${this.rangeEl.textContent}`);
+    this.plotHost.setAttribute('aria-label',`${this.titleEl.textContent} · ${this.rangeText.textContent}`);
   }
 }
