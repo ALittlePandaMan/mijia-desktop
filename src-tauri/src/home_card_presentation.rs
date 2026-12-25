@@ -128,8 +128,24 @@ fn observation_time() -> u64 {
 }
 pub(super) struct CachedPresentation {
     at: Instant,
+    pub(super) home: String,
     pub(super) physical: String,
     update: PresentationUpdate,
+}
+#[cfg(test)]
+impl CachedPresentation {
+    pub(super) fn test_entry(home: &str, physical: &str) -> Self {
+        Self {
+            at: Instant::now(),
+            home: home.into(),
+            physical: physical.into(),
+            update: PresentationUpdate {
+                did: physical.into(),
+                revision: 1,
+                presentation: None,
+            },
+        }
+    }
 }
 pub(super) struct CachedSensorHours {
     expires: Instant,
@@ -1156,6 +1172,7 @@ impl HomeCardRepository {
                     cache_key,
                     CachedPresentation {
                         at: Instant::now(),
+                        home: home.into(),
                         physical: device.control_did().into(),
                         update: update.clone(),
                     },

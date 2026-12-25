@@ -951,6 +951,13 @@ impl Widgets {
             key: retry_key.clone(),
             flights: &self.refresh_flights,
         };
+        let wake_token = self
+            .refresh_deadlines
+            .lock()
+            .unwrap()
+            .entry(retry_key.clone())
+            .or_default()
+            .wake_token();
         let resources=self.app.state::<Arc<crate::resources::Resources>>();
         let (peripherals, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
             .filter(|pin| pin.refresh_group() == home && resources.card_visible(&pin.id))
@@ -986,8 +993,16 @@ impl Widgets {
             }
         }
         if pins.is_empty() {
-            self.refresh_deadlines.lock().unwrap().entry(retry_key).or_default()
-                .success(self.started.elapsed().as_millis() as u64);
+            let rewake = {
+                let mut deadlines = self.refresh_deadlines.lock().unwrap();
+                let d = deadlines.entry(retry_key).or_default();
+                d.success_for(self.started.elapsed().as_millis() as u64, wake_token);
+                d.forced()
+            };
+            drop(_flight);
+            if rewake {
+                self.refresh_wake.notify_one();
+            }
             return;
         }
         if self
@@ -1029,14 +1044,17 @@ impl Widgets {
             Some(result) => result,
             None => return, // Covered while resolving the household. No read took place.
         };
-        {
+        let rewake = {
             let now = self.started.elapsed().as_millis() as u64;
             let mut deadlines = self.refresh_deadlines.lock().unwrap();
             let d = deadlines.entry(retry_key.clone()).or_default();
             if result.is_ok() {
-                d.success(now);
+                d.success_for(now, wake_token);
+                d.forced()
+            } else {
+                false
             }
-        }
+        };
         {
             let mut failures = self.failures.lock().unwrap();
             if result.is_ok() {
@@ -1131,6 +1149,10 @@ impl Widgets {
                 }
             }
             self.notify(view);
+        }
+        drop(_flight);
+        if rewake {
+            self.refresh_wake.notify_one();
         }
     }
     pub fn publish_presentation(&self,result:&crate::home_cards::presentation::CardControlResult) {

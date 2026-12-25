@@ -270,9 +270,16 @@ impl Engine {
                             task.error = Some(e.kind)
                         }
                     }
+                    let refresh_homes = should_refresh_after_assistant(&task);
                     let _ = executor.journal.assistant(&scope, &id, task);
                     let _ = executor.journal.end(&scope, &id, status, None);
                     executor.changed.notify_waiters();
+                    if refresh_homes {
+                        let state = self.app.state::<AppState>();
+                        state
+                            .notify_home_cards_changed_for_scope(&scope, &proof.target().home_ids)
+                            .await;
+                    }
                 }
             }
         }
@@ -324,5 +331,93 @@ impl Engine {
             json!({"requestId":id,"cancelRequested":record.task_status=="running","taskStatus":record.task_status,"deviceActionsReversed":false,"retryWrite":false}),
             4096,
         )
+    }
+}
+
+fn should_refresh_after_assistant(task: &Task) -> bool {
+    match task.remote.as_ref() {
+        Some(remote) => remote.outcome != "failed",
+        None => task.request_attempted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_assistant::protocol::RemoteResult;
+
+    fn sample_task(request_attempted: bool, remote: Option<RemoteResult>) -> Task {
+        Task {
+            route_requested: "simple".into(),
+            route_used: Some("simple".into()),
+            intent_hash: "hash".into(),
+            scope: TargetScope {
+                home_id: String::new(),
+                owner_uid: String::new(),
+                auth_home_ids: vec!["home-1".into()],
+                home_ids: vec!["home-1".into()],
+                devices: vec![],
+                permission_ids: vec![],
+                channels: vec![],
+                grant_epoch: 1,
+                key_epoch: 1,
+                directory_revision: "rev".into(),
+                auth_generation: 1,
+            },
+            authorization_generation: 1,
+            phase: "finished".into(),
+            request_attempted,
+            request_submitted: remote.as_ref().map(|_| true),
+            remote,
+            error: None,
+            events: vec![],
+            elapsed_ms: 10,
+            trace: vec![],
+            attempts: vec![],
+        }
+    }
+
+    fn sample_remote(outcome: &str, reported_success: bool) -> RemoteResult {
+        RemoteResult {
+            route_requested: "simple".into(),
+            route_used: "simple".into(),
+            fallback_reason: None,
+            remote_reported_success: reported_success,
+            submitted: None,
+            verification: "notPerformed".into(),
+            source: "cloudAssistantUntrusted".into(),
+            code: Some(200),
+            business_code: None,
+            recovery: None,
+            status: if reported_success { "SUCCESS" } else { "FAILED" }.into(),
+            reply: String::new(),
+            devices: vec![],
+            outcome: outcome.into(),
+            retry_write: false,
+            artifacts: vec![],
+        }
+    }
+
+    #[test]
+    fn refresh_decision_skips_pre_execution_failures_and_unattempted_tasks() {
+        assert!(!should_refresh_after_assistant(&sample_task(false, None)));
+        assert!(!should_refresh_after_assistant(&sample_task(
+            true,
+            Some(sample_remote("failed", false)),
+        )));
+    }
+
+    #[test]
+    fn refresh_decision_includes_submitted_and_post_attempt_uncertain_tasks() {
+        assert!(should_refresh_after_assistant(&sample_task(
+            true,
+            Some(sample_remote("unconfirmed", true)),
+        )));
+        assert!(should_refresh_after_assistant(&sample_task(
+            true,
+            Some(sample_remote("unknown", false)),
+        )));
+        // Timeout, broken stream, or cancellation after SUBMIT cannot reverse hardware effects.
+        assert!(should_refresh_after_assistant(&sample_task(true, None)));
     }
 }

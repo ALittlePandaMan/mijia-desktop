@@ -939,6 +939,7 @@ export class App {
         listen<WidgetView>('desktop-widget-state',event=>this.acceptWidget(event.payload)),
         listen<{homeId:string;did:string;fullscreen?:boolean;pluginId?:string|null}>('desktop-widget-open',event=>{void this.openDesktopWidget(event.payload.homeId,event.payload.did,event.payload.fullscreen,event.payload.pluginId??undefined);}),
         listen<CardControlResult>('home-card-presentation',event=>this.acceptCardPresentationResult(event.payload)),
+        listen<string>('home-cards-invalidated',event=>{if(event.payload===this.snapshot?.homeId&&!this.backgroundPaused()&&this.session?.loggedIn&&!this.context&&!this.deviceRoomOpen&&!this.settingsOpen&&!this.accountOpen&&!this.monitorWall?.active)void this.refreshVisibleState();}),
         listen<import('./types').SwitchGroupResult>('switch-group-result',event=>this.acceptSwitchGroupResult(event.payload)),
         listen<UiSubmission>('ui-control-submitted',event=>this.acceptUiSubmission(event.payload)),
         listen<UiReadbackFailure>('ui-control-readback-failed',event=>this.acceptUiReadbackFailure(event.payload)),

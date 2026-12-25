@@ -116,6 +116,7 @@ pub struct RefreshDeadline {
     pub last_success: Option<u64>,
     next_retry: u64,
     force: bool,
+    wake_generation: u64,
 }
 impl RefreshDeadline {
     pub fn due(&self, now: u64, visible: bool) -> bool {
@@ -125,12 +126,26 @@ impl RefreshDeadline {
                     now.saturating_sub(at) >= VISIBLE_REFRESH_MS
                 }))
     }
+    pub fn wake_token(&self) -> u64 {
+        self.wake_generation
+    }
+    pub fn forced(&self) -> bool {
+        self.force
+    }
     pub fn success(&mut self, now: u64) {
         self.last_success = Some(now);
         self.next_retry = 0;
         self.force = false;
     }
+    pub fn success_for(&mut self, now: u64, token: u64) {
+        self.last_success = Some(now);
+        self.next_retry = 0;
+        if self.wake_generation == token {
+            self.force = false;
+        }
+    }
     pub fn wake(&mut self) {
+        self.wake_generation = self.wake_generation.wrapping_add(1);
         self.force = true;
     }
     pub fn failed(&mut self, now: u64, attempt: u32) {
@@ -229,5 +244,18 @@ mod tests {
         assert!(d.due(20, true));
         d.failed(20, 1);
         assert!(!d.due(21, true));
+    }
+    #[test]
+    fn wake_during_inflight_refresh_is_not_cleared_by_older_success() {
+        let mut d = RefreshDeadline::default();
+        let started_token = d.wake_token();
+        d.wake();
+        d.success_for(1_000, started_token);
+        assert!(d.forced());
+        assert!(d.due(1_001, true));
+        let fresh_token = d.wake_token();
+        d.success_for(1_050, fresh_token);
+        assert!(!d.forced());
+        assert!(!d.due(1_051, true));
     }
 }

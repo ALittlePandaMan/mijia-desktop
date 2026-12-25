@@ -1139,6 +1139,36 @@ impl AppState {
         self.home_cards.invalidate(device.control_did()).await;
         Ok(())
     }
+    pub(crate) async fn notify_home_cards_changed_for_scope(&self, scope: &str, home_ids: &[String]) {
+        let Ok(cloud) = self.cloud().await else { return };
+        if PreferenceStore::scope(&cloud.credentials.user_id, &cloud.credentials.region) != scope {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let unique: Vec<&str> = home_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|home| !home.is_empty() && seen.insert(*home))
+            .collect();
+        if unique.is_empty() {
+            return;
+        }
+        for &home in &unique {
+            cloud.invalidate_observed(Some(home), None);
+            self.home_cards.invalidate_home(home).await;
+        }
+        if self.account_scope().await.ok().as_deref() != Some(scope) {
+            return;
+        }
+        for home in unique {
+            let _ = self.card_changes.send((home.to_owned(), String::new()));
+            #[cfg(feature = "desktop")]
+            if let Some(app) = self.desktop_app.get() {
+                use tauri::Emitter;
+                let _ = app.emit_to("main", "home-cards-invalidated", home);
+            }
+        }
+    }
     pub(crate) async fn home_cards_for(
         &self,
         home: &str,
@@ -4732,5 +4762,29 @@ mod tests {
         assert!(!panel_context_matches(&device, &panel));
         device.split_route = None;
         assert!(!panel_context_matches(&device, &panel));
+    }
+    #[tokio::test]
+    async fn notify_home_cards_changed_checks_scope_and_deduplicates_homes() {
+        let (_, cloud, _) = light_modes_context();
+        let scope = PreferenceStore::scope(&cloud.credentials.user_id, &cloud.credentials.region);
+        let state = AppState::with_session(Some(cloud), None).unwrap();
+        let mut rx = state.card_changes.subscribe();
+        state
+            .notify_home_cards_changed_for_scope(
+                "cn:99999",
+                &["home-1".into(), "home-2".into()],
+            )
+            .await;
+        assert!(rx.try_recv().is_err());
+
+        state
+            .notify_home_cards_changed_for_scope(
+                &scope,
+                &["home-1".into(), "".into(), "home-1".into(), "home-2".into()],
+            )
+            .await;
+        assert_eq!(rx.try_recv().unwrap(), ("home-1".into(), String::new()));
+        assert_eq!(rx.try_recv().unwrap(), ("home-2".into(), String::new()));
+        assert!(rx.try_recv().is_err());
     }
 }

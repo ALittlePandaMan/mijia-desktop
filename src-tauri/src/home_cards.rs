@@ -116,6 +116,7 @@ pub struct HomeCardRepository {
     batches: std::sync::atomic::AtomicU64,
     readings: Mutex<HashMap<String, CachedCard>>,
     reading_flight: Mutex<()>,
+    invalidated_homes: Mutex<HashSet<String>>,
     invalidated_readings: Mutex<HashSet<String>>,
     display_plans: Mutex<HashMap<String, CachedDisplayPlan>>,
     client: crate::network::Pool,
@@ -149,6 +150,7 @@ impl HomeCardRepository {
             batches: Default::default(),
             readings: Mutex::new(HashMap::new()),
             reading_flight: Mutex::new(()),
+            invalidated_homes: Default::default(),
             invalidated_readings: Default::default(),
             display_plans: Default::default(),
             client: Default::default(),
@@ -275,6 +277,7 @@ impl HomeCardRepository {
         devices: &[Device],
     ) -> Result<HomeCardReport> {
         let _flight = self.reading_flight.lock().await;
+        self.invalidated_homes.lock().await.clear();
         self.invalidated_readings.lock().await.clear();
         let mut cards = vec![];
         let mut statuses = vec![];
@@ -375,11 +378,12 @@ impl HomeCardRepository {
         let status_revision=self.presentation_clock.fetch_add(1,std::sync::atomic::Ordering::AcqRel)+1;
         let values = status::read(&cloud, home_id, &plans).await?;
         {
+            let invalidated_homes = self.invalidated_homes.lock().await;
             let invalidated = self.invalidated_readings.lock().await;
             let mut readings = self.readings.lock().await;
             for plan in &plans {
                 let device = &plan.device;
-                if invalidated.contains(device.control_did()) { continue; }
+                if invalidated_homes.contains(home_id) || invalidated.contains(device.control_did()) { continue; }
                 let cache_key = reading_key(&cloud, home_id, device);
                 let previous = readings.get(&cache_key).and_then(|value| value.card.as_ref());
                 let group = plan.group.as_ref().and_then(|group| {
@@ -418,6 +422,7 @@ impl HomeCardRepository {
                 readings.insert(cache_key,
                     CachedCard {
                         at: dispatched,
+                        home: home_id.into(),
                         physical: device.control_did().into(),
                         card,
                         status,
@@ -435,6 +440,16 @@ impl HomeCardRepository {
     }
     pub(crate) async fn invalidate(&self, physical: &str) {
         self.invalidate_devices(&HashSet::from([physical.to_owned()])).await;
+    }
+    pub(crate) async fn invalidate_home(&self, home_id: &str) {
+        self.presentation_clock.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.presentation_cache.lock().await.retain(|_, c| c.home != home_id);
+        let mut invalidated_homes = self.invalidated_homes.lock().await;
+        invalidated_homes.insert(home_id.to_owned());
+        self.readings
+            .lock()
+            .await
+            .retain(|_, cached| cached.home != home_id);
     }
     pub(crate) async fn invalidate_devices(&self,devices:&HashSet<String>){
         self.presentation_clock.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -530,6 +545,7 @@ impl HomeCardRepository {
 
 struct CachedCard {
     at: std::time::Instant,
+    home: String,
     physical: String,
     card: Option<HomeCardEntry>,
     status: Option<HomeCardStatus>,
@@ -1875,5 +1891,49 @@ mod tests {
             .unwrap()
             .remove("abtest");
         assert!(select_layout(&entry, &nodes(&p), d.spec_type.as_deref().unwrap()).is_some());
+    }
+    #[tokio::test]
+    async fn invalidate_home_evicts_only_target_home_readings_and_presentations() {
+        let repo = HomeCardRepository::new().unwrap();
+        let before_clock = repo.presentation_clock.load(std::sync::atomic::Ordering::Acquire);
+        repo.readings.lock().await.insert(
+            "k1".into(),
+            CachedCard {
+                at: std::time::Instant::now(),
+                home: "home-1".into(),
+                physical: "dev-1".into(),
+                card: None,
+                status: None,
+            },
+        );
+        repo.readings.lock().await.insert(
+            "k2".into(),
+            CachedCard {
+                at: std::time::Instant::now(),
+                home: "home-2".into(),
+                physical: "dev-2".into(),
+                card: None,
+                status: None,
+            },
+        );
+        repo.presentation_cache.lock().await.insert(
+            "p1".into(),
+            presentation::CachedPresentation::test_entry("home-1", "dev-1"),
+        );
+        repo.presentation_cache.lock().await.insert(
+            "p2".into(),
+            presentation::CachedPresentation::test_entry("home-2", "dev-2"),
+        );
+        repo.invalidate_home("home-1").await;
+        assert!(repo.presentation_clock.load(std::sync::atomic::Ordering::Acquire) > before_clock);
+        assert!(repo.invalidated_homes.lock().await.contains("home-1"));
+        assert!(!repo.invalidated_homes.lock().await.contains("home-2"));
+        let readings = repo.readings.lock().await;
+        assert!(!readings.contains_key("k1"));
+        assert!(readings.contains_key("k2"));
+        drop(readings);
+        let presentations = repo.presentation_cache.lock().await;
+        assert!(!presentations.contains_key("p1"));
+        assert!(presentations.contains_key("p2"));
     }
 }
