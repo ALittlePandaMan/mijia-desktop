@@ -229,43 +229,47 @@ describe('energyEntrance card presentation', () => {
   });
  });
 
- it('omits missing metrics and extra counters while retaining partial valid monthly totals', () => {
+ it('shows dashes for supported metrics without current values while omitting unsupported and extra counters', () => {
   const panel = makePanel([
    { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: 0, value: 0 },
    { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 0 },
   ]);
   expect(metricsOf(energyEntrance(undefined, panel, true, false))).toEqual({
-   columns: '1',
-   items: [{ value: '0.00', label: '当前功率(W)' }],
+   columns: '3',
+   items: [
+    { value: '—', label: '今日用电(度)' },
+    { value: '—', label: '近一月用电(度)' },
+    { value: '0.00', label: '当前功率(W)' },
+   ],
   });
   expect(metricsOf(energyEntrance(makeReport(0.5, 9.956, false), panel, true, false))).toEqual({
    columns: '3',
    items: [
     { value: '0.50', label: '今日用电(度)' },
-    { value: '9.96', label: '近一月用电(度)' },
+    { value: '—', label: '近一月用电(度)' },
     { value: '0.00', label: '当前功率(W)' },
    ],
   });
-  expect(metricsOf(energyEntrance(makeReport(0.5, null, false), panel, true, false))).toEqual({
-   columns: '2',
-   items: [
-    { value: '0.50', label: '今日用电(度)' },
-    { value: '0.00', label: '当前功率(W)' },
-   ],
+  expect(metricsOf(energyEntrance(undefined, panel, false, false))).toEqual({
+   columns: '1',
+   items: [{ value: '0.00', label: '当前功率(W)' }],
+  });
+  const unreadPower = makePanel([
+   { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: -1 },
+  ]);
+  expect(metricsOf(energyEntrance(undefined, unreadPower, false, false))).toEqual({
+   columns: '1',
+   items: [{ value: '—', label: '当前功率(W)' }],
   });
  });
 
- it('returns null when none of the three metrics has a reading', () => {
+ it('returns null only when none of the three metrics is supported by the device', () => {
   const onlyExtra = makePanel([
    { siid: 4, piid: 2, name: 'power-consumption', description: '用电量', format: 'float', access: ['read'], unit: 'kWh', code: 0, value: 10 },
    { siid: 4, piid: 3, name: 'voltage', description: '电压', format: 'float', access: ['read'], unit: 'V', code: 0, value: 221 },
    { siid: 4, piid: 4, name: 'electric-current', description: '电流', format: 'float', access: ['read'], unit: 'A', code: 0, value: 0.2 },
   ]);
   expect(energyEntrance(undefined, onlyExtra, false, false)).toBeNull();
-  const unreadPower = makePanel([
-   { siid: 4, piid: 1, name: 'electric-power', description: '功率', format: 'float', access: ['read'], unit: 'watt', code: -1 },
-  ]);
-  expect(energyEntrance(makeReport(null, null, false), unreadPower, true, false)).toBeNull();
   const climate: Device = {
    did: 'ac-1', model: 'xiaomi.airc.h39h00', name: '空调', online: true, roomId: 'r', roomName: '客厅',
    specType: 'urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h39h00:2',

@@ -237,12 +237,6 @@ fn complete_total(points: &[EnergyPoint], valid: bool, limit: u32) -> Option<f64
     total.is_finite().then_some(total)
 }
 
-fn monthly_total(points: &[EnergyPoint], valid: bool) -> Option<f64> {
-    if !valid || points.is_empty() { return None; }
-    let total: f64 = points.iter().map(|p| p.value).sum();
-    total.is_finite().then_some(total)
-}
-
 fn summary_window<T: TimeZone>(now: &DateTime<T>) -> Result<Window> {
     let date = now.date_naive().checked_sub_days(Days::new(29)).ok_or_else(AppError::protocol)?;
     let at = |date: NaiveDate, hour, minute, second| {
@@ -472,8 +466,8 @@ pub async fn load(
         };
         summary.today = value(now.date_naive());
         summary.yesterday = value(now.date_naive() - Days::new(1));
-        summary.month = monthly_total(&data, valid);
-        summary.complete = complete_total(&data, valid, summary_range.limit).is_some();
+        summary.month = complete_total(&data, valid, summary_range.limit);
+        summary.complete = summary.month.is_some();
     }
     if let (Ok(Some(rows)), Some(key)) = (counts, on_key) {
         if let Some((count, more)) =
@@ -742,11 +736,6 @@ mod tests {
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].value, 2.);
         assert_eq!(complete_total(&data, valid, range.limit), None);
-        assert_eq!(monthly_total(&data, valid), None);
-        let (partial, ok) = points(&[json!({"time":100,"value":"[1.25]"})], &range, 1.);
-        assert_eq!(complete_total(&partial, ok, range.limit), None);
-        assert_eq!(monthly_total(&partial, ok), Some(1.25));
-        assert_eq!(monthly_total(&[], true), None);
         for (year, month, day) in [(2026,2,28),(2026,10,31),(2024,2,29)] {
             let at = now().timezone().with_ymd_and_hms(year,month,day,12,0,0).unwrap();
             let summary = summary_window(&at).unwrap();
