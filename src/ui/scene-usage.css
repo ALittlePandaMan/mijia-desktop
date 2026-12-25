@@ -1,8 +1,7 @@
 .scene-usage {
   display:grid;
-  grid-auto-flow:column;
-  grid-auto-columns:minmax(0,1fr);
-  gap:12px;
+  grid-template-columns:minmax(0,1fr);
+  gap:28px;
   --usage-surface:var(--surface-card,#fff);
   --usage-ink:var(--text-primary,#182431);
   --usage-caption:#6e8190;
@@ -62,9 +61,6 @@
 .scene-usage-change[data-direction="more"] {color:var(--usage-more)}
 .scene-usage-plot {min-width:0;min-height:0}
 .scene-dashboard .scene-empty[hidden] {display:none}
-@media(width<900px) {
-  .scene-usage {grid-auto-flow:row;grid-template-columns:minmax(0,1fr)}
-}
 @container(width<520px) {
   .scene-usage-card {padding-inline:16px}
   .scene-usage-overview {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}

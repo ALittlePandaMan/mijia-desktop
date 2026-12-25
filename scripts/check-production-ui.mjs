@@ -311,7 +311,8 @@ try {
       await resize(width);
       check('Layout '+width,await browser.evaluate(`(()=>{
         const cards=[...document.querySelectorAll('.scene-usage-card')], [a,b]=cards.map(el=>el.getBoundingClientRect());
-        return (innerWidth>=900?a.right<=b.left:a.bottom<=b.top)&&cards.every(card=>card.scrollWidth<=card.clientWidth+1)&&
+        const dashboardWidth=document.querySelector('.scene-dashboard').clientWidth;
+        return a.bottom<=b.top&&cards.every(card=>card.clientWidth===dashboardWidth&&card.scrollWidth<=card.clientWidth+1)&&
           [...document.querySelectorAll('.scene-usage-plot')].every(el=>Math.abs(el.querySelector('svg').getBoundingClientRect().width-el.getBoundingClientRect().width)<2);
       })()`));
       if(width===1280||width===480)await capture(String(width));
