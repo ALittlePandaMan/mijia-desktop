@@ -18,7 +18,9 @@ use std::{
 
 pub(super) const MODULES_PATH: &str = "/smh/get_home_data_aggregation";
 pub(super) const ENERGY_PATH: &str = "/v2/user/get_energy_home_chart_data";
+mod detail;
 mod probes;
+pub use detail::{load_detail, DetailKind, DetailPeriod, DetailReport, DeviceUsage};
 
 type DaysRead = [Option<f64>; 15];
 
@@ -44,9 +46,9 @@ struct Series {
     change_rate: Option<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Source {
+pub enum Source {
     Household,
     Devices,
 }

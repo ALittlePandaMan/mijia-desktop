@@ -32,17 +32,37 @@
 .scene-usage .scene-section {container-type:inline-size}
 .scene-usage h2 {line-height:28px}
 .scene-usage-card {
+  position:relative;
   border-radius:23px;
   background:var(--usage-surface);
   padding:20px 20px 11px;
   color:var(--usage-ink);
+  transition:transform .18s,box-shadow .18s;
 }
+.scene-usage-card.is-interactive {cursor:pointer}
+.scene-usage-card.is-interactive:hover:where(:not([data-direct-input] *)) {box-shadow:0 8px 24px #102a3d14}
+.scene-usage-card.is-interactive:active {transform:scale(.992)}
+.scene-usage-card.is-interactive:focus-visible {outline:2px solid var(--focus-ring,#50c0df);outline-offset:2px}
+.scene-usage-more {
+  position:absolute;
+  top:18px;
+  right:18px;
+  display:grid;
+  place-items:center;
+  width:24px;
+  height:24px;
+  color:var(--usage-caption);
+  opacity:.72;
+  pointer-events:none;
+}
+.scene-usage-more > svg {width:16px;height:16px}
 .scene-usage-overview {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
   gap:12px;
   margin-bottom:10px;
 }
+.scene-usage-card.is-interactive .scene-usage-overview {padding-right:24px}
 .scene-usage-value,.scene-usage-number {display:flex;align-items:center;gap:4px}
 .scene-usage-label {font-size:14px;line-height:20px;color:var(--usage-caption)}
 .scene-usage-value {gap:10px;margin-top:4px;flex-wrap:wrap;row-gap:3px}

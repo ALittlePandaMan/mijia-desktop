@@ -872,6 +872,21 @@ mod desktop {
         state.home_scene_usage(home_id, generation).await
     }
     #[tauri::command]
+    async fn home_scene_usage_detail(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, AppState>,
+        home_id: String,
+        generation: u64,
+        kind: crate::home_scenes::usage::DetailKind,
+        period: crate::home_scenes::usage::DetailPeriod,
+        anchor_date: Option<String>,
+    ) -> Result<crate::home_scenes::usage::DetailReport> {
+        crate::home_scenes::consumables::require_main(window.label())?;
+        state
+            .home_scene_usage_detail(home_id, generation, kind, period, anchor_date)
+            .await
+    }
+    #[tauri::command]
     async fn home_scene_consumables(
         window: tauri::WebviewWindow,
         state: tauri::State<'_, AppState>,
@@ -1580,6 +1595,7 @@ mod desktop {
                 switch_group_control,
                 home_scenes,
                 home_scene_usage,
+                home_scene_usage_detail,
                 home_scene_consumables,
                 run_home_scene,
                 router_overview,

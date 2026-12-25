@@ -38,6 +38,8 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
+import {shiftUsageAnchor,type SceneUsageDetailReport,type UsageDetailPeriod,type UsageKind} from './scene-usage';
+import {SceneUsageDetailView,type SceneUsageDetailProps} from './ui/scene-usage-detail';
 import {deviceSurfaces} from './ui/device-surfaces';
 import {destroyComponents,retainComponents} from './ui-kit/component-tree';
 import {pluginDigest} from './plugin-extensions';
@@ -813,7 +815,7 @@ export class App {
     };
     if(this.disposed||this.starting||this.logoutBusy||this.startupMonitorTicket!==null||
       this.monitorRunning||this.monitorWall?.active||this.detachedMonitorBusy||this.detachedMonitor||
-      this.cameraGallery||this.context||this.pluginDeviceId||this.widgetOpening||this.openingDevice||
+      this.cameraGallery||this.context||this.pluginDeviceId||this.usageDetail||this.widgetOpening||this.openingDevice||
       this.accountOpen||this.deviceRoomOpen||this.deviceMenu||this.homeMenuOpen||hasOpenDropdown()||
       this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.scenePicker?.open||
       this.feedback||this.root.querySelector('.room-tabs[data-tab-gesture]')||
@@ -845,6 +847,10 @@ export class App {
   private readonly roomTabOrder=new RoomTabOrder();
   private pendingRoomTabRender?:HTMLElement;
   private pluginDeviceId?:string;
+  private usageDetail?:{kind:UsageKind;period:UsageDetailPeriod;anchorDate?:string;loading:boolean;report?:SceneUsageDetailReport;error?:AppError;epoch:number};
+  private usageDetailView?:SceneUsageDetailView;
+  private usageDetailCache=new Map<string,{at:number;report:SceneUsageDetailReport}>();
+  private usageDetailEpoch=0;
   private monitorSettingsReturn?:typeof this.settingsView;
   private monitorRunning=false;private monitorAllActive=false;private monitorStartEpoch=0;
   private monitorHome?:{id:string|null;catalog:MonitorCatalog};
@@ -985,7 +991,7 @@ export class App {
       if(event.key==='Tab'&&(this.fryerView.picker||this.fryerView.confirmation))return;
       if(event.key==='Tab'&&(this.dispenserView.picker||this.dispenserView.discard||this._dispenserSterilization?.confirming||this._dispenserSelfCheck?.confirming||this.dispenserReminderView.picker||this.dispenserReminderView.confirmation))return;
       if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.airerView.picker))return;
-      if(event.key==='Tab'&&(this.context||this.pluginDeviceId)&&!this.accountOpen&&!this.settingsOpen){
+      if(event.key==='Tab'&&(this.context||this.pluginDeviceId||this.usageDetail)&&!this.accountOpen&&!this.settingsOpen){
         const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
       }
@@ -1003,6 +1009,7 @@ export class App {
         else if(this.homeMenuOpen){this.homeMenuOpen=false;this.render();}
         else if(this.accountOpen&&!this.logoutBusy){this.accountOpen=false;this.render();}
         else if(this.settingsOpen){this.settingsOpen=false;this.render();}
+        else if(this.usageDetail)this.closeUsageDetail();
         else if(this.pluginDeviceId)this.closePeripheral();
         else if(this.fryerView.picker){this.fryerView.picker=undefined;this.render(true);}
         else if(this.fryerView.confirmation){this.fryerView.confirmation=undefined;this.render(true);}
@@ -1065,6 +1072,7 @@ export class App {
     this.cameraGallery?.dispose();this.cameraGallery=undefined;
     this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);
     if('settings' in action&&this.session?.loggedIn){
       this.settingsView=createSettingsViewState('notifications');this.settingsOpen=true;
       this.render();await this.application.load();return;
@@ -1331,6 +1339,7 @@ export class App {
 
   private leaveDevices(){
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);
     this.render();
   }
 
@@ -1469,11 +1478,12 @@ export class App {
      this.root.replaceChildren();
     if (this.starting) { updateComponents(); this.root.append(deviceLoading('米家',true)); return; }
     if (!this.session?.loggedIn&&!devicesOpen) {updateComponents();this.root.append(this.settingsOpen?this.renderWorkspace():this.renderLogin());if(this.settingsOpen)restoreSettingsView(this.root,this.settingsView); return; }
-    const showDevice=!!this.context||!!peripheralView;
+    const showDevice=!!this.context||!!peripheralView||!!this.usageDetail;
     const shell = element('div', `app-shell${showDevice ? ' has-device-page' : ''}`, this.renderWorkspace());
     const nextStage=owner&&peripheral&&peripheralView
       ?peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render())
-      :this.context?createDeviceStage():undefined;
+      :this.context?createDeviceStage()
+      :this.usageDetail?this.ensureUsageDetailStage():undefined;
     updateComponents(nextStage);
     if(nextStage)shell.append(nextStage);
     this.root.append(shell);
@@ -1483,7 +1493,7 @@ export class App {
     for(const host of shell.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);
     }
     const stage=this.root.querySelector<HTMLElement>('.app-shell > .device-stage');
-    if(stage&&stage!==previousStage){
+    if(stage&&stage!==previousStage&&stage.dataset.usageDetail!=='true'){
       const endpoint=stage.dataset.peripheralEndpoint;
       dismissOnBackdrop(stage,()=>{
         if(endpoint!==undefined){
@@ -1511,7 +1521,7 @@ export class App {
     if(keepFocus&&focusKey){const control=[...this.root.querySelectorAll<HTMLElement>('[data-control]')].filter(node=>node.dataset.control===focusKey.kind&&node.dataset.siid===focusKey.siid&&node.dataset.piid===focusKey.piid)[focusKey.index];const target=focusKey.child<0?control:control?.querySelectorAll<HTMLElement>('button,input,select,[tabindex]')[focusKey.child];if(target&&!target.matches(':disabled'))target.focus({preventScroll:true});}
     if(devicePage&&!devicePage.contains(document.activeElement))devicePage.focus({preventScroll:true});
     if(this.settingsOpen&&!this.context&&!this.accountOpen)restoreSettingsView(this.root,this.settingsView);
-    const navigationKey=JSON.stringify([this.session?.loggedIn,this.selectedHomeId,this.roomId,this.deviceRoomOpen,this.pluginDeviceId,this.settingsOpen,this.context?.did,historyKey,devicePage?.className.replace(/\bmotion-\S+/g,'').trim()]);
+    const navigationKey=JSON.stringify([this.session?.loggedIn,this.selectedHomeId,this.roomId,this.deviceRoomOpen,this.pluginDeviceId,this.usageDetail?.kind,this.settingsOpen,this.context?.did,historyKey,devicePage?.className.replace(/\bmotion-\S+/g,'').trim()]);
     if(navigationKey!==this.navigationKey){
       void this.refreshVisibleState();
       if(this.motionFromInteraction&&!devicePage?.querySelector('video,[data-plugin-custom-detail]')){
@@ -2268,7 +2278,8 @@ export class App {
     this.closeDeviceMenu();
     this.roomTabOrder.setHidden(key,id,hidden);
     if(hidden&&(this.deviceRoomOpen?id===deviceTabId:id===this.roomId)){
-      this.deviceRoomOpen=false;this.pluginDeviceId=undefined;this.roomId='*';
+      this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);this.roomId='*';
     }
     this.render();
     if(hidden)this.root.querySelector<HTMLElement>('.room-tab.active')?.focus({preventScroll:true});
@@ -2278,6 +2289,7 @@ export class App {
     this.closeDeviceMenu();
     if(id===deviceTabId){this.openDevices();return;}
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);
     this.roomId=id;this.render();
     if(id===sceneTabId){void this.scenes.load();void this.refreshVisibleState();}
   }
@@ -2532,6 +2544,7 @@ export class App {
     this.clearMonitorSettingsReorder();
     this.closeDeviceMenu();
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);
     this.cameraGallery?.dispose();this.cameraGallery=undefined;
     this.disposeCardPresentations();
     this.homeContentLoading=false;
@@ -3078,7 +3091,112 @@ export class App {
     const consumableDevices=this.snapshot?.devices??[];
     const key=roomTabOrderKey(this.session,this.selectedHomeId);
     const rooms=this.roomTabOrder.project(orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),key);
-    return this.scenesView.render({devices,consumableDevices,rooms,cards,state:this.scenes});
+    return this.scenesView.render({devices,consumableDevices,rooms,cards,state:this.scenes,openUsageDetail:kind=>this.openUsageDetail(kind)});
+  }
+  private usageDetailProps():SceneUsageDetailProps {
+    const detail=this.usageDetail!;
+    const key=roomTabOrderKey(this.session,this.selectedHomeId);
+    const rooms=this.roomTabOrder.project(orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),key);
+    return {
+      kind:detail.kind,
+      period:detail.period,
+      anchorDate:detail.anchorDate,
+      loading:detail.loading,
+      report:detail.report,
+      error:detail.error,
+      devices:this.snapshot?.devices??[],
+      rooms,
+      onClose:()=>this.closeUsageDetail(),
+      onSelectPeriod:period=>this.selectUsageDetailPeriod(period),
+      onStepPeriod:delta=>this.stepUsageDetailPeriod(delta),
+      onRetry:()=>void this.loadUsageDetail(true),
+    };
+  }
+  private ensureUsageDetailStage():HTMLElement {
+    const props=this.usageDetailProps();
+    if(!this.usageDetailView){
+      this.usageDetailView=new SceneUsageDetailView(props);
+      dismissOnBackdrop(this.usageDetailView.stage,()=>this.closeUsageDetail());
+    }else{
+      this.usageDetailView.update(props);
+    }
+    return this.usageDetailView.stage;
+  }
+  private disposeUsageDetail(clearCache=false):void {
+    ++this.usageDetailEpoch;
+    this.usageDetail=undefined;
+    this.usageDetailView?.dispose();
+    this.usageDetailView=undefined;
+    if(clearCache)this.usageDetailCache.clear();
+  }
+  private openUsageDetail(kind:UsageKind):void {
+    if(!this.snapshot||!this.session?.loggedIn||this.arrangement)return;
+    this.closeDeviceMenu();
+    this.accountMenuOpen=false;
+    this.homeMenuOpen=false;
+    this.clearPanel();
+    const epoch=++this.usageDetailEpoch;
+    this.usageDetail={kind,period:'week',anchorDate:undefined,loading:true,report:undefined,error:undefined,epoch};
+    this.render();
+    void this.loadUsageDetail(false);
+  }
+  private closeUsageDetail():void {
+    if(!this.usageDetail)return;
+    const kind=this.usageDetail.kind;
+    this.disposeUsageDetail(false);
+    this.render();
+    this.root.querySelector<HTMLElement>(`[data-focus-key="scene-usage-${kind}"]`)?.focus({preventScroll:true});
+  }
+  private selectUsageDetailPeriod(period:UsageDetailPeriod):void {
+    if(!this.usageDetail||this.usageDetail.period===period)return;
+    const epoch=++this.usageDetailEpoch;
+    this.usageDetail={...this.usageDetail,period,anchorDate:undefined,loading:true,report:undefined,error:undefined,epoch};
+    this.usageDetailView?.update(this.usageDetailProps());
+    void this.loadUsageDetail(false);
+  }
+  private stepUsageDetailPeriod(delta:-1|1):void {
+    const detail=this.usageDetail;
+    if(!detail||detail.loading)return;
+    const currentAnchor=detail.report?.anchorDate??detail.anchorDate;
+    if(!currentAnchor)return;
+    if(delta<0&&detail.report&&!detail.report.hasPrevious)return;
+    if(delta>0&&detail.report&&!detail.report.hasNext)return;
+    const nextAnchor=shiftUsageAnchor(detail.period,currentAnchor,delta);
+    if(nextAnchor===currentAnchor)return;
+    const epoch=++this.usageDetailEpoch;
+    this.usageDetail={...detail,anchorDate:nextAnchor,loading:true,error:undefined,epoch};
+    this.usageDetailView?.update(this.usageDetailProps());
+    void this.loadUsageDetail(false);
+  }
+  private async loadUsageDetail(force:boolean):Promise<void> {
+    const detail=this.usageDetail,snapshot=this.snapshot;
+    if(!detail||!snapshot)return;
+    const {kind,period,anchorDate,epoch}=detail;
+    const cacheKey=JSON.stringify([snapshot.homeId,snapshot.generation,kind,period,anchorDate??'current']);
+    const cached=!force?this.usageDetailCache.get(cacheKey):undefined;
+    if(cached&&Date.now()-cached.at<15*60_000){
+      if(this.usageDetail?.epoch!==epoch)return;
+      this.usageDetail={...detail,loading:false,report:cached.report,error:undefined};
+      this.usageDetailView?.update(this.usageDetailProps());
+      return;
+    }
+    this.usageDetail={...detail,loading:true,error:undefined};
+    this.usageDetailView?.update(this.usageDetailProps());
+    try{
+      const report=await this.transport.homeSceneUsageDetail(snapshot.homeId,snapshot.generation,kind,period,anchorDate);
+      if(this.usageDetail?.epoch!==epoch||this.snapshot?.homeId!==snapshot.homeId||this.snapshot.generation!==snapshot.generation)return;
+      if(report.homeId!==snapshot.homeId||report.generation!==snapshot.generation)return;
+      if(!report.incomplete)this.usageDetailCache.set(cacheKey,{at:Date.now(),report});
+      this.usageDetail={...this.usageDetail,loading:false,report,anchorDate:report.anchorDate,error:undefined};
+      this.usageDetailView?.update(this.usageDetailProps());
+    }catch(error){
+      if(this.usageDetail?.epoch!==epoch)return;
+      const failure=normalizeError(error);
+      this.handleSessionError(failure);
+      if(this.usageDetail?.epoch!==epoch)return;
+      this.usageDetail={...this.usageDetail,loading:false,error:failure};
+      this.usageDetailView?.update(this.usageDetailProps());
+    }
   }
   private updateHomeScenes():void{
     if(!this.snapshot||this.settingsOpen||this.homeContentLoading)return;
@@ -3266,6 +3384,7 @@ export class App {
   }
 
   private clearPanel(): void {
+    this.disposeUsageDetail(false);
     this.bedMotion=undefined;
     this.exitWidgetCameraFullscreen();
     this.toiletSetting=undefined;
@@ -3358,6 +3477,7 @@ export class App {
   private async openPanel(device: Device,prepareHandoff?:()=>CameraCardHandoff|undefined,paused=false): Promise<void> {
     if (!this.snapshot) return;
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.disposeUsageDetail(true);
     this.clearPanel();
     this.prepareOpeningCameraHandoff=prepareHandoff;
     this.noticePaused=paused;this.cameraOpenGesture=!paused&&cameraPageEligible(device);

@@ -67,6 +67,31 @@ impl AppState {
         }
         self.handle(&cloud, result).await
     }
+    pub async fn home_scene_usage_detail(
+        &self,
+        home_id: String,
+        generation: u64,
+        kind: scenes::usage::DetailKind,
+        period: scenes::usage::DetailPeriod,
+        anchor_date: Option<String>,
+    ) -> Result<scenes::usage::DetailReport> {
+        let (cloud, home, epoch, devices) = self.scene_inventory(&home_id, generation).await?;
+        let current = || self.check_scene_inventory(&cloud, &home, generation, epoch, &devices);
+        let result = Box::pin(scenes::usage::load_detail(
+            &cloud,
+            &home,
+            generation,
+            &devices,
+            &self.specs,
+            kind,
+            period,
+            anchor_date,
+            current,
+        ))
+        .await;
+        current().await?;
+        self.handle(&cloud, result).await
+    }
     pub async fn home_scene_consumables(
         &self,
         home_id: String,

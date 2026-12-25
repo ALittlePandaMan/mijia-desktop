@@ -2,9 +2,10 @@ import {normalizeError} from './logic';
 import type {AppError} from './types';
 import type {ConsumablesReport,ConsumablesRead} from './scene-consumables';
 import {dateKey} from './history';
-import {SHARED_DEVICES_HOME_ID,SHARED_DEVICES_ROOM_ID,type HomeSnapshot} from './types';
+import {SHARED_DEVICES_HOME_ID,SHARED_DEVICES_ROOM_ID,type Device,type HomeSnapshot,type Room} from './types';
 
 export type UsageKind = 'energy' | 'water';
+export type UsageDetailPeriod = 'week' | 'month';
 export interface UsageSeries {
   source:'household'|'devices';
   values:(number|null)[];
@@ -20,7 +21,150 @@ export interface SceneUsageReport {
   incomplete:boolean;
   retryable?:boolean;
 }
+export interface DeviceUsageEntry {
+  did:string;
+  total:number;
+  days:number;
+}
+export interface SceneUsageDetailReport {
+  homeId:string;
+  generation:number;
+  kind:UsageKind;
+  period:UsageDetailPeriod;
+  startDate:string;
+  endDate:string;
+  anchorDate:string;
+  hasPrevious:boolean;
+  hasNext:boolean;
+  source:'household'|'devices';
+  dates:string[];
+  values:(number|null)[];
+  total:number|null;
+  average:number|null;
+  previousAverage:number|null;
+  deltaAverage:number|null;
+  devices:DeviceUsageEntry[];
+  incomplete:boolean;
+  retryable?:boolean;
+}
+export interface RankedUsageDevice {
+  did:string;
+  device:Device;
+  roomName:string;
+  total:number;
+  days:number;
+  ratio:number;
+}
 export type UsageRead = (homeId:string,generation:number)=>Promise<SceneUsageReport>;
+export type UsageDetailRead = (
+  homeId:string,
+  generation:number,
+  kind:UsageKind,
+  period:UsageDetailPeriod,
+  anchorDate?:string,
+)=>Promise<SceneUsageDetailReport>;
+
+function parseIsoParts(iso:string):[number,number,number]|undefined {
+  const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if(!match)return undefined;
+  return [Number(match[1]),Number(match[2]),Number(match[3])];
+}
+
+export function shiftUsageAnchor(
+  period:UsageDetailPeriod,
+  anchorDate:string,
+  delta:-1|1,
+  todayIso=dateKey(new Date()),
+):string {
+  const parts=parseIsoParts(anchorDate);
+  const todayParts=parseIsoParts(todayIso);
+  if(!parts||!todayParts)return anchorDate;
+  const [y,m,d]=parts;
+  const [ty,tm,td]=todayParts;
+  if(period==='month'){
+    const target=new Date(y,m-1+delta,1);
+    const max=new Date(ty,tm-1,1);
+    const clamped=target.getTime()>max.getTime()?max:target;
+    return dateKey(clamped);
+  }
+  const target=new Date(y,m-1,d+delta*7);
+  const max=new Date(ty,tm-1,td);
+  const clamped=target.getTime()>max.getTime()?max:target;
+  return dateKey(clamped);
+}
+
+export function formatUsagePeriodRange(
+  period:UsageDetailPeriod,
+  startDate:string,
+  endDate:string,
+  todayIso=dateKey(new Date()),
+):string {
+  const s=parseIsoParts(startDate);
+  const e=parseIsoParts(endDate);
+  const t=parseIsoParts(todayIso);
+  if(!s)return startDate;
+  if(period==='month')return `${s[0]}年${s[1]}月`;
+  if(!e)return `${s[1]}月${s[2]}日`;
+  const currentYear=t?.[0];
+  if(s[0]!==e[0]){
+    return `${s[0]}年${s[1]}月${s[2]}日 - ${e[0]}年${e[1]}月${e[2]}日`;
+  }
+  if(currentYear!==undefined && s[0]!==currentYear){
+    return `${s[0]}年${s[1]}月${s[2]}日 - ${e[1]}月${e[2]}日`;
+  }
+  return `${s[1]}月${s[2]}日 - ${e[1]}月${e[2]}日`;
+}
+
+export function formatUsageAmount(value:number|null):string {
+  if(value==null || !Number.isFinite(value) || value<0)return '—';
+  if(value>0 && value<.01)return '<0.01';
+  return String(Number((value===0?0:value).toFixed(2)));
+}
+
+export function usageDeltaSummary(
+  kind:UsageKind,
+  period:UsageDetailPeriod,
+  deltaAverage:number|null,
+):{direction:'more'|'less'|'flat';text:string}|null {
+  if(deltaAverage==null || !Number.isFinite(deltaAverage))return null;
+  const prev=period==='month'?'上月':'上周';
+  const unit=kind==='water'?'L':'kWh';
+  const abs=Math.abs(deltaAverage);
+  if(abs<0.005)return {direction:'flat',text:`与${prev}平均持平`};
+  const formatted=formatUsageAmount(abs);
+  return deltaAverage>0
+    ? {direction:'more',text:`较${prev}平均增加 ${formatted} ${unit}`}
+    : {direction:'less',text:`较${prev}平均减少 ${formatted} ${unit}`};
+}
+
+export function rankUsageDevices(
+  entries:readonly DeviceUsageEntry[],
+  devices:readonly Device[],
+  rooms:readonly Room[],
+  limit=10,
+):RankedUsageDevice[] {
+  const byId=new Map<string,Device>();
+  for(const d of devices){
+    if(d.roomId===SHARED_DEVICES_ROOM_ID || d.groupMembers || d.controlServiceId!=null || d.unsupportedReason)continue;
+    if(!byId.has(d.did))byId.set(d.did,d);
+  }
+  const roomNames=new Map(rooms.filter(r=>r.id && r.id!==SHARED_DEVICES_ROOM_ID).map(r=>[r.id,r.name]));
+  const resolved:Omit<RankedUsageDevice,'ratio'>[]=[];
+  for(const entry of entries){
+    if(!Number.isFinite(entry.total) || entry.total<0)continue;
+    const device=byId.get(entry.did);
+    if(!device)continue;
+    const roomName=roomNames.get(device.roomId) || device.roomName || '未分配';
+    resolved.push({did:entry.did,device,roomName,total:entry.total,days:entry.days});
+  }
+  resolved.sort((a,b)=>b.total-a.total || a.device.name.localeCompare(b.device.name,'zh-CN'));
+  const top=resolved.slice(0,limit);
+  const maxTotal=top[0]?.total ?? 0;
+  return top.map(row=>({
+    ...row,
+    ratio:maxTotal>0 ? Math.min(1,Math.max(0,row.total/maxTotal)) : 0,
+  }));
+}
 
 function datesEnding(now:Date) {
   return Array.from({length:8},(_,i)=>dateKey(new Date(now.getFullYear(),now.getMonth(),now.getDate()-7+i)));

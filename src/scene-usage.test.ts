@@ -1,7 +1,16 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {dateKey} from './history';
-import {SceneUsageState,type UsageRead,type SceneUsageReport} from './scene-usage';
-import type {HomeSnapshot} from './types';
+import {
+  formatUsageAmount,
+  formatUsagePeriodRange,
+  rankUsageDevices,
+  SceneUsageState,
+  shiftUsageAnchor,
+  usageDeltaSummary,
+  type SceneUsageReport,
+  type UsageRead,
+} from './scene-usage';
+import type {Device,HomeSnapshot,Room} from './types';
 
 const device={did:'one',model:'test.plug.a',roomId:'r',roomName:'room',name:'name',online:true};
 const home:HomeSnapshot={homeId:'h',generation:1,devices:[device]};
@@ -137,5 +146,41 @@ describe('scene usage',()=>{
     await vi.advanceTimersByTimeAsync(900_000);
     expect(state.report?.energy).toBeNull();
     state.reset();
+  });
+
+  it('formats week and month detail ranges, anchor stepping, comparisons, and top-10 device rankings',()=>{
+    expect(formatUsagePeriodRange('week','2026-12-18','2026-12-24','2026-12-25')).toBe('12月18日 - 12月24日');
+    expect(formatUsagePeriodRange('week','2025-12-28','2026-01-03','2026-12-25')).toBe('2025年12月28日 - 2026年1月3日');
+    expect(formatUsagePeriodRange('month','2026-12-01','2026-12-31','2026-12-25')).toBe('2026年12月');
+    expect(shiftUsageAnchor('week','2026-12-25',-1,'2026-12-25')).toBe('2026-12-18');
+    expect(shiftUsageAnchor('week','2026-12-25',1,'2026-12-25')).toBe('2026-12-25');
+    expect(shiftUsageAnchor('month','2026-12-01',-1,'2026-12-25')).toBe('2026-11-01');
+    expect(shiftUsageAnchor('month','2026-12-01',1,'2026-12-25')).toBe('2026-12-01');
+
+    expect(formatUsageAmount(null)).toBe('—');
+    expect(formatUsageAmount(-0)).toBe('0');
+    expect(formatUsageAmount(0.004)).toBe('<0.01');
+    expect(formatUsageAmount(13.534)).toBe('13.53');
+
+    expect(usageDeltaSummary('energy','week',2.52)).toEqual({direction:'more',text:'较上周平均增加 2.52 kWh'});
+    expect(usageDeltaSummary('water','month',-1.4)).toEqual({direction:'less',text:'较上月平均减少 1.4 L'});
+    expect(usageDeltaSummary('energy','week',0.001)).toEqual({direction:'flat',text:'与上周平均持平'});
+    expect(usageDeltaSummary('energy','week',null)).toBeNull();
+
+    const rooms:Room[]=[{id:'r1',name:'主卧'},{id:'r2',name:'客厅'}];
+    const devices:Device[]=Array.from({length:12},(_,i)=>({
+      did:`d${i}`,
+      model:'xiaomi.plug.04',
+      name:`设备${i}`,
+      roomId:i%2===0?'r1':'r2',
+      roomName:'',
+      online:true,
+    }));
+    const entries=devices.map((d,i)=>({did:d.did,total:i+1,days:7}));
+    const ranked=rankUsageDevices(entries,devices,rooms,10);
+    expect(ranked).toHaveLength(10);
+    expect(ranked[0]).toMatchObject({did:'d11',total:12,ratio:1,roomName:'客厅'});
+    expect(ranked[1]).toMatchObject({did:'d10',total:11,roomName:'主卧'});
+    expect(ranked[9]).toMatchObject({did:'d2',total:3});
   });
 });

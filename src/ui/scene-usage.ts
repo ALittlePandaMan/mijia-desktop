@@ -1,6 +1,7 @@
 import type {EChartsType} from 'echarts/core';
 import type {SceneUsageReport,UsageKind,UsageSeries} from '../scene-usage';
 import {missingReadingText} from '../logic';
+import {icon} from '../icons';
 import {element} from './dom';
 import {releaseSvgChartPointer} from './chart-pointer';
 import {curveEntranceOptions} from './curve-motion';
@@ -56,14 +57,32 @@ class UsageCard {
   private unit:string;
   private drawn=false;
 
-  constructor(private kind:UsageKind,private dates:string[],private data:UsageSeries) {
+  constructor(private kind:UsageKind,private dates:string[],private data:UsageSeries,onOpen?:(kind:UsageKind)=>void) {
     const title=kind==='water'?'用水':'能源';
     this.unit=kind==='water'?'L':'kWh';
     this.root.dataset.usage=kind;
     this.plot.setAttribute('role','img');
     this.plot.setAttribute('aria-label',title+' · '+dates.map((_,i)=>this.description(i)).join('，'));
     this.card.append(header(kind,data,this.unit),this.plot);
-    this.root.append(element('div','scene-section-heading',element('h2','',title)),this.card);
+    const heading=element('div','scene-section-heading',element('h2','',title));
+    if(onOpen){
+      this.card.classList.add('is-interactive');
+      this.card.tabIndex=0;
+      this.card.setAttribute('role','button');
+      this.card.setAttribute('aria-label',`查看${title}详情`);
+      this.card.dataset.focusKey=`scene-usage-${kind}`;
+      const cue=element('span','scene-usage-more',icon('chevron'));
+      cue.setAttribute('aria-hidden','true');
+      this.card.querySelector('.scene-usage-overview')?.append(cue);
+      this.card.addEventListener('click',()=>onOpen(kind));
+      this.card.addEventListener('keydown',event=>{
+        if(event.key==='Enter'||event.key===' '){
+          event.preventDefault();
+          onOpen(kind);
+        }
+      });
+    }
+    this.root.append(heading,this.card);
     if(data.values.some(v=>v!=null))void this.initialize();
     else this.plot.append(element('div','scene-chart-empty','暂无历史记录'));
   }
@@ -160,14 +179,16 @@ export class SceneUsageView {
   private row=element('div','scene-usage');
   private cards:UsageCard[]=[];
   private report?:SceneUsageReport;
+  private onOpen?:(kind:UsageKind)=>void;
 
-  update(root:HTMLElement,report?:SceneUsageReport) {
-    if(this.report===report)return;
+  update(root:HTMLElement,report?:SceneUsageReport,onOpen?:(kind:UsageKind)=>void) {
+    if(this.report===report && this.onOpen===onOpen)return;
     this.dispose();
     this.report=report;
+    this.onOpen=onOpen;
     if(report)for(const key of ['energy','water'] as const) {
       const data=report[key];
-      if(data)this.cards.push(new UsageCard(key,report.dates,data));
+      if(data)this.cards.push(new UsageCard(key,report.dates,data,onOpen));
     }
     if(this.cards.length) {
       this.row.replaceChildren(...this.cards.map(card=>card.root));
@@ -179,6 +200,7 @@ export class SceneUsageView {
     for(const card of this.cards)card.dispose();
     this.cards=[];
     this.report=undefined;
+    this.onOpen=undefined;
     this.row.remove();
     this.row.replaceChildren();
   }
