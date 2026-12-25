@@ -1,4 +1,3 @@
-import {chevronIcon} from '../icons';
 import {formatDisplayNumber,missingReadingText} from '../logic';
 import {initialSupplyFilter,supplyPage,supplyRows,supplyTabs,units,
   type ConsumablesReport,type SupplyRow,type SupplyTab} from '../scene-consumables';
@@ -57,12 +56,10 @@ export class SceneConsumablesView {
   private inventory='';
   private toolbar=element('div','supplies-toolbar');
   private grid=element('div','supplies-grid');
+  private pager=element('nav','supplies-pager');
   private observer?:ResizeObserver;
   private pageSize:3|6=6;
   private tabs=new Map<SupplyTab,HTMLButtonElement>();
-  private page=element('span','supplies-page');
-  private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();});
-  private next=button('','supplies-next',()=>{this.filter.page++;this.draw();});
 
   dispose() {
     this.observer?.disconnect();
@@ -71,6 +68,7 @@ export class SceneConsumablesView {
     this.root=undefined;
     this.toolbar.replaceChildren();
     this.grid.replaceChildren();
+    this.pager.replaceChildren();
     this.tabs.clear();
     this.report=undefined;
     this.rows=[];
@@ -100,15 +98,11 @@ export class SceneConsumablesView {
       this.tabs.set(key,tab);
       tabs.append(tab);
     }
-    this.prev.replaceChildren(chevronIcon('left'));
-    this.next.replaceChildren(chevronIcon('right'));
-    this.prev.setAttribute('aria-label','上一页');
-    this.next.setAttribute('aria-label','下一页');
-    this.page.setAttribute('aria-live','polite');
-    this.toolbar.replaceChildren(tabs,element('div','supplies-paging',this.page,this.prev,this.next));
+    this.toolbar.replaceChildren(tabs);
+    this.pager.setAttribute('aria-label','耗材页码');
     this.root=element('section','scene-section scene-supplies',
       element('div','scene-section-heading',element('h2','','耗材检测')),
-      element('div','supplies-card',this.toolbar,this.grid));
+      element('div','supplies-card',this.toolbar,this.grid,this.pager));
     root.insertBefore(this.root,root.querySelector('.scene-control-status'));
     this.observer=new ResizeObserver(()=>{
       const size=getComputedStyle(this.grid).getPropertyValue('--supply-columns').trim()==='1'?3:6;
@@ -127,9 +121,37 @@ export class SceneConsumablesView {
       tab.lastElementChild!.textContent=String(counts[key]);
     }
     this.filter.page=page;
-    this.page.textContent=page+' / '+pages;
-    this.prev.disabled=page===1;
-    this.next.disabled=page===pages;
+    this.pager.hidden=pages<=1;
+    const focusedIndex=this.pager.contains(document.activeElement)
+      ? Number((document.activeElement as HTMLElement).dataset.supplyPage)
+      : NaN;
+    this.pager.replaceChildren();
+    if(pages>1){
+      for(let index=1;index<=pages;index++){
+        const dot=button('','supplies-dot',()=>{
+          if(this.filter.page===index)return;
+          this.filter.page=index;
+          this.draw();
+        });
+        dot.append(element('span','supplies-dot-mark'));
+        dot.dataset.supplyPage=String(index);
+        dot.setAttribute('aria-label',`第 ${index} 页，共 ${pages} 页`);
+        if(index===page)dot.setAttribute('aria-current','page');
+        dot.addEventListener('keydown',event=>{
+          if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+          event.preventDefault();
+          const target=Math.min(pages,Math.max(1,page+(event.key==='ArrowLeft'?-1:1)));
+          if(target===page)return;
+          this.filter.page=target;
+          this.draw();
+          this.pager.querySelector<HTMLButtonElement>(`[data-supply-page="${target}"]`)?.focus({preventScroll:true});
+        });
+        this.pager.append(dot);
+      }
+      if(Number.isFinite(focusedIndex)){
+        this.pager.querySelector<HTMLButtonElement>(`[data-supply-page="${page}"]`)?.focus({preventScroll:true});
+      }
+    }
     this.grid.replaceChildren(...items.map(supplyRow));
     if(!items.length)this.grid.append(element('div','supplies-empty','暂无匹配结果'));
   }

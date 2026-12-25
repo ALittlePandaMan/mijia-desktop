@@ -2339,7 +2339,7 @@ export class App {
       !rooms.hasAttribute('data-tab-gesture')&&!hasOpenDropdown()&&!document.fullscreenElement&&
       !document.querySelector('[aria-modal="true"],dialog[open]');
     bindHorizontalSwipe(main,target=>{
-      if(!idle()||target.closest('.home-topbar,.room-tabs,.scene-usage-plot,.supplies-toolbar')||
+      if(!idle()||target.closest('.home-topbar,.room-tabs,.scene-usage-plot,.supplies-toolbar,.supplies-pager')||
         (target!==main&&!target.closest('.home-content')))return;
       const current=rooms.querySelector<HTMLElement>('.room-tab.active');
       if(!current)return;
