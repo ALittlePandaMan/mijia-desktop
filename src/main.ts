@@ -38,7 +38,8 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
-import type {SceneUsageDetailReport,UsageDetailPeriod,UsageKind} from './scene-usage';
+import {dateKey} from './history';
+import {shiftUsageAnchor,type SceneUsageDetailReport,type UsageDetailPeriod,type UsageKind} from './scene-usage';
 import {SceneUsageDetailView,type SceneUsageDetailProps} from './ui/scene-usage-detail';
 import {deviceSurfaces} from './ui/device-surfaces';
 import {destroyComponents,retainComponents} from './ui-kit/component-tree';
@@ -3136,6 +3137,7 @@ export class App {
       rooms,
       onClose:()=>this.closeUsageDetail(),
       onSelectPeriod:period=>this.selectUsageDetailPeriod(period),
+      onStepPeriod:delta=>this.stepUsageDetailPeriod(delta),
       onPickAnchor:anchorDate=>this.pickUsageDetailAnchor(anchorDate),
       onRetry:()=>void this.loadUsageDetail(true),
     };
@@ -3179,6 +3181,19 @@ export class App {
     if(!this.usageDetail||this.usageDetail.period===period)return;
     const epoch=++this.usageDetailEpoch;
     this.usageDetail={...this.usageDetail,period,anchorDate:undefined,loading:true,report:undefined,error:undefined,epoch};
+    this.usageDetailView?.update(this.usageDetailProps());
+    void this.loadUsageDetail(false);
+  }
+  private stepUsageDetailPeriod(delta:-1|1):void {
+    const detail=this.usageDetail;
+    if(!detail||detail.loading)return;
+    const currentAnchor=detail.report?.anchorDate??detail.anchorDate??dateKey(new Date());
+    if(delta<0&&detail.report&&!detail.report.hasPrevious)return;
+    if(delta>0&&detail.report&&!detail.report.hasNext)return;
+    const nextAnchor=shiftUsageAnchor(detail.period,currentAnchor,delta);
+    if(nextAnchor===currentAnchor)return;
+    const epoch=++this.usageDetailEpoch;
+    this.usageDetail={...detail,anchorDate:nextAnchor,loading:true,error:undefined,epoch};
     this.usageDetailView?.update(this.usageDetailProps());
     void this.loadUsageDetail(false);
   }

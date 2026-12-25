@@ -1,6 +1,5 @@
 import type {EChartsType} from 'echarts/core';
 import {dateKey} from '../history';
-import {icon} from '../icons';
 import {missingReadingText} from '../logic';
 import {
   formatUsageAmount,
@@ -38,8 +37,26 @@ export interface SceneUsageDetailProps {
   rooms:readonly Room[];
   onClose:()=>void;
   onSelectPeriod:(period:UsageDetailPeriod)=>void;
+  onStepPeriod:(delta:-1|1)=>void;
   onPickAnchor:(anchorDate:string)=>void;
   onRetry:()=>void;
+}
+
+function stepChevronIcon(direction:'prev'|'next'):SVGSVGElement {
+  const ns='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  svg.setAttribute('fill','none');
+  svg.setAttribute('stroke','currentColor');
+  svg.setAttribute('stroke-width','2.1');
+  svg.setAttribute('stroke-linecap','round');
+  svg.setAttribute('stroke-linejoin','round');
+  svg.setAttribute('class','icon usage-detail-step-icon');
+  const path=document.createElementNS(ns,'path');
+  path.setAttribute('d',direction==='prev'?'M14.5 6.5 9 12l5.5 5.5':'M9.5 6.5 15 12l-5.5 5.5');
+  svg.append(path);
+  return svg;
 }
 
 function defaultRangeLabel(period:UsageDetailPeriod,anchorDate?:string) {
@@ -62,6 +79,8 @@ export class SceneUsageDetailView {
   private page:HTMLElement;
   private titleEl=element('h2','');
   private periodTabs:ReturnType<typeof segmentedTabs<UsageDetailPeriod>>;
+  private prevBtn:HTMLButtonElement;
+  private nextBtn:HTMLButtonElement;
   private rangeBtn:HTMLButtonElement;
   private rangeText=element('span','usage-detail-range-text');
   private avgLabelEl=element('div','usage-detail-stat-label');
@@ -92,9 +111,14 @@ export class SceneUsageDetailView {
       element('span','usage-detail-header-spacer'),
     );
 
+    this.prevBtn=button('','usage-detail-step usage-detail-prev',()=>this.props.onStepPeriod(-1));
+    this.prevBtn.append(stepChevronIcon('prev'));
     this.rangeBtn=button('','usage-detail-range-btn',()=>this.openDatePicker());
     this.rangeBtn.setAttribute('aria-haspopup','dialog');
-    this.rangeBtn.append(this.rangeText,icon('chevron','usage-detail-range-caret'));
+    this.rangeBtn.append(this.rangeText);
+    this.nextBtn=button('','usage-detail-step usage-detail-next',()=>this.props.onStepPeriod(1));
+    this.nextBtn.append(stepChevronIcon('next'));
+    const dateNav=element('div','usage-detail-date-nav',this.prevBtn,this.rangeBtn,this.nextBtn);
 
     this.periodTabs=segmentedTabs<UsageDetailPeriod>(
       [['week','周'],['month','月']],
@@ -107,7 +131,7 @@ export class SceneUsageDetailView {
         select:(next)=>{if(next!==this.props.period)this.props.onSelectPeriod(next);},
       },
     );
-    const toolbar=element('div','usage-detail-toolbar',this.rangeBtn,this.periodTabs.root);
+    const toolbar=element('div','usage-detail-toolbar',dateNav,this.periodTabs.root);
 
     const metrics=element(
       'div',
@@ -213,12 +237,20 @@ export class SceneUsageDetailView {
     });
 
     const todayIso=dateKey(new Date());
+    const minIso=usageMinDate(todayIso);
     const rangeLabel=report
       ? formatUsagePeriodRange(report.period,report.startDate,report.endDate,todayIso)
       : defaultRangeLabel(period,props.anchorDate);
     this.rangeText.textContent=rangeLabel;
     this.rangeBtn.disabled=loading;
     this.rangeBtn.setAttribute('aria-label',`${period==='month'?'选择月份':'选择日期'}，当前 ${rangeLabel}`);
+    const anchor=report?.anchorDate ?? props.anchorDate ?? todayIso;
+    const canPrev=report ? report.hasPrevious : (period==='month' ? anchor.slice(0,7)>minIso.slice(0,7) : anchor>minIso);
+    const canNext=report ? report.hasNext : (period==='month' ? anchor.slice(0,7)<todayIso.slice(0,7) : anchor<todayIso);
+    this.prevBtn.setAttribute('aria-label',period==='month'?'上一月':'上一周');
+    this.nextBtn.setAttribute('aria-label',period==='month'?'下一月':'下一周');
+    this.prevBtn.disabled=loading || !canPrev;
+    this.nextBtn.disabled=loading || !canNext;
 
     this.avgLabelEl.textContent=`日均${metricWord}`;
     this.totalLabelEl.textContent=`${metricWord}总量`;

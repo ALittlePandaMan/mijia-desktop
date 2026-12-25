@@ -2,6 +2,7 @@
   --usage-detail-surface:var(--surface-card,#fff);
   --usage-detail-ink:var(--text-primary,#182431);
   --usage-detail-secondary:var(--text-secondary,#7a8895);
+  --usage-detail-disabled:var(--text-muted,#c2c8ce);
   --usage-detail-axis:#798c9c;
   --usage-detail-grid:#e6ecef;
   --usage-detail-blue:#488bfa;
@@ -15,6 +16,7 @@
   background:var(--surface-page,#f7f7f7);
 }
 [data-theme="dark"] .page-scene-usage-detail {
+  --usage-detail-disabled:rgba(255,255,255,.28);
   --usage-detail-axis:var(--chart-text);
   --usage-detail-grid:var(--chart-grid);
   --usage-detail-blue:#669fff;
@@ -57,15 +59,44 @@
   align-items:center;
   justify-content:space-between;
   gap:8px;
-  padding:2px 2px;
+  padding:2px 0;
+}
+.usage-detail-date-nav {
+  display:flex;
+  align-items:center;
+  gap:2px;
+  min-width:0;
+}
+.usage-detail-step {
+  display:grid;
+  place-items:center;
+  width:28px;
+  height:28px;
+  padding:0;
+  border:0;
+  border-radius:50%;
+  background:transparent;
+  color:var(--usage-detail-ink);
+  flex:none;
+  transition:background .15s,color .15s;
+}
+.usage-detail-step:hover:where(:not([data-direct-input] *)):not(:disabled) {
+  background:color-mix(in srgb,var(--usage-detail-ink) 6%,transparent);
+}
+.usage-detail-step:disabled {
+  color:var(--usage-detail-disabled);
+  cursor:default;
+}
+.usage-detail-step-icon {
+  width:16px;
+  height:16px;
 }
 .usage-detail-range-btn {
   display:inline-flex;
   align-items:center;
-  gap:6px;
   min-width:0;
-  min-height:30px;
-  padding:3px 6px 3px 2px;
+  min-height:28px;
+  padding:2px 6px;
   border:0;
   border-radius:8px;
   background:transparent;
@@ -79,19 +110,13 @@
   background:color-mix(in srgb,var(--usage-detail-ink) 6%,transparent);
 }
 .usage-detail-range-btn:disabled {
-  opacity:.55;
+  opacity:.6;
   cursor:default;
 }
 .usage-detail-range-text {
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap;
-}
-.usage-detail-range-caret {
-  width:11px;
-  height:11px;
-  flex:none;
-  color:var(--usage-detail-secondary);
 }
 
 .usage-detail-period-tabs {
