@@ -29,24 +29,6 @@
   --usage-detail-error-ink:#ffad6f;
 }
 
-.page-scene-usage-detail .usage-detail-header {
-  grid-template-columns:40px minmax(0,1fr) 40px;
-  gap:8px;
-  padding:0 16px;
-}
-.page-scene-usage-detail .usage-detail-header .device-page-title {
-  text-align:center;
-}
-.page-scene-usage-detail .usage-detail-header .device-page-title h2 {
-  font-size:var(--device-title-size,18px);
-  font-weight:500;
-}
-.usage-detail-header-spacer {
-  display:block;
-  width:40px;
-  height:40px;
-}
-
 .usage-detail-content {
   display:flex;
   flex-direction:column;
@@ -238,22 +220,6 @@
   position:relative;
 }
 .usage-detail-plot-state .device-loading-dots {position:static;transform:none}
-
-.usage-detail-ranking {
-  display:flex;
-  flex-direction:column;
-  gap:10px;
-}
-.usage-detail-ranking-heading {
-  padding:4px 4px 0;
-}
-.usage-detail-ranking-heading h3 {
-  margin:0;
-  font-size:18px;
-  font-weight:600;
-  line-height:24px;
-  color:var(--usage-detail-ink);
-}
 
 .usage-ranking-card {
   padding:8px 18px;

@@ -42,32 +42,48 @@ describe('scene usage',()=>{
     const read=vi.fn<UsageRead>().mockResolvedValueOnce(full).mockResolvedValueOnce(partial);
     const state=new SceneUsageState(read,vi.fn());
     state.connect(home);state.show(active);
-    await vi.advanceTimersByTimeAsync(900_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(state.report?.energy).toEqual(partial.energy);
     state.reset();
   });
 
-  it('is lazy, shares pending reads, and only refreshes on the active scene',async()=>{
+  it('is lazy, shares pending reads, aligns usage to clock hours, and keeps consumables on a 6-hour cadence',async()=>{
     const read=vi.fn(async()=>fixture());
-    const state=new SceneUsageState(read,vi.fn());
+    const supplies=vi.fn(async()=>({homeId:'h',generation:1,incomplete:false,items:[]}));
+    const state=new SceneUsageState(read,vi.fn(),supplies);
     state.connect(home);
     expect(read).not.toHaveBeenCalled();
+    expect(supplies).not.toHaveBeenCalled();
     state.show(active);state.show(active);
     await vi.advanceTimersByTimeAsync(0);
     expect(state.report?.energy?.values[7]).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(supplies).toHaveBeenCalledTimes(1);
     state.hide();
     state.connect({...home,devices:[{...device,online:false}]});
     state.show(active);
+    await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledTimes(1);
+    expect(supplies).toHaveBeenCalledTimes(1);
     state.pause(true);
-    await vi.advanceTimersByTimeAsync(900_001);
+    await vi.advanceTimersByTimeAsync(3_600_001);
     expect(read).toHaveBeenCalledTimes(1);
+    expect(supplies).toHaveBeenCalledTimes(1);
     state.pause(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledTimes(2);
+    expect(supplies).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+    expect(read).toHaveBeenCalledTimes(7);
+    expect(supplies).toHaveBeenCalledTimes(2);
+    state.invalidate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(8);
+    expect(supplies).toHaveBeenCalledTimes(3);
     state.hide();
-    await vi.advanceTimersByTimeAsync(900_001);
-    expect(read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(6 * 3_600_000);
+    expect(read).toHaveBeenCalledTimes(8);
+    expect(supplies).toHaveBeenCalledTimes(3);
   });
   it('ignores obsolete replies on membership, session or generation changes',async()=>{
     let resolve!:(r:SceneUsageReport)=>void;
@@ -108,7 +124,7 @@ describe('scene usage',()=>{
     expect(read).toHaveBeenCalledTimes(2);
     expect(state.report?.dates[7]).toBe('2027-01-01');
     const report=state.report;
-    await vi.advanceTimersByTimeAsync(900_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(read).toHaveBeenCalledTimes(3);
     expect(state.report).toBe(report);
     expect(changed).toHaveBeenCalledTimes(1);
@@ -124,9 +140,11 @@ describe('scene usage',()=>{
     state.connect(home);state.show(active);
     await vi.advanceTimersByTimeAsync(0);
     expect(state.consumables?.items[0].reading?.value).toBe(0);
-    await vi.advanceTimersByTimeAsync(900_000);
-    expect(state.consumables?.items[0]).toMatchObject({label:'滤芯',reading:null});
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(error).toHaveBeenCalledWith(expect.objectContaining({kind:'authExpired'}));
+    expect(supplies).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+    expect(state.consumables?.items[0]).toMatchObject({label:'滤芯',reading:null});
     state.reset();
   });
   it('expires at local midnight and keeps confirmed cards blank after failed reads',async()=>{
@@ -141,9 +159,9 @@ describe('scene usage',()=>{
     expect(state.report?.dates[7]).toBe('2027-01-01');
     expect(state.report?.energy?.values).toEqual(Array(8).fill(null));
     expect(state.report?.water).toBeNull();
-    await vi.advanceTimersByTimeAsync(900_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(state.report?.energy?.average).toBeNull();
-    await vi.advanceTimersByTimeAsync(900_000);
+    await vi.advanceTimersByTimeAsync(3_600_000);
     expect(state.report?.energy).toBeNull();
     state.reset();
   });

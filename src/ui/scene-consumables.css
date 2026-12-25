@@ -47,9 +47,7 @@
 .supplies-paging svg {width:16px;height:16px;flex:none}
 .supplies-page {padding-right:6px;font-variant-numeric:tabular-nums}
 .supplies-paging button {display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--surface-subtle,#f5f7fa)}
-.supplies-paging button:disabled {opacity:.45;cursor:default}
-.supplies-prev svg {transform:rotate(90deg)}
-.supplies-next svg {transform:rotate(-90deg)}
+.supplies-paging button:disabled {opacity:.35;cursor:default}
 .supplies-grid {
   --supply-columns:2;
   display:grid;

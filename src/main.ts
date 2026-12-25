@@ -39,7 +39,7 @@ import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import {dateKey} from './history';
-import {shiftUsageAnchor,type SceneUsageDetailReport,type UsageDetailPeriod,type UsageKind} from './scene-usage';
+import {nextClockHourExpiry,shiftUsageAnchor,type SceneUsageDetailReport,type UsageDetailPeriod,type UsageKind} from './scene-usage';
 import {SceneUsageDetailView,type SceneUsageDetailProps} from './ui/scene-usage-detail';
 import {deviceSurfaces} from './ui/device-surfaces';
 import {destroyComponents,retainComponents} from './ui-kit/component-tree';
@@ -850,7 +850,7 @@ export class App {
   private pluginDeviceId?:string;
   private usageDetail?:{kind:UsageKind;period:UsageDetailPeriod;anchorDate?:string;loading:boolean;report?:SceneUsageDetailReport;error?:AppError;epoch:number};
   private usageDetailView?:SceneUsageDetailView;
-  private usageDetailCache=new Map<string,{at:number;report:SceneUsageDetailReport}>();
+  private usageDetailCache=new Map<string,{expiresAt:number;report:SceneUsageDetailReport}>();
   private usageDetailEpoch=0;
   private monitorSettingsReturn?:typeof this.settingsView;
   private monitorRunning=false;private monitorAllActive=false;private monitorStartEpoch=0;
@@ -1831,6 +1831,10 @@ export class App {
       this.homeInventoryReadAt=Date.now();
       this.scenes.connect(snapshot);
       this.scenes.usage.connect(snapshot);
+      if(manual&&!snapshot.cloudPause){
+        this.usageDetailCache.clear();
+        this.scenes.usage.invalidate();
+      }
       // Only inventory, task membership and local layout gate the first paint.
       // Batched shortcut states update the mounted cards independently.
       await Promise.all([this.scenes.load(),this.loadPreferences()]);
@@ -2164,6 +2168,10 @@ export class App {
       if (snapshot.homeId !== homeId || snapshot.generation !== generation) throw new Error('家庭数据已变化，请重新选择家庭。');
       const previous=this.snapshot;this.snapshot = snapshot; this.homeBusy = false;
       this.scenes.usage.connect(snapshot);
+      if(manual&&!snapshot.cloudPause){
+        this.usageDetailCache.clear();
+        this.scenes.usage.invalidate();
+      }
       if(snapshot.cloudPause)this.inventoryFailed(snapshot.cloudPause,false,automatic);
       else if(this.homeError){
         this.homeError=undefined;this.homeRetryAt=0;this.retryDirectory=false;
@@ -3213,7 +3221,7 @@ export class App {
     const {kind,period,anchorDate,epoch}=detail;
     const cacheKey=JSON.stringify([snapshot.homeId,snapshot.generation,kind,period,anchorDate??'current']);
     const cached=!force?this.usageDetailCache.get(cacheKey):undefined;
-    if(cached&&Date.now()-cached.at<15*60_000){
+    if(cached&&Date.now()<cached.expiresAt){
       if(this.usageDetail?.epoch!==epoch)return;
       this.usageDetail={...detail,loading:false,report:cached.report,error:undefined};
       this.usageDetailView?.update(this.usageDetailProps());
@@ -3225,7 +3233,7 @@ export class App {
       const report=await this.transport.homeSceneUsageDetail(snapshot.homeId,snapshot.generation,kind,period,anchorDate);
       if(this.usageDetail?.epoch!==epoch||this.snapshot?.homeId!==snapshot.homeId||this.snapshot.generation!==snapshot.generation)return;
       if(report.homeId!==snapshot.homeId||report.generation!==snapshot.generation)return;
-      if(!report.incomplete)this.usageDetailCache.set(cacheKey,{at:Date.now(),report});
+      if(!report.incomplete)this.usageDetailCache.set(cacheKey,{expiresAt:nextClockHourExpiry(),report});
       this.usageDetail={...this.usageDetail,loading:false,report,anchorDate:report.anchorDate,error:undefined};
       this.usageDetailView?.update(this.usageDetailProps());
     }catch(error){

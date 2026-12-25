@@ -1,5 +1,6 @@
 import type {EChartsType} from 'echarts/core';
 import {dateKey} from '../history';
+import {chevronIcon} from '../icons';
 import {missingReadingText} from '../logic';
 import {
   formatUsageAmount,
@@ -42,23 +43,6 @@ export interface SceneUsageDetailProps {
   onRetry:()=>void;
 }
 
-function stepChevronIcon(direction:'prev'|'next'):SVGSVGElement {
-  const ns='http://www.w3.org/2000/svg';
-  const svg=document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 24 24');
-  svg.setAttribute('aria-hidden','true');
-  svg.setAttribute('fill','none');
-  svg.setAttribute('stroke','currentColor');
-  svg.setAttribute('stroke-width','2.1');
-  svg.setAttribute('stroke-linecap','round');
-  svg.setAttribute('stroke-linejoin','round');
-  svg.setAttribute('class','icon usage-detail-step-icon');
-  const path=document.createElementNS(ns,'path');
-  path.setAttribute('d',direction==='prev'?'M14.5 6.5 9 12l5.5 5.5':'M9.5 6.5 15 12l-5.5 5.5');
-  svg.append(path);
-  return svg;
-}
-
 function defaultRangeLabel(period:UsageDetailPeriod,anchorDate?:string) {
   const today=new Date();
   const todayIso=dateKey(today);
@@ -88,7 +72,6 @@ export class SceneUsageDetailView {
   private totalLabelEl=element('div','usage-detail-stat-label');
   private totalValueEl=element('div','usage-detail-stat-value');
   private plotHost=element('div','usage-detail-plot');
-  private rankingHeading=element('h3','');
   private rankingList=element('div','native-card usage-ranking-card');
   private errorBanner=element('div','usage-detail-error');
   private props:SceneUsageDetailProps;
@@ -105,19 +88,18 @@ export class SceneUsageDetailView {
     back.setAttribute('aria-label','返回场景');
     const header=element(
       'header',
-      'device-page-header usage-detail-header',
+      'device-page-header',
       back,
       element('div','device-page-title',this.titleEl),
-      element('span','usage-detail-header-spacer'),
     );
 
     this.prevBtn=button('','usage-detail-step usage-detail-prev',()=>this.props.onStepPeriod(-1));
-    this.prevBtn.append(stepChevronIcon('prev'));
+    this.prevBtn.append(chevronIcon('left','usage-detail-step-icon'));
     this.rangeBtn=button('','usage-detail-range-btn',()=>this.openDatePicker());
     this.rangeBtn.setAttribute('aria-haspopup','dialog');
     this.rangeBtn.append(this.rangeText);
     this.nextBtn=button('','usage-detail-step usage-detail-next',()=>this.props.onStepPeriod(1));
-    this.nextBtn.append(stepChevronIcon('next'));
+    this.nextBtn.append(chevronIcon('right','usage-detail-step-icon'));
     const dateNav=element('div','usage-detail-date-nav',this.prevBtn,this.rangeBtn,this.nextBtn);
 
     this.periodTabs=segmentedTabs<UsageDetailPeriod>(
@@ -145,20 +127,13 @@ export class SceneUsageDetailView {
       metrics,
       this.plotHost,
     );
-    const rankingSection=element(
-      'section',
-      'usage-detail-ranking',
-      element('div','usage-detail-ranking-heading',this.rankingHeading),
-      this.rankingList,
-    );
-
     const content=element(
       'div',
       'device-controls-region usage-detail-content',
       toolbar,
       this.errorBanner,
       overviewCard,
-      rankingSection,
+      this.rankingList,
     );
     const scroll=element('div','device-page-scroll',content);
     this.page=element('section','device-page page-scene-usage-detail',header,scroll);
@@ -297,7 +272,6 @@ export class SceneUsageDetailView {
       }
     }
 
-    this.rankingHeading.textContent=`${metricWord}排行`;
     this.renderRanking(report,devices,rooms,unit,metricWord,loading);
   }
 

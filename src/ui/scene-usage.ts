@@ -1,7 +1,7 @@
 import type {EChartsType} from 'echarts/core';
 import type {SceneUsageReport,UsageKind,UsageSeries} from '../scene-usage';
 import {missingReadingText} from '../logic';
-import {icon} from '../icons';
+import {chevronIcon} from '../icons';
 import {element} from './dom';
 import {releaseSvgChartPointer} from './chart-pointer';
 import {curveEntranceOptions} from './curve-motion';
@@ -61,6 +61,7 @@ export function usageAverageMarkLine(average:number|null,lineColor:string,fontSi
   if(average==null)return undefined;
   return {
     silent:true,
+    animation:false,
     z:10,
     symbol:'none',
     precision:6,
@@ -105,7 +106,7 @@ class UsageCard {
       this.card.setAttribute('role','button');
       this.card.setAttribute('aria-label',`查看${title}详情`);
       this.card.dataset.focusKey=`scene-usage-${kind}`;
-      const cue=element('span','scene-usage-more',icon('chevron'));
+      const cue=element('span','scene-usage-more',chevronIcon('right'));
       cue.setAttribute('aria-hidden','true');
       this.card.querySelector('.scene-usage-overview')?.append(cue);
       this.card.addEventListener('click',()=>onOpen(kind));
@@ -208,16 +209,21 @@ export class SceneUsageView {
   private row=element('div','scene-usage');
   private cards:UsageCard[]=[];
   private report?:SceneUsageReport;
+  private interactive=false;
   private onOpen?:(kind:UsageKind)=>void;
 
   update(root:HTMLElement,report?:SceneUsageReport,onOpen?:(kind:UsageKind)=>void) {
-    if(this.report===report && this.onOpen===onOpen)return;
+    const interactive=Boolean(onOpen);
+    this.onOpen=onOpen;
+    if(this.report===report && this.interactive===interactive)return;
     this.dispose();
     this.report=report;
+    this.interactive=interactive;
     this.onOpen=onOpen;
+    const open=interactive?(kind:UsageKind)=>this.onOpen?.(kind):undefined;
     if(report)for(const key of ['energy','water'] as const) {
       const data=report[key];
-      if(data)this.cards.push(new UsageCard(key,report.dates,data,onOpen));
+      if(data)this.cards.push(new UsageCard(key,report.dates,data,open));
     }
     if(this.cards.length) {
       this.row.replaceChildren(...this.cards.map(card=>card.root));
@@ -229,6 +235,7 @@ export class SceneUsageView {
     for(const card of this.cards)card.dispose();
     this.cards=[];
     this.report=undefined;
+    this.interactive=false;
     this.onOpen=undefined;
     this.row.remove();
     this.row.replaceChildren();

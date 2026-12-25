@@ -173,8 +173,19 @@ function unchanged(a:UsageSeries|null,b:UsageSeries|null) {
     a.changeRate===b.changeRate && a.values.every((v,i)=>v===b.values[i]));
 }
 
+const HOUR_MS = 3_600_000;
+const SUPPLIES_HOURS = 6;
+
+export function nextClockHourExpiry(now=new Date(),hours=1):number {
+  const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime();
+  const nextHour=(Math.floor(now.getTime()/HOUR_MS)+Math.max(1,hours))*HOUR_MS;
+  return Math.min(nextHour,midnight);
+}
+
 // Cache only the active household. Mounting a dashboard is the only trigger;
 // ordinary status changes, sorting cards or switching rooms don't expire data.
+// Energy/water aligns with the environment card's hourly clock schedule, while
+// slower-moving consumables refresh on an independent 6-hour clock schedule.
 export class SceneUsageState {
   report?:SceneUsageReport;
   consumables?:ConsumablesReport;
@@ -184,7 +195,10 @@ export class SceneUsageState {
   private expires=0;
   private pending=false;
   private retry=false;
+  private suppliesExpires=0;
+  private suppliesDay='';
   private suppliesPending=false;
+  private suppliesRetry=false;
   private timer?:ReturnType<typeof setTimeout>;
 
   constructor(private read:UsageRead, private changed:()=>void, private readConsumables?:ConsumablesRead,
@@ -195,10 +209,24 @@ export class SceneUsageState {
     this.context=undefined;
     this.report=undefined;
     this.consumables=undefined;
+    this.suppliesExpires=0;
+    this.suppliesDay='';
     this.suppliesPending=false;
+    this.suppliesRetry=false;
     this.expires=0;
     this.retry=false;
     this.pending=false;
+  }
+
+  invalidate() {
+    this.expires=0;
+    this.retry=false;
+    this.suppliesExpires=0;
+    this.suppliesDay='';
+    this.suppliesRetry=false;
+    clearTimeout(this.timer);
+    this.timer=undefined;
+    this.refresh();
   }
 
   connect({homeId,generation,devices}:HomeSnapshot) {
@@ -215,6 +243,7 @@ export class SceneUsageState {
   pause(paused:boolean) {
     this.paused=paused;
     clearTimeout(this.timer);
+    this.timer=undefined;
     if(!paused){
       if(this.mounted?.())this.changed();
       this.refresh();
@@ -222,35 +251,40 @@ export class SceneUsageState {
   }
   hide() {
     clearTimeout(this.timer);
+    this.timer=undefined;
     this.mounted=undefined;
   }
   show(mounted:()=>boolean) {
     this.mounted=mounted;
     this.refresh();
   }
+  private scheduleNext() {
+    clearTimeout(this.timer);
+    this.timer=undefined;
+    if(!this.context || this.paused || !this.mounted?.())return;
+    let nextAt=Infinity;
+    if(!this.pending && this.expires>0)nextAt=Math.min(nextAt,this.expires);
+    if(this.readConsumables && !this.suppliesPending && this.suppliesExpires>0)nextAt=Math.min(nextAt,this.suppliesExpires);
+    if(Number.isFinite(nextAt)){
+      this.timer=setTimeout(this.refresh,Math.max(0,nextAt-Date.now()));
+    }
+  }
   private refresh=()=>{
     clearTimeout(this.timer);
+    this.timer=undefined;
     const context=this.context;
-    if(!context || this.paused || this.pending || !this.mounted?.())return;
+    if(!context || this.paused || !this.mounted?.())return;
     const now=new Date();
+    const nowMs=now.getTime();
     const today=dateKey(now);
-    if(this.expires>now.getTime() && this.report?.dates[7]===today) {
-      this.timer=setTimeout(this.refresh,this.expires-now.getTime());
-      return;
-    }
-    const retry=this.retry && this.report?.dates[7]===today;
-    let transient=false;
-    this.pending=true;
     const {homeId,generation}=context;
-    const dates=datesEnding(now);
-    const empty=():SceneUsageReport=>({homeId,generation,dates,energy:missing(this.report?.energy),water:missing(this.report?.water),incomplete:true});
-    if(this.report && this.report.dates[7]!==today) {
-      this.report=empty();
-      this.changed();
-    }
-    // Publish each result independently. The usage chart can take several
-    // seconds to aggregate, and must not hold up the consumables list.
-    if(!retry && this.readConsumables && !this.suppliesPending) {
+
+    // Publish each result independently on its own schedule. The usage chart can
+    // take several seconds to aggregate and must not hold up consumables.
+    const suppliesFresh=this.suppliesExpires>nowMs && this.suppliesDay===today;
+    if(this.readConsumables && !this.suppliesPending && !suppliesFresh) {
+      const suppliesRetry=this.suppliesRetry && this.suppliesDay===today;
+      let suppliesTransient=false;
       this.suppliesPending=true;
       const prior=this.consumables;
       const blank=():ConsumablesReport=>({homeId,generation,incomplete:true,
@@ -266,48 +300,83 @@ export class SceneUsageState {
           this.consumables=blank();
           const e=normalizeError(error);
           if(e.kind==='authExpired')this.sessionError?.(e);
+          suppliesTransient=e.kind==='network'||e.kind==='timeout';
         }finally{
-          if(this.context===context)this.suppliesPending=false;
+          if(this.context===context){
+            this.suppliesPending=false;
+            const settled=new Date();
+            if(dateKey(settled)!==today){
+              this.suppliesExpires=0;
+              this.suppliesDay='';
+              this.suppliesRetry=false;
+            }else{
+              this.suppliesDay=today;
+              this.suppliesRetry=!suppliesRetry && suppliesTransient;
+              const midnight=new Date(settled.getFullYear(),settled.getMonth(),settled.getDate()+1).getTime();
+              this.suppliesExpires=this.suppliesRetry
+                ? Math.min(settled.getTime()+60_000,midnight)
+                : nextClockHourExpiry(settled,SUPPLIES_HOURS);
+            }
+            if(this.mounted?.()&&!this.paused)this.changed();
+            this.refresh();
+          }
         }
-        if(this.context===context && this.mounted?.()&&!this.paused)this.changed();
       })();
     }
-    const previous=this.report;
-    void (async()=>{
-      try {
-        const next=await this.read(homeId,generation);
-        if(this.context!==context)return;
-        if(next?.homeId!==homeId || next.generation!==generation || !dates.every((d,i)=>next.dates[i]===d)) {
-          this.report=empty();
-        } else {
-          transient=next.retryable===true;
-          this.report=next.incomplete ? {...next,energy:next.energy??missing(this.report?.energy),water:next.water??missing(this.report?.water)} : next;
-        }
-      } catch(error) {
-        if(this.context===context){
-          this.report=empty();
-          const e=normalizeError(error);
-          if(e.kind==='authExpired')this.sessionError?.(e);
-          transient=e.kind==='network'||e.kind==='timeout';
-        }
-      } finally {
-        if(this.context===context) {
-          this.pending=false;
-          const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
-          this.retry=!retry && transient;
-          this.expires=Math.min(Date.now()+(this.retry?1:15)*60_000,midnight.getTime());
-          const report=this.report;
-          if(dateKey(new Date())!==today) {
-            // A request spanning midnight must not publish yesterday as today.
-            this.expires=0;
-            this.report=previous;
-          } else if(previous && report && previous.incomplete===report.incomplete &&
-            unchanged(previous.energy,report.energy) && unchanged(previous.water,report.water)) {
-            this.report=previous;
-          } else if(this.mounted?.()&&!this.paused)this.changed();
-          this.refresh();
-        }
+
+    const usageFresh=this.expires>nowMs && this.report?.dates[7]===today;
+    if(!this.pending && !usageFresh) {
+      const retry=this.retry && this.report?.dates[7]===today;
+      let transient=false;
+      this.pending=true;
+      const dates=datesEnding(now);
+      const empty=():SceneUsageReport=>({homeId,generation,dates,energy:missing(this.report?.energy),water:missing(this.report?.water),incomplete:true});
+      if(this.report && this.report.dates[7]!==today) {
+        this.report=empty();
+        this.changed();
       }
-    })();
+      const previous=this.report;
+      void (async()=>{
+        try {
+          const next=await this.read(homeId,generation);
+          if(this.context!==context)return;
+          if(next?.homeId!==homeId || next.generation!==generation || !dates.every((d,i)=>next.dates[i]===d)) {
+            this.report=empty();
+          } else {
+            transient=next.retryable===true;
+            this.report=next.incomplete ? {...next,energy:next.energy??missing(this.report?.energy),water:next.water??missing(this.report?.water)} : next;
+          }
+        } catch(error) {
+          if(this.context===context){
+            this.report=empty();
+            const e=normalizeError(error);
+            if(e.kind==='authExpired')this.sessionError?.(e);
+            transient=e.kind==='network'||e.kind==='timeout';
+          }
+        } finally {
+          if(this.context===context) {
+            this.pending=false;
+            const settled=new Date();
+            const midnight=new Date(settled.getFullYear(),settled.getMonth(),settled.getDate()+1).getTime();
+            this.retry=!retry && transient;
+            this.expires=this.retry
+              ? Math.min(settled.getTime()+60_000,midnight)
+              : nextClockHourExpiry(settled,1);
+            const report=this.report;
+            if(dateKey(settled)!==today) {
+              // A request spanning midnight must not publish yesterday as today.
+              this.expires=0;
+              this.report=previous;
+            } else if(previous && report && previous.incomplete===report.incomplete &&
+              unchanged(previous.energy,report.energy) && unchanged(previous.water,report.water)) {
+              this.report=previous;
+            } else if(this.mounted?.()&&!this.paused)this.changed();
+            this.refresh();
+          }
+        }
+      })();
+    }
+
+    this.scheduleNext();
   };
 }

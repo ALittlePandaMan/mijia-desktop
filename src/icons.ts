@@ -103,6 +103,19 @@ function lineIcon(name:string,pathData:string,source:string,className=''):SVGSVG
  return node;
 }
 
+const chevronDirectionPaths={
+ left:'M14.5 6.5 9 12l5.5 5.5',
+ right:'M9.5 6.5 15 12l-5.5 5.5',
+ down:'M6.5 9.5 12 15l5.5-5.5',
+ up:'M6.5 14.5 12 9l5.5 5.5',
+} as const;
+
+export function chevronIcon(direction:keyof typeof chevronDirectionPaths,className=''):SVGSVGElement{
+ const node=lineIcon(`chevron-${direction}`,chevronDirectionPaths[direction],'shared-chevron',className);
+ node.setAttribute('stroke-width','2.1');
+ return node;
+}
+
 export function numberedModeIcon(number:number,kind:'timer'|'memory'):SVGSVGElement{
  const path=kind==='timer'?'M12 3.5a8.5 8.5 0 1 0 .01 0M10 1.5h4m5 4L21 4':'M6 3h12a2 2 0 0 1 2 2v14l-8-4-8 4V5a2 2 0 0 1 2-2Z';
  const node=lineIcon(`${kind}-${number}`,path,'mode-number');

@@ -1,3 +1,4 @@
+import {chevronIcon} from '../icons';
 import {formatDisplayNumber,missingReadingText} from '../logic';
 import {initialSupplyFilter,supplyPage,supplyRows,supplyTabs,units,
   type ConsumablesReport,type SupplyRow,type SupplyTab} from '../scene-consumables';
@@ -60,8 +61,8 @@ export class SceneConsumablesView {
   private pageSize:3|6=6;
   private tabs=new Map<SupplyTab,HTMLButtonElement>();
   private page=element('span','supplies-page');
-  private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();},'chevron');
-  private next=button('','supplies-next',()=>{this.filter.page++;this.draw();},'chevron');
+  private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();});
+  private next=button('','supplies-next',()=>{this.filter.page++;this.draw();});
 
   dispose() {
     this.observer?.disconnect();
@@ -99,6 +100,8 @@ export class SceneConsumablesView {
       this.tabs.set(key,tab);
       tabs.append(tab);
     }
+    this.prev.replaceChildren(chevronIcon('left'));
+    this.next.replaceChildren(chevronIcon('right'));
     this.prev.setAttribute('aria-label','上一页');
     this.next.setAttribute('aria-label','下一页');
     this.page.setAttribute('aria-live','polite');
