@@ -1,3 +1,4 @@
+import {chevronIcon} from '../icons';
 import {formatDisplayNumber,missingReadingText} from '../logic';
 import {initialSupplyFilter,supplyPage,supplyRows,supplyTabs,units,
   type ConsumablesReport,type SupplyRow,type SupplyTab} from '../scene-consumables';
@@ -60,6 +61,8 @@ export class SceneConsumablesView {
   private observer?:ResizeObserver;
   private pageSize:3|6=6;
   private tabs=new Map<SupplyTab,HTMLButtonElement>();
+  private prev=button('','supplies-prev',()=>{this.filter.page--;this.draw();});
+  private next=button('','supplies-next',()=>{this.filter.page++;this.draw();});
 
   dispose() {
     this.observer?.disconnect();
@@ -98,7 +101,11 @@ export class SceneConsumablesView {
       this.tabs.set(key,tab);
       tabs.append(tab);
     }
-    this.toolbar.replaceChildren(tabs);
+    this.prev.replaceChildren(chevronIcon('left'));
+    this.next.replaceChildren(chevronIcon('right'));
+    this.prev.setAttribute('aria-label','上一页');
+    this.next.setAttribute('aria-label','下一页');
+    this.toolbar.replaceChildren(tabs,element('div','supplies-paging',this.prev,this.next));
     this.pager.setAttribute('aria-label','耗材页码');
     this.root=element('section','scene-section scene-supplies',
       element('div','scene-section-heading',element('h2','','耗材检测')),
@@ -121,6 +128,8 @@ export class SceneConsumablesView {
       tab.lastElementChild!.textContent=String(counts[key]);
     }
     this.filter.page=page;
+    this.prev.disabled=page===1;
+    this.next.disabled=page===pages;
     this.pager.hidden=pages<=1;
     const focusedIndex=this.pager.contains(document.activeElement)
       ? Number((document.activeElement as HTMLElement).dataset.supplyPage)
