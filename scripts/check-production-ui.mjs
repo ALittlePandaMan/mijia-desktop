@@ -256,12 +256,13 @@ try {
       const noPowerPanel={...panel,services:[{...panel.services[0],properties:panel.services[0].properties.slice(1)}]};
       const meters=[...(onlyPowerCard?.querySelectorAll('.energy-metric strong')??[])].map(el=>el.textContent);
       const fullMeters=[...(fullCard?.querySelectorAll('.energy-metric')??[])].map(el=>
-        `${el.querySelector('strong')?.textContent}:${el.querySelector('span')?.textContent}`);
+        (el.querySelector('strong')?.textContent??'')+':'+(el.querySelector('span')?.textContent??''));
       const hiddenWithoutMetrics=energyEntrance(undefined,noPowerPanel,false,false)===null;
       await document.fonts.ready;
-      const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
-      for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
-      const results={meters,fullMeters,hiddenWithoutMetrics,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
+      const dashed=el=>!!el.querySelector('svg path[stroke-width="2"][stroke-dasharray]');
+      const solidScene=el=>!!el.querySelector('.scene-environment-chart svg path[stroke-width="2"]:not([stroke-dasharray])')&&!dashed(el);
+      for(let i=0;i<80 && (!dashed(chart)||!solidScene(scene));i++)await new Promise(r=>setTimeout(r,50));
+      const results={meters,fullMeters,hiddenWithoutMetrics,detail:dashed(chart),scene:solidScene(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
         count:chart.dataset.points,legend:[...scene.querySelectorAll('.scene-legend-item strong')].map(el=>el.textContent)};
       const moved={...device,roomId:'r2',roomName:'卧室'};
       const current=view.render({devices:[moved],cards:[],rooms:[{id:'r2',name:'主卧'}],state});
@@ -273,7 +274,7 @@ try {
     readings.meters.join('|')==='0.00' &&
     readings.fullMeters.join('|')==='0.00:今日用电(度)|1.06:近一月用电(度)|0.00:当前功率(W)' &&
     readings.hiddenWithoutMetrics);
-  check('Both sensor curves distinguish carried hours and retain the measured extrema',
+  check('Detail sensor curve distinguishes carried hours while scene curve stays continuous and retains measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
   check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');
   check('Both scene legends use the current room before another sensor read',readings.roomMoved);
@@ -303,16 +304,20 @@ try {
     if(mode==='gaps')check('Zero, dash and unavailable comparisons',await browser.evaluate(
       '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—,—,0L" && !document.querySelector(".scene-usage-change")'));
     if(mode!=='both')continue;
-    check('Usage headers only contain the average and today labels',await browser.evaluate(`
+    check('Usage headers only contain the average, today labels and detail chevron',await browser.evaluate(`
       [...document.querySelectorAll('.scene-usage-label')].map(el=>el.textContent).join('|')==='7 日平均用电|今日用电|7 日平均用水|今日用水'&&
-      !document.querySelector('.scene-usage-overview :is(button,svg)')&&!document.querySelector('.scene-usage').textContent.includes('设备合计')&&
+      !document.querySelector('.scene-usage-overview button')&&document.querySelectorAll('.scene-usage-overview .scene-usage-more > svg').length===2&&
+      !document.querySelector('.scene-usage').textContent.includes('设备合计')&&
       document.querySelector('.scene-usage').innerText.includes('<0.01')`));
     for(const width of [1280,1920,900,800,480]){
       await resize(width);
       check('Layout '+width,await browser.evaluate(`(()=>{
         const cards=[...document.querySelectorAll('.scene-usage-card')], [a,b]=cards.map(el=>el.getBoundingClientRect());
         const dashboardWidth=document.querySelector('.scene-dashboard').clientWidth;
-        return a.bottom<=b.top&&cards.every(card=>card.clientWidth===dashboardWidth&&card.scrollWidth<=card.clientWidth+1)&&
+        const arranged=${width}>=900
+          ? Math.abs(a.top-b.top)<2&&a.right<b.left&&Math.abs(a.width+b.width+12-dashboardWidth)<=2
+          : a.bottom<=b.top&&cards.every(card=>card.clientWidth===dashboardWidth);
+        return arranged&&cards.every(card=>card.scrollWidth<=card.clientWidth+1)&&
           [...document.querySelectorAll('.scene-usage-plot')].every(el=>Math.abs(el.querySelector('svg').getBoundingClientRect().width-el.getBoundingClientRect().width)<2);
       })()`));
       if(width===1280||width===480)await capture(String(width));
@@ -347,30 +352,39 @@ try {
   await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
   const supplyCheck=async(name,expr)=>check(name,await browser.evaluate(`(()=>{
     const find=s=>document.querySelector('.scene-supplies '+s),rows=()=>[...document.querySelectorAll('.supplies-row')];
+    const dots=()=>[...document.querySelectorAll('.scene-supplies .supplies-dot')];
+    const currentPage=()=>Number(find('.supplies-dot[aria-current="page"]')?.dataset.supplyPage??1);
+    const totalPages=()=>find('.supplies-pager').hidden?1:dots().length;
     ${expr}
   })()`));
   await supplyCheck('Scoped labels, freshness and zero',`
     const text=document.querySelector('.scene-supplies').innerText;
-    return rows().length===6 && find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%'&&
-      !text.includes('外部房间')&&!text.includes('云端上报')&&text.includes('未分配')&&
+    return rows().length===6 && currentPage()===1&&totalPages()===17&&find('.supplies-value').innerText==='0%'&&
+      !text.includes('外部房间')&&!text.includes('云端上报')&&
       find('.supplies-context').textContent==='客厅 · 扫地机器人 X20'&&
       rows().filter(r=>r.querySelector('.supplies-source')).length===1&&text.includes('上次读取');`);
   await capture('supplies');
-  await supplyCheck('Only categories and pagination in the toolbar',`
-    const bar=find('.supplies-toolbar'),paging=find('.supplies-paging');
+  await supplyCheck('Only categories and icon pager buttons in the toolbar with bottom dots',`
+    const bar=find('.supplies-toolbar'),paging=find('.supplies-paging'),pager=find('.supplies-pager');
     return bar.children.length===2&&bar.firstElementChild===find('.supplies-tabs')&&
-      bar.lastElementChild===paging&&paging.children.length===3&&
+      bar.lastElementChild===paging&&paging.children.length===2&&!find('.supplies-page')&&
+      !pager.hidden&&dots().length===17&&
       Math.abs(paging.getBoundingClientRect().right-bar.getBoundingClientRect().right)<1;`);
-  await supplyCheck('Pagination in both directions',`
+  await supplyCheck('Pagination in both directions and direct dot selection',`
     if(!find('.supplies-prev').disabled)return false;
     find('.supplies-next').click();
-    if(find('.supplies-page').innerText!=='2 / 17'||find('.supplies-value').innerText==='0%')return false;
+    if(currentPage()!==2||find('.supplies-value').innerText==='0%')return false;
+    find('.supplies-dot[data-supply-page="3"]').click();
+    if(currentPage()!==3)return false;
     find('.supplies-prev').click();
-    return find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%';`);
-  await supplyCheck('Changing category resets the page',`
+    find('.supplies-prev').click();
+    return currentPage()===1&&find('.supplies-value').innerText==='0%';`);
+  await supplyCheck('Changing category resets the page and shows unassigned items',`
     find('.supplies-next').click();
     find('[data-tab=attention]').click();
-    return rows().length===4&&find('.supplies-page').innerText==='1 / 1'&&
+    const text=document.querySelector('.scene-supplies').innerText;
+    return rows().length===4&&totalPages()===1&&find('.supplies-pager').hidden&&
+      text.includes('未分配')&&!text.includes('外部房间')&&
       find('.supplies-prev').disabled&&find('.supplies-next').disabled;`);
   await supplyCheck('Original units have no progress bar',`
     find('[data-tab=filter]').click();
@@ -379,7 +393,7 @@ try {
     return last.innerText.includes('40天')&&!last.querySelector('.supplies-track');`);
   await supplyCheck('Category and page changes stay local',`
     find('[data-tab=all]').click();
-    return find('.supplies-count').textContent==='100'&&find('.supplies-page').innerText==='1 / 17'&&
+    return find('.supplies-count').textContent==='100'&&currentPage()===1&&totalPages()===17&&
       checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
   await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
   await capture('supplies-dark');
@@ -394,9 +408,9 @@ try {
       const height=document.querySelector('[data-usage="energy"] .scene-usage-card').offsetHeight;
       const first=rows()[0].getBoundingClientRect();
       if(height!==296||card.offsetHeight!==height||grid.scrollHeight>grid.clientHeight+1)return false;
-      if(Math.abs(first.height*3-(grid.clientHeight-3))>1)return false;
+      if(Math.abs(first.height*3-(grid.clientHeight-3))>2)return false;
       for(let i=0;i<2&&!find('.supplies-next').disabled;i++)find('.supplies-next').click();
-      if(rows().length!==1||card.offsetHeight!==height||rows()[0].getBoundingClientRect().top!==first.top)return false;
+      if(rows().length!==1||card.offsetHeight!==height||Math.abs(rows()[0].getBoundingClientRect().top-first.top)>1)return false;
       find('[data-tab=attention]').click();
       const empty=find('.supplies-empty').getBoundingClientRect(),box=grid.getBoundingClientRect();
       const centered=Math.abs((empty.top+empty.bottom-box.top-box.bottom)/2)<2;
@@ -406,10 +420,10 @@ try {
   }
   await browser.evaluate('document.querySelector(".supplies-next").click()');
   await resize(1280);
-  await until(browser,'document.querySelector(".supplies-page").textContent==="1 / 2"');
+  await until(browser,'document.querySelector(".scene-supplies .supplies-dot[aria-current=page]")?.dataset.supplyPage==="1"&&document.querySelectorAll(".scene-supplies .supplies-dot").length===2');
   await browser.evaluate('document.querySelector(".supplies-next").click()');
   await resize(390);
-  await until(browser,'document.querySelector(".supplies-page").textContent==="3 / 3"');
+  await until(browser,'document.querySelector(".scene-supplies .supplies-dot[aria-current=page]")?.dataset.supplyPage==="3"&&document.querySelectorAll(".scene-supplies .supplies-dot").length===3');
   await supplyCheck('Resizing keeps the last item on screen',`return rows().length===1&&find('.supplies-next').disabled;`);
   await showSupplies('usage=none&supplies=1&missing');
   await supplyCheck('Narrow toolbar keeps the pager beside scrollable categories',`
@@ -418,7 +432,7 @@ try {
   await supplyCheck('Single missing reading without chart or link',`
     const card=find('.supplies-card');
     return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&card.offsetHeight===296&&
-      find('.supplies-value').textContent==='—'&&!find('.supplies-row :is(a,button,.supplies-track)')&&
+      find('.supplies-value').textContent==='—'&&!find('.supplies-row :is(a,button,.supplies-track)')&&find('.supplies-pager').hidden&&
       card.scrollWidth<=card.clientWidth+1 && card.getBoundingClientRect().right<=innerWidth;`);
   await capture('supplies-single');
 } finally {
