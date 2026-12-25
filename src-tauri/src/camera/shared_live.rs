@@ -38,6 +38,7 @@ struct Mirror {
 struct Members {
     attached: usize,
     authenticated: Option<Event>,
+    owner: Option<Event>,
     mirrors: Vec<Weak<Mirror>>,
 }
 
@@ -48,6 +49,9 @@ pub(super) struct Stream {
     pub(super) poll: Arc<AtomicU64>,
     pub(super) started: Instant,
     members: Mutex<Members>,
+    pub(super) protected: AtomicBool,
+    // A handoff must never split publication of one frame to the two readers.
+    pub(super) delivery: Mutex<()>,
 }
 
 pub(super) struct Viewer {
@@ -66,6 +70,7 @@ impl Stream {
     pub(super) fn new(scope: Scope, stop: Arc<AtomicBool>, done: Arc<AtomicBool>, poll: Arc<AtomicU64>, started: Instant) -> (Arc<Self>, Viewer) {
         let stream = Arc::new(Self {
             scope, stop, done, poll, started,
+            protected: AtomicBool::new(false), delivery: Mutex::new(()),
             members: Mutex::new(Members { attached: 1, ..Members::default() }),
         });
         let owner = Viewer { stream: stream.clone(), mirror: None, attached: true };
@@ -94,6 +99,7 @@ impl Stream {
 
     pub(super) fn authenticated(&self, event: &Event) {
         let Ok(mut members) = self.members.lock() else { return };
+        members.owner = Some(event.clone());
         // A mirror owns no command sender, including when it attaches after authentication.
         let mut event = event.clone();
         if let Some(evidence) = event.evidence.as_mut() {
@@ -130,6 +136,12 @@ impl Stream {
 }
 
 impl Viewer {
+    pub(super) fn stream(&self) -> &Arc<Stream> { &self.stream }
+    pub(super) fn owner_notice(&self) -> Result<Event> {
+        let mut event = self.stream.members.lock().ok().and_then(|m| m.owner.clone()).ok_or_else(AppError::stale)?;
+        event.state = "live-owner";
+        Ok(event)
+    }
     pub(super) fn is_mirror(&self) -> bool { self.mirror.is_some() }
 
     pub(super) fn release(&mut self) -> bool {

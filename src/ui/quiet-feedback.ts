@@ -2,7 +2,7 @@
  * Keep this explicit: device readings, empty states, loading and confirmation
  * dialogs are content and must not disappear through a broad text selector. */
 const notifications=new Set([
- 'notice','account-error','bath-error','camera-browser-notice','camera-inline-message',
+ 'notice','bath-error','camera-browser-notice','camera-inline-message',
  'camera-recording-notice','category-private-notes','ceiling-error','dispenser-dnd-notice',
  'dispenser-history-error','dispenser-name-error','error-message',
  'fryer-error','home-operation-feedback','ir-remote-message',

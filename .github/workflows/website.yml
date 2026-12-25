@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'CHANGELOG.md'
       - '.github/workflows/website.yml'
       - 'scripts/export-showcase.mjs'
       - 'src/**'
@@ -59,7 +60,9 @@ jobs:
       run:
         working-directory: website
     env:
-      NEXT_PUBLIC_SITE_BASE_PATH: /mijia-desktop
+      NEXT_PUBLIC_SITE_BASE_PATH: ''
+      GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+      BING_SITE_VERIFICATION: ${{ vars.BING_SITE_VERIFICATION }}
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -89,17 +92,10 @@ jobs:
         run: node scripts/check-source.mjs
       - name: Package the custom-domain website
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          NEXT_PUBLIC_SITE_BASE_PATH: ''
         run: |
-          mv out "$RUNNER_TEMP/mijia-pages-out"
-          npm run build
-          npm run demo:check
-          node scripts/indexnow.mjs write-manifest out
           node scripts/indexnow.mjs plan out "$RUNNER_TEMP/indexnow-plan/plan.json"
           node scripts/package-vps-site.mjs "$RUNNER_TEMP/mijia-pages-out/vps-sync"
-          mv out "$RUNNER_TEMP/mijia-vps-out"
-          mv "$RUNNER_TEMP/mijia-pages-out" out
+          node scripts/pages-redirects.mjs "$RUNNER_TEMP/mijia-pages-out"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
@@ -109,7 +105,7 @@ jobs:
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          path: website/out
+          path: ${{ runner.temp }}/mijia-pages-out
 
   deploy:
     name: Publish GitHub Pages

@@ -1,5 +1,6 @@
 // Offline UI fixture: every IPC is mocked; device and assistant execution are denied.
 import '../src/style.css';import '../src/theme.css';import '../src/ui/app-font.css';
+import thermometer from '../website/public/devices/thermo.png?inline';
 import {PluginsController} from '../src/plugins';
 import toolManifest from '../plugins/example-tool/manifest.json';
 import demoManifest from '../plugins/example/manifest.json';
@@ -80,6 +81,14 @@ const hotplug=()=>{hidRevision++;watchReply?.(hidRevision);watchReply=undefined;
 const mockKey=(id:string,control:string)=>wled||gpu?id+':'+control:control==='battery'?id+':battery':control==='polling-rate'?id===keyboardId?'mock-keyboard':id:control;
 let route:{mode:string;address?:string;username?:string;hasPassword?:boolean}={mode:'system'};
 let routeFailure:string|undefined;
+const notice={scope:'mock',revision:0,settings:{enabled:false,background:false,private:false,rules:[]}};
+let noticeHome=0;
+const noticeHomes=Array.from({length:5},(_,h)=>({id:'h'+h,name:['11楼','9楼','办公室','公寓','工作室'][h],
+ devices:Array.from({length:11},(_,i)=>({id:'d'+h+'-'+i,name:i===0?'客厅温湿度计':i===1?'玄关门铃':'门窗传感器 '+i,
+ artwork:i===0?{model:'fixture.sensor',productIcon:thermometer}:i===1?{model:'fixture.camera.ring'}:{model:'fixture.magnet'},
+ roomId:i===0?'r1':i===10?'':i%2?'r2':'r4',room:i===0?'客厅':i===10?'未分配':i%2?'玄关':'书房',
+ signals:i===0?[{id:'temp',label:'温度',unit:'°C',range:[-30,60],low:null,high:null},{id:'battery',label:'低电量',unit:'%',range:[0,100],low:10,high:null}]:
+ [{id:'ring',label:i===1?'有人按响门铃':'门窗已打开',unit:'',range:null,low:null,high:null}]}))}));
 const invoke=async(command:string,args:any={})=>{
  const recorded=structuredClone(args);
  if(command==='save_network_settings'&&recorded.settings?.mode==='custom'){
@@ -88,6 +97,26 @@ const invoke=async(command:string,args:any={})=>{
  }
  calls.push({command,args:recorded});await new Promise(resolve=>setTimeout(resolve,delay));
  switch(command){
+  case'plugin:device-notifications|settings':return structuredClone(notice);
+  case'plugin:device-notifications|status':return 'connected';
+  case'plugin:device-notifications|catalog':{
+   if(args.account!==notice.scope)throw Error('stale');
+   const home=structuredClone(noticeHomes.find((_,i)=>args.homeId==='home-'+i));
+   if(!home)throw Error('unknown home');
+   if(home.id==='h2')home.devices=[{
+    id:'y2',name:'小白智能摄像机 云台版Y2',roomId:'r1',room:'宿舍',artwork:{model:'chuangmi.camera.046b02'},
+    signals:[
+     ['7.1.event','画面移动'],['7.2.event','检测到人形'],['8.1.alert','有人进入围栏'],
+     ['8.2.alert','有人离开围栏'],['8.3.alert','有人穿越围栏'],['8.4.alert','检测到越界']
+    ].map(([id,label])=>({id,label,unit:'',range:null,low:null,high:null}))
+   }];
+   if(home.id==='h4')home.devices=[];
+   home.devices.push({id:'lamp',name:'测试台灯',roomId:'r3',room:'书房',signals:[]});
+   return {homes:[home],incomplete:false};
+  }
+  case'plugin:device-notifications|save':
+   if(args.revision!==notice.revision||args.account!==notice.scope)throw Error('stale');
+   notice.revision++;notice.settings=structuredClone(args.preferences);return structuredClone(notice);
   case'plugin:event|listen':listeners.set(args.event,args.handler);return args.handler;
   case'plugin:event|unlisten':return null;
   case'session':return {loggedIn:!params.has('loggedOut'),region:'cn',userId:'mock-account'};
@@ -276,10 +305,11 @@ const invoke=async(command:string,args:any={})=>{
   }
   case'network_settings':
   case'save_network_settings':{
-   if(routeFailure){const kind=routeFailure;routeFailure=undefined;throw {kind};}
+   if(routeFailure&&routeFailure!=='notificationRoute'){const kind=routeFailure;routeFailure=undefined;throw {kind};}
    if(command==='network_settings')return structuredClone(route);
    const {mode,address,username,password,keepPassword}=args.settings;
    route=mode==='custom'?{mode,address,username,hasPassword:!!password||!!keepPassword}:{mode};
+   if(routeFailure==='notificationRoute'){routeFailure=undefined;throw {kind:'notificationRoute'};}
    return structuredClone(route);
   }
   case'application_settings':return structuredClone(storedData);
@@ -294,8 +324,9 @@ const invoke=async(command:string,args:any={})=>{
   case'mcp_connection_config':return JSON.stringify({mcpServers:{mijia:{url:`http://127.0.0.1:${storedData.settings.mcp.localPort}/mcp`,headers:{Authorization:'Bearer mock-only'}}}});
   case'mcp_rotate_key':return structuredClone(storedData);
   case'desktop_widget_grids':{
+   const activated=args.enabled===true&&displays.displays.some(d=>d.id===args.monitor&&!d.enabled);
    if(args.monitor){if(failSave){failSave=false;throw{message:'留白过大，已保留原设置'};}const screen=displays.displays.find(s=>s.id===args.monitor);if(screen)for(const key of ['enabled','padding','preset']as const)if(args[key]!==undefined)(screen as any)[key]=structuredClone(args[key]);}
-   return structuredClone(displays);
+   return {...structuredClone(displays),emptyEnabledMonitorId:activated?args.monitor:undefined};
   }
   default:throw Error('Mock denied unsupported command: '+command);
  }
@@ -310,8 +341,11 @@ controller.data={settings:{version:1,startupMonitor:false,startupHome:null,close
 const storedData=structuredClone(controller.data);
 const preferences:LocalPreferences={hideOffline:true,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{r1:['mock-device']}};
 const plugins=new PluginsController(()=>render());
-function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,homeName:'我的家',devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
+function render(){if(pluginApp)return;captureSettingsView(root,view);plugins.setView(view.category==='plugins'?'settings':undefined);root.replaceChildren(settingsPage({plugins,homeAvailable:!!controller.data?.scope,
+ notificationHomeId:'home-'+noticeHome,homeName:noticeHomes[noticeHome].name,
+ devices:[],preferences,loading:false,pending:false,view,changed:render,back(){},retry(){},change(){},artwork(){return document.createElement('span');},application:{card:(category,panel)=>controller.card(category,panel,homes,'mock-one')}}));restoreSettingsView(root,view);}
 (window as any).settingsFixture={calls,controller,view,displays,homes,render,get qrCount(){return qrCount;},get clipboard(){return clipboard;},failNextSave(){failSave=true;},failNextRoute(kind='storage'){routeFailure=kind;},setDelay(value:number){delay=value;},select(category:SettingsCategory){captureSettingsView(root,view);view.category=category;view.focusKey=`settings-nav-${category}`;render();},async setAuth(value:string){auth=value;await(controller as any).assistant.load();},loggedOut(value=true){storedData.scope=controller.data!.scope=value?null:'mock-account';render();}};
+(window as any).settingsFixture.switchHome=(index:number)=>{noticeHome=index;render();};
 if(params.get('theme')==='dark')document.documentElement.dataset.theme='dark';
 if(pluginApp){
  const {App}=await import('../src/main');

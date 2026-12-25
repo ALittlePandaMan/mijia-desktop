@@ -66,11 +66,13 @@ fn guards(panel: &DevicePanel) -> impl Iterator<Item = &Property> {
         s.properties.iter().filter(move |p| {
             s.name == "kettle" && matches!(p.name.as_str(), "fault" | "status")
                 || p.name == "remote-controllable"
+                || s.name == "physical-controls-locked"
+                    && matches!(p.name.as_str(), "current-physical-control-lock" | "physical-controls-locked")
         })
     })
 }
 
-// Only the zero-input stop action is a standalone desktop operation.
+// The zero-input stop action has a separate state guard.
 // The mek101 specification marks that action as assistant-only.
 pub(crate) fn cancellation(panel: &DevicePanel, siid: u32, aiid: u32) -> bool {
     let spec = panel.spec_type.as_deref().unwrap_or_default();
@@ -116,6 +118,7 @@ pub(crate) fn cancellation(panel: &DevicePanel, siid: u32, aiid: u32) -> bool {
 pub(crate) enum Operation {
     Set { siid: u32, piid: u32, turn_on: bool },
     Cancel,
+    Start,
 }
 
 // A reported power-off state permits exactly one transition on verified layouts.
@@ -211,10 +214,15 @@ fn allowed(panel: &DevicePanel, rows: &[Value], operation: Operation) -> bool {
         }
         match p.name.as_str() {
             "remote-controllable" if v == true => (),
+            "current-physical-control-lock" | "physical-controls-locked"
+                if p.format == "bool" && (v == false || matches!(operation, Operation::Cancel)) => (),
             "fault" if v == 0 || v == false => (),
             "status"
                 if p.value_list.as_ref().is_some_and(|list| {
                     list.iter().any(|o| {
+                        if matches!(operation, Operation::Start) {
+                            return o.value == *v && v == 1 && o.description.eq_ignore_ascii_case("standby");
+                        }
                         if matches!(operation, Operation::Cancel) {
                             return o.value == *v
                                 && v == 2
@@ -266,6 +274,9 @@ fn allowed(panel: &DevicePanel, rows: &[Value], operation: Operation) -> bool {
         || (seen.iter().any(|n| n.as_str() == "fault")
             && seen.iter().any(|n| n.as_str() == "status"))
 }
+
+mod program;
+pub(crate) use program::{can_start, preflight_start};
 
 pub(crate) async fn preflight(
     cloud: &Cloud,

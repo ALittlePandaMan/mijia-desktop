@@ -1,6 +1,109 @@
 use super::*;
 use crate::home_scenes as scenes;
 impl AppState {
+    async fn scene_inventory(
+        &self,
+        home_id: &str,
+        generation: u64,
+    ) -> Result<(Arc<Cloud>, Home, u64, Vec<Device>)> {
+        let (cloud, home, epoch) = self.scene_context(home_id, generation).await?;
+        let inner = self.inner.lock().await;
+        inner.check(home_id, generation)?;
+        Ok((cloud, home, epoch, inner.devices.clone()))
+    }
+
+    // The directory can change without a home switch, including a new owner or
+    // an individually shared device replacing an ordinary member.
+    async fn check_scene_inventory(
+        &self,
+        cloud: &Arc<Cloud>,
+        home: &Home,
+        generation: u64,
+        epoch: u64,
+        devices: &[Device],
+    ) -> Result<()> {
+        let inner = self.inner.lock().await;
+        inner.check(&home.id, generation)?;
+        if inner.epoch != epoch
+            || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud))
+            || !inner.homes.iter().any(|h| {
+                h.id == home.id
+                    && h.owner_id == home.owner_id
+                    && h.virtual_shared == home.virtual_shared
+                    && h.shared == home.shared
+            })
+            || !scenes::usage::same_inventory(devices, &inner.devices)
+        {
+            return Err(AppError::stale());
+        }
+        Ok(())
+    }
+    pub async fn home_scene_usage(
+        &self,
+        home_id: String,
+        generation: u64,
+    ) -> Result<scenes::usage::Report> {
+        let (cloud, home, epoch, devices) = self.scene_inventory(&home_id, generation).await?;
+        let current = || self.check_scene_inventory(&cloud, &home, generation, epoch, &devices);
+        let mut support = self.inner.lock().await.scene_meters.clone();
+        let result = Box::pin(scenes::usage::load_scoped(
+            &cloud,
+            &home,
+            generation,
+            &devices,
+            &self.specs,
+            &mut support,
+            current,
+        ))
+        .await;
+        current().await?;
+        if result.is_ok() {
+            let mut inner = self.inner.lock().await;
+            inner.check(&home_id, generation)?;
+            if inner.epoch != epoch || !scenes::usage::same_inventory(&devices, &inner.devices) {
+                return Err(AppError::stale());
+            }
+            inner.scene_meters.remember(support);
+        }
+        self.handle(&cloud, result).await
+    }
+    pub async fn home_scene_consumables(
+        &self,
+        home_id: String,
+        generation: u64,
+    ) -> Result<scenes::consumables::Report> {
+        let (cloud, home, epoch, devices) = self.scene_inventory(&home_id, generation).await?;
+        let current = || self.check_scene_inventory(&cloud, &home, generation, epoch, &devices);
+        let panels = {
+            let inner = self.inner.lock().await;
+            devices
+                .iter()
+                .filter(|d| scenes::usage::eligible(d))
+                .filter_map(|d| {
+                    let panel = inner
+                        .panels
+                        .get(&d.did)
+                        .filter(|p| panel_context_matches(d, p))?;
+                    Some((
+                        d.did.clone(),
+                        (panel.clone(), inner.panel_updated_at.get(&d.did).copied()),
+                    ))
+                })
+                .collect()
+        };
+        let result = Box::pin(scenes::consumables::load(
+            &cloud,
+            &home,
+            generation,
+            &devices,
+            &self.specs,
+            &panels,
+            current,
+        ))
+        .await;
+        current().await?;
+        self.handle(&cloud, result).await
+    }
     pub async fn home_scenes(&self, home_id: String, generation: u64) -> Result<scenes::Report> {
         let (cloud, home, epoch) = self.scene_context(&home_id, generation).await?;
         let rows = self

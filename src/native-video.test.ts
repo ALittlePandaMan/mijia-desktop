@@ -38,7 +38,7 @@ function present(){
  for(const callback of frames)callback(0,{width:640,height:360,presentedFrames:1} as VideoFrameCallbackMetadata);
 }
 const frame=(byte:number)=>Uint8Array.of(byte).buffer;
-const decoder={feed:mock.feed,play:async()=>{},pause:()=>{}};
+const decoder={setPresentationHidden:vi.fn(),feed:mock.feed,play:async()=>{},pause:()=>{}};
 const tasks=async()=>{await vi.dynamicImportSettled();await Promise.resolve();};
 function pendingPlay(){
  let reject!:(issue:unknown)=>void;
@@ -49,6 +49,7 @@ function pendingPlay(){
 beforeEach(async()=>{
  vi.useFakeTimers();mock.frames.clear();
  mock.open.mockReset().mockImplementation(async source=>{mock.views.set(source,decoder);return decoder;});
+ decoder.setPresentationHidden.mockClear();
  mock.feed.mockReset().mockResolvedValue(undefined);
  mock.createSystem.mockReset().mockReturnValue(mock.system);
  await loadVideoEngine();
@@ -214,6 +215,10 @@ describe('live video first-frame fallback',()=>{
    player.setPresentationHidden(false);
    await vi.advanceTimersByTimeAsync(SYSTEM_FIRST_FRAME_MS);await tasks();
    expect(mock.open).toHaveBeenCalledOnce();
+   player.setPresentationHidden(true);
+   expect(decoder.setPresentationHidden).toHaveBeenLastCalledWith(true);
+   player.setPresentationHidden(false);
+   expect(decoder.setPresentationHidden).toHaveBeenLastCalledWith(false);
   }finally{player.destroy();}
  });
  it('starts the software deadline after capacity wait and ignores the dropped GOP tail',async()=>{

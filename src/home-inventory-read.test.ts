@@ -40,6 +40,8 @@ describe('home inventory retry', () => {
 
   it.each([
     { kind: 'authExpired', message: 'expired', retryable: true },
+    { kind: 'rateLimited', message: '429', retryable: true, retryAfterSeconds: 90 },
+    { kind: 'clientWithdrawn', message: 'rejected', retryable: true },
     { kind: 'permissionDenied', message: 'denied', retryable: false },
     { kind: 'staleContext', message: 'obsolete', retryable: false },
   ])('returns $kind without retrying', async failure => {

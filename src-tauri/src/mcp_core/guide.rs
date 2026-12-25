@@ -76,7 +76,7 @@ pub fn skill_index(skill:Option<&str>)->Result<Value>{
 }
 fn rows(topic: &str, tool: Option<&str>) -> Result<Vec<Value>> {
     if topic == "assistant" && tool.is_none(){
-        let mut rows=vec![json!({"id":"device-collaboration","version":revision(),"resourceUri":assistant_skill_uri(),"summary":"首次或版本变化时读取Skill；通过已选家庭委托自然语言任务。","text":"首次或版本变化时读取device-collaboration Skill；下列分页正文与打包资源同源。"})];
+        let mut rows=vec![json!({"id":"device-collaboration","version":revision(),"resourceUri":assistant_skill_uri(),"summary":"按需查阅智能家居指南。","text":"智能家居指南与内置 Skill 同源。"})];
         let chars:Vec<char>=assistant_skill().chars().collect();
         rows.extend(chars.chunks(350).enumerate().map(|(part,chars)|json!({"part":part,"text":chars.iter().collect::<String>()})));
         return Ok(rows);
@@ -193,7 +193,7 @@ pub fn resources() -> Vec<Resource> {
             .with_mime_type("text/plain")
             .with_description(format!("{} 参数、约束和示例", tool.name))
         }))
-        .chain(std::iter::once(Resource::new(assistant_skill_uri(),"device-collaboration-skill").with_mime_type("text/markdown").with_description("智能家居Skill；读取一次，版本变化后刷新。")))
+        .chain(std::iter::once(Resource::new(assistant_skill_uri(),"device-collaboration-skill").with_mime_type("text/markdown").with_description("智能家居指南，按需查阅。")))
         .chain(std::iter::once(Resource::new("mijia://assistant/v1/recovery","recovery-verification").with_mime_type("application/json").with_description("原版回退分支证据及验证状态；非执行授权。")))
         .collect()
 }

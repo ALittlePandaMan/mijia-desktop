@@ -165,6 +165,10 @@ impl PrivacyGate {
     }
 }
 
+fn unknown_privacy() -> AppError {
+    super::at_stage(AppError::new("cameraPrivacyUnknown", "无法确认摄像机隐私状态，请稍后重试。", true), CameraStage::Power)
+}
+
 fn blocked() -> AppError {
     AppError::new("cameraOff", "摄像机休眠中", false)
 }
@@ -285,6 +289,18 @@ pub(crate) async fn inspect(
     read_only: bool,
     online: bool,
 ) -> Result<Reading> {
+    inspect_for_playback(cloud, panel, read_only, online, PlaybackIntent::default()).await
+}
+
+const CAMERA_4G_SPEC: &str = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-093ac1:1:0000D070";
+
+pub(crate) async fn inspect_for_playback(
+    cloud: &Cloud,
+    panel: &DevicePanel,
+    read_only: bool,
+    online: bool,
+    intent: PlaybackIntent,
+) -> Result<Reading> {
     let mut view = snapshot(panel, read_only, online);
     // The specification may contain cached data, which cannot authorize an opening.
     view.awake = None;
@@ -293,17 +309,39 @@ pub(crate) async fn inspect(
     let mut retried = false;
     if online {
         let signals = bindings(panel);
+        let strict = matches!(panel.model.as_str(), "chuangmi.camera.v6" | "madv.cateye.mi3iot" | "isa.camera.isc5");
+        // A write-only switch, a doorbell operating state or an LED does not grant playback.
+        if signals.is_empty() && strict {
+            return Err(unknown_privacy());
+        }
+        let has_privacy_switch = signals.iter().any(|s| s.property.name != "on");
         if !signals.is_empty() {
             privacy = PrivacyState::Allowed;
         }
         for signal in signals {
             let property = signal.property;
+            // A failed whole-camera power read is not an instruction to wake the device.
+            // This exception never covers privacy switches, passive previews or writes.
+            let unavailable_power = |error: &AppError| {
+                // A user opening details can retry the read. Only a manual play
+                // can proceed with Unknown, enforced separately by allow_playback.
+                intent.single_wake && panel.unsupported_reason.is_none()
+                    && matches!((panel.model.as_str(), panel.spec_type.as_deref()),
+                        ("xiaomi.camera.093ac1", Some(CAMERA_4G_SPEC)) |
+                        ("isa.camera.isc5", Some("urn:miot-spec-v2:device:camera:0000A01C:isa-isc5:1")))
+                    && property.name == "on" && (property.siid, property.piid) == (2, 1)
+                    && matches!(error.kind.as_str(), "deviceError" | "cloud")
+                    && error.cloud_business_code == Some(-704002000)
+            };
             let value = if property.format == "bool"
                 && property.access.iter().any(|access| access == "read")
                 && property.unsupported_reason.is_none()
             {
                 match read_signal(cloud, panel, property).await {
-                    Err(error) if !retried && read_timed_out(&error) => {
+                    Err(error) if !retried && (read_timed_out(&error) || unavailable_power(&error)) => {
+                        if unavailable_power(&error) {
+                            prior = Some(error.clone());
+                        }
                         // One fresh read per inspection, never a write, wake or cached value.
                         retried = true;
                         tokio::time::timeout(
@@ -326,8 +364,12 @@ pub(crate) async fn inspect(
                         break;
                     }
                 }
-                Err(error) if is_unknown_read(&error) => {
+                Err(error) if is_unknown_read(&error) || unavailable_power(&error) => {
                     privacy = PrivacyState::Unknown;
+                    if strict || property.name != "on"
+                        || (panel.model == "xiaomi.camera.093ac1" && !has_privacy_switch && intent.manual) {
+                        return Err(unknown_privacy());
+                    }
                     prior.get_or_insert(error);
                 }
                 Err(error) => return Err(error),
@@ -408,6 +450,99 @@ mod tests {
                 ],"actions":[]
             }]
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn write_only_switch_led_and_work_status_never_authorize_live_video() {
+        for model in ["chuangmi.camera.v6", "madv.cateye.mi3iot"] {
+            let mut p = panel();
+            p.model = model.into();
+            let props = &mut p.services[0].properties;
+            props[0].access = vec!["write".into()];
+            props[1].name = if model.ends_with("v6") { "indicator-light" } else { "status" }.into();
+            props[1].value = Some(json!(true));
+            props[1].code = Some(0);
+            let cloud = fixture_cloud(|_,_| panic!("unrelated property read"));
+            let result = inspect_for_playback(&cloud,&p,false,true,PlaybackIntent{manual:true,single_wake:true}).await;
+            assert_eq!(result.err().unwrap().kind,"cameraPrivacyUnknown");
+        }
+    }
+
+    #[tokio::test]
+    async fn isc5_never_uses_a_cached_switch_or_opens_on_a_failed_retry() {
+        for (direct, success) in [(false,true),(true,false),(true,true)] {
+            let mut p=panel();
+            p.model="isa.camera.isc5".into();
+            p.spec_type=Some("urn:miot-spec-v2:device:camera:0000A01C:isa-isc5:1".into());
+            p.services[0].properties[0].value=Some(json!(true));
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen=calls.clone();
+            let cloud=fixture_cloud(move |path,data| {
+                assert_eq!(path,"/miotspec/prop/get");
+                let id=data.unwrap()["params"][0]["piid"].as_u64().unwrap();
+                let code=if id==1 && (seen.fetch_add(1,Ordering::Relaxed)==0 || !success) {-704002000} else {0};
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":id,"code":code,"value":id==1}]))
+            });
+            let result=inspect_for_playback(&cloud,&p,false,true,PlaybackIntent{manual:direct,single_wake:direct}).await;
+            assert_eq!(result.is_ok(),direct && success);
+            assert_eq!(calls.load(Ordering::Relaxed),if direct {2} else {1});
+        }
+    }
+
+    #[tokio::test]
+    async fn a_4g_detail_open_needs_a_confirmed_read_after_the_retry() {
+        for succeeds in [false, true] {
+            let mut device = panel();
+            device.model = "xiaomi.camera.093ac1".into();
+            device.spec_type = Some(CAMERA_4G_SPEC.to_owned());
+            let tried = AtomicBool::new(false);
+            let cloud = fixture_cloud(move |path, data| {
+                assert_eq!(path, "/miotspec/prop/get");
+                let piid = data.unwrap()["params"][0]["piid"].as_u64().unwrap();
+                let code = if piid == 1 && (!tried.swap(true, Ordering::Relaxed) || !succeeds) {
+                    -704002000
+                } else { 0 };
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":piid,"code":code,"value":piid==1}]))
+            });
+            let intent = PlaybackIntent { manual: false, single_wake: true };
+            let reading = inspect_for_playback(&cloud, &device, false, true, intent).await.unwrap();
+            assert_eq!(reading.prior.unwrap().cloud_business_code, Some(-704002000));
+            assert_eq!(allow_playback(reading.privacy, None, intent).is_ok(), succeeds);
+            assert_eq!(reading.snapshot.awake, succeeds.then_some(true));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_4g_manual_open_rechecks_power_only_and_respects_privacy() {
+        for (direct, matching, locked) in [(false,true,false),(true,false,false),(true,true,false),(true,true,true)] {
+            let mut device = panel();
+            device.model = "xiaomi.camera.093ac1".into();
+            device.spec_type = matching.then(|| CAMERA_4G_SPEC.to_owned());
+            let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = tries.clone();
+            let cloud = fixture_cloud(move |path, data| {
+                assert_eq!(path, "/miotspec/prop/get");
+                if data.unwrap()["params"][0]["piid"] == 2 {
+                    return Ok(json!([{"did":"fixture-device","siid":2,"piid":2,"code":0,"value":locked}]));
+                }
+                seen.fetch_add(1, Ordering::Relaxed);
+                Ok(json!([{"did":"fixture-device","siid":2,"piid":1,"code":-704002000}]))
+            });
+            let intent = PlaybackIntent { manual: true, single_wake: direct };
+            let result = inspect_for_playback(&cloud, &device, false, true, intent).await;
+            if !direct || !matching {
+                assert_eq!(result.err().unwrap().cloud_business_code, Some(-704002000));
+                assert_eq!(tries.load(Ordering::Relaxed), 1);
+                continue;
+            }
+            let reading = result.unwrap();
+            assert_eq!(tries.load(Ordering::Relaxed), 2);
+            assert_eq!(reading.snapshot.awake, None);
+            assert_eq!(reading.prior.as_ref().unwrap().cloud_business_code, Some(-704002000));
+            assert_eq!(reading.privacy, if locked {PrivacyState::Blocked} else {PrivacyState::Unknown});
+            assert_eq!(allow_playback(reading.privacy, reading.prior.as_ref(), intent).is_ok(), !locked);
+            assert!(allow_playback(reading.privacy, reading.prior.as_ref(), PlaybackIntent::default()).is_err());
+        }
     }
 
     #[tokio::test]

@@ -365,7 +365,7 @@ impl HomeCardRepository {
                         }
                         plans.push(plan);
                     }
-                    Err(error) if error.kind == "authExpired" => return Err(error),
+                    Err(error) if error.kind == "authExpired" || crate::cloud_backoff::limited(&error) => return Err(error),
                     Err(_) => {}
                 }
             }
@@ -920,7 +920,11 @@ fn compile_panel(
     let Some(urn) = panel.spec_type.as_deref() else {
         return Ok(None);
     };
-    if device.model=="njcuk.enstor.ap01" || urn_name(urn)==Some("kettle") { return Ok(None); }
+    if matches!(device.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p") || urn_name(urn)==Some("kettle") { return Ok(None); }
+    if device.model==crate::switch_mode::GIOT {
+        if device.model != panel.model || device.did != panel.did {return Ok(None);}
+        return Ok(relay_shortcut(device,panel,urn));
+    }
     if crate::capabilities::climate_partner(&device.model,Some(urn)) {
         if device.model!=panel.model || device.did!=panel.did || panel.route_did.is_some()
             || device.split_route.is_some() || device.spec_type.as_deref().is_some_and(|v| v!=urn) {
@@ -1111,7 +1115,18 @@ fn relay_shortcut(device: &Device, panel: &DevicePanel, urn: &str) -> Option<Car
         return None;
     }
     let mut modes = service.properties.iter().filter(|p| p.name == "mode");
-    let (operations, dependencies) = if let Some(mode) = modes.next() {
+    let (operations, dependencies) = if device.model==crate::switch_mode::GIOT {
+        // Each operation has one matcher. All four must pass, including both flex indicators.
+        let mut ops=vec![];
+        let mut deps=vec![];
+        for field in crate::switch_mode::giot_fields(panel)? {
+            let matcher=json!({"siid":field.siid,"piid":field.piid,
+                "value":if field.siid==2 {json!("Ordinary")}else{json!(false)}});
+            ops.push(json!({"enable_status":[matcher.clone()]}));
+            deps.push(Dependency{matcher,property:field.clone()});
+        }
+        (ops,deps)
+    } else if let Some(mode) = modes.next() {
         let wired = "Wired And Wireless";
         if modes.next().is_some()
             || mode.siid != service.siid
@@ -1158,7 +1173,7 @@ async fn read_plans(cloud: &Cloud, home: &str, plans: &[CardPlan]) -> Result<Val
     let compatible = plans.iter().flat_map(compatible_plan_reads).collect();
     match cloud.read_card_preflight(home, params, compatible).await {
         Ok(rows) => Ok(plan_values(&seen, &rows)),
-        Err(error) if error.kind == "authExpired" => Err(error),
+        Err(error) if error.kind == "authExpired" || crate::cloud_backoff::limited(&error) => Err(error),
         Err(_) => Ok(Values::new()),
     }
 }
@@ -1259,6 +1274,9 @@ fn matcher_matches(plan: &CardPlan, matcher: &Value, values: &Values) -> Option<
         return Some(false);
     };
     let actual = values.get(&key(&plan.device, &dependency.property))?;
+    if plan.device.model==crate::switch_mode::GIOT {
+        return Some(if dependency.property.siid==2 { *actual==0 } else { *actual==false });
+    }
     let desired = &matcher["value"];
     let actual = semantic_value(&dependency.property, actual);
     let desired_text = desired
@@ -1486,6 +1504,48 @@ mod tests {
         assert_eq!(plan.target.siid, 3);
         assert_eq!(key(&plan.device, &plan.primary), ("parent".into(), 3, 1));
         assert_eq!(plan.card_type, 1);
+    }
+    #[test]
+    fn giot_requires_all_live_ordinary_guards_and_the_breaker_is_read_only() {
+        for (model,raw) in [
+            ("giot.switch.v6oodm",include_str!("fixtures/giot.switch.v6oodm.json")),
+            ("fiser.valve.bhq2p",include_str!("fixtures/fiser.valve.bhq2p.json")),
+        ] {
+            let spec:Value=serde_json::from_str(raw).unwrap();
+            let mut d=device("switch");
+            d.model=model.into();
+            d.spec_type=spec["type"].as_str().map(str::to_owned);
+            let mut panel=parse_panel(&d,&spec).unwrap();
+            let plan=compile_panel(&config(),&d,&panel).unwrap();
+            if model.starts_with("fiser") {
+                assert!(plan.is_none());
+                assert!(!crate::capabilities::property_write_allowed(&panel,2,1));
+                assert!(!crate::capabilities::action_write_allowed(&panel,2,1));
+                continue;
+            }
+            let plan=plan.unwrap();
+            let mut values=Values::from([(key(&d,&plan.primary),json!(false))]);
+            for dep in &plan.dependencies {
+                assert!(!describe(&plan,&values).enabled);
+                values.insert(key(&d,&dep.property),if dep.property.siid==2 {json!(0)} else {json!(false)});
+            }
+            assert!(describe(&plan,&values).enabled);
+            for p in panel.services.iter_mut().flat_map(|s|&mut s.properties) {
+                p.value=values.get(&key(&d,p)).cloned();
+                p.code=Some(0);
+            }
+            crate::switch_mode::validate(&panel,2).unwrap();
+            for dep in &plan.dependencies {
+                let mut bad=values.clone();
+                bad.insert(key(&d,&dep.property),if dep.property.siid==2 {json!(1)} else {json!(true)});
+                assert!(!describe(&plan,&bad).enabled);
+                let mut latest=panel.clone();
+                let p=latest.services.iter_mut().flat_map(|s|&mut s.properties)
+                    .find(|p|(p.siid,p.piid)==(dep.property.siid,dep.property.piid)).unwrap();
+                p.code=Some(-1);
+                assert!(crate::switch_mode::validate(&latest,2).is_err());
+            }
+        }
     }
     #[test]
     fn public_group3_light_spec_compiles_standard_power_without_rpc_mapping() {

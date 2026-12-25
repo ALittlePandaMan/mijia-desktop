@@ -1,22 +1,12 @@
 {
   "productName": "mijia-desktop",
   "bundle": {
-    "targets": [
-      "deb",
-      "rpm"
-    ],
+    "targets": ["deb", "rpm"],
     "createUpdaterArtifacts": false,
-    "resources": {
-      "media-decoder/": null
-    },
+    "resources": { "media-decoder/": null },
     "linux": {
-      "deb": {
-        "section": "utils",
-        "desktopTemplate": "linux/mijia-desktop.desktop"
-      },
-      "rpm": {
-        "desktopTemplate": "linux/mijia-desktop.desktop"
-      }
+      "deb": { "section": "utils", "desktopTemplate": "linux/mijia-desktop.desktop" },
+      "rpm": { "desktopTemplate": "linux/mijia-desktop.desktop" }
     }
   }
 }

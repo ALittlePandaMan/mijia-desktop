@@ -93,7 +93,7 @@ pub(crate) async fn preview_device_feedback(
         (device, cached, context)
     };
     // Only peek at local metadata, including when a live panel needs URN provenance.
-    let spec = state.specs.feedback_spec(&device).await;
+    let spec = state.specs.cached_instance(&device).await;
     let panel = cached.or_else(|| {
         spec.as_deref()
             .and_then(|s| spec::parse_panel(&device, s).ok())

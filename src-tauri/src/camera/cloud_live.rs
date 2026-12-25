@@ -642,6 +642,7 @@ async fn stream(client: &impl hls::Source, url: &Url, viewer: Viewer<'_>) -> Res
                 evidence: Some(diagnostics.clone()),
                 ..Event::state("media")
             };
+            let _delivery = viewer.shared.map(|s| s.delivery.lock());
             if let Some(shared) = viewer.shared {
                 shared.video(&event);
             }

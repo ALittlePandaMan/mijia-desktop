@@ -354,7 +354,36 @@ impl Track {
         self.duration() * 1000 / self.scale as u64
     }
 }
+const SEGMENT_MS: u64 = 30 * 60 * 1000;
+const SEGMENT_BYTES: u64 = 3500 * 1024 * 1024;
+const SEGMENT_SAMPLES: usize = 240_000;
+
+struct LiveSegments {
+    base: PathBuf,
+    index: u64,
+}
+
+// A neighbouring file created while recording must never be overwritten.
+#[cfg(windows)]
+fn publish_segment(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileW(wide(from).as_ptr(), wide(to).as_ptr())
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn publish_segment(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
 pub struct Recorder {
+    live: Option<LiveSegments>,
     file: File,
     path: PathBuf,
     final_path: PathBuf,
@@ -392,6 +421,7 @@ impl Recorder {
         file.write_all(&[&1u32.to_be_bytes()[..], b"mdat", &0u64.to_be_bytes()].concat())
             .map_err(|_| err("mediaSaveFailed", "录像写入失败。"))?;
         Ok(Self {
+            live: None,
             file,
             path,
             final_path,
@@ -432,9 +462,59 @@ impl Recorder {
             self.selected_end.unwrap_or(end).min(end),
         )
     }
+    pub fn continuous(&mut self) {
+        self.live = Some(LiveSegments {
+            base: self.final_path.clone(),
+            index: 1,
+        });
+    }
+
+    fn rotate(&mut self, time: u64) -> Result<()> {
+        let (Some(live), Some(first)) = (&self.live, self.video.samples.first()) else {
+            return Ok(());
+        };
+        if time.saturating_sub(first.time) < SEGMENT_MS
+            && self.bytes < SEGMENT_BYTES
+            && self.video.samples.len() + self.audio.samples.len() < SEGMENT_SAMPLES
+        {
+            return Ok(());
+        }
+        let mut name = live.base.file_stem().unwrap_or_default().to_owned();
+        let index = live.index + 1;
+        name.push(format!("-{index:03}.mp4"));
+        let path = live.base.with_file_name(name);
+        if path.try_exists().unwrap_or(true)
+            || path.with_extension("mov").try_exists().unwrap_or(true)
+        {
+            return Err(err("mediaSaveFailed", "录像文件名已存在，已停止分段录像。"));
+        }
+        let mut next = Self::new(&path, self.width.into(), self.height.into())?;
+        next.seed_parameters(&self.parameters);
+        next.live = Some(LiveSegments {
+            base: live.base.clone(),
+            index,
+        });
+        // Runs only on the bounded recorder writer. No end-of-recording event
+        // is emitted until the user stops or the writer fails.
+        let previous = std::mem::replace(self, next);
+        previous.finish()?;
+        Ok(())
+    }
+
     pub fn push(&mut self, format: FrameFormat, time: u64, payload: &[u8]) -> Result<()> {
-        if self.bytes > 4 * 1024 * 1024 * 1024 || self.video.samples.len() > 20 * 60 * 60 {
-            return Err(err("recordingLimit", "单次录像已达到一小时或 4GB 限制。"));
+        if self.live.is_none()
+            && (self.bytes > 4 * 1024 * 1024 * 1024 || self.video.samples.len() > 20 * 60 * 60)
+        {
+            return Err(err("recordingLimit", "回放片段已达到单文件限制。"));
+        }
+        if self.live.is_some()
+            && (self.video.samples.len() + self.audio.samples.len() >= SEGMENT_SAMPLES + 40_000
+                || self.bytes.saturating_add(payload.len() as u64) >= 4 * 1024 * 1024 * 1024)
+        {
+            return Err(err(
+                "recordingLimit",
+                "视频流长时间缺少关键帧，无法继续分段。",
+            ));
         }
         if let FrameFormat::Video(codec) = format {
             let previous = self.parameters.clone();
@@ -468,6 +548,9 @@ impl Recorder {
                     "recordingCodecChanged",
                     "视频编码发生变化，录像已结束。",
                 ));
+            }
+            if key {
+                self.rotate(time)?;
             }
             self.video.codec = codec;
             let mut data = Vec::new();
@@ -568,7 +651,13 @@ impl Recorder {
         }
         self.file
             .sync_all()
-            .and_then(|_| std::fs::rename(&self.path, &self.final_path))
+            .and_then(|_| {
+                if self.live.is_some() {
+                    publish_segment(&self.path, &self.final_path)
+                } else {
+                    std::fs::rename(&self.path, &self.final_path)
+                }
+            })
             .map_err(|_| err("mediaSaveFailed", "无法完成录像文件保存。"))?;
         self.finished = true;
         Ok(self.final_path.clone())
@@ -832,6 +921,48 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
     }
+    #[test]
+    fn live_recording_crosses_an_hour_on_original_keyframes_and_protects_previous_files() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let base = dir.join("camera.mp4");
+        let mut r = Recorder::new(&base, 640, 360).unwrap();
+        r.continuous();
+        let video = FrameFormat::Video(4);
+        let key = [0, 0, 1, 0x65, 0x7e];
+        r.push(
+            video,
+            0,
+            &[
+                0, 0, 1, 0x67, 0x42, 0, 0x1e, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2,
+            ],
+        )
+        .unwrap();
+        r.push(video, SEGMENT_MS, &[0, 0, 1, 0x41, 0x45]).unwrap();
+        assert!(!base.exists());
+        r.push(video, SEGMENT_MS + 50, &key).unwrap();
+        assert!(std::fs::read(&base)
+            .unwrap()
+            .windows(2)
+            .any(|w| w == [0x41, 0x45]));
+        r.push(video, 2 * SEGMENT_MS + 100, &key).unwrap();
+        let existing = dir.join("camera-004.mp4");
+        std::fs::write(&existing, b"original").unwrap();
+        r.bytes = SEGMENT_BYTES;
+        assert!(r.push(video, 2 * SEGMENT_MS + 150, &key).is_err());
+        assert_eq!(r.finish().unwrap(), dir.join("camera-003.mp4"));
+        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+        for name in ["camera-002.mp4", "camera-003.mp4"] {
+            let data = std::fs::read(dir.join(name)).unwrap();
+            for atom in [b"moov", b"avcC", b"stss"] {
+                assert!(data.windows(4).any(|v| v == atom));
+            }
+            assert!(data.windows(2).any(|v| v == [0x65, 0x7e]));
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn empty_recording_keeps_existing_destination_and_cleans_staging() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

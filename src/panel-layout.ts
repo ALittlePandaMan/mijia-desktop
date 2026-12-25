@@ -78,6 +78,9 @@ export function climateBindings(panel: DevicePanel | undefined, capabilities = p
   };
   return {
     on,
+    heater: panel.model==='xiaomi.airc.h09r00'&&/^urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h09r00:[1-4]$/.test(panel.specType??'')
+      &&on.siid===2&&on.piid===1&&bound('air-conditioner.mode',['enum'])?.valueList?.some(c=>c.value===5&&c.description==='Heat')
+      ?panel.services.find(s=>s.siid===2&&s.name==='air-conditioner')?.properties.find(p=>p.siid===2&&p.piid===9&&p.name==='heater'&&p.format==='bool'&&p.access.includes('read')&&p.access.includes('write')):undefined,
     target: bound('air-conditioner.target-temperature', ['range', 'enum'], 'celsius'),
     mode: bound('air-conditioner.mode', ['enum']),
     fan: ['fan-control','air-conditioner'].flatMap(service => speedNames.map(name =>

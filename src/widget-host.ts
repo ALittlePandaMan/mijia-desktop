@@ -1,12 +1,14 @@
+import './ui/input-modality';
+import {ContactPress,guardContact,tip,watchContact} from './ui/touch-input';
 import {observeFeedback} from './feedback-camera';
 import './ui/widget-base.css';
 import './theme.css';
 import './ui/home-card-motion.css';
 import './ui/widget.css';
 import {invoke} from '@tauri-apps/api/core';
-import {backgroundWork,ResourceRevisions,setVisualWorkPaused,type ResourceState} from './background-work';
+import {backgroundWork,setVisualWorkPaused,type ResourceState} from './background-work';
 import {listenResourceState} from './resource-events';
-import {HostFrames} from './host-frames';
+import {HostFrames,HostVisibility} from './host-frames';
 import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
@@ -22,7 +24,7 @@ import type {DisplayIntent} from './local-display-intent';
 import {updateHomeShortcut} from './ui/home-shortcut';
 import {element,button} from './ui/dom';
 import {CardPress} from './ui/card-press';
-import {cardResizeTiming} from './ui/card-size-motion';
+import {cancelCardMotion,captureCardHeader,cardResizeTiming,measureCardMotion,pauseCardMotion} from './ui/card-size-motion';
 import {cardSize} from './card-size';
 import {cardSizeMenu,cardMenuKeys,showLargeCardChoice} from './ui/card-size-menu';
 import {applyCardMetrics,cancelCardMetrics} from './ui/card-metrics';
@@ -31,7 +33,7 @@ import {PropertyOperations} from './property-operations';
 import {CardControlSession} from './card-control-session';
 import {SwitchGroupSession} from './switch-group-session';
 import type {UiSubmission,UiReadbackFailure} from './ui-control-events';
-import {updateCardControls,cancelCardControls} from './ui/card-controls';
+import {updateCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate} from './ui/card-controls';
 import type {HomeCardIntent} from './types';
 
 const root=document.querySelector<HTMLElement>('#app')!,hostLabel=getCurrentWindow().label;
@@ -40,7 +42,7 @@ const hintsLayer=element('div','widget-grid-hints');hintsLayer.setAttribute('ari
 let previewColorKey='';let hintKey='';const hintNodes=new Map<string,HTMLElement>();
 type WidgetHover={widgetId:string|null;controlId:number|null};
 let hover:WidgetHover={widgetId:null,controlId:null},nextControlId=0;
-const resourceRevisions=new ResourceRevisions();let resource:ResourceState={version:1,revision:0,visible:true,refreshMs:30000};
+const resource=new HostVisibility();
 let viewportTimer:ReturnType<typeof setTimeout>|undefined,viewportBusy=false,viewportKey='';
 let viewportDirty=false;
 const syncViewport=()=>{
@@ -55,6 +57,12 @@ const syncViewport=()=>{
  },70);
 };
 const lifetime=new AbortController(),signal=lifetime.signal;
+const systemTheme=matchMedia('(prefers-color-scheme: dark)');
+systemTheme.addEventListener('change',event=>{
+ const theme=event.matches?'dark':'light';
+ document.documentElement.dataset.theme=theme;
+ document.documentElement.style.colorScheme=theme;
+},{signal});
 window.addEventListener('resize',syncViewport,{signal});
 const report=(error:unknown)=>{root.setAttribute('aria-description',(error as {message?:string})?.message??'操作暂不可用');};
 const closeMenu=()=>{if(!menu)return;menu.remove();menu=undefined;void desktopWidgets.menu(null).catch(()=>{});};
@@ -65,7 +73,11 @@ class LiveCard {
   if(phase==='started'&&this.kind===kind&&sequence!==undefined&&sequence===this.sequence)return;
   if(sequence!==undefined)this.sequence=sequence;
   if(phase==='started'){
-   if(kind==='move'&&this.resizeAnimation){const at=this.resizeAnimation.currentTime;this.resizeAnimation.pause();this.resizeAnimation.currentTime=at;this.resizeFrozen=true;}
+   if(kind==='move'&&this.resizeAnimation){
+    const at=this.resizeAnimation.currentTime;this.resizeAnimation.pause();this.resizeAnimation.currentTime=at;
+    if(this.card)pauseCardMotion(this.card);
+    this.resizeFrozen=true;
+   }
    this.kind=kind;if(!this.drag.active)this.drag.native(phase,kind);
   }else{
    const prior=this.kind??kind;this.kind=undefined;
@@ -73,6 +85,7 @@ class LiveCard {
    // Move-only frames use the native hit target and need no DOM measurement.
    if(this.regionBusy)this.invalidateRegions();
   }
+  if(!this.shown){this.drag.reduceMotion();this.needsRender=true;return;}
   this.syncCamera();
   this.syncHover();
   if(this.card){this.templateControls.setActive(this.shown&&this.interactive&&!this.view?.error&&cardSize(this.view?.geometry.size)==='large'&&!this.gesturing);updateCardControls(this.card,this.templateControls.presentation,(id,value)=>this.templateControls.write(id,value),this.interactive&&!this.gesturing&&!this.view?.error,this.view?.status);}
@@ -80,7 +93,7 @@ class LiveCard {
  get gesturing(){return this.kind!==undefined||this.preview;}
  get geometry(){return this.view?.geometry;}
  readbackFailure(event:UiReadbackFailure){const view=this.view;if(view?.homeId!==event.homeId||!view.device||!event.dids.includes(view.device.did))return;for(const field of event.fields){this.templateControls.rejectNative(field.id,field.sequence);this.switchGroup.rejectNative(field.id,field.sequence);if(`${view.card?.binding.siid}:${view.card?.binding.piid}`===field.id)this.operations.rejectNative(view.device.did,field.sequence);}}
- submission(event:UiSubmission):void{const view=this.view;if(!view?.device||view.homeId!==event.homeId||!event.dids.includes(view.device.did))return;this.templateControls.reflect(event.controlIds,event.value,event.sequence);if(view.card?.group)this.switchGroup.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);else if(view.card?.binding.siid===event.siid&&view.card.binding.piid===event.piid)this.operations.reflect(view.device.did,event.value===true||event.value===1?'on':'off',cardReportedIntent(view.card),event.sequence);}
+ submission(event:UiSubmission):void{const view=this.view;if(!view?.device||view.homeId!==event.homeId||!event.dids.includes(view.device.did))return;this.templateControls.reflect(event.controlIds,event.value,event.sequence,event);if(view.card?.group)this.switchGroup.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);else if(view.card?.binding.siid===event.siid&&view.card.binding.piid===event.piid)this.operations.reflect(view.device.did,event.value===true||event.value===1?'on':'off',cardReportedIntent(view.card),event.sequence);}
  private preview=false;
  private sequence=-1;private kind?:'move';private x=0;private y=0;
  private surface=element('div','widget-surface');
@@ -92,7 +105,32 @@ class LiveCard {
  private shown=true;private regionFrame=0;private regionKey='';private regionRetry:ReturnType<typeof setTimeout>|undefined;private regionAttempts=0;
  private dead=false;private regionBusy=false;private regionDirty=false;private regionEpoch=0;private z?:number;private contentScale?:number;
  private baseWidth=240;private width=0;private height=0;private size?:string;private resizeAnimation?:Animation;private resizeFrozen=false;
- setShown(shown:boolean):void{if(shown===this.shown)return;this.shown=shown;this.switchGroup?.setActive(shown);this.templateControls?.setActive(shown&&this.interactive);setVisualWorkPaused(this.root,!shown);this.camera?.setSuspended(!shown);if(shown)this.render();else{this.syncHover();this.reduceMotion();}}
+ private needsRender=false;
+ setShown(shown:boolean):void{
+  if(shown===this.shown)return;
+  this.shown=shown;
+  this.switchGroup.setActive(shown);
+  if(!shown){
+   this.templateControls.setActive(false);
+   this.camera?.setSuspended(true);
+   this.syncHover();
+   this.reduceMotion();
+   if(this.regionFrame){cancelAnimationFrame(this.regionFrame);this.regionFrame=0;}
+   setVisualWorkPaused(this.root,true);
+   return;
+  }
+  // Apply hidden updates once, before a camera can resume using stale access.
+  if(this.needsRender){
+   this.render();
+   if(this.card){settleCardTemplate(this.card);cancelCardMotion(this.card);}
+  }else{
+   this.templateControls.setActive(this.interactive&&!this.view?.error&&cardSize(this.view?.geometry.size)==='large'&&!this.gesturing);
+   this.camera?.setSuspended(false);
+   this.syncHover();
+  }
+  setVisualWorkPaused(this.root,false);
+  if(this.regionDirty||!this.regionKey)this.scheduleRegions();
+ }
  private press=new CardPress();private drag:WidgetDrag;private operations:PropertyOperations;private templateControls:CardControlSession;
  private switchGroup:SwitchGroupSession;
  constructor(readonly id:string){
@@ -116,8 +154,10 @@ class LiveCard {
   if(next.gesture)this.gesture('started',next.gesture.kind,next.gesture.sequence);
   else if(next.gesture===null&&this.kind)this.gesture('ended');
   const dimensionsChanged=oldWidth!==next.width||oldHeight!==next.height,sizeChanged=this.size!==size;
-  const animate=dimensionsChanged&&!!this.card&&!next.preview&&this.kind!=='move'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate=this.shown&&dimensionsChanged&&!!this.card&&!next.preview&&this.kind!=='move'&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
   const from=animate?(this.resizeAnimation?this.root.getBoundingClientRect():{x:this.x,y:this.y,width:oldWidth,height:oldHeight}):undefined;
+  const header=animate&&this.card?captureCardHeader(this.card):undefined;
+  if(this.card&&(dimensionsChanged||sizeChanged||this.resizeFrozen))cancelCardMotion(this.card);
   if(this.resizeFrozen){this.resizeFrozen=false;this.resizeAnimation?.cancel();this.resizeAnimation=undefined;this.invalidateRegions();}
   if(this.x!==next.x||this.y!==next.y||this.z===undefined){
    this.x=next.x;this.y=next.y;this.root.style.translate=`${next.x}px ${next.y}px`;
@@ -128,26 +168,30 @@ class LiveCard {
   if(dimensionsChanged){
    this.width=next.width;this.height=next.height;this.resizeAnimation?.cancel();this.resizeAnimation=undefined;
    Object.assign(this.root.style,{width:`${next.width}px`,height:`${next.height}px`});
-   if(from){
-    const animation=this.root.animate([
-     {translate:`${from.x}px ${from.y}px`,width:`${from.width}px`,height:`${from.height}px`},
-     {translate:`${next.x}px ${next.y}px`,width:`${next.width}px`,height:`${next.height}px`}
-    ],cardResizeTiming);
-    this.resizeAnimation=animation;
-    const regions=()=>{if(this.resizeAnimation!==animation||animation.playState!=='running')return;this.scheduleRegions();requestAnimationFrame(regions);};requestAnimationFrame(regions);
-    void animation.finished.then(()=>{if(this.resizeAnimation===animation){this.resizeAnimation=undefined;this.invalidateRegions();}}).catch(()=>{});
-   }
   }
   const baseWidth=next.baseWidth??next.view.geometry.width,metricsChanged=baseWidth!==this.baseWidth||sizeChanged||dimensionsChanged;
   this.size=size;this.baseWidth=baseWidth;
-  if(this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,!next.preview&&(dimensionsChanged||sizeChanged));}
+  if(this.card&&sizeChanged&&animate&&size==='large'&&next.view.device&&!monitorEligible(next.view.device)){
+   expectCardTemplate(this.card);
+  }
+  if(!this.shown&&(metricsChanged||scaleChanged))this.needsRender=true;
+  if(this.shown&&this.card&&(metricsChanged||scaleChanged)){if(sizeChanged)this.card.dataset.cardSize=size;this.applyMetrics(this.card,size,animate);}
+  if(header&&this.card)measureCardMotion(this.card,header)?.();
+  if(from){
+   const animation=this.root.animate([
+    {translate:`${from.x}px ${from.y}px`,width:`${from.width}px`,height:`${from.height}px`},
+    {translate:`${next.x}px ${next.y}px`,width:`${next.width}px`,height:`${next.height}px`}
+   ],cardResizeTiming);
+   this.resizeAnimation=animation;
+   void animation.finished.then(()=>{if(this.resizeAnimation===animation){this.resizeAnimation=undefined;this.invalidateRegions();}}).catch(()=>{});
+  }
   if(dimensionsChanged)this.root.classList.toggle('widget-compact',next.height<48);
   const interactiveChanged=this.interactive!==next.interactive;
   if(interactiveChanged||!this.view){this.interactive=next.interactive;this.root.classList.toggle('widget-mirror',!next.interactive);this.root.inert=!next.interactive;this.invalidateRegions();}
   else if(metricsChanged||scaleChanged)this.scheduleRegions();
   if(this.view&&next.view.revision<=this.view.revision&&!interactiveChanged){
    this.view={...this.view,geometry:next.view.geometry};
-   this.syncCamera();this.syncHover();return;
+   if(this.shown){this.syncCamera();this.syncHover();}return;
   }
   if(next.view.device&&next.view.pending&&externalIntentSupersedes(`${hostLabel}:${this.id}`,next.view.origin,next.view.pending,this.operations.get(next.view.device.did)?.target))this.operations.cancel(next.view.device.did,false);
   const previous=this.view?.status;
@@ -160,17 +204,23 @@ class LiveCard {
   if(next.view.presentationStale)this.templateControls.unavailable();
   else if(next.view.presentation||size==='large')this.templateControls.accept(next.view.presentation??undefined);
   if(next.view.controlIntent)this.templateControls.receive(next.view.controlIntent);if(next.view.groupIntent){this.switchGroup.accept(next.view.groupIntent.card,false);this.switchGroup.receive(next.view.groupIntent);}this.render();
+  if(this.shown&&this.card&&(!sizeChanged||next.view.presentationStale||error))settleCardTemplate(this.card);
  }
  private scheduleRegions(){
-  if(this.dead||!this.shown||!this.interactive)return;
+  if(this.dead||!this.interactive)return;
   this.regionDirty=true;
+  if(!this.shown)return;
   if(this.regionFrame||this.regionBusy)return;
-  this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
+  this.regionFrame=requestAnimationFrame(()=>{this.regionFrame=0;if(this.regionBusy)return;this.regionDirty=false;if(!this.card||!this.shown||!this.interactive||this.dead)return;
    const box=this.card.getBoundingClientRect();if(!box.width||!box.height)return;
+   // Reuse this frame for animation and state changes. While IPC is busy, only
+   // queue the latest geometry; always send a final sample on completion.
+   if(this.resizeAnimation?.playState==='running')this.scheduleRegions();
    const regions:WidgetInputRegion[]=[{kind:'body',x:0,y:0,width:box.width,height:box.height}];
    for(const node of this.card.querySelectorAll<HTMLElement>('.device-shortcut,.card-control:not(:has(.device-shortcut))')){
+    if(node.closest('[hidden]'))continue;
     const style=getComputedStyle(node);
-    if(node.closest('[hidden]')||style.visibility==='hidden'||style.pointerEvents==='none')continue;
+    if(style.visibility==='hidden'||style.pointerEvents==='none')continue;
     const r=node.getBoundingClientRect(),x=Math.max(0,r.x-box.x),y=Math.max(0,r.y-box.y);
     const width=Math.min(r.width,box.width-x),height=Math.min(r.height,box.height-y);
     if(width<=0||height<=0)continue;
@@ -178,7 +228,13 @@ class LiveCard {
      ?Number(node.dataset.widgetControlId??=String(++nextControlId)):undefined;
     regions.push({kind:node.matches('.device-shortcut')?'shortcut':'control',x,y,width,height,controlId});
    }
-   const presentation=this.root.getBoundingClientRect();const key=JSON.stringify([regions,presentation.x,presentation.y,presentation.width,presentation.height]);if(key===this.regionKey)return;
+   const presentation=this.root.getBoundingClientRect();
+   // Deduplicate at physical-pixel precision during motion only. The last
+   // sample and all payloads retain the measured, unrounded CSS coordinates.
+   const edge=this.resizeAnimation?(n:number)=>Math.round(n*devicePixelRatio):(n:number)=>n;
+   const key=JSON.stringify([edge(presentation.left),edge(presentation.top),edge(presentation.right),edge(presentation.bottom),
+    regions.map(r=>[r.kind,r.controlId,edge(r.x),edge(r.y),edge(r.x+r.width),edge(r.y+r.height)])]);
+   if(key===this.regionKey)return;
    const epoch=this.regionEpoch;
    this.regionBusy=true;
    void desktopWidgets.regions(this.id,box.width,box.height,regions,{x:presentation.x,y:presentation.y,width:presentation.width,height:presentation.height}).then(()=>{
@@ -219,7 +275,11 @@ class LiveCard {
   this.camera.setSuspended(!this.shown);
  }
  private render():void{
-  if(!this.shown)return;
+  if(this.dead)return;
+  this.needsRender=!this.shown;
+  // A drag can enter a still-idle monitor before its visibility event.
+  // Paint the mirror without waking previews, controls or hit testing.
+  if(!this.shown&&!this.gesturing)return;
   const peripheral=this.view?.peripheral;
   if(peripheral&&this.view){
    const size=cardSize(this.view.geometry.size);
@@ -278,32 +338,71 @@ function apply(next:HostFrame){
  if(next.reset){const keep=new Set(next.cards.map(c=>c.view.id));for(const[id,card]of cards)if(!keep.has(id)){card.dispose();cards.delete(id);}}
  for(const id of next.removed){cards.get(id)?.dispose();cards.delete(id);}
  if(next.reset&&!next.cards.length)closeMenu();
- for(const card of next.cards){let live=cards.get(card.view.id);if(!live){live=new LiveCard(card.view.id);cards.set(card.view.id,live);}live.setShown(!!card.gesture||!!card.preview||(resource.visible&&(resource.visibleCards?.includes(card.view.id)??true)));live.update(card);if(next.reset)live.invalidateRegions();}
+ for(const card of next.cards){let live=cards.get(card.view.id);if(!live){live=new LiveCard(card.view.id);cards.set(card.view.id,live);}live.setShown(resource.shown(card.view.id,!!card.gesture||!!card.preview));live.update(card);if(next.reset)live.invalidateRegions();}
 }
-function accept(next:HostFrame){if(disposed||!queue.push(next)||frame)return;frame=requestAnimationFrame(()=>{frame=0;const pending=queue.drain();if(pending)apply(pending);});}
-function acceptResources(state:ResourceState){if(disposed||!resourceRevisions.accept(state))return;resource=state;backgroundWork.setPaused(!state.visible);const visible=state.visibleCards&&new Set(state.visibleCards);for(const[id,card]of cards)card.setShown(card.gesturing||(state.visible&&(!visible||visible.has(id))));}
+function flushFrame(){
+ frame=0;
+ const pending=queue.drain();
+ if(pending)apply(pending);
+}
+function accept(next:HostFrame){
+ if(disposed||!queue.push(next)||frame)return;
+ frame=requestAnimationFrame(flushFrame);
+}
+function acceptResources(state:ResourceState){
+ if(disposed)return;
+ // A covered WebView can defer rAF. Consume queued changes under the old
+ // visibility before enabling a preview or starting a resize transition.
+ if(!resource.accept(state,()=>{
+  if(frame&&state.visible){cancelAnimationFrame(frame);flushFrame();}
+ }))return;
+ backgroundWork.setPaused(!state.visible);
+ for(const[id,card]of cards)card.setShown(resource.shown(id,card.gesturing));
+}
 function placeMenu(x:number,y:number){
  if(!menu)return;const rect=menu.getBoundingClientRect();menu.style.left=`${Math.max(4,Math.min(x,innerWidth-rect.width-4))}px`;menu.style.top=`${Math.max(4,Math.min(y,innerHeight-rect.height-4))}px`;
  const box=menu.getBoundingClientRect();void desktopWidgets.menu({x:box.x,y:box.y,width:box.width,height:box.height}).catch(report);
 }
+// Only WebView contacts are handled here. Native placement retains priority.
+root.addEventListener('pointerdown',down=>{
+ if(!tip(down)||menu)return;
+ const target=down.target as Element,placement=target.closest<HTMLElement>('.widget-placement');
+ if(!placement||placement.inert||target.closest('.device-shortcut,.card-control,.widget-menu,.camera-card-button'))return;
+ const press=new ContactPress(down),life=new AbortController(),scope={signal:life.signal};
+ const suppress=guardContact(placement,down);
+ const stop=watchContact(placement,down,()=>finish());
+ const finish=(up?:PointerEvent)=>{
+  stop();life.abort();
+  const action=up?press.release(up):'cancel';
+  suppress(action!=='tap');
+  if(action==='hold'&&up)openWidgetMenu(placement,up.clientX,up.clientY);
+ };
+ placement.addEventListener('pointermove',e=>{if(e.pointerId===down.pointerId)press.move(e);},scope);
+ for(const name of ['pointerup','pointercancel','lostpointercapture'] as const)
+  placement.addEventListener(name,e=>{if(e.pointerId===down.pointerId)finish(name==='pointerup'?e:undefined);},scope);
+},{signal});
 root.addEventListener('contextmenu',event=>{
  const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement||placement.inert)return;
- event.preventDefault();closeMenu();const id=placement.dataset.widgetId!,live=cards.get(id);if(!live||live.gesturing)return;
+ event.preventDefault();openWidgetMenu(placement,event.clientX,event.clientY);
+},{signal});
+function openWidgetMenu(placement:HTMLElement,x:number,y:number){
+ if(!placement.isConnected||placement.inert)return;
+ closeMenu();const id=placement.dataset.widgetId!,live=cards.get(id);if(!live||live.gesturing)return;
  const frame=live.geometry;if(!frame)return;
  const choices=cardSizeMenu(cardSize(frame.size),size=>{
   if(size===cardSize(frame.size)){closeMenu();return;}
   const active=menu;if(!active)return;const enabled=[...active.querySelectorAll<HTMLButtonElement>('button')].filter(b=>!b.disabled);enabled.forEach(b=>b.disabled=true);
-  void desktopWidgets.resize(id,size).then(()=>{if(menu===active)closeMenu();}).catch(error=>{if(menu!==active)return;report(error);active.querySelector('[role=alert]')?.remove();const message=element('small','settings-error',(error as {message?:string})?.message??'卡片尺寸未能保存');message.setAttribute('role','alert');active.append(message);enabled.forEach(b=>b.disabled=false);placeMenu(event.clientX,event.clientY);});
+  void desktopWidgets.resize(id,size).then(()=>{if(menu===active)closeMenu();}).catch(error=>{if(menu!==active)return;report(error);active.querySelector('[role=alert]')?.remove();const message=element('small','settings-error',(error as {message?:string})?.message??'卡片尺寸未能保存');message.setAttribute('role','alert');active.append(message);enabled.forEach(b=>b.disabled=false);placeMenu(x,y);});
  },size=>widgetSizeAvailable(frame,size,[...cards.values()].filter(c=>c!==live).flatMap(c=>c.geometry?[c.geometry]:[])));
  const remove=button('取消固定','account-menu-item widget-unpin-menu-item',()=>{closeMenu();void desktopWidgets.unpin(id).catch(report);});remove.setAttribute('role','menuitem');
  menu=element('div','widget-menu device-context-menu',choices,remove);menu.setAttribute('role','menu');menu.setAttribute('aria-label','设备选项');
- menu.addEventListener('pointerdown',e=>e.stopPropagation());menu.addEventListener('click',e=>e.stopPropagation());cardMenuKeys(menu,closeMenu);root.append(menu);placeMenu(event.clientX,event.clientY);menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({preventScroll:true});
+ menu.addEventListener('pointerdown',e=>e.stopPropagation());menu.addEventListener('click',e=>e.stopPropagation());cardMenuKeys(menu,closeMenu);root.append(menu);placeMenu(x,y);menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({preventScroll:true});
  const active=menu;
  if(cardSize(frame.size)!=='large')void desktopWidgets.largeAvailable(id).then(available=>{
   if(menu!==active||cards.get(id)!==live||live.geometry?.size!==frame.size)return;
-  showLargeCardChoice(active,available);placeMenu(event.clientX,event.clientY);
+  showLargeCardChoice(active,available);placeMenu(x,y);
  }).catch(()=>{});
-},{signal});
+}
 root.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){const placement=(event.target as Element).closest<HTMLElement>('.widget-placement');if(!placement)return;event.preventDefault();const box=placement.getBoundingClientRect();placement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:box.x+box.width/2,clientY:box.y+box.height/2}));}},{signal});
 document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target as Node))closeMenu();},{capture:true,signal});
 const motion=matchMedia('(prefers-reduced-motion: reduce)'),motionChanged=()=>{if(motion.matches)for(const card of cards.values())card.reduceMotion();syncViewport();};motion.addEventListener('change',motionChanged,{signal});

@@ -16,7 +16,7 @@ import {productHeader} from './product-header';
 import {switchPolicy} from '../switch-mode';
 import {renderLightColor} from './light-color';
 import {lightColorTab,lightTint,rgbValue,type LightColorTab} from '../light-color';
-import {fanLightPower,lightChannelBindings,lightPowerWithoutReading} from '../light-bindings';
+import {absoluteBrightness,fanLightPower,lightChannelBindings,lightPowerWithoutReading} from '../light-bindings';
 import {hasMeter,detailEnergySelection} from '../energy';
 import {energyEntrance} from './energy-page';
 import type {ControlNode,StatusProps} from './controls';
@@ -99,7 +99,7 @@ function renderLightChannel(this:DevicePresenterHost,view:HTMLElement,device:Dev
     tint();
     const disabledReason=off?'设备开启后可调节。':undefined;
     if(brightness){
-      const card=this.control({name:'Slider',props:{property:brightness,label:'亮度',unit:'%',theme:'brightness',brightnessTone:rgb?'rgb':'white',disabledReason}},device);
+      const card=this.control({name:'Slider',props:{property:brightness,absoluteInput:absoluteBrightness(this.panel,brightness),label:'亮度',unit:'%',theme:'brightness',brightnessTone:rgb?'rgb':'white',disabledReason}},device);
       if(rgb){card.classList.add('yeelight-brightness');const input=card.querySelector('input');input?.addEventListener('input',()=>tint(brightness,Number(input.value)));}
       view.append(card);
     }
@@ -124,7 +124,7 @@ function appendMeter(host: DevicePresenterHost, view: HTMLElement, device: Devic
 
 export function renderAirConditionerPage(this: DevicePresenterHost, device: Device): HTMLElement {
     const core=climateBindings(this.panel,undefined,device.controlServiceId);
-    const {on,mode,target,fan,indoor,horizontal,vertical}=core??{};
+    const {on,mode,target,fan,indoor,horizontal,vertical,heater}=core??{};
     const state = booleanValue(on);
     const locked = state !== true;
     const value = numericValue(target);
@@ -154,6 +154,7 @@ export function renderAirConditionerPage(this: DevicePresenterHost, device: Devi
         { name: 'Selector', props: { property: target, label: '目标温度', locked } }),
       mode && airConditionerChoices(mode, 'mode', locked),
       fan && airConditionerFanControl(fan, locked),
+      heater && { name:'Power', props:{property:heater,label:'辅热',compact:true,locked:locked||!isReadableValue(mode)||mode.value!==5} },
       horizontal && fanSwingControl(horizontal, 'horizontal', locked),
       vertical && fanSwingControl(vertical, 'vertical', locked),
     ];

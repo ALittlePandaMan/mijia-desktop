@@ -1,11 +1,11 @@
 .settings-page .settings-action{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:7px 14px;border:1px solid var(--settings-border);border-radius:8px;background:var(--settings-card-bg);color:var(--settings-text);font-size:13px;line-height:20px;font-weight:500;text-align:center;white-space:nowrap}
 .settings-page .settings-action>.icon{flex:none;width:15px;height:15px}
-.settings-page .settings-action:hover:not(:disabled){background:var(--settings-hover);border-color:var(--settings-muted)}
+.settings-page .settings-action:hover:where(:not([data-direct-input] *)):not(:disabled){background:var(--settings-hover);border-color:var(--settings-muted)}
 .settings-page .settings-action:disabled{color:var(--settings-muted)}
 .settings-page .settings-action.ui-panel-primary {
  border-color:transparent;background:var(--settings-control);color:var(--on-color,#fff);
 }
-.settings-page .settings-action.ui-panel-primary:hover:not(:disabled) {
+.settings-page .settings-action.ui-panel-primary:hover:where(:not([data-direct-input] *)):not(:disabled) {
  border-color:transparent;background:var(--settings-control-hover);color:var(--on-color,#fff);
 }
 .ui-checkbox {

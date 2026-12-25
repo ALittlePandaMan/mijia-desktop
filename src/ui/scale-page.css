@@ -69,7 +69,7 @@ html[data-theme=dark] .page-scale {
   color: inherit;
   text-align: start;
 }
-.scale-member-strip.dropdown-select:is(:hover, :focus, .is-open) { background: transparent; }
+.scale-member-strip.dropdown-select:is(:hover:where(:not([data-direct-input] *)), :focus, .is-open) { background: transparent; }
 .scale-member-portrait { position: relative; flex: none; width: clamp(32px, 9.5cqw, 66px); aspect-ratio: 1; }
 .scale-avatar { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; border: 1px solid #fff; }
 .scale-member-badge {
@@ -139,7 +139,7 @@ html[data-theme=dark] .page-scale {
 .scale-entry-icon { width: clamp(27px, 10cqw, 58px); color: #fff; background: var(--scale-accent); }
 .scale-entry-icon .icon { width: 57%; height: 57%; }
 .scale-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3cqw; margin-block: 3cqw; }
-.scale-entry:hover:not(:disabled) { background: var(--surface-hover, #f6fbfb); }
+.scale-entry:hover:where(:not([data-direct-input] *)):not(:disabled) { background: var(--surface-hover, #f6fbfb); }
 .scale-entry:only-child { grid-column: 1 / -1; }
 .scale-metric { --ui-card-bg:transparent; --ui-card-radius:0; --ui-card-ink:currentColor; display:flex; flex-direction:column-reverse; justify-content:flex-end; gap:4px; min-width:0; }
 .scale-metric .reading-summary-label { color:var(--scale-muted); }
@@ -155,7 +155,7 @@ html[data-theme=dark] .page-scale {
   font-size:var(--device-label-size);
   font-weight:400;
 }
-.scale-body-summary .scale-report-open:hover:not(:disabled) { filter:brightness(.95); }
+.scale-body-summary .scale-report-open:hover:where(:not([data-direct-input] *)):not(:disabled) { filter:brightness(.95); }
 
 html:not([data-theme=dark]) .page-scale:is(.scale-view-history, .scale-view-records, .scale-view-pending) {
   --scale-muted: #777;
@@ -265,7 +265,7 @@ html:not([data-theme=dark]) .page-scale:is(.scale-view-history, .scale-view-reco
   font-size: clamp(14px, 3.8cqw, 19px);
   text-align: start;
 }
-.scale-claim-member:hover { background: var(--surface-hover, #f5f5f5); }
+.scale-claim-member:hover:where(:not([data-direct-input] *)) { background: var(--surface-hover, #f5f5f5); }
 .scale-claim-member .scale-avatar { flex: none; width: 34px; height: 34px; }
 .scale-claim-name { min-width: 0; overflow-wrap: anywhere; }
 .scale-claim-dialog .scale-dialog-cancel { flex: none; width: 100%; border-radius: 999px; font-size: 15px; font-weight: 500; }

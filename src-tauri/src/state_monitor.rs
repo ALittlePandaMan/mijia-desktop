@@ -146,21 +146,27 @@ impl AppState {
     pub async fn monitor_command(
         &self,
         target: crate::monitor::actions::Target,
-        operation: crate::monitor::actions::Operation,
+        operation: crate::monitor::actions::WallOperation,
         destination: Option<std::path::PathBuf>,
     ) -> Result<crate::camera::media_control::Reply> {
         let (cloud, device) = self
             .monitor_device(&target)
             .await?;
+        use crate::monitor::actions::{Operation,WallOperation};
         if matches!(
             operation,
-            crate::monitor::actions::Operation::Talk { enabled: true }
+            WallOperation::Media(Operation::Talk { enabled: true })
         ) && (device.shared_read_only
             || !crate::camera::media_control::device_features(&device).talk)
         {
             return Err(AppError::invalid("此设备不提供可写的对讲权限。"));
         }
-        let (stream, session) = self.monitors.route(&target)?;
+        let (stream, session) = if matches!(operation,WallOperation::Step(_)) {
+            if !device.online || device.shared_read_only || !crate::camera::media_control::device_features(&device).ptz {
+                return Err(AppError::new("permissionDenied","当前摄像机无法转动。",false));
+            }
+            self.monitors.live_step_route(&target)?
+        } else {self.monitors.route(&target)?};
         let recording = destination.map(|path| crate::camera::media_control::RecordSettings {
             path,
             home: target.home_id.clone(),
@@ -169,7 +175,7 @@ impl AppState {
             exports: self.camera_exports.clone(),
         });
         let quality = match &operation {
-            crate::monitor::actions::Operation::Quality { quality } => Some(quality.clone()),
+            WallOperation::Media(Operation::Quality { quality }) => Some(quality.clone()),
             _ => None,
         };
         let reply = stream

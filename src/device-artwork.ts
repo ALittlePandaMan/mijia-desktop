@@ -1,5 +1,6 @@
 import type {Device} from './types';
 
+export type DeviceArtwork = Pick<Device,'model'|'specType'|'icon'|'customIcon'|'productIcon'>;
 export interface DeviceArtworkSource {url:string;source:'device-custom'|'device-list'|'product-config'}
 
 function usableArtwork(url:string|null|undefined):url is string {

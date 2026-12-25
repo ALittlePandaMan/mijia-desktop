@@ -4,8 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
- countWindowsDownloads, fetchPublicReleases, latestReleasePage, project, releasesEndpoint,
- releasesPage, repository, repositoryStars, windowsRelease,
+ countDownloads, fetchPublicReleases, latestReleasePage, project, releasesEndpoint,
+ releasesPage, repository, repositoryStars, desktopRelease,
 } from '../app/windows-release.ts';
 const files=[];
 function walk(dir){for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const name=path.join(dir,entry.name);if(entry.isDirectory())walk(name);else files.push(name);}}
@@ -87,8 +87,23 @@ const demoUrl = homepage + 'demo/';
 const enPage = fs.readFileSync('out/en/index.html', 'utf8');
 const demoPage = fs.readFileSync('out/demo/index.html', 'utf8');
 const sitemap = fs.readFileSync('out/sitemap.xml', 'utf8');
-assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1].trim()), [homepage, enUrl, demoUrl]);
-assert.equal([...sitemap.matchAll(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/g)].length, 3, 'Every sitemap entry has an ISO lastmod date');
+const guides = ['download','guide','widgets','camera','faq','changelog','mcp'];
+const expected = [homepage, enUrl, demoUrl, ...guides.flatMap(slug=>[homepage+slug+'/', enUrl+slug+'/'])];
+assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match=>match[1].trim()).sort(),expected.sort());
+for (const slug of guides) {
+ for (const lang of ['', 'en/']) {
+  const html = fs.readFileSync('out/'+lang+slug+'/index.html','utf8');
+  const url = homepage+lang+slug+'/';
+  assert.ok(html.includes(`rel="canonical" href="${url}"`),url);
+  assert.ok(html.includes(`property="og:url" content="${url}"`),url);
+  assert.ok(html.includes(`hrefLang="zh-CN" href="${homepage}${slug}/"`));
+  assert.ok(html.includes(`hrefLang="en" href="${enUrl}${slug}/"`));
+  assert.ok(html.includes(`class="language-link" href="${base}/${lang?'':'en/'}${slug}/"`));
+  assert.equal(html.match(/<h1\b/g)?.length,1);
+  assert.match(html, /name="description" content="[^"]+"/);
+  assert.match(html, /"@type":"BreadcrumbList"/);
+ }
+}
 assert.ok(!sitemap.includes('xmlns:xhtml'), 'Keep sitemap pure sitemaps.org 0.9 for Baidu compatibility');
 assert.ok(fs.readFileSync('out/robots.txt', 'utf8').includes('Sitemap: ' + homepage + 'sitemap.xml'));
 assert.ok(page.includes('<html lang="zh-CN"') && enPage.includes('<html lang="en"'), 'Localized html lang attributes');
@@ -123,19 +138,36 @@ const preview = fs.readFileSync('out/social-preview.png');
 assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [1200, 630]);
 const graph = JSON.parse(page.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph'];
 const app = graph.find(node => node['@type'] === 'SoftwareApplication');
-assert.equal(app.installUrl, latestReleasePage);
+assert.equal(app.installUrl, homepage+"download/");
 assert.equal(app.sameAs, repository);
 assert.ok(page.includes(`href="${base}/demo/"`), 'Standalone demo is linked in the initial HTML');
 const downloadSection = page.match(/<section[^>]*\bid="download"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
-assert.ok(downloadSection.includes(`href="${releasesPage}"`), 'Download section links to release history');
+assert.ok(downloadSection.includes(`href="${base}/download/"`));
+assert.equal(downloadSection.match(/<a /g)?.length, 2);
+assert.doesNotMatch(page,/网盘版本可能滞后|原创代码采用|download-selector/);
+assert.match(page,/米家Desktop\. 基于 /);
+assert.ok(enPage.includes(`href="${base}/en/download/"`));
+const downloadPage = fs.readFileSync('out/download/index.html','utf8');
+assert.ok(downloadPage.includes(`href="${releasesPage}"`));
 assert.ok(downloadSection.includes(`href="${repository}"`), 'Download section keeps the source link');
 assert.ok(page.includes(`href="${repository}/stargazers"`), 'Star count links to GitHub');
-const beforeDownloads = page.slice(0, page.indexOf(downloadSection));
-for (const provider of ['https://pan.baidu.com/s/', 'https://pan.quark.cn/s/', 'https://1813366365.share.123pan.cn/123pan/']) {
- assert.ok(downloadSection.includes(`href="${provider}`), 'Missing download mirror ' + provider);
- assert.ok(!beforeDownloads.includes(`href="${provider}`), 'Mirror link outside download section ' + provider);
+
+for (const provider of ['https://pan.baidu.com/s/', 'https://pan.quark.cn/s/']) {
+ assert.ok(downloadPage.includes(`href="${provider}`), 'Missing download mirror ' + provider);
+ assert.ok(!page.includes(`href="${provider}`), 'Mirror link outside download section ' + provider);
 }
-assert.ok(downloadSection.includes('提取码') && downloadSection.includes('4w96'), 'Baidu extraction code is visible');
+for (const [html, labels] of [[downloadPage, ['百度网盘','夸克网盘']],
+ [fs.readFileSync('out/en/download/index.html','utf8'), ['Baidu Netdisk','Quark Drive']]]) {
+ assert.equal(html.match(/class="package-mirrors"/g)?.length,1);
+ assert.ok(html.indexOf('class="package-mirrors"') > html.lastIndexOf('class="package-group"'));
+ assert.match(html, /<\/div><\/div><div class="package-mirrors">[^]*?<\/div><\/section>/);
+ assert.doesNotMatch(html,/platform-limit|实验版暂不含桌面卡片|Experimental build\. Desktop widgets/);
+ const mirrors = html.match(/<div class="package-mirrors">([\s\S]*?)<\/div>/)?.[1] ?? '';
+ assert.deepEqual([...mirrors.matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map(match=>match[1]),labels);
+ assert.ok(mirrors.includes('?pwd=4w96'), 'Keep the Baidu access code in the link');
+ assert.doesNotMatch(mirrors,/提取码|Code 4w96|网盘下载|Windows x64 mirrors/);
+ assert.ok(!html.includes('123pan.cn'));
+}
 
 const statsSnapshot = JSON.parse(fs.readFileSync('data/github-stats.json', 'utf8'));
 const snapshot = statsSnapshot.latestRelease;
@@ -145,9 +177,14 @@ assert.ok(Number.isSafeInteger(statsSnapshot.stars) && statsSnapshot.stars >= 0)
 assert.ok(Number.isSafeInteger(statsSnapshot.downloads) && statsSnapshot.downloads >= 0);
 assert.ok(page.includes(`aria-label="GitHub 星标数 ${exactCount.format(statsSnapshot.stars)}"`), 'Initial HTML includes snapshot stars');
 assert.ok(page.includes(`aria-label="GitHub 正式版安装包和便携版累计下载 ${exactCount.format(statsSnapshot.downloads)} 次"`), 'Initial HTML includes snapshot downloads');
-const releasePage = snapshot ? `${releasesPage}/tag/${snapshot.tag}` : latestReleasePage;
-assert.ok(downloadSection.includes(`href="${snapshot?.installer ?? releasePage}"`), 'Initial installer link uses the release snapshot');
-if (snapshot?.portable) assert.ok(downloadSection.includes(`href="${snapshot.portable}"`), 'Portable download is available before hydration');
+for (const lang of ['', 'en/']) {
+ const html = fs.readFileSync('out/'+lang+'download/index.html','utf8');
+ for(const file of snapshot?.downloads ?? []) {
+  assert.ok(html.includes(`href="${file.url}"`), 'Missing package '+file.url);
+  if(file.size) assert.ok(html.includes((file.size/1024**2).toFixed(1)));
+  if(file.sha256) assert.ok(html.includes(file.sha256.slice(0,8)+'…'+file.sha256.slice(-6)));
+ }
+}
 
 const tag = 'v0.2.0';
 const assets = ['setup.exe', 'portable.zip'].map(suffix => {
@@ -156,13 +193,13 @@ const assets = ['setup.exe', 'portable.zip'].map(suffix => {
 });
 const release = { tag_name: tag, draft: false, prerelease: false, assets };
 const [installer, portable] = assets;
-assert.deepEqual(windowsRelease(release), { tag, installer: installer.browser_download_url, portable: portable.browser_download_url });
-assert.equal(windowsRelease({ ...release, draft: true }), null);
-assert.equal(windowsRelease({ ...release, prerelease: true }), null);
-assert.deepEqual(windowsRelease({ ...release, assets: [
+assert.deepEqual(desktopRelease(release), { downloads:assets.map(({browser_download_url:url},i)=>({platform:'windows-x64',label:['setup.exe','portable.zip'][i],url})), tag, installer: installer.browser_download_url, portable: portable.browser_download_url });
+assert.equal(desktopRelease({ ...release, draft: true }), null);
+assert.equal(desktopRelease({ ...release, prerelease: true }), null);
+assert.deepEqual(desktopRelease({ ...release, assets: [
  { ...installer, browser_download_url: installer.browser_download_url.replace('/download/v0.2.0/', '/download/v0.1.0/') },
  { ...portable, state: 'open' },
-] }), { tag, installer: null, portable: null });
+] }), { tag, downloads:[], installer: null, portable: null });
 assert.equal(repositoryStars({ full_name: project, stargazers_count: 0 }), 0);
 assert.equal(repositoryStars({ full_name: 'wrong/repository', stargazers_count: 40 }), null);
 assert.equal(repositoryStars({ full_name: project, stargazers_count: '40' }), null);
@@ -184,9 +221,22 @@ const releases = await fetchPublicReleases(async endpoint => {
  ];
 });
 assert.deepEqual(requests, [releasesEndpoint + '&page=1', releasesEndpoint + '&page=2']);
-assert.equal(countWindowsDownloads(releases), 13);
-assert.equal(countWindowsDownloads([{ ...countable, assets: [{ ...installer, id: 1, download_count: -1 }] }]), null);
-assert.equal(countWindowsDownloads([{ tag_name: tag }]), null);
+assert.equal(countDownloads(releases), 13);
+assert.equal(countDownloads([{ ...countable, assets: [{ ...installer, id: 1, download_count: -1 }] }]), null);
+assert.equal(countDownloads([{ tag_name: tag }]), null);
+const packages = ['windows-x64-setup.exe','windows-x64-portable.zip','windows-arm64-setup.exe','windows-arm64-portable.zip',
+ ...['x64','arm64'].flatMap(cpu=>[`linux-${cpu}.deb`,`linux-${cpu}.rpm`,`macos-${cpu}.dmg`,`macos-${cpu}.app.tar.gz`])];
+const fixtures = Array.from({length:9},(_,index)=>{
+ const version=`v0.1.${index+1}`;
+ return {...release,tag_name:version,assets:[...packages.map(suffix=>`mijia-desktop-${version}-${suffix}`),
+  `mijia-desktop-${version}-windows-x64-setup.exe.sig`,`mijia-desktop-${version}-windows-x64-telemetry-sources.zip`,
+  'SHA256.json','SHA256SUMS','latest.json'].map((name,n)=>({name,state:'uploaded',id:index*100+n+1,download_count:1,
+   browser_download_url:`${releasesPage}/download/${version}/${name}`}))};
+});
+assert.equal(countDownloads(fixtures),8*2+12);
+assert.equal(desktopRelease(fixtures[7]).downloads.length,2);
+assert.equal(desktopRelease(fixtures[8]).downloads.length,12);
+assert.equal(desktopRelease({...fixtures[8],assets:fixtures[8].assets.slice(4,5)}).downloads.length,1);
 let pages = 0;
 await assert.rejects(() => fetchPublicReleases(async () => ++pages === 1 ? Array(100).fill(countable) : {}), /Invalid release response/);
 for(const asset of ['demo/index.html','demo/fonts/MiSansVF.ttf','app-icon-blue.svg','licenses/THIRD_PARTY_NOTICES.md','_next/static/']){

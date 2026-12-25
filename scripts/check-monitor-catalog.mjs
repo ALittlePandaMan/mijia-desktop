@@ -95,14 +95,18 @@ function monitorFixture(label) {
     if(fixture.renew){fixture.renew=false;throw {kind:'monitorSessionRenewed',message:'登录已更新',retryable:true};}
     return roster.map(did=>({did,revision:revisions.get(did)??1,state:fixture.inUse||fixture.connectionFailed||fixture.monitorFailures[did]?'error':'live',
      events:fixture.monitorPackets?.[did]?.splice(0,4)??[],error:fixture.inUse?{kind:'cameraInUse',retryable:false}:fixture.monitorFailures[did]??null,
-     preferredQuality:savedQualities.get(did)??'sd',qualities,features:{qualities,listen:true,talk:false,playback:true,
-      lenses:did==='camera-b'&&fixture.singleLensHomeB?[{id:0,label:'镜头'}]:[{id:0,label:'云台镜头'},{id:10,label:'固定镜头'}]}}));
+     preferredQuality:savedQualities.get(did)??'sd',qualities,features:{qualities,listen:true,talk:false,ptz:true,playback:true,
+      lenses:did==='camera-b'&&fixture.singleLensHomeB?[{id:0,label:'镜头'}]:[{id:0,label:'云台镜头',ptz:true},{id:10,label:'固定镜头',ptz:false}]}}));
    }
    if(['retry_monitor','retry_monitor_all'].includes(command)){
     if(!roster.includes(args.did))throw Error('Unknown camera recovery target');
     revisions.set(args.did,(revisions.get(args.did)??1)+1);delete fixture.monitorFailures[args.did];return;
    }
    if(command==='monitor_screenshot')return null;
+   if(command==='monitor_command'&&args.operation.kind==='ptz'){
+    if(args.target.did!=='camera-a'||args.target.revision!==1||args.target.viewerId!=='fixture-group-'+group)throw Error('Wrong PTZ target');
+    return {state:'confirmed'};
+   }
    if(command==='monitor_command'&&args.operation.kind==='quality'){
     if(!roster.includes(args.target.did)||args.target.viewerId!=='fixture-group-'+group||args.target.revision!==(revisions.get(args.target.did)??1))
      throw Error('Wrong quality target');
@@ -111,6 +115,10 @@ function monitorFixture(label) {
    if(command==='monitor_command'&&args.operation.kind==='record'){
     if(!roster.includes(args.target.did)||args.target.viewerId!=='fixture-group-'+group||args.target.revision!==1)
      throw Error('Wrong recording target');
+    if(!args.operation.enabled&&fixture.failStop){
+     fixture.failStop=false;
+     throw {kind:'mediaSaveFailed',message:'录像文件名已存在，已停止分段录像。',retryable:false};
+    }
     return args.operation.enabled?{state:'recording'}:{state:'recorded',file:{id:'test-recording',kind:'recording',fileName:'offline.mp4'}};
    }
    if(['stop_monitor','stop_monitor_all','monitor_window'].includes(command))return;
@@ -362,6 +370,39 @@ async function checkWindows(checks){
   return getComputedStyle(bar).display==='none'&&top===0&&bottom===innerHeight;
  })()`;
  const enterMonitorFullscreen=peer=>peer.evaluate('[...document.querySelectorAll(".desktop-monitor-action")].find(button=>button.textContent==="全屏").click()');
+ const contact=async(peer,type,x,y)=>{
+  await peer.call('Input.dispatchTouchEvent',{type:'touch'+type,touchPoints:type==='End'?[]:[{x,y,id:1}]});
+  await delay(32);
+ };
+ const gesture=async(peer,selector,dx=0)=>{
+  const [x,y]=await peer.evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+   return [Math.round(r.left+r.width*.5),Math.round(r.top+r.height*.5)];})()`);
+  await contact(peer,'Start',x,y);
+  if(dx)for(let i=1;i<=4;i++)await contact(peer,'Move',x+dx*i/4,y);
+  await contact(peer,'End');
+ };
+ const touchWall=async(peer,label)=>{
+  await peer.call('Page.bringToFront');
+  await peer.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+  const tile='.monitor-tile:not([data-off-page])';
+  await gesture(peer,tile);await gesture(peer,tile);
+  await until(peer,'!!document.querySelector("[data-wall-fullscreen]")',15);
+  await check(label+' double tap enters clean single fullscreen',peer,
+    '!document.querySelector("[data-touch-tools],[data-wall-fullscreen][data-tools-active]")&&!document.querySelector(".monitor-wall-exit").offsetWidth');
+  await gesture(peer,'[data-wall-fullscreen]');
+  const exitTile='[data-wall-fullscreen] [aria-label="退出画面全屏"]';
+  await until(peer,'!!document.querySelector("[data-wall-fullscreen][data-touch-tools]")',15);
+  await delay(240);
+  await gesture(peer,exitTile);
+  await until(peer,'!document.querySelector("[data-wall-fullscreen]")',15);
+  await gesture(peer,tile);await delay(580);
+  await check(label+' full wall exposes touch exit after leaving one tile',peer,
+    'document.querySelector(".monitor-wall-exit").offsetWidth>=40&&!!document.querySelector("[data-touch-tools]")');
+  await gesture(peer,'.monitor-wall-exit');
+  await until(peer,'!document.body.classList.contains("desktop-native-fullscreen")',15);
+  await check(label+' touch exit restores window without closing the wall',peer,windowedMonitorTitle);
+  await peer.call('Emulation.setTouchEmulationEnabled',{enabled:false});
+ };
  const escapeMonitor=peer=>peer.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
  await client.evaluate(`localStorage.removeItem('mijia.last-home.v1:'+JSON.stringify(['cn','monitor-fixture-user']));
   for(const id of ['first','new','deferred','inline'])sessionStorage.removeItem('fixture-monitor-boot:'+id);`);
@@ -370,6 +411,18 @@ async function checkWindows(checks){
  await client.call('Page.navigate',{url:address});
  await until(client,'document.querySelector(".home-title")?.textContent.includes("测试家庭 a")');
  await until(client,'!!document.querySelector(".home-monitor-card")');
+ await client.call('Page.bringToFront');
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+ await delay(280);
+ const room=await client.evaluate('document.querySelector(".room-tab.active")?.nextElementSibling?.dataset.roomId');
+ await gesture(client,'.device-grid > .device-card .device-card-open',-144);
+ await delay(290);
+ await check('swiping across a card selects the next tab without opening details',client,
+   `!!${JSON.stringify(room)}&&document.querySelector(".room-tab.active").dataset.roomId===${JSON.stringify(room)}&&!document.querySelector(".device-page")`);
+ await gesture(client,'.home-content',144);await delay(300);
+ await check('swiping back restores whole home without a new household or control',client,
+   'document.querySelector(".room-tab.active").dataset.roomId==="*"&&!monitorFixture.calls.some(c=>["set_property","do_action","change_monitor_order"].includes(c.command))');
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:false});
  await check('the first shortcut shows the current home camera count',client,
   'document.querySelector(".device-grid").firstElementChild.matches(".home-monitor-card")&&document.querySelector(".home-monitor-card").textContent==="摄像机全部摄像机(1)"');
  const shortcutSurface=await client.evaluate(`(async () => {
@@ -728,7 +781,7 @@ async function checkWindows(checks){
   };
   await until(child,'!!document.querySelector(".camera-lens-swap:not([hidden])")');
   if(packets.length){
-   await child.evaluate('monitorFixture.monitorPackets='+JSON.stringify({'camera-a':[...packets,...secondaryPackets]}));
+   await child.evaluate('monitorFixture.monitorPackets='+JSON.stringify({'camera-a':[{state:'authenticated',evidence:{protocolId:4,route:'relay',controls:{talk:false,ptz:true}}},...packets,...secondaryPackets]}));
    await until(child,'[...document.querySelectorAll(".camera-lens-deck video")].filter(video=>video.readyState>=2).length===2',70);
   }
   await child.evaluate(`(() => {
@@ -783,6 +836,12 @@ async function checkWindows(checks){
      &&!!document.querySelector('.monitor-secondary-tile .monitor-recording-mark:not([hidden])')
      &&document.querySelector('[data-lens-id="0"] button[data-recording]').disabled;
    })()`);
+   await child.evaluate(`monitorFixture.failStop=true;document.querySelector('${secondaryRecord}').click()`);
+   await until(child,`!monitorFixture.failStop&&!!document.querySelector('${secondaryRecord}[data-recording=false]:enabled')`);
+   await check('a segment error at stop releases the secondary recording indicator',child,
+    '!document.querySelector(".monitor-secondary-tile .monitor-recording-mark:not([hidden])")');
+   await child.evaluate(`document.querySelector('${secondaryRecord}').click()`);
+   await until(child,`!!document.querySelector('${secondaryRecord}[data-recording=true]:enabled')`);
    await changeSplit(false);
    await check('split changes wait for the active lens recording to finish',child,
     '!!document.querySelector(".monitor-secondary-tile button[data-recording=true]:enabled")');
@@ -801,11 +860,31 @@ async function checkWindows(checks){
   await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
   await moveOverMonitorTitle(child,12);
   await check('detached fullscreen hides the entire title bar and fills the window',child,fullscreenMonitorTitle);
+  await touchWall(child,'detached');
+  await enterMonitorFullscreen(child);
+  await until(child,'document.body.classList.contains("desktop-native-fullscreen")');
+  if(packets.length){
+   await child.evaluate(`document.querySelector('.monitor-tile[data-lens-id="0"] button[aria-label=画面全屏]').click()`);
+   await until(child,'!!document.querySelector("[data-wall-fullscreen]")');
+   await child.evaluate(`(()=>{
+    const tile=document.querySelector('[data-wall-fullscreen]'),button=tile.querySelector('button');
+    monitorFixture.arrow=(repeat=false)=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',cancelable:true,repeat}));
+    button.focus();monitorFixture.arrow();button.blur();monitorFixture.arrow(true);
+    const dialog=document.createElement('dialog');document.body.append(dialog);dialog.showModal();
+    monitorFixture.arrow();dialog.close();dialog.remove();monitorFixture.arrow();
+   })()`);
+   await delay(160);
+   await check('only one manual arrow on a live motor lens moves the PTZ',child,
+    "monitorFixture.calls.filter(c=>c.command==='monitor_command'&&c.args.operation.kind==='ptz'&&c.args.operation.direction==='left').length===1");
+   await escapeMonitor(child);
+  }
   await child.evaluate('document.querySelector(".monitor-secondary-tile button[aria-label=画面全屏]").click()');
   await check('secondary lens can fill the fullscreen wall independently',child,`(() => {
    const secondary=document.querySelector('.monitor-secondary-tile[data-wall-fullscreen]'),box=secondary?.getBoundingClientRect();
    return !!box&&box.width===innerWidth&&box.height===innerHeight&&document.querySelector('.monitor-tile[data-lens-id="0"]').inert;
   })()`);
+  if(packets.length)await check('a fixed lens ignores arrow keys',child,
+   "(monitorFixture.arrow(),monitorFixture.calls.filter(c=>c.command==='monitor_command'&&c.args.operation.kind==='ptz').length===1)");
   if(packets.length)await verifyZoom(child,'.monitor-secondary-tile[data-wall-fullscreen]','the fullscreen monitoring lens');
   await changeSplit(false);
   await check('a split preference change waits for the fullscreen lens',child,'!!document.querySelector(".monitor-secondary-tile[data-wall-fullscreen]")');
@@ -1030,6 +1109,9 @@ async function checkWindows(checks){
  await enterMonitorFullscreen(client);
  await until(client,'document.body.classList.contains("desktop-native-fullscreen")');
  await check('inline fullscreen hides the entire title bar and fills the window',client,fullscreenMonitorTitle);
+ await touchWall(client,'inline');
+ await enterMonitorFullscreen(client);
+ await until(client,'document.body.classList.contains("desktop-native-fullscreen")');
  await escapeMonitor(client);
  await until(client,'!document.body.classList.contains("desktop-native-fullscreen")');
  await check('Escape restores the inline monitor title bar',client,windowedMonitorTitle);

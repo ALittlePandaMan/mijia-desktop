@@ -71,6 +71,8 @@ impl Runtime {
         if app.autolaunch().is_enabled().unwrap_or(false) {
             let _ = app.autolaunch().enable();
         }
+        #[cfg(windows)]
+        crate::notifications::startup(app);
         tray(app).map_err(crate::app_settings::storage)?;
         tauri::async_runtime::spawn(async move {
             mcp.apply().await;
@@ -83,7 +85,8 @@ impl Runtime {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 let rt = handle.state::<Runtime>();
                 if rt.exiting.load(Ordering::Acquire) {
-                    break;
+                    // A rejected installer handoff returns to this same runtime.
+                    continue;
                 }
                 rt.mcp.engine.watch_account().await;
                 let mut monitor_awake = false;
@@ -168,7 +171,7 @@ impl Runtime {
                 if rt.is_exiting() {
                     return Err(crate::error::AppError::stale());
                 }
-                if matches!(action, "open" | "settings" | "monitor") {
+                if matches!(action, "open" | "settings" | "monitor" | "notification") {
                     rt.cancel_startup_monitor();
                 }
                 if action == "monitor" {
@@ -236,28 +239,45 @@ impl Runtime {
         if rt.exiting.swap(true, Ordering::AcqRel) {
             return;
         }
-        *rt.power.lock().unwrap() = None;
-        if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
-            plugins.stop_automation();
-        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let rt = app.state::<Self>();
-            rt.mcp.stop().await;
-            rt.detached_monitor.shutdown(&app).await;
-            crate::camera_gallery::reset();
-            app.state::<AppState>().finish_camera_sessions().await;
+            let updates = app.state::<Arc<crate::app_update::Updates>>();
+            #[cfg(windows)]
             if install_update {
-                if let Err(_error) = app
-                    .state::<Arc<crate::app_update::Updates>>()
-                    .apply(&app, true)
-                {
+                if let Err(error) = crate::notifications::before_update().await {
                     rt.exiting.store(false, Ordering::Release);
-                    rt.mcp.apply().await;
+                    updates.install_failed(&app, &error);
+                    Self::show(&app,"open");
+                    return;
+                }
+            }
+
+            // Both packages must be accepted before tearing down live sessions.
+            if install_update {
+                let handle = app.clone();
+                let updater = updates.inner().clone();
+                let handoff = tauri::async_runtime::spawn_blocking(move || updater.apply(&handle, true))
+                    .await
+                    .unwrap_or_else(|_| Err(crate::error::AppError::new("appUpdate", "更新助手启动失败。", true)));
+                if let Err(error) = handoff {
+                    #[cfg(windows)]
+                    crate::notifications::update_cancelled().await;
+                    rt.exiting.store(false, Ordering::Release);
+                    updates.install_failed(&app, &error);
                     Self::show(&app, "open");
                     return;
                 }
             }
+            *rt.power.lock().unwrap() = None;
+            if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
+                plugins.stop_automation();
+            }
+            rt.mcp.stop().await;
+            crate::camera_mini::shutdown(&app).await;
+            rt.detached_monitor.shutdown(&app).await;
+            crate::camera_gallery::reset();
+            app.state::<AppState>().finish_camera_sessions().await;
             if let Some(widgets) = app.try_state::<Arc<crate::desktop_widgets::Widgets>>() {
                 widgets.shutdown();
             }
@@ -266,6 +286,9 @@ impl Runtime {
         });
     }
     pub fn event(window: &tauri::Window, event: &tauri::WindowEvent) {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            crate::touch_window::forget(window.label());
+        }
         let app = window.app_handle();
         let Some(rt) = app.try_state::<Self>() else {
             return;
@@ -280,6 +303,10 @@ impl Runtime {
                     resources.wake_hint();
                 }
             }
+        }
+        if crate::camera_mini::is_mini(window.label()) {
+            crate::camera_mini::window_event(app,window.label(),event);
+            return;
         }
         if DetachedMonitor::is_label(window.label()) {
             if matches!(event, tauri::WindowEvent::Destroyed) {

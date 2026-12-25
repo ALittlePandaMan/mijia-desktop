@@ -5,6 +5,71 @@ const ticks=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 const presentation=(revision=1,value:Json=40,kind:'slider'|'action'='slider'):HomeCardPresentation=>({did:'d',templateId:'template',revision,headerControl:null,rows:[['c']],controls:[{id:'c',kind,label:kind==='action'?'开始清扫':'亮度',value,enabled:true,reason:null,options:[],range:kind==='slider'?{min:1,max:100,step:1,unit:'%'}:null}]});
 const result=(change:CardControlChange,p:HomeCardPresentation,verified=true):CardControlResult=>({homeId:'h',did:'d',controlId:change.controlId,requestId:change.requestId,verified,actual:verified?change.value:null,message:verified?'confirmed':'pending',presentation:p,card:null,status:null});
 describe('template card control queues',()=>{
+ it.each(['broadcast-first','receipt-first','legacy-broadcast'])('keeps the newest display throughout rapid brightness changes (%s)',async order=>{
+  vi.useFakeTimers();
+  const calls:{change:CardControlChange;resolve:(r:CardControlResult)=>void}[]=[],frames:Json[]=[];
+  const local=new CardControlSession(change=>new Promise(resolve=>calls.push({change,resolve})),()=>{
+   frames.push(local.presentation?.controls[0].value??null);
+  });
+  const p=presentation(1,null);Object.assign(p.controls[0],{absoluteInput:true,fieldId:'2:2'});
+  const receipt=(index:number)=>({...result(calls[index].change,p,false),presentation:null,sequence:index+1,
+   target:calls[index].change.value,submitted:true,expiresAt:calls[index].change.expiresAt,confirmationPolicy:'submitOnly' as const});
+  try{
+   local.accept(p);
+   local.write('c',20);
+   const deadline=Date.now()+30000;
+   local.write('c',80);
+   frames.length=0;
+   await vi.advanceTimersByTimeAsync(4900);
+   const early=receipt(0);
+   if(order==='receipt-first'){calls[0].resolve(early);await ticks();}
+   local.reflect(['c'],20,1,order==='legacy-broadcast'?undefined:early);
+   if(order!=='receipt-first'){calls[0].resolve(early);await ticks();}
+   expect(calls[1].change.expiresAt).toBe(deadline);
+   local.reflect(['c'],80,2,receipt(1));
+   calls[1].resolve(receipt(1));await ticks();
+   local.receive(early);
+   expect(local.presentation?.controls[0].value).toBe(80);
+   expect(new Set(frames)).toEqual(new Set([80]));
+   expect(local.displayIntents.map(i=>i.value)).toEqual([80]);
+   await vi.advanceTimersByTimeAsync(25100);
+   expect(local.pendingCount).toBe(0);
+   expect(local.presentation?.controls[0].value).toBeNull();
+   expect(calls).toHaveLength(2);
+  }finally{local.dispose();vi.useRealTimers();}
+ });
+ it('shares submit-only targets across windows without readback or extending the original deadline',async()=>{
+  vi.useFakeTimers();
+  const frame=(revision:number,value:number|null)=>{
+   const p=presentation(revision,value);p.observedAt=Date.now();
+   Object.assign(p.controls[0],{absoluteInput:true,fieldId:'2:2'});return p;
+  };
+  const policy={confirmationPolicy:'submitOnly' as const,expiresAt:Date.now()+30000};
+  const send=vi.fn(async(c:CardControlChange)=>({...result(c,frame(2,null),false),presentation:null,submitted:true,sequence:7,target:c.value,...policy}));
+  const local=new CardControlSession(send,()=>{}),remote=new CardControlSession(send,()=>{});
+  try{
+   const windows=[local,remote];
+   for(const session of windows)session.accept(frame(1,null));
+   local.write('c',70);await ticks();
+   await vi.advanceTimersByTimeAsync(2500);
+   remote.reflect(['c'],70,7,policy);
+   remote.reflect(['c'],11,6,policy);
+   for(const session of windows){
+    session.rejectReadback(new Set(['2:2']),Date.now());
+    session.accept(frame(3,null));session.setActive(false);session.setActive(true);
+    expect(session.presentation?.controls[0].value).toBe(70);
+    session.accept(frame(4,28));
+   }
+   await vi.advanceTimersByTimeAsync(27499);
+   for(const session of windows)expect(session.presentation?.controls[0].value).toBe(70);
+   await vi.advanceTimersByTimeAsync(1);
+   for(const session of windows)expect(session.presentation?.controls[0].value).toBe(28);
+   expect(send).toHaveBeenCalledTimes(1);
+   remote.reflect(['c'],90,8,{...policy,expiresAt:Date.now()+30000});
+   remote.accept(undefined);remote.accept(frame(5,null));
+   expect(remote.presentation?.controls[0].value).toBeNull();
+  }finally{local.dispose();remote.dispose();vi.useRealTimers();}
+ });
  it('shows shared sensor values, expires a failed read, and drops it immediately when offline',async()=>{
   vi.useFakeTimers();
   const send=vi.fn(),session=new CardControlSession(send,()=>{});

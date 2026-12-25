@@ -181,9 +181,35 @@ pub(crate) fn climate_partner(model:&str, spec:Option<&str>) -> bool {
 
 /// A partial settings adapter never grants access to the remaining private
 /// commands on a lock or stove. This check is independent of the renderer.
+pub(crate) fn auxiliary_heat(panel: &DevicePanel) -> Option<&Property> {
+    if panel.model!="xiaomi.airc.h09r00" || panel.route_did.is_some()
+        || !(1..=4).any(|v| panel.spec_type.as_deref()==Some(format!(
+            "urn:miot-spec-v2:device:air-conditioner:0000A004:xiaomi-h09r00:{v}").as_str())) { return None; }
+    let mut services=panel.services.iter().filter(|s|s.siid==2);
+    let service=services.next()?;
+    if services.next().is_some() || service.name!="air-conditioner" {return None;}
+    let field=|id| {
+        let mut fields=service.properties.iter().filter(|p|p.piid==id&&p.siid==2);
+        let p=fields.next()?;
+        (fields.next().is_none() && p.unsupported_reason.is_none()
+            && p.access.iter().any(|a|a=="read")).then_some(p)
+    };
+    let (on,mode,heater)=(field(1)?,field(2)?,field(9)?);
+    (on.name=="on" && on.format=="bool" && mode.name=="mode"
+        && mode.value_list.as_ref()?.iter().any(|o|o.value==5&&o.description.eq_ignore_ascii_case("Heat"))
+        && heater.name=="heater" && heater.format=="bool" && heater.access.iter().any(|a|a=="write"))
+        .then_some(heater)
+}
+
 pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
-    if panel.model=="njcuk.enstor.ap01" { return false; }
+    if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p") { return false; }
+    if panel.model==crate::switch_mode::GIOT {
+        return (siid,piid)==(2,1) && crate::switch_mode::giot_fields(panel).is_some();
+    }
+    if panel.model=="xiaomi.airc.h09r00" && (siid,piid)==(2,9) {
+        return auxiliary_heat(panel).is_some();
+    }
     if caps.category.as_deref()==Some("kettle") {
         return crate::kettle::writable(panel,siid,piid);
     }
@@ -211,8 +237,8 @@ pub fn property_write_allowed(panel: &DevicePanel, siid: u32, piid: u32) -> bool
 
 pub fn action_write_allowed(panel: &DevicePanel, _siid: u32, _aiid: u32) -> bool {
     let caps = resolve_device_capabilities(panel);
-    if panel.model=="njcuk.enstor.ap01" || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
-    if caps.category.as_deref()==Some("kettle") { return !caps.read_only && crate::kettle::cancellation(panel,_siid,_aiid); }
+    if matches!(panel.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p"|crate::switch_mode::GIOT) || climate_partner(&panel.model,panel.spec_type.as_deref()) { return false; }
+    if caps.category.as_deref()==Some("kettle") { return !caps.read_only && (crate::kettle::cancellation(panel,_siid,_aiid) || crate::kettle::can_start(panel,_siid,_aiid)); }
     !caps.read_only
         && !matches!(
             caps.category.as_deref(),
@@ -330,6 +356,22 @@ pub(crate) fn valid_range(p: &Property) -> bool {
         && p.value_range.as_ref().is_some_and(|r| {
             r.len() == 3 && r.iter().all(|v| valid_numeric(*v, &p.format)) && r[1] > r[0] && r[2] > 0.0
         })
+}
+
+/// The write exception is operation-scoped. Never infer this from the light category.
+pub(crate) fn group_brightness(panel: &DevicePanel, p: &Property) -> bool {
+    panel.model == "mijia.light.group3" && panel.route_did.is_none()
+        && panel.unsupported_reason.is_none()
+        && (1..=3).any(|v| panel.spec_type.as_deref() ==
+            Some(format!("urn:miot-spec-v2:device:light:0000A001:mijia-group3:{v}:0000C802").as_str()))
+        && (p.siid, p.piid) == (2, 2) && p.name == "brightness" && p.format == "uint8"
+        && p.unit.as_deref() == Some("percentage") && p.value_list.is_none()
+        && p.value_range.as_deref() == Some(&[1., 100., 1.][..])
+        && p.unsupported_reason.is_none() && ["read","write"].iter().all(|a| p.access.iter().any(|x| x == a))
+        && panel.services.iter().filter(|s| s.siid == 2).count() == 1
+        && panel.services.iter().any(|s| s.siid == 2 && s.name == "light"
+            && s.properties.iter().filter(|x| x.piid == 2 || x.name == "brightness").count() == 1
+            && s.properties.iter().filter(|x| x.piid == 1 && x.name == "on" && x.format=="bool").count() == 1)
 }
 
 pub(crate) fn absolute_light_power(panel: &DevicePanel, property: &Property) -> bool {

@@ -7,11 +7,15 @@ pub mod app_settings;
 #[cfg(feature = "desktop")]
 pub mod app_update;
 pub mod auth;
+mod client_identity;
+mod cloud_backoff;
 pub mod bath_heater;
 mod bathroom;
 mod bed;
 mod kettle;
 mod network;
+#[cfg(all(windows,feature="desktop"))]
+pub mod notifications;
 pub mod camera;
 #[cfg(feature = "desktop")]
 pub mod camera_decode;
@@ -32,6 +36,8 @@ pub mod crypto;
 mod desktop_idle;
 #[cfg(feature = "desktop")]
 mod detached_monitor;
+#[cfg(feature="desktop")]
+mod camera_mini;
 mod device_artwork;
 pub mod dispenser;
 pub mod dispenser_config;
@@ -69,6 +75,8 @@ pub mod monitor;
 pub mod monitor_catalog;
 #[cfg(feature = "desktop")]
 mod monitor_window;
+#[cfg(feature = "desktop")]
+mod touch_window;
 pub mod order;
 mod platform_paths;
 #[cfg(feature = "desktop")]
@@ -367,7 +375,7 @@ mod desktop {
             }))
             .await
     }
-    async fn camera_save_destination(kind: MediaKind) -> Result<std::path::PathBuf> {
+    pub(crate) async fn camera_save_destination(kind: MediaKind) -> Result<std::path::PathBuf> {
         tauri::async_runtime::spawn_blocking(move || {
             crate::media_storage::destination(kind)
         })
@@ -627,7 +635,7 @@ mod desktop {
     async fn monitor_command(
         window: tauri::WebviewWindow,
         target: crate::monitor::actions::Target,
-        operation: crate::monitor::actions::Operation,
+        operation: crate::monitor::actions::WallOperation,
     ) -> Result<crate::camera::media_control::Reply> {
         let state = media_state(window.app_handle(), window.label()).await?;
         let destination = if operation.starts_recording() {
@@ -824,16 +832,17 @@ mod desktop {
         result
     }
     #[tauri::command]
-    async fn list_homes(state: tauri::State<'_, AppState>) -> Result<Vec<Home>> {
-        state.list_homes().await
+    async fn list_homes(state: tauri::State<'_, AppState>, manual: Option<bool>) -> Result<Vec<Home>> {
+        crate::cloud_backoff::inventory(manual, state.list_homes()).await
     }
     #[tauri::command]
     async fn select_home(
         state: tauri::State<'_, AppState>,
         app: tauri::AppHandle,
         home_id: String,
+        manual: Option<bool>,
     ) -> Result<HomeSnapshot> {
-        let snapshot = state.select_home(home_id).await?;
+        let snapshot = crate::cloud_backoff::inventory(manual, state.select_home(home_id)).await?;
         app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>().wake();
         Ok(snapshot)
     }
@@ -842,8 +851,9 @@ mod desktop {
         state: tauri::State<'_, AppState>,
         home_id: String,
         generation: u64,
+        manual: Option<bool>,
     ) -> Result<HomeSnapshot> {
-        state.refresh_devices(home_id, generation).await
+        crate::cloud_backoff::inventory(manual, state.refresh_devices(home_id, generation)).await
     }
     #[tauri::command]
     async fn home_scenes(
@@ -852,6 +862,24 @@ mod desktop {
         generation: u64,
     ) -> Result<crate::home_scenes::Report> {
         state.home_scenes(home_id, generation).await
+    }
+    #[tauri::command]
+    async fn home_scene_usage(
+        state: tauri::State<'_, AppState>,
+        home_id: String,
+        generation: u64,
+    ) -> Result<crate::home_scenes::usage::Report> {
+        state.home_scene_usage(home_id, generation).await
+    }
+    #[tauri::command]
+    async fn home_scene_consumables(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, AppState>,
+        home_id: String,
+        generation: u64,
+    ) -> Result<crate::home_scenes::consumables::Report> {
+        crate::home_scenes::consumables::require_main(window.label())?;
+        state.home_scene_consumables(home_id, generation).await
     }
     #[tauri::command]
     async fn run_home_scene(
@@ -894,7 +922,7 @@ mod desktop {
     #[tauri::command]
     async fn home_card_control(app:tauri::AppHandle,state:tauri::State<'_,AppState>,home_id:String,generation:u64,did:String,change:crate::home_cards::presentation::CardControlChange) -> Result<crate::home_cards::presentation::CardControlResult> {
         let field=if change.value.is_boolean()||change.value.is_number(){Some(format!("template:{}:{}",change.template_id,change.control_id))}else{None};
-        let result=if change.confirm_only{state.change_home_card_control(home_id,generation,did,change).await?}else{state.with_ui_control_key(&home_id.clone(),generation,&did.clone(),field,Box::pin(async{state.change_home_card_control(home_id,generation,did,change).await})).await?};
+        let result=if change.confirm_only{state.change_home_card_control(home_id,generation,did,change).await?}else{state.with_ui_submission(&home_id.clone(),generation,&did.clone(),field,Some(change.request_id.clone()),change.expires_at,Box::pin(async{state.change_home_card_control(home_id,generation,did,change).await})).await?};
         app.state::<std::sync::Arc<crate::desktop_widgets::Widgets>>().publish_presentation(&result);
         Ok(result)
     }
@@ -1092,8 +1120,9 @@ mod desktop {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
-        state.sensor_history(home_id, generation, did).await
+        state.sensor_history(home_id, generation, did, metric).await
     }
     #[tauri::command]
     async fn scale_history(
@@ -1278,8 +1307,10 @@ mod desktop {
         siid: u32,
         piid: u32,
         value: Value,
+        request_id: Option<String>,
+        expires_at: Option<u64>,
     ) -> Result<ControlResult> {
-        state.with_ui_control_key(&home_id.clone(),generation,&did.clone(),Some(format!("property:{siid}:{piid}")),Box::pin(async{state.set_property(home_id,generation,did,siid,piid,value).await})).await
+        state.with_ui_submission(&home_id.clone(),generation,&did.clone(),Some(format!("property:{siid}:{piid}")),request_id,expires_at,Box::pin(async{state.set_property(home_id,generation,did,siid,piid,value).await})).await
     }
     #[tauri::command]
     async fn ir_remote(
@@ -1342,8 +1373,16 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        tauri::Builder::default()
+        let builder=tauri::Builder::default();
+        #[cfg(windows)]
+        let builder=builder.plugin(crate::notifications::plugin());
+        builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+                #[cfg(windows)]
+                if crate::notifications::activation(&args) {
+                    crate::app_runtime::Runtime::show(app, "notification");
+                    return;
+                }
                 if args.iter().any(|a| a == "--quit") {
                     crate::app_runtime::Runtime::quit(app);
                 } else if !args.iter().any(|a| a == "--autostart") {
@@ -1402,9 +1441,20 @@ mod desktop {
                 }
                 Ok(())
             })
-            .invoke_handler(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
+            .invoke_handler(crate::camera_mini::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
                 crate::plugins::plugins_action,
                 crate::plugins::plugin_image,
+                crate::camera_mini::open_camera_mini,
+                crate::camera_mini::return_camera_mini,
+                crate::camera_mini::camera_mini_info,
+                crate::camera_mini::camera_mini_ready,
+                crate::camera_mini::camera_mini_read,
+                crate::camera_mini::camera_mini_action,
+                crate::camera_mini::camera_mini_microphone,
+                crate::camera_mini::camera_mini_shot,
+                crate::camera_mini::camera_mini_window,
+                crate::touch_window::touch_window_move,
+                crate::camera_mini::camera_mini_retry,
                 crate::camera_decode::camera_decode_open,
                 crate::camera_decode::camera_decode_viewport,
                 crate::camera_decode::camera_decode_feed,
@@ -1530,6 +1580,8 @@ mod desktop {
                 home_card_control,
                 switch_group_control,
                 home_scenes,
+                home_scene_usage,
+                home_scene_consumables,
                 run_home_scene,
                 router_overview,
                 device_panel,
@@ -1563,7 +1615,7 @@ mod desktop {
                 confirm_property,
                 read_climate_mode,
                 run_action
-            ])))
+            ]))))
             .run(context)
             .expect("运行客户端失败");
     }

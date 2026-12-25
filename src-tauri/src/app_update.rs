@@ -13,6 +13,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub mod portable;
+mod installer;
 pub mod result;
 const REPOSITORY: &str = "ALittlePandaMan/mijia-desktop";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
@@ -32,6 +33,7 @@ pub struct Status {
     pub package_kind: &'static str,
     pub supported: bool,
     pub can_install: bool,
+    pub install_failure: bool,
     pub can_download: bool,
 }
 struct Ready {
@@ -45,10 +47,20 @@ pub struct Updates {
     operation: tokio::sync::Mutex<()>,
     client: std::sync::OnceLock<reqwest::Client>,
 }
+fn windows_target(cpu: &str, portable: bool) -> Option<(&'static str, &'static str)> {
+    match (cpu, portable) {
+        ("x86_64", false) => Some(("windows-x86_64", "x64")),
+        ("x86_64", true) => Some(("windows-x86_64-portable", "x64")),
+        ("aarch64", false) => Some(("windows-aarch64", "arm64")),
+        ("aarch64", true) => Some(("windows-aarch64-portable", "arm64")),
+        _ => None,
+    }
+}
+
 fn issue(message: &str) -> AppError {
     AppError::new("appUpdate", message, true)
 }
-fn package_kind() -> &'static str {
+pub(crate) fn package_kind() -> &'static str {
     if std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_owned()))
@@ -147,7 +159,7 @@ async fn json_get<T: serde::de::DeserializeOwned>(
 impl Updates {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
         let supported =
-            cfg!(all(target_os = "windows", target_arch = "x86_64")) && !cfg!(debug_assertions);
+            cfg!(target_os = "windows") && windows_target(std::env::consts::ARCH, false).is_some() && !cfg!(debug_assertions);
         let status = Status {
             revision: 0,
             state: "idle",
@@ -166,6 +178,7 @@ impl Updates {
             package_kind: package_kind(),
             supported,
             can_install: false,
+            install_failure: false,
             can_download: false,
         };
         let updates = Arc::new(Self {
@@ -176,10 +189,12 @@ impl Updates {
             client: std::sync::OnceLock::new(),
         });
         app.manage(updates.clone());
-        if let Some(message) = portable::previous_failure() {
+        if supported { installer::cleanup(); }
+        if let Some(message) = supported.then(|| portable::previous_failure().or_else(result::unchanged_version)).flatten() {
             updates.change(app, |s| {
                 s.state = "error";
                 s.message = message;
+                s.install_failure = true;
             });
         }
         Ok(())
@@ -242,11 +257,8 @@ impl Updates {
         }
         let manifest: serde_json::Value = json_get(http, manifest_url.as_str()).await?;
         let kind = self.status().package_kind;
-        let target = if kind == "portable" {
-            "windows-x86_64-portable"
-        } else {
-            "windows-x86_64"
-        };
+        let (target, arch) = windows_target(std::env::consts::ARCH, kind == "portable")
+            .ok_or_else(|| issue("此架构不支持应用内更新。"))?;
         let update = app
             .updater_builder()
             .target(target)
@@ -256,7 +268,7 @@ impl Updates {
             .map_err(|_| issue("更新清单或签名信息无效。"))?
             .ok_or_else(|| issue("更新版本信息不一致。"))?;
         let name = format!(
-            "mijia-desktop-v{remote}-windows-x64-{}",
+            "mijia-desktop-v{remote}-windows-{arch}-{}",
             if kind == "portable" {
                 "portable.zip"
             } else {
@@ -288,6 +300,7 @@ impl Updates {
         }
         self.change(app, |s| {
             s.state = "checking";
+            s.install_failure = false;
             s.message = "正在检查更新…".into();
             s.downloaded_bytes = 0;
             s.total_bytes = None;
@@ -335,6 +348,7 @@ impl Updates {
             .ok_or_else(|| issue("请先检查更新。"))?;
         self.change(app, |s| {
             s.state = "downloading";
+            s.install_failure = false;
             s.downloaded_bytes = 0;
             s.total_bytes = None;
             s.message = "正在下载更新…".into();
@@ -397,39 +411,43 @@ impl Updates {
     pub fn ready(&self) -> bool {
         self.ready.lock().unwrap().is_some()
     }
-    pub fn apply(&self, app: &tauri::AppHandle, restart: bool) -> Result<bool> {
+    pub fn apply(&self, app: &tauri::AppHandle, restart: bool) -> Result<()> {
         let Ok(_guard) = self.operation.try_lock() else {
             return Err(issue("更新任务仍在进行，请稍后再试。"));
         };
         let Some(ready) = self.ready.lock().unwrap().take() else {
-            return Ok(false);
+            return Err(issue("没有可安装的更新包，请重新检查更新。"));
         };
         if let Err(error) = result::prepare(&ready.update) {
             *self.ready.lock().unwrap() = Some(ready);
-            self.failed(app, &error);
             return Err(error);
         }
         self.change(app, |s| {
+            s.install_failure = false;
             s.state = "installing";
             s.message = "正在静默安装，即将重启…".into();
         });
         let result = if self.status().package_kind == "portable" {
             portable::launch(&ready.update, &ready.bytes, restart)
         } else {
-            ready
-                .update
-                .clone()
-                .restart_after_install(restart)
-                .install(&ready.bytes)
-                .map_err(|_| issue("更新安装未启动，请重试。"))
+            installer::launch(&ready.update, &ready.bytes, restart)
         };
         if let Err(error) = result {
             result::clear_failed();
             *self.ready.lock().unwrap() = Some(ready);
-            self.failed(app, &error);
             return Err(error);
         }
-        Ok(true)
+        Ok(())
+    }
+
+    pub(crate) fn install_failed(&self, app: &tauri::AppHandle, error: &AppError) {
+        let ready = self.ready();
+        self.change(app, |s| {
+            s.state = "error";
+            s.install_failure = true;
+            s.can_install = ready;
+            s.message = error.message.clone();
+        });
     }
 }
 pub fn cache_directory() -> Result<PathBuf> {
@@ -451,4 +469,31 @@ pub async fn start_app_update(app: tauri::AppHandle) -> Result<Status> {
         Runtime::quit_for_update(&app);
     }
     Ok(status)
+}
+
+#[cfg(test)]
+#[test]
+fn four_targets_keep_legacy_windows_selectors_and_reject_cross_updates() {
+    let mut platforms = serde_json::Map::new();
+    for (cpu, arch) in [("x86_64","x64"), ("aarch64","arm64")] {
+        for (portable, file) in [(false,"setup.exe"),(true,"portable.zip")] {
+            let target = format!("windows-{cpu}{}", if portable { "-portable" } else { "" });
+            assert_eq!(windows_target(cpu, portable), Some((target.as_str(), arch)));
+            platforms.insert(target.clone(), serde_json::json!({
+                "url": format!("https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.9/mijia-desktop-v0.1.9-windows-{arch}-{file}"),
+                "signature": target
+            }));
+        }
+    }
+    let release: tauri_plugin_updater::RemoteRelease = serde_json::from_value(
+        serde_json::json!({"version":"0.1.9", "platforms": platforms})
+    ).unwrap();
+    // Exact static selectors used by clients through 0.1.8.
+    for (key, file) in [("windows-x86_64","setup.exe"),("windows-x86_64-portable","portable.zip")] {
+        let url = release.download_url(key).unwrap();
+        assert!(release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-x64-{file}")));
+        assert!(!release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-arm64-{file}")));
+        assert_eq!(release.signature(key).unwrap(), key);
+    }
+    assert_eq!(windows_target("x86", false), None);
 }

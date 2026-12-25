@@ -37,7 +37,7 @@ export function normalizeHtmlForDigest(html) {
     .replace(/(aria-label="GitHub 星标数 )[0-9,]+(")/g, '$1[count]$2')
     .replace(/(aria-label="GitHub stars )[0-9,]+(")/g, '$1[count]$2')
     .replace(/(aria-label="GitHub 正式版安装包和便携版累计下载 )[0-9,]+( 次")/g, '$1[count]$2')
-    .replace(/(aria-label="GitHub Windows release downloads )[0-9,]+(")/g, '$1[count]$2')
+    .replace(/(aria-label="GitHub (?:Windows )?release downloads )[0-9,]+(")/g, '$1[count]$2')
     .replace(/(<ul class="github-stats"[\s\S]*?<\/ul>)/g, block =>
       block.replace(/<strong>[0-9.,kKmM]+<\/strong>/g, '<strong>[count]</strong>'),
     )
@@ -132,7 +132,7 @@ export async function fetchLivePagesSnapshot(fetchImpl = fetch, siteOrigin = SIT
     if (manifestResp.ok) {
       const data = await manifestResp.json();
       if (data && typeof data === 'object' && data.pages && typeof data.pages === 'object') {
-        return { source: 'manifest', pages: data.pages };
+        return { source: 'manifest', pages: data.pages, lastmod:data.lastmod };
       }
     }
   } catch {
@@ -274,6 +274,24 @@ export async function submitIndexNow(
   };
 }
 
+// Keep lastmod tied to page content. A daily rebuild or a changed star count
+// alone should not cause the same URLs to be resubmitted.
+export function applyModifiedDates(outDir, manifest, live, today = new Date().toISOString().slice(0,10)) {
+  const sitemap = path.join(outDir, 'sitemap.xml');
+  const lastmod = {};
+  const xml = fs.readFileSync(sitemap, 'utf8').replace(/<loc>([^<]+)<\/loc>(?:\s*<lastmod>[^<]*<\/lastmod>)?/g, (_,url) => {
+    const old = live.lastmod?.[url];
+    const valid = /^\d{4}-\d\d-\d\d$/.test(old) && old <= today;
+    const changed = live.source !== 'unavailable' && live.pages[url] !== manifest.pages[url];
+    const date = changed ? today : valid ? old : null;
+    if (!date) return `<loc>${url}</loc>`;
+    lastmod[url] = date;
+    return `<loc>${url}</loc>\n<lastmod>${date}</lastmod>`;
+  });
+  fs.writeFileSync(sitemap,xml);
+  return {...manifest, lastmod};
+}
+
 async function runCli() {
   const [command, arg1, arg2] = process.argv.slice(2);
   if (command === 'write-manifest') {
@@ -296,9 +314,10 @@ async function runCli() {
     assert.ok(arg1 && arg2, 'Expected <outDir> and <planOutputFile>');
     const outDir = path.resolve(arg1);
     const manifestPath = path.join(outDir, INDEXNOW_MANIFEST_FILE);
-    const manifestBytes = fs.readFileSync(manifestPath, 'utf8');
-    const nextManifest = JSON.parse(manifestBytes);
     const live = await fetchLivePagesSnapshot();
+    const nextManifest = applyModifiedDates(outDir,buildPagesManifest(outDir),live);
+    const manifestBytes = JSON.stringify(nextManifest,null,2)+'\n';
+    fs.writeFileSync(manifestPath,manifestBytes);
     const diff = diffPagesManifest(live.pages, nextManifest.pages);
     const plan = {
       host: SITE_HOST,

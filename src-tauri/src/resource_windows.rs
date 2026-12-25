@@ -148,7 +148,42 @@ impl Scene {
         self.locked
     }
 
-    pub fn visible(&self, window: &WebviewWindow, rects: &[PixelRect]) -> bool {
+    // WorkerW children are below all normal top-level windows. Collect the
+    // occluders once per display instead of querying the HWND for each card.
+    pub(super) fn widget_visibility(
+        &self,
+        rects: &[(String, PixelRect)],
+        dragging: bool,
+        hovered: Option<&str>,
+        window: &WebviewWindow,
+    ) -> (bool, Vec<String>) {
+        let shown = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+        self.widget_regions(rects, dragging, hovered, shown)
+    }
+
+    fn widget_regions(
+        &self,
+        rects: &[(String, PixelRect)],
+        dragging: bool,
+        hovered: Option<&str>,
+        shown: bool,
+    ) -> (bool, Vec<String>) {
+        if self.locked || !shown {
+            return (false, vec![]);
+        }
+        let covers: Vec<_> = self.windows.iter().filter_map(|w| w.opaque).collect();
+        // A gesture needs a surface for the mirror and grid hints, but does
+        // not establish that unrelated cameras on this display are exposed.
+        let mut ids: Vec<_> = rects.iter()
+            .filter(|(id, rect)| hovered == Some(id.as_str()) || !self.valid
+                || crate::resource_policy::exposed(*rect, &covers))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort_unstable();
+        (dragging || hovered.is_some() || !ids.is_empty(), ids)
+    }
+
+    pub fn visible(&self, window: &WebviewWindow) -> bool {
         if self.locked {
             return false;
         };
@@ -166,15 +201,10 @@ impl Scene {
             .take_while(|w| w.hwnd != own)
             .filter_map(|w| w.opaque)
             .collect();
-        if rects.is_empty() {
-            if !self.windows.iter().any(|w| w.hwnd == own) {
-                return true;
-            };
-            return bounds(h).is_none_or(|r| crate::resource_policy::exposed(r, &covers));
+        if !self.windows.iter().any(|w| w.hwnd == own) {
+            return true;
         }
-        rects
-            .iter()
-            .any(|r| crate::resource_policy::exposed(*r, &covers))
+        bounds(h).is_none_or(|r| crate::resource_policy::exposed(r, &covers))
     }
     pub fn diagnostics(&self, window: &WebviewWindow) -> serde_json::Value {
         let own = window.hwnd().ok().map(|h| h.0 as isize);
@@ -266,5 +296,30 @@ pub fn stop() {
         unsafe {
             let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workerw_coverage_is_per_card_and_lock_overrides_input() {
+        let rect = |x| PixelRect { x, y: 0., width: 120., height: 96. };
+        let cards = [("a".into(), rect(-120.)), ("b".into(), rect(0.))];
+        let mut scene = Scene { valid: true, locked: false, windows: vec![] };
+        let cover = |x| Window { hwnd: 1, opaque: Some(rect(x)) };
+        scene.windows.push(cover(-120.));
+        assert_eq!(scene.widget_regions(&cards, false, None, true), (true, vec!["b".into()]));
+        scene.windows.push(cover(0.));
+        assert_eq!(scene.widget_regions(&cards, false, None, true), (false, vec![]));
+        assert_eq!(scene.widget_regions(&cards, false, Some("a"), true).1, ["a"]);
+        assert_eq!(scene.widget_regions(&cards, true, None, true), (true, vec![]));
+        scene.locked = true;
+        assert_eq!(scene.widget_regions(&cards, true, Some("a"), true), (false, vec![]));
+        scene.locked = false;
+        scene.windows.clear();
+        assert_eq!(scene.widget_regions(&cards, false, None, true).1, ["a", "b"]);
+        assert_eq!(scene.widget_regions(&cards, false, None, false), (false, vec![]));
     }
 }

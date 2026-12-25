@@ -131,6 +131,19 @@ impl Drop for Receiver {
     }
 }
 impl Receiver {
+    // Keep each decoder's unread video prefix across an owner/mirror exchange.
+    // Audio and privileged notifications must never follow a demoted viewer.
+    pub(super) fn handoff(&self, mirror: &Self) -> crate::error::Result<()> {
+        let mut primary = self.0.lock().map_err(|_| crate::error::AppError::stale())?;
+        let mut secondary = mirror.0.lock().map_err(|_| crate::error::AppError::stale())?;
+        if primary.closed || secondary.closed { return Err(crate::error::AppError::stale()); }
+        primary.media.retain(|frame| frame.state == "media");
+        primary.bytes = primary.media.iter().filter_map(|f| f.data.as_ref()).map(String::len).sum();
+        std::mem::swap(&mut primary.media, &mut secondary.media);
+        std::mem::swap(&mut primary.bytes, &mut secondary.bytes);
+        Ok(())
+    }
+
     pub fn try_recv(&self) -> Result<Event, TryRecvError> {
         let mut q = self.0.lock().map_err(|_| TryRecvError::Disconnected)?;
         if let Some(e) = q.critical.pop_front() {

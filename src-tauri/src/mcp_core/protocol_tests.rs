@@ -114,6 +114,7 @@ async fn streamable_http_exposes_seven_tools_resources_task_poll_and_cancel(){
  let record=assistant_result::tests::fixture("客厅温度25.9°C。");let result_id=record.request_id.clone();state.1.lock().unwrap().insert(result_id.clone(),record);
  let r=decode(&rpc("tools/call",json!({"name":"get_assistant_task","arguments":{"requestId":result_id}})).send().await.unwrap().bytes().await.unwrap());
  let v=&r["result"]["structuredContent"];assert_eq!(v["reply"],"客厅温度25.9°C。");assert_eq!(v["verification"],"notPerformed");assert_eq!(v["retryWrite"],false);assert!(v.get("elapsedMs").is_none());
+ assert_eq!(v["next"],"stop");
  let record=assistant_result::tests::fixture(&"长答复25.9°C🌡️".repeat(800));let original=record.assistant.as_ref().unwrap().remote.as_ref().unwrap().reply.clone();let result_id=record.request_id.clone();state.1.lock().unwrap().insert(result_id.clone(),record);
  let mut args=json!({"requestId":result_id,"details":true});let mut restored=String::new();let mut count=0;
  loop {

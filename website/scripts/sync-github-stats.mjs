@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import {
-  countWindowsDownloads, fetchPublicReleases, latestReleaseEndpoint, project,
-  releasesEndpoint, repositoryEndpoint, repositoryStars, windowsRelease,
+  countDownloads, fetchPublicReleases, latestReleaseEndpoint, project,
+  releasesEndpoint, repositoryEndpoint, repositoryStars, desktopRelease,
 } from '../app/windows-release.ts';
 
 const run = promisify(execFile);
@@ -48,14 +48,15 @@ async function publicReleases() {
 }
 
 const [repo, releases, latest] = await Promise.all([api(repositoryEndpoint), publicReleases(), api(latestReleaseEndpoint)]);
-const stars = repositoryStars(repo), downloads = countWindowsDownloads(releases);
+const stars = repositoryStars(repo), downloads = countDownloads(releases);
 if (stars === null || downloads === null) throw new Error('Invalid GitHub statistics');
 
 const stats = {
   repository: project,
   stars,
   downloads,
-  latestRelease: windowsRelease(latest),
+  published: releases.filter(r => desktopRelease(r)).map(r => r.tag_name),
+  latestRelease: desktopRelease(latest),
   updatedAt: new Date().toISOString(),
 };
 await writeFile(new URL('../data/github-stats.json', import.meta.url), JSON.stringify(stats, null, 2) + '\n');

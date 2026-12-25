@@ -38,9 +38,9 @@
 .settings-page .settings-disclosure{display:flex;align-items:center;gap:12px;width:100%;min-height:77px;margin:0;padding:18px 20px;border:0;background:transparent;color:var(--settings-text);text-align:left;font-size:14px;line-height:21px}
 .settings-page .settings-disclosure-title{flex:1}
 .settings-page .settings-disclosure[aria-disabled=true]{cursor:default}
-.settings-page .settings-disclosure:hover:not([aria-disabled=true]){background:var(--settings-hover)}
+.settings-page .settings-disclosure:hover:where(:not([data-direct-input] *)):not([aria-disabled=true]){background:var(--settings-hover)}
 .settings-page .settings-group-disclosure{min-height:19px;padding:0;font-size:13px;line-height:19px}
-.settings-page .settings-group-disclosure:hover:not([aria-disabled=true]){background:transparent}
+.settings-page .settings-group-disclosure:hover:where(:not([data-direct-input] *)):not([aria-disabled=true]){background:transparent}
 .settings-page .settings-list-count{flex:none;color:var(--settings-secondary);font-size:12px;line-height:18px;white-space:nowrap}
 .settings-page .settings-disclosure-arrow{flex:none;width:14px;height:14px;color:var(--settings-secondary);transform:rotate(-90deg);transition:transform var(--motion-fast)}
 .settings-page :is(.settings-disclosure,.settings-update-disclosure)[aria-expanded=true]>.settings-disclosure-arrow{transform:none}
@@ -95,7 +95,7 @@
 .settings-page .settings-about-star-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto}
 .settings-page .settings-about-star-close{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--settings-secondary)}
 .settings-page .settings-about-star-close>.icon{width:15px;height:15px}
-.settings-page .settings-about-star-close:hover{background:color-mix(in srgb,var(--settings-text) 8%,transparent)}
+.settings-page .settings-about-star-close:hover:where(:not([data-direct-input] *)){background:color-mix(in srgb,var(--settings-text) 8%,transparent)}
 .settings-page .settings-about-auto-check>.settings-toggle{--ui-switch-width:34px;--ui-switch-height:20px;--ui-switch-thumb-size:14px;--ui-switch-hit-inset:-6px -4px}
 .settings-page .settings-update-notes{margin:0;color:var(--settings-secondary);font-size:13px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere}
 .settings-page .settings-content :is(button,summary,input:is([type=checkbox],[type=radio],[type=range],[type=color],[type=file])):focus-visible{outline:2px solid var(--settings-focus);outline-offset:3px}.settings-page .settings-disclosure:focus-visible{outline-offset:-3px}
@@ -133,7 +133,7 @@
  --ui-checkbox-border:var(--settings-track-hover);--ui-checkbox-bg:var(--settings-card-bg);
  --ui-checkbox-glyph:url('../assets/rounded-check.svg');--ui-checkbox-accent:var(--settings-control);
 }
-.settings-page .settings-monitor-device:hover .ui-checkbox:not(:disabled){border-color:var(--settings-control)}
+.settings-page .settings-monitor-device:hover:where(:not([data-direct-input] *)) .ui-checkbox:not(:disabled){border-color:var(--settings-control)}
 
 .settings-page .settings-network .network-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding-block:18px;container-type:inline-size}
 .settings-network .network-address,.settings-network .network-credentials{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
@@ -144,5 +144,5 @@
 .settings-network .network-field::placeholder{color:var(--settings-muted);opacity:1}
 .settings-network .network-eye{position:absolute;inset:0 0 0 auto;width:36px;display:grid;place-items:center;padding:0;border:0;background:transparent;color:var(--settings-secondary);border-radius:7px}
 .settings-network .network-eye>.icon{width:16px;height:16px}
-.settings-network .network-eye:hover:not(:disabled){color:var(--settings-accent)}
+.settings-network .network-eye:hover:where(:not([data-direct-input] *)):not(:disabled){color:var(--settings-accent)}
 @container (max-width:360px){.settings-network .network-credentials{grid-template-columns:minmax(0,1fr)}}

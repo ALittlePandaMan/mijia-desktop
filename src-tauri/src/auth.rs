@@ -1,4 +1,5 @@
 use crate::{
+    client_identity, cloud_backoff,
     error::{AppError, Result},
     models::{epoch_secs, id, QrView, SessionView},
 };
@@ -9,8 +10,14 @@ use serde_json::Value;
 use std::{ops::Deref, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
-pub const USER_AGENT: &str =
-    "Android-7.1.1-1.0.0-ONEPLUS A3010-136-22a7a2 APP/xiaomi.smarthome APPV/11.9.623";
+fn user_agent(sid: &str, device_id: &str) -> String {
+    if sid == "oauth2.0" {
+        crate::cloud_assistant::protocol::USER_AGENT.to_owned()
+    } else {
+        client_identity::user_agent(device_id)
+    }
+}
+
 const CREDENTIAL_SERVICE: &str = "io.mijiadesktop.client.session.v1";
 const CREDENTIAL_ACCOUNT: &str = "active";
 const AUTH_RESPONSE_LIMIT: usize = 1_000_000;
@@ -85,7 +92,7 @@ pub struct CredentialStore {
     entry: keyring::Entry,
 }
 impl CredentialStore {
-    fn production() -> Result<Self> {
+    pub(crate) fn production() -> Result<Self> {
         Self::open(CREDENTIAL_SERVICE)
     }
     pub fn for_verification(id: uuid::Uuid) -> Result<Self> {
@@ -140,7 +147,13 @@ impl CredentialStore {
     }
 }
 pub fn load() -> Result<Option<Credentials>> {
-    CredentialStore::production()?.load()
+    let saved = CredentialStore::production()?.load()?;
+    if let Some(c) = &saved {
+        // Migration is best effort. A vault write failure must not invalidate a
+        // working session. A fresh sign-in must successfully persist its ID.
+        let _ = client_identity::device_id(Some(&c.device_id));
+    }
+    Ok(saved)
 }
 pub fn save(credentials: &Credentials) -> Result<()> {
     CredentialStore::production()?.save(credentials)
@@ -219,19 +232,29 @@ async fn bounded_bytes(
     }
     Ok(bytes)
 }
+// Only inspect a small error envelope, even when an intermediary sends HTML.
+// Never include response text, cookies or URLs in diagnostics.
+pub(crate) async fn rejection_code(response: reqwest::Response) -> bool {
+    let Ok(bytes) = bounded_bytes(response, 4096).await else { return false; };
+    std::str::from_utf8(&bytes).ok()
+        .and_then(|text| json_body(text).ok()).map(LoginResponse)
+        .is_some_and(|data| cloud_backoff::check_code(&data).is_err())
+}
+
 async fn login_response(response: reqwest::Response) -> Result<LoginResponse> {
     let bytes = bounded_bytes(response, AUTH_RESPONSE_LIMIT).await?;
     let text = std::str::from_utf8(&bytes).map_err(|_| AppError::protocol())?;
-    Ok(LoginResponse(json_body(text)?))
+    let data = LoginResponse(json_body(text)?);
+    cloud_backoff::check_code(&data)?;
+    Ok(data)
 }
 fn successful_code(data: &Value) -> Result<()> {
     match data["code"].as_i64() {
         Some(0) => Ok(()),
-        Some(_) => Err(AppError::new(
-            "loginVerification",
-            "请在手机上完成小米账号确认或验证，然后刷新二维码重试。",
-            true,
-        )),
+        Some(code) => {
+            login_security_status(data)?;
+            Err(AppError::new("loginRejected", format!("小米账号暂未接受登录请求（代码 {code}）。"), true))
+        }
         None => Err(AppError::protocol()),
     }
 }
@@ -307,7 +330,8 @@ fn login_pass_token(data:&Value,supported:bool)->Option<Zeroizing<String>>{
 }
 impl LoginAttempt {
     pub async fn start(region: &str) -> Result<(Self, QrView)> {
-        Self::start_sid(region, if region == "cn" { "mijia" } else { "xiaomiio" }).await
+        let permit = cloud_backoff::LOGIN.enter(true)?;
+        permit.finish(Self::start_sid(region, if region == "cn" { "mijia" } else { "xiaomiio" }).await)
     }
     pub async fn start_oauth() -> Result<(Self, QrView)> {
         Self::start_sid("cn", "oauth2.0").await
@@ -315,14 +339,19 @@ impl LoginAttempt {
     async fn start_sid(region: &str, service_id: &str) -> Result<(Self, QrView)> {
         validate_region(region)?;
         let jar = Arc::new(Jar::default());
-        let device_id = uuid::Uuid::new_v4().simple().to_string();
+        let device_id = if service_id == "oauth2.0" {
+            uuid::Uuid::new_v4().simple().to_string()
+        } else {
+            client_identity::device_id(None)?
+        };
         jar.add_cookie_str(
             &format!("deviceId={device_id}; Path=/; Secure"),
             &Url::parse("https://account.xiaomi.com").unwrap(),
         );
         let route=crate::network::route()?;
         let client = route.configure(Client::builder())?
-            .user_agent(if service_id=="oauth2.0"{crate::cloud_assistant::protocol::USER_AGENT}else{USER_AGENT})
+            .user_agent(user_agent(service_id, &device_id))
+            .retry(reqwest::retry::never())
             .cookie_provider(jar.clone())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(35))
@@ -355,6 +384,7 @@ impl LoginAttempt {
             .send()
             .await
             .map_err(AppError::network)?;
+        let response = cloud_backoff::check_response(response).await?;
         if !response.status().is_success() {
             return Err(AppError::new(
                 "login",
@@ -367,6 +397,7 @@ impl LoginAttempt {
         let qr_url = auth_url(data["qr"].as_str().ok_or_else(AppError::protocol)?)?;
         let polling_url = auth_url(data["lp"].as_str().ok_or_else(AppError::protocol)?)?;
         let image = client.get(qr_url).send().await.map_err(AppError::network)?;
+        let image = cloud_backoff::check_response(image).await?;
         if !image.status().is_success() {
             return Err(AppError::new("login", "二维码加载失败。", true));
         }
@@ -380,6 +411,7 @@ impl LoginAttempt {
             .unwrap_or("")
             .to_owned();
         if !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&mime.as_str()) {
+            cloud_backoff::check_envelope(image).await?;
             return Err(AppError::protocol());
         }
         let bytes = bounded_bytes(image, QR_IMAGE_LIMIT).await?;
@@ -408,6 +440,11 @@ impl LoginAttempt {
     }
 
     pub async fn poll(&self) -> Result<PollResult> {
+        let permit = cloud_backoff::LOGIN.enter(false)?;
+        permit.finish(self.poll_once().await)
+    }
+
+    async fn poll_once(&self) -> Result<PollResult> {
         let Some(timeout) = poll_timeout(self.expires_at, epoch_secs()) else {
             return Ok(PollResult::Expired);
         };
@@ -428,10 +465,11 @@ impl LoginAttempt {
             }
             Err(error) => return Err(AppError::network(error)),
         };
+        let response = cloud_backoff::check_response(response).await?;
         if !response.status().is_success() {
             return Err(AppError::new(
-                "login",
-                "扫码确认请求失败，请刷新二维码。",
+                "loginConfirmation",
+                format!("扫码确认请求失败（HTTP {}），请检查网络和代理。", response.status().as_u16()),
                 true,
             ));
         }
@@ -487,8 +525,9 @@ impl LoginAttempt {
         let jar=Arc::new(Jar::default());let base=Url::parse("https://account.xiaomi.com/").unwrap();
         for cookie in [Zeroizing::new(format!("userId={}; Path=/; Secure",c.user_id)),Zeroizing::new(format!("passToken={}; Path=/; Secure",pass.as_str())),Zeroizing::new(format!("deviceId={}; Path=/; Secure",c.device_id))]{jar.add_cookie_str(&cookie,&base);}
         let route=crate::network::route()?;
-        let client=route.configure(Client::builder())?.user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
+        let client=route.configure(Client::builder())?.user_agent(user_agent(sid, &c.device_id)).retry(reqwest::retry::never()).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
         let response=client.get("https://account.xiaomi.com/pass/serviceLogin").query(&[("sid",sid),("_json","true"),("_locale","zh_CN")]).send().await.map_err(AppError::network)?;
+        let response = cloud_backoff::check_response(response).await?;
         if response.status().as_u16()==401{return Err(AppError::new("assistantSsoVerificationRequired","请重新验证当前小米账号。",false));}
         if !response.status().is_success(){return Err(AppError::new("assistantAuthorizationNetwork","助手连接暂不可用，请稍后重试。",true));}
         let data=login_response(response).await?;sso_login_ready(&data)?;
@@ -496,7 +535,7 @@ impl LoginAttempt {
         drop(client);drop(jar);drop(pass);
         let jar=Arc::new(Jar::default());
         jar.add_cookie_str(&format!("deviceId={}; Path=/; Secure",c.device_id),&base);
-        let client=route.configure(Client::builder())?.user_agent(crate::cloud_assistant::protocol::USER_AGENT).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
+        let client=route.configure(Client::builder())?.user_agent(user_agent(sid, &c.device_id)).retry(reqwest::retry::never()).cookie_provider(jar.clone()).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(AppError::network)?;
         let attempt=Self{id:uuid::Uuid::new_v4().to_string(),expires_at:epoch_secs()+30,region:"cn".into(),client,route,jar,polling_url:base,device_id:c.device_id.clone(),service_id:sid.into(),poll_lock:Mutex::new(())};
         attempt.finish_parts(&data).await
     }
@@ -524,7 +563,8 @@ impl LoginAttempt {
         }
         // APK STS exchange accepts 200/302 and reads this response's cookies without following redirects.
         let sts_client = self.route.configure(Client::builder())?
-            .user_agent(if self.service_id=="oauth2.0"{crate::cloud_assistant::protocol::USER_AGENT}else{USER_AGENT})
+            .user_agent(user_agent(&self.service_id, &self.device_id))
+            .retry(reqwest::retry::never())
             .cookie_provider(self.jar.clone())
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
@@ -535,10 +575,11 @@ impl LoginAttempt {
             .send()
             .await
             .map_err(AppError::network)?;
+        let response = cloud_backoff::check_response(response).await?;
         if response.status().as_u16() != 200 && response.status().as_u16() != 302 {
             return Err(AppError::new(
-                "login",
-                "账号确认后获取米家会话失败，请重新扫码。",
+                "sessionExchange",
+                format!("登录会话交换失败（HTTP {}），请检查网络和代理。", response.status().as_u16()),
                 true,
             ));
         }
@@ -556,7 +597,14 @@ impl LoginAttempt {
             }
         }
         let token = primary.or(fallback);
-        let token=token.filter(|s|cookie_value(s)).ok_or_else(AppError::auth)?;
+        let Some(token) = token.filter(|s| cookie_value(s)) else {
+            // STS can reject the client in a 200 JSON envelope without issuing
+            // a cookie. Missing cookies alone do not prove session expiry.
+            if response.status().is_success() {
+                cloud_backoff::check_envelope(response).await?;
+            }
+            return Err(AppError::new("sessionExchange", "登录服务未返回有效会话，请检查地区和代理后重试。", true));
+        };
         Ok((user_id,security,token,id(&data["cUserId"])))
     }
 }
@@ -564,6 +612,16 @@ impl LoginAttempt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sid_specific_identity_is_consistent_without_crossing_into_oauth() {
+        let id = "mock-instance";
+        let app = client_identity::user_agent(id);
+        assert_eq!(user_agent("mijia", id), app);
+        assert_eq!(user_agent("xiaomiio", id), app);
+        assert_ne!(user_agent("oauth2.0", id), app);
+        assert_eq!(user_agent("oauth2.0", id), crate::cloud_assistant::protocol::USER_AGENT);
+    }
+
     #[test]
     fn sso_connection_refusal_is_not_automatically_a_scan_requirement() {
         assert_eq!(sso_login_ready(&serde_json::json!({"code":12345})).unwrap_err().kind,"assistantAuthorizationRequired");
@@ -634,6 +692,13 @@ mod tests {
             "code":0,"securityStatus":"0","location":"https://api.mijia.tech/sts"
         }))
         .unwrap());
+    }
+    #[test]
+    fn business_refusal_and_account_challenge_are_distinct() {
+        let refusal = login_ready(&serde_json::json!({"code":42,"description":"secret"})).unwrap_err();
+        assert_eq!(refusal.kind, "loginRejected");
+        assert!(!refusal.message.contains("secret"));
+        assert_eq!(login_ready(&serde_json::json!({"code":42,"securityStatus":1})).unwrap_err().kind, "loginVerification");
     }
     fn credentials() -> Credentials {
         Credentials {

@@ -1,12 +1,12 @@
 import * as echarts from 'echarts/core';
-import { LineChart } from 'echarts/charts';
+import { BarChart, LineChart } from 'echarts/charts';
 import { GridComponent, MarkLineComponent, MarkPointComponent, TooltipComponent } from 'echarts/components';
 import { SVGRenderer } from 'echarts/renderers';
 import type { EChartsType } from 'echarts/core';
 import { LegacyGridContainLabel } from 'echarts/features';
 import 'echarts/theme/v5';
 import { bindSvgChartPointer } from './chart-pointer';
-echarts.use([LineChart, GridComponent, MarkLineComponent, MarkPointComponent, TooltipComponent, SVGRenderer, LegacyGridContainLabel]);
+echarts.use([BarChart, LineChart, GridComponent, MarkLineComponent, MarkPointComponent, TooltipComponent, SVGRenderer, LegacyGridContainLabel]);
 
 /** Historical series are bounded (hours, days or months). Keep their text and
  * paths as vectors: a canvas backing store sized for devicePixelRatio alone is

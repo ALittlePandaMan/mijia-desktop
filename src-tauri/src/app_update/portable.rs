@@ -15,6 +15,9 @@ use std::{
 };
 use tauri_plugin_updater::Update;
 
+#[cfg(windows)]
+mod handoff;
+
 #[derive(Serialize, Deserialize)]
 struct Job {
     parent: u32,
@@ -30,7 +33,7 @@ fn sha(bytes: &[u8]) -> String {
 fn storage(_: impl std::fmt::Display) -> crate::error::AppError {
     issue("无法写入更新文件，请确认程序目录可写后重试。")
 }
-fn safe_directory(path: &Path) -> Result<()> {
+pub(super) fn safe_directory(path: &Path) -> Result<()> {
     if !path.is_absolute() {
         return Err(issue("更新目录无效。"));
     }
@@ -66,10 +69,10 @@ pub fn launch(update: &Update, bytes: &[u8], restart: bool) -> Result<()> {
         .parent()
         .ok_or_else(|| issue("程序目录无效。"))?
         .to_owned();
-    safe_directory(&directory)?;
-    let probe = directory.join(format!(".update-write-{}", uuid::Uuid::new_v4()));
-    fs::write(&probe, []).map_err(storage)?;
-    fs::remove_file(probe).map_err(storage)?;
+    if executable.file_name() != Some(std::ffi::OsStr::new("mijia-desktop.exe")) {
+        return Err(issue("请使用原文件名 mijia-desktop.exe 运行便携版后再更新。"));
+    }
+    preflight(&directory, bytes)?;
     let cache = cache_directory()?;
     fs::create_dir_all(&cache).map_err(storage)?;
     safe_directory(&cache)?;
@@ -86,6 +89,7 @@ pub fn launch(update: &Update, bytes: &[u8], restart: bool) -> Result<()> {
             previous_sha256: sha(&fs::read(&executable).map_err(storage)?),
             restart,
         };
+        verify(bytes, &job)?;
         fs::write(
             folder.join("job.json"),
             serde_json::to_vec(&job).map_err(storage)?,
@@ -100,8 +104,10 @@ pub fn launch(update: &Update, bytes: &[u8], restart: bool) -> Result<()> {
             use std::os::windows::process::CommandExt;
             helper.creation_flags(0x08000000);
         }
-        helper.spawn().map_err(storage)?;
-        Ok(())
+        #[cfg(windows)]
+        { handoff::launch(&mut helper, &folder) }
+        #[cfg(not(windows))]
+        { Err(issue("当前平台不支持便携更新。")) }
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&folder);
@@ -219,7 +225,7 @@ fn extract(bytes: &[u8], stage: &Path) -> Result<Vec<PathBuf>> {
         return Err(issue("便携更新包不完整。"));
     }
     let binary = fs::read(stage.join("mijia-desktop.exe")).map_err(storage)?;
-    if !is_windows_x64(&binary) {
+    if !is_native_windows_pe(&binary) {
         return Err(issue("更新程序架构无效。"));
     }
     if files.iter().any(|p| p == Path::new("mijia-hardware-broker.exe")) {
@@ -237,16 +243,18 @@ fn extract(bytes: &[u8], stage: &Path) -> Result<Vec<PathBuf>> {
     files.sort_by_key(|p| p == Path::new("mijia-desktop.exe"));
     Ok(files)
 }
-fn is_windows_x64(binary: &[u8]) -> bool {
+const PE_MACHINE: u16 = if cfg!(target_arch = "aarch64") { 0xAA64 } else { 0x8664 };
+
+fn is_native_windows_pe(binary: &[u8]) -> bool {
     let Some(offset) = binary.get(60..64) else { return false; };
     let pe = u32::from_le_bytes(offset.try_into().unwrap()) as usize;
     binary.starts_with(b"MZ")
         && binary.get(pe..pe.saturating_add(4)) == Some(b"PE\0\0")
-        && binary.get(pe.saturating_add(4)..pe.saturating_add(6)) == Some(&0x8664u16.to_le_bytes())
+        && binary.get(pe.saturating_add(4)..pe.saturating_add(6)) == Some(&PE_MACHINE.to_le_bytes())
 }
 
 fn valid_broker(binary: &[u8], broker: &[u8]) -> bool {
-    if !is_windows_x64(broker) { return false; }
+    if !is_native_windows_pe(broker) { return false; }
     let digest = sha(broker);
     binary.windows(digest.len()).any(|candidate| candidate == digest.as_bytes())
 }
@@ -268,8 +276,7 @@ fn verify_decoder_payload(stage:&Path,files:&[PathBuf])->Result<()>{
         let data=fs::read(path).map_err(storage)?;
         if entry["bytes"].as_u64()!=Some(data.len() as u64)||entry["sha256"].as_str()!=Some(sha(&data).as_str()){return Err(issue("视频组件校验失败。"));}
         if name.ends_with(".exe")||name.ends_with(".dll"){
-            let pe=data.get(60..64).map(|v|u32::from_le_bytes(v.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
-            if !data.starts_with(b"MZ")||data.get(pe..pe.saturating_add(4))!=Some(b"PE\0\0")||data.get(pe.saturating_add(4)..pe.saturating_add(6))!=Some(&0x8664u16.to_le_bytes()){return Err(issue("视频组件架构无效。"));}
+            if !is_native_windows_pe(&data){return Err(issue("视频组件架构无效。"));}
         }
     }
     Ok(())
@@ -284,6 +291,33 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     unreachable!()
 }
+// Extract to the same volume and check the actual destinations before shutdown.
+// The helper independently verifies the package and rechecks paths after exit.
+fn preflight(directory: &Path, bytes: &[u8]) -> Result<()> {
+    safe_directory(directory)?;
+    let stage = directory.join(format!(".mijia-preflight-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&stage).map_err(storage)?;
+    let result = (|| {
+        for relative in extract(bytes, &stage)? {
+            let target = directory.join(relative);
+            let ancestor = target.parent().and_then(|p| p.ancestors().find(|a| a.exists()))
+                .ok_or_else(|| issue("更新目录不可用。"))?;
+            safe_directory(ancestor)?;
+            if !ancestor.is_dir() {
+                return Err(issue("更新目录与已有文件冲突。"));
+            }
+            match fs::symlink_metadata(&target) {
+                Ok(m) if m.is_file() && !m.permissions().readonly() => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err(issue("便携更新目标不可替换，请检查文件权限。")),
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&stage).map_err(storage)?;
+    result
+}
+
 fn replace(job: &Job, bytes: &[u8]) -> Result<()> {
     safe_directory(&job.directory)?;
     let binary = job.directory.join("mijia-desktop.exe");
@@ -339,8 +373,9 @@ fn replace(job: &Job, bytes: &[u8]) -> Result<()> {
             }
         }
         if !restored {
-            return Err(issue(
-                "更新未完成，旧文件保留在程序目录的 .mijia-update 文件夹中，请恢复后重试。",
+            return Err(crate::error::AppError::new(
+                "updateRollbackIncomplete",
+                "更新未完成，旧文件保留在程序目录的 .mijia-update 文件夹中，请恢复后重试。", false,
             ));
         }
     }
@@ -348,28 +383,47 @@ fn replace(job: &Job, bytes: &[u8]) -> Result<()> {
     let _ = fs::remove_dir_all(&work);
     result
 }
-#[cfg(windows)]
-fn wait_parent(pid: u32) -> Result<()> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, WAIT_OBJECT_0},
-        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
-    };
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return Ok(());
+
+fn restart_after_rollback(job: &Job, error: &crate::error::AppError) -> bool {
+    if error.kind == "updateRollbackIncomplete" || safe_directory(&job.directory).is_err() {
+        return false;
     }
-    let result = unsafe { WaitForSingleObject(handle, 120000) };
-    unsafe { CloseHandle(handle) };
-    if result != WAIT_OBJECT_0 {
-        return Err(issue("等待旧程序退出超时，未替换文件。"));
-    }
-    Ok(())
-}
-#[cfg(not(windows))]
-fn wait_parent(_: u32) -> Result<()> {
-    Err(issue("当前平台不支持便携更新。"))
+    let old = job.directory.join("mijia-desktop.exe");
+    fs::symlink_metadata(&old).is_ok_and(|m| m.is_file())
+        && fs::read(old).is_ok_and(|bytes| sha(&bytes) == job.previous_sha256)
 }
 
+fn finish_update(
+    cache: &Path,
+    job: &Job,
+    applied: Result<()>,
+    recovered: bool,
+    restart: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
+    let path = cache.join("last-result.json");
+    let record = |restart_failed: bool| {
+        let summary = serde_json::json!({
+            "success": applied.is_ok() && !restart_failed,
+            "version": job.version,
+            "installed": applied.is_ok(),
+            "restartFailed": restart_failed,
+        });
+        let _ = crate::app_settings::atomic_write(&path, &serde_json::to_vec(&summary).unwrap());
+    };
+    // A restored executable may read the outcome as soon as it starts.
+    if applied.is_err() {
+        record(false);
+    } else {
+        let _ = fs::remove_file(&path);
+    }
+    if job.restart && (applied.is_ok() || recovered) && restart().is_err() {
+        record(true);
+        return Err(issue("无法重新启动米家 Desktop，请手动打开程序。"));
+    }
+    applied
+}
+
+#[cfg(windows)]
 pub fn helper_argument() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--apply-portable-update")) {
@@ -402,45 +456,72 @@ pub fn helper_argument() -> Option<i32> {
         }
         let job: Job =
             serde_json::from_slice(&fs::read(&job_path).map_err(storage)?).map_err(storage)?;
+        // A fallback restart may only launch the same binary as this helper.
+        if sha(&fs::read(folder.join("helper.exe")).map_err(storage)?) != job.previous_sha256 {
+            return Err(issue("更新助手与原程序不一致。"));
+        }
         let package = folder.join("package.zip");
         if fs::metadata(&package).map_err(storage)?.len() > super::MAX_PACKAGE {
             return Err(issue("更新包过大。"));
         }
         let bytes = fs::read(&package).map_err(storage)?;
-        let applied = (|| {
-            wait_parent(job.parent)?;
-            verify(&bytes, &job)?;
-            replace(&job, &bytes)
-        })();
-        let summary = serde_json::json!({"success":applied.is_ok(),"version":job.version,"message":applied.as_ref().err().map(|e|e.message.clone())});
+        verify(&bytes, &job)?;
+        // Until the parent commits, it owns the receipt and error reporting.
+        // Retain the verified bytes and process handle across shutdown.
+        let parent = handoff::Parent::accept(folder, job.parent)?;
+        let mut recovered = false;
+        let applied = parent.wait().and_then(|()| {
+            let replacement = replace(&job, &bytes);
+            if let Err(error) = &replacement {
+                recovered = restart_after_rollback(&job, error);
+            }
+            replacement
+        });
         if applied.is_err() {
             super::result::clear_failed();
         }
-        let _ = crate::app_settings::atomic_write(
-            &cache.join("last-result.json"),
-            &serde_json::to_vec(&summary).unwrap(),
-        );
-        if job.restart {
-            let _ = Command::new(job.directory.join("mijia-desktop.exe"))
-                .current_dir(&job.directory)
-                .spawn();
-        }
         let _ = fs::remove_file(package);
         let _ = fs::remove_file(job_path);
-        applied
+        let mut restart_failed = false;
+        let outcome = finish_update(&cache, &job, applied, recovered, || {
+            let result = Command::new(job.directory.join("mijia-desktop.exe"))
+                .current_dir(&job.directory)
+                .spawn().map(|_| ());
+            restart_failed = result.is_err();
+            result
+        });
+        if restart_failed {
+            // Persist the outcome before displaying a blocking notice. The
+            // user may reopen the app while this dialog is still visible.
+            use windows::core::w;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    w!("无法自动重启，请在便携版目录中手动打开 mijia-desktop.exe。").as_ptr(),
+                    w!("米家 Desktop").as_ptr(),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+        outcome
     })();
     Some(if result.is_ok() { 0 } else { 1 })
 }
 pub fn previous_failure() -> Option<String> {
-    let path = cache_directory().ok()?.join("last-result.json");
-    let bytes = fs::read(&path).ok()?;
-    if bytes.len() > 32768 {
+    read_failure(&cache_directory().ok()?)
+}
+fn read_failure(cache: &Path) -> Option<String> {
+    let path = cache.join("last-result.json");
+    if fs::metadata(&path).ok()?.len() > 32768 {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
     let _ = fs::remove_file(path);
-    if value["success"] == false {
-        value["message"].as_str().map(str::to_owned)
+    if value["restartFailed"] == true && value["installed"] == true {
+        Some("便携版已更新，上次自动重启失败。".into())
+    } else if value["success"] == false {
+        Some("便携版更新未完成，请检查程序目录权限和文件占用后重试。".into())
     } else {
         None
     }
@@ -449,13 +530,35 @@ pub fn previous_failure() -> Option<String> {
 #[cfg(test)]mod decoder_payload_tests{
  use super::*;
  #[test]
+ fn launch_failure_is_distinct_from_replacement_failure_and_is_reported_once() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    let job = Job { parent: 0, directory: root.clone(), version: "1.0.1".into(),
+        signature: String::new(), previous_sha256: sha(b"old"), restart: true };
+    assert!(finish_update(&root, &job, Ok(()), false, || Err(std::io::ErrorKind::PermissionDenied.into())).is_err());
+    assert!(read_failure(&root).unwrap().contains("自动重启失败"));
+    assert!(read_failure(&root).is_none());
+    assert!(finish_update(&root, &job, Err(issue("wait")), false, || panic!("unconfirmed exit")).is_err());
+    assert!(read_failure(&root).unwrap().contains("未完成"));
+    let mut restarted = false;
+    assert!(finish_update(&root, &job, Err(issue("rollback")), true, || {
+        restarted = true;
+        assert!(read_failure(&root).unwrap().contains("未完成"));
+        Ok(())
+    }).is_err());
+    assert!(restarted);
+    finish_update(&root, &job, Ok(()), false, || Ok(())).unwrap();
+    assert!(read_failure(&root).is_none());
+    fs::remove_dir(root).unwrap();
+ }
+ #[test]
  fn portable_broker_is_flat_and_matches_the_new_client() {
   assert!(payload_path("mijia-hardware-broker.exe").is_ok());
   assert!(payload_path("mijia-hardware-broker.exe/example.dll").is_err());
   let mut broker=vec![0u8;128];
   broker[..2].copy_from_slice(b"MZ");
   broker[60]=64;
-  broker[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+  broker[64..68].copy_from_slice(b"PE\0\0");broker[68..70].copy_from_slice(&PE_MACHINE.to_le_bytes());
   let digest=sha(&broker);
   assert!(valid_broker(digest.as_bytes(),&broker));
   broker[127]=1;
@@ -465,7 +568,15 @@ pub fn previous_failure() -> Option<String> {
   for file in ["mijia-media-decoder.exe","avcodec-63.dll","avformat-63.dll","avutil-61.dll","swscale-10.dll","swresample-7.dll","COPYING.LGPLv2.1","ffmpeg-source.tar.xz","build-decoder.sh","media-decoder.json","manifest.json"]{assert!(payload_path(&format!("media-decoder/{file}")).is_ok());}
   for path in ["media-decoder/evil.dll","media-decoder/nested/avcodec-63.dll","media-decoder/../mijia-desktop.exe","media-decoder/C:/file","media-decoder/avcodec-63.dll "]{assert!(payload_path(path).is_err(),"{path}");}
  }
- fn pe()->Vec<u8>{let mut data=vec![0;256];data[..2].copy_from_slice(b"MZ");data[60..64].copy_from_slice(&128u32.to_le_bytes());data[128..132].copy_from_slice(b"PE\0\0");data[132..134].copy_from_slice(&0x8664u16.to_le_bytes());data}
+ #[test]
+ fn reject_foreign_pe() {
+     let mut binary = pe();
+     assert!(is_native_windows_pe(&binary));
+     let other: u16 = if PE_MACHINE == 0x8664 { 0xAA64 } else { 0x8664 };
+     binary[132..134].copy_from_slice(&other.to_le_bytes());
+     assert!(!is_native_windows_pe(&binary));
+ }
+ fn pe()->Vec<u8>{let mut data=vec![0;256];data[..2].copy_from_slice(b"MZ");data[60..64].copy_from_slice(&128u32.to_le_bytes());data[128..132].copy_from_slice(b"PE\0\0");data[132..134].copy_from_slice(&PE_MACHINE.to_le_bytes());data}
  fn package(corrupt:bool)->Vec<u8>{
   let mut members=vec![("mijia-desktop.exe".to_owned(),pe()),(".mijia-desktop-portable".into(),b"1\n".to_vec())];let mut entries=Vec::new();
   for file in ["mijia-media-decoder.exe","avcodec-63.dll","avformat-63.dll","avutil-61.dll","swscale-10.dll","swresample-7.dll","COPYING.LGPLv2.1","ffmpeg-source.tar.xz","build-decoder.sh","media-decoder.json"]{
@@ -478,6 +589,25 @@ pub fn previous_failure() -> Option<String> {
   let root=std::env::temp_dir().join(format!("mijia-decoder-payload-{}",uuid::Uuid::new_v4()));fs::create_dir(&root).unwrap();
   let good=root.join("good");fs::create_dir(&good).unwrap();assert!(extract(&package(false),&good).is_ok());let bad=root.join("bad");fs::create_dir(&bad).unwrap();assert!(extract(&package(true),&bad).is_err());
   assert!(root.canonicalize().unwrap().starts_with(std::env::temp_dir().canonicalize().unwrap()));fs::remove_dir_all(root).unwrap();
+ }
+ #[test]
+ fn preflight_rejects_damaged_or_conflicting_packages_before_shutdown() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    let binary = root.join("mijia-desktop.exe");
+    fs::write(&binary, b"old").unwrap();
+    assert!(preflight(&root, &package(false)).is_ok());
+    assert!(preflight(&root, &package(true)).is_err());
+    fs::create_dir(root.join(".mijia-desktop-portable")).unwrap();
+    assert!(preflight(&root, &package(false)).is_err());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    let job = Job { parent: 0, directory: root.clone(), version: "1.0.1".into(),
+        signature: String::new(), previous_sha256: sha(b"old"), restart: true };
+    assert!(restart_after_rollback(&job, &issue("rollback")));
+    assert!(!restart_after_rollback(&job, &crate::error::AppError::new("updateRollbackIncomplete", "", false)));
+    fs::write(binary, b"changed").unwrap();
+    assert!(!restart_after_rollback(&job, &issue("rollback")));
+    fs::remove_dir_all(root).unwrap();
  }
  #[test]fn decoder_copy_failure_restores_components_and_preserves_old_executable(){
   let root=std::env::temp_dir().join(format!("mijia-decoder-rollback-{}",uuid::Uuid::new_v4()));fs::create_dir(&root).unwrap();fs::write(root.join("mijia-desktop.exe"),b"old executable").unwrap();fs::write(root.join(".mijia-desktop-portable"),b"old marker").unwrap();fs::create_dir_all(root.join("media-decoder/avcodec-63.dll")).unwrap();fs::write(root.join("media-decoder/mijia-media-decoder.exe"),b"old worker").unwrap();

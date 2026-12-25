@@ -64,16 +64,17 @@ export interface HomeSnapshot {
   devices: Device[];
   order?: { roomIds: string[]; roomDevices: Record<string, string[]>; frontDevices: string[] } | null;
   orderNotice?: string | null;
+  cloudPause?: AppError;
 }
 
 export type HomeCardIntent = 'on'|'off'|'open'|'close'|'pause';
 export type CurtainOpening='single-left'|'single-right'|'double';
-export interface CardControl {fieldId?:string;id:string;kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position'|'sensor-reading';curtainOpening?:CurtainOpening;label:string;value:Json|null;state?:string|null;readingUnit?:string;hourlyReading?:{time:number;low:number;high:number};enabled:boolean;readBlocked?:boolean;reason:string|null;options:{label:string;value:Json}[];range:{min:number;max:number;step:number;unit:string}|null;pending?:'sending'|'uncertain';message?:string;error?:string}
+export interface CardControl {absoluteInput?:boolean;fieldId?:string;id:string;kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position'|'sensor-reading';curtainOpening?:CurtainOpening;label:string;value:Json|null;state?:string|null;readingUnit?:string;hourlyReading?:{time:number;low:number;high:number};enabled:boolean;readBlocked?:boolean;reason:string|null;options:{label:string;value:Json}[];range:{min:number;max:number;step:number;unit:string}|null;pending?:'sending'|'uncertain';message?:string;error?:string}
 export interface HomeCardPresentation {did:string;templateId:string;revision:number;observedAt?:number;headerControl:string|null;rows:string[][];controls:CardControl[];projections?:{controlId:string;value:Json;effects?:{fieldId:string;value:Json}[];controls:{id:string;enabled:boolean;value:Json|null;label:string}[]}[]}
 export interface PresentationUpdate {did:string;revision:number;presentation:HomeCardPresentation|null}
 export interface CardConfirmation {templateId:string;revision:number;observedAt:number;control:CardControl;reading:Json}
-export interface CardControlChange {templateId:string;controlId:string;value:Json;requestId:string;confirmOnly?:boolean}
-export interface CardControlResult {homeId:string;did:string;controlId:string;requestId:string;sequence?:number;submitted?:boolean;target?:Json|null;verified:boolean;actual:Json|null;message:string;presentation:HomeCardPresentation|null;confirmation?:CardConfirmation|null;card:HomeCardEntry|null;status:HomeCardStatus|null}
+export interface CardControlChange {expiresAt?:number;templateId:string;controlId:string;value:Json;requestId:string;confirmOnly?:boolean}
+export interface CardControlResult {confirmationPolicy?:'submitOnly'|'readback'|null;expiresAt?:number|null;homeId:string;did:string;controlId:string;requestId:string;sequence?:number;submitted?:boolean;target?:Json|null;verified:boolean;actual:Json|null;message:string;presentation:HomeCardPresentation|null;confirmation?:CardConfirmation|null;card:HomeCardEntry|null;status:HomeCardStatus|null}
 export interface HomeCardEntry {
     group?:{id:string;revision:number;readStartedAt?:number;members:{id:string;selected:boolean|null}[]}|null;
   did:string;kind:'power'|'curtain';selected:boolean|null;enabled:boolean;reason:string|null;
@@ -108,7 +109,7 @@ export interface Property {
 }
 
 export interface HistoryPoint { time: number; low: number; high: number; gateway: boolean; source?: string; bucketTime?: number; state?: 'measured' }
-export interface HistoryChannel { name: 'temperature' | 'humidity'; unit: string; points: HistoryPoint[]; error: string | null; complete: boolean; sources?: string[]; completeness?: 'complete'|'partial'|'failed' }
+export interface HistoryChannel { name: 'temperature' | 'humidity'; unit: string; points: HistoryPoint[]; error: string | null; complete: boolean; sources?: string[]; completeness?: 'complete'|'partial'|'failed'; retryable?: boolean }
 export type EnergyPeriod='week'|'month'|'year'|'currentMonth';
 export interface EnergySelection {period:EnergyPeriod;date:string}
 export interface EnergySummary {today:number|null;yesterday:number|null;month:number|null;switches:number|null;switchesMore:boolean;complete:boolean}
@@ -160,12 +161,14 @@ export interface DevicePanel {
 }
 
 export interface ControlResult {
+  confirmationPolicy?:'submitOnly'|'readback'|null;
   verified: boolean;
   message: string;
   panel: DevicePanel;
 }
 
 export interface AppError {
+  retryAfterSeconds?: number;
   kind: string;
   message: string;
   retryable: boolean;

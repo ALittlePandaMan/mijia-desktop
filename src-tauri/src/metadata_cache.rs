@@ -148,7 +148,6 @@ impl MetadataCache {
             ))
         })
     }
-    #[cfg(feature = "desktop")]
     pub(crate) async fn peek(&self, key: &Key) -> Option<Arc<Value>> {
         self.cached(key).await.map(|entry| entry.value)
     }

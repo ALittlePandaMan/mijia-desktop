@@ -1,11 +1,13 @@
 import {hasMediaFrame,mediaView,softwareSurface} from '../media-surface';
 import './camera-fullscreen-zoom.css';
+import {directInput} from './touch-input';
+import {anchored,touchTransform} from './touch-transform';
 
 interface Point {x:number;y:number}
 interface VideoGeometry {width:number;height:number;bounds:DOMRect;pictureWidth:number;pictureHeight:number}
 
 const limit=(value:number,min:number,max:number)=>Math.max(min,Math.min(value,max));
-const isControl=(target:EventTarget|null)=>target instanceof Element&&!!target.closest('button,input,select,textarea,[role=menu],.camera-quality-modal');
+const isControl=(target:EventTarget|null)=>target instanceof Element&&!!target.closest('button,input,select,textarea,[role=menu],.camera-quality-modal,.camera-live-actions,.camera-playback-timeline,.monitor-tile-tools,.monitor-quality-menu,.camera-lens-swap,.camera-card-tools');
 
 /** Transform the picture only, in the fullscreen owner's local coordinates. */
 export class CameraFullscreenZoom {
@@ -15,8 +17,9 @@ export class CameraFullscreenZoom {
  private drag?:{id:number;start:Point;offset:Point};
  private observer?:ResizeObserver;
  private events?:AbortController;
+ private releaseTouches?:()=>void;
 
- constructor(private host:HTMLElement,private fullscreenVideo:()=>HTMLVideoElement|undefined){}
+ constructor(private host:HTMLElement,private fullscreenVideo:()=>HTMLVideoElement|undefined,private tap?:(view:HTMLElement)=>void){}
 
  sync():void{
   const viewport=this.fullscreenVideo()?.parentElement??undefined;
@@ -26,6 +29,25 @@ export class CameraFullscreenZoom {
   this.viewport=viewport;
   this.events=new AbortController();
   const {signal}=this.events,host=this.host;
+  viewport.dataset.touchZoom='';
+  this.releaseTouches=touchTransform(host,{
+   ignore:target=>isControl(target)||!(target instanceof Node)||!host.contains(target),
+   transform:({from,to,factor})=>{
+    const geometry=this.geometry();
+    if(!geometry)return;
+    const scale=limit(this.scale*factor,1,6);
+    if(scale===1&&this.scale===1)return;
+    const motion={from:this.point(from.x,from.y,geometry),to:this.point(to.x,to.y,geometry),factor};
+    this.paint(scale,anchored(this.offset,scale/this.scale,motion),geometry);
+   },
+   single:()=>this.tap?.(viewport),
+   double:e=>{
+    const geometry=this.geometry();
+    if(!geometry)return;
+    if(this.scale>1)this.reset();
+    else this.zoom(2,this.point(e.clientX,e.clientY,geometry),geometry);
+   },
+  });
   host.addEventListener('wheel',this.wheel,{passive:false,signal});
   host.addEventListener('pointerdown',this.pointerDown,{signal});
   host.addEventListener('pointermove',this.pointerMove,{signal});
@@ -34,6 +56,8 @@ export class CameraFullscreenZoom {
  }
 
  close():void{
+  this.releaseTouches?.();this.releaseTouches=undefined;
+  this.viewport?.removeAttribute('data-touch-zoom');
   this.reset();
   this.events?.abort();this.events=undefined;this.viewport=undefined;
  }
@@ -101,7 +125,7 @@ export class CameraFullscreenZoom {
  };
 
  private pointerDown=(event:PointerEvent):void=>{
-  if(event.button!==0||!event.isPrimary||this.scale===1||isControl(event.target))return;
+  if(directInput(event)||event.button!==0||!event.isPrimary||this.scale===1||isControl(event.target))return;
   const geometry=this.geometry();
   if(!geometry||this.scale===1)return;
   try{this.host.setPointerCapture(event.pointerId);}catch{return;}

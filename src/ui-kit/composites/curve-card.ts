@@ -72,6 +72,7 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
   });
   heading.setValue(x[active]+(xUnit?' '+xUnit:'')+' · '+format(points[active]));
  };
+ let cancelDrag:(()=>void)|undefined;
  dots=x.map((coordinate,index)=>{
   const dot=element('button','plugin-curve-point');
   dot.type='button';
@@ -84,7 +85,9 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
   let pointer:number|undefined, original:number;
   const finish=(accept:boolean)=>{
    if(pointer===undefined)return;
-   pointer=undefined;delete card.dataset.interacting;
+   const id=pointer;pointer=undefined;delete card.dataset.interacting;
+   window.removeEventListener('blur',cancelDrag!);cancelDrag=undefined;
+   if(dot.hasPointerCapture(id))dot.releasePointerCapture(id);
    if(accept&&original!==points[index])state.commit([...points]);
    else {points[index]=original;draw(index);}
    updates.end();
@@ -94,9 +97,13 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
   dot.addEventListener('pointerenter',()=>{if(!card.dataset.interacting)draw(index);},{signal:events.signal});
   dot.addEventListener('blur',()=>{finish(false);draw();},{signal:events.signal});
   dot.addEventListener('pointerdown',event=>{
-   if(card.dataset.interacting||event.button!==0||dot.disabled)return;
+   if(card.dataset.interacting||event.button!==0||dot.disabled||
+     (event.pointerType==='touch'||event.pointerType==='pen')&&!event.isPrimary)return;
    original=points[index];pointer=event.pointerId;
-   dot.setPointerCapture(pointer);card.dataset.interacting='true';updates.begin();
+   try{dot.setPointerCapture(pointer);}catch{/* A detached pointer cannot be captured. */}
+   cancelDrag=()=>finish(false);
+   window.addEventListener('blur',cancelDrag,{signal:events.signal});
+   card.dataset.interacting='true';updates.begin();
   },{signal:events.signal});
   dot.addEventListener('pointermove',event=>{
    if(pointer!==event.pointerId)return;
@@ -105,8 +112,8 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
    draw(index);
   },{signal:events.signal});
   dot.addEventListener('pointerup',event=>{if(event.pointerId===pointer)finish(true);},{signal:events.signal});
-  dot.addEventListener('lostpointercapture',()=>finish(false),{signal:events.signal});
-  dot.addEventListener('pointercancel',()=>finish(false),{signal:events.signal});
+  dot.addEventListener('lostpointercapture',e=>{if(e.pointerId===pointer)finish(false);},{signal:events.signal});
+  dot.addEventListener('pointercancel',e=>{if(e.pointerId===pointer)finish(false);},{signal:events.signal});
   dot.addEventListener('keydown',event=>{
    const current=points[index];
    const requested=event.key==='Home'?y.min:event.key==='End'?y.max:
@@ -145,5 +152,8 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
   draw();
  });
  card.append(chart,ticks);draw();
- return {root:card,update:updates.update,destroy:()=>events.abort()};
+ return {root:card,update(next){
+  if(next.blocked)cancelDrag?.();
+  updates.update(next);
+ },destroy(){cancelDrag?.();events.abort();}};
 }

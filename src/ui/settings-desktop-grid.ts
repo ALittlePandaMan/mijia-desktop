@@ -1,3 +1,4 @@
+import {showToast} from './toast';
 import {settingsSwitch} from './settings-content';
 import {desktopWidgets,type DesktopGridSettings,type DesktopGridPreset,type DesktopDisplayPatch,type DesktopPadding} from '../desktop-widgets';
 import {icon} from '../icons';
@@ -44,6 +45,11 @@ export function desktopGridSettings(drafts=new Map<string,DesktopPadding>(),sele
    for(const control of section.querySelectorAll<HTMLInputElement|HTMLButtonElement>('input,button'))control.disabled=true;
    section.setAttribute('aria-busy','true');
    void desktopWidgets.grids(screen.id,preset,patch).then(next=>{
+    if(root.isConnected&&selection.selectedDesktopDisplayId===screen.id&&next.displays.some(d=>d.id===screen.id)){
+     if(next.hostFailed)showToast(document.body,'桌面卡片显示失败，请重试。',false);
+     else if(patch?.enabled===true&&!screen.enabled&&next.emptyEnabledMonitorId===screen.id)
+      showToast(document.body,'右键或长按设备卡片，选择固定到桌面');
+    }
     if(patch?.padding){drafts.delete(screen.id);rawDrafts.delete(screen.id);}settings=next;
    }).catch(e=>{errors.set(screen.id,(e as {message?:string})?.message??'桌面卡片设置未能保存');}).finally(()=>{pending=false;render();});
   };

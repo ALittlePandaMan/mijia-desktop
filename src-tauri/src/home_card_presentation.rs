@@ -43,6 +43,7 @@ pub struct CardProjectedControl {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardControl {
+    pub absolute_input: bool,
     pub field_id: String,
     pub id: String,
     pub kind: String,
@@ -88,12 +89,15 @@ pub struct CardControlChange {
     pub control_id: String,
     pub value: Value,
     pub request_id: String,
+    pub expires_at: Option<u64>,
     #[serde(default)]
     pub confirm_only: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardControlResult {
+    pub confirmation_policy: Option<crate::models::ConfirmationPolicy>,
+    pub expires_at: Option<u64>,
     pub sequence: u64,
     pub submitted: bool,
     pub target: Option<Value>,
@@ -137,6 +141,8 @@ pub(super) struct RequestRecord {
     result: Option<Result<CardControlResult>>,
 }
 struct ControlPlan {
+    group_brightness: bool,
+    absolute_input: bool,
     id: String,
     item: Value,
     gate: CardPlan,
@@ -151,7 +157,7 @@ struct PresentationPlan {
     controls: Vec<ControlPlan>,
 }
 pub enum PreparedControl {
-    Property(HomeCardWrite),
+    Property(HomeCardWrite, Option<i64>),
     Action {
         siid: u32,
         aiid: u32,
@@ -200,7 +206,7 @@ fn compile(config: &ConfigBundle, device: &Device, panel: &DevicePanel) -> Optio
     let category = urn_name(urn)?;
     if device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
         || device.hidden_on_home && !device.split_display_available
-        || category=="kettle" || device.model=="njcuk.enstor.ap01"
+        || category=="kettle" || matches!(device.model.as_str(),"njcuk.enstor.ap01"|"fiser.valve.bhq2p"|crate::switch_mode::GIOT)
         || (!crate::capabilities::climate_partner(&device.model,Some(urn)) &&
         (category_entry(config, category).is_some_and(|entry| contains_urn(&entry["disable_type"], urn))
         || config.profiles.as_array().into_iter().flatten()
@@ -358,7 +364,7 @@ fn compile_supplemental(device: &Device, panel: &DevicePanel, urn: &str, categor
             (vec![Dependency { matcher: matcher.clone(), property: dep.clone() }], vec![json!({"enable_status":[matcher]})])
         });
         let curtain = kind == 5 && is_curtain_position(panel, p);
-        controls.push(ControlPlan { id: id.clone(), item: json!({"prop":{"prop_unit":unit}}), actions: vec![],
+        controls.push(ControlPlan { group_brightness:false, absolute_input:false, id: id.clone(), item: json!({"prop":{"prop_unit":unit}}), actions: vec![],
             appearance: match kind {
                 4 => Some("temperature"),
                 5 if curtain => Some("curtain-position"),
@@ -655,6 +661,8 @@ fn compile_control(
     };
     let id = digest(&(template, index, primary.siid, primary.piid));
     Some(ControlPlan {
+        group_brightness: crate::capabilities::group_brightness(panel, &primary),
+        absolute_input: false,
         id,
         item: b.item,
         actions,
@@ -807,9 +815,7 @@ fn describe_control(c: &ControlPlan, values: &Values) -> CardControl {
         Some("设备离线")
     } else if g.device.shared_read_only {
         Some("只有读取权限")
-    } else if actual.is_none() {
-        Some("状态未读取")
-    } else if value.is_none() {
+    } else if !c.absolute_input && (actual.is_none() || value.is_none()) {
         Some("状态未读取")
     } else if gate != Some(true) {
         Some("当前状态不允许此操作")
@@ -842,6 +848,7 @@ fn describe_control(c: &ControlPlan, values: &Values) -> CardControl {
         None
     };
     CardControl {
+        absolute_input: c.absolute_input,
         field_id: status::field_id(&g.primary),
         id: c.id.clone(),
         kind: kind.into(),
@@ -955,6 +962,18 @@ fn describe_plan(
         rows,
         controls,
         projections,
+    }
+}
+fn brightness_code(control: &ControlPlan, rows: &[Value]) -> Option<i64> {
+    if !control.group_brightness { return None; }
+    let mut matching = rows.iter().filter(|row| id(&row["did"]) == control.gate.device.control_did()
+        && row["siid"] == 2 && row["piid"] == 2);
+    let row = matching.next()?;
+    if matching.next().is_some() { return None; }
+    match row["code"].as_i64()? {
+        0 if crate::spec::validate_value(&control.gate.primary, &row["value"]).is_ok() => Some(0),
+        -704220043 => Some(-704220043),
+        _ => None,
     }
 }
 fn observed_presentation(
@@ -1094,7 +1113,12 @@ impl HomeCardRepository {
         }).collect();
         let history_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let mut pending_cache = Vec::new();
-        for (device, cache_key, compiled) in plans {
+        for (device, cache_key, mut compiled) in plans {
+            if let Some((plan,_)) = compiled.as_mut() {
+                for c in &mut plan.controls {
+                    c.absolute_input = brightness_code(c,&rows) == Some(-704220043);
+                }
+            }
             let values = by_device.get(device.control_did()).unwrap_or(&empty);
             let complete = compiled.as_ref().is_none_or(|(p, _)| !device.online || p.controls.iter().all(|c| {
                 let gate = &c.gate;
@@ -1211,13 +1235,13 @@ impl HomeCardRepository {
         }
         let config = self.configuration().await?;
         let panel = specs.panel(device).await?;
-        let plan = compile(&config, device, &panel).ok_or_else(|| AppError::stale())?;
+        let mut plan = compile(&config, device, &panel).ok_or_else(|| AppError::stale())?;
         if plan.template != change.template_id {
             return Err(AppError::stale());
         }
         let c = plan
             .controls
-            .iter()
+            .iter_mut()
             .find(|c| c.id == change.control_id)
             .ok_or_else(AppError::stale)?;
         if c.gate.card_type == READING { return Err(AppError::stale()); }
@@ -1244,12 +1268,28 @@ impl HomeCardRepository {
                 c,
                 &describe_control(c, &Values::new()),
                 &change.value,
-            )?));
+            )?,None));
         }
-        let mut values = Box::pin(read_plans(cloud, home, std::slice::from_ref(&c.gate))).await?;
+        let mut pending = crate::state::ui_control::targets().await;
+        let (mut values, read_code) = if c.group_brightness {
+            let (seen, params) = plan_read_params(std::slice::from_ref(&c.gate));
+            // Preserve the first result. Only set_property may recheck 2.2, once.
+            let rows = Box::pin(cloud.read(params)).await?;
+            let code = brightness_code(c,&rows).ok_or_else(|| AppError::new("unavailable","",false))?;
+            c.absolute_input = code == -704220043;
+            (plan_values(&seen,&rows),Some(code))
+        } else {
+            (Box::pin(read_plans(cloud, home, std::slice::from_ref(&c.gate))).await?,None)
+        };
         if !change.confirm_only {
+            // Use only unprojected, directly read properties to settle a prerequisite.
+            pending.retain(|t| values.get(&(device.control_did().into(), t.siid, t.piid))
+                .is_some_and(|actual| crate::spec::values_equal(actual, &t.value)));
+            if !pending.is_empty() {
+                crate::state::ui_control::settle_preflight(&pending).await;
+            }
             for target in crate::state::ui_control::targets().await {
-                for control in std::iter::once(c) {
+                for control in std::iter::once(&*c) {
                     for property in std::iter::once(&control.gate.primary)
                         .chain(control.gate.dependencies.iter().map(|d| &d.property))
                     {
@@ -1300,7 +1340,7 @@ impl HomeCardRepository {
             c,
             &shown,
             &change.value,
-        )?))
+        )?,read_code))
     }
     pub async fn reserve_card_request(
         &self,
@@ -1560,6 +1600,33 @@ mod tests {
         let mut panel = panel;
         panel.services[1].properties[0].name = "wake-up-style".into();
         assert!(curtain_opening_property(&panel, 2).is_none());
+    }
+    #[test]
+    fn group3_card_allows_absolute_input_without_inventing_a_reading() {
+        let (mut device,_) = fixture("light");
+        let spec:Value=serde_json::from_str(include_str!("fixtures/home_cards_group3_spec.json")).unwrap();
+        device.model="mijia.light.group3".into();
+        device.spec_type=spec["type"].as_str().map(str::to_owned);
+        let panel=crate::spec::parse_panel(&device,&spec).unwrap();
+        let mut plan=compile(&config(),&device,&panel).unwrap();
+        let c=plan.controls.iter_mut().find(|c|c.group_brightness).unwrap();
+        let row=json!({"did":device.control_did(),"siid":2,"piid":2,"code":-704220043});
+        let values=Values::from([((device.control_did().into(),2,1),json!(true))]);
+        assert!(!describe_control(c,&values).enabled);
+        assert_eq!(brightness_code(c,&[row.clone(),row.clone()]),None);
+        for (code, value, expected) in [
+            (-704010000, json!(30), None), (0, Value::Null, None),
+            (0, json!(0), None), (0, json!(80), Some(0)),
+        ] {
+            let mut reading = row.clone();
+            reading["code"] = json!(code);
+            reading["value"] = value;
+            assert_eq!(brightness_code(c, &[reading]), expected);
+        }
+        c.absolute_input=brightness_code(c,&[row])==Some(-704220043);
+        let view=describe_control(c,&values);
+        assert!(view.enabled&&view.value.is_none());
+        assert!(property_write(c,&view,&json!(101)).is_err());
     }
     #[test]
     fn shared_appearance_uses_the_device_spec_and_temperature_step() {
@@ -1846,6 +1913,7 @@ mod tests {
             control_id: "c".into(),
             value: json!(true),
             request_id: "id".into(),
+            expires_at: None,
             confirm_only: false,
         };
         assert!(r

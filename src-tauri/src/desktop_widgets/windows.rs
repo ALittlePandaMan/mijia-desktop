@@ -209,20 +209,58 @@ fn child_style(window: &WebviewWindow) -> Result<()> {
     }
     Ok(())
 }
+// Run on the controller's UI apartment, before the first show and after
+// desktop or DPI changes. Ordinary foreground/background changes never get here.
+pub async fn ensure_transparent(window: &WebviewWindow) -> Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller2, COREWEBVIEW2_COLOR};
+    use windows::core::Interface;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.with_webview(move |webview| {
+        let result = (|| -> windows::core::Result<()> {
+            let controller = webview.controller().cast::<ICoreWebView2Controller2>()?;
+            let clear = COREWEBVIEW2_COLOR::default();
+            let mut color = clear;
+            unsafe {
+                if controller.DefaultBackgroundColor(&mut color).is_err() || color != clear {
+                    controller.SetDefaultBackgroundColor(clear)?;
+                }
+            }
+            Ok(())
+        })();
+        let _ = tx.send(result.map_err(error));
+    }).map_err(error)?;
+    tokio::time::timeout(Duration::from_secs(4), rx).await.map_err(error)?.map_err(error)?
+}
+
+fn needs_show(style: isize) -> bool {
+    // Use the child's own visibility bit, independent of shell/ancestor visibility.
+    style & WS_VISIBLE.0 as isize == 0
+}
+
 pub fn show(window: &WebviewWindow) -> Result<()> {
     child_style(window)?;
     unsafe {
-        let _ = ShowWindow(window.hwnd().map_err(error)?, SW_SHOWNOACTIVATE);
+        let hwnd = window.hwnd().map_err(error)?;
+        if !needs_show(GetWindowLongPtrW(hwnd, GWL_STYLE)) {
+            return Ok(());
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     child_style(window)
 }
 pub fn hide(window: &WebviewWindow) {
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            if !needs_show(GetWindowLongPtrW(hwnd, GWL_STYLE)) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
         }
     }
 }
+fn same_rect(r: RECT, x: i32, y: i32, width: i32, height: i32) -> bool {
+    r.left == x && r.top == y && r.right - r.left == width && r.bottom - r.top == height
+}
+
 fn set_rect(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Result<()> {
     child_style(window)?;
     unsafe {
@@ -230,6 +268,9 @@ fn set_rect(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> 
         let parent = GetParent(hwnd).map_err(error)?;
         if class(parent) != "WorkerW" {
             return Err(error("desktop attachment lost"));
+        }
+        if rect(window).is_ok_and(|r| same_rect(r, x, y, width, height)) {
+            return Ok(());
         }
         let mut point = [POINT { x, y }];
         MapWindowPoints(None, Some(parent), &mut point);
@@ -856,7 +897,7 @@ pub fn unregister(label: &str) {
         wake(s);
     }
 }
-/// Native desktop evidence can wake a covered/suspended renderer. No COM or
+/// Native desktop evidence can resume work on a covered card. No COM or
 /// network work; the same icon protection and window checks gate normal input.
 pub fn hover_target() -> Option<(String, String)> {
     let s = STATE.get()?;
@@ -869,7 +910,7 @@ pub fn hover_target() -> Option<(String, String)> {
     }
     // A press admitted on the desktop owns its entire sequence. While moving,
     // its card intentionally leaves the ordinary hit table; retain native
-    // evidence so a suspended owner can still resume and render the gesture.
+    // evidence so the owner can still render the gesture.
     if let Some(seq) = s.sequence.try_lock().ok().and_then(|seq| seq.clone()) {
         let (down, cancel, _) = seq.pointer.status(seq.elapsed());
         if down && !cancel {
@@ -1546,6 +1587,16 @@ pub fn install(app: tauri::AppHandle) {
 mod display_tests {
     use super::*;
     use crate::{preferences::CardSize, widget_grid::Anchor, widget_layout::Layout};
+
+    #[test]
+    fn restored_child_skips_repeated_show_and_positioning() {
+        let rect = RECT { left: -1926, top: -6, right: 6, bottom: 1086 };
+        assert!(same_rect(rect, -1926, -6, 1932, 1092));
+        assert!(!same_rect(rect, -1920, -6, 1932, 1092));
+        assert!(!same_rect(rect, -1926, -6, 1932, 1091));
+        assert!(!needs_show((WS_CHILD | WS_VISIBLE).0 as isize));
+        assert!(needs_show(WS_CHILD.0 as isize));
+    }
 
     fn camera_target(rect: PixelRect) -> Target {
         Target {

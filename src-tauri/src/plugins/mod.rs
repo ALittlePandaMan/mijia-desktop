@@ -111,7 +111,7 @@ struct EndpointView {
     system_access: Option<system::ControlAccess>,
 }
 
-pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
+pub(crate) use crate::widget_layout::PERIPHERAL_CARD_PREFIX;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PeripheralCard {

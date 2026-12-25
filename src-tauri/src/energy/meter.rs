@@ -76,7 +76,7 @@ pub(crate) fn verified_binding(panel: &DevicePanel, service: &Service, p: &Prope
     exact(panel, service, p).is_some()
 }
 
-fn valid(panel: &DevicePanel, s: &Service, p: &Property) -> bool {
+pub(crate) fn valid(panel: &DevicePanel, s: &Service, p: &Property) -> bool {
     s.siid > 0
         && p.siid == s.siid
         && p.piid > 0

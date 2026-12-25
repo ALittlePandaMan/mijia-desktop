@@ -12,6 +12,27 @@ pub struct DropPlan {
     pub changes: BTreeMap<String, Geometry>,
     pub valid: bool,
 }
+/// Keep old cross-home copies on disk without letting them occupy grid cells.
+pub(super) fn shadow_pins(layout: &Layout, screens: &[platform::Display]) -> HashSet<String> {
+    let mut preferred = BTreeMap::new();
+    let mut hidden = HashSet::new();
+    for pin in layout.pins.values().filter(|p| p.did.starts_with(PERIPHERAL_CARD_PREFIX)) {
+        let available = layout.display(&pin.geometry.monitor).enabled
+            && screens.iter().any(|s| s.id == pin.geometry.monitor);
+        let key = (&pin.scope, &pin.did);
+        let (active, id) = preferred.entry(key).or_insert((available, &pin.id));
+        if *id == &pin.id { continue; }
+        if available && !*active {
+            hidden.insert((*id).clone());
+            *active = true;
+            *id = &pin.id;
+        } else {
+            hidden.insert(pin.id.clone());
+        }
+    }
+    hidden
+}
+
 impl Widgets {
     pub(super) fn grid_for(layout: &Layout, screen: &platform::Display) -> Result<Grid> {
         Grid::padded(
@@ -27,6 +48,7 @@ impl Widgets {
         scope: &str,
         screens: &[platform::Display],
     ) -> Result<Layout> {
+        let hidden = shadow_pins(&layout, screens);
         for screen in screens
             .iter()
             .filter(|s| layout.display(&s.id).enabled)
@@ -36,7 +58,7 @@ impl Widgets {
                 .pins
                 .values()
                 .filter(|p| {
-                    p.scope == scope
+                    p.scope == scope && !hidden.contains(&p.id)
                         && (p.geometry.monitor == screen.id
                             || p.geometry.monitor.is_empty() && screen.primary)
                 })
@@ -114,7 +136,8 @@ impl Widgets {
     /// Disabled and disconnected screens keep their saved positions without fallback.
     pub(super) fn display_pins(&self, pins: Vec<Pin>, screens: &[platform::Display]) -> Vec<Pin> {
         let layout = self.store.lock().unwrap().layout.clone();
-        pins.into_iter()
+        let hidden = shadow_pins(&layout, screens);
+        pins.into_iter().filter(|p| !hidden.contains(&p.id))
             .filter(|p| {
                 layout.display(&p.geometry.monitor).enabled
                     && screens.iter().any(|s| s.id == p.geometry.monitor)
@@ -141,10 +164,12 @@ impl Widgets {
         let snapped = grid.geometry(&screen.id, a);
         let mut changes = BTreeMap::new();
         changes.insert(id.into(), snapped.clone());
+        let hidden = shadow_pins(layout, screens);
+        if hidden.contains(id) { return Err(AppError::stale()); }
         let other: Vec<_> = layout
             .pins
             .values()
-            .filter(|p| p.id != id && p.scope == pin.scope && p.geometry.monitor == g.monitor)
+            .filter(|p| !hidden.contains(&p.id) && p.id != id && p.scope == pin.scope && p.geometry.monitor == g.monitor)
             .filter(|p| {
                 widget_grid::anchor(&p.geometry).is_some_and(|b| widget_grid::overlap(a, b))
             })
@@ -161,7 +186,7 @@ impl Widgets {
                             .pins
                             .values()
                             .filter(|p| {
-                                p.scope == pin.scope
+                                p.scope == pin.scope && !hidden.contains(&p.id)
                                     && p.id != id
                                     && p.id != b.id
                                     && p.geometry.monitor == source.id
@@ -252,6 +277,9 @@ impl Widgets {
         let mut views = self.views.lock().unwrap();
         for p in store.layout.pins.values() {
             if let Some(v) = views.get_mut(&p.id) {
+                if v.geometry == p.geometry {
+                    continue;
+                }
                 v.geometry = p.geometry.clone();
                 v.revision = self.next();
             }
@@ -275,10 +303,11 @@ impl Widgets {
         let Some(pin) = layout.pins.get(id) else {
             return vec![];
         };
+        let hidden = shadow_pins(layout, screens);
         let occupied: Vec<_> = layout
             .pins
             .values()
-            .filter(|p| p.scope == pin.scope && p.id != id && p.geometry.monitor == monitor)
+            .filter(|p| p.scope == pin.scope && !hidden.contains(&p.id) && p.id != id && p.geometry.monitor == monitor)
             .filter_map(|p| widget_grid::anchor(&p.geometry))
             .collect();
         let mut hints: Vec<_> = grid
@@ -313,6 +342,11 @@ impl Widgets {
     }
 }
 
+fn empty_activation(layout:&Layout, monitor:&str, scope:&str, was_enabled:bool, requested:Option<bool>)->bool {
+    !was_enabled && requested==Some(true) && layout.display(monitor).enabled
+        && !layout.pins.values().any(|p|p.scope==scope && p.geometry.monitor==monitor)
+}
+
 /// Read-only display metadata keeps native enumeration and identifiers intact.
 fn settings_snapshot(layout: &Layout, screens: &[platform::Display]) -> serde_json::Value {
     serde_json::json!({"supported":platform::supported(),"displays":screens.iter().enumerate().map(|(i,s)|serde_json::json!({"id":s.id,"name":format!("显示器 {}{}",i+1,if s.primary{" · 主屏幕"}else{""}),"primary":s.primary,"width":s.rect().width,"height":s.rect().height,"scale":s.scale,"enabled":layout.display(&s.id).enabled,"padding":layout.display(&s.id).padding,"preset":layout.grids.get(&s.id).copied().unwrap_or_default(),"available":([Preset::Six,Preset::Eight].into_iter().filter(|p|Grid::padded(*p,s.rect().width/s.scale,s.rect().height/s.scale,layout.display(&s.id).padding).is_ok()).collect::<Vec<_>>())})).collect::<Vec<_>>()})
@@ -329,7 +363,10 @@ pub async fn desktop_widget_grids(
 ) -> Result<serde_json::Value> {
     main_only(&window)?;
     let w = app.state::<Arc<Widgets>>();
+    let mut activation=None;
+    let mut host_failed=false;
     if let Some(monitor) = monitor {
+        let scope=w.current_scope().ok();
         let _lifecycle = w.lifecycle.lock().await;
         if !w.gestures.lock().unwrap().is_empty()
             || w.hosts
@@ -352,6 +389,7 @@ pub async fn desktop_widget_grids(
                 next.grids.insert(monitor.clone(), p);
             }
             let mut preferences = next.display(&monitor);
+            let was_enabled=preferences.enabled;
             if let Some(value) = enabled {
                 preferences.enabled = value;
             }
@@ -359,7 +397,7 @@ pub async fn desktop_widget_grids(
                 value.validate()?;
                 preferences.padding = value;
             }
-            next.displays.insert(monitor, preferences);
+            next.displays.insert(monitor.clone(), preferences);
             next.version = 3;
             // A disabled screen can still be configured, but invalid padding never commits.
             if enabled != Some(false) || preset.is_some() || padding.is_some() {
@@ -372,21 +410,31 @@ pub async fn desktop_widget_grids(
                 next = Widgets::normalized(next, &scope, &screens)?;
             }
             store.save(next)?;
+            if !was_enabled && enabled==Some(true) {
+                activation=scope.map(|account|(monitor,account));
+            }
         }
         drop(_lifecycle);
         w.contexts.lock().await.clear();
         w.refresh_deadlines.lock().unwrap().clear();
-        if let Err(e) = w.reconcile().await {
-            let _ = app.emit_to("main", "desktop-widget-error", e);
-        }
-        if let Err(e) = w.sync_hosts().await {
-            let _ = app.emit_to("main", "desktop-widget-error", e);
-        }
+        // The layout has committed. Return its new state even if the host failed.
+        host_failed=w.reconcile().await.is_err() || w.sync_hosts().await.is_err();
         w.refresh_wake.notify_one();
         let _ = app.emit_to("main", "desktop-widgets-changed", ());
     }
     let layout = w.store.lock().unwrap().layout.clone();
-    Ok(settings_snapshot(&layout, &platform::displays()))
+    let screens=platform::displays();
+    let mut result=settings_snapshot(&layout,&screens);
+    if host_failed {
+        result["hostFailed"]=true.into();
+    } else if let Some((monitor,scope))=activation {
+        if screens.iter().any(|s|s.id==monitor) && w.check_scope(&scope).await.is_ok()
+            && w.current_scope().as_deref().ok()==Some(scope.as_str())
+            && empty_activation(&layout,&monitor,&scope,false,enabled) {
+            result["emptyEnabledMonitorId"]=monitor.into();
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(all(test, windows))]
@@ -439,6 +487,32 @@ mod tests {
     fn geometry(l: &Layout, s: &platform::Display, a: Anchor) -> Geometry {
         Widgets::grid_for(l, s).unwrap().geometry(&s.id, a)
     }
+    #[test]
+    fn legacy_peripheral_copies_keep_positions_without_occupying_other_cells() {
+        let mut l = Layout::default();
+        let screens = [screen("attached", 0, 1.)];
+        let g = geometry(&l, &screens[0], a(0, 0, crate::preferences::CardSize::Medium));
+        let mut old = g.clone();
+        old.monitor = "detached".into();
+        put(&mut l, "a", "user", "A", old);
+        put(&mut l, "b", "user", "B", g.clone());
+        put(&mut l, "c", "other", "A", g.clone());
+        let did = format!("{PERIPHERAL_CARD_PREFIX}{}", "a".repeat(64));
+        for pin in l.pins.values_mut() { pin.did = did.clone(); }
+        let mut l: Layout = serde_json::from_value(serde_json::to_value(l).unwrap()).unwrap();
+        assert!(l.existing("user", "C", &did).is_some());
+        assert_eq!(l.pins["b"].refresh_group(), "");
+        assert_eq!(shadow_pins(&l, &screens), HashSet::from(["a".into()]));
+        l.pins.get_mut("a").unwrap().geometry = g.clone();
+        let mut l = Widgets::normalized(l, "user", &screens).unwrap();
+        assert_eq!(l.pins["b"].geometry, g);
+        l.pins.retain(|_,p| !p.matches("user", "C", &did));
+        assert_eq!(l.pins.len(), 1);
+        assert!(l.pins.contains_key("c"));
+        put(&mut l, "cloud", "user", "A", g);
+        assert!(l.existing("user", "B", "cloud").is_none());
+    }
+
     #[test]
     fn settings_snapshot_exposes_primary_without_renumbering_or_mutating_layout() {
         let screens = [screen("secondary", -2560, 1.25), screen("primary", 0, 1.5)];
@@ -651,6 +725,18 @@ mod tests {
         let detached =
             Widgets::normalized(l.clone(), "account", &[screen("elsewhere", 0, 1.5)]).unwrap();
         assert_eq!(detached.pins["p1"].geometry, l.pins["p1"].geometry);
+    }
+    #[test]
+    fn guide_only_for_explicit_empty_activation_in_this_account() {
+        let mut layout=Layout::default();
+        let s=screen("a",0,1.0);
+        let g=geometry(&layout,&s,a(0,0,Medium));
+        put(&mut layout,"other","other","home",g.clone());
+        assert!(empty_activation(&layout,"a","current",false,Some(true)));
+        assert!(!empty_activation(&layout,"a","current",true,Some(true)));
+        assert!(!empty_activation(&layout,"a","current",false,None));
+        put(&mut layout,"mine","current","home",g);
+        assert!(!empty_activation(&layout,"a","current",false,Some(true)));
     }
     #[test]
     fn disabled_screens_preserve_anchors_and_reenable_with_new_padding() {

@@ -1,3 +1,4 @@
+import {directInput} from './touch-input';
 import {deviceArtwork,deviceArtworkKey} from './device-artwork';
 import {element} from './dom';
 import {icon} from '../icons';
@@ -129,8 +130,8 @@ export class CameraCard {
    else if(this.state!=='loading')void this.start(true);
   });
   if(!options.detached){
-   this.root.addEventListener('pointerenter',()=>this.setHovered(true));
-   this.root.addEventListener('pointerleave',()=>this.setHovered(false));
+   this.root.addEventListener('pointerenter',e=>{if(!directInput(e))this.setHovered(true);});
+   this.root.addEventListener('pointerleave',e=>{if(!directInput(e))this.setHovered(false);});
   }
   this.root.addEventListener('focusin',()=>this.options.regions?.());
   this.root.addEventListener('focusout',()=>this.options.regions?.());

@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect, useRef} from 'react';
+import {siteAsset} from './site-path';
 import Icon from './site-icon';
 import ThemeToggle from './theme-toggle';
 import {repository} from './windows-release';
@@ -9,7 +10,7 @@ import './site-header.css';
 export type SiteLocale = 'zh-CN' | 'en';
 
 export function guideHref(locale: SiteLocale) {
-  return repository + '/blob/main/' + (locale === 'en' ? 'README.en.md#download-and-get-started' : 'README.md#下载与使用');
+  return siteAsset(locale === 'en' ? 'en/guide/' : 'guide/');
 }
 
 type HeaderProps = {
@@ -17,22 +18,23 @@ type HeaderProps = {
   feedbackHref: string;
   languageHref: string;
   onFeedback?: boolean;
+  section?: string;
   menu: boolean;
   setMenu: (open: boolean) => void;
 };
 
-export default function SiteHeader({locale, feedbackHref, languageHref, onFeedback, menu, setMenu}: HeaderProps) {
+export default function SiteHeader({locale, feedbackHref, languageHref, onFeedback, section, menu, setMenu}: HeaderProps) {
   const isEn = locale === 'en';
   const otherLocale = isEn ? 'zh-CN' : 'en';
   const language = isEn ? '简体中文' : 'English';
-  const home = onFeedback ? (isEn ? '/en/' : '/') : '';
+  const home = onFeedback ? (isEn ? '/en/' : '/') : section ? siteAsset(isEn ? 'en/' : '') : '';
   const links = [
     {label: isEn ? 'Overview' : '首页', href: home || '#top'},
     {label: isEn ? 'Features' : '功能亮点', href: home + '#features'},
-    {label: isEn ? 'Live Demo' : '交互演示', href: onFeedback ? '/demo/' : '#showcase'},
+    {label: isEn ? 'Live Demo' : '交互演示', href: onFeedback ? '/demo/' : home + '#showcase'},
     {label: isEn ? 'Smart Home MCP' : '智能家居 MCP', href: home + '#mcp'},
-    {label: isEn ? 'User Guide' : '使用指南', href: guideHref(locale), external: true},
-    {label: isEn ? 'Changelog' : '更新日志', href: repository + '/blob/main/CHANGELOG.md', external: true},
+    {label: isEn ? 'User Guide' : '使用指南', href: guideHref(locale), current: section === 'guide'},
+    {label: isEn ? 'Changelog' : '更新日志', href: siteAsset(isEn ? 'en/changelog/' : 'changelog/'), current: section === 'changelog'},
     {label: isEn ? 'Feedback' : '问题反馈', href: feedbackHref, current: onFeedback},
   ];
   const download = isEn ? 'Free Download' : '免费下载';
@@ -82,8 +84,7 @@ export default function SiteHeader({locale, feedbackHref, languageHref, onFeedba
 
   const navigation = (mobile: boolean) => links.map(item =>
     <a key={item.href} href={item.href} aria-current={item.current ? 'page' : undefined}
-      className={mobile ? 'mobile-menu-link' : undefined} onClick={mobile ? () => setMenu(false) : undefined}
-      target={item.external ? '_blank' : undefined} rel={item.external ? 'noreferrer' : undefined}>
+      className={mobile ? 'mobile-menu-link' : undefined} onClick={mobile ? () => setMenu(false) : undefined}>
       {item.label}
     </a>);
 
@@ -93,7 +94,7 @@ export default function SiteHeader({locale, feedbackHref, languageHref, onFeedba
     <div className="nav-shell shell">
       <nav className="desktop-nav" aria-label={isEn ? 'Primary navigation' : '主导航'}>
         {navigation(false)}
-        <a href={home + '#download'}>{download}</a>
+        <a href={siteAsset(isEn ? 'en/download/' : 'download/')} aria-current={section === 'download' ? 'page' : undefined}>{download}</a>
       </nav>
       <div className="header-actions">
         <a className="language-link" href={languageHref} hrefLang={otherLocale} lang={otherLocale} aria-label={language}>
@@ -115,7 +116,7 @@ export default function SiteHeader({locale, feedbackHref, languageHref, onFeedba
       <nav className="mobile-menu-nav shell" aria-label={isEn ? 'Mobile navigation' : '移动导航'}>
         {navigation(true)}
         <div className="mobile-menu-footer">
-          <a className="mobile-download" href={home + '#download'} onClick={() => setMenu(false)}>
+          <a className="mobile-download" href={siteAsset(isEn ? 'en/download/' : 'download/')} aria-current={section === 'download' ? 'page' : undefined} onClick={() => setMenu(false)}>
             <Icon name="download"/>{download}
           </a>
           <a className="mobile-menu-github" href={repository} target="_blank" rel="noreferrer" onClick={() => setMenu(false)}>

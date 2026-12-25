@@ -37,6 +37,7 @@ const invoke=async(command:string,args:any={})=>{
  if(command==='camera_decode_close'){if(heldDecoderClose)await heldDecoderClose;if(leases.delete(args.id))emit('camera-decoder-available',null);return;}
  if(command==='camera_decode_finish'&&primeCloud){setTimeout(()=>{if(leases.has(args.id))sendFrame({id:args.id},0,640,360,false,320,180);},0);return;}
  if(command==='camera_decode_feed'||command==='camera_decode_finish'||command==='camera_decode_viewport')return;
+ if(command==='camera_gallery_lens'&&args.galleryId==='gallery-lease'&&args.lensId===undefined)return 0;
  if(command==='home_preferences'||command==='change_home_preferences')return {cameraPrimaryLenses:{}};
  if(command==='change_desktop_option'&&args.option==='autoCheckUpdates'){savedAutoCheck=args.enabled;return {...data,desktopOptions:{...data.desktopOptions,autoCheckUpdates:savedAutoCheck}};}
  if(command==='check_app_update'){checks++;await new Promise(r=>setTimeout(r,50));if(mode==='throw')throw Error('mock network');return {...data.update,revision:++data.update.revision,state:mode,latestVersion:mode==='available'?latestVersion:null,canDownload:mode==='available',message:'DO NOT DISPLAY BACKEND PROSE'};}
@@ -115,18 +116,20 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
     !calls.slice(before).some(call=>call.command==='camera_decode_feed'&&call.args.data==='RwI=');
   }finally{window.setTimeout=originalTimeout;tile.dispose();abandoned.destroy();detachSurface(first,started);first.remove();cancelled.remove();decoderLimit=Infinity;engine.isSupported=supports;}
  },
- async automaticRemotePreview(failed:boolean|'unsupported'){
+ async automaticRemotePreview(failed:boolean|'unsupported',view:'single'|'dual'|'gallery'='single'){
+  const dual=view!=='single',gallery=view==='gallery';
   const engine=await loadVideoEngine(),supports=engine.isSupported;
   const wait=async(test:()=>boolean)=>{for(let i=0;i<100;i++){if(test())return true;await new Promise(r=>setTimeout(r,20));}return false;};
-  const context={homeId:'fixture',generation:4,did:'private-camera-fixture'};
+  const context={homeId:'fixture',generation:4,did:'private-camera-fixture',...(gallery?{galleryId:'gallery-lease'}:{})};
   const device={did:context.did,name:'测试摄像机',model:'mijia.camera.v3',online:true,roomId:'',roomName:''};
   const evidence={route:'cloud',transport:'https',protocolId:1,videoOnly:true} as const;
   const secret='https://cn.livestreaming.io.mi.com/hlstranscoder/secret/playlist.m3u8?sign=private';
-  let opens=0,stops=0,read=false;
+  let opens=0,stops=0,read=false,returns=0;
+  const lenses=dual?[{id:0,label:'主镜头',ptz:true},{id:1,label:'副镜头',ptz:false}]:undefined;
   const source={
    cameraPower:async()=>({awake:true,supported:true,writable:false}),
    cameraAuxiliary:async()=>({alarm:{supported:false,writable:false,active:null},light:{supported:false,writable:false,active:null}}),
-   cameraFeatures:async()=>({listen:true,ptz:false,talk:false,playback:true,qualities:[{id:'auto',label:'自动'}]}),
+   cameraFeatures:async()=>({lenses,listen:true,ptz:false,talk:false,playback:true,qualities:[{id:'auto',label:'自动'}]}),
    startCamera:async()=>{
     opens++;
     if(failed==='unsupported')throw {
@@ -136,11 +139,16 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
     return 'fixture-stream';
    },
    stopCamera:async()=>{stops++;},
+   returnCameraMini:async(c:typeof context,id:string)=>{
+    if(c.galleryId===context.galleryId&&c.homeId===context.homeId&&c.did===context.did&&c.generation===context.generation&&id==='fixture-stream')returns++;
+   },
    readCamera:async()=>{
     if(read)return [];
     read=true;
     if(failed)return [{state:'error',evidence,error:{kind:'videoCloudLiveDenied',retryable:false,message:secret}}];
-    return [{state:'authenticated',evidence},{state:'media',evidence,codec:'h264',keyframe:true,data:'Rw=='}];
+    const media={state:'media',codec:'h264',keyframe:true,data:'Rw=='};
+    if(dual)return [{state:'shared-live'},{state:'authenticated'},{...media,lensId:1}];
+    return [{state:'authenticated',evidence},{...media,evidence}];
    },
   } as unknown as CameraSource;
   const player=new CameraPlayer(()=>{},source),stage=player.stage;
@@ -148,8 +156,30 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
   let passed=false;
   engine.isSupported=()=>false;
   try{
-   root.append(player.update(context,device));
-   if(failed){
+   let miniOpens=0;
+   root.append(player.update(context,device,{takeGesture:()=>true,openMini:gallery?undefined:async(_c,id)=>{if(id==='fixture-stream')miniOpens++;}}));
+   const mini=stage.querySelector<HTMLButtonElement>('.device-page-header .camera-mini-open');
+   if(dual){
+    if(!!mini===gallery||!await wait(()=>calls.slice(prior).some(c=>c.command==='camera_decode_feed')))return false;
+    const deck=stage.querySelector('.camera-lens-deck[data-layout=stack][data-dual=true]');
+    const layers=deck?.querySelectorAll('.camera-video-viewport,.camera-secondary-viewport,video');
+    if(!layers||layers.length!==4||returns||!player.videoOnly)return false;
+    const page=document.documentElement,previous=page.dataset.theme;
+    try{
+     for(const theme of ['light','dark']){
+      page.dataset.theme=theme;
+      if(!Array.from(layers).every(el=>getComputedStyle(el).backgroundColor==='rgb(0, 0, 0)'))return false;
+     }
+    }finally{if(previous===undefined)delete page.dataset.theme;else page.dataset.theme=previous;}
+    const open=calls.slice(prior).find(c=>c.command==='camera_decode_open');
+    if(!open||!leases.has(open.args.id))return false;
+    sendFrame(open.args,0,640,360,false,320,180);
+    passed=await wait(()=>player.liveFramePresented&&returns===1);
+    if(!passed)return false;
+    sendFrame(open.args,1,640,360,false,320,180);
+    passed=await wait(()=>Number(stage.querySelector<HTMLElement>('.camera-secondary-viewport')?.dataset.decodedFrames)>=2);
+   }else if(!mini?.disabled||mini.getAttribute('aria-label')!=='小窗模式')return false;
+   else if(failed){
     if(!await wait(()=>stage.dataset.videoState==='error'))return false;
     const buttons=Array.from(stage.querySelectorAll<HTMLButtonElement>('.camera-retry')).filter(b=>!b.hidden);
     const expected=failed==='unsupported'?'视频传输协议尚未接入（协议 3）。':'小米云未授权本次直播。';
@@ -166,15 +196,18 @@ const fixture={calls,controller,viewport,video,errors,seeks,get released(){retur
    }else{
     if(!await wait(()=>calls.slice(prior).some(c=>c.command==='camera_decode_feed')))return false;
     const open=calls.slice(prior).find(c=>c.command==='camera_decode_open');
-    if(!open||!leases.has(open.args.id))return false;
+    if(!open||!leases.has(open.args.id)||returns)return false;
     sendFrame(open.args,0,640,360,false,320,180);
     passed=await wait(()=>stage.dataset.videoState==='playing')&&player.videoOnly&&!player.canSwitchLiveQuality
      &&stage.querySelector<HTMLButtonElement>('[aria-label="开始录像"]')?.disabled===true;
+    if(mini.disabled||returns)return false;
+    mini.click();
+    if(miniOpens!==1)return false;
    }
   }finally{
    player.dispose();stage.remove();engine.isSupported=supports;
   }
-  return passed&&opens===1&&stops===(failed==='unsupported'?0:1)&&await wait(()=>leases.size===0);
+  return passed&&returns===(dual?1:0)&&opens===1&&stops===(failed==='unsupported'?0:1)&&await wait(()=>leases.size===0);
  },
  cameraFailureStages(){
   const context={homeId:'mock-home',generation:7,did:'mock-camera'};

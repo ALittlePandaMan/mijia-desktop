@@ -68,7 +68,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -144,6 +144,7 @@ pub struct Widgets {
     host_scheduled: AtomicBool,
     host_requested: AtomicBool,
     host_force: AtomicBool,
+    host_checks: Mutex<HashSet<String>>,
     host_expiry_changed: tokio::sync::Notify,
     operation_versions: Mutex<HashMap<String, u64>>,
     last_topology: Mutex<String>,
@@ -202,80 +203,47 @@ impl Widgets {
                         rect.intersection(&clip).map(|r| (c.view.id.clone(), r))
                     })
                     .collect();
-                let busy = preparing
-                    || platform::candidate(label)
-                    || h.menu.is_some()
-                    || h.cards
-                        .iter()
-                        .any(|c| c.view.pending.is_some() || gestures.contains_key(&c.view.id));
-                (label.clone(), regions, busy)
+                // A pending confirmation or open menu must not keep every camera
+                // on the display playing behind an opaque window.
+                (label.clone(), regions, preparing)
             })
             .collect()
+    }
+    #[cfg(windows)]
+    pub(crate) fn check_after_unlock(&self) {
+        let labels: Vec<_> = self.hosts.lock().unwrap().iter()
+            .filter(|(_, host)| host.ready && host.has_content())
+            .map(|(label, _)| label.clone())
+            .collect();
+        if !labels.is_empty() {
+            self.host_checks.lock().unwrap().extend(labels);
+            self.schedule_hosts();
+        }
     }
     pub(crate) fn desktop_hover_target(&self) -> Option<(String, String)> {
         platform::hover_target()
     }
-    pub(crate) fn resource_changed(&self, label: &str, visible: bool) {
-        if visible {
-            if !self.has_desktop_work() {
-                return;
-            }
-            let homes: Vec<_> = self
-                .hosts
-                .lock()
-                .unwrap()
-                .get(label)
-                .map(|h| h.cards.iter().map(|c| c.view.home_id.clone()).collect())
-                .unwrap_or_default();
-            if let Ok(scope) = self.current_scope() {
-                let mut d = self.refresh_deadlines.lock().unwrap();
-                for home in homes {
-                    d.entry(format!("{scope}\n{home}")).or_default().wake();
-                }
-            }
-            self.refresh_wake.notify_one();
+    pub(crate) fn cards_exposed(&self, ids: &HashSet<String>) {
+        let Ok(scope) = self.current_scope() else { return };
+        let homes: HashSet<_> = self.store.lock().unwrap().layout.pins.values()
+            .filter(|pin| pin.scope == scope && ids.contains(&pin.id))
+            .map(|pin| pin.refresh_group().to_owned()).collect();
+        if homes.is_empty() { return; }
+        let mut deadlines = self.refresh_deadlines.lock().unwrap();
+        for home in homes {
+            deadlines.entry(format!("{scope}\n{home}")).or_default().wake();
         }
+        drop(deadlines);
+        self.refresh_wake.notify_one();
     }
-    pub(crate) fn resource_resumed(&self, label: &str) {
+
+    pub(crate) fn main_resumed(&self) {
         let resources = self.app.state::<Arc<crate::resources::Resources>>();
-        if !resources.visible(label) {
-            return;
-        }
-        resources.mark_ready(label);
-        // A state event emitted while WebView2 was suspended may never reach JS.
-        // Replay after Resume, before sending the current card snapshot.
-        let _ = self
-            .app
-            .emit_to(label, "desktop-resource-state", resources.state(label));
-        if label == "main" {
-            for view in self.views.lock().unwrap().values() {
-                let _ = self.app.emit_to("main", "desktop-widget-state", view);
-            }
-            return;
-        }
-        let host = {
-            let mut hosts = self.hosts.lock().unwrap();
-            hosts.get_mut(label).map(|h| {
-                h.dirty = true;
-                h.clone()
-            })
-        };
-        if let (Some(h), Some(window)) = (host, self.app.get_webview_window(label)) {
-            self.register_host_targets(&window, &h);
-        }
-        self.schedule_hosts();
-        // The started event may have been queued while WebView2 was suspended.
-        // Replay presentation state only; never restart a device operation.
-        let active: Vec<_> = self
-            .gestures
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, drag)| drag.owner == label)
-            .map(|(id, d)| (id.clone(), "move", platform::gesture_sequence(&d.native)))
-            .collect();
-        for (id, kind, sequence) in active {
-            let _=self.app.emit_to(label,"desktop-widget-gesture",serde_json::json!({"widgetId":id,"phase":"started","kind":kind,"sequence":sequence}));
+        if !resources.visible("main") { return; }
+        // Only the main WebView can miss events during controller suspension.
+        let _ = self.app.emit_to("main", "desktop-resource-state", resources.state("main"));
+        for view in self.views.lock().unwrap().values() {
+            let _ = self.app.emit_to("main", "desktop-widget-state", view);
         }
     }
     async fn refresh_due(&self) {
@@ -285,7 +253,7 @@ impl Widgets {
         let resources = self.app.state::<Arc<crate::resources::Resources>>();
         let homes:std::collections::BTreeSet<_>=self.active_pins(&scope).into_iter()
             .filter(|pin|resources.card_visible(&pin.id))
-            .map(|pin|pin.home_id).collect();
+            .map(|pin|pin.refresh_group().to_owned()).collect();
         let now = self.started.elapsed().as_millis() as u64;
         for home in homes {
             let due = self
@@ -326,6 +294,7 @@ impl Widgets {
             host_scheduled: AtomicBool::new(false),
             host_requested: AtomicBool::new(false),
             host_force: AtomicBool::new(true),
+            host_checks: Mutex::new(HashSet::new()),
             host_expiry_changed: tokio::sync::Notify::new(),
             operation_versions: Mutex::new(HashMap::new()),
             last_topology: Mutex::new(String::new()),
@@ -409,26 +378,27 @@ impl Widgets {
         });
         widgets.wake();
         let restore = Arc::downgrade(&widgets);
-        app.listen("wallpaper://reattached", move |_| {
+        app.listen("wallpaper://reattached", move |event| {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Reattached { window_label: String }
+            let Ok(payload) = serde_json::from_str::<Reattached>(event.payload()) else { return };
             if let Some(w) = restore.upgrade() {
-                w.restore_geometry();
+                // The plugin has already called SetParent. Only verify this host.
+                if w.owns_host(&payload.window_label)
+                    && w.host_checks.lock().unwrap().insert(payload.window_label)
+                {
+                    w.schedule_hosts();
+                }
             }
         });
         Ok(())
     }
     fn active_pins(&self, scope: &str) -> Vec<Pin> {
-        let mut pins: Vec<_> = {
-            let store = self.store.lock().unwrap();
-            store.layout.pins.values()
-                .filter(|p| p.scope == scope && store.layout.display(&p.geometry.monitor).enabled)
-                .cloned()
-                .collect()
-        };
-        if !pins.is_empty() {
-            let screens = platform::displays();
-            pins.retain(|pin| screens.iter().any(|screen| screen.id == pin.geometry.monitor));
-        }
-        pins
+        let pins = self.store.lock().unwrap().layout.pins.values()
+            .filter(|p| p.scope == scope).cloned().collect::<Vec<_>>();
+        if pins.is_empty() { return pins; }
+        self.display_pins(pins, &platform::displays())
     }
     pub fn has_pins(&self) -> bool {
         self.scope
@@ -534,14 +504,11 @@ impl Widgets {
         let scope = self.app.state::<AppState>().account_scope().await.ok();
         let failure = self.store.lock().unwrap().failure.clone();
         let supported = platform::supported() && failure.is_none();
-        let pins = self
-            .store
-            .lock()
-            .unwrap()
-            .layout
-            .pins
-            .values()
-            .filter(|p| Some(&p.scope) == scope.as_ref())
+        let screens = platform::displays();
+        let layout = self.store.lock().unwrap().layout.clone();
+        let hidden = grid::shadow_pins(&layout, &screens);
+        let pins = layout.pins.values()
+            .filter(|p| Some(&p.scope) == scope.as_ref() && !hidden.contains(&p.id))
             .map(|p| PinIdentity {
                 id: p.id.clone(),
                 home_id: p.home_id.clone(),
@@ -756,7 +723,7 @@ impl Widgets {
                 error: None,
                 geometry: pin.geometry.clone(),
             });
-        self.schedule_refresh(&pin.scope, &pin.home_id);
+        self.schedule_refresh(&pin.scope, pin.refresh_group());
         Ok(())
     }
     fn restore_geometry(&self) {
@@ -845,11 +812,12 @@ impl Widgets {
         {
             let store = self.store.lock().unwrap();
             let grid = Self::grid_for(&store.layout, screen)?;
+            let hidden = grid::shadow_pins(&store.layout, &screens);
             let occupied: Vec<_> = store
                 .layout
                 .pins
                 .values()
-                .filter(|p| p.scope == scope && p.geometry.monitor == screen.id)
+                .filter(|p| p.scope == scope && !hidden.contains(&p.id) && p.geometry.monitor == screen.id)
                 .filter_map(|p| crate::widget_grid::anchor(&p.geometry))
                 .collect();
             let a = grid
@@ -891,7 +859,7 @@ impl Widgets {
     pub async fn unpin(&self, id: &str) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
         let scope = self.app.state::<AppState>().account_scope().await?;
-        let pin = {
+        let removed = {
             let mut store = self.store.lock().unwrap();
             let p = store
                 .layout
@@ -901,13 +869,17 @@ impl Widgets {
                 .cloned()
                 .ok_or_else(AppError::stale)?;
             let mut next = store.layout.clone();
-            next.pins.remove(id);
+            let ids: Vec<_> = next.pins.values().filter(|other| other.matches(&scope, &p.home_id, &p.did))
+                .map(|other| other.id.clone()).collect();
+            for id in &ids { next.pins.remove(id); }
             store.save(next)?;
-            p
+            ids
         };
-        platform::forget_widget(&pin.id);
-        self.views.lock().unwrap().remove(&pin.id);
-        self.gestures.lock().unwrap().remove(&pin.id);
+        for id in removed {
+            platform::forget_widget(&id);
+            self.views.lock().unwrap().remove(&id);
+            self.gestures.lock().unwrap().remove(&id);
+        }
         let homes: std::collections::HashSet<_> = self
             .store
             .lock()
@@ -916,7 +888,7 @@ impl Widgets {
             .pins
             .values()
             .filter(|p| p.scope == scope)
-            .map(|p| format!("{}\n{}", scope, p.home_id))
+            .map(|p| format!("{}\n{}", scope, p.refresh_group()))
             .collect();
         self.contexts
             .lock()
@@ -955,7 +927,7 @@ impl Widgets {
             .pins
             .values()
             .filter(|p| p.scope == scope)
-            .map(|p| p.home_id.clone())
+            .map(|p| p.refresh_group().to_owned())
             .collect();
         for home in homes {
             self.refresh_home(&scope, &home).await;
@@ -976,14 +948,15 @@ impl Widgets {
             flights: &self.refresh_flights,
         };
         let resources=self.app.state::<Arc<crate::resources::Resources>>();
-        let (peripherals, pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
-            .filter(|pin| pin.home_id == home && resources.card_visible(&pin.id))
+        let (peripherals, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
+            .filter(|pin| pin.refresh_group() == home && resources.card_visible(&pin.id))
             .partition(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX));
         if !peripherals.is_empty() && self.check_scope(scope).await.is_ok() {
             let host = self.app.state::<PluginHost>();
             let mut pending = peripherals.into_iter().peekable();
             let read = |pin: Option<Pin>| async {
                 let pin = pin?;
+                if !resources.card_visible(&pin.id) { return None; }
                 let card = Box::pin(host.read_peripheral_card(&pin.did)).await;
                 Some((pin, card))
             };
@@ -1029,21 +1002,29 @@ impl Widgets {
                 let context = self.context(scope, home).await?;
                 let devices = context.context_devices().await?;
                 let (_, generation) = context.context_identity().await?;
+                pins.retain(|pin| resources.card_visible(&pin.id));
+                if pins.is_empty() { return Ok(None); }
                 let ids: Vec<_> = pins.iter().map(|p| p.did.clone()).collect();
                 let report = context.home_cards_for(home, generation, &ids).await?;
-                let resources=self.app.state::<Arc<crate::resources::Resources>>();
-                let large_ids=pins.iter().filter(|p|p.geometry.size==crate::preferences::CardSize::Large && resources.card_visible(&p.id)).map(|p|p.did.clone()).collect();
+                let large_ids: Vec<_> = pins.iter().filter(|p| p.geometry.size == crate::preferences::CardSize::Large
+                    && resources.card_visible(&p.id)).map(|p|p.did.clone()).collect();
                 let mut report=report;
-                report.presentations=match context.home_card_presentations(home.into(),generation,large_ids).await {
-                    Ok(updates) => updates,
-                    Err(error) if !matches!(error.kind.as_str(), "authExpired" | "staleContext") => vec![],
-                    Err(error) => return Err(error),
-                };
+                if !large_ids.is_empty() {
+                    report.presentations = match context.home_card_presentations(home.into(),generation,large_ids).await {
+                        Ok(updates) => updates,
+                        Err(error) if !matches!(error.kind.as_str(), "authExpired" | "staleContext") => vec![],
+                        Err(error) => return Err(error),
+                    };
+                }
                 self.check_scope(scope).await?;
-                Ok::<_, AppError>((devices, report))
+                Ok::<_, AppError>(Some((devices, report)))
             })
             .await;
         self.sample(trace.result("refresh", None));
+        let result = match result.transpose() {
+            Some(result) => result,
+            None => return, // Covered while resolving the household. No read took place.
+        };
         {
             let now = self.started.elapsed().as_millis() as u64;
             let mut deadlines = self.refresh_deadlines.lock().unwrap();
@@ -1372,7 +1353,7 @@ impl Widgets {
     }
     pub async fn open(&self, pin: &Pin, fullscreen: bool) -> Result<()> {
         let peripheral = self.peripheral_pin(pin).map(|card| card.plugin_id);
-        if fullscreen && peripheral.is_some() {
+        if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) && (fullscreen || peripheral.is_none()) {
             return Err(AppError::stale());
         }
         if fullscreen {
@@ -1385,6 +1366,7 @@ impl Widgets {
         }
         self.check_scope(&pin.scope).await?;
         crate::app_runtime::Runtime::show_async(&self.app, "open").await?;
+        self.check_scope(&pin.scope).await?;
         self.app
             .emit_to(
                 "main",
@@ -1454,13 +1436,18 @@ pub async fn desktop_widget_viewport(
     }
     if (css_width - viewport.width).abs() <= 1.25 {
         let host = w.hosts.lock().unwrap().get_mut(window.label()).and_then(|host| {
-            if !revision.is_some_and(|revision| (host.paint_revision..=host.revision).contains(&revision)) { return None; }
-            host.ready = true;
+            if !host.accept_paint(revision) { return None; }
             Some(host.clone())
         });
-        if let Some(host) = host.filter(|h| h.ready && h.has_content()) {
-            platform::show(&window)?;
+        if let Some(host) = host.filter(|h| h.has_content()) {
+            if let Err(error) = platform::show(&window) {
+                if let Some(current) = w.hosts.lock().unwrap().get_mut(window.label()) {
+                    current.ready = false;
+                }
+                return Err(error);
+            }
             w.register_host_targets(&window, &host);
+            app.state::<Arc<crate::resources::Resources>>().wake_hint();
         }
     }
     Ok(viewport)
@@ -1695,7 +1682,7 @@ pub async fn desktop_widget_card_control(window:WebviewWindow,app:tauri::AppHand
     let context=w.context(&pin.scope,&pin.home_id).await?;let (_,generation)=context.context_identity().await?;
     if !context.context_devices().await?.iter().any(|d|d.did==pin.did&&crate::widget_layout::device_fingerprint(d)==pin.fingerprint){return Err(AppError::stale());}
     let field=if change.value.is_boolean()||change.value.is_number(){Some(format!("template:{}:{}",change.template_id,change.control_id))}else{None};
-    let result=if change.confirm_only{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await?}else{context.with_ui_control_key(&pin.home_id,generation,&pin.did,field,Box::pin(async{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await})).await?};
+    let result=if change.confirm_only{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await?}else{context.with_ui_submission(&pin.home_id,generation,&pin.did,field,Some(change.request_id.clone()),change.expires_at,Box::pin(async{context.change_home_card_control(pin.home_id.clone(),generation,pin.did.clone(),change).await})).await?};
     w.check_scope(&pin.scope).await?;
     if w.store.lock().unwrap().layout.pins.get(&widget_id).is_none_or(|current|current.scope!=pin.scope||current.home_id!=pin.home_id||current.fingerprint!=pin.fingerprint){return Err(AppError::stale());}
     w.publish_presentation(&result);Ok(result)

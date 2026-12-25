@@ -1,3 +1,5 @@
+import {directInput} from './touch-input';
+import {touchTaps,videoControl} from './touch-taps';
 import {cameraOutlineIcon,type CameraOutlineIcon} from './camera-outline-icons';
 import {cameraSoundIcon} from './camera-sound-icons';
 import {button,element} from './dom';
@@ -72,23 +74,82 @@ function restoreCameraQualityFocus(menu:HTMLElement,options:ReturnType<typeof ca
 }
 export function monitorGridView():HTMLDivElement {return element('div','monitor-grid');}
 
-export function monitorToolsActivity(tile:HTMLElement){
+export function monitorToolsActivity(tile:HTMLElement,actions:{
+ full:()=>boolean;fullscreen:()=>void;open:()=>void;split:(e:PointerEvent)=>void;
+}){
  const lifetime=new AbortController(),signal=lifetime.signal;
- const idleMs=3000;
  let timer:ReturnType<typeof setTimeout>|undefined;
- const hide=()=>{clearTimeout(timer);timer=undefined;tile.removeAttribute('data-tools-active');};
- const show=(event:PointerEvent)=>{
-  if(event.pointerType==='touch')return;
-  clearTimeout(timer);
-  tile.toggleAttribute('data-tools-active',true);
-  timer=setTimeout(hide,idleMs);
+ const hide=()=>{
+  clearTimeout(timer);timer=undefined;
+  tile.removeAttribute('data-tools-active');
+  tile.removeAttribute('data-touch-tools');
  };
- tile.addEventListener('pointerenter',show,{signal});
- tile.addEventListener('pointermove',show,{signal,passive:true});
- tile.addEventListener('pointerdown',show,{signal});
- tile.addEventListener('pointerleave',hide,{signal});
- signal.addEventListener('abort',hide,{once:true});
- return {hide,dispose:()=>lifetime.abort()};
+ const renew=()=>{
+  clearTimeout(timer);
+  timer=setTimeout(hide,3000);
+ };
+ const showMouse=(e:PointerEvent)=>{
+  // A stationary mouse can re-enter when a touch fullscreen change moves
+  // the tile beneath it. Only a real mouse move/press takes over again.
+  if(directInput(e)||e.type==='pointerenter'&&document.documentElement.hasAttribute('data-direct-input'))return;
+  tile.removeAttribute('data-touch-tools');
+  tile.setAttribute('data-tools-active','');
+  renew();
+ };
+ const toggle=()=>{
+  if(tile.hasAttribute('data-off-page')||!tile.isConnected)return;
+  if(tile.hasAttribute('data-touch-tools')){hide();return;}
+  tile.dataset.touchTools='';tile.dataset.toolsActive='';
+  renew();
+ };
+ const taps=touchTaps(tile,{
+  // A split lens can fill the wall before its video element exists. Keep the
+  // exit reachable until the fullscreen zoom handler can take over taps.
+  accepts:e=>(!actions.full()||!tile.querySelector('[data-touch-zoom]'))&&!videoControl(e.target)&&
+   !(e.target as Element).closest('.monitor-name')&&!tile.querySelector('.monitor-quality-menu:not([hidden])'),
+  single:toggle,
+  double:()=>{if(!actions.full()){hide();actions.fullscreen();}},
+  hold:e=>{if(!actions.full()){hide();actions.split(e);}},
+ });
+ const clear=()=>{taps.clear();hide();};
+ const resetTouch=()=>{taps.clear();if(tile.hasAttribute('data-touch-tools'))hide();};
+ tile.addEventListener('pointerenter',showMouse,{signal});
+ tile.addEventListener('pointermove',showMouse,{signal,passive:true});
+ tile.addEventListener('pointerdown',event=>{
+  if(!directInput(event)){showMouse(event);return;}
+  const target=event.target as Element;
+  if(videoControl(target)){
+   clearTimeout(timer);
+   return;
+  }
+  if(target.closest('.monitor-name')&&tile.hasAttribute('data-touch-tools')&&!actions.full()){
+   event.stopPropagation();
+  }
+ },{signal});
+ tile.addEventListener('click',e=>{
+  if((e.target as Element).closest('.monitor-name')&&tile.hasAttribute('data-touch-tools')&&!actions.full()){
+   e.stopPropagation();clear();actions.open();return;
+  }
+  if(tile.hasAttribute('data-touch-tools')&&videoControl(e.target))renew();
+ },{signal,capture:true});
+ for(const event of ['pointerup','pointercancel'] as const)tile.addEventListener(event,e=>{
+  if(directInput(e)&&tile.hasAttribute('data-touch-tools'))renew();
+ },{signal,capture:true});
+ tile.addEventListener('pointerleave',e=>{
+  if(!directInput(e)&&!tile.hasAttribute('data-touch-tools'))hide();
+ },{signal});
+ document.addEventListener('pointerdown',e=>{
+  if(!directInput(e)||tile.contains(e.target as Node))return;
+  // Keep floating controls in place between their pointerdown and click.
+  if(e.target instanceof Element&&e.target.closest('.monitor-pagination,.monitor-wall-exit')){
+   if(tile.hasAttribute('data-touch-tools'))renew();
+   return;
+  }
+  clear();
+ },{signal,capture:true});
+ window.addEventListener('blur',clear,{signal});
+ signal.addEventListener('abort',()=>{hide();taps.dispose();},{once:true});
+ return {hide:clear,resetTouch,toggle,dispose:()=>lifetime.abort()};
 }
 
 export function sizeMonitorGrid(wall:HTMLElement,grid:HTMLElement,preset:MonitorPreset):void {

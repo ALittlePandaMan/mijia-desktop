@@ -1,4 +1,4 @@
-<h1 align="center">米家桌面版 · Mijia Desktop for Windows</h1>
+<h1 align="center">米家桌面版 · Mijia Desktop</h1>
 
 <p align="center">在 Windows 上按房间控制智能家居设备、固定桌面小组件，或同屏查看多路米家摄像头。</p>
 
@@ -10,10 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://github.com/ALittlePandaMan/mijia-desktop/releases/latest"><strong>下载桌面版</strong></a> ·
   <a href="https://mijia.panda626.site/">官网</a> ·
+  <a href="https://mijia.panda626.site/guide/">使用指南</a> ·
+  <a href="https://mijia.panda626.site/download/">分平台下载</a> ·
   <a href="https://mijia.panda626.site/demo/">在线演示</a> ·
-  <a href="docs/MCP.md">MCP 指南</a> ·
+  <a href="https://mijia.panda626.site/mcp/">MCP 指南</a> ·
   <a href="https://mijia.panda626.site/feedback/">问题反馈</a>
 </p>
 
@@ -23,10 +25,15 @@
 
 ## 下载与使用
 
-正式版支持 **Windows 10 和 11（x64）**，需要 Microsoft Edge WebView2 Runtime。请从 GitHub 下载对应的安装包。 [下载 Windows 版](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
+正式版主要支持 **Windows 10 和 11（x64）**，需要 Microsoft Edge WebView2 Runtime。请从 GitHub 下载对应的安装包。 [下载桌面版](https://github.com/ALittlePandaMan/mijia-desktop/releases/latest)
 
-- **安装版**（`.exe`）运行安装程序，确认一次管理员授权。系统具备 .NET Framework 4.7.2 或更高版本时，安装程序注册只读遥测服务，并按需获取 PawnIO 驱动。系统运行时不足时，应用仍可安装，遥测使用 Windows 用户态接口或已开启的 AIDA64 共享内存。缺少 WebView2 时，安装程序会引导安装。
+- **安装版**（`.exe`）运行安装程序，确认一次管理员授权。仅 x64 安装版包含遥测服务。系统具备 .NET Framework 4.7.2 或更高版本时，安装程序注册只读遥测服务，并按需获取 PawnIO 驱动。系统运行时不足时，应用仍可安装，遥测使用 Windows 用户态接口或已开启的 AIDA64 共享内存。缺少 WebView2 时，安装程序会引导安装。
 - **便携版**（`.zip`）完整解压后运行 `mijia-desktop.exe`。可复用已安装的遥测服务，否则使用 Windows 用户态接口及已开启的 AIDA64 共享内存。
+- **Windows ARM64 实验版**提供原生安装包、便携版和同架构更新，不含 x64 遥测服务与 PawnIO。
+- **Linux 实验版**提供 x64 和 ARM64 的 DEB、RPM 包，需 WebKitGTK 4.1 和 Secret Service。
+- **macOS 12 及以上实验版**提供 Intel 与 Apple Silicon 的 DMG 和应用归档。应用采用临时签名，未经 Apple 公证。请先核对来源和 SHA-256，首次打开若被拦截，在**系统设置 → 隐私与安全性**中选择**仍要打开**。
+
+Linux 和 macOS 需手动更新，暂不含桌面卡片、Windows 原生实时通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。可用安装包以最新正式版页面为准。
 
 打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 
@@ -68,7 +75,7 @@ npm ci
 npm run tauri -- dev
 ```
 
-构建 Windows 安装包时，先用 .NET SDK 10.0.404 运行 `pwsh -File scripts/stage-windows-telemetry.ps1` 准备遥测服务，再运行 Tauri 打包。
+构建 Windows x64 安装包时，先用 .NET SDK 10.0.404 运行 `pwsh -File scripts/stage-windows-telemetry.ps1` 准备遥测服务，再按[发布维护](docs/RELEASING.md)叠加 `tauri.windows-x64.conf.json` 打包。
 
 ## 反馈与许可
 
@@ -79,3 +86,12 @@ npm run tauri -- dev
 查看 [更新日志](CHANGELOG.md)，或在 [GitHub Issues](https://github.com/ALittlePandaMan/mijia-desktop/issues) 提交版本号、系统版本和脱敏后的复现步骤。
 
 米家 Desktop 是独立第三方客户端，与小米或米家无隶属关系。原创代码采用 [MIT 许可](LICENSE)。第三方素材、字体及依赖遵循各自许可，详见 [第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+
+## Star 趋势
+
+<a href="https://www.star-history.com/#ALittlePandaMan/mijia-desktop&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ALittlePandaMan/mijia-desktop&amp;type=Date&amp;theme=dark">
+    <img alt="GitHub Star 数量随时间的变化" src="https://api.star-history.com/svg?repos=ALittlePandaMan/mijia-desktop&amp;type=Date">
+  </picture>
+</a>

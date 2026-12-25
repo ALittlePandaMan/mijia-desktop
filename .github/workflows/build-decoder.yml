@@ -1,12 +1,22 @@
 name: Build Windows decoder
 on:
   workflow_call:
+    inputs:
+      both:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   cross-compile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.both && '["x64","arm64"]' || '["x64"]') }}
+    env:
+      MIJIA_MEDIA_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -15,6 +25,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install the Windows x64 cross compiler
+        if: matrix.arch == 'x64'
         run: |
           # MinGW and NASM are in Ubuntu's archive. Scope APT to the runner's Ubuntu mirrors.
           ubuntu_sources=(
@@ -27,7 +38,7 @@ jobs:
         run: bash scripts/build-media-decoder-linux.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-x64-decoder
+          name: windows-${{ matrix.arch }}-decoder
           path: src-tauri/media-decoder/
           retention-days: 3
           if-no-files-found: error

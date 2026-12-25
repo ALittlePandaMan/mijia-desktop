@@ -28,7 +28,7 @@
 .settings-page .settings-mcp-family-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .settings-page .settings-mcp-family-list{padding:0;overflow:hidden}
 .settings-page .settings-mcp-family{display:flex;align-items:center;gap:13px;padding:12px 22px;min-height:65px;cursor:pointer}
-.settings-page .settings-mcp-family:hover{background:var(--settings-hover)}
+.settings-page .settings-mcp-family:hover:where(:not([data-direct-input] *)){background:var(--settings-hover)}
 .settings-page .settings-mcp-family+.settings-mcp-family{border-top:1px solid var(--settings-border)}
  .settings-page .settings-mcp-family .ui-checkbox{--ui-checkbox-size:18px;--ui-checkbox-radius:5px}
 .settings-page .settings-mcp-family input:disabled{opacity:.55;cursor:default}

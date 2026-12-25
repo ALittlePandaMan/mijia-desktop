@@ -93,6 +93,10 @@ export function networkSettings(view:SettingsViewState):HTMLElement {
    restore();
    if(settings.mode==='custom')showToast(card,'已保存');
   }catch(issue){
+   if((issue as {kind?:string}).kind==='notificationRoute'){
+    saved=await invoke<Route>('network_settings').catch(()=>saved);
+    restore();showToast(card,'网络设置已保存，通知连接未确认',false);return;
+   }
    if(settings.mode!=='custom')restore();
    else setVisible(false);
    const credentials=(issue as {kind?:string})?.kind==='proxyCredentials';

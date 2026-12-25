@@ -5,5 +5,7 @@
   document.documentElement.dataset.appearance = 'system';
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-  document.documentElement.style.backgroundColor = theme === 'dark' ? '#141719' : '#f6f8f7';
+  if (!document.documentElement.classList.contains('desktop-widget-document')) {
+    document.documentElement.style.backgroundColor = theme === 'dark' ? '#141719' : '#f6f8f7';
+  }
 })();

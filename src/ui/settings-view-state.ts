@@ -1,22 +1,27 @@
 import type {DesktopPadding} from '../desktop-widgets';
 
 export type SettingsList='monitor'|'homeHidden'|'hidden'|'hiddenRooms';
-export const settingsCategories=[
+import {windowsClient} from '../platform';
+
+const allCategories=[
  {id:'application',title:'应用与启动',home:false},
  {id:'display',title:'显示与排列',home:true},
  {id:'desktop',title:'桌面卡片',home:false},
  {id:'monitor',title:'监控设置',home:false},
+ {id:'notifications',title:'通知',home:true},
  {id:'network',title:'网络',home:false},
  {id:'mcp',title:'MCP',home:false},
  {id:'plugins',title:'插件',home:false},
  {id:'hidden',title:'隐藏页面',home:true},
  {id:'about',title:'关于',home:false},
 ]as const;
+export const settingsCategories=allCategories.filter(({id})=>windowsClient || (id!=='notifications'&&id!=='desktop'));
 export type SettingsCategory=typeof settingsCategories[number]['id'];
 /** Transient UI only: never serialize with home or media preferences. */
 export interface SettingsPanelState{desktopPaddingDrafts?:Map<string,DesktopPadding>;selectedDesktopDisplayId?:string;expanded?:SettingsList;listContext?:string;scrollTop:number;focusKey:string;focusFallback?:string;focusAlternatives?:string[];inputDrafts?:Record<string,{value:string;baseline:string}>}
 export interface SettingsViewState{category:SettingsCategory;panels:Record<SettingsCategory,SettingsPanelState>;sidebarScrollTop:number;focusKey:string}
 export function createSettingsViewState(category:SettingsCategory='application'):SettingsViewState{
+ if(!settingsCategories.some(item=>item.id===category))category='application';
  const panels=Object.fromEntries(settingsCategories.map(({id})=>[id,{scrollTop:0,focusKey:`settings-section-${id}`}]))as Record<SettingsCategory,SettingsPanelState>;
  return{category,panels,sidebarScrollTop:0,focusKey:`settings-nav-${category}`};
 }

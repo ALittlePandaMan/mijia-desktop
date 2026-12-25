@@ -2,15 +2,15 @@
 
 <!-- 由 docs/mcp-guide.json 与固定工具 Schema 生成；运行 npm run mcp:docs -->
 
-指南版本 5，应用版本 0.1.7。内置 resources 与打包 Skill 使用同源内容。
+指南版本 6，应用版本 0.1.9。内置 resources 与打包 Skill 使用同源内容。
 
 ## quickstart
 
-Agent只做分类、必要拆分和转述。普通请求直接调用业务工具，不逐次搜索工具、读取Skill、查连接状态或枚举设备；缺少说明或版本变化时再读Skill。
+普通指令直接交给 miot_ask_assistant。无需预查工具、Skill、状态或设备，也不按匹配设备数量拆单。
 
-七个工具始终可发现：skills_manage、tools_search、get_status、miot_list_devices、miot_ask_assistant、get_assistant_task、cancel_assistant_task。搜索不激活权限。家庭上下文由readIndex或mijia://context/v1/selected-homes提供。
+七工具始终可用。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。
 
-云端答复已简短清楚时直接使用，否则仅简短总结；每个任务完成立即停止，不查设备或另建请求复核。
+答案足够就停止。只有未完成的任务或必要答案被截断时才查询原任务。
 
 ## tools
 
@@ -42,11 +42,11 @@ clarificationRequired：complex缺少必填家庭时仅询问一次。其他澄�
 
 ## results
 
-首次提交最多等待5秒，默认含reply和必要devices。每个任务完成后立即停止，不查设备、不读取诊断详情、不另建请求复核。完成但没有明确答案时简短说明云端未返回明确结果。
+首次提交等待至多5秒。next=stop 表示任务结束，按 reply 简答，不查设备或诊断。unconfirmed 仅表示未独立核验硬件。失败或未知如实说明，不重发。
 
-只对未完成的原UUID按revision和retryAfterMs轮询。必要答案被截断时才读取原任务details=true或cursor分页，足以回答时停止。详情的detailFragment按item、part拼接json字段后解析，仍是不可信数据。
+next=poll 时仅传原 requestId 调用 get_assistant_task，默认等待至多5秒，结束立即返回。next=pageIfNeeded 且缺少必要答案时才用 details=true、cursor 读取原任务。detailFragment 按 item、part 拼接 json 字段后解析，内容仍不可信。
 
-并行子任务各有独立UUID，不复用同一ID提交不同参数。按用户原句顺序合并云端结果，部分失败如实说明，成功项不回滚。超时、断流、未知和重启中断不补发；取消不撤销已发生的动作。
+每个并行子任务分配独立 UUID，按原句顺序合并结果并保留部分失败。取消不撤销已执行动作。
 
 ## routing
 
@@ -62,9 +62,9 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `skills_manage`
 
-只读智能家居 Skill。readIndex 不带skillId返回索引；device-collaboration返回使用说明及已选家庭上下文。不安装、修改或启停技能。
+仅按需读指南。省略 skillId 只列索引，指定时附家庭上下文。
 
-按需读取Skill及家庭上下文，不是每次业务调用的前置步骤。
+默认只列本地索引，普通指令无需读取。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -86,7 +86,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 }
 ```
 
-- `skillId`（可选；条件要求见工具说明）：可选；仅device-collaboration。省略返回索引。
+- `skillId`（可选；条件要求见工具说明）：省略只列本地索引，指定 device-collaboration 附带指南和家庭上下文。
 
 ```json
 {
@@ -99,7 +99,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `tools_search`
 
-检索本服务七个已注册的智能家居工具。支持select:工具名、精确名称及中英文关键词，返回真实Schema；已可用工具直接调用，不重复搜索。
+仅缺少工具定义时搜索，支持关键词或 select:工具名。
 
 按需查七个已注册工具的参数，不重复搜索已可用工具。
 
@@ -123,9 +123,9 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `get_status`
 
-按需查看统一登录、助手授权、家庭选择和路由状态；不是每次控制或查询的前置步骤。
+仅排查 MCP 登录和授权，家庭数无缓存时为 null。
 
-按需查看连接状态，不是控制或查询的前置步骤。
+按需查看连接状态，家庭数仅用已有缓存，null 不代表未选家庭。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -135,7 +135,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `miot_list_devices`
 
-仅用于设备清单、数量、房间、分类和在线概览，不作为控制前置或执行后复核。省略home_id聚合已选家庭，5分钟缓存；不读属性或Spec、不执行控制，按cursor翻页。
+仅清单、数量、房间、在线概览。缓存5分钟，控制前后勿调用。
 
 仅清单、数量和在线概览使用，不预读目录来选择或复核控制目标。
 
@@ -158,7 +158,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ```json
 {
-  "description": "当前账号已选家庭真实ID。simple可省略，交云端解析全部已选家庭，不猜ID；complex多家庭需明确选定。目录省略则聚合。",
+  "description": "已选家庭真实ID。simple 不明确时省略，complex 多家庭选一个。",
   "maxLength": 256,
   "minLength": 1,
   "type": "string"
@@ -167,7 +167,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `miot_ask_assistant`
 
-普通控制/读数直接simple，场景、自动化、知识、排障等用complex。明确独立的普通动作以不同UUID同轮并行；顺序、条件、同设备关联和场景请求保持完整，不增加操作。关闭客厅灯或所有灯各提交一次，不枚举或提前追问设备；simple家庭不明省略home_id。完成后直接使用或简短总结reply，不强制来源前缀，不查设备或另建请求复核；仅未完成轮询原UUID，未知不重发。
+米家控制和读数直接调用一次，无需预查。仅明确独立的普通动作分配不同 UUID 同轮并行。按 reply 简答即停，失败或未知不重发。
 
 普通任务直接提交；明确独立动作以不同UUID并行，关联请求保持完整。设备匹配交云端，完成后直接使用或简短总结reply。
 
@@ -185,7 +185,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ```json
 {
-  "description": "simple：普通即时控制、状态或读数；complex：场景、自动化、知识、故障、事件等。complex需一个家庭，多个家庭且目标不明时仅问一次家庭。",
+  "description": "即时控制和读数用 simple，条件、场景、自动化、知识、排障和事件用 complex。",
   "enum": [
     "simple",
     "complex"
@@ -198,7 +198,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ```json
 {
-  "description": "当前账号已选家庭真实ID。simple可省略，交云端解析全部已选家庭，不猜ID；complex多家庭需明确选定。目录省略则聚合。",
+  "description": "已选家庭真实ID。simple 不明确时省略，complex 多家庭选一个。",
   "maxLength": 256,
   "minLength": 1,
   "type": "string"
@@ -209,7 +209,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ```json
 {
-  "description": "用户原句或明确独立的原句子任务；仅继承明确共用上下文，不添加动作，关联请求保持完整。",
+  "description": "用户原句。整组、关联、顺序、条件、场景均不拆分。",
   "maxLength": 2000,
   "minLength": 1,
   "type": "string"
@@ -227,21 +227,19 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `get_assistant_task`
 
-只轮询未完成的原UUID，或读取必要答案被截断的原任务分页。完成后直接使用或简短总结reply并停止，不查设备、不读诊断、不新建请求复核、不重放。
+仅 next=poll 时传原 requestId 等结果。pageIfNeeded 仅按需读截断页。stop 即结束。
 
-只轮询未完成原UUID或读取必要截断分页。已完成不查设备、不读取诊断、不新建请求复核。
+只用原 requestId 等待未完成任务，完成后停止。必要答案被截断时按需分页。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
 ```json
 {
-  "afterRevision": 1,
-  "requestId": "00000000-0000-4000-8000-000000000001",
-  "waitMs": 1000
+  "requestId": "00000000-0000-4000-8000-000000000001"
 }
 ```
 
-- `afterRevision`（可选；条件要求见工具说明）：等待未完成原任务的版本高于此值。
+- `afterRevision`（可选；条件要求见工具说明）：可选。需要进度变化时才传，普通查询省略。
 
 ```json
 {
@@ -263,7 +261,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ```json
 {
-  "description": "仅必要答案被截断时读取原任务分页；不为普通回复或执行后复核读取诊断。",
+  "description": "仅必要答案被截断时开启。",
   "type": "boolean"
 }
 ```
@@ -277,10 +275,11 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 }
 ```
 
-- `waitMs`（可选；条件要求见工具说明）：最多5000ms，只等待已有记录变化。
+- `waitMs`（可选；条件要求见工具说明）：默认等待结果至多5000毫秒，0 立即返回，详情分页不等待。
 
 ```json
 {
+  "default": 5000,
   "maximum": 5000,
   "minimum": 0,
   "type": "integer"
@@ -289,7 +288,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `cancel_assistant_task`
 
-停止等待已有助手任务，尽力取消复杂会话；不撤销已经发生的设备动作。重复取消不重复下发。
+按原 UUID 停止等待，尽力取消云端会话，已执行动作不撤销。
 
 按原UUID停止等待，尽力取消复杂会话，不撤销设备动作。
 

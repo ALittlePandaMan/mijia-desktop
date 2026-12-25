@@ -59,7 +59,7 @@ fn rank(service: &str, name: &str) -> Option<u8> {
         | ("bed" | "mattress", "mode" | "lumbar-angle" | "leg-rest-angle" | "backrest-angle")
         | ("backrest-control", "backrest-angle" | "mode")
         | ("leg-rest-control", "leg-rest-angle" | "mode") => Some(1),
-        ("kettle","target-temperature"|"keep-warm-temperature"|"auto-keep-warm"|"mode"|"temperature")
+        ("kettle","target-temperature"|"keep-warm-temperature"|"auto-keep-warm"|"mode"|"temperature"|"mode-id"|"dechlorination"|"rapid-cooling")
         | ("charger","total-power") => Some(1),
         ("fan-control", "horizontal-swing" | "vertical-swing") => Some(2),
         (
@@ -80,7 +80,24 @@ fn rank(service: &str, name: &str) -> Option<u8> {
 /// existing schema so dedicated or generic settings keep their read bindings.
 pub(crate) fn display_params(panel: &DevicePanel) -> Vec<Value> {
     let params = crate::router::display_read_params(panel, spec::read_params(panel));
-    if crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
+    if panel.model=="fiser.valve.bhq2p" {
+        if panel.spec_type.as_deref()!=Some("urn:miot-spec-v2:device:electronic-valve:0000A0A7:fiser-bhq2p:1")
+            || panel.route_did.is_some() {return vec![];}
+        return params.into_iter().filter(|row|key(row).is_some_and(|address|
+            binding(panel,address).is_some_and(|(s,p)|matches!((address,s,p.name.as_str(),p.format.as_str(),p.unit.as_deref()),
+                ((2,1),"electronic-valve","valve-switch","bool",None)
+                | ((3,1),"power-consumption","power-consumption","float",Some("kWh"))
+                | ((3,2),"power-consumption","electric-current","float",Some("A"))
+                | ((3,3),"power-consumption","electric-power","int32",Some("watt"))
+                | ((5,9),"custom","temperature","float",Some("celsius"))
+                | ((5,36),"custom","humidity","uint8",Some("percentage"))
+                | ((5,47),"custom","alert","uint8",None))))).collect();
+    }
+    if panel.model==crate::switch_mode::GIOT {
+        return params.into_iter().filter(|p|matches!(key(p),Some((2,1|5)|(3,1)|(5,1|2)))).collect();
+    }
+    if crate::capabilities::auxiliary_heat(panel).is_some() ||
+        crate::capabilities::climate_partner(&panel.model,panel.spec_type.as_deref()) {
         return detail_fields(panel,params,true);
     }
     // Object names, tracks and positions belong to the scoped map request.
@@ -149,6 +166,7 @@ fn detail_fields(panel: &DevicePanel, params: Vec<Value>, climate: bool) -> Vec<
         if !climate {
             return service == "light" && matches!(p.name.as_str(), "on" | "brightness" | "color-temperature" | "color");
         }
+        if (p.siid,p.piid)==(2,9) && crate::capabilities::auxiliary_heat(panel).is_some() { return true; }
         if service == "power-consumption" {
             return matches!(p.name.as_str(), "power-consumption" | "electric-power" | "voltage" | "electric-current");
         }
@@ -245,6 +263,82 @@ pub(super) fn partition(panel: &DevicePanel, mut params: Vec<Value>) -> (Vec<Val
     (params, extra)
 }
 
+// These BLE records are reported by a gateway. Never address a sleeping
+// sensor or use a permission failure as authority to query another route.
+pub(crate) fn passive_sensor_params(panel: &DevicePanel, device: &crate::models::Device, owner: &str) -> Vec<Value> {
+    if !panel.did.starts_with("blt.") || panel.did != device.did || device.model != panel.model
+        || device.shared_read_only || device.is_individually_shared() || device.split_route.is_some()
+        || device.owner_id.as_deref().is_some_and(|v| v != owner)
+        || panel.route_did.is_some() || device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
+        || device.spec_type.as_ref().is_some_and(|s| Some(s) != panel.spec_type.as_ref()) {
+        return vec![];
+    }
+    let bindings: &[(Key, &str, &str, &str, Option<&str>)] = match (panel.model.as_str(), panel.spec_type.as_deref()) {
+        ("miaomiaoce.sensor_ht.t9", Some("urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t9:1")) => &[
+            ((3,1001),"temperature-humidity-sensor","temperature","float",Some("celsius")),
+            ((3,1002),"temperature-humidity-sensor","relative-humidity","uint8",Some("percentage")),
+            ((2,1003),"battery","battery-level","uint8",Some("percentage"))],
+        ("miaomiaoce.sensor_ht.t2", Some("urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t2:1")) => &[
+            ((2,1),"temperature-humidity-sensor","temperature","float",Some("celsius")),
+            ((2,2),"temperature-humidity-sensor","relative-humidity","float",Some("percentage")),
+            ((3,1),"battery","battery-level","uint8",Some("percentage"))],
+        ("linp.flood.rs1bb", Some("urn:miot-spec-v2:device:submersion-sensor:0000A024:linp-rs1bb:1")) => &[
+            ((2,1006),"submersion-sensor","submersion-state","bool",None),
+            ((3,1003),"battery","battery-level","uint8",Some("percentage"))],
+        _ => return vec![],
+    };
+    bindings.iter().filter_map(|&(address, service, name, format, unit)| {
+        let (s,p) = binding(panel, address)?;
+        (s == service && p.name == name && p.format == format && p.unit.as_deref() == unit
+            && !p.access.iter().any(|a| a == "write")).then(|| serde_json::json!({
+                "did":panel.did, "siid":address.0, "piid":address.1
+            }))
+    }).collect()
+}
+
+pub(crate) fn passive_records(panel: &DevicePanel, params: &[Value], rows: &[Value]) -> Vec<Value> {
+    params.iter().filter_map(|param| {
+        let address = key(param)?;
+        let (_, property) = binding(panel, address)?;
+        let mut matching = rows.iter().filter(|r| r["did"] == panel.did && key(r) == Some(address));
+        let row = matching.next()?;
+        (matching.next().is_none() && row["code"] == 0
+            && spec::validate_value(property, &row["value"]).is_ok()).then(|| row.clone())
+    }).collect()
+}
+
+#[test]
+fn only_an_owned_exact_ble_binding_can_supply_cache_only_readings() {
+    use serde_json::json;
+    let mut panel: DevicePanel = serde_json::from_value(json!({
+        "did":"blt.fixture","model":"miaomiaoce.sensor_ht.t9","name":"test",
+        "specType":"urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t9:1",
+        "services":[{"siid":2,"name":"battery","description":"","actions":[],"properties":[
+            {"siid":2,"piid":1003,"name":"battery-level","format":"uint8","access":["read"],
+             "description":"","unit":"percentage","valueRange":[0,100,1],"code":-704010000}]}]
+    })).unwrap();
+    let mut device: crate::models::Device = serde_json::from_value(json!({
+        "did":panel.did,"name":"test","model":panel.model,"online":false,"roomId":"a","roomName":"a"
+    })).unwrap();
+    let params = passive_sensor_params(&panel,&device,"owner");
+    assert_eq!(params.len(),1);
+    let mut row = params[0].clone();
+    row["code"]=json!(0);row["value"]=json!(0);row["updateTime"]=json!(1600000000);
+    let rows = passive_records(&panel,&params,&[row.clone()]);
+    spec::apply_reported(&mut panel,&rows,1700000000);
+    let p=&panel.services[0].properties[0];
+    assert_eq!(p.code,Some(-704010000));
+    assert_eq!(p.last_reported.as_ref().unwrap().value,json!(0));
+    assert_eq!(p.last_reported.as_ref().unwrap().updated_at,Some(1600000000));
+    row["value"]=json!(101);
+    assert!(passive_records(&panel,&params,&[row]).is_empty());
+    device.shared_read_only=true;
+    assert!(passive_sensor_params(&panel,&device,"owner").is_empty());
+    device.shared_read_only=false;
+    panel.services[0].properties[0].unit=None;
+    assert!(passive_sensor_params(&panel,&device,"owner").is_empty());
+}
+
 pub(crate) fn display_cache_params(panel: &DevicePanel) -> Vec<Value> {
     if crate::cooking::steam_fryer(panel) || crate::bed::bed(panel) {return Vec::new();}
     let allowed = display_params(panel).iter().filter_map(key).collect::<std::collections::HashSet<_>>();
@@ -324,7 +418,8 @@ where
     let mut error = None;
     let did = panel.control_did();
     let core_deadline = tokio::time::Instant::now() + CORE_BUDGET;
-    let size = if outlet { 1 } else { core_batch_size(panel) };
+    // KTBL02LM can reject its power endpoint even while reporting the other four fields.
+    let size = if outlet || panel.model=="lumi.acpartner.v2" { 1 } else { core_batch_size(panel) };
     let mut attempted = Vec::new();
     // Match the independent shortcut read. Optional settings must not mask
     // the live power gate, even when their entire request fails.
@@ -517,6 +612,34 @@ mod tests {
     use serde_json::json;
     use std::cell::RefCell;
 
+    #[test]
+    fn breaker_requests_only_verified_readings() {
+        let raw:Value=serde_json::from_str(include_str!("../fixtures/fiser.valve.bhq2p.json")).unwrap();
+        let d=serde_json::from_value(json!({"did":"fixture","name":"AC","model":"fiser.valve.bhq2p","online":true,"specType":raw["type"],"roomId":"","roomName":""})).unwrap();
+        let panel=spec::parse_panel(&d,&raw).unwrap();
+        let fields=display_params(&panel);
+        assert_eq!(fields.len(),7,"{fields:?}");
+        assert!(!fields.iter().any(|p|p["siid"]==4));
+    }
+
+    #[tokio::test]
+    async fn ktbl02lm_missing_power_does_not_hide_mode_temperature_fan_or_swing() {
+        let raw:Value=serde_json::from_str(include_str!("../fixtures/acpartner-v2.json")).unwrap();
+        let d=serde_json::from_value(json!({"did":"fixture","name":"AC","model":"lumi.acpartner.v2","online":true,"specType":raw["type"],"roomId":"","roomName":""})).unwrap();
+        let panel=spec::parse_panel(&d,&raw).unwrap();
+        let rows=read_display(&panel,display_params(&panel),|mut batch|{
+            assert_eq!(batch.len(),1);
+            for p in &mut batch {
+                let addr=(p["siid"].as_u64().unwrap(),p["piid"].as_u64().unwrap());
+                p["code"]=json!(if addr==(2,1){-706012014}else{0});
+                p["value"]=match addr{(2,1)=>Value::Null,(2,2)=>json!(3),(2,3)=>json!(25),
+                    (3,1)=>json!(1),(3,2)=>json!(false),_=>panic!("unexpected property")};
+            }
+            std::future::ready(Ok(batch))
+        }).await.unwrap();
+        assert_eq!(rows.iter().filter(|p|p["code"]==0).count(),4);
+        assert_eq!(rows.iter().filter(|p|p["code"]==-706012014).count(),1);
+    }
     #[tokio::test]
     async fn companion_retries_only_a_transient_ac_read_without_touching_the_relay() {
         let raw:Value=serde_json::from_str(include_str!("../fixtures/catalog/air-condition-outlet--cuco.acpartner.cp6.json")).unwrap();

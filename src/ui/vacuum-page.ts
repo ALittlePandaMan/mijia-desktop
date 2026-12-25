@@ -1,3 +1,4 @@
+import {bindRangeInteraction} from '../ui-kit/controls/adjustment-surfaces';
 import type {Device, Json, Property} from '../types';
 import {SpecVacuumState, vacuumSettingEnabled, vacuumSettingsLocked, type VacuumState, type VacuumChange, type VacuumReport} from '../vacuum';
 import {vacuumDockChoices, vacuumAtStation, vacuumPhaseLabels, vacuumPrimaryAction, vacuumStopAction, vacuumSettingTitles, vacuumStartModes, vacuumStationChoices, type VacuumActionRole, type VacuumSetting} from '../vacuum-spec';
@@ -242,19 +243,15 @@ export function vacuumPage(o: {device: Device; state: NativeVacuumViewState | Sp
     slider.disabled = disabled;
     const paint=()=>{slider.style.setProperty('--fill',`${(Number(slider.value)-picker.min)/(picker.max-picker.min)*100}%`);};
     paint();
-    slider.addEventListener('input',() => {paint();value.value = slider.value + picker.unit;picker.update(Number(slider.value));});
     const save = button('确定','button button-primary',() => {if (!save.disabled) picker.save(Number(slider.value));});
     save.disabled = disabled;
     const section = dialog(picker.title,picker.close,[element('h3','',picker.title,value),brightnessSurface(slider,'white',['droplet','droplet']),
       element('div','vacuum-water-scale',picker.min + picker.unit,element('span','',picker.max + picker.unit)),
       element('footer','',button('取消','button button-secondary',picker.close),save)]);
-    slider.addEventListener('pointerdown',event => {
-      if (slider.disabled || event.button !== 0) return;
-      slider.setPointerCapture(event.pointerId);
-      section.dataset.interacting = 'true';
-    });
-    for (const event of ['pointerup','pointercancel','lostpointercapture']) slider.addEventListener(event,() => {
-      if (section.dataset.interacting) {delete section.dataset.interacting;state.redraw();}
+    bindRangeInteraction(slider,section,{
+      preview:()=>{paint();value.value=slider.value+picker.unit;picker.update(Number(slider.value));},
+      commit:()=>{}, // Only the explicit confirmation applies the water level.
+      ended:()=>state.redraw(),
     });
   }
 

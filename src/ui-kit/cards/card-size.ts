@@ -6,14 +6,20 @@ export function cardDimensions(width:number,height:number,size:CardSize,gap=CARD
 export interface CardSlot{id:string;column:number;row:number;columns:number;rows:number}
 /** First fit in full-height bands. Small cards fill vertically before advancing. */
 export function packCards(ids:readonly string[],sizes:Readonly<Record<string,CardSize>>,columns:number):CardSlot[]{
- const occupied=new Set<string>(),result:CardSlot[]=[];columns=Math.max(2,Math.floor(columns));
- for(const id of ids){const size=cardSize(sizes[id]),w=size==='large'?2:1,h=size==='small'?1:2;let found=false;
-  for(let band=0;!found;band++)for(let col=0;col<=columns-w&&!found;col++)for(let half=0;half<(h===1?2:1)&&!found;half++){
-   const row=band*2+half;let free=true;for(let x=0;x<w;x++)for(let y=0;y<h;y++)if(occupied.has(`${col+x}:${row+y}`))free=false;
-   if(!free)continue;for(let x=0;x<w;x++)for(let y=0;y<h;y++)occupied.add(`${col+x}:${row+y}`);
-   result.push({id,column:col,row,columns:w,rows:h});found=true;
-  }
- }return result;
+ columns=Math.max(2,Math.floor(columns));
+ // A slot holds the top and bottom halves of one column. Occupancy only
+ // increases, so each size can resume at its own first possible gap.
+ const cells:number[]=[],next={small:0,medium:0,large:0};
+ return ids.map(id=>{
+  const size=cardSize(sizes[id]),wide=size==='large',small=size==='small';
+  let slot=next[size];
+  while(small?cells[slot]===3:cells[slot]||wide&&(slot%columns===columns-1||cells[slot+1]))slot++;
+  const lower=small&&cells[slot]===1;
+  cells[slot]=small&&!lower?1:3;
+  if(wide)cells[slot+1]=3;
+  next[size]=small&&!lower?slot:slot+1;
+  return {id,column:slot%columns,row:Math.floor(slot/columns)*2+Number(lower),columns:wide?2:1,rows:small?1:2};
+ });
 }
 /** Nearest size anchor with an 8 DIP advantage before leaving the current snap. */
 export function snapCardSize(width:number,height:number,w:number,h:number,current:CardSize):CardSize{

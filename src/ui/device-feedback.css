@@ -16,7 +16,7 @@
 .feedback-dialog .fb-icon {display:grid;place-items:center;border:0;padding:0;width:36px;height:36px;flex:none;background:none;color:var(--text-secondary,#59687d);border-radius:50%}
 .fb-header .fb-icon:last-child,.fb-row>:last-child {margin-left:auto}
 .fb-icon .icon {width:19px;height:19px}
-.fb-icon:hover {background:var(--surface-hover,#00000009)}
+.fb-icon:hover:where(:not([data-direct-input] *)) {background:var(--surface-hover,#00000009)}
 .fb-content {min-height:0;flex:1;display:flex;flex-direction:column;gap:14px;overflow:auto;overscroll-behavior:contain;padding:18px 23px}
 .fb-content>* {flex:none;min-width:0}
 .feedback-dialog .fb-picker > .fb-row > .dropdown-select {
@@ -29,7 +29,7 @@
 .fb-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .feedback-dialog .fb-device,.fb-card {border-radius:16px;background:var(--fb-paper);color:inherit;padding:15px 17px;text-align:left}
 .feedback-dialog .fb-device {border:1.5px solid transparent;display:flex;flex-direction:column;height:135px;justify-content:flex-end;gap:3px}
-.feedback-dialog .fb-device:is(:hover,:focus-visible){border-color:var(--fb-blue);background:color-mix(in srgb,var(--fb-blue) 14%,var(--fb-paper))}
+.feedback-dialog .fb-device:is(:hover:where(:not([data-direct-input] *)),:focus-visible){border-color:var(--fb-blue);background:color-mix(in srgb,var(--fb-blue) 14%,var(--fb-paper))}
 .fb-device strong,.fb-identity h3,.fb-device small,.fb-identity small {display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fb-device strong {font-size:14px;font-weight:500}
 .feedback-dialog .device-artwork {width:44px;height:44px;flex:none;display:grid;place-items:center}

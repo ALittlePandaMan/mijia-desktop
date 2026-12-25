@@ -26,10 +26,22 @@ struct Device {
     owner_name: String,
 }
 struct Cached<T> { at: Instant, updated: u64, value: T }
+// Only gethome supplies household IDs, names and owners. Subsequent pages
+// attach rooms and devices to those households, never extend the delegation.
+struct HomeIndex {
+    homes: Vec<CatalogHome>,
+    next: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum HomeView {
+    Delegation,
+    Inventory,
+}
 pub struct Directory {
     wire: Arc<dyn Wire>,
-    homes: Mutex<Option<(String, Cached<Vec<CatalogHome>>)>>,
+    homes: Mutex<Option<(String, Arc<Cached<HomeIndex>>)>>,
     home_flight: Mutex<()>,
+    room_flight: Mutex<()>,
     devices: Mutex<HashMap<String, Cached<Vec<Device>>>>,
     flights: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     epoch: AtomicU64,
@@ -37,7 +49,7 @@ pub struct Directory {
 }
 impl Directory {
     pub fn new(wire: Arc<dyn Wire>) -> Self {
-        Self { wire, homes: Mutex::new(None), home_flight: Mutex::new(()), devices: Mutex::new(HashMap::new()), flights: Mutex::new(HashMap::new()), epoch:AtomicU64::new(0), cancel:std::sync::Mutex::new(CancellationToken::new()) }
+        Self { wire, homes: Mutex::new(None), home_flight: Mutex::new(()), room_flight: Mutex::new(()), devices: Mutex::new(HashMap::new()), flights: Mutex::new(HashMap::new()), epoch:AtomicU64::new(0), cancel:std::sync::Mutex::new(CancellationToken::new()) }
     }
     pub async fn clear(&self) {
         self.epoch.fetch_add(1,Ordering::AcqRel);
@@ -60,40 +72,100 @@ impl Directory {
         }
         value.get("result").filter(|v| v.is_object()).cloned().ok_or_else(protocol)
     }
-    pub async fn homes(&self, c: &Credentials) -> Result<(Vec<CatalogHome>, u64)> {
-        let epoch=self.epoch.load(Ordering::Acquire);
-        let key = account(c);
-        if let Some((k, cache)) = self.homes.lock().await.as_ref().filter(|(k,v)| *k == key && v.at.elapsed() < TTL) {
-            let _ = k;
-            return Ok((cache.value.clone(), cache.updated));
+    async fn cached_index(&self, key: &str) -> Option<Arc<Cached<HomeIndex>>> {
+        self.homes.lock().await.as_ref()
+            .filter(|(k, v)| k == key && v.at.elapsed() < TTL)
+            .map(|(_, v)| v.clone())
+    }
+    pub async fn cached_home_ids(&self, c: &Credentials) -> Option<Vec<String>> {
+        let index = self.cached_index(&account(c)).await?;
+        Some(index.value.homes.iter().map(|h| h.home.id.clone()).collect())
+    }
+    async fn household_index(&self, c: &Credentials, key: &str, epoch: u64) -> Result<Arc<Cached<HomeIndex>>> {
+        if let Some(index) = self.cached_index(key).await {
+            return Ok(index);
         }
         let _flight = self.home_flight.lock().await;
-        if let Some((_, cache)) = self.homes.lock().await.as_ref().filter(|(k,v)| *k == key && v.at.elapsed() < TTL) {
-            return Ok((cache.value.clone(), cache.updated));
-        }
         self.check(epoch)?;
-        let first = self.post(c, Endpoint::HomeList, json!({"limit":150,"fetch_share":true,"fetch_share_dev":true,"plat_form":0,"app_ver":9}),epoch).await?;
-        let mut homes = parse_homes(&first)?;
-        let mut more = first["has_more"] == true;
-        let mut cursor = id(&first["max_id"]);
+        if let Some(index) = self.cached_index(key).await {
+            return Ok(index);
+        }
+        let first = self.post(c, Endpoint::HomeList, json!({
+            "limit":150, "fetch_share":true, "fetch_share_dev":true, "plat_form":0, "app_ver":9
+        }), epoch).await?;
+        let homes = parse_homes(&first)?;
+        let next = match first.get("has_more") {
+            Some(Value::Bool(true)) => Some(id(&first["max_id"])),
+            Some(Value::Bool(false) | Value::Null) | None => None,
+            _ => return Err(protocol()),
+        };
+        if next.as_deref() == Some("") { return Err(pagination()); }
+        let allowed: HashSet<String> = homes.iter().map(|h| format!("{key}:{}", h.home.id))
+            .chain(std::iter::once(format!("{key}:separated"))).collect();
+        self.devices.lock().await.retain(|k, _| allowed.contains(k));
+        self.flights.lock().await.retain(|k, _| allowed.contains(k));
+        let index = Arc::new(Cached { at: Instant::now(), updated: super::now_ms(), value: HomeIndex { homes, next } });
+        let mut cache = self.homes.lock().await;
+        self.check(epoch)?;
+        *cache = Some((key.to_owned(), index.clone()));
+        Ok(index)
+    }
+    async fn index(&self, c: &Credentials, view: HomeView) -> Result<Arc<Cached<HomeIndex>>> {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let key = account(c);
+        // Even simultaneous cold lookups share only the first request with controls.
+        let _rooms = match view {
+            HomeView::Inventory => Some(self.room_flight.lock().await),
+            HomeView::Delegation => None,
+        };
+        self.check(epoch)?;
+        let index = self.household_index(c, &key, epoch).await?;
+        self.check(epoch)?;
+        if view == HomeView::Delegation || index.value.next.is_none() {
+            return Ok(index);
+        }
+        // Assemble separately. A failed/cancelled page must never publish a partial inventory.
+        let mut homes = index.value.homes.clone();
+        let mut cursor = index.value.next.clone().ok_or_else(pagination)?;
         let mut seen = HashSet::new();
         for _ in 0..MAX_PAGES {
-            if !more { break; }
             if cursor.is_empty() || !seen.insert(cursor.clone()) { return Err(pagination()); }
             let page = self.post(c, Endpoint::HomeRoomPage, json!({"start_id":cursor,"limit":150}),epoch).await?;
             merge_rooms(&mut homes, &page)?;
-            more = page["has_more"] == true;
+            if page["has_more"] != true {
+                let full = Arc::new(Cached {
+                    at: index.at, updated: index.updated, value: HomeIndex { homes, next: None },
+                });
+                let mut cache = self.homes.lock().await;
+                self.check(epoch)?;
+                // A new account or TTL refresh may have replaced the index during pagination.
+                if !cache.as_ref().is_some_and(|(_, current)| Arc::ptr_eq(current, &index)) {
+                    return Err(AppError::stale());
+                }
+                *cache = Some((key, full.clone()));
+                return Ok(full);
+            }
             cursor = id(&page["max_id"]);
         }
-        if more { return Err(pagination()); }
-        self.check(epoch)?;
-        let updated = super::now_ms();
-        // Removed homes do not retain inventory or singleflight entries forever.
-        let allowed:HashSet<String>=homes.iter().map(|h|format!("{}:{}",key,h.home.id)).chain(std::iter::once(format!("{key}:separated"))).collect();
-        self.devices.lock().await.retain(|k,_|allowed.contains(k));
-        self.flights.lock().await.retain(|k,_|allowed.contains(k));
-        *self.homes.lock().await = Some((key, Cached { at: Instant::now(), updated, value: homes.clone() }));
-        Ok((homes, updated))
+        Err(pagination())
+    }
+    pub async fn catalog(&self, c: &Credentials, view: HomeView) -> Result<(Vec<CatalogHome>, u64)> {
+        let index = self.index(c, view).await?;
+        let homes = match view {
+            HomeView::Inventory => index.value.homes.clone(),
+            HomeView::Delegation => index.value.homes.iter().map(|item| {
+                let h = &item.home;
+                CatalogHome {
+                    home: Home {
+                        id: h.id.clone(), owner_id: h.owner_id.clone(), name: h.name.clone(),
+                        shared: h.shared, virtual_shared: false, rooms: vec![], dids: None,
+                        room_devices: HashMap::new(),
+                    },
+                    dids: vec![],
+                }
+            }).collect(),
+        };
+        Ok((homes, index.updated))
     }
     async fn device_page(&self, c: &Credentials, dids: &[String],epoch:u64) -> Result<Vec<Device>> {
         let mut values = BTreeMap::new();
@@ -250,15 +322,30 @@ mod tests {
     use super::*;
     use crate::cloud_assistant::transport::{Io,Emit};
     use std::sync::atomic::{AtomicUsize,Ordering};
-    struct Mock {homes:AtomicUsize,devices:AtomicUsize,active:AtomicUsize,peak:AtomicUsize,fail:String}
-    impl Mock {fn new(fail:&str)->Self{Self{homes:AtomicUsize::new(0),devices:AtomicUsize::new(0),active:AtomicUsize::new(0),peak:AtomicUsize::new(0),fail:fail.into()}}}
+    struct Mock {homes:AtomicUsize,pages:AtomicUsize,devices:AtomicUsize,active:AtomicUsize,peak:AtomicUsize,fail:String}
+    impl Mock {fn new(fail:&str)->Self{Self{homes:AtomicUsize::new(0),pages:AtomicUsize::new(0),devices:AtomicUsize::new(0),active:AtomicUsize::new(0),peak:AtomicUsize::new(0),fail:fail.into()}}}
     impl Wire for Mock {
         fn scope<'a>(&'a self,_:&'a str,_:CancellationToken)->Io<'a,String>{Box::pin(async{panic!("directory cannot request assistant authorization")})}
         fn stream<'a>(&'a self,_:&'a Credentials,_:&'a str,_:&'a str,_:&'a str,_:CancellationToken,_:Emit)->Io<'a,()>{Box::pin(async{panic!("directory cannot open assistant stream")})}
         fn post<'a>(&'a self,_:&'a Credentials,access:&'a str,endpoint:Endpoint,body:Value,_:&'a str,cancel:CancellationToken)->Io<'a,Value>{Box::pin(async move{
             assert!(access.is_empty());
             match endpoint {
-                Endpoint::HomeList=>{self.homes.fetch_add(1,Ordering::SeqCst);tokio::time::sleep(Duration::from_millis(5)).await;Ok(json!({"code":0,"result":{"homelist":(1..=5).map(|n|json!({"id":n,"uid":1,"name":format!("家{n}"),"dids":[format!("d{n}")],"roomlist":[{"id":n+10,"name":"房间","dids":[format!("d{n}")]}]})).collect::<Vec<_>>()}}))},
+                Endpoint::HomeList=>{self.homes.fetch_add(1,Ordering::SeqCst);tokio::time::sleep(Duration::from_millis(5)).await;Ok(json!({"code":0,"result":{"has_more":self.fail.starts_with("paged"),"max_id":"1","homelist":(1..=5).map(|n|json!({"id":n,"uid":1,"name":format!("家{n}"),"dids":[format!("d{n}")],"roomlist":[{"id":n+10,"name":"房间","dids":[format!("d{n}")]}]})).collect::<Vec<_>>()}}))},
+                Endpoint::HomeRoomPage => {
+                    assert_eq!(body["start_id"], "1");
+                    let page = self.pages.fetch_add(1, Ordering::SeqCst);
+                    if self.fail == "paged-blocked" {
+                        cancel.cancelled().await;
+                        return Err(AppError::stale());
+                    }
+                    if self.fail == "paged-fail" && page == 0 {
+                        return Err(AppError::new("mockFailure", "mock", true));
+                    }
+                    Ok(json!({"code":0,"result":{"info":[
+                        {"id":1,"dids":["extra"],"roomlist":[{"id":27,"name":"书房","dids":["extra"]}]},
+                        {"id":99,"uid":1,"name":"忽略未授权家庭"}
+                    ],"has_more":false}}))
+                }
                 Endpoint::DeviceListPage=>{
                     self.devices.fetch_add(1,Ordering::SeqCst);let current=self.active.fetch_add(1,Ordering::SeqCst)+1;self.peak.fetch_max(current,Ordering::SeqCst);
                     tokio::select!{_=cancel.cancelled()=>{self.active.fetch_sub(1,Ordering::SeqCst);return Err(AppError::stale())},_=tokio::time::sleep(Duration::from_millis(10))=>{}}
@@ -275,29 +362,108 @@ mod tests {
     }
     fn credentials(user:&str)->Credentials{Credentials{user_id:user.into(),region:"cn".into(),service_id:"mijia".into(),service_token:"mock".into(),security:"AAECAwQFBgcICQoLDA0ODw==".into(),device_id:"mock".into(),c_user_id:"mock".into()}}
     #[tokio::test]
+    async fn delegation_skips_room_pages_and_status_only_reads_a_fresh_account_cache() {
+        let mock = Arc::new(Mock::new("paged"));
+        let directory = Directory::new(mock.clone());
+        let c = credentials("1");
+        assert!(directory.cached_home_ids(&c).await.is_none());
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 0);
+        let (a, b) = tokio::join!(
+            directory.catalog(&c, HomeView::Delegation),
+            directory.catalog(&c, HomeView::Delegation)
+        );
+        let (homes, updated) = a.unwrap();
+        assert_eq!(homes.len(), 5);
+        assert_eq!(homes[0].home.owner_id, "1");
+        assert_eq!(b.unwrap().1, updated);
+        assert!(homes.iter().all(|h| h.home.rooms.is_empty() && h.dids.is_empty()));
+        assert_eq!(directory.cached_home_ids(&c).await.unwrap().len(), 5);
+        assert!(directory.cached_home_ids(&credentials("2")).await.is_none());
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.pages.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.devices.load(Ordering::SeqCst), 0);
+
+        let (a, b) = tokio::join!(
+            directory.catalog(&c, HomeView::Inventory),
+            directory.catalog(&c, HomeView::Inventory)
+        );
+        let (all, timestamp) = a.unwrap();
+        assert_eq!(timestamp, updated);
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[0].home.room_devices["extra"], "27");
+        assert!(b.unwrap().0[0].dids.iter().any(|d| d == "extra"));
+        let (again, _) = directory.catalog(&c, HomeView::Delegation).await.unwrap();
+        assert!(again[0].home.room_devices.is_empty());
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.pages.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.devices.load(Ordering::SeqCst), 0);
+        {
+            let mut cache = directory.homes.lock().await;
+            Arc::get_mut(&mut cache.as_mut().unwrap().1).unwrap().at -= TTL;
+        }
+        assert!(directory.cached_home_ids(&c).await.is_none());
+        directory.catalog(&c, HomeView::Delegation).await.unwrap();
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 2);
+        directory.clear().await;
+        assert!(directory.cached_home_ids(&c).await.is_none());
+    }
+    #[tokio::test]
+    async fn cold_delegation_does_not_queue_behind_a_blocked_inventory_page() {
+        let mock = Arc::new(Mock::new("paged-blocked"));
+        let directory = Directory::new(mock.clone());
+        let c = credentials("1");
+        let inventory = directory.catalog(&c, HomeView::Inventory);
+        tokio::pin!(inventory);
+        tokio::select! {
+            biased;
+            _ = &mut inventory => panic!("room page should still be waiting"),
+            result = directory.catalog(&c, HomeView::Delegation) => assert_eq!(result.unwrap().0.len(), 5),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => panic!("delegation waited for rooms"),
+        }
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.pages.load(Ordering::SeqCst), 1);
+        directory.clear().await;
+        assert!(inventory.await.is_err());
+        assert!(directory.cached_home_ids(&c).await.is_none());
+    }
+    #[tokio::test]
+    async fn failed_room_page_never_publishes_partial_inventory_or_refetches_households() {
+        let mock = Arc::new(Mock::new("paged-fail"));
+        let directory = Directory::new(mock.clone());
+        let c = credentials("1");
+        assert!(directory.catalog(&c, HomeView::Inventory).await.is_err());
+        let (homes, _) = directory.catalog(&c, HomeView::Delegation).await.unwrap();
+        assert_eq!(homes.len(), 5);
+        assert_eq!(mock.pages.load(Ordering::SeqCst), 1);
+        let (full, _) = directory.catalog(&c, HomeView::Inventory).await.unwrap();
+        assert_eq!(full[0].home.room_devices["extra"], "27");
+        assert_eq!(mock.homes.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.pages.load(Ordering::SeqCst), 2);
+    }
+    #[tokio::test]
     async fn cached_inventory_coalesces_and_limits_household_parallelism(){
         let mock=Arc::new(Mock::new(""));let directory=Directory::new(mock.clone());let c=credentials("1");
-        let (a,b)=tokio::join!(directory.homes(&c),directory.homes(&c));let homes=a.unwrap().0;assert_eq!(b.unwrap().0.len(),5);assert_eq!(mock.homes.load(Ordering::SeqCst),1);
+        let (a,b)=tokio::join!(directory.catalog(&c,HomeView::Inventory),directory.catalog(&c,HomeView::Inventory));let homes=a.unwrap().0;assert_eq!(b.unwrap().0.len(),5);assert_eq!(mock.homes.load(Ordering::SeqCst),1);
         let (a,b)=tokio::join!(directory.list(&c,&homes,false),directory.list(&c,&homes,false));
         assert_eq!(a.summary["total"],5);assert_eq!(b.summary["online"],5);assert_eq!(mock.devices.load(Ordering::SeqCst),5);assert!(mock.peak.load(Ordering::SeqCst)<=3);
         let start=Instant::now();let result=directory.list(&c,&homes,false).await;assert_eq!(result.rows.len(),5);assert!(start.elapsed()<Duration::from_secs(1));
     }
     #[tokio::test]
     async fn separate_shared_devices_are_deduplicated_and_never_get_a_home_id(){
-        let mock=Arc::new(Mock::new(""));let directory=Directory::new(mock);let c=credentials("1");let homes=directory.homes(&c).await.unwrap().0;
+        let mock=Arc::new(Mock::new(""));let directory=Directory::new(mock);let c=credentials("1");let homes=directory.catalog(&c,HomeView::Inventory).await.unwrap().0;
         let result=directory.list(&c,&homes,true).await;assert_eq!(result.summary["total"],6);
         let shared=result.rows.iter().find(|v|v["source"]=="separatedSharedDeviceUntrusted").unwrap();assert!(shared["home_id"].is_null());assert_eq!(shared["online"],false);
     }
     #[tokio::test]
     async fn partial_failures_are_explicit_and_account_caches_are_isolated(){
-        let mock=Arc::new(Mock::new("d3"));let directory=Directory::new(mock.clone());let c=credentials("1");let homes=directory.homes(&c).await.unwrap().0;
+        let mock=Arc::new(Mock::new("d3"));let directory=Directory::new(mock.clone());let c=credentials("1");let homes=directory.catalog(&c,HomeView::Inventory).await.unwrap().0;
         let result=directory.list(&c,&homes,false).await;assert_eq!(result.summary["partial"],true);assert_eq!(result.summary["total"],4);assert_eq!(result.summary["warnings"][0]["home_id"],"3");
-        directory.homes(&credentials("2")).await.unwrap();assert_eq!(mock.homes.load(Ordering::SeqCst),2);
+        directory.catalog(&credentials("2"),HomeView::Inventory).await.unwrap();assert_eq!(mock.homes.load(Ordering::SeqCst),2);
         let empty=CatalogHome{home:homes[0].home.clone(),dids:vec![]};let mut empty=empty;empty.home.room_devices.clear();let before=mock.devices.load(Ordering::SeqCst);assert!(directory.devices(&c,Some(&empty)).await.unwrap().is_empty());assert_eq!(before,mock.devices.load(Ordering::SeqCst));
     }
     #[tokio::test]
     async fn changing_room_metadata_reuses_bounded_household_cache(){
-        let mock=Arc::new(Mock::new(""));let directory=Directory::new(mock.clone());let c=credentials("1");let homes=directory.homes(&c).await.unwrap().0;
+        let mock=Arc::new(Mock::new(""));let directory=Directory::new(mock.clone());let c=credentials("1");let homes=directory.catalog(&c,HomeView::Inventory).await.unwrap().0;
         for n in 0..20 {let mut home=homes[0].clone();home.home.room_devices.insert(format!("new{n}"),"11".into());directory.devices(&c,Some(&home)).await.unwrap();}
         assert_eq!(mock.devices.load(Ordering::SeqCst),1);assert_eq!(directory.devices.lock().await.len(),1);assert_eq!(directory.flights.lock().await.len(),1);
     }

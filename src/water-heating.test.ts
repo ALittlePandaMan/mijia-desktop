@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import mek01 from './fixtures/kettle-mek01.json';
 import type {DevicePanel,Property} from './types';
 import {waterHeatingBindings} from './water-heating';
 
@@ -78,4 +79,30 @@ it('does not infer a power switch from a power-off state',()=>{
  const panel=fixture('mek101','1:0000D06C');
  panel.services[0].properties[0].value=0;
  expect(waterHeatingBindings(panel,'kettle')).toMatchObject({locked:true,powerLocked:true,power:undefined});
+});
+
+it.each([1,2])('only offers the directly read MEK01 v%s program in published input order',version=>{
+ const panel=structuredClone(mek01) as DevicePanel;
+ panel.specType=panel.specType!.slice(0,-1)+version;
+ const read=()=>waterHeatingBindings(panel,'kettle');
+ expect(read().program).toMatchObject({inputs:['sample-mode',85,true,60,false,true,45,60],water:2,label:'纯净水 · 85℃'});
+ for(const prop of panel.services.flatMap(s=>s.properties)){
+  const last=prop.value!;
+  prop.code=-1;prop.lastReported={value:last,retrievedAt:1,updatedAt:1};
+  expect(read().program).toBeUndefined();
+  prop.code=0;prop.pending='sending';
+  expect(read().program).toBeUndefined();
+  delete prop.pending;
+ }
+ const lock=panel.services[1].properties[0];
+ lock.value=true;
+ expect(read()).toMatchObject({locked:true,program:undefined});
+ panel.services[0].properties[0].value=2;
+ expect(read().cancel?.aiid).toBe(2);
+ lock.value=false;panel.services[0].properties[0].value=1;
+ panel.services[0].actions[0].in.reverse();
+ expect(read().program).toBeUndefined();
+ panel.services[0].actions[0].in.reverse();
+ panel.services[0].properties.find(p=>p.piid===5)!.value=101;
+ expect(read().program).toBeUndefined();
 });

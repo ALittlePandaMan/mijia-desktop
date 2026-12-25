@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { connect, pages, until } from './perf/cdp.mjs';
 
 const browser = await connect((await pages(9444))[0]);
@@ -16,6 +17,24 @@ try {
     const loggedIn = params.has('signed-in'), noHomes = params.has('no-homes');
     const listeners = new Map(), callbacks = new Map();
     const snapshot = { homeId: 'fixture-home', generation: 1, devices: [] };
+    if(params.has('usage'))snapshot.devices.push({
+      did:'usage-fixture',name:'统计设备',model:'fixture.plug.test',roomId:'empty-room',roomName:'客厅',online:true,
+    });
+    const supplies=Array.from({length:Number(params.get('supplies'))},(_,i)=>{
+      const [kind,label,name,value]=[
+        ['mainBrush','主刷','扫地机器人 X20',0],['composite','1 号复合滤芯','净水器 1000G Pro',6],
+        ['battery','电池','门窗传感器',9],['filter','净化滤芯','空气净化器 5',14],
+        ['battery','电池','水浸传感器',27],['sideBrush','边刷','扫地机器人 X20',32],
+      ][i%6];
+      const did='supply-'+i;
+      snapshot.devices.push({did,name,model:'fixture.supply.'+i,roomId:i%2?'unknown':'empty-room',roomName:'外部房间',online:false});
+      const reading={value:i<6?value:33+i%67,unit:i===7?'days':'percent',status:null,
+        source:i===2?'previous':'reported',updatedAt:1700000000};
+      return {did,label,kind,reading:params.has('missing')?null:reading};
+    });
+    if (params.has('refresh-failure')) snapshot.devices.push({
+      did:'light',name:'测试灯',model:'yeelink.light.wyra01',roomId:'empty-room',roomName:'客厅',online:true,
+    });
     const mocks = {
       session: { loggedIn, region: 'cn', userId: loggedIn ? 'fixture-account' : null },
       list_homes: noHomes ? [] : [{ id: snapshot.homeId, name: '回归家庭', rooms: [{ id: 'empty-room', name: '客厅' }] }],
@@ -41,7 +60,45 @@ try {
       unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args = {}) {
         checkReleaseCalls.push(command);
+        if(command==='home_scene_consumables'){
+          if(args.homeId!==snapshot.homeId||args.generation!==snapshot.generation)throw Error('Wrong supply scope');
+          return {...args,items:supplies,incomplete:params.has('missing')};
+        }
+        if(command==='home_scene_usage'){
+          if(args.homeId!==snapshot.homeId||args.generation!==snapshot.generation)throw Error('Wrong scope');
+          const now=new Date(),dates=Array.from({length:8},(_,i)=>{
+            const d=new Date(now.getFullYear(),now.getMonth(),now.getDate()-7+i);
+            return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+          });
+          const mode=params.get('usage');
+          const energy={source:'household',values:[.38,.63,.46,.72,.46,.37,.62,.005],average:.52,changeRate:-33};
+          const water={source:'devices',values:[206,328,184,245,354,197,278,68],average:256,changeRate:-8};
+          if(mode==='empty-history'){
+            energy.values.fill(null);energy.average=energy.changeRate=null;
+          }
+          if(mode==='gaps'){
+            energy.values=[0,null,null,null,null,null,null,null];energy.average=energy.changeRate=null;
+            water.values=[0,5,null,15,30,null,45,0];water.average=water.changeRate=null;
+          }
+          return {...args,dates,energy:mode==='water'||mode==='none'?null:energy,
+            water:mode==='energy'||mode==='empty-history'||mode==='none'?null:water,incomplete:false};
+        }
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
+        if (command === 'start_login' && params.has('qr-error')) {
+          throw { kind:'clientWithdrawn', message:'模拟客户端拒绝', retryAfterSeconds:60, retryable:false };
+        }
+        if (command === 'start_login' && (params.has('qr-expired') || params.has('qr-exchange'))) {
+          return { attemptId:'mock',qrDataUrl:'',expiresAt:Date.now()+(params.has('qr-expired')?500:60_000) };
+        }
+        if (command === 'poll_login' && params.has('qr-exchange')) {
+          throw { kind:'clientWithdrawn', message:'模拟会话换取失败', retryAfterSeconds:60, retryable:false };
+        }
+        if (command === 'refresh_devices' && params.has('refresh-failure')) {
+          if (!args.manual) throw Error('Expected explicit retry');
+          if (checkReleaseCalls.filter(c=>c==='refresh_devices').length===1) {
+            throw { kind:'clientWithdrawn', message:'模拟刷新失败',retryAfterSeconds:0,retryable:false };
+          }
+        }
         if (command === 'select_home' && params.has('recover-home')) {
           const attempts = checkReleaseCalls.filter(call => call === 'select_home').length;
           if (attempts <= 2) await new Promise((resolve,reject) => {
@@ -66,6 +123,27 @@ try {
     check(loggedIn ? 'Signed-in home has no development UI' : 'QR login has no development UI', !await browser.evaluate(developerUi));
     if (loggedIn) {
       await until(browser, '!!document.querySelector(".home-devices-empty")');
+      check('MEK01 requires confirmation and sends the current program once', await browser.evaluate(`(async()=>{
+        const {waterHeatingPage}=await import('/src/ui/water-heating-page.ts');
+        const {default:panel}=await import('/src/fixtures/kettle-mek01.json');
+        const calls=[];
+        const root=waterHeatingPage({device:{did:panel.did,model:panel.model,name:'MEK01',online:true},
+          panel,category:'kettle',control:()=>document.createElement('div'),artwork:()=>document.createElement('div'),
+          back:()=>{},heat:(action,inputs,water)=>calls.push([action.siid,action.aiid,inputs,water])});
+        document.body.append(root);
+        try{
+          const heat=root.querySelector('[data-focus-key="kettle-heat"]');
+          heat.click();
+          if(calls.length||!root.querySelector('.ui-modal h3').textContent.includes('85℃'))return false;
+          root.querySelector('.ui-modal button').click();
+          if(calls.length||root.querySelector('.ui-modal'))return false;
+          heat.click();
+          const confirm=root.querySelector('.ui-modal button:last-child');
+          confirm.click();confirm.click();
+          return !root.querySelector('.ui-modal')&&JSON.stringify(calls)===
+            JSON.stringify([[2,1,['sample-mode',85,true,60,false,true,45,60],2]]);
+        }finally{root.remove();}
+      })()`));
       await browser.evaluate('document.querySelector("[data-room-id=empty-room]").click()');
       const emptyRoomOffset = `(() => {
         const home = document.querySelector('.home-screen').getBoundingClientRect();
@@ -95,6 +173,36 @@ try {
     check(loggedIn ? 'Signed-in settings have no development UI' : 'Signed-out settings have no development UI', !await browser.evaluate(developerUi));
     check('No development IPC is invoked by the production entry points', await browser.evaluate('checkReleaseCalls.every(command=>!command.startsWith("developer_"))'));
   }
+  for(const [flag,message] of [['qr-error','模拟客户端拒绝'],['qr-expired','二维码已失效'],['qr-exchange','模拟会话换取失败']]){
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?'+flag});
+    await until(browser,'location.search.includes("'+flag+'")&&!!document.querySelector(".login-action")');
+    await browser.evaluate('document.querySelector(".login-action").click()');
+    await until(browser,'document.querySelector(".camera-media-toast")?.textContent.includes("'+message+'")');
+    check(flag+' appears only in the global toast',await browser.evaluate(
+      '!document.querySelector(".account-error")&&!document.querySelector(".login-screen").textContent.includes("'+message+'")&&document.querySelectorAll(".camera-media-toast").length===1'));
+    if(flag==='qr-error'){
+      await browser.evaluate('document.querySelector(".login-action").click()');
+      check('Retrying during cooldown makes no login request',await browser.evaluate('checkReleaseCalls.filter(c=>c==="start_login").length===1'));
+    }else{
+      await until(browser,'!document.querySelector(".camera-media-toast")');
+      if(flag==='qr-exchange')check('Refused session exchange stops polling and cancels its QR once',await browser.evaluate(
+        '["start_login","poll_login","cancel_login"].every(key=>checkReleaseCalls.filter(c=>c===key).length===1)'));
+      check(flag+' toast disappears with no inline error',await browser.evaluate(
+        '!document.body.textContent.includes("'+message+'")&&!!document.querySelector(".login-action:not(:disabled)")'));
+    }
+  }
+  await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&refresh-failure'});
+  await until(browser,'!!document.querySelector(".home-content .device-card[data-device-id=light]")');
+  await browser.evaluate('document.querySelector("[data-room-id=empty-room]").click();document.querySelector(".home-title").click()');
+  await until(browser,'!!document.querySelector(".home-choice")');
+  await browser.evaluate('document.querySelector(".home-choice").click()');
+  await until(browser,'!!document.querySelector(".home-retry")');
+  check('Same-home failure preserves the device and active room without an inline error',await browser.evaluate(
+    'document.querySelector(".camera-media-toast")?.textContent.includes("模拟刷新失败")&&!document.querySelector("#app").textContent.includes("模拟刷新失败")&&!!document.querySelector(".device-card[data-device-id=light]")&&!!document.querySelector("[data-room-id=empty-room][aria-current=true]")&&checkReleaseCalls.filter(c=>c==="select_home").length===1'));
+  await browser.evaluate('window.keptCard=document.querySelector(".device-card[data-device-id=light]");document.querySelector(".home-retry").click()');
+  await until(browser,'!document.querySelector(".home-retry")&&checkReleaseCalls.filter(c=>c==="refresh_devices").length===2');
+  check('Successful retry keeps unchanged cards mounted without reselecting the home',await browser.evaluate(
+    'keptCard.isConnected&&checkReleaseCalls.filter(c=>c==="select_home").length===1'));
   await browser.call('Page.navigate', { url: 'http://127.0.0.1:1421/?signed-in&recover-home' });
   await until(browser, 'typeof rejectHome==="function"');
   await browser.evaluate('openReleaseSettings()');
@@ -103,10 +211,10 @@ try {
   check('Family settings show a loading state while household selection is pending', await browser.evaluate(
     '!!document.querySelector("#settings-panel-display .device-loading")&&!document.querySelector("#settings-panel-display .settings-empty")'));
   await browser.evaluate('rejectHome()');
-  await until(browser, '!!document.querySelector("#settings-panel-display .settings-error button")');
+  await until(browser, '!!document.querySelector("#settings-panel-display [data-focus-key=settings-preferences-retry]")');
   check('A failed household selection can be retried before preferences exist', await browser.evaluate(
-    'document.querySelector("#settings-panel-display .settings-error").textContent.includes("模拟家庭读取失败")&&!checkReleaseCalls.includes("home_preferences")'));
-  await browser.evaluate('document.querySelector("#settings-panel-display .settings-error button").click()');
+    'document.querySelector(".camera-media-toast")?.textContent.includes("模拟家庭读取失败")&&!document.querySelector("#app").textContent.includes("模拟家庭读取失败")&&!checkReleaseCalls.includes("home_preferences")'));
+  await browser.evaluate('document.querySelector("#settings-panel-display [data-focus-key=settings-preferences-retry]").click()');
   await until(browser, 'checkReleaseCalls.filter(call=>call==="select_home").length===2&&!!document.querySelector("#settings-panel-display .device-loading")');
   await browser.evaluate('finishHome()');
   await until(browser, '!!document.querySelector("#settings-panel-display [data-focus-key=hide-offline]")');
@@ -129,7 +237,8 @@ try {
     const history={did:device.did,model:device.model,start:end-86400,end,channels:[{name:'temperature',unit:'℃',points}]};
     const environment=new Map([[device.did,{device,history,temperature:0,humidity:null}]]);
     const view=new HomeScenesView();
-    const scene=view.render({devices:[device],cards:[],rooms:[],state:{environment,environmentRevision:1}});
+    const state={environment,environmentRevision:1,usage:{show(){},hide(){}},loadEnvironment(){},hideEnvironment(){}};
+    const scene=view.render({devices:[device],cards:[],rooms:[],state});
     const chart=historyChart(sensorHistorySlots(history).temperature,'℃',1);
     chart.style.cssText='width:540px;height:240px';
     const root=document.createElement('div');
@@ -140,16 +249,165 @@ try {
         [['electric-power','watt',0],['power-consumption','W',55],['electric-current','mA',120]].map(([name,unit,value],i)=>
           ({siid:4,piid:i+1,format:'uint16',access:['read'],name,unit,value,code:0}))}]};
       const meters=[...energyEntrance(undefined,panel,false,false).querySelectorAll('.energy-metric strong')].map(el=>el.textContent);
+      await document.fonts.ready;
       const dashed=el=>!!el.querySelector('svg path[stroke-dasharray]:not([stroke-width="1"])');
       for(let i=0;i<80 && (!dashed(chart)||!dashed(scene));i++)await new Promise(r=>setTimeout(r,50));
-      return {meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
+      const results={meters,detail:dashed(chart),scene:dashed(scene),min:chart.dataset.minimum,max:chart.dataset.maximum,
         count:chart.dataset.points,legend:[...scene.querySelectorAll('.scene-legend-item strong')].map(el=>el.textContent)};
+      const moved={...device,roomId:'r2',roomName:'卧室'};
+      const current=view.render({devices:[moved],cards:[],rooms:[{id:'r2',name:'主卧'}],state});
+      const labels=[...current.querySelectorAll('.scene-legend-item')];
+      return {...results,roomMoved:labels.length===2&&labels.every(el=>el.textContent.startsWith('主卧'))};
     } finally {view.dispose();root.remove();}
   })()`);
   check('One unresolved meter keeps its row without changing zero or current', readings.meters.join('|')==='0.0|—|0.12');
   check('Both sensor curves distinguish carried hours and retain the measured extrema',
     readings.scene && readings.detail && readings.min==='-4' && readings.max==='7' && readings.count==='4');
   check('Scene legend keeps zero separate from a missing humidity',readings.legend.join('|')==='0.0°|—');
+  check('Both scene legends use the current room before another sensor read',readings.roomMoved);
+  const resize=async width=>{
+    await browser.call('Emulation.setDeviceMetricsOverride',{width,height:width<900?970:650,deviceScaleFactor:1,mobile:false});
+    await browser.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+  };
+  const capture=async name=>{
+    const {data}=await browser.call('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(dirname(process.argv[2]),'usage-'+name+'.png'),Buffer.from(data,'base64'));
+  };
+  await browser.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  for(const [mode,count] of [['both',2],['energy',1],['water',1],['gaps',2],['empty-history',1],['none',0]]){
+    await resize(1280);
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&usage='+mode});
+    await until(browser,`location.search.endsWith("=${mode}")&&!!document.querySelector('.room-tabs [data-room-id="@scenes"]')`);
+    check('Usage is lazy '+mode,await browser.evaluate('!checkReleaseCalls.includes("home_scene_usage")'));
+    const scenes='document.querySelector(\'[data-room-id="@scenes"]\').click()';
+    await browser.evaluate(scenes);
+    await until(browser,`checkReleaseCalls.includes("home_scene_usage")&&document.querySelectorAll('.scene-usage-plot :is(svg,.scene-chart-empty)').length===${count}`);
+    check('Conditional layout '+mode,await browser.evaluate(`document.querySelectorAll('.scene-usage-card').length===${count} &&
+      !!document.querySelector('.scene-dashboard.is-empty')===${!count} && !document.querySelector('.scene-usage .scene-section-heading button')`));
+    if(count===1)check('Single card fills row '+mode,await browser.evaluate(
+      'document.querySelector(".scene-usage-card").clientWidth===document.querySelector(".scene-dashboard").clientWidth'));
+    if(mode==='empty-history')check('No invented readings or chart without history',await browser.evaluate(
+      '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—" && !document.querySelector(".scene-usage-plot svg,.scene-usage-change")'));
+    if(mode==='gaps')check('Zero, dash and unavailable comparisons',await browser.evaluate(
+      '[...document.querySelectorAll(".scene-usage-number")].map(e=>e.textContent).join() === "—,—,—,0L" && !document.querySelector(".scene-usage-change")'));
+    if(mode!=='both')continue;
+    check('Usage headers only contain the average and today labels',await browser.evaluate(`
+      [...document.querySelectorAll('.scene-usage-label')].map(el=>el.textContent).join('|')==='7 日平均用电|今日用电|7 日平均用水|今日用水'&&
+      !document.querySelector('.scene-usage-overview :is(button,svg)')&&!document.querySelector('.scene-usage').textContent.includes('设备合计')&&
+      document.querySelector('.scene-usage').innerText.includes('<0.01')`));
+    for(const width of [1280,1920,900,800,480]){
+      await resize(width);
+      check('Layout '+width,await browser.evaluate(`(()=>{
+        const cards=[...document.querySelectorAll('.scene-usage-card')], [a,b]=cards.map(el=>el.getBoundingClientRect());
+        return (innerWidth>=900?a.right<=b.left:a.bottom<=b.top)&&cards.every(card=>card.scrollWidth<=card.clientWidth+1)&&
+          [...document.querySelectorAll('.scene-usage-plot')].every(el=>Math.abs(el.querySelector('svg').getBoundingClientRect().width-el.getBoundingClientRect().width)<2);
+      })()`));
+      if(width===1280||width===480)await capture(String(width));
+    }
+    await resize(1280);
+    await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
+    await capture('dark');
+    const point=await browser.evaluate(`(()=>{
+      const rect=document.querySelector('.scene-usage-plot').getBoundingClientRect();
+      return {x:rect.left+rect.width*.05,y:rect.top+rect.height*.5};
+    })()`);
+    await browser.call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+    await until(browser,'document.querySelector(".scene-usage-plot svg").textContent.includes("kWh")');
+    check('Chart shows the actual daily reading',await browser.evaluate(
+      'document.querySelector(".scene-usage-plot svg").textContent.includes("0.38 kWh")'));
+    await browser.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+    await browser.evaluate('document.querySelector(\'[data-room-id="*"]\').click()');
+    await until(browser,'!document.querySelector(".scene-dashboard")');
+    await browser.evaluate(scenes);
+    await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
+    check('Scene return uses cached data',await browser.evaluate('checkReleaseCalls.filter(c=>c==="home_scene_usage").length===1'));
+  }
+  const showSupplies=async query=>{
+    await browser.call('Page.navigate',{url:'http://127.0.0.1:1421/?signed-in&'+query});
+    await until(browser,`location.search.endsWith("${query}") && !!document.querySelector('.room-tabs [data-room-id="@scenes"]')`);
+    check('No background consumable reads '+query,await browser.evaluate('!checkReleaseCalls.includes("home_scene_consumables")'));
+    await browser.evaluate(`document.querySelector('[data-room-id="@scenes"]').click()`);
+    await until(browser,'!!document.querySelector(".supplies-row")');
+  };
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:1280,height:920,deviceScaleFactor:1,mobile:false});
+  await showSupplies('usage=both&supplies=100');
+  await until(browser,'document.querySelectorAll(".scene-usage-plot svg").length===2');
+  const supplyCheck=async(name,expr)=>check(name,await browser.evaluate(`(()=>{
+    const find=s=>document.querySelector('.scene-supplies '+s),rows=()=>[...document.querySelectorAll('.supplies-row')];
+    ${expr}
+  })()`));
+  await supplyCheck('Scoped labels, freshness and zero',`
+    const text=document.querySelector('.scene-supplies').innerText;
+    return rows().length===6 && find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%'&&
+      !text.includes('外部房间')&&!text.includes('云端上报')&&text.includes('未分配')&&
+      find('.supplies-context').textContent==='客厅 · 扫地机器人 X20'&&
+      rows().filter(r=>r.querySelector('.supplies-source')).length===1&&text.includes('上次读取');`);
+  await capture('supplies');
+  await supplyCheck('Only categories and pagination in the toolbar',`
+    const bar=find('.supplies-toolbar'),paging=find('.supplies-paging');
+    return bar.children.length===2&&bar.firstElementChild===find('.supplies-tabs')&&
+      bar.lastElementChild===paging&&paging.children.length===3&&
+      Math.abs(paging.getBoundingClientRect().right-bar.getBoundingClientRect().right)<1;`);
+  await supplyCheck('Pagination in both directions',`
+    if(!find('.supplies-prev').disabled)return false;
+    find('.supplies-next').click();
+    if(find('.supplies-page').innerText!=='2 / 17'||find('.supplies-value').innerText==='0%')return false;
+    find('.supplies-prev').click();
+    return find('.supplies-page').innerText==='1 / 17'&&find('.supplies-value').innerText==='0%';`);
+  await supplyCheck('Changing category resets the page',`
+    find('.supplies-next').click();
+    find('[data-tab=attention]').click();
+    return rows().length===4&&find('.supplies-page').innerText==='1 / 1'&&
+      find('.supplies-prev').disabled&&find('.supplies-next').disabled;`);
+  await supplyCheck('Original units have no progress bar',`
+    find('[data-tab=filter]').click();
+    for(let i=0;i<6&&!find('.supplies-next').disabled;i++)find('.supplies-next').click();
+    const last=rows().at(-1);
+    return last.innerText.includes('40天')&&!last.querySelector('.supplies-track');`);
+  await supplyCheck('Category and page changes stay local',`
+    find('[data-tab=all]').click();
+    return find('.supplies-count').textContent==='100'&&find('.supplies-page').innerText==='1 / 17'&&
+      checkReleaseCalls.filter(c=>c==='home_scene_consumables').length===1;`);
+  await browser.evaluate('document.documentElement.dataset.theme="dark";window.dispatchEvent(new Event("appearance-change"))');
+  await capture('supplies-dark');
+  await showSupplies('usage=energy&supplies=7&missing');
+  await until(browser,'!!document.querySelector(".scene-usage-plot svg")');
+  for(const width of [1280,390]){
+    await resize(width);
+    const size=width===1280?6:3;
+    await until(browser,`document.querySelectorAll('.supplies-row').length===${size}`);
+    await supplyCheck('Consumables match energy on full, last and empty pages '+width,`
+      const card=find('.supplies-card'),grid=find('.supplies-grid');
+      const height=document.querySelector('[data-usage="energy"] .scene-usage-card').offsetHeight;
+      const first=rows()[0].getBoundingClientRect();
+      if(height!==296||card.offsetHeight!==height||grid.scrollHeight>grid.clientHeight+1)return false;
+      if(Math.abs(first.height*3-(grid.clientHeight-3))>1)return false;
+      for(let i=0;i<2&&!find('.supplies-next').disabled;i++)find('.supplies-next').click();
+      if(rows().length!==1||card.offsetHeight!==height||rows()[0].getBoundingClientRect().top!==first.top)return false;
+      find('[data-tab=attention]').click();
+      const empty=find('.supplies-empty').getBoundingClientRect(),box=grid.getBoundingClientRect();
+      const centered=Math.abs((empty.top+empty.bottom-box.top-box.bottom)/2)<2;
+      const stable=centered&&rows().length===0&&card.offsetHeight===height;
+      find('[data-tab=all]').click();
+      return stable&&rows().length===${size}&&card.offsetHeight===height;`);
+  }
+  await browser.evaluate('document.querySelector(".supplies-next").click()');
+  await resize(1280);
+  await until(browser,'document.querySelector(".supplies-page").textContent==="1 / 2"');
+  await browser.evaluate('document.querySelector(".supplies-next").click()');
+  await resize(390);
+  await until(browser,'document.querySelector(".supplies-page").textContent==="3 / 3"');
+  await supplyCheck('Resizing keeps the last item on screen',`return rows().length===1&&find('.supplies-next').disabled;`);
+  await showSupplies('usage=none&supplies=1&missing');
+  await supplyCheck('Narrow toolbar keeps the pager beside scrollable categories',`
+    const tabs=find('.supplies-tabs').getBoundingClientRect(),paging=find('.supplies-paging').getBoundingClientRect();
+    return tabs.right<=paging.left&&paging.right<=innerWidth&&Math.abs(tabs.top+tabs.height/2-paging.top-paging.height/2)<1;`);
+  await supplyCheck('Single missing reading without chart or link',`
+    const card=find('.supplies-card');
+    return !document.querySelector('.scene-dashboard.is-empty,.scene-usage')&&card.offsetHeight===296&&
+      find('.supplies-value').textContent==='—'&&!find('.supplies-row :is(a,button,.supplies-track)')&&
+      card.scrollWidth<=card.clientWidth+1 && card.getBoundingClientRect().right<=innerWidth;`);
+  await capture('supplies-single');
 } finally {
   browser.close();
   await writeFile(process.argv[2], JSON.stringify({ checks, mockOnly: true }, null, 2));

@@ -104,6 +104,7 @@ struct Inner {
     devices: Vec<Device>,
     panels: HashMap<String, DevicePanel>,
     panel_updated_at: HashMap<String, u64>,
+    scene_meters: crate::home_scenes::usage::Support,
     state_revision: u64,
     #[cfg(feature = "desktop")]
     feedback: HashMap<String, feedback::Preview>,
@@ -165,6 +166,7 @@ impl Inner {
         self.devices.clear();
         self.panels.clear();
         self.panel_updated_at.clear();
+        self.scene_meters = Default::default();
     }
     fn check(&self, home: &str, generation: u64) -> Result<()> {
         if !crate::mcp_core::intent::active_current() {
@@ -320,6 +322,31 @@ fn property_matches(panel: &DevicePanel, siid: u32, piid: u32, value: &Value) ->
     })
 }
 
+fn directory_retry_error(error: AppError) -> AppError {
+    if error.kind == "authExpired" {
+        AppError::new("sessionExchange", "续期后仍无法读取家庭，请核对账号地区和网络。", false)
+    } else { error }
+}
+
+// Only called for an explicit MIoT authExpired response. The assistant
+// cannot renew overseas or legacy xiaomiio sessions.
+async fn expired_session_error(
+    region: &str,
+    sid: &str,
+    refresh: impl std::future::Future<Output = Result<()>>,
+) -> AppError {
+    if region != "cn" || sid != "mijia" {
+        return AppError::auth();
+    }
+    // A new SID invalidates the original request. Never replay a write.
+    refresh.await.err().unwrap_or_else(AppError::stale)
+}
+
+fn requires_reauthentication(error: &AppError) -> bool {
+    matches!(error.kind.as_str(), "authExpired" | "loginVerification" |
+        "assistantSsoVerificationRequired" | "assistantAccountMismatch")
+}
+
 impl AppState {
     /// Fork account-local coordination without loading credentials or creating repositories.
     async fn shared_context(
@@ -351,6 +378,7 @@ impl AppState {
             } else {
                 HashMap::new()
             },
+            scene_meters: Default::default(),
             panel_updated_at: if copy_panels {
                 parent.panel_updated_at.clone()
             } else {
@@ -531,6 +559,7 @@ impl AppState {
                 homes: vec![],
                 devices: vec![],
                 panels: HashMap::new(),
+                scene_meters: Default::default(),
                 panel_updated_at: HashMap::new(),
                 state_revision: 0,
                 #[cfg(feature = "desktop")]
@@ -544,6 +573,26 @@ impl AppState {
             panel_flights: Arc::new(Mutex::new(HashMap::new())),
             ui_resources: Arc::new(crate::ui_resources::UiResourceRepository::new()),
         })
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) async fn notification_home<T>(
+        &self, home_id: &str, epoch: u64, inspect: impl FnOnce(&[Device]) -> T,
+    ) -> Result<(String, T)> {
+        let inner = self.inner.lock().await;
+        inner.check(home_id, inner.generation)?;
+        if inner.auth_version != epoch {
+            return Err(AppError::stale());
+        }
+        let home = inner.homes.iter().find(|h| h.id == home_id).ok_or_else(AppError::stale)?;
+        Ok((home.owner_id.clone(), inspect(&inner.devices)))
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) async fn notification_session(&self, epoch: u64) -> Result<impl Send + '_> {
+        let guard = self.inner.lock().await;
+        if !guard.authenticated() || guard.auth_version != epoch {
+            return Err(AppError::stale());
+        }
+        Ok(guard)
     }
     // A widget or monitor fork owns a household snapshot. Only the primary
     // session can replace or invalidate the account's credentials.
@@ -655,8 +704,11 @@ impl AppState {
                 let view = credentials.view();
                 let cloud = Cloud::new(credentials)?;
                 let same_account=inner.cloud.as_ref().is_some_and(|old|old.credentials.user_id==cloud.credentials.user_id&&old.credentials.region==cloud.credentials.region);
-                if !same_account{let _=self.assistant.logout().await;}
+                // A failed keyring write must leave the old account and its workers intact.
                 auth::save(&cloud.credentials)?;
+                if !same_account{let _=self.assistant.logout().await;}
+                #[cfg(all(windows,feature="desktop",not(test)))]
+                if !same_account { crate::notifications::revoked().await; }
                 #[cfg(feature = "desktop")]
                 let ended_epoch = inner.auth_version;
                 self.stop_camera_sessions();
@@ -678,6 +730,20 @@ impl AppState {
                 drop(inner);
                 #[cfg(feature = "desktop")]
                 self.end_detached_monitor(ended_epoch);
+                #[cfg(all(windows,feature="desktop",not(test)))]
+                {
+                    let session = self.inner.clone();
+                    tokio::spawn(async move {
+                        let guard = session.lock().await;
+                        if guard.authenticated() && guard.auth_version == epoch {
+                            let scope = crate::mcp_core::fingerprint(&(&cloud.credentials.user_id, &cloud.credentials.region));
+                            if same_account {
+                                crate::notifications::network_changed();
+                            }
+                            crate::notifications::resume(&scope, true, guard).await;
+                        }
+                    });
+                }
                 Ok(PollView {
                     status: "success".into(),
                     session: Some(view),
@@ -689,6 +755,8 @@ impl AppState {
         let mut inner = self.session_state().lock().await;
         #[cfg(feature = "desktop")]
         let ended_epoch = inner.auth_version;
+        #[cfg(all(windows,feature="desktop",not(test)))]
+        crate::notifications::revoked().await;
         let assistant_result=self.assistant.logout().await;
         self.stop_camera_sessions();
         inner.auth_version = inner
@@ -727,16 +795,16 @@ impl AppState {
                 inner.authenticated() && inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud))
             };
             if !current{return Err(AppError::stale());}
-            let refresh_error = match Box::pin(self.refresh_mijia_for(cloud)).await {
-                // Subsequent input uses the refreshed SID, with no replay.
-                Ok(()) => return Err(AppError::stale()),
-                Err(error) => error,
-            };
+            let refresh_error = expired_session_error(
+                &cloud.credentials.region,
+                &cloud.credentials.service_id,
+                Box::pin(self.refresh_mijia_for(cloud)),
+            ).await;
             let mut inner = self.session_state().lock().await;
             if !inner.authenticated() || !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, cloud)) {
                 return Err(AppError::stale());
             }
-            if refresh_error.retryable {
+            if !requires_reauthentication(&refresh_error) {
                 return Err(refresh_error);
             }
             #[cfg(feature = "desktop")]
@@ -752,6 +820,8 @@ impl AppState {
             inner.epoch += 1;
             inner.clear_home();
             inner.homes.clear();
+            #[cfg(all(windows,feature="desktop",not(test)))]
+            crate::notifications::revoked().await;
             if let Err(error) = auth::delete() {
                 inner.boot_error = Some(error);
             }
@@ -780,6 +850,7 @@ impl AppState {
         use tauri::Manager;
         if let Some(app) = self.desktop_app.get() {
             if let Some(runtime) = app.try_state::<crate::app_runtime::Runtime>() {
+                crate::camera_mini::account_ended(app, epoch);
                 runtime.detached_monitor.account_ended(app, epoch);
             }
         }
@@ -871,12 +942,39 @@ impl AppState {
             view
         })
     }
+    // Only directory GETs can consume a renewed SID. Never replay a control.
+    async fn directory_successor(&self, previous: &Arc<Cloud>, scope: (u64, u64)) -> Result<Arc<Cloud>> {
+        let inner = self.inner.lock().await;
+        let current = inner.cloud.as_ref().ok_or_else(AppError::stale)?;
+        if !inner.authenticated() || (inner.auth_version, inner.generation) != scope
+            || Arc::ptr_eq(current, previous) || !Arc::ptr_eq(&current.backoff, &previous.backoff)
+            || current.credentials.user_id != previous.credentials.user_id
+            || current.credentials.region != previous.credentials.region {
+            return Err(AppError::stale());
+        }
+        Ok(current.clone())
+    }
+
     pub async fn list_homes(&self) -> Result<Vec<Home>> {
-        let cloud = self.cloud().await?;
-        let homes = self.handle(&cloud, cloud.homes().await).await?;
+        let (mut cloud, scope) = {
+            let inner = self.inner.lock().await;
+            if !inner.authenticated() { return Err(AppError::auth()); }
+            (inner.cloud.clone().ok_or_else(AppError::auth)?, (inner.auth_version, inner.generation))
+        };
+        let result = Box::pin(cloud.homes()).await;
+        let homes = if result.as_ref().is_err_and(|e| e.kind == "authExpired") {
+            let err = Box::pin(self.handle(&cloud, result)).await.err().unwrap_or_else(AppError::stale);
+            if err.kind != "staleContext" { return Err(err); }
+            cloud = self.directory_successor(&cloud, scope).await?;
+            Box::pin(cloud.homes()).await.map_err(directory_retry_error)?
+        } else { result? };
         let mut inner = self.inner.lock().await;
         if !inner.cloud.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cloud)) {
             return Err(AppError::stale());
+        }
+        if inner.selected.as_ref().is_some_and(|id| !homes.iter().any(|home| &home.id == id)) {
+            self.stop_camera_sessions();
+            inner.clear_home();
         }
         inner.homes = homes.clone();
         Ok(homes)
@@ -884,7 +982,11 @@ impl AppState {
     pub async fn select_home(&self, home_id: String) -> Result<HomeSnapshot> {
         let (cloud, home, generation) = {
             let mut inner = self.inner.lock().await;
-            self.stop_camera_sessions();
+            if inner.selected.as_ref() == Some(&home_id) && !inner.devices.is_empty() {
+                let generation = inner.generation;
+                drop(inner);
+                return self.refresh_devices(home_id, generation).await;
+            }
             let cloud = inner.cloud.clone().ok_or_else(AppError::auth)?;
             let home = inner
                 .homes
@@ -892,6 +994,7 @@ impl AppState {
                 .find(|h| h.id == home_id)
                 .cloned()
                 .ok_or_else(|| AppError::invalid("家庭不在当前账号可访问的列表中。"))?;
+            self.stop_camera_sessions();
             inner.clear_home();
             inner.selected = Some(home_id.clone());
             (cloud, home, inner.generation)
@@ -1562,7 +1665,20 @@ impl AppState {
         generation: u64,
         require_shared: bool,
     ) -> Result<HomeSnapshot> {
-        let devices = self.handle(cloud, cloud.devices(home, require_shared).await).await?;
+        let scope = {
+            let inner = self.inner.lock().await;
+            inner.check(&home.id, generation)?;
+            (inner.auth_version, generation)
+        };
+        let first = Box::pin(cloud.devices(home, require_shared)).await;
+        let renewed;
+        let (cloud, devices) = if first.as_ref().is_err_and(|e| e.kind == "authExpired") {
+            let err = Box::pin(self.handle(cloud, first)).await.err().unwrap_or_else(AppError::stale);
+            if err.kind != "staleContext" { return Err(err); }
+            renewed = self.directory_successor(cloud, scope).await?;
+            let devices = Box::pin(renewed.devices(home, require_shared)).await.map_err(directory_retry_error)?;
+            (&renewed, devices)
+        } else { (cloud, first?) };
         self.inner.lock().await.check(&home.id, generation)?;
         let (order, order_notice) = if home.is_shared_devices()
             || (home.rooms.is_empty() && devices.iter().all(Device::is_individually_shared))
@@ -1575,6 +1691,7 @@ impl AppState {
                 Ok(result) => match self.handle(cloud, result).await {
                     Ok(order) => (Some(order), None),
                     Err(error) if error.kind == "authExpired" => return Err(error),
+                    Err(error) if crate::cloud_backoff::limited(&error) => (None, None),
                     Err(_) => (
                         None,
                         Some("设备已加载，暂无法同步米家中的排列顺序。".into()),
@@ -1589,6 +1706,7 @@ impl AppState {
             devices,
             order,
             order_notice,
+            cloud_pause: cloud.backoff.pause(),
         })
     }
     pub(crate) async fn device(
@@ -1840,8 +1958,14 @@ impl AppState {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
-        let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone()));
+        let work = Box::pin(self.perform_sensor_history(home_id.clone(), generation, did.clone(), metric));
+        // Include ownership and Spec lookup in the same history deadline.
+        let work = Box::pin(async move {
+            tokio::time::timeout(Duration::from_secs(25), work).await
+                .map_err(|_| AppError::new("network", "读取历史记录超时，请重试。", true))?
+        });
         #[cfg(feature = "desktop")]
         let work = self.observe_failure(&home_id, generation, &did, feedback::Operation::Sensor, work);
         work.await
@@ -1851,6 +1975,7 @@ impl AppState {
         home_id: String,
         generation: u64,
         did: String,
+        metric: Option<HistoryMetric>,
     ) -> Result<SensorHistory> {
         let (cloud, device) = self.device(&home_id, generation, &did).await?;
         let owner = self.device_history_owner(&home_id, generation, &device).await?;
@@ -1859,10 +1984,7 @@ impl AppState {
             .lock()
             .await
             .check_panel(&home_id, generation, &panel)?;
-        let load = crate::history::load(&cloud, &device, &owner, &panel);
-        let result = tokio::time::timeout(Duration::from_secs(25), load)
-            .await
-            .map_err(|_| AppError::new("network", "读取历史记录超时，请重试。", true))?;
+        let result = Box::pin(crate::history::load(&cloud, &device, &owner, &panel, metric)).await;
         let history = self.handle(&cloud, result).await?;
         self.inner
             .lock()
@@ -1947,6 +2069,7 @@ impl AppState {
             inner.check_control(&home_id, generation, &panel)?;
             protect_runtime_panel(&mut inner, &panel);
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前设备设置与目标一致。".into(),
                 panel,
@@ -1998,6 +2121,7 @@ impl AppState {
                 inner.check_control(&home_id, generation, &panel)?;
                 protect_runtime_panel(&mut inner, &panel);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备已实时回读目标设置，请同时核实设备实际反馈。".into(),
                     panel,
@@ -2008,6 +2132,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "管线机设置结果待确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2495,12 +2620,14 @@ impl AppState {
                     .await
                     .insert(key.clone(), pending);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "自检阶段已回读，请结合设备实际反馈确认。".into(),
                     panel,
                 });
             }
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: false,
                 message: "上次自检操作尚未回读确认，正在查询，不会重复发送。".into(),
                 panel,
@@ -2516,6 +2643,7 @@ impl AppState {
             if completed.as_ref() == Some(&change) {
                 let verified = check::target_matches(&panel, change.operation);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified,
                     message: if verified {
                         "自检阶段已回读，请结合设备实际反馈确认。"
@@ -2584,6 +2712,7 @@ impl AppState {
                 drop(inner);
                 self.dispenser_selfcheck_pending.lock().await.remove(&key);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "自检阶段已回读，请结合设备实际反馈确认。".into(),
                     panel,
@@ -2594,6 +2723,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "自检操作尚未回读确认，只会继续查询，不会重复发送。".into(),
             panel,
@@ -2663,6 +2793,7 @@ impl AppState {
                 inner.check_control(&home_id, generation, &panel)?;
                 protect_runtime_panel(&mut inner, &panel);
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备状态已实时回读，请以设备提示和实际反馈为准。".into(),
                     panel,
@@ -2673,6 +2804,7 @@ impl AppState {
         inner.check_control(&home_id, generation, &panel)?;
         protect_runtime_panel(&mut inner, &panel);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "杀菌动作结果待确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2702,6 +2834,7 @@ impl AppState {
         let (siid, piid) = (property.siid, property.piid);
         if crate::fridge::target_matches(&panel, &change) && !ui_control::dispatch_only() {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前设备设置与目标一致。".into(),
                 panel,
@@ -2750,6 +2883,7 @@ impl AppState {
             }
             if crate::fridge::target_matches(&panel, &change) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "目标设置已由设备实时回读确认，请同时核实设备实际反馈。".into(),
                     panel,
@@ -2757,6 +2891,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "冰箱设置结果尚未确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2786,6 +2921,7 @@ impl AppState {
         if plan.no_op {
             let verified = crate::airer::lift_confirmed(&panel, change.intent);
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified,
                 message: if verified {
                     plan.message.into()
@@ -2831,6 +2967,7 @@ impl AppState {
             }
             if crate::airer::lift_confirmed(&panel, change.intent) {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "升降状态已由设备实时回读确认。".into(),
                     panel,
@@ -2838,6 +2975,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "升降结果尚未确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2866,6 +3004,7 @@ impl AppState {
         let params = crate::airer::night_params(&panel, &change)?;
         if crate::airer::night(&panel).as_ref() == Some(&change.target) && !ui_control::dispatch_only() {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: true,
                 message: "当前夜灯设置与目标一致。".into(),
                 panel,
@@ -2905,6 +3044,7 @@ impl AppState {
             }
             if crate::airer::night(&panel).as_ref() == Some(&change.target) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "六项夜灯设置均已由设备回读确认。".into(),
                     panel,
@@ -2912,6 +3052,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "夜灯设置尚未全部确认，请重新读取；未重复发送。".into(),
             panel,
@@ -2942,18 +3083,35 @@ impl AppState {
         &self,cloud:&Arc<Cloud>,home_id:&str,generation:u64,mut panel:DevicePanel,
         display_records:bool,observed:bool,
     )->Result<DevicePanel>{
-        let (read_version, allow_compatible) = {
+        let (read_version, allow_compatible, passive, login) = {
             let inner = self.inner.lock().await;
             inner.check_panel(home_id, generation, &panel)?;
             let allow = inner.devices.iter().find(|device| device.did == panel.did)
                 .is_some_and(crate::cloud::CompatibleRead::permits_device);
-            (inner.state_revision, allow)
+            let passive = if display_records && inner.homes.iter().any(|h| h.id == home_id && !h.shared
+                && !h.is_shared_devices() && h.owner_id == cloud.credentials.user_id) {
+                inner.devices.iter().find(|d| d.did == panel.did)
+                    .map(|d| crate::cloud::passive_sensor_params(&panel,d,&cloud.credentials.user_id))
+                    .unwrap_or_default()
+            } else { vec![] };
+            (inner.state_revision, allow, passive, inner.auth_version)
         };
+        // The observed route can reuse a cached row. It cannot confirm a write.
+        let scope = ui_control::scope_key(cloud, login, home_id, panel.control_did());
+        let mut pending = if !observed && passive.is_empty() {
+            self.ui_controls.snapshot(&scope).await
+        } else { vec![] };
         let fridge_params = display_records
             .then(|| crate::fridge::detail_read_params(&panel))
             .flatten();
         let fridge_detail = fridge_params.is_some();
-        let rows = if let Some(params) = fridge_params {
+        let rows = if !passive.is_empty() {
+            let result = Box::pin(cloud.read_cached(passive.clone())).await;
+            let records = crate::cloud::passive_records(&panel, &passive, &self.handle(cloud,result).await?);
+            spec::apply_reads(&mut panel, &[]);
+            spec::apply_reported(&mut panel, &records, epoch_secs());
+            Vec::new()
+        } else if let Some(params) = fridge_params {
             let result = if observed {
                 cloud.read_observed(home_id, params).await
             } else {
@@ -2972,8 +3130,12 @@ impl AppState {
             spec::apply_reads(&mut panel, &rows);
             rows
         } else { Vec::new() };
+        // Match before applying optional cloud reports or merging any prior panel.
+        pending.retain(|t| property_matches(&panel, t.siid, t.piid, &t.value)
+            && rows.iter().filter(|r| id(&r["did"]) == panel.control_did()
+                && r["siid"] == t.siid && r["piid"] == t.piid).count() == 1);
         // Fridge detail uses live values. Missing readings remain unavailable.
-        if display_records && !fridge_detail {
+        if display_records && !fridge_detail && passive.is_empty() {
             self.inner
                 .lock()
                 .await
@@ -3014,6 +3176,8 @@ impl AppState {
         inner
             .panel_updated_at
             .insert(panel.did.clone(), epoch_secs());
+        drop(inner);
+        self.ui_controls.retire(&scope, &pending).await;
         Ok(panel)
     }
     pub async fn set_property(
@@ -3215,6 +3379,25 @@ impl AppState {
             Box::pin(crate::kettle::preflight(&cloud,&schema,operation)).await?;
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
         }
+        // The companion relay is never a substitute for the AC power reading.
+        let heater = device.model=="xiaomi.airc.h09r00" && (siid,piid)==(2,9);
+        let companion = device.model=="lumi.acpartner.v2" && (siid,piid)!=(2,1);
+        if heater || companion {
+            let targets=ui_control::targets().await;
+            let requirements=if heater {vec![(1,serde_json::json!(true)),(2,serde_json::json!(5))]}
+                else {vec![(1,serde_json::json!(true))]};
+            for (id,expected) in requirements {
+                let valid=if let Some(t)=targets.iter().find(|t|t.siid==2 && t.piid==id) {
+                    t.value==expected
+                } else {
+                    let rows=Box::pin(cloud.read_panel_property(&schema,2,id)).await?;
+                    rows.len()==1 && crate::models::id(&rows[0]["did"])==schema.control_did()
+                        && rows[0]["siid"]==2 && rows[0]["piid"]==id && rows[0]["code"]==0
+                        && rows[0]["value"]==expected
+                };
+                if !valid {return Err(AppError::new("unavailable","",false));}
+            }
+        }
         if crate::bed::bed(&schema) {
             Box::pin(crate::bed::preflight(&cloud, &schema)).await?;
         }
@@ -3296,11 +3479,13 @@ impl AppState {
             // Fresh mode preflight also protects direct commands and non-panel
             // callers. Cached/last-reported mode never authorizes a write.
             let mode = crate::switch_mode::property(&schema, siid).unwrap();
-            let rows = cloud
-                .read(vec![
-                    serde_json::json!({"did":schema.control_did(),"siid":siid,"piid":mode.piid}),
-                ])
-                .await?;
+            let guards=crate::switch_mode::giot_fields(&schema).map(Vec::from).unwrap_or_else(||vec![mode]);
+            let rows=Box::pin(cloud.read(guards.iter().map(|p|
+                serde_json::json!({"did":schema.control_did(),"siid":p.siid,"piid":p.piid})).collect())).await?;
+            if guards.iter().any(|p|rows.iter().filter(|row|id(&row["did"])==schema.control_did()
+                && row["siid"]==p.siid && row["piid"]==p.piid).count()!=1){
+                return Err(AppError::new("switchModeUnavailable","",true));
+            }
             let mut current = schema.clone();
             spec::apply_reads(&mut current, &rows);
             crate::switch_mode::validate(&current, siid)?;
@@ -3325,6 +3510,7 @@ impl AppState {
                 .check_control(&home_id, generation, &schema)?;
             if property_matches(&current, siid, piid, &value) && !ui_control::dispatch_only() {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备当前设置与目标一致。".into(),
                     panel: current,
@@ -3352,12 +3538,35 @@ impl AppState {
                 .cloned()
                 .unwrap_or_else(|| schema.clone())
         };
-        let read_code = latest.services.iter().flat_map(|s| &s.properties)
+        let mut read_code = latest.services.iter().flat_map(|s| &s.properties)
             .find(|p| p.siid == siid && p.piid == piid).and_then(|p| p.code);
+        let group = device.online && !device.shared_read_only && ui_control::dispatch_only()
+            && crate::capabilities::group_brightness(&schema, property);
+        let mut confirmation_policy = None;
+        if group {
+            if let Some(code) = ui_control::GROUP_READ.try_with(|code| *code).ok().flatten() {
+                read_code = Some(code);
+            }
+            let power = ui_control::targets().await.into_iter().find(|t| (t.siid,t.piid)==(2,1));
+            let on = match power {
+                Some(t) => t.value == true,
+                None => {
+                    let rows = Box::pin(cloud.read_panel_property(&schema,2,1)).await?;
+                    rows.len()==1 && id(&rows[0]["did"]) == schema.control_did()
+                        && rows[0]["siid"]==2 && rows[0]["piid"]==1
+                        && rows[0]["code"]==0 && rows[0]["value"]==true
+                }
+            };
+            if !on { return Err(AppError::new("unavailable","",false)); }
+        }
         if readable && read_code.is_some_and(|code| code != 0) {
             latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &schema, siid, piid)).await?;
             if latest.services.iter().flat_map(|s| &s.properties)
                 .find(|p| p.siid == siid && p.piid == piid).is_none_or(|p| {
+                    if group && read_code == Some(-704220043) && p.code == read_code {
+                        confirmation_policy = Some(crate::models::ConfirmationPolicy::SubmitOnly);
+                        return false;
+                    }
                     let explicit = read_code == Some(-704220043) && p.code == read_code && value.is_boolean()
                         && crate::capabilities::absolute_light_power(&schema, property);
                     !explicit && (p.code != Some(0)
@@ -3411,6 +3620,10 @@ impl AppState {
             )
             .await;
         let uncertain = match sent {
+            Ok(code) if confirmation_policy.is_some() && code != 0 =>
+                return Err(AppError::new("unavailable","",false)),
+            Err(e) if confirmation_policy.is_some() && e.kind!="authExpired" =>
+                return Err(AppError::new("unavailable","",true)),
             Ok(_) => false,
             Err(error) if write_error_is_uncertain(&error) => true,
             Err(error) => return Err(error),
@@ -3419,8 +3632,8 @@ impl AppState {
             if uncertain{return Err(AppError::new("timeout","",true));}
             self.inner.lock().await.check_control(&home_id,generation,&schema)?;
             let controls=self.home_cards.presentation_controls_for_property(&device,&schema,siid,piid).await;
-            ui_control::record(siid,piid,value.clone(),controls).await;
-            return Ok(ControlResult{verified:false,message:String::new(),panel:latest});
+            ui_control::record_property(siid,piid,value.clone(),controls,confirmation_policy).await;
+            return Ok(ControlResult {confirmation_policy,verified:false,message:String::new(),panel:latest});
         }
         if let Some(control) = runtime {
             return self
@@ -3429,6 +3642,7 @@ impl AppState {
         }
         if !readable {
             return Ok(ControlResult {
+                confirmation_policy: None,
                 verified: false,
                 message: "命令已提交；此属性没有读取权限，无法确认设备实际状态。".into(),
                 panel: latest,
@@ -3465,6 +3679,7 @@ impl AppState {
             }
             if property_matches(&latest, siid, piid, &value) {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: true,
                     message: "设备实时回读与目标值一致，请同时核实设备实际反馈。".into(),
                     panel: latest,
@@ -3472,6 +3687,7 @@ impl AppState {
             }
         }
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: if uncertain {
                 "命令响应超时或无法识别，执行结果待确认；正在查询，未重复下发。"
@@ -3501,7 +3717,7 @@ impl AppState {
             .filter(|p| p.access.iter().any(|a| a == "read"))
             .ok_or_else(|| AppError::new("unsupported", "此属性不允许实时回读。", false))?;
         spec::validate_value(property, &value)?;
-        let latest = self.with_ui_readback(
+        let latest = self.with_ui_readback_matching(
             &home_id, generation, &did, vec![format!("{siid}:{piid}")],
             Box::pin(async {
                 let latest = Box::pin(self.read_property_panel(&cloud, &home_id, generation, &panel, siid, piid)).await?;
@@ -3515,9 +3731,11 @@ impl AppState {
                 }
                 Ok(latest)
             }),
+            |live, t| property_matches(live, t.siid, t.piid, &t.value),
         ).await?;
         let verified = property_matches(&latest, siid, piid, &value);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified,
             message: if verified {
                 "设备实时状态已确认。"
@@ -3626,6 +3844,7 @@ impl AppState {
                         inner.check_panel(home_id, generation, &latest)?;
                         protect_runtime_panel(&mut inner, &latest);
                         return Ok(ControlResult {
+                            confirmation_policy: None,
                             verified: true,
                             message: "已回读确认设备运行状态变更，请结合洗衣机实际反馈核对。"
                                 .into(),
@@ -3641,6 +3860,7 @@ impl AppState {
         inner.check_panel(home_id, generation, &latest)?;
         protect_runtime_panel(&mut inner, &latest);
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message: "操作请求已发出，但目标运行状态尚未确认。请重新读取，勿重复提交。".into(),
             panel: latest,
@@ -3757,11 +3977,19 @@ impl AppState {
             Box::pin(crate::bed::preflight(&cloud, &panel)).await?;
         }
         if crate::capabilities::category(panel.spec_type.as_deref()).as_deref()==Some("kettle") {
-            Box::pin(crate::kettle::preflight(&cloud,&panel,crate::kettle::Operation::Cancel)).await?;
-        }
-        crate::cooking::validate_command(&panel, service, action, &inputs)?;
-        if let Some(mode) = cooking_mode.as_ref() {
-            crate::cooking::validate_selected_fryer_mode(&panel, service, action, mode)?;
+            self.inner.lock().await.check_control(&home_id, generation, &panel)?;
+            if crate::kettle::can_start(&panel, siid, aiid) {
+                Box::pin(crate::kettle::preflight_start(&cloud, &panel, &inputs, cooking_mode.as_ref())).await?;
+            } else if crate::kettle::cancellation(&panel, siid, aiid) && cooking_mode.is_none() {
+                Box::pin(crate::kettle::preflight(&cloud,&panel,crate::kettle::Operation::Cancel)).await?;
+            } else {
+                return Err(AppError::invalid("无效的热水瓶动作。"));
+            }
+        } else {
+            crate::cooking::validate_command(&panel, service, action, &inputs)?;
+            if let Some(mode) = cooking_mode.as_ref() {
+                crate::cooking::validate_selected_fryer_mode(&panel, service, action, mode)?;
+            }
         }
         self.inner
             .lock()
@@ -3798,7 +4026,7 @@ impl AppState {
                     })).await;
                 }
             }
-            return Ok(ControlResult { verified: false, message: String::new(), panel });
+            return Ok(ControlResult { confirmation_policy: None, verified: false, message: String::new(), panel });
         }
         if let Some(control) = runtime {
             if let Err(error) = &sent {
@@ -3820,6 +4048,7 @@ impl AppState {
             Err(e) if e.kind == "authExpired" || e.kind == "staleContext" => return Err(e),
             Err(_) => {
                 return Ok(ControlResult {
+                    confirmation_policy: None,
                     verified: false,
                     message: "动作请求已被接受，但状态回读失败；请核实设备实际反馈。".into(),
                     panel,
@@ -3827,6 +4056,7 @@ impl AppState {
             }
         };
         Ok(ControlResult {
+            confirmation_policy: None,
             verified: false,
             message:
                 "动作请求已被接受并已重新读取属性；通用面板无法判断动作实际效果，请核实设备反馈。"
@@ -3878,6 +4108,7 @@ mod tests {
             homes: vec![],
             devices: vec![],
             panels: HashMap::new(),
+            scene_meters: Default::default(),
             panel_updated_at: HashMap::new(),
             state_revision: 0,
             #[cfg(feature = "desktop")]
@@ -3902,6 +4133,96 @@ mod tests {
         assert!(state.panel_updated_at.is_empty());
         assert!(state.property_versions.is_empty());
     }
+    #[tokio::test]
+    async fn refused_refresh_preserves_session_and_inventory_until_an_authoritative_empty_list() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = Arc::new(AtomicUsize::new(0));
+        let calls = reads.clone();
+        let (_, cloud, light) = light_modes_context();
+        let cloud = Cloud::new(cloud.credentials.copy_secret())
+            .unwrap()
+            .with_test_request(move |path, _| match path {
+                "/v2/homeroom/gethome_merged" if calls.load(Ordering::Relaxed) == 0 => {
+                    Ok(serde_json::json!({"homelist":[{"id":100,"uid":1,"name":"fixture"}]}))
+                }
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({"homelist":[]})),
+                "/v2/home/home_device_list" => match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => Err(AppError::new("network", "offline", true)),
+                    1 => Ok(serde_json::json!({"device_info":[]})),
+                    _ => panic!("unexpected inventory read"),
+                },
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[]})),
+                _ => panic!("unexpected request: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        state.list_homes().await.unwrap();
+        let generation = {
+            let mut inner = state.inner.lock().await;
+            inner.selected = Some("100".into());
+            inner.devices.push(light);
+            inner.generation
+        };
+        assert_eq!(
+            state.select_home("100".into()).await.err().unwrap().kind,
+            "network"
+        );
+        assert!(state.session().await.unwrap().logged_in);
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_ok());
+        let empty = state
+            .refresh_devices("100".into(), generation)
+            .await
+            .unwrap();
+        assert!(empty.devices.is_empty());
+        assert_eq!(empty.generation, generation);
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_err());
+        assert!(state.list_homes().await.unwrap().is_empty());
+        assert!(state.context_identity().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn limited_optional_order_does_not_undo_an_authoritative_removal() {
+        let (_, cloud, light) = light_modes_context();
+        let cloud = Cloud::new(cloud.credentials.copy_secret())
+            .unwrap()
+            .with_test_request(|path, _| match path {
+                "/v2/homeroom/gethome_merged" => Ok(serde_json::json!({
+                    "homelist":[{"id":100,"uid":1,"roomlist":[{"id":3}]}]
+                })),
+                "/v2/home/home_device_list" => Ok(serde_json::json!({"device_info":[]})),
+                "/v2/home/device_list_page" => Ok(serde_json::json!({"list":[]})),
+                "/v2/home/get_union_order" => Err(crate::cloud_backoff::check_code(
+                    &serde_json::json!({"code":-127}),
+                )
+                .unwrap_err()),
+                _ => panic!("unexpected request: {path}"),
+            });
+        let state = AppState::with_session(Some(Arc::new(cloud)), None).unwrap();
+        state.list_homes().await.unwrap();
+        let generation = {
+            let mut inner = state.inner.lock().await;
+            inner.selected = Some("100".into());
+            inner.devices.push(light);
+            inner.generation
+        };
+        let empty = state
+            .refresh_devices("100".into(), generation)
+            .await
+            .unwrap();
+        assert!(empty.devices.is_empty());
+        assert_eq!(empty.cloud_pause.unwrap().kind, "clientWithdrawn");
+        assert!(state
+            .device("100", generation, "fixture-light")
+            .await
+            .is_err());
+        assert!(state.session().await.unwrap().logged_in);
+    }
+
     pub(super) fn light_modes_context() -> (Inner, Arc<Cloud>, Device) {
         let cloud = Arc::new(
             Cloud::new(auth::Credentials {
@@ -4083,6 +4404,44 @@ mod tests {
         assert!(inner.panels.contains_key(&first.did));
         assert!(!inner.panels.contains_key(&second.did));
         assert_eq!(inner.property_versions.len(), 1);
+    }
+    #[tokio::test]
+    async fn expired_session_refresh_is_limited_to_supported_mijia_credentials() {
+        for (region, sid) in [("de", "xiaomiio"), ("cn", "xiaomiio"), ("us", "mijia")] {
+            let error = expired_session_error(region, sid, async { panic!("unsupported SID") }).await;
+            assert_eq!(error.kind, "authExpired");
+            assert!(requires_reauthentication(&error));
+        }
+        for kind in ["network", "credentialStore", "assistantRegionUnsupported"] {
+            let error = expired_session_error("cn", "mijia", async {
+                Err(AppError::new(kind, "", false))
+            }).await;
+            assert_eq!(error.kind, kind);
+            assert!(!requires_reauthentication(&error));
+        }
+        let replaced = expired_session_error("cn", "mijia", async { Ok(()) }).await;
+        assert_eq!(replaced.kind, AppError::stale().kind);
+        assert!(!requires_reauthentication(&replaced));
+    }
+
+    #[tokio::test]
+    async fn directory_retry_is_bound_to_the_same_login_and_home() {
+        for kind in ["accountSsoStore", "credentialStore", "sessionExchange", "network", "rateLimited"] {
+            assert!(!requires_reauthentication(&AppError::new(kind, "", false)));
+        }
+        assert!(requires_reauthentication(&AppError::auth()));
+        assert_eq!(directory_retry_error(AppError::auth()).kind, "sessionExchange");
+        let (inner, old, _) = light_modes_context();
+        let scope = (inner.auth_version, inner.generation);
+        let root = AppState::with_session(Some(old.clone()), None).unwrap();
+        *root.inner.lock().await = inner;
+        assert!(root.directory_successor(&old, scope).await.is_err());
+        let mut renewed = Cloud::new(old.credentials.copy_secret()).unwrap();
+        renewed.backoff = old.backoff.clone();
+        root.inner.lock().await.cloud = Some(Arc::new(renewed));
+        assert!(root.directory_successor(&old, scope).await.is_ok());
+        assert!(root.directory_successor(&old, (scope.0 + 1, scope.1)).await.is_err());
+        assert!(root.directory_successor(&old, (scope.0, scope.1 + 1)).await.is_err());
     }
     #[tokio::test]
     async fn an_expired_fork_cannot_invalidate_a_renewed_primary_session() {

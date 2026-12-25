@@ -121,6 +121,7 @@ impl Attempt<'_> {
             _ => return Err(err("videoAuthRejected", "摄像机拒绝了本次视频会话。")),
         }
         network.phase = CameraTransportPhase::RelaySession;
+        let mut pending_session = false;
         let allocation = self
             .exchange(
                 socket,
@@ -130,8 +131,8 @@ impl Attempt<'_> {
                 network,
                 |b, source| {
                     if let Some(code) = self.decision(b) {
-                        return (!matches!(code, 0 | -7))
-                            .then(|| Err(err("videoAuthRejected", "摄像机拒绝了本次视频会话。")));
+                        if matches!(code, 0 | -7) { pending_session = true; return None; }
+                        return Some(Err(err("videoAuthRejected", "摄像机拒绝了本次视频会话。")));
                     }
                     self.allocation(b, source)
                 },
@@ -141,7 +142,9 @@ impl Attempt<'_> {
             Ok(_) => network.relay_status = Some("allocated"),
             Err(e) if e.kind == "videoAuthRejected" => network.relay_status = Some("denied"),
             Err(e) if e.kind == "videoProtocolUnsupported" => network.relay_status = Some("unsupported"),
-            Err(e) if e.kind == "videoTutkRemoteUnavailable" => network.relay_status = Some("timeout"),
+            Err(e) if e.kind == "videoTutkRemoteUnavailable" => {
+                network.relay_status = Some(if pending_session { "pending" } else { "timeout" });
+            }
             _ => (),
         }
         allocation

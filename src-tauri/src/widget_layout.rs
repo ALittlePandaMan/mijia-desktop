@@ -195,7 +195,20 @@ pub struct Pin {
     pub name: String,
     pub geometry: Geometry,
 }
+pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
+
 impl Pin {
+    pub(crate) fn matches(&self, scope: &str, home: &str, did: &str) -> bool {
+        self.scope == scope && self.did == did
+            && (did.starts_with(PERIPHERAL_CARD_PREFIX) || self.home_id == home)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn refresh_group(&self) -> &str {
+        // Valid home IDs are never empty. Local plugins need no cloud inventory.
+        if self.did.starts_with(PERIPHERAL_CARD_PREFIX) { "" } else { &self.home_id }
+    }
+
     pub fn label(&self) -> String {
         format!("widget-{}", self.id)
     }
@@ -316,7 +329,7 @@ impl Layout {
     pub fn existing(&self, scope: &str, home: &str, did: &str) -> Option<&Pin> {
         self.pins
             .values()
-            .find(|p| p.scope == scope && p.home_id == home && p.did == did)
+            .find(|p| p.matches(scope, home, did))
     }
 }
 pub struct Store {

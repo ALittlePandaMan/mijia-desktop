@@ -10,7 +10,7 @@ import type { Property } from '../types';
 import type { ControlEnvironment } from './controls';
 import { element } from './dom';
 import { controlHeading, type ControlHeadingAction } from './control-heading';
-import { setRangeReadout } from './adjustment-surfaces';
+import { bindRangeInteraction, setRangeReadout } from './adjustment-surfaces';
 
 export interface LightColorProps {
   property?: Property;
@@ -114,49 +114,24 @@ export function renderLightColor(props: LightColorProps, env: Environment): HTML
         setRangeReadout(slider, `${value} K`);
         slider.style.setProperty('--fill', `${(value - range[0]) / (range[1] - range[0]) * 100}%`);
       };
-      let pointer: number | undefined, cancelled = false, ended = false;
-      let observer: MutationObserver | undefined;
-      const alive = (): boolean => card.isConnected && card.contains(slider);
-      const enabled = (): boolean => !slider.disabled && !controlReason(temperature, env.device.online, env.busy) && !props.disabledReason && numericValue(temperature) !== undefined;
-      const detach = (): void => {
-        window.removeEventListener('blur', blur); window.removeEventListener('pointerup', pointerUp, true);
-        observer?.disconnect(); observer = undefined;
-      };
-      const end = (cancel: boolean, notify = true): void => {
-        if (pointer === undefined) return;
-        pointer = undefined; cancelled = cancel; detach(); delete card.dataset.interacting;
-        if (cancel && alive()) { slider.value = String(initialTemperature); update(initialTemperature); props.preview?.(temperature, initialTemperature); }
-        if (notify && !ended) {
-          ended = true;
-          // Native range change follows pointerup; let it submit before a
-          // deferred parent redraw replaces this input.
-          requestAnimationFrame(() => { if (alive()) env.interactionEnded?.(); });
-        }
-      };
-      const blur = (): void => end(true);
-      const pointerUp = (event: PointerEvent): void => { if (event.pointerId === pointer) end(false); };
-      slider.addEventListener('pointerdown', event => {
-        if (!enabled() || event.button !== 0 || !event.isPrimary || !alive() || pointer !== undefined) return;
-        pointer = event.pointerId; cancelled = false; ended = false; card.dataset.interacting = 'true';
-        window.addEventListener('blur', blur); window.addEventListener('pointerup', pointerUp, true);
-        observer = new MutationObserver(() => { if (!alive()) end(true, false); });
-        observer.observe(document.documentElement, { childList: true, subtree: true });
+      const enabled = () => !controlReason(temperature, env.device.online, env.busy)
+        && !env.device.sharedReadOnly && !props.disabledReason && numericValue(temperature) !== undefined;
+      const gesture=bindRangeInteraction(slider,card,{
+        preview:fromInput=>{
+          if(fromInput&&!enabled())return;
+          try {
+            const value=Number(coercePropertyInput(temperature,slider.value));
+            update(value);props.preview?.(temperature,value);
+          } catch(error){env.error(error);}
+        },
+        commit:()=>{
+          if(!enabled())return;
+          try {env.write(temperature,coercePropertyInput(temperature,slider.value));}
+          catch(error){env.error(error);}
+        },
+        ended:()=>env.interactionEnded?.(),
       });
-      for (const name of ['pointercancel', 'lostpointercapture']) slider.addEventListener(name, event => { if ((event as PointerEvent).pointerId === pointer) end(true); });
-      slider.addEventListener('keydown', () => { if (enabled() && alive()) cancelled = false; });
-      slider.addEventListener('input', () => {
-        if (!enabled() || cancelled || !alive()) return;
-        try {
-          const value = Number(coercePropertyInput(temperature, slider.value));
-          update(value); props.preview?.(temperature, value);
-        } catch (error) { env.error(error); }
-      });
-      slider.addEventListener('change', () => {
-        if (!enabled() || cancelled || !alive()) return;
-        try { env.write(temperature, coercePropertyInput(temperature, slider.value)); }
-        catch (error) { env.error(error); }
-      });
-      cleanup = () => end(true, false);
+      cleanup=()=>gesture.destroy();
       update(initialTemperature); return;
     }
 

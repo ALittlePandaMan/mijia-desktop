@@ -119,6 +119,33 @@ fn invalid_negotiation() -> AppError {
     at_stage(err("videoNegotiationInvalid", "小米服务返回的视频连接信息无效。"), CameraStage::Negotiation)
 }
 
+fn oversized_media_packet() -> AppError {
+    let mut error = at_stage(err("videoMediaPacketTooLarge", ""), CameraStage::MediaPacket);
+    error.message = "摄像机视频包超过传输限制。".into();
+    error.retryable = false;
+    error
+}
+
+// The carrier has already framed the message. A live viewer can skip a
+// bounded number of invalid packets. Never introduce a silent recording gap.
+#[derive(Default)]
+struct MediaGaps(u8);
+impl MediaGaps {
+    fn admit(&mut self, packet: Result<Option<(u8, Vec<u8>)>>, playback: bool, recording: bool)
+        -> Result<Option<(u8, Vec<u8>)>> {
+        let error = match packet {
+            Ok(Some((2, data))) if data.len() > transport::MEDIA_LIMIT => oversized_media_packet(),
+            Err(e) => media_packet_error(e),
+            other => return other,
+        };
+        if error.kind != "videoMediaPacketTooLarge" || playback || recording || self.0 >= 2 {
+            return Err(error);
+        }
+        self.0 += 1;
+        Ok(None)
+    }
+}
+
 fn media_packet_error(mut error: AppError) -> AppError {
     if matches!(error.kind.as_str(), "protocol" | "videoProtocol") {
         error.kind = "videoMediaPacketInvalid".into();
@@ -303,8 +330,9 @@ pub(crate) async fn open_live(
         gate.check(revision)
     };
     check()?;
-    let can_wake = intent.manual && reading.privacy == PrivacyState::Allowed
-        && !device.shared_read_only;
+    // A whole-wall open may be manual, but it never carries a single-device wake.
+    let can_wake = intent.manual && intent.single_wake && reading.privacy == PrivacyState::Allowed
+        && owns_battery_camera(cloud, home, device, panel);
     if let Some(request) = can_wake.then(|| battery_wake_request(&device.model)).flatten() {
         cloud.request(&format!("/home/rpc/{}", device.control_did()), request).await
             .map_err(|e| at_stage(e, CameraStage::Wake))?;
@@ -849,6 +877,7 @@ struct LensStream {
     revision: u64,
     unavailable_since: Option<Instant>,
     codec_unsupported: bool,
+    bad_preview_frames: u8,
     quality: Option<u8>,
     quality_keyframes: u8,
 }
@@ -863,6 +892,7 @@ impl LensStream {
             revision: 0,
             unavailable_since: None,
             codec_unsupported: false,
+            bad_preview_frames: 0,
             quality: None,
             quality_keyframes: 0,
         }
@@ -887,12 +917,61 @@ impl LensStream {
         !self.needs_keyframe || keyframe && (playback || codec != 5 || self.format.has_hevc_parameters())
     }
 
+    fn recover_preview(&mut self, error: &AppError, playback: bool, recording: bool) -> bool {
+        if !matches!(error.kind.as_str(), "videoFrameMalformed" | "videoFrameTooLarge")
+            || (!recording && (playback || self.bad_preview_frames >= 2)) {
+            return false;
+        }
+        // This frame has already reached the recorder. A preview mux error
+        // must not end an otherwise healthy original-media recording.
+        if recording { self.last_frame = Instant::now(); }
+        self.bad_preview_frames = self.bad_preview_frames.saturating_add(1);
+        self.needs_keyframe = true;
+        self.revision_pending = true;
+        self.quality_keyframes = 0;
+        true
+    }
     fn received_frame(&mut self, now: Instant) {
+        self.bad_preview_frames = 0;
         self.last_frame = now;
         self.unavailable_since = None;
         self.codec_unsupported = false;
     }
 }
+#[test]
+fn raw_media_limits_are_independent_of_preview_and_cannot_silently_truncate_recordings() {
+    let mut gaps = MediaGaps::default();
+    let oversized = || Ok(Some((2, vec![0; transport::MEDIA_LIMIT + 1])));
+    assert!(gaps.admit(oversized(), false, false).unwrap().is_none());
+    assert!(gaps.admit(Ok(None), false, false).unwrap().is_none());
+    assert!(gaps.admit(Err(oversized_media_packet()), false, false).unwrap().is_none());
+    assert_eq!(gaps.admit(oversized(), false, false).unwrap_err().kind, "videoMediaPacketTooLarge");
+    for (playback, recording) in [(true, false), (false, true)] {
+        let error = MediaGaps::default().admit(oversized(), playback, recording).unwrap_err();
+        assert_eq!(error.kind, "videoMediaPacketTooLarge");
+        assert!(!error.retryable);
+    }
+    assert_eq!(MediaGaps::default().admit(Err(AppError::protocol()), false, false).unwrap_err().kind,
+        "videoMediaPacketInvalid");
+    let rdt = Ok(Some((1, vec![0; transport::MEDIA_LIMIT + 1])));
+    assert!(gaps.admit(rdt, false, false).unwrap().is_some());
+}
+
+#[test]
+fn malformed_live_frames_wait_for_a_keyframe_with_a_bounded_budget() {
+    let mut stream = LensStream::new();
+    let error = err("videoFrameMalformed", "");
+    assert!(!stream.recover_preview(&error, true, false));
+    assert!(!stream.recover_preview(&video_codec_unsupported(), false, false));
+    assert!(stream.recover_preview(&error, false, false));
+    assert!(!stream.ready_for_preview(4,false,false));
+    assert!(stream.ready_for_preview(4,true,false));
+    assert!(stream.recover_preview(&error, false, false));
+    assert!(!stream.recover_preview(&error, false, false));
+    stream.received_frame(Instant::now());
+    assert!(stream.recover_preview(&error, false, false));
+}
+
 /// A camera can have only one stream reader across the app's two windows.
 /// A claim spans negotiation, streaming and the worker's final transport cleanup.
 #[derive(Default)]
@@ -973,6 +1052,7 @@ struct Session {
     origin: Option<Arc<Cloud>>,
     live_viewer: Option<shared_live::Viewer>,
     shared_notice: bool,
+    owner_notice: Option<Event>,
 }
 impl Session {
     fn release(&mut self) -> bool {
@@ -981,6 +1061,14 @@ impl Session {
         true
     }
 }
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy)]
+pub(crate) enum MiniHandoff<'a> {
+    Open(&'a str),
+    ReopenDetail(&'a str),
+    Close,
+}
+
 #[derive(Default)]
 pub struct Sessions(
     Mutex<Option<Session>>,
@@ -1064,7 +1152,7 @@ impl Sessions {
             stop: stream.stop.clone(), done: stream.done.clone(), poll: stream.poll.clone(),
             started: stream.started, rx: subscription.queue, commands: sync_channel(1).0,
             terminal: subscription.terminal, terminal_delivered: AtomicBool::new(false),
-            origin: Some(cloud), live_viewer: Some(subscription.viewer), shared_notice: true,
+            origin: Some(cloud), live_viewer: Some(subscription.viewer), shared_notice: true, owner_notice: None,
         });
         Ok(Some(id))
     }
@@ -1117,7 +1205,7 @@ impl Sessions {
             terminal_delivered: AtomicBool::new(false),
             origin: None,
             live_viewer: None,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
         });
         (sessions, tx, stop)
     }
@@ -1175,6 +1263,50 @@ impl Sessions {
             .map(|_| ())
             .ok_or_else(AppError::stale)
     }
+    /// Always acquire detail, then mini. Never transfer a monitor's control channel.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn transfer_live(&self, mini: &Self, connections: &Connections,
+        handoff: MiniHandoff<'_>, mini_id: &str, label: &str) -> Result<bool> {
+        let mut detail = self.0.lock().map_err(|_| AppError::stale())?;
+        let mut popup = mini.0.lock().map_err(|_| AppError::stale())?;
+        let detail = detail.as_mut().ok_or_else(AppError::stale)?;
+        let popup = popup.as_mut().ok_or_else(AppError::stale)?;
+        if popup.id != mini_id || detail.home != popup.home || detail.did != popup.did
+            || matches!(handoff, MiniHandoff::Open(id) | MiniHandoff::ReopenDetail(id) if detail.id != id)
+            || detail.stop.load(Ordering::Acquire) || detail.done.load(Ordering::Acquire)
+            || popup.stop.load(Ordering::Acquire) || popup.done.load(Ordering::Acquire) {
+            return Err(AppError::stale());
+        }
+        let (from, to, owner) = if matches!(handoff, MiniHandoff::Open(_)) { (detail, popup, label) } else { (popup, detail, "main") };
+        let a = from.live_viewer.as_ref().ok_or_else(AppError::stale)?;
+        let b = to.live_viewer.as_ref().ok_or_else(AppError::stale)?;
+        let stream = a.stream().clone();
+        if !Arc::ptr_eq(&stream, b.stream()) { return Err(AppError::stale()); }
+        // The monitor may own the stream, or detail may have already regained it.
+        if a.is_mirror() && matches!(handoff, MiniHandoff::ReopenDetail(_)) { return Ok(false); }
+        if !b.is_mirror() { return Err(AppError::stale()); }
+        if a.is_mirror() { return Ok(false); }
+        let mut active = connections.active.lock().map_err(|_| AppError::stale())?;
+        let entry = active.get_mut(&from.did).filter(|e| e.live.as_ref().and_then(|s|s.upgrade())
+            .is_some_and(|live| Arc::ptr_eq(&live, &stream))).ok_or_else(AppError::stale)?;
+        let _delivery = stream.delivery.lock().map_err(|_| AppError::stale())?;
+        if stream.protected.load(Ordering::Acquire) && !matches!(handoff, MiniHandoff::Close) {
+            return Err(AppError::stale());
+        }
+        let notice = a.owner_notice()?;
+        from.rx.handoff(&to.rx)?;
+        std::mem::swap(&mut from.rx, &mut to.rx);
+        std::mem::swap(&mut from.commands, &mut to.commands);
+        std::mem::swap(&mut from.terminal, &mut to.terminal);
+        std::mem::swap(&mut from.live_viewer, &mut to.live_viewer);
+        from.owner_notice = None;
+        from.shared_notice = true;
+        to.shared_notice = false;
+        to.owner_notice = Some(notice);
+        entry.owner = owner.into();
+        Ok(true)
+    }
+
     pub fn stop_all(&self) {
         self.begin();
     }
@@ -1197,6 +1329,11 @@ impl Sessions {
                 && session.origin.as_ref().is_some_and(|origin| Arc::ptr_eq(origin, cloud))
         }) {
             return Err(AppError::stale());
+        }
+        // The card may already have consumed the role notice. Its new detail
+        // must also stay read-only until it acquires the live command channel.
+        if let Some(session) = preview.as_mut() {
+            session.shared_notice = session.live_viewer.as_ref().is_some_and(shared_live::Viewer::is_mirror);
         }
         *target = preview.take();
         Ok(())
@@ -1278,7 +1415,8 @@ impl Sessions {
                 let tutk = if config.protocol == Protocol::Tutk {
                     match connect::tutk(&config, &worker_stop) {
                         Ok((connection, route)) => Some((session::Connection::Tutk(connection), route)),
-                        Err(error) if connect::can_try_alternate(&error) => {
+                        Err(error) if connect::can_try_alternate(&error)
+                            || connect::ipc009_cloud_fallback(&config.model, config.firmware.as_deref(), &error) => {
                             let Some(request) = config.cloud_live.take() else { return Err(error) };
                             config.prior = error.camera_diagnostic;
                             let offer = request.remote_offer(&mut config, &worker_stop)?;
@@ -1406,6 +1544,7 @@ impl Sessions {
                     let mut was_background = false;
                     let mut was_suppressed = false;
                     let mut playback_preview_limited = false;
+                    let mut gaps = MediaGaps::default();
                     while !worker_stop.load(Ordering::Acquire) {
                         let background = config.startup.as_ref().is_some_and(|m| m.background.load(Ordering::Acquire))
                             && !shared.as_ref().is_some_and(|stream| stream.has_mirrors());
@@ -1416,6 +1555,9 @@ impl Sessions {
                             was_background = background;
                         }
                         controls.tick(&mut connection, key)?;
+                        if let Some(stream) = &shared {
+                            stream.protected.store(controls.is_recording() || controls.is_talking() || controls.playback_active(), Ordering::Release);
+                        }
                         if let Some(monitor) = &config.startup {
                             controls.sync_monitor_quality(&mut connection, key, background, monitor.lowest_quality)?;
                         }
@@ -1466,6 +1608,7 @@ impl Sessions {
                         if controls.take_media_reset() {
                             tx.clear_preview();
                             playback_preview_limited = false;
+                            gaps = MediaGaps::default();
                             for stream in streams.values_mut() {
                                 stream.reset();
                             }
@@ -1501,9 +1644,19 @@ impl Sessions {
                                 ));
                             }
                         }
-                        let Some((channel, data)) = connection.next().map_err(media_packet_error)? else {
-                            continue;
-                        };
+                        let before = gaps.0;
+                        let packet = gaps.admit(connection.next(), controls.playback_active(), recording)?;
+                        if gaps.0 != before {
+                            // No trustworthy lens ID is available for an invalid envelope.
+                            tx.clear_preview();
+                            controls.discard_preroll();
+                            for stream in streams.values_mut() {
+                                stream.needs_keyframe = true;
+                                stream.revision_pending = true;
+                                stream.quality_keyframes = 0;
+                            }
+                        }
+                        let Some((channel, data)) = packet else { continue };
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
@@ -1517,9 +1670,6 @@ impl Sessions {
                                 }
                             }
                             continue;
-                        }
-                        if data.len() > 2 * 1024 * 1024 {
-                            return Err(media_packet_error(AppError::protocol()));
                         }
                         let (codec, timestamp, flags, payload) = if let Some((profile, key)) = legacy {
                             let Some(packet) = profile.media(&data, key, started)? else { continue };
@@ -1596,6 +1746,7 @@ impl Sessions {
                             stream.quality_keyframes = 0;
                         }
                         if suppress_preview {
+                            gaps = MediaGaps::default();
                             stream.received_frame(Instant::now());
                             continue;
                         }
@@ -1604,6 +1755,7 @@ impl Sessions {
                             first_keyframe.get_or_insert_with(|| started.elapsed().as_millis() as u64);
                         }
                         if !stream.ready_for_preview(codec, keyframe, controls.playback_active()) {
+                            if controls.is_recording() { stream.last_frame = Instant::now(); }
                             continue;
                         }
                         if keyframe { stream.quality_keyframes = (stream.quality_keyframes + 1).min(2); }
@@ -1624,7 +1776,15 @@ impl Sessions {
                         } else {
                             &payload
                         };
-                        let bytes = stream.mux.video(codec, timestamp, video, keyframe)?;
+                        let bytes = match stream.mux.video(codec, timestamp, video, keyframe) {
+                            Ok(bytes) => bytes,
+                            Err(e) if stream.recover_preview(&e, controls.playback_active(), controls.is_recording()) => {
+                                tx.discard_live_lens(lens_id);
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        gaps = MediaGaps::default();
                         stream.received_frame(Instant::now());
                         if let Some(startup) = config.startup.as_ref() {
                             startup.mark(|t, ms| {
@@ -1646,6 +1806,7 @@ impl Sessions {
                             timestamp: Some(timestamp),
                             ..Event::state("media")
                         };
+                        let _delivery = shared.as_ref().map(|s| s.delivery.lock());
                         if !controls.playback_active() {
                             if let Some(stream) = &shared { stream.video(&event); }
                         }
@@ -1743,7 +1904,7 @@ impl Sessions {
             terminal_delivered: AtomicBool::new(false),
             origin,
             live_viewer,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
         });
         Ok(id)
     }
@@ -1777,6 +1938,7 @@ impl Sessions {
         }
         if session.stop.load(Ordering::Acquire) { return Ok(vec![Event::state("stopped")]); }
         let mut events = Vec::new();
+        if let Some(event) = session.owner_notice.take() { events.push(event); }
         if std::mem::take(&mut session.shared_notice) { events.push(Event::state("shared-live")); }
         let mut disconnected = false;
         for _ in 0..SESSION_READ_BATCH {
@@ -2255,6 +2417,76 @@ mod tests {
         assert!(error.retryable);
         assert!(check_viewer_poll(u64::MAX, u64::MAX - 5).is_ok());
     }
+    #[cfg(feature="desktop")]
+    #[test]
+    fn mini_handoff_keeps_decoder_prefix_and_returns_control_only_to_the_live_detail() {
+        let cloud = Arc::new(fixture_cloud(|_,_| panic!("offline")));
+        let d:Device=serde_json::from_value(json!({"did":"d","model":"fixture.camera","name":"fixture","roomId":"","roomName":"","online":true})).unwrap();
+        let connections=Arc::new(Connections::default());
+        let claim=connections.claim("d","main",cloud.clone()).unwrap();
+        let (stream,owner)=shared_live::Stream::new(shared_live::Scope::new(cloud.clone(),"h",&d),
+            Arc::default(),Arc::default(),Arc::default(),Instant::now());
+        claim.publish(&stream);
+        stream.authenticated(&Event::state("authenticated"));
+        let detail=Sessions::default();
+        let mini=Sessions::default();
+        let (tx,rx)=queue::channel();
+        let (commands,_worker)=sync_channel(1);
+        *detail.0.lock().unwrap()=Some(Session{
+            id:"origin".into(), home:"h".into(),generation:2,did:"d".into(),stop:stream.stop.clone(),
+            done:stream.done.clone(),poll:stream.poll.clone(),started:stream.started,
+            rx,commands,terminal:Arc::default(),terminal_delivered:false.into(),origin:Some(cloud.clone()),
+            live_viewer:Some(owner),shared_notice:false,owner_notice:None,
+        });
+        assert!(mini.subscribe_live(&connections,cloud.clone(),"other",2,&d,mini.begin()).unwrap().is_none());
+        let subscribe=|s:&Sessions,g|s.subscribe_live(&connections,cloud.clone(),"h",g,&d,s.begin()).unwrap().unwrap();
+        let id=subscribe(&mini,2);
+        use super::MiniHandoff::{Open, ReopenDetail};
+        let label="camera-mini-fixture";
+        assert!(detail.transfer_live(&mini,&connections,Open("stale"),&id,label).is_err());
+        stream.protected.store(true,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,Open("origin"),&id,label).is_err());
+        stream.protected.store(false,Ordering::Release);
+        stream.video(&Event{keyframe:Some(true),timestamp:Some(203),..Event::state("media")});
+        tx.try_send(Event::state("audio")).unwrap();
+        tx.try_send(Event{timestamp:Some(100),..Event::state("media")}).unwrap();
+        assert!(detail.transfer_live(&mini,&connections,Open("origin"),&id,label).unwrap());
+        assert_eq!(connections.owner("d").as_deref(),Some(label));
+        let events=mini.read("h",2,"d",&id).unwrap();
+        assert_eq!(events.first().unwrap().state,"live-owner");
+        assert_eq!(events.last().unwrap().timestamp,Some(203));
+        assert!(detail.read("h",2,"d","origin").unwrap().iter().all(|e|e.state!="audio"));
+        detail.stop_all();
+        assert!(!stream.stop.load(Ordering::Acquire));
+        let card=Sessions::default();
+        let next=subscribe(&card,9);
+        assert_eq!(card.read("h",9,"d",&next).unwrap()[0].state,"shared-live");
+        detail.adopt(&card,"h",9,"d",&next,&cloud).unwrap();
+        assert_eq!(detail.read("h",9,"d",&next).unwrap()[0].state,"shared-live");
+        assert!(detail.transfer_live(&mini,&connections,Open(&next),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail("origin"),&id,label).is_err());
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),"other",label).is_err());
+        stream.protected.store(true,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).is_err());
+        assert_eq!(connections.owner("d").as_deref(),Some(label));
+        stream.protected.store(false,Ordering::Release);
+        assert!(detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).unwrap());
+        assert!(!detail.transfer_live(&mini,&connections,ReopenDetail(&next),&id,label).unwrap());
+        mini.stop_all();
+        let mirror1=Sessions::default();
+        let mirror2=Sessions::default();
+        let a=subscribe(&mirror1,9);
+        let b=subscribe(&mirror2,9);
+        assert!(!mirror1.transfer_live(&mirror2,&connections,ReopenDetail(&a),&b,label).unwrap());
+        mirror1.stop_all();
+        mirror2.stop_all();
+        assert_eq!(connections.owner("d").as_deref(),Some("main"));
+        assert!(!stream.stop.load(Ordering::Acquire));
+        assert_eq!(detail.read("h",9,"d",&next).unwrap()[0].state,"live-owner");
+        detail.stop_all();
+        assert!(stream.stop.load(Ordering::Acquire));
+    }
+
     #[test]
     fn stopped_detail_worker_remains_visible_across_begin_and_repeated_stop() {
         let (sessions, _, _) = Sessions::fixture("h", 1, "a", "old");
@@ -2268,6 +2500,35 @@ mod tests {
             .any(|d| Arc::ptr_eq(d, &done)));
         done.store(true, Ordering::Release);
         assert!(sessions.pending_stops().is_empty());
+    }
+    #[tokio::test]
+    async fn wall_and_revoked_doorbells_never_wake_the_video_host() {
+        use power::{PlaybackIntent, PrivacyGate, PrivacyState, Reading};
+        let device: Device = serde_json::from_value(json!({
+            "did":"fixture","model":"madv.cateye.mi3iot","name":"fixture","roomId":"","roomName":"","online":true
+        })).unwrap();
+        let panel: crate::models::DevicePanel = serde_json::from_value(json!({
+            "did":"fixture","model":device.model,"services":[]
+        })).unwrap();
+        for (single_wake, shared) in [(false,false),(true,true),(true,false)] {
+            let home: Home = serde_json::from_value(json!({
+                "id":"fixture","name":"test","rooms":[],"ownerId":"1","shared":shared
+            })).unwrap();
+            let count = Arc::new(AtomicU64::new(0));
+            let sent = count.clone();
+            let cloud = fixture_cloud(move |path, _| {
+                if path.starts_with("/home/rpc/") {
+                    sent.fetch_add(1,Ordering::Relaxed);
+                    return Ok(json!({}));
+                }
+                Err(AppError::cloud_rejected(-5))
+            });
+            let reading = Reading { privacy: PrivacyState::Allowed, prior: None, snapshot: power::snapshot(&panel, false, true) };
+            let gate = Arc::new(PrivacyGate::default());
+            let _ = open_live(&cloud,&home,&device,&panel,None,&reading,
+                PlaybackIntent{manual:true,single_wake},gate.clone(),gate.revision().unwrap(),||true).await;
+            assert_eq!(count.load(Ordering::Relaxed),u64::from(single_wake && !shared));
+        }
     }
     #[test]
     fn doorbell_three_wakes_the_video_host_not_only_the_wifi_controller() {
@@ -2347,7 +2608,7 @@ mod tests {
             terminal_delivered: AtomicBool::new(false),
             origin: None,
             live_viewer: None,
-            shared_notice: false,
+            shared_notice: false, owner_notice: None,
             id: "opaque".into(),
             home: "h".into(),
             generation: 2,

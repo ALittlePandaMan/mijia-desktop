@@ -67,8 +67,9 @@ async function homeSelection(checks){
     {siid:4,piid:17,name:'on',description:'开关',format:'bool',access:['read','write'],value:true,code:0}
    ]}
   ]});
-  const device=params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
-  const detailPanel=()=>device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const noticeCamera={did:'mock-camera',model:'chuangmi.camera.046c04',name:'模拟摄像机',online:true,roomId:'kitchen',roomName:'厨房',specType:'urn:miot-spec-v2:device:camera:0000A01C:fixture:1'};
+  const device=params.has('notice-camera')?noticeCamera:params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===noticeCamera?{...noticeCamera,services:[]}:device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   if(params.has('shared'))homes[1].shared=true;
   const sharedDevices=[
@@ -118,6 +119,11 @@ async function homeSelection(checks){
    switch(command){
     case 'plugin:event|listen':{const id=++sequence;listeners.set(id,{event:args.event,callback:callbacks.get(args.handler)});return id;}
     case 'plugin:event|unlisten':listeners.delete(args.eventId);return;
+    case 'plugin:device-notifications|take_activation':{
+     const next=window.mockNotification??null;window.mockNotification=null;return next;
+    }
+    case 'camera_features':return {qualities:[{id:'sd',label:'标清'}],listen:false,talk:false,ptz:false,playback:false};
+    case 'camera_power':return {awake:window.noticeAwake??true,supported:true,writable:false,reason:null};
     case 'desktop_bootstrap':return {reveal:true,startupMonitorTicket:null};
     case 'application_settings':
      if(params.has('slow-settings'))await new Promise(resolve=>{window.releaseApplicationSettings=resolve;});
@@ -370,6 +376,31 @@ async function homeSelection(checks){
   return settingsDraft===document.querySelector('[data-focus-key=mcp-local-port]')&&settingsDraft.value==='9555'
    &&document.activeElement===settingsDraft&&!mockCommands.includes('change_application_settings');
  })()`);
+ await open('notice-camera&account=notice-test','first');
+ await c.evaluate("window.mockNotification={homeId:'second',did:'mock-camera',shared:false};emitFixtureEvent('desktop-action','notification')");
+ await until(c,"selectedHomes.at(-1)==='second'&&!!document.querySelector('.device-stage video')&&mockCommands.includes('camera_features')",60);
+ await record('notification opens a camera in another household without starting a stream',`(async()=>{ ${settle}
+  return mockCommands.includes('device_panel')&&!mockCommands.includes('start_camera')&&!mockCommands.includes('change_camera_power')&&!startupErrors.length;
+ })()`);
+ const noticePlay="document.querySelector('.camera-video-overlay .camera-retry')";
+ await until(c,noticePlay+"?.checkVisibility()&&!"+noticePlay+".disabled");
+ await record('first online notification offers manual playback',noticePlay+".textContent==='播放'");
+ await c.evaluate("window.mockNotification={home:true};emitFixtureEvent('desktop-action','notification')");
+ await until(c,"!document.querySelector('.device-stage video')&&!!document.querySelector('.home-screen')");
+ await record('expired notification returns home without playing or navigating', "selectedHomes.at(-1)==='second'&&!mockCommands.includes('start_camera')");
+ await c.evaluate("window.mockNotification={homeId:'@shared',did:'mock-camera',shared:true};emitFixtureEvent('desktop-action','notification')");
+ await record('revoked shared camera cannot fall back to an owned device with the same identifier',`(async()=>{ ${settle}
+  return !document.querySelector('.device-stage video')&&!!document.querySelector('.home-screen')&&!mockCommands.includes('start_camera');
+ })()`);
+ await open('notice-camera&account=notice-sleep','first');
+ await c.evaluate("window.noticeAwake=false;window.mockNotification={homeId:'second',did:'mock-camera',shared:false};emitFixtureEvent('desktop-action','notification')");
+ await until(c,"mockCommands.includes('camera_power')&&document.querySelector('.camera-wake')?.checkVisibility()");
+ await c.evaluate("window.noticeAwake=true");
+ await until(c,noticePlay+"?.checkVisibility()&&!"+noticePlay+".disabled",60);
+ await record('external camera wake still waits for play',noticePlay+".textContent==='播放'&&!mockCommands.includes('start_camera')&&!mockCommands.includes('change_camera_power')");
+ await c.evaluate(noticePlay+".click()");
+ await until(c,"mockCommands.includes('start_camera')");
+ await record('manual play starts exactly one simulated stream', "mockCommands.filter(c=>c==='start_camera').length===1&&!startupErrors.length");
  await open('sensor&restore','second');
  await c.evaluate("document.querySelector('.device-card-open').click()");
  await until(c,"document.querySelector('.sensor-history-card')?.dataset.fetchedAt==='21'&&!!document.querySelector('[data-reading=temperature]')");

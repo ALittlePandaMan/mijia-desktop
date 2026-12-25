@@ -13,16 +13,24 @@ pub fn definitions() -> Vec<Tool> {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS.get_or_init(||{
  let id=json!({"type":"string","format":"uuid"});
- let home=json!({"type":"string","minLength":1,"maxLength":256,"description":"当前账号已选家庭真实ID。simple可省略，交云端解析全部已选家庭，不猜ID；complex多家庭需明确选定。目录省略则聚合。"});
+ let home=json!({"type":"string","minLength":1,"maxLength":256,"description":"已选家庭真实ID。simple 不明确时省略，complex 多家庭选一个。"});
  let cursor=json!({"type":"string","maxLength":200});
  vec![
- ("skills_manage","只读智能家居 Skill。readIndex 不带skillId返回索引；device-collaboration返回使用说明及已选家庭上下文。不安装、修改或启停技能。",json!({"action":{"type":"string","enum":["readIndex"]},"skillId":{"type":"string","enum":["device-collaboration"]}}),vec!["action"],true),
- ("tools_search","检索本服务七个已注册的智能家居工具。支持select:工具名、精确名称及中英文关键词，返回真实Schema；已可用工具直接调用，不重复搜索。",json!({"query":{"type":"string","minLength":1,"maxLength":2000}}),vec!["query"],true),
- ("get_status","按需查看统一登录、助手授权、家庭选择和路由状态；不是每次控制或查询的前置步骤。",json!({}),vec![],true),
- ("miot_list_devices","仅用于设备清单、数量、房间、分类和在线概览，不作为控制前置或执行后复核。省略home_id聚合已选家庭，5分钟缓存；不读属性或Spec、不执行控制，按cursor翻页。",json!({"home_id":home.clone(),"cursor":cursor.clone()}),vec![],true),
- ("miot_ask_assistant","普通控制/读数直接simple，场景、自动化、知识、排障等用complex。明确独立的普通动作以不同UUID同轮并行；顺序、条件、同设备关联和场景请求保持完整，不增加操作。关闭客厅灯或所有灯各提交一次，不枚举或提前追问设备；simple家庭不明省略home_id。完成后直接使用或简短总结reply，不强制来源前缀，不查设备或另建请求复核；仅未完成轮询原UUID，未知不重发。",json!({"query":{"type":"string","minLength":1,"maxLength":2000,"description":"用户原句或明确独立的原句子任务；仅继承明确共用上下文，不添加动作，关联请求保持完整。"},"complexity":{"type":"string","enum":["simple","complex"],"description":"simple：普通即时控制、状态或读数；complex：场景、自动化、知识、故障、事件等。complex需一个家庭，多个家庭且目标不明时仅问一次家庭。"},"requestId":id.clone(),"home_id":home}),vec!["query","complexity","requestId"],false),
- ("get_assistant_task","只轮询未完成的原UUID，或读取必要答案被截断的原任务分页。完成后直接使用或简短总结reply并停止，不查设备、不读诊断、不新建请求复核、不重放。",json!({"requestId":id.clone(),"afterRevision":{"type":"integer","minimum":0},"waitMs":{"type":"integer","minimum":0,"maximum":5000},"details":{"type":"boolean","description":"仅必要答案被截断时读取原任务分页；不为普通回复或执行后复核读取诊断。"},"cursor":cursor}),vec!["requestId"],true),
- ("cancel_assistant_task","停止等待已有助手任务，尽力取消复杂会话；不撤销已经发生的设备动作。重复取消不重复下发。",json!({"requestId":id}),vec!["requestId"],false),
+ ("skills_manage","仅按需读指南。省略 skillId 只列索引，指定时附家庭上下文。",json!({"action":{"type":"string","enum":["readIndex"]},"skillId":{"type":"string","enum":["device-collaboration"]}}),vec!["action"],true),
+ ("tools_search","仅缺少工具定义时搜索，支持关键词或 select:工具名。",json!({"query":{"type":"string","minLength":1,"maxLength":2000}}),vec!["query"],true),
+ ("get_status","仅排查 MCP 登录和授权，家庭数无缓存时为 null。",json!({}),vec![],true),
+ ("miot_list_devices","仅清单、数量、房间、在线概览。缓存5分钟，控制前后勿调用。",json!({"home_id":home.clone(),"cursor":cursor.clone()}),vec![],true),
+ ("miot_ask_assistant","米家控制和读数直接调用一次，无需预查。仅明确独立的普通动作分配不同 UUID 同轮并行。按 reply 简答即停，失败或未知不重发。",json!({
+    "query":{"type":"string","minLength":1,"maxLength":2000,"description":"用户原句。整组、关联、顺序、条件、场景均不拆分。"},
+    "complexity":{"type":"string","enum":["simple","complex"],"description":"即时控制和读数用 simple，条件、场景、自动化、知识、排障和事件用 complex。"},
+    "requestId":id.clone(),"home_id":home
+ }),vec!["query","complexity","requestId"],false),
+ ("get_assistant_task","仅 next=poll 时传原 requestId 等结果。pageIfNeeded 仅按需读截断页。stop 即结束。",json!({
+    "requestId":id.clone(),"afterRevision":{"type":"integer","minimum":0},
+    "waitMs":{"type":"integer","minimum":0,"maximum":5000,"default":5000},
+    "details":{"type":"boolean","description":"仅必要答案被截断时开启。"},"cursor":cursor
+ }),vec!["requestId"],true),
+ ("cancel_assistant_task","按原 UUID 停止等待，尽力取消云端会话，已执行动作不撤销。",json!({"requestId":id}),vec!["requestId"],false),
  ].into_iter().map(|(name,description,properties,required,read)|serde_json::from_value(json!({"name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required},"annotations":{"readOnlyHint":read,"destructiveHint":name=="miot_ask_assistant","openWorldHint":true,"idempotentHint":name!="miot_ask_assistant"}})).expect("fixed tools" )).collect()
  }).clone()
 }

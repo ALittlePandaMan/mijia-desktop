@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  applyModifiedDates,
   buildPagesManifest,
   diffPagesManifest,
   INDEXNOW_KEY,
@@ -15,6 +16,7 @@ import {
   submitIndexNow,
   waitForLiveDeployment,
 } from './indexnow.mjs';
+import {writeRedirects} from './pages-redirects.mjs';
 
 test('normalizeHtmlForDigest ignores daily GitHub star/download counters and bundler hashes', () => {
   const buildA = `<!doctype html><html lang="zh-CN"><head>
@@ -92,6 +94,11 @@ test('buildPagesManifest validates key file, sitemap URLs, and rejects noindex p
 
     const manifest = buildPagesManifest(dir);
     assert.equal(Object.keys(manifest.pages).length, 2);
+    const first = applyModifiedDates(dir,manifest,{pages:{}},'2026-12-23');
+    const home = SITE_ORIGIN+'/';
+    const second = applyModifiedDates(dir,manifest,{...first,pages:{...first.pages,[home]:'prior'}},'2026-12-24');
+    assert.deepEqual(second.lastmod,{[home]:'2026-12-24',[home+'en/']:'2026-12-23'});
+    assert.equal(fs.readFileSync(path.join(dir,'sitemap.xml'),'utf8').match(/<lastmod>/g).length,2);
 
     fs.writeFileSync(
       path.join(dir, 'en', 'index.html'),
@@ -165,4 +172,24 @@ test('waitForLiveDeployment waits until live manifest hash and key file match', 
     { maxAttempts: 4, intervalMs: 1, waitImpl: async () => {} },
   );
   assert.deepEqual(result, { verified: true, attempts: 2 });
+});
+
+test('Pages holds three fixed redirects and the unmodified VPS feed', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mijia-pages-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const feed = path.join(dir,'vps-sync');
+  fs.mkdirSync(feed);
+  const data = Buffer.from('example payload');
+  const sha256 = sha256Hex(data);
+  const file = 'site-'+sha256+'.tar.gz';
+  fs.writeFileSync(path.join(feed,file),data);
+  fs.writeFileSync(path.join(feed,'manifest.json'),JSON.stringify({file,sha256,bytes:data.length}));
+  writeRedirects(dir);
+  for (const name of ['', 'en/', 'demo/']) {
+    const html = fs.readFileSync(path.join(dir,name,'index.html'),'utf8');
+    assert.ok(html.includes('content="0;url='+SITE_ORIGIN+'/'+name+'"'));
+    assert.ok(html.includes('rel="canonical" href="'+SITE_ORIGIN+'/'+name+'"'));
+    assert.ok(html.includes('location.replace(next.href)'));
+  }
+  assert.deepEqual(fs.readFileSync(path.join(feed,file)),data);
 });

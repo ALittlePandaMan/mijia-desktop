@@ -1,5 +1,5 @@
 import {applyCardMetrics} from './card-metrics';
-import {cardResizeTiming} from './card-size-motion';
+import {cancelCardMotion,captureCardHeader,cardResizeTiming,measureCardMotion} from './card-size-motion';
 import {deviceColumnCount} from '../home-grid';
 import {cardSize,packCards,CARD_GAP,type CardSize,type CardSlot} from '../card-size';
 
@@ -14,13 +14,24 @@ export function deviceGridTracks(grid:HTMLElement,columns=deviceColumnCount(inne
  const width=(grid.clientWidth-CARD_GAP*(columns-1))/columns;
  return {columns,width,height:Math.min(width*.8,224)};
 }
-export function sizeDeviceGrid(grid:HTMLElement,ids?:readonly string[],animate=false,packed?:CardSlot[],trackColumns?:number):void{
+export function sizeDeviceGrid(grid:HTMLElement,ids?:readonly string[],changes?:ReadonlyMap<HTMLElement,CardSize>|false,packed?:CardSlot[],trackColumns?:number):void{
  if(!grid.isConnected||!grid.clientWidth)return;
  const cards=[...grid.querySelectorAll<HTMLElement>(`:scope > ${deviceGridCardSelector}`)];
  const media=matchMedia('(prefers-reduced-motion: reduce)');
- const before=animate&&!media.matches?new Map(cards.map(card=>[card,card.getBoundingClientRect()])):undefined;
- if(before)for(const card of before.keys())motions.get(card)?.cancel();
  const {columns,width,height}=deviceGridTracks(grid,trackColumns);
+ const before=changes&&!media.matches?new Map(cards.map(card=>[card,card.getBoundingClientRect()])):undefined;
+ const headers=new Map<HTMLElement,ReturnType<typeof captureCardHeader>>();
+ // Repacking also interrupts a neighbour's in-flight resize. Capture both
+ // headers before cancelling either frame, even if only one size was edited.
+ if(changes&&before)for(const card of cards){
+  if(changes.has(card)||card.classList.contains('card-resizing'))headers.set(card,captureCardHeader(card));
+ }
+ for(const card of cards){
+  const current=motions.get(card);
+  if(current){current.cancel();motions.delete(card);}
+  cancelCardMotion(card);
+ }
+ if(changes)for(const [card,size]of changes)card.dataset.cardSize=size;
  grid.style.setProperty('--grid-columns',String(columns));grid.style.gridAutoRows=`${(height-CARD_GAP)/2}px`;
  const order=ids??cards.sort((a,b)=>Number(a.dataset.layoutOrder??0)-Number(b.dataset.layoutOrder??0)).map(deviceGridCardId);
  const sizes=Object.fromEntries(cards.map(c=>[deviceGridCardId(c),cardSize(c.dataset.cardSize)])) as Record<string,CardSize>;
@@ -30,32 +41,50 @@ export function sizeDeviceGrid(grid:HTMLElement,ids?:readonly string[],animate=f
  const placeholder=grid.querySelector<HTMLElement>(':scope > .device-drag-slot');
  for(const [index,slot]of slots.entries()){
   const id=slot.id,card=nodes.get(id);if(!card)continue;
-  card.dataset.layoutOrder=String(index);card.dataset.visualOrder=String(ranks.get(id));
-  if(!packed)applyCardMetrics(card,width,height,sizes[id],animate);
+  if(card.dataset.layoutOrder!==String(index))card.dataset.layoutOrder=String(index);
+  if(card.dataset.visualOrder!==String(ranks.get(id)))card.dataset.visualOrder=String(ranks.get(id));
+  if(!packed&&(!changes||changes.has(card)))applyCardMetrics(card,width,height,sizes[id],!!before);
   const target=placeholder?.dataset.dragFor===id?placeholder:card;
   const column=`${slot.column+1} / span ${slot.columns}`,row=`${slot.row+1} / span ${slot.rows}`;
   if(target.style.gridColumn!==column)target.style.gridColumn=column;
   if(target.style.gridRow!==row)target.style.gridRow=row;
-  if(target===card){card.style.height='100%';card.style.aspectRatio='auto';card.style.maxHeight='none';}
+  if(target===card&&!changes){card.style.height='100%';card.style.aspectRatio='auto';card.style.maxHeight='none';}
  }
  // DOM order also defines Tab order, while data-layout-order retains the saved intent.
  if(!grid.querySelector('.device-drag-ghost')){
+  const parent=grid as HTMLElement & {moveBefore?:(node:Node,child:Node|null)=>void};
   const focus=document.activeElement instanceof HTMLElement&&grid.contains(document.activeElement)?document.activeElement:undefined;
-  visual.forEach((slot,index)=>{const card=nodes.get(slot.id);if(card&&grid.children[index]!==card)grid.insertBefore(card,grid.children[index]??null);});
+  visual.forEach((slot,index)=>{
+   const card=nodes.get(slot.id),at=grid.children[index]??null;
+   if(!card||card===at)return;
+   if(parent.moveBefore)parent.moveBefore(card,at);else parent.insertBefore(card,at);
+  });
   if(focus?.isConnected&&document.activeElement!==focus)focus.focus({preventScroll:true});
  }
  if(!before)return;
  // Measure every destination before starting any animation, so reads do not flush successive writes.
  const destinations=cards.map(card=>card.getBoundingClientRect());
+ const play=[...headers].map(([card,from])=>from&&measureCardMotion(card,from));
+ const visible=(r:DOMRect)=>r.top<innerHeight&&r.bottom>0&&r.left<innerWidth&&r.right>0;
+ const running:Animation[]=[];
+ for(const start of play)start?.();
  for(const [index,card] of cards.entries()){
   const first=before.get(card)!,last=destinations[index];
   if(Math.abs(first.x-last.x)+Math.abs(first.y-last.y)+Math.abs(first.width-last.width)+Math.abs(first.height-last.height)<.5)continue;
   const resized=Math.abs(first.width-last.width)+Math.abs(first.height-last.height)>.5;
-  const animation=card.animate([
-   {translate:`${first.x-last.x}px ${first.y-last.y}px`,...(resized?{width:`${first.width}px`,height:`${first.height}px`}:{})},
-   {translate:'none',...(resized?{width:`${last.width}px`,height:`${last.height}px`}:{})}
-  ],cardResizeTiming);
+  if(!resized&&!visible(first)&&!visible(last))continue;
+  const moved=Math.abs(first.x-last.x)+Math.abs(first.y-last.y)>.01;
+  const frames:PropertyIndexedKeyframes={};
+  if(moved)frames.translate=[`${first.x-last.x}px ${first.y-last.y}px`,'none'];
+  if(resized){
+   frames.width=[`${first.width}px`,`${last.width}px`];
+   frames.height=[`${first.height}px`,`${last.height}px`];
+  }
+  const animation=card.animate(frames,cardResizeTiming);
   motions.set(card,animation);
-  const reduce=()=>{if(media.matches)animation.cancel();};media.addEventListener('change',reduce);void animation.finished.catch(()=>{}).then(()=>media.removeEventListener('change',reduce));
+  running.push(animation);
  }
+ const reduce=()=>{if(media.matches)for(const animation of running)animation.cancel();};
+ media.addEventListener('change',reduce);
+ void Promise.allSettled(running.map(a=>a.finished)).then(()=>media.removeEventListener('change',reduce));
 }

@@ -1,11 +1,10 @@
 import {element,button} from './dom';
-import type {AppError,QrView} from '../types';
+import type {QrView} from '../types';
 import {qrImage} from './qr-image';
 
 export interface LoginPageProps {
-  qrState:string;qr?:QrView;error?:AppError;
+  qrState:string;qr?:QrView;
   startQr:()=>void;cancelQr:()=>void;
-  openDevices?:()=>void;
 }
 function qrIcon():SVGSVGElement {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 32 32');svg.setAttribute('aria-hidden','true');
@@ -21,7 +20,7 @@ export function loginPage(p:LoginPageProps):HTMLElement {
   const imageBox=element('div','account-qr-image-box');imageBox.setAttribute('aria-live','polite');
   if(p.qrState==='ready'&&p.qr){
     imageBox.append(qrImage(p.qr.qrDataUrl));
-  }else imageBox.append(qrIcon(),element('span','',p.qrState==='loading'?'正在获取二维码…':p.qrState==='expired'?'二维码已失效':'获取登录二维码'));
+  }else imageBox.append(qrIcon(),element('span','',p.qrState==='loading'?'正在获取二维码…':'获取登录二维码'));
   qr.append(imageBox);
   if(p.qrState==='ready')qr.append(element('p','account-scan-status','等待扫码确认'),button('刷新二维码','account-primary login-action',p.startQr));
   else{
@@ -30,10 +29,5 @@ export function loginPage(p:LoginPageProps):HTMLElement {
   }
   if(p.qrState==='ready'||p.qrState==='loading')qr.append(button('取消登录','account-cancel',p.cancelQr));
   card.append(qr);
-  if(p.error){const error=element('p','account-error',p.error.message);error.setAttribute('role','alert');card.append(error)}
-  if(p.openDevices){
-    const devices=element('nav','peripheral-login-rooms',button('设备','button button-secondary',p.openDevices));
-    devices.setAttribute('aria-label','设备');card.append(devices);
-  }
   content.append(card);root.append(art,content);return root;
 }

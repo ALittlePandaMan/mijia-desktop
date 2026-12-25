@@ -1,5 +1,4 @@
 .peripheral-room-title { color:var(--on-color,white); }
-.peripheral-login-rooms { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
 .peripheral-controls { --device-stack-gap:14px; }
 .peripheral-hero,
 .peripheral-control {

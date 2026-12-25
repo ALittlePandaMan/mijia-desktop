@@ -47,7 +47,7 @@ impl AppState {
             .filter(|p| p.name == "on")
             .map(|p| format!("{}:{}", p.siid, p.piid))
             .collect();
-        self.with_ui_readback(
+        self.with_ui_readback_matching(
             &home,
             generation,
             &did,
@@ -75,6 +75,9 @@ impl AppState {
                     failed,
                     readback: true,
                 })
+            }),
+            |live, t| live.card.group.as_ref().is_some_and(|g| {
+                g.members.iter().any(|m| m.confirms(t.siid, t.piid, &t.value))
             }),
         )
         .await
@@ -224,7 +227,7 @@ impl AppState {
         let watch_home = home.clone();
         let watch_did = did.clone();
         let fields = match &prepared {
-            PreparedControl::Property(p) => vec![format!("{}:{}", p.siid, p.piid)],
+            PreparedControl::Property(p,_) => vec![format!("{}:{}", p.siid, p.piid)],
             PreparedControl::Action {
                 effect: Some(p), ..
             } => vec![format!("{}:{}", p.siid, p.piid)],
@@ -238,15 +241,15 @@ impl AppState {
             }
             if !change.confirm_only {
                 let sent = match prepared {
-                    PreparedControl::Property(p) => {
-                        Box::pin(self.set_property(
+                    PreparedControl::Property(p, code) => {
+                        ui_control::GROUP_READ.scope(code,Box::pin(self.set_property(
                             home.clone(),
                             generation,
                             did.clone(),
                             p.siid,
                             p.piid,
                             p.value,
-                        ))
+                        )))
                         .await
                     }
                     PreparedControl::Action { siid, aiid, effect } => {
@@ -276,9 +279,11 @@ impl AppState {
                     }
                 };
                 self.home_cards.invalidate(device.control_did()).await;
-                sent?;
+                let receipt = sent?;
                 if crate::state::ui_control::dispatch_only() {
                     return Ok(CardControlResult {
+                        confirmation_policy: receipt.confirmation_policy,
+                        expires_at: Some(ui_control::expires_at()),
                         sequence: crate::state::ui_control::sequence(),
                         submitted: true,
                         target: Some(change.value.clone()),
@@ -327,6 +332,7 @@ impl AppState {
                 }
             }
             Ok(CardControlResult {
+                confirmation_policy: None, expires_at: None,
                 sequence: crate::state::ui_control::sequence(),
                 submitted: false,
                 target: None,
@@ -349,7 +355,8 @@ impl AppState {
             })
         };
         let result = if change.confirm_only {
-            self.with_ui_readback(&watch_home, generation, &watch_did, fields, Box::pin(read))
+            self.with_ui_readback_matching(&watch_home, generation, &watch_did, fields, Box::pin(read),
+                |live, t| live.confirmation.as_ref().is_some_and(|c| spec::values_equal(&c.reading, &t.value)))
                 .await
         } else {
             Box::pin(read).await
@@ -391,6 +398,60 @@ fn action_confirmed(action: &str, state: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn group3_submission_requires_two_exact_refusals_and_an_accepted_write() {
+        use serde_json::json;
+        for (code, ack, expected) in [(-704220043,0,Some(true)),(0,0,Some(false)),
+                (-704220043,1,None),(-704220043,-1,None),(-704010000,0,None)] {
+            let calls = Arc::new(std::sync::Mutex::new(vec![]));
+            let seen = calls.clone();
+            let cloud = Cloud::new(auth::Credentials {
+                user_id:"0".into(), security:"AAAAAAAAAAAAAAAAAAAAAA==".into(),
+                service_token:"fixture".into(), region:"cn".into(), device_id:"fixture".into(),
+                service_id:"xiaomiio".into(), c_user_id:"fixture".into(),
+            }).unwrap().with_test_request(move |path,data| {
+                let params = data.unwrap()["params"].clone();
+                assert_eq!(params.as_array().unwrap().len(),1);
+                let p=&params[0];
+                assert_eq!(p["did"],"fixture");
+                assert_eq!(p["siid"],2);
+                seen.lock().unwrap().push((path.to_string(),p["piid"].clone()));
+                let mut row=p.clone();
+                match path {
+                    "/miotspec/prop/get" if p["piid"]==1 => {row["code"]=json!(0);row["value"]=json!(true);}
+                    "/miotspec/prop/get" => {row["code"]=json!(code);if code==0 {row["value"]=json!(25);}}
+                    "/miotspec/prop/set" => {assert_eq!(p["value"],70);row["code"]=json!(ack);}
+                    _=>panic!("unexpected call")
+                }
+                Ok(json!([row]))
+            });
+            let mut state=AppState::with_session(Some(Arc::new(cloud)),None).unwrap();
+            let spec:Value=serde_json::from_str(include_str!("fixtures/home_cards_group3_spec.json")).unwrap();
+            let typ=spec["type"].as_str().unwrap().to_owned();
+            let metadata=crate::metadata_cache::MetadataCache::fixture(
+                crate::metadata_cache::Key::Instance(typ.clone()),spec).await;
+            state.specs=Arc::new(SpecRepository::from_test_metadata(metadata));
+            let device:Device=serde_json::from_value(json!({"did":"fixture","name":"Fixture","model":"mijia.light.group3","online":true,"roomId":"r","roomName":"r","specType":typ})).unwrap();
+            let mut panel=state.specs.panel(&device).await.unwrap();
+            crate::spec::apply_property_read(&mut panel,&[json!({"did":"fixture","siid":2,"piid":2,"code":-704220043})],2,2);
+            {
+                let mut inner=state.inner.lock().await;
+                inner.selected=Some("home".into());inner.generation=1;inner.devices=vec![device];
+                inner.panels.insert("fixture".into(),panel);
+            }
+            let result=state.with_ui_control_key("home",1,"fixture",Some("property:2:2".into()),
+                Box::pin(state.set_property("home".into(),1,"fixture".into(),2,2,json!(70)))).await;
+            assert_eq!(result.as_ref().ok().map(|r|r.confirmation_policy.is_some()),expected);
+            if let Ok(r)=result {
+                assert!(!r.verified);
+                assert!(!property_matches(&r.panel,2,2,&json!(70)));
+            }
+            let calls=calls.lock().unwrap();
+            assert_eq!(calls.len(),if code == -704010000 {2} else {3});
+            assert_eq!(calls[1],("/miotspec/prop/get".into(),json!(2)));
+        }
+    }
+
     #[test]
     fn card_control_and_confirmation_futures_fit_windows_worker_stacks() {
         // Construct, but never poll, the real request futures: no transport calls.
@@ -405,6 +466,7 @@ mod tests {
                     control_id: "brightness".into(),
                     value: serde_json::json!(60),
                     request_id: "mock-only".into(),
+                    expires_at: None,
                     confirm_only: false,
                 };
                 let control =
@@ -452,6 +514,7 @@ mod tests {
                             control_id: "brightness".into(),
                             value: serde_json::json!(index),
                             request_id: format!("mock-only-{index}"),
+                            expires_at: None,
                             confirm_only: index % 2 == 1,
                         };
                         let request =

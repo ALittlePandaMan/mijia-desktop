@@ -116,6 +116,8 @@ export function normalizeError(error: unknown): AppError {
       kind: typeof item.kind === 'string' ? item.kind : 'unknown',
       message: String(item.message),
       retryable: typeof item.retryable === 'boolean' ? item.retryable : true,
+      ...(typeof item.retryAfterSeconds==='number' && Number.isSafeInteger(item.retryAfterSeconds) && item.retryAfterSeconds>=0
+        ? {retryAfterSeconds:item.retryAfterSeconds} : {}),
       ...(cameraDiagnostic?{cameraDiagnostic}:{}),
       ...(cameraPriorDiagnostic?{cameraPriorDiagnostic}:{}),
     };

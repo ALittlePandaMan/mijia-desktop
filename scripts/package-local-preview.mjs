@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {copyDistributionFiles} from './distribution-files.mjs';
+import {copyDistributionFiles,copyWindowsHardwareBroker} from './distribution-files.mjs';
 import {copyMediaDecoder} from './media-decoder-files.mjs';
 
 const output=path.resolve(process.argv[2]??'artifacts/windows-x64/local-preview');
@@ -18,6 +18,7 @@ if(fs.existsSync(output))throw Error('Choose an unused output directory for the 
 const portable=path.join(output,'portable');
 fs.mkdirSync(portable,{recursive:true});
 fs.copyFileSync(sourceBinary,path.join(portable,'mijia-desktop.exe'));
+copyWindowsHardwareBroker(portable,sourceBinary);
 fs.writeFileSync(path.join(portable,'.mijia-desktop-portable'),'1\n');
 copyDistributionFiles(portable);
 copyMediaDecoder(portable);

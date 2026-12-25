@@ -54,6 +54,10 @@ async fn read_order_catalog(
 }
 
 impl Viewer {
+    pub(crate) fn movable(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
     pub(crate) fn take_manual_first_open(&self) -> bool {
         self.manual_first_open.swap(false, Ordering::AcqRel)
     }
@@ -290,7 +294,7 @@ fn unavailable() -> AppError {
 }
 
 fn initial_widths(app: &AppHandle) -> (f64, f64) {
-    use crate::monitor_window::{maximum_logical_width, MIN_WIDTH};
+    use crate::monitor_window::{maximum_logical_width, DETACHED_MIN_WIDTH as MIN_WIDTH};
     let monitor = app.primary_monitor().ok().flatten();
     monitor.as_ref().map_or((1120.0, MIN_WIDTH), |monitor| {
         let work = monitor.work_area().size;
@@ -370,6 +374,10 @@ pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generatio
     let Some(view) = app.get_webview_window(&owner) else {
         return Ok(false);
     };
+    if crate::camera_mini::is_mini(&owner) {
+        crate::camera_mini::focus(&view, &home_id, &did).await?;
+        return Ok(true);
+    }
     media_state(app, &owner).await?;
     if state.current_media_owner(&did).as_deref() != Some(owner.as_str()) {
         return Ok(false);
@@ -386,7 +394,7 @@ pub async fn focus_camera_view(window: WebviewWindow, home_id: String, generatio
 // The separate page has no ordinary account, device, desktop-card or update IPC.
 fn allows(command: &str) -> bool {
     matches!(command,
-        "feedback_observation" | "desktop_resource_snapshot" | "monitor_catalog" | "change_monitor_order" | "create_monitor_all" |
+        "touch_window_move" | "feedback_observation" | "desktop_resource_snapshot" | "monitor_catalog" | "change_monitor_order" | "create_monitor_all" |
         "read_monitor_all" | "retry_monitor_all" | "stop_monitor_all" |
         "monitor_detail_open" | "monitor_detail_command" | "monitor_detail_microphone" |
         "monitor_detail_close" | "monitor_command" | "monitor_screenshot" |
@@ -461,7 +469,7 @@ mod tests {
     }
     #[test]
     fn only_scoped_monitor_and_media_commands_are_admitted() {
-        for command in ["monitor_catalog", "change_monitor_order", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
+        for command in ["touch_window_move", "monitor_catalog", "change_monitor_order", "create_monitor_all", "camera_decode_open", "focus_camera_view"] {
             assert!(allows(command));
         }
         for command in ["select_home", "logout", "set_property", "start_camera", "application_settings",

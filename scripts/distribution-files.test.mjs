@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
+import {verifyInstalledExecutable, distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 
 test('installer and portable share the exact public document list', () => {
   const resources = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle.resources;
@@ -109,4 +109,43 @@ test('the installer deploys PawnIO before starting telemetry and treats driver f
   assert.doesNotMatch(stage, /File .*PawnIO_setup\.exe|Invoke-WebRequest/);
   const driver = fs.readFileSync('src-tauri/telemetry-service/PawnIo.cs', 'utf8');
   assert.match(driver, /finally\s*\{\s*File\.Delete\(file\);/);
+});
+
+import {targets,releaseFiles,updaterFiles} from './release-platforms.mjs';
+
+test('NSIS may change only the first Tauri bundle type marker in the client',()=>{
+ const portable=Buffer.from('MZ..__TAURI_BUNDLE_TYPE_VAR_UNK..__TAURI_BUNDLE_TYPE_VAR_UNK..');
+ const installed=Buffer.from(portable.toString().replace('VAR_UNK','VAR_NSS'));
+ verifyInstalledExecutable(installed,portable);
+ assert.throws(()=>verifyInstalledExecutable(portable,portable));
+ installed[1]^=1;
+ assert.throws(()=>verifyInstalledExecutable(installed,portable));
+ assert.throws(()=>verifyInstalledExecutable(installed,installed.subarray(0,5)));
+});
+
+test('six platforms include exactly twelve user downloads and four matching updater targets',()=>{
+ const version='0.1.9';
+ const files=Object.keys(targets).flatMap(platform=>releaseFiles(version,platform));
+ assert.equal(files.length,17);
+ assert.equal(new Set(files).size,17);
+ assert.equal(files.filter(name=>name.endsWith('-telemetry-sources.zip')).length,1);
+ assert.equal(files.filter(name=>name.endsWith('.sig')).length,4);
+ for(const cpu of ['x86_64','aarch64']){
+  for(const portable of [true,false]){
+   const file=updaterFiles(version)['windows-'+cpu+(portable?'-portable':'')];
+   assert.equal(file,`mijia-desktop-v${version}-windows-${cpu==='aarch64'?'arm64':'x64'}-${portable?'portable.zip':'setup.exe'}`);
+   assert.ok(files.includes(file)&&files.includes(file+'.sig'));
+  }
+ }
+});
+
+test('common installer hooks only clean up notifications and x64 opts in to telemetry',()=>{
+ const hook=profile=>JSON.parse(fs.readFileSync('src-tauri/tauri.'+profile+'.conf.json','utf8')).bundle.windows.nsis.installerHooks;
+ for(const profile of ['windows','windows-x64']){
+  const text=fs.readFileSync('src-tauri/'+hook(profile),'utf8');
+  assert.match(text,/notification-macros\.nsh/);
+  assert.match(text,/!insertmacro RemoveNotificationRegistration/);
+  assert.equal(text.includes('payload-files.nsh'),profile==='windows-x64');
+  if(profile==='windows')assert.doesNotMatch(text,/telemetry|PawnIO/i);
+ }
 });

@@ -9,10 +9,18 @@ import type {
   Json, LoginPoll, Property, QrView, SessionView, SensorHistory, EnergySelection, EnergyReport,
 } from './types';
 
+import type {NoticeView,NoticeDirectory,NoticeAction} from './notifications';
+export const notificationApi={
+ settings:()=>call<NoticeView>('plugin:device-notifications|settings'),
+ catalog:(homeId:string,account:string)=>call<NoticeDirectory>('plugin:device-notifications|catalog',{homeId,account}),
+ status:()=>call<string>('plugin:device-notifications|status'),
+ save:(view:NoticeView)=>call<NoticeView>('plugin:device-notifications|save',{account:view.scope,revision:view.revision,preferences:view.settings}),
+ take:()=>call<NoticeAction>('plugin:device-notifications|take_activation')
+};
 const reads=new ReadScheduler(4);
 const accountReads=new ReadScheduler(2,8);
 const accountReadCommands=new Set(['list_homes','account_profile']);
-const deduplicatedReads=new Set(['list_homes','account_profile','device_panel','device_preview','device_ui_resources','home_cards','home_card_presentations','home_card_large_available','home_scenes','home_preferences','camera_features','scale_history']);
+const deduplicatedReads=new Set(['list_homes','account_profile','device_panel','device_preview','device_ui_resources','home_cards','home_card_presentations','home_card_large_available','home_scenes','home_scene_usage','home_scene_consumables','home_preferences','camera_features','scale_history']);
 let lifecycleBound=false;
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) {
@@ -23,14 +31,15 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   // remain unable to reach native writes even if an API hook targets an old URL.
   if(import.meta.env.DEV){
     const guard=(window as Window&{__MIJIA_UI_TEST_GUARD?:{blocked:number}}).__MIJIA_UI_TEST_GUARD;
+    if(guard&&command==='plugin:device-notifications|take_activation')return null as T;
     const reads=['camera_features','session','account_profile','list_homes','select_home','refresh_devices','home_cards','device_panel','device_preview','device_ui_resources','read_properties','read_climate_mode','confirm_property','sensor_history','outlet_energy','home_preferences'];
     reads.push('dispenser_selfcheck_records','confirm_dispenser_selfcheck','washer_config','washer_program_preview','confirm_washer_program','dispenser_reminders');
     reads.push('camera_auxiliary','camera_power','fryer','ir_remote','speaker_player','camera_care','camera_care_thumbnail','camera_care_video','vacuum','bath_heater','ceiling_fan','doorbell_cloud');
     reads.push('router_overview','scale_history');
     const localOnly=['change_home_preferences'];
 
-    reads.push('home_scenes','application_settings','application_devices','application_mcp_channels');
-    reads.push('home_card_presentations');
+    reads.push('home_scenes','home_scene_usage','home_scene_consumables','application_settings','application_devices','application_mcp_channels');
+    reads.push('home_card_presentations','plugin:device-notifications|settings','plugin:device-notifications|catalog','plugin:device-notifications|status');
     const groupConfirmation=command==='switch_group_control'&&args?.confirmOnly===true;
     const cardConfirmation=command==='home_card_control'&&(args?.change as {confirmOnly?:boolean}|undefined)?.confirmOnly===true;
     if(guard&&!reads.includes(command)&&!localOnly.includes(command)&&!cardConfirmation&&!groupConfirmation){guard.blocked++;throw {kind:'uiTestWriteBlocked',message:'界面验证已阻止原生写入。',retryable:false} satisfies AppError;}
@@ -85,6 +94,7 @@ export const api = {
   openDetachedMonitor:(target:import('./application-settings').StartupMonitorTarget,explicitTarget=false,startupTicket?:string)=>call<string|null>('open_detached_monitor',{target,explicitTarget,startupTicket}),
   detachedMonitorStatus:()=>call<string|null>('detached_monitor_status'),
   closeDetachedMonitor:(label:string)=>call<void>('close_detached_monitor',{label}),
+  returnCameraMini:(context:DeviceContext,sessionId:string)=>call<void>('return_camera_mini',{...context,sessionId}),
   focusCameraView:(context:DeviceContext)=>call<boolean>('focus_camera_view',{...context}),
   openGalleryCamera:(scope:string,context:DeviceContext)=>call<string>('camera_gallery_open',{scope,...context}),
   closeGalleryCamera:(galleryId:string)=>call<void>('camera_gallery_close',{galleryId}),
@@ -158,9 +168,9 @@ export const api = {
   pollLogin: (attemptId: string) => call<LoginPoll>('poll_login', { attemptId }),
   cancelLogin: (attemptId: string) => call<void>('cancel_login', { attemptId }),
   logout: () => call<void>('logout'),
-  listHomes: () => call<Home[]>('list_homes'),
-  selectHome: (homeId: string) => call<HomeSnapshot>('select_home', { homeId }),
-  refreshDevices: (homeId: string, generation: number) => call<HomeSnapshot>('refresh_devices', { homeId, generation }),
+  listHomes: (manual=false) => call<Home[]>('list_homes', { manual }),
+  selectHome: (homeId: string, manual=false) => call<HomeSnapshot>('select_home', { homeId, manual }),
+  refreshDevices: (homeId: string, generation: number, manual=false) => call<HomeSnapshot>('refresh_devices', { homeId, generation, manual }),
   devicePanel: (context: DeviceContext) => call<DevicePanel>('device_panel', { ...context }),
   homeCards:(homeId:string,generation:number,ids?:string[])=>call<import('./types').HomeCardReport>('home_cards',{homeId,generation,ids}),
   homeCardPresentations:(homeId:string,generation:number,ids:string[])=>call<import('./types').PresentationUpdate[]>('home_card_presentations',{homeId,generation,ids}),
@@ -168,6 +178,8 @@ export const api = {
   homeCardControl:(context:DeviceContext,change:import('./types').CardControlChange)=>call<import('./types').CardControlResult>('home_card_control',{...context,change}),
   changeSwitchGroup:(context:DeviceContext,groupId:string,on:boolean,requestId:string,confirmOnly=false)=>call<import('./types').SwitchGroupResult>('switch_group_control',{...context,groupId,on,requestId,confirmOnly}),
   homeScenes:(homeId:string,generation:number)=>call<import('./home-scenes').HomeSceneReport>('home_scenes',{homeId,generation}),
+  homeSceneConsumables:(homeId:string,generation:number)=>call<import('./scene-consumables').ConsumablesReport>('home_scene_consumables',{homeId,generation}),
+  homeSceneUsage:(homeId:string,generation:number)=>call<import('./scene-usage').SceneUsageReport>('home_scene_usage',{homeId,generation}),
   runHomeScene:(homeId:string,generation:number,sceneId:string,requestId:string)=>call<void>('run_home_scene',{homeId,generation,sceneId,requestId}),
   routerOverview:(context:DeviceContext)=>call<import('./types').RouterReport>('router_overview',{...context}),
   changeHomeCard:(context:DeviceContext,intent:import('./types').HomeCardIntent)=>desktopWidgets.control(intent,false,context),
@@ -178,14 +190,14 @@ export const api = {
   readClimateMode: (context: DeviceContext) => call<Property>('read_climate_mode', { ...context }),
   observeProperties: (context: DeviceContext) => call<DevicePanel>('read_properties', { ...context, observed:true }),
   confirmWasherRuntime: (context: DeviceContext, expectedState?:string, intent?:string) => call<DevicePanel>('read_properties', { ...context, washerConfirmation:true, washerExpectedState:expectedState, washerIntent:intent }),
-  sensorHistory: (context: DeviceContext) => call<SensorHistory>('sensor_history', { ...context }),
+  sensorHistory: (context: DeviceContext,metric?:'temperature'|'humidity') => call<SensorHistory>('sensor_history', { ...context,metric }),
   scaleHistory: (context:DeviceContext,query:import('./scale-history').ScaleQuery) =>
     call<import('./scale-history').ScaleHistory>('scale_history',{...context,query}),
   changeScalePending: (context:DeviceContext,change:import('./scale-history').ScaleRecordUpdate) =>
     call<void>('change_scale_pending',{...context,change}),
   outletEnergy:(context:DeviceContext,selection:EnergySelection)=>call<EnergyReport>('outlet_energy',{...context,selection}),
-  setProperty: (context: DeviceContext, siid: number, piid: number, value: Json) =>
-    call<ControlResult>('set_property', { ...context, siid, piid, value }),
+  setProperty: (context: DeviceContext, siid: number, piid: number, value: Json, submission?:{requestId:string;expiresAt:number}) =>
+    call<ControlResult>('set_property', { ...context, siid, piid, value, ...submission }),
   confirmProperty:(context:DeviceContext,siid:number,piid:number,value:Json)=>call<ControlResult>('confirm_property',{...context,siid,piid,value}),
   runAction: (context: DeviceContext, siid: number, aiid: number, inputs: Json[], washerIntent?:string, cookingMode?:Json) =>
     call<ControlResult>('run_action', { ...context, siid, aiid, inputs, washerIntent, cookingMode }),

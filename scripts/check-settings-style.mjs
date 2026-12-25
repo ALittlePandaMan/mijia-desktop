@@ -16,6 +16,172 @@ try{
  await client.call('Page.addScriptToEvaluateOnNewDocument',{source:"window.settingsPageErrors=[];addEventListener('error',e=>settingsPageErrors.push(e.message));addEventListener('unhandledrejection',e=>settingsPageErrors.push(String(e.reason)));"});
  await client.call('Page.navigate',{url:'http://127.0.0.1:1421/scripts/settings-style-fixture.html'});
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");await viewport(1360,1080);
+ await client.evaluate("settingsFixture.select('notifications')");
+ await until(client,"!!document.querySelector('[data-focus-key=notice-enabled]')");
+ await check('disabled notifications skip inventory',"!settingsFixture.calls.some(c=>c.command==='plugin:device-notifications|catalog')");
+ await click('notice-enabled');
+ const stableNotice="!document.querySelector('.notice-settings')?.hasAttribute('aria-busy')";
+ await until(client,stableNotice+"&&!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ const noticeArt=`[...document.querySelectorAll('.notice-disclosure')].every(row=>{
+  const art=row.querySelector('.settings-device-artwork'),name=row.querySelector('.settings-row-label');
+  return art?.getAttribute('aria-hidden')==='true'&&art.offsetWidth===34&&art.offsetHeight===34&&row.offsetHeight===58&&
+   art.getBoundingClientRect().right<name.getBoundingClientRect().left&&name.getBoundingClientRect().right<=row.querySelector('.notice-sub').getBoundingClientRect().left;
+ })`;
+ await until(client,"document.querySelector('.notice-disclosure .device-product-image')?.naturalWidth>0");
+ await check('notification rows keep the artwork slot before the name for both images and category icons',noticeArt+`&&!!document.querySelector('[data-focus-key=notice-d0-1] .settings-device-artwork>.icon')`);
+ const noticeHeading=`document.querySelector('.notice-heading>.settings-group-title')?.textContent==='通知设备'&&document.querySelector('.notice-heading').childElementCount===2&&!!document.querySelector('.notice-heading>.notice-filters')`;
+ await check('the header shows just the title and filters for the active home',noticeHeading+`&&document.querySelectorAll('.notice-device').length===11&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('.notice-house')`);
+ await check('all devices are grouped by room in the same order as the picker',`[...document.querySelectorAll('.notice-device .notice-sub')].map(n=>n.textContent).join(',')==='客厅,书房,书房,书房,书房,玄关,玄关,玄关,玄关,玄关,未分配'`);
+ const chooseRoom=async value=>{
+  await click('notice-room');
+  await client.evaluate(`document.querySelector('.dropdown-popup [role=option][value="${value}"]').click()`);
+ };
+ await click('notice-room');
+ await delay(180);
+ await check('notification room list fits four rows below the picker and scrolls internally',`(()=>{
+  const popup=document.querySelector('.dropdown-popup'),anchor=document.querySelector('.notice-room').getBoundingClientRect();
+  const r=popup.getBoundingClientRect();
+  return r.height<=204&&r.top>=anchor.bottom&&popup.scrollHeight>popup.clientHeight&&popup.children[3].getBoundingClientRect().bottom<=r.bottom;
+ })()`);
+ await image('notifications-rooms');
+ await check('keyboard users can reach the last room without scrolling the page',`(()=>{
+  const trigger=document.querySelector('.notice-room'),popup=document.querySelector('.dropdown-popup');
+  trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+  return popup.scrollTop>0&&popup.lastElementChild.id===trigger.getAttribute('aria-activedescendant');
+ })()`);
+ await check('the picker sorts by pinyin, skips rooms with no alerts and ends with unassigned',`[...document.querySelectorAll('.dropdown-popup .dropdown-item-label')].map(n=>n.textContent).join(',')==='全屋,客厅,书房,玄关,未分配'`);
+ await client.evaluate("document.querySelector('.dropdown-popup [value=room-r1]').click()");
+ await check('room filter updates just the list',noticeHeading+`&&document.querySelectorAll('.notice-device').length===1&&!!document.querySelector('[data-focus-key=notice-d0-0]')`);
+ await field('notice-search','门铃');
+ await check('search stays within the selected room',"!!document.querySelector('.notice-list .settings-empty')");
+ await field('notice-search','');
+ await chooseRoom('room-');
+ await check('unassigned room filter',`document.querySelectorAll('.notice-device').length===1&&!!document.querySelector('[data-focus-key=notice-d0-10]')`);
+ await chooseRoom('');
+ await check('room changes are local, with no new requests or settings writes',`['catalog','save'].every(cmd=>settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|'+cmd).length===1)`);
+ await field('notice-search','测试台灯');
+ await check('search cannot reveal a device with no alerts',"!document.querySelector('.notice-device')&&!!document.querySelector('.notice-list .settings-empty')");
+ await field('notice-search','');
+ await check('pressing the icon area expands the device without adding a control',`(()=>{
+  const head=document.querySelector('[data-focus-key=notice-d0-0]'),art=head.querySelector('.settings-device-artwork');
+  const r=art.getBoundingClientRect();
+  document.elementFromPoint(r.x+r.width/2,r.y+r.height/2).click();
+  return head.getAttribute('aria-expanded')==='true'&&!art.querySelector('button,[tabindex]');
+ })()`);
+ await check('notification defaults',"document.querySelector('[data-focus-key=notice-d0-0-batterylow]').value==='10'");
+ await check('notification text inputs preserve their ordinary border without a focus halo',`(()=>{
+  const inputs=[...document.querySelectorAll('.notice-search,.notice-limit')];
+  return inputs.length>=3&&inputs.every(input=>{
+   const border=getComputedStyle(input).borderColor;
+   input.focus();
+   const style=getComputedStyle(input);
+   return document.activeElement===input&&input.matches(':focus-visible')&&style.outlineStyle==='none'&&style.boxShadow==='none'&&border===style.borderColor;
+  });
+ })()`);
+ await check('notification toggles and disclosures retain keyboard focus',`(()=>{
+  return ['enabled','room','d0-0'].every(key=>{
+   const button=document.querySelector('[data-focus-key=notice-'+key+']');
+   button.focus();return button.matches(':focus-visible')&&parseFloat(getComputedStyle(button).outlineWidth)>0;
+  });
+ })()`);
+ await field('notice-d0-0-templow','');
+ await field('notice-d0-0-temphigh','0');
+ await field('notice-search','温度');await field('notice-search','');
+ await check('empty and zero thresholds survive a list redraw',`document.querySelector('[data-focus-key=notice-d0-0-templow]').value===''&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='0'`);
+ await field('notice-d0-0-templow','15');await field('notice-d0-0-temphigh','32');
+ await click('notice-d0-0-temp');
+ await until(client,stableNotice+"&&document.querySelector('.notice-status').textContent==='已连接'");
+ await check('notification settings saved',"settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences.rules[0].high===32");
+ await client.evaluate("document.querySelector('[data-focus-key=notice-d0-0-templow]').focus()");
+ await image('notifications-light');
+ await field('notice-d0-0-templow','44');
+ await client.evaluate("document.querySelector('[data-focus-key=notice-d0-0-templow]').dispatchEvent(new Event('change'))");
+ await check('crossed thresholds do not persist',"settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2");
+ const savedLimits="document.querySelector('[data-focus-key=notice-d0-0-templow]').value==='15'&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='32'&&document.querySelector('[data-focus-key=notice-d0-0-temp]').getAttribute('aria-checked')==='true'";
+ await check('invalid threshold restores both applied limits immediately',savedLimits);
+ await field('notice-search','门铃');
+ await check('notification search stays within one home',"document.querySelectorAll('.notice-device').length===1");
+ await field('notice-search','');
+ await check('a discarded threshold cannot return after a search',savedLimits);
+ await chooseRoom('room-r1');
+ await client.evaluate("settingsFixture.switchHome(1)");
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d1-1]')");
+ await check('another home defaults to all rooms without editing the previous home',noticeHeading+`&&document.querySelector('.notice-room').textContent==='全屋'&&!document.querySelector('[data-focus-key=notice-d0-0]')&&document.querySelector('.notice-status').textContent==='已连接'&&settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').length===2`);
+ await click('notice-d1-1');
+ await client.evaluate(`settingsFixture.setDelay(100);document.querySelector('[data-focus-key=notice-d1-1-ring]').click();settingsFixture.switchHome(0)`);
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ await click('notice-d0-0');
+ await check('a save in flight across a home change preserves both homes and restores thresholds',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===2&&p.rules.some(r=>r.home==='h1'&&r.event==='ring')&&p.rules.some(r=>r.home==='h0'&&r.high===32)&&document.querySelector('[data-focus-key=notice-d0-0-temp]').getAttribute('aria-checked')==='true'&&document.querySelector('[data-focus-key=notice-d0-0-temphigh]').value==='32';
+ })()`);
+ await client.evaluate('settingsFixture.setDelay(30);settingsFixture.switchHome(2)');
+ await until(client,"!!document.querySelector('[data-focus-key=notice-y2]')");
+ await field('notice-search','Y2');
+ await click('notice-y2');
+ await check('Y2 shows verified motion and fence events only, all opt-in',`(()=>{
+  const rows=[...document.querySelectorAll('.notice-event')];
+  return rows.length===6&&['画面移动','检测到人形','有人进入围栏','有人离开围栏','有人穿越围栏','检测到越界'].every((label,i)=>
+   rows[i].textContent===label&&rows[i].querySelector('[aria-checked=false]')&&!rows[i].querySelector('input'));
+ })()`);
+ await click('notice-y2-7.2.event');
+ await until(client,stableNotice+"&&!document.querySelector('.camera-media-toast')");
+ await check('Y2 saves only the selected alert and keeps both previous households',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===3&&p.rules.some(r=>r.home==='h2'&&r.device==='y2'&&r.event==='7.2.event')&&p.rules.some(r=>r.home==='h0')&&p.rules.some(r=>r.home==='h1');
+ })()`);
+ await click('notice-y2-8.3.alert');
+ await until(client,stableNotice);
+ await check('Y2 fence crossing and person detection save independently',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return p.rules.length===4&&['7.2.event','8.3.alert'].every(id=>p.rules.some(r=>r.home==='h2'&&r.device==='y2'&&r.event===id));
+ })()`);
+ await image('notifications-y2');
+ await click('notice-y2-8.3.alert');
+ await until(client,stableNotice);
+ await click('notice-y2-7.2.event');
+ await until(client,stableNotice);
+ await client.evaluate('settingsFixture.switchHome(4)');
+ await until(client,"document.querySelector('.notice-list .settings-empty')?.textContent==='暂无可用设备'");
+ await check('no fallback to a different home with eligible devices',"!document.querySelector('.notice-device')");
+ await client.evaluate("settingsFixture.switchHome(0)");
+ await until(client,"!!document.querySelector('[data-focus-key=notice-d0-0]')");
+ await click('notice-d0-0');
+ await client.evaluate("document.documentElement.dataset.theme='dark'");
+ await until(client,"!document.querySelector('.camera-media-toast')");
+ await viewport(780,820);await image('notifications-dark');
+ await check('notification artwork stays aligned when expanded in a narrow dark window',noticeArt);
+ await check('notification narrow layout',overflow);
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+ const point=await client.evaluate("(()=>{const r=document.querySelector('[data-focus-key=notice-private]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+ await client.call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+ await client.call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ await until(client,stableNotice+"&&document.querySelector('[data-focus-key=notice-private]')?.getAttribute('aria-checked')==='true'");
+ await client.call('Emulation.setTouchEmulationEnabled',{enabled:false});
+ await client.evaluate(`(()=>{
+  settingsFixture.setDelay(120);
+  const press=key=>document.querySelector('[data-focus-key=notice-'+key+']').click();
+  press('background');press('private');press('d0-0-battery');press('background');
+ })()`);
+ await until(client,stableNotice);
+ await check('rapid notification changes coalesce with the latest acknowledged revision',`(()=>{
+  const writes=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save');
+  const {revision,preferences:p}=writes.at(-1).args;
+  return revision===writes.at(-2).args.revision+1&&!p.private&&!p.background&&p.rules.length===3&&p.rules.some(r=>r.event==='battery'&&r.low===10)&&p.rules.some(r=>r.home==='h1'&&r.event==='ring');
+ })()`);
+ await client.evaluate(`(()=>{
+  document.querySelector('[data-focus-key=notice-private]').click();
+  const low=document.querySelector('[data-focus-key=notice-d0-0-batterylow]');
+  low.value='8';low.dispatchEvent(new Event('input'));low.dispatchEvent(new Event('change'));
+  document.querySelector('[data-focus-key=notice-enabled]').click();
+ })()`);
+ await until(client,stableNotice+"&&document.querySelector('.notice-status').textContent==='未启用'");
+ await check('disable while a rule edit is queued keeps the last threshold without re-enabling notifications',`(()=>{
+  const p=settingsFixture.calls.filter(c=>c.command==='plugin:device-notifications|save').at(-1).args.preferences;
+  return !p.enabled&&p.private&&p.rules.some(r=>r.event==='battery'&&r.low===8)&&document.querySelector('.notice-groups').hidden;
+ })()`);
+ await client.evaluate("settingsFixture.setDelay(30);delete document.documentElement.dataset.theme;settingsFixture.select('mcp')");
+ await viewport(1360,1080);
  await client.evaluate(`(async()=>{
   const {inlineSwitch}=await import('/src/ui-kit/controls/inline-switch.ts');
   const caption=document.createElement('span');caption.textContent='保温';
@@ -130,6 +296,10 @@ try{
  await field('network-username','');
  await saveRoute();
  await check('new address allows anonymous use and cannot inherit stored credentials',"settingsFixture.calls.filter(c=>c.command==='save_network_settings').at(-1).args.settings.keepPassword===false");
+ await client.evaluate("settingsFixture.failNextRoute('notificationRoute')");
+ await selectRoute('跟随系统');
+ await check('missing worker confirmation reads the committed route and reports a single warning',
+  "settingsFixture.calls.filter(c=>c.command.endsWith('network_settings')).at(-1).command==='network_settings'&&document.querySelector('.settings-network .settings-select').value==='system'&&"+routeToast('网络设置已保存，通知连接未确认'));
  await client.evaluate("settingsFixture.select('mcp')");
  await until(client,"document.querySelector('.settings-assistant .settings-mcp-status')?.textContent==='已连接'");
  await check('MCP has three groups and actual selected household count',"document.querySelectorAll('.settings-mcp-layout>.settings-group,.settings-mcp-layout>.settings-mcp-families').length===3&&document.querySelector('.settings-mcp-family-heading').textContent.includes('已选择 2 / 3')");
@@ -225,7 +395,8 @@ try{
  await client.evaluate("document.querySelector('[data-focus-key=desktop-padding-one-top]').focus();settingsFixture.render()");await ready();await check('asynchronous settings redraw restores the focused input',"document.activeElement.dataset.focusKey==='desktop-padding-one-top'");
  await client.evaluate("document.querySelector('[data-focus-key=desktop-reset-one]').focus();document.querySelector('[data-focus-key=desktop-reset-one]').click()");await until(client,"!document.querySelector('[data-focus-key=desktop-reset-one]').disabled");await check('saving keeps keyboard focus on the action',"document.activeElement.dataset.focusKey==='desktop-reset-one'");
  await client.evaluate("settingsFixture.render()");await ready();await check('reset values do not revive a draft after another settings redraw',"document.querySelector('[data-focus-key=desktop-padding-one-top]').value==='0'&&!settingsFixture.view.panels.desktop.desktopPaddingDrafts.has('one')");
- await click('desktop-display-two');await click('desktop-enabled-two');await until(client,"settingsFixture.displays.displays[1].enabled&&!document.querySelector('[data-focus-key=desktop-enabled-two]').disabled");await check('screen switch saves immediately and keeps draft',"document.querySelector('[data-focus-key=desktop-padding-two-left]').value==='42'");
+ await check('opening desktop settings and editing padding never shows pin guidance',"!document.body.textContent.includes('右键或长按设备卡片，选择固定到桌面')");
+ await click('desktop-display-two');await click('desktop-enabled-two');await until(client,"settingsFixture.displays.displays[1].enabled&&!document.querySelector('[data-focus-key=desktop-enabled-two]').disabled");await check('empty screen activation gives one mouse and touch hint',"[...document.querySelectorAll('.camera-media-toast')].filter(n=>n.textContent.includes('右键或长按设备卡片，选择固定到桌面')).length===1");await check('screen switch saves immediately and keeps draft',"document.querySelector('[data-focus-key=desktop-padding-two-left]').value==='42'");
  await client.evaluate("settingsFixture.loggedOut()");await ready();await check('desktop settings remain usable without Mi Home login',"!document.querySelector('#settings-nav-desktop').disabled&&!!document.querySelector('.settings-desktop-screen')");
  await client.evaluate("settingsFixture.select('mcp')");await check('logged-out MCP shows login state and disables authorization and households',"!document.querySelector('[data-focus-key=assistant-authorize]')&&document.querySelector('.settings-assistant').textContent.includes('请先登录米家')&&[...document.querySelectorAll('.settings-mcp-family input')].every(n=>n.disabled)");await client.evaluate("settingsFixture.select('desktop')");await ready();
  await client.evaluate("settingsFixture.displays.displays.splice(1);settingsFixture.render()");await ready();await check('removed selected display falls back to the first available display',"settingsFixture.view.panels.desktop.selectedDesktopDisplayId==='one'&&document.querySelectorAll('.settings-desktop-display').length===1");
@@ -368,7 +539,20 @@ try{
     &&settingsFixture.calls.filter(call=>call.command==='start_app_update').length===1;
  })()`);
  await check('downloading preserves the update row alignment',updateRowAligned);
- await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:4,state:'available',notes:null});");
+ await check('install failure is reported once and retry requires an explicit click',`(()=>{
+   const controller=settingsFixture.controller;
+   const status={...controller.data.update,revision:4,state:'error',installFailure:true,canInstall:true,canDownload:false,message:'更新安装未启动，请重试。'};
+   controller.acceptUpdate(status);
+   const toast=document.querySelector('.camera-media-toast');
+   controller.acceptUpdate(status);
+   controller.acceptUpdate({...status,revision:2});
+   const action=document.querySelector('[data-focus-key=app-update-install]');
+   const ok=toast?.textContent===status.message&&toast===document.querySelector('.camera-media-toast')&&
+    action?.textContent==='重试更新'&&!action.disabled&&settingsFixture.calls.filter(c=>c.command==='start_app_update').length===1;
+   toast?.remove();
+   return ok;
+ })()`);
+ await client.evaluate("settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:5,state:'available',installFailure:false,canInstall:false,canDownload:true,notes:null});");
  await check('an update with no notes still offers the right-aligned action',`(()=>{
   const row=document.querySelector('.settings-about-update-row');
   const action=row.querySelector('[data-focus-key=app-update-download]');
@@ -376,7 +560,7 @@ try{
     &&Math.abs(row.getBoundingClientRect().right-action.getBoundingClientRect().right)<1;
  })()`);
  await viewport(1000,650);
- await client.evaluate("document.documentElement.dataset.theme='light';settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:5,state:'idle',latestVersion:null,notes:null,canDownload:false});document.activeElement.blur()");
+ await client.evaluate("document.documentElement.dataset.theme='light';settingsFixture.controller.acceptUpdate({...settingsFixture.controller.data.update,revision:6,state:'idle',latestVersion:null,notes:null,canDownload:false});document.activeElement.blur()");
  await image('about-star');
  await click('app-project-star');
  await check('the About Star action opens only the existing GitHub project target',

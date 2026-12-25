@@ -3,12 +3,16 @@ fn main() {
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
             stage_hardware_broker();
-            embed_telemetry_payload_digest();
+            if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+                embed_telemetry_payload_digest();
+            }
         }
         // Use one shared compatibility resource for the app and native tests.
         // Layered child input windows require Windows 8+ compatibility.
         let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
-        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows).plugin(
+            "device-notifications", tauri_build::InlinedPlugin::new().commands(&["catalog","settings","save","status","take_activation"])
+        ))
             .expect("build desktop resources");
         println!("cargo:rerun-if-changed=windows-app-manifest.xml");
         println!("cargo:rerun-if-changed=windows-compatibility.rc");

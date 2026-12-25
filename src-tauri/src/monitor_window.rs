@@ -1,7 +1,8 @@
-//! The constraint exists only while the monitor wall owns the window.
+//! Native aspect-ratio tracking for the monitor wall and frameless camera views.
 // Match --desktop-title-height in desktop-frame.css.
 pub(crate) const TITLE_HEIGHT: f64 = 40.;
 pub(crate) const MIN_WIDTH: f64 = 1080.;
+pub(crate) const DETACHED_MIN_WIDTH: f64 = 640.;
 
 pub(crate) fn logical_height(width: f64) -> f64 {
     TITLE_HEIGHT + (width * 9. / 16.).max(1.)
@@ -22,11 +23,22 @@ fn client_height(width: i32, title_height: i32) -> i32 {
 }
 
 #[cfg(any(windows, test))]
-fn track_width(work_width: i32, work_height: i32, scale: f64) -> (i32, i32) {
+fn track_width(label: &str, work_width: i32, work_height: i32, scale: f64) -> (i32, i32) {
     let content_height = work_height - title_height_pixels(scale);
     let maximum = work_width.min((f64::from(content_height) * 16. / 9.).floor() as i32).max(1);
-    let minimum = ((MIN_WIDTH * scale).ceil() as i32).clamp(1, maximum);
+    let logical = if crate::detached_monitor::DetachedMonitor::is_label(label) {
+        DETACHED_MIN_WIDTH
+    } else {
+        MIN_WIDTH
+    };
+    let minimum = ((logical * scale).ceil() as i32).clamp(1, maximum);
     (minimum, maximum)
+}
+
+pub(crate) fn mini_limits(w: i32, h: i32, scale: f64, ratio: f64) -> (i32,i32) {
+    let max = w.min((h as f64 * ratio).floor() as i32).max(1);
+    let min = ((320f64.max(180. * ratio) * scale).ceil() as i32).clamp(1,max);
+    (min,max)
 }
 
 #[cfg(windows)]
@@ -41,9 +53,12 @@ mod platform {
         77, 105, 106, 105, 97, 77, 111, 110, 105, 116, 111, 114, 65, 115, 112, 101, 99, 116, 0,
     ];
     struct Policy {
+        mini: Cell<Option<f64>>,
+        dragging: Cell<bool>,
         enabled: Cell<bool>,
         placement: Cell<WINDOWPLACEMENT>,
         previous: Cell<WNDPROC>,
+        label: String,
     }
     unsafe fn scale(hwnd: HWND) -> f64 { f64::from(GetDpiForWindow(hwnd).max(96)) / 96. }
 
@@ -60,12 +75,16 @@ mod platform {
         ((rect.right - rect.left - client.right).max(0), (rect.bottom - rect.top - client.bottom).max(0))
     }
 
-    unsafe fn limits(hwnd: HWND, rect: &RECT, border: (i32, i32)) -> Option<(i32, i32)> {
+    fn height(width:i32,title:i32,ratio:Option<f64>)->i32 {
+        ratio.map_or_else(||super::client_height(width,title), |r| (width as f64 / r).round() as i32)
+    }
+    unsafe fn limits(label: &str, ratio:Option<f64>, hwnd: HWND, rect: &RECT, border: (i32, i32)) -> Option<(i32, i32)> {
         let work = monitor(rect)?.rcWork;
-        Some(super::track_width(work.right - work.left - border.0, work.bottom - work.top - border.1, scale(hwnd)))
+        if let Some(r) = ratio { return Some(super::mini_limits(work.right-work.left-border.0,work.bottom-work.top-border.1,scale(hwnd),r)); }
+        Some(super::track_width(label, work.right - work.left - border.0, work.bottom - work.top - border.1, scale(hwnd)))
     }
 
-    unsafe fn fit_window(hwnd: HWND, entering: bool) {
+    unsafe fn fit_window(label: &str, hwnd: HWND, entering: bool, ratio:Option<f64>) {
         if IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 { return; }
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect) == 0 { return; }
@@ -75,17 +94,17 @@ mod platform {
         let work = info.rcWork;
         let (border_w, border_h) = border(hwnd, &rect);
         let scale = scale(hwnd);
-        let title_height = super::title_height_pixels(scale);
-        let (min, max) = super::track_width(work.right - work.left - border_w, work.bottom - work.top - border_h, scale);
+        let title_height = if ratio.is_some(){0}else{super::title_height_pixels(scale)};
+        let Some((min,max)) = limits(label,ratio,hwnd,&rect,(border_w,border_h)) else { return };
         let current_width = rect.right - rect.left - border_w;
         let current_height = rect.bottom - rect.top - border_h;
         let width = if entering {
-            current_width.min((f64::from(current_height - title_height) * 16. / 9.).round() as i32)
+            current_width.min((f64::from(current_height - title_height) * ratio.unwrap_or(16. / 9.)).round() as i32)
         } else {
             current_width
         }.clamp(min, max);
-        let height = super::client_height(width, title_height);
-        if !entering && width == current_width && height == current_height { return; }
+        let height = height(width, title_height, ratio);
+        if !entering && width == current_width && height == current_height && (ratio.is_none() || (rect.left>=work.left && rect.right<=work.right && rect.top>=work.top && rect.bottom<=work.bottom)) { return; }
         let (width, height) = (width + border_w, height + border_h);
         SetWindowPos(hwnd, std::ptr::null_mut(),
             rect.left.clamp(work.left, (work.right - width).max(work.left)),
@@ -109,9 +128,16 @@ mod platform {
         if !policy.enabled.get() {
             return CallWindowProcW(previous, hwnd, msg, w, l);
         }
+        let ratio = policy.mini.get();
+        if msg == WM_ENTERSIZEMOVE { policy.dragging.set(true); }
+        if msg == WM_EXITSIZEMOVE { policy.dragging.set(false); }
         if matches!(msg, WM_DPICHANGED | WM_EXITSIZEMOVE | WM_DISPLAYCHANGE) {
+            // A direct contact owns the placement across the DPI transition.
+            let moving = crate::touch_window::active(&policy.label);
             let result = CallWindowProcW(previous, hwnd, msg, w, l);
-            fit_window(hwnd, false);
+            if !moving && IsWindow(hwnd) != 0 {
+                fit_window(&policy.label, hwnd, false, ratio);
+            }
             return result;
         }
         if msg == WM_GETMINMAXINFO && l != 0 {
@@ -119,11 +145,11 @@ mod platform {
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect) != 0 {
                 let (border_w, border_h) = border(hwnd, &rect);
-                if let Some((min, max)) = limits(hwnd, &rect, (border_w, border_h)) {
+                if let Some((min, max)) = limits(&policy.label, ratio, hwnd, &rect, (border_w, border_h)) {
                     let track = &mut *(l as *mut MINMAXINFO);
-                    let title_height = super::title_height_pixels(scale(hwnd));
-                    track.ptMinTrackSize = POINT { x: min + border_w, y: super::client_height(min, title_height) + border_h };
-                    track.ptMaxTrackSize = POINT { x: max + border_w, y: super::client_height(max, title_height) + border_h };
+                    let title_height = if ratio.is_some(){0}else{super::title_height_pixels(scale(hwnd))};
+                    track.ptMinTrackSize = POINT { x: min + border_w, y: height(min, title_height, ratio) + border_h };
+                    track.ptMaxTrackSize = POINT { x: max + border_w, y: height(max, title_height, ratio) + border_h };
                 }
             }
             return result;
@@ -133,17 +159,17 @@ mod platform {
             let mut outer = RECT::default();
             GetWindowRect(hwnd, &mut outer);
             let (border_w, border_h) = border(hwnd, &outer);
-            let Some((min, max)) = limits(hwnd, r, (border_w, border_h)) else {
+            let Some((min, max)) = limits(&policy.label, ratio, hwnd, r, (border_w, border_h)) else {
                 return CallWindowProcW(previous, hwnd, msg, w, l);
             };
             let vertical = w as u32 == WMSZ_TOP || w as u32 == WMSZ_BOTTOM;
-            let title_height = super::title_height_pixels(scale(hwnd));
+            let title_height = if ratio.is_some(){0}else{super::title_height_pixels(scale(hwnd))};
             let width = if vertical {
-                (f64::from(r.bottom - r.top - border_h - title_height) * 16. / 9.).round() as i32
+                (f64::from(r.bottom - r.top - border_h - title_height) * ratio.unwrap_or(16. / 9.)).round() as i32
             } else {
                 r.right - r.left - border_w
             }.clamp(min, max);
-            let height = super::client_height(width, title_height);
+            let height = height(width, title_height, ratio);
             if matches!(w as u32, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
                 r.left = r.right - width - border_w;
             } else {
@@ -158,15 +184,25 @@ mod platform {
         }
         CallWindowProcW(previous, hwnd, msg, w, l)
     }
-    pub fn apply(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    pub(crate) unsafe fn finish_touch(hwnd: HWND) {
+        let data = GetPropW(hwnd, KEY.as_ptr());
+        if !data.is_null() {
+            let policy = &*(data as *const Policy);
+            if policy.enabled.get() {
+                fit_window(&policy.label, hwnd, false, policy.mini.get());
+            }
+        }
+    }
+    pub fn apply(window: &tauri::WebviewWindow, enabled: bool, mini: Option<f64>) -> Result<(), String> {
         unsafe {
             let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
             let mut data = GetPropW(hwnd, KEY.as_ptr());
             if data.is_null() {
                 let state = Box::new(Policy {
-                    enabled: Cell::new(false),
+                    enabled: Cell::new(false), mini: Cell::new(None), dragging: Cell::new(false),
                     placement: Cell::new(std::mem::zeroed()),
                     previous: Cell::new(None),
+                    label: window.label().to_owned(),
                 });
                 data = Box::into_raw(state) as *mut std::ffi::c_void;
                 if SetPropW(hwnd, KEY.as_ptr(), data) == 0 {
@@ -187,6 +223,14 @@ mod platform {
                     >(previous)));
             }
             let policy = &*(data as *const Policy);
+            if mini.is_some() {
+                policy.mini.set(mini);
+                policy.enabled.set(enabled);
+                if enabled && !policy.dragging.get() && !crate::touch_window::active(window.label()) && !window.is_fullscreen().unwrap_or(false) {
+                    fit_window(&policy.label, hwnd,false,mini);
+                }
+                return Ok(());
+            }
             if policy.enabled.get() == enabled {
                 return Ok(());
             }
@@ -202,7 +246,7 @@ mod platform {
                     .map_err(|e| e.to_string())?;
                 policy.enabled.set(true);
                 if !window.is_fullscreen().unwrap_or(false) {
-                    fit_window(hwnd, true);
+                    fit_window(&policy.label, hwnd, true, None);
                 }
             } else {
                 policy.enabled.set(false);
@@ -230,6 +274,8 @@ mod platform {
     }
     static SAVED: Mutex<Option<Saved>> = Mutex::new(None);
     pub fn apply(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+        // The detached window already owns its builder limits and must not overwrite main's saved bounds.
+        if crate::detached_monitor::DetachedMonitor::is_label(window.label()) { return Ok(()); }
         let mut saved = SAVED.lock().map_err(|_| "window state".to_string())?;
         if enabled {
             if saved.is_some() {
@@ -286,12 +332,22 @@ mod platform {
         Ok(())
     }
 }
+#[cfg(windows)]
+pub(crate) use platform::finish_touch;
+
 pub async fn set(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    constrain(window, enabled, None).await
+}
+
+pub async fn constrain(window: &tauri::WebviewWindow, enabled:bool, mini:Option<f64>) -> Result<(),String> {
     let (send, receive) = tokio::sync::oneshot::channel();
     let w = window.clone();
     window
         .run_on_main_thread(move || {
-            let result = platform::apply(&w, enabled);
+            #[cfg(windows)]
+            let result = platform::apply(&w, enabled, mini);
+            #[cfg(not(windows))]
+            let result = if mini.is_none() { platform::apply(&w,enabled) } else { Ok(()) };
             let _ = send.send(result);
         })
         .map_err(|e| e.to_string())?;
@@ -302,10 +358,12 @@ pub async fn set(window: &tauri::WebviewWindow, enabled: bool) -> Result<(), Str
 mod tests {
     #[test]
     fn monitor_track_fits_compact_high_dpi_work_area() {
-        assert_eq!(super::track_width(1366, 688, 2.), (1080, 1080));
-        assert_eq!(super::track_width(1920, 1040, 1.5), (1620, 1742));
-        assert_eq!(super::track_width(1440, 900, 1.25), (1350, 1440));
-        assert_eq!(super::track_width(1920, 1040, 1.), (1080, 1777));
+        assert_eq!(super::track_width("monitor-1", 1920, 1040, 1.), (640, 1777));
+        assert_eq!(super::track_width("monitor-2", 1920, 1040, 1.5), (960, 1742));
+        assert_eq!(super::track_width("main", 1366, 688, 2.), (1080, 1080));
+        assert_eq!(super::track_width("main", 1920, 1040, 1.5), (1620, 1742));
+        assert_eq!(super::track_width("main", 1440, 900, 1.25), (1350, 1440));
+        assert_eq!(super::track_width("main", 1920, 1040, 1.), (1080, 1777));
         assert_eq!(super::client_height(1680, super::title_height_pixels(1.5)), 1005);
     }
 }

@@ -27,6 +27,7 @@ pub(super) fn retain_matching_panels(inner: &mut Inner, devices: &[Device]) {
         }
         inner.feedback.retain(|_, p| !changed.contains(&p.device.did));
     }
+    inner.scene_meters.forget(&changed);
     inner.panels.retain(|did, _| !changed.contains(did));
     inner
         .panel_updated_at

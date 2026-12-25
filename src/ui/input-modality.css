@@ -1,0 +1,10 @@
+:where(button, [role=button], [role=menuitem], [role=tab]) {
+  touch-action:manipulation;
+  user-select:none;
+}
+input[type=range], .card-control, .device-shortcut, .camera-ptz-direction {
+  touch-action:none;
+  user-select:none;
+}
+.ui-wheel {touch-action:pan-y;overscroll-behavior-y:contain}
+:where(input:not([type=range]),textarea,[contenteditable=true],pre,code) {user-select:text}

@@ -96,4 +96,4 @@
  background:var(--surface-subtle,#f4f5f7);
  font-weight:600;
 }
-.camera-diagnostic-action:hover { background:var(--surface-hover,#eef1f5); }
+.camera-diagnostic-action:hover:where(:not([data-direct-input] *)) { background:var(--surface-hover,#eef1f5); }

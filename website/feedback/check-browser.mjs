@@ -260,10 +260,8 @@ try {
   await wait('document.querySelectorAll(".report-row").length===4');
   const checkNavigation = async en => {
     const home = en ? '/en/' : '/';
-    const repo = 'https://github.com/ALittlePandaMan/mijia-desktop/blob/main/';
     const expected = [home, home + '#features', '/demo/', home + '#mcp',
-      repo + (en ? 'README.en.md#download-and-get-started' : 'README.md#下载与使用'),
-      repo + 'CHANGELOG.md', '/feedback/' + (en ? '?lang=en' : ''), home + '#download'];
+      home + 'guide/', home + 'changelog/', '/feedback/' + (en ? '?lang=en' : ''), home + 'download/'];
     assert.equal(await evaluate('document.querySelector(".header-actions .language-link").getAttribute("href")'),
       en ? '/feedback/' : '/feedback/?lang=en');
     assert.equal(await evaluate('document.querySelector(".language-link").getAttribute("aria-label")'),

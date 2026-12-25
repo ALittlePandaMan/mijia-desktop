@@ -41,6 +41,19 @@ if(sensorMode){
 const shortcut=(id:string):HomeCardEntry|undefined=>sensorMode&&id==='a'?undefined:id==='g'?groupCard:curtainPositionMode&&(id==='a'||id==='e')?{...baseShortcut(id)!,kind:'curtain',action:'close',highlight:false}:baseShortcut(id);
 if(captionMode){for(const p of presentations.values()){for(const c of p.controls)c.fieldId=c.id==='power'?'2:1':c.id==='sweep'?'2:1':c.id==='charge'?'3:1':c.id==='motor'?'2:1':'2:2';for(const effect of p.projections??[])effect.effects=[{fieldId:p.controls.find(c=>c.id===effect.controlId)!.fieldId!,value:effect.controlId==='sweep'?effect.value==='vacuum:start-sweep'?1:2:effect.value}];}}
 const desktop=new URLSearchParams(location.search).has('desktop'),mixed=new URLSearchParams(location.search).has('mixed'),root=document.querySelector<HTMLElement>('#app')!,grid=root.querySelector<HTMLElement>('.device-grid')!;
+const fixtureOptions=new URLSearchParams(location.search);
+if(fixtureOptions.has('camera')){
+ Object.assign(devices[5],{model:'fixture.camera.local',name:'模拟摄像机'});
+ presentations.delete('f');
+}
+if(fixtureOptions.has('motion')){
+ devices[1].name='客厅窗边的空调伴侣与中央空调 · Living room climate controller';
+ for(let i=devices.length;i<Math.min(100,Number(fixtureOptions.get('count')));i++){
+  const did='fixture'+i;
+  devices.push({...devices[0],did,name:'Fixture '+i});
+  presentations.set(did,{...structuredClone(presentations.get('a')!),did});
+ }
+}
 const style=document.createElement('style');style.textContent=`body{margin:0;background:#80b8d1}.home-screen{padding:24px}.device-grid{display:grid;gap:12px;align-content:start}.device-card h3,.device-room{margin:0}.widget-placement{position:absolute}.device-drag-ghost{position:fixed!important;z-index:100;pointer-events:none}.device-drag-slot{border:2px solid white;border-radius:20px;box-sizing:border-box}`;document.head.append(style);
 let revision=1,opens=0,legacyWrites=0,drags=0,delay=0,failNext=false,owner:any;const writes:{did:string;change:CardControlChange}[]=[],reads:string[][]=[],regions=new Map<string,any>(),sizes:Record<string,CardSize>=Object.fromEntries(devices.map(d=>[d.did,'large']));
 if(mixed)Object.assign(sizes,{b:'medium',c:'small',e:'small',f:'small'});
@@ -125,10 +138,18 @@ Object.assign(window,{isTauri:true,__TAURI_INTERNALS__:{metadata:{currentWindow:
 }}});
 if(desktop){document.documentElement.classList.add('desktop-widget-document');root.replaceChildren();await import('../src/widget-host');}
 else{
- const {App,ensureDetailViews}=await import('../src/main');const {api}=await import('../src/api');owner=Object.create(App.prototype);owner.transport=api;owner.ensureDetailViews=ensureDetailViews;
+ const {App,ensureDetailViews}=await import('../src/main');const {api}=await import('../src/api');owner=Object.create(App.prototype);owner.application={data:null};owner.cameraCards=new Map();owner.transport=api;owner.ensureDetailViews=ensureDetailViews;
  const drag=new DeviceDrag({begin:()=>{drags++;owner.arrangement={dragging:true,selected:new Set()};return true;},preview:()=>{},ended:()=>{if(owner.arrangement?.dragging)owner.arrangement=undefined;owner.updateCardPresentationViews();}});
  Object.assign(owner,{root,snapshot:{homeId:'mock-home',generation:1,devices},session:{loggedIn:true,userId:'mock',region:'cn'},homeEpoch:1,selectedHomeId:'mock-home',renderedHomeId:'mock-home',roomId:'*',workPaused:false,deviceIndex:new IdentityIndex(),homeCardBindings:new WeakMap(),cardPress:new CardPress(),drag,sceneDrag:{active:false},preferences:{view:{cardSizes:sizes,dragLocked:false},pendingCount:0},homeCardOps:{get:()=>undefined},homeCards:{homeId:'mock-home',generation:1,cards:devices.map(d=>shortcut(d.did)).filter(Boolean),statuses:devices.map(d=>status(d.did))},displayedHomeCard:(d:any)=>shortcut(d.did),deviceCardCaption:()=> '客厅 | 设备已连接',deviceArtwork:()=>{const art=document.createElement('span');art.className='device-artwork';art.innerHTML='<svg class="device-product-image" viewBox="0 0 48 48"><rect x="6" y="6" width="36" height="36" rx="5" fill="#b8c6ce"/></svg>';return art;},openPanel:()=>{opens++;},activateHomeCard:()=>{legacyWrites++;},homeCardChanged:()=>owner.updateCardPresentationViews()});
+ // Object.create skips App's field initializers. Start with no cloud retry deadline.
+ owner.homeRetryAt=0;
  owner.updateArrangementChrome=()=>owner.updateCardPresentationViews();
+ if(fixtureOptions.has('camera')){owner.application.data={scope:'fixture'};owner.homes=[];}
+ if(fixtureOptions.has('room')){
+  owner.roomId='mock-room';
+  owner.preferences.view.roomCardSizes={'mock-room':sizes};
+  owner.preferences.view.cardSizes={};
+ }
  if(captionMode){owner.currentHome=()=>undefined;owner.deviceCardCaption=App.prototype['deviceCardCaption'];owner.propertyOps=new PropertyOperations(()=>new Promise(()=>{}),()=>new Promise(()=>{}),()=>owner.homeCardChanged());}
  if(localFirst){owner.displayedHomeCard=(d:any)=>{const raw=shortcut(d.did);return raw?.group?owner.switchGroupSession(raw).display:raw;};owner.activateHomeCard=(d:any,intent:any)=>{if(d.did==='g')App.prototype['activateHomeCard'].call(owner,d,intent);else legacyWrites++;};owner.homeCardChanged=()=>{owner.updateCardPresentationViews();const old=grid.querySelector('[data-device-id=g] .device-status');if(old)updateHomeShortcut(old,devices.find(d=>d.did==='g')!,owner.displayedHomeCard(devices.find(d=>d.did==='g')),false,intent=>owner.activateHomeCard(devices.find(d=>d.did==='g'),intent));};}
  for(const d of devices)grid.append(owner.renderDeviceCard(d));sizeDeviceGrid(grid);window.addEventListener('resize',()=>sizeDeviceGrid(grid));document.querySelector('.desktop-titlebar')?.remove();

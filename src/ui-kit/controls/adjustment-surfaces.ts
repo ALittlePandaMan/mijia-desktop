@@ -23,13 +23,22 @@ export function bindRangeInteraction(slider: HTMLInputElement, owner: HTMLElemen
   let pointer: number | undefined;
   let original = '';
   let cancelled = false;
+  let direct=false, submitted=false, pendingChange=false;
   let observer: MutationObserver | undefined;
   const alive = () => owner.isConnected && owner.contains(slider);
   const allowed = () => alive() && !slider.disabled && !cancelled;
+  const submit = () => {
+    if (!allowed() || direct && submitted) return;
+    if (direct && pointer !== undefined) { pendingChange=true; return; }
+    submitted=true;
+    callbacks.commit();
+  };
   const end = (cancel: boolean) => {
     if (cancel) cancelled = true;
     if (pointer === undefined) return;
+    const ended=pointer;
     pointer = undefined;
+    if(direct&&slider.hasPointerCapture(ended))slider.releasePointerCapture(ended);
     delete owner.dataset.interacting;
     window.removeEventListener('pointerup', release, true);
     window.removeEventListener('blur', cancelGesture);
@@ -40,6 +49,7 @@ export function bindRangeInteraction(slider: HTMLInputElement, owner: HTMLElemen
       callbacks.preview(false);
       callbacks.restore?.();
     }
+    if(!cancel && pendingChange)submit();
     callbacks.settled?.(cancel);
     if (callbacks.ended) requestAnimationFrame(() => { if (alive()) callbacks.ended?.(); });
   };
@@ -47,6 +57,12 @@ export function bindRangeInteraction(slider: HTMLInputElement, owner: HTMLElemen
   const cancelGesture = () => end(true);
   slider.addEventListener('pointerdown', event => {
     if (pointer !== undefined || event.button !== 0 || slider.disabled || !alive()) return;
+    direct=event.pointerType==='touch'||event.pointerType==='pen';
+    if(direct&&!event.isPrimary)return;
+    if(direct) {
+      try { slider.setPointerCapture(event.pointerId); } catch { /* Already cancelled. */ }
+    }
+    pendingChange=submitted=false;
     pointer = event.pointerId;
     original = slider.value;
     cancelled = false;
@@ -56,14 +72,14 @@ export function bindRangeInteraction(slider: HTMLInputElement, owner: HTMLElemen
     window.addEventListener('blur', cancelGesture);
     observer = new MutationObserver(() => { if (!alive()) cancelGesture(); });
     observer.observe(owner.ownerDocument.documentElement, {childList:true,subtree:true});
-  }, {signal:listeners.signal});
+  }, {signal:listeners.signal,capture:true});
   for (const event of ['pointercancel','lostpointercapture'] as const) {
     slider.addEventListener(event, e => { if (e.pointerId === pointer) cancelGesture(); }, {signal:listeners.signal});
   }
   slider.addEventListener('blur', cancelGesture, {signal:listeners.signal});
-  slider.addEventListener('keydown', () => { if (alive() && !slider.disabled) cancelled = false; }, {signal:listeners.signal});
+  slider.addEventListener('keydown', () => { if (alive() && !slider.disabled) {cancelled=false;direct=false;} }, {signal:listeners.signal});
   slider.addEventListener('input', () => { if (allowed()) callbacks.preview(true); }, {signal:listeners.signal});
-  slider.addEventListener('change', () => { if (allowed()) callbacks.commit(); }, {signal:listeners.signal});
+  slider.addEventListener('change', submit, {signal:listeners.signal});
   return {get active() { return pointer !== undefined; }, allowed, cancel: cancelGesture, destroy() {
     cancelGesture();
     listeners.abort();
@@ -92,7 +108,8 @@ export function curtainSliderSurface(slider:HTMLInputElement,canEdit:()=>boolean
     slider.dispatchEvent(new Event('input',{bubbles:true}));
   };
   slider.addEventListener('pointerdown',event=>{
-    if(drag||slider.disabled||!canEdit()||event.button!==0)return;
+    if(drag||slider.disabled||!canEdit()||event.button!==0||
+      (event.pointerType==='pen'||event.pointerType==='touch')&&!event.isPrimary)return;
     const rect=track.getBoundingClientRect();if(rect.width<=0)return;
     const variant=track.dataset.curtainOpening;
     const singleLeft=variant==='single-left',singleRight=variant==='single-right';
@@ -103,7 +120,9 @@ export function curtainSliderSurface(slider:HTMLInputElement,canEdit:()=>boolean
     const origin=singleLeft?rect.right:singleRight?rect.left:rect.x+rect.width/2;
     const direction=singleLeft?-1:singleRight?1:0;
     drag={id:event.pointerId,origin,direction,travel:rect.width*(direction===0?.42:.92),inset,initial:slider.value};
-    event.preventDefault();slider.focus({preventScroll:true});slider.setPointerCapture(event.pointerId);move(event.clientX);
+    event.preventDefault();slider.focus({preventScroll:true});
+    try{slider.setPointerCapture(event.pointerId);}catch{/* May already be cancelled. */}
+    move(event.clientX);
   });
   slider.addEventListener('pointermove',event=>{
     if(event.pointerId!==drag?.id||slider.disabled||!canEdit())return;

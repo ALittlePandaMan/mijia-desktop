@@ -1,3 +1,4 @@
+import {captureContact,directInput,releaseContact,watchContact} from './ui/touch-input';
 import {button,element} from './ui/dom';
 import {renderCameraWeek} from './ui/camera-week';
 import {cameraDatePicker,dismissCameraDatePicker} from './ui/camera-date-picker';
@@ -23,7 +24,7 @@ export class CameraBrowser{
  private all=button('全部回看视频','camera-all-clips',()=>this.showAlbum(true));
  private dayPicker:HTMLElement;private albumToolbar:HTMLElement;private albumStamp=element('p','camera-album-stamp');
  private previous:HTMLButtonElement;private next:HTMLButtonElement;
- private clips:CameraClip[]=[];private selected?:CameraClip;private cursor=Date.now()/1000;private pointer?:{x:number;cursor:number};
+ private clips:CameraClip[]=[];private selected?:CameraClip;private cursor=Date.now()/1000;private pointer?:{id:number;x:number;cursor:number;stop?:()=>void};
  private thumbnails=new Map<string,string>();private album=false;
  constructor(private play:(clip:CameraClip,offset?:number)=>void,private changed:(album:boolean)=>void=()=>{},private empty:()=>void=()=>{},private covers:(clips:CameraClip[])=>void=()=>{}){
   this.root.hidden=true;
@@ -36,9 +37,26 @@ export class CameraBrowser{
   this.week.hidden=this.list.hidden=this.albumToolbar.hidden=this.albumStamp.hidden=true;this.all.setAttribute('aria-expanded','false');this.dayTitle.setAttribute('aria-expanded','false');
   this.timeline.tabIndex=0;this.timeline.setAttribute('role','slider');this.timeline.setAttribute('aria-label','回看时间轴');
   this.timeline.append(this.ruler,this.tracks,this.center);
-  this.timeline.addEventListener('pointerdown',e=>{if(e.button!==0)return;this.pointer={x:e.clientX,cursor:this.cursor};this.timeline.setPointerCapture(e.pointerId);this.timeline.dataset.interacting='true';});
-  this.timeline.addEventListener('pointermove',e=>{if(!this.pointer)return;this.cursor=this.bound(this.pointer.cursor-(e.clientX-this.pointer.x)/Math.max(1,this.timeline.getBoundingClientRect().width)*7200);this.paint();});
-  const finish=(e:PointerEvent)=>{if(!this.pointer)return;this.pointer=undefined;delete this.timeline.dataset.interacting;if(this.timeline.hasPointerCapture(e.pointerId))this.timeline.releasePointerCapture(e.pointerId);if(e.type!=='pointercancel')this.seekCursor();};this.timeline.addEventListener('pointerup',finish);this.timeline.addEventListener('pointercancel',finish);
+  const finish=(commit:boolean)=>{
+   const pointer=this.pointer;if(!pointer)return;
+   this.pointer=undefined;pointer.stop?.();delete this.timeline.dataset.interacting;
+   releaseContact(this.timeline,pointer.id);
+   if(commit)this.seekCursor();
+   else{this.cursor=pointer.cursor;this.paint();}
+  };
+  this.timeline.addEventListener('pointerdown',e=>{
+   if(e.button!==0||this.pointer||directInput(e)&&!e.isPrimary)return;
+   this.pointer={id:e.pointerId,x:e.clientX,cursor:this.cursor,stop:watchContact(this.timeline,e,()=>finish(false))};
+   captureContact(this.timeline,e.pointerId);this.timeline.dataset.interacting='true';
+  });
+  this.timeline.addEventListener('pointermove',e=>{
+   if(this.pointer?.id!==e.pointerId)return;
+   this.cursor=this.bound(this.pointer.cursor-(e.clientX-this.pointer.x)/Math.max(1,this.timeline.getBoundingClientRect().width)*7200);
+   this.paint();
+  });
+  for(const name of ['pointerup','pointercancel','lostpointercapture'] as const)this.timeline.addEventListener(name,e=>{
+   if(this.pointer?.id===e.pointerId&&(name!=='lostpointercapture'||e.target===this.timeline))finish(name==='pointerup');
+  });
   this.timeline.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Enter'].includes(e.key))return;e.preventDefault();if(e.key!=='Enter'){this.cursor=this.bound(this.cursor+(e.key==='ArrowLeft'?-60:60));this.paint();}this.seekCursor();});
   this.channelTabs.hidden=true;this.root.append(this.channelTabs,this.dayPicker,this.week,this.timeline,this.albumToolbar,this.albumStamp,this.notice,this.list,this.all);
  }

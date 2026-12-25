@@ -33,7 +33,32 @@ pub fn label(model: &str, property: &Property, value: &Value) -> Option<&'static
         _ => None,
     }
 }
+pub(crate) const GIOT:&str="giot.switch.v6oodm";
+pub(crate) fn giot_fields(panel:&DevicePanel)->Option<[&Property;4]> {
+    if panel.model!=GIOT || panel.route_did.is_some() ||
+        panel.spec_type.as_deref()!=Some("urn:miot-spec-v2:device:switch:0000A003:giot-v6oodm:1:0000D00D") {return None;}
+    let find=|siid,service:&str,piid,name:&str,format:&str| {
+        let mut services=panel.services.iter().filter(|s|s.siid==siid);
+        let s=services.next()?;
+        let mut props=s.properties.iter().filter(|p|p.piid==piid);
+        let p=props.next()?;
+        (services.next().is_none() && props.next().is_none() && s.name==service &&
+            p.siid==siid && p.name==name && p.format==format && p.unsupported_reason.is_none()
+            && p.access.iter().any(|a|a=="read")).then_some(p)
+    };
+    find(2,"switch",1,"on","bool")?;
+    let mode=find(2,"switch",5,"mode","uint8")?;
+    if !mode.value_list.as_ref()?.iter().any(|o|o.value==0&&o.description=="Ordinary"){return None;}
+    Some([mode,find(3,"inching",1,"inching-switch","bool")?,
+        find(5,"flexswitch",1,"switch","bool")?,find(5,"flexswitch",2,"flexswitch-status","bool")?])
+}
+
 pub fn validate(panel: &DevicePanel, siid: u32) -> Result<()> {
+    if panel.model==GIOT {
+        let normal=siid==2 && giot_fields(panel).is_some_and(|fields|fields.iter().all(|p|
+            p.code==Some(0) && p.value.as_ref().is_some_and(|v|if p.siid==2 {*v==0}else{*v==false})));
+        return if normal {Ok(())} else {Err(AppError::new("switchModeUnavailable","无法确认开关模式。",true))};
+    }
     let Some(p) = property(panel, siid) else {
         return Ok(());
     };

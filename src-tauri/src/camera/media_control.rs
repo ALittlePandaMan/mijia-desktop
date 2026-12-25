@@ -377,6 +377,9 @@ pub struct Control {
     record_cache: super::record_cache::Cache,
 }
 impl Control {
+    pub(super) fn discard_preroll(&mut self) {
+        self.record_cache.clear();
+    }
     pub fn take_media_reset(&mut self) -> bool {
         if self.reset_media {
             self.last_audio = None;
@@ -738,6 +741,9 @@ impl Control {
                                     height.unwrap_or(0),
                                 )?;
                                 self.record_cache.seed(&mut recorder, lens, at_timestamp)?;
+                                if !self.playback_active {
+                                    recorder.continuous();
+                                }
                                 self.recording = Some((
                                     super::record_writer::Writer::start(recorder)?,
                                     settings,
@@ -1537,6 +1543,82 @@ mod tests {
             peer,
         )
     }
+    #[test]
+    fn hidden_preview_preserves_original_audio_video_and_sample_tables() {
+        fn capture(hidden: bool) -> Vec<u8> {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = RecordSettings {
+                path: dir.path().join("camera.mp4"), home:"home".into(), generation:1,
+                did:"fixture".into(), exports:Arc::new(saved_media::Exports::default()),
+            };
+            let recorder=mp4::Recorder::new(&settings.path,640,360).unwrap();
+            let (_,rx)=std::sync::mpsc::sync_channel(1);
+            let (events,_)=super::super::queue::channel();
+            let mut control=Control::new(rx,"chuangmi.camera.81ac1".into());
+            control.recording=Some((super::super::record_writer::Writer::start(recorder).unwrap(),settings,0));
+            let mut mux=super::super::ts::Mux::default();
+            for i in 0..130u64 {
+                let key=i%10==0;
+                let delta=[0,0,1,0x41,(i+1) as u8];
+                let video:&[u8]=if key { &[0,0,1,0x67,0x42,0,0x1e,1,0,0,1,0x68,1,0,0,1,0x65,2] } else { &delta };
+                let ts=1000+i*100;
+                control.media(4,ts,0,video,&events).unwrap();
+                control.media(1026,ts+20,0,&[i as u8;800],&events).unwrap();
+                if hidden && (5..125).contains(&i) { continue; }
+                mux.video(4,ts,video,key).unwrap();
+            }
+            let file=control.finish_recording().unwrap().unwrap();
+            std::fs::read(dir.path().join(file.file_name)).unwrap()
+        }
+        let visible=capture(false);
+        let hidden=capture(true);
+        // Compare the complete container including offsets, times, payload and sync tables.
+        assert!(visible == hidden);
+        let sizes:Vec<_>=hidden.windows(16).filter(|b| &b[..4]==b"stsz")
+            .map(|b|u32::from_be_bytes(b[12..16].try_into().unwrap())).collect();
+        assert_eq!(sizes,vec![130,130*800]);
+        assert!(hidden.windows(4).any(|b|b==b"stss"));
+        assert!(hidden.windows(4).any(|b|b==[0,2,0x41,130]));
+        assert!(hidden.windows(800).any(|b|b==[129;800]));
+    }
+
+    #[test]
+    fn preview_parameter_overflow_preserves_every_original_picture() {
+        use crate::camera::{LensStream, transport::MEDIA_LIMIT, queue, record_writer::Writer};
+        let dir = tempfile::tempdir().unwrap();
+        let settings = RecordSettings {
+            path: dir.path().join("bounded.mp4"), home:"fixture".into(), generation:1,
+            did:"fixture".into(), exports:Arc::new(saved_media::Exports::default()),
+        };
+        let recorder = mp4::Recorder::new(&settings.path, 640, 360).unwrap();
+        let (_, rx) = std::sync::mpsc::sync_channel(1);
+        let (events, _receiver) = queue::channel();
+        let mut control = Control::new(rx, "chuangmi.camera.81ac1".into());
+        control.recording = Some((Writer::start(recorder).unwrap(), settings, 0));
+        let mut stream = LensStream::new();
+        let mut picture = vec![0,0,1,0x67,0x42,0,0x1e,1,0,0,1,0x68,1,0,0,1,0x65,2];
+        picture.resize(68, 0x55);
+        picture.splice(8..8, [0x11; 48]);
+        picture.resize(MEDIA_LIMIT - 40, 0x55);
+        stream.format.observe(4, &picture);
+        for time in [1000, 1100, 1200] {
+            control.media(4, time, 0, &picture, &events).unwrap();
+            let preview = stream.format.with_parameters(&picture);
+            let error = stream.mux.video(4, time, &preview, true).unwrap_err();
+            assert_eq!(error.kind, "videoFrameTooLarge");
+            assert!(stream.recover_preview(&error, false, control.is_recording()));
+            assert!(!stream.ready_for_preview(4, false, false));
+        }
+        let tail = [0,0,1,0x65,0x33];
+        control.media(4, 1300, 0, &tail, &events).unwrap();
+        assert!(stream.ready_for_preview(4, true, false));
+        let file = control.finish_recording().unwrap().unwrap();
+        let bytes = std::fs::read(dir.path().join(file.file_name)).unwrap();
+        let table = bytes.windows(16).find(|b| &b[..4] == b"stsz").unwrap();
+        assert_eq!(u32::from_be_bytes(table[12..16].try_into().unwrap()), 4);
+        assert!(bytes.windows(4).any(|b| b == [0,2,0x65,0x33]));
+    }
+
     #[test]
     fn original_audio_survives_muted_replay_preroll_and_recording() {
         let video = [

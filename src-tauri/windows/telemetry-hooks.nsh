@@ -1,4 +1,4 @@
-!include LogicLib.nsh
+!include "${__FILEDIR__}\notification-macros.nsh"
 !define TELEMETRY_PAYLOAD_DIR "${__FILEDIR__}\..\telemetry-payload"
 !include "${TELEMETRY_PAYLOAD_DIR}\payload-files.nsh"
 !define TELEMETRY_PATH "$PROGRAMFILES64\MijiaDesktopTelemetry"
@@ -97,6 +97,7 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro CloseNotificationWorker
   !insertmacro ReadTelemetryFramework
   ${If} $TelemetryFramework >= 461808
     Call CheckTelemetryDirectory
@@ -155,6 +156,8 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro CloseNotificationWorker
+  !insertmacro RemoveNotificationRegistration
   ${If} ${FileExists} "${TELEMETRY_EXE}"
     Call un.CheckTelemetryDirectory
     ${If} ${Errors}

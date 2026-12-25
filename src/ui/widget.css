@@ -2,6 +2,7 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 .desktop-widget-document body{display:block;user-select:none;}
 .widget-placement{position:absolute;left:0;top:0;contain:layout style;min-width:0;min-height:0}
 .widget-placement.widget-mirror{pointer-events:none}
+.widget-placement[data-resource-paused=true] *{animation-play-state:paused!important;transition:none!important}
 .desktop-widget-document .device-card{width:100%;height:100%;max-height:none;aspect-ratio:5/4;cursor:default;}
 .desktop-widget-document .device-card-open{cursor:pointer;}
 .desktop-widget-document .device-select-indicator{display:none;}
@@ -32,7 +33,7 @@ html.desktop-widget-document,html.desktop-widget-document body,html.desktop-widg
 
 /* The desktop hook measures the whole button. Animate its glyph inside that
    stationary hit area and use the native hover instead of synthetic CSS hover. */
-.desktop-widget-document .device-card .device-shortcut:is(:hover,:active){transform:none}
+.desktop-widget-document .device-card .device-shortcut:is(:hover:where(:not([data-direct-input] *)),:active){transform:none}
 @media(prefers-reduced-motion:no-preference){
  .widget-placement .device-shortcut>.icon{transition:scale var(--motion-medium) var(--ease-feedback)}
  .widget-placement .device-shortcut[data-widget-control-hover]:not(:disabled)>.icon{scale:.94}

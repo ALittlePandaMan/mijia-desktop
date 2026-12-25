@@ -146,6 +146,7 @@ try{
  await check('cross-screen mirror cannot receive input',"document.querySelector('[data-widget-id=b]').inert");
  await client.evaluate("fixture.emit('desktop-resource-state',{version:1,revision:50,visible:false,visibleCards:[],refreshMs:120000});const c=structuredClone(fixture.cards[0]);c.view.id='crossing';c.view.device.did='crossing';c.gesture={kind:'move',sequence:110};c.interactive=false;fixture.emit('desktop-widget-host-state',{...fixture.delta(),reset:false,cards:[c]});");await delay(50);
  await check('a crossing card paints immediately in an idle empty target host',"!!document.querySelector('[data-widget-id=crossing] .device-card')");
+ await check('a passive crossing mirror stays paused and does not publish input regions',"document.querySelector('[data-widget-id=crossing]').inert&&document.querySelector('[data-widget-id=crossing]').dataset.resourcePaused==='true'&&!fixture.calls.some(c=>c.name==='desktop_widget_regions'&&c.args.widgetId==='crossing')");
  await client.evaluate("fixture.emit('desktop-widget-host-state',{...fixture.delta(),reset:false,cards:[],removed:['crossing']})");await delay(45);
  await check('removal frames clear a card even when the old host is occluded',"!document.querySelector('[data-widget-id=crossing]')");
  await client.evaluate("fixture.emit('desktop-widget-host-state',{...fixture.delta(),viewport:{monitor:'one',width:1000,height:700,scale:1,clip:{x:4,y:4,width:992,height:692}}})");await delay(45);

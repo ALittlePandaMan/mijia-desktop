@@ -1,11 +1,11 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {HomeScenesState,sceneRooms,sceneShortcutGroups,environmentSeries,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
+import {HomeScenesState,sceneRooms,sceneShortcutGroups,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
 import type {Device,HomeCardEntry,DevicePanel,SensorHistory} from './types';
 const device=(did:string,category:string,extra:Partial<Device>={}):Device=>({did,name:did,model:'test.model',online:true,roomId:'r',roomName:'客厅',specType:`urn:miot-spec-v2:device:${category}:0000:test:1`,...extra});
 const card=(did:string,extra:Partial<HomeCardEntry>={}):HomeCardEntry=>({did,kind:'power',selected:false,enabled:true,reason:null,visible:true,highlight:false,binding:{siid:2,piid:1},action:'on',cardType:1,...extra});
 const deferred=<T>()=>{let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};};
 const report:HomeSceneReport={homeId:'h',generation:1,scenes:[{id:'one',name:'回家',roomIds:['r'],common:true,icon:null},{id:'two',name:'离家',roomIds:[],common:false,icon:null}]};
-function state(overrides:Partial<SceneTransport>={}){const transport:SceneTransport={list:vi.fn(async()=>report),run:vi.fn(async()=>{}),panel:vi.fn(),history:vi.fn(),write:vi.fn(),refresh:vi.fn(async()=>{}),...overrides};const s=new HomeScenesState(transport,vi.fn(),vi.fn());s.connect({homeId:'h',generation:1});return{s,transport};}
+function state(overrides:Partial<SceneTransport>={}){const transport:SceneTransport={usage:vi.fn(),consumables:vi.fn(),list:vi.fn(async()=>report),run:vi.fn(async()=>{}),panel:vi.fn(),history:vi.fn(),write:vi.fn(),refresh:vi.fn(async()=>{}),...overrides};const s=new HomeScenesState(transport,vi.fn(),vi.fn());s.connect({homeId:'h',generation:1});return{s,transport};}
 describe('home scene grouping and readings',()=>{
  it('groups choices in room order, retains global and unassigned tasks, and includes multi-room tasks in each room',()=>{
   const scene=(id:string,roomIds:string[])=>({id,roomIds,name:id,icon:null,common:false});
@@ -39,6 +39,38 @@ describe('home scene grouping and readings',()=>{
 });
 
 describe('environment hourly display',()=>{
+ it('shows the latest hourly observation without a timestamp on either legend',()=>{
+  const now=new Date(2026,11,20,9,40).getTime(), nine=now/1000-40*60;
+  const sensor=device('sensor','temperature-humidity-sensor');
+  const history={did:sensor.did,model:sensor.model,start:nine-86400,end:now/1000,channels:[
+    {name:'temperature',unit:'℃',points:[
+      {time:nine+1200,low:29,high:29},{time:nine,low:18.2,high:18.2},
+      {time:nine-30,low:16,high:16,gateway:true,bucketTime:nine},
+      {time:nine,low:15,high:25},{time:nine-3600,low:12,high:12}]},
+    {name:'humidity',unit:'%',points:[
+      {time:nine-30,low:0,high:0,gateway:true,bucketTime:nine},
+      {time:nine-900,low:60,high:60,gateway:true,bucketTime:nine},
+      {time:nine+300,low:85,high:85,gateway:true,bucketTime:nine+3600}]}]} as SensorHistory;
+  const reading={device:sensor,temperature:23,humidity:null,history};
+  expect(environmentLegend(reading,'temperature',now)).toEqual({value:18.2,label:''});
+  expect(environmentLegend(reading,'humidity',now)).toEqual({value:0,label:''});
+  expect(reading.temperature).toBe(23);
+ });
+ it('keeps earlier observations free of timestamps and preserves fallback source labels',()=>{
+  const now=new Date(2026,11,20,0,30).getTime(), midnight=now/1000-1800;
+  const sensor=device('sensor','temperature-humidity-sensor');
+  const history={did:sensor.did,model:sensor.model,start:midnight-86400,end:now/1000,channels:[
+    {name:'temperature',unit:'℃',points:[{time:midnight-3600,low:19,high:19},{time:midnight,low:105,high:105}]},
+    {name:'humidity',unit:'%',points:[{time:midnight,low:40,high:60}]}]} as SensorHistory;
+  const reading={device:sensor,temperature:null,humidity:null,history};
+  expect(environmentLegend(reading,'temperature',now)).toEqual({value:19,label:''});
+  expect(environmentLegend(reading,'humidity',now)).toBeUndefined();
+  expect(environmentLegend({...reading,humidity:0},'humidity',now)).toEqual({value:0,label:''});
+  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'reported'}},'humidity',now)).toEqual({value:0,label:'云端记录'});
+  expect(environmentLegend({...reading,humidity:0,sources:{humidity:'recent'}},'humidity',now)).toEqual({value:0,label:'上次读取'});
+  expect(environmentLegend({...reading,history:{...history,did:'other'}},'temperature',now)).toBeUndefined();
+  expect(environmentLegend(reading,'temperature',now+86400000)).toBeUndefined();
+ });
  const start=Date.parse('2026-11-10T00:00:00Z')/1000;
  const point=(offset:number,low:number,high=low)=>({time:start+offset,low,high,gateway:false});
  const history=(points:SensorHistory['channels'][number]['points']):SensorHistory=>({start,end:Math.max(start,...points.map(p=>p.time).filter(Number.isFinite)),channels:[{name:'temperature',unit:'℃',points}]} as SensorHistory);
@@ -106,6 +138,94 @@ describe('home scene request lifecycle',()=>{
 describe('environment hourly refresh',()=>{
  afterEach(()=>{vi.useRealTimers();vi.clearAllMocks();});
  const thermometer=device('t','temperature-humidity-sensor');
+ function observations(temperature:number,humidity:number|null,retryable=true):SensorHistory{
+  const end=Date.now()/1000,time=Math.floor(end/3600)*3600;
+  return {did:'t',model:thermometer.model,fetchedAt:end,start:end-30*3600,end,warnings:[],
+   channels:(['temperature','humidity'] as const).map(name=>{
+    const value=name==='temperature'?temperature:humidity;
+    return {name,unit:name==='temperature'?'℃':'%',complete:value!==null,retryable:value===null&&retryable,
+     error:value===null?'failed':null,completeness:value===null?'failed':'complete',
+     points:value===null?[]:[{time,low:value,high:value,gateway:false}]};
+   })};
+ }
+ const measuredPanel=async()=>({...thermometer,services:[{siid:2,name:'temperature-humidity-sensor',properties:[
+  {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:23,code:0},
+ ]}]} as unknown as DevicePanel);
+ it('keeps prior humidity across a transient failure and retries only humidity once',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const panel=vi.fn(measuredPanel);
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>observations(25,55))
+   .mockImplementationOnce(async()=>observations(26,null)).mockImplementationOnce(async()=>{
+    const result=observations(0,0);result.channels.shift();return result;
+   });
+  const {s}=state({panel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentLegend(reading,'humidity')).toEqual({value:55,label:'上次读取'});
+  expect(environmentLegend(reading,'temperature')).toEqual({value:26,label:''});
+  expect(environmentSeries(reading.history,'humidity')[0][1]).toBe(55);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(history).toHaveBeenLastCalledWith({homeId:'h',generation:1,did:'t'},'humidity');
+  expect(environmentLegend(s.environment.get('t')!,'humidity')).toEqual({value:0,label:''});
+  expect(environmentLegend(s.environment.get('t')!,'temperature')?.value).toBe(26);
+  await vi.advanceTimersByTimeAsync(10*60_000);
+  expect(history).toHaveBeenCalledTimes(3);expect(panel).toHaveBeenCalledTimes(2);s.reset();
+ });
+ it('merges only missing hours and cancels a pending channel retry when the household changes',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>{
+   const old=observations(23,59);
+   const point=old.channels[1].points[0];
+   old.channels[1].points.push({...point,time:point.time-3600,low:51,high:51});
+   return old;
+  }).mockImplementationOnce(async()=>{
+   const next=observations(22,54),humidity=next.channels[1];
+   humidity.points[0].time-=3600;
+   humidity.complete=false;humidity.completeness='partial';humidity.retryable=true;
+   return next;
+  });
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentSeries(reading.history,'humidity').map(p=>p[1])).toEqual([51,54,54]);
+  expect(reading.history?.channels[1].points).toHaveLength(2);
+  s.connect({homeId:'other',generation:2});await vi.advanceTimersByTimeAsync(90_000);
+  expect(history).toHaveBeenCalledTimes(2);expect(s.environment.size).toBe(0);s.reset();
+ });
+ it('does not loop on partial errors, retry invalid rows, or erase the healthy sibling',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockImplementationOnce(async()=>observations(25,null))
+   .mockRejectedValueOnce({kind:'timeout',message:'timeout'}).mockImplementation(async()=>observations(26,null,false));
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(10*60_000);
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(environmentLegend(s.environment.get('t')!,'temperature')).toEqual({value:25,label:''});
+  await vi.advanceTimersByTimeAsync(55*60_000);
+  expect(history).toHaveBeenCalledTimes(3);s.reset();
+ });
+ it('prefers a fresh panel over failed or stale history and never inserts the panel into the curve',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:03:00Z'));
+  const history=vi.fn<SceneTransport['history']>().mockResolvedValueOnce(observations(25,55))
+   .mockRejectedValue({kind:'network',message:'offline'});
+  const {s}=state({panel:measuredPanel,history});await s.loadEnvironment([thermometer]);
+  await vi.advanceTimersByTimeAsync(57*60_000);
+  const reading=s.environment.get('t')!;
+  expect(environmentLegend(reading,'temperature')).toEqual({value:23,label:''});
+  expect(environmentLegend({...reading,error:undefined},'temperature')?.value).toBe(23);
+  expect(environmentLegend(reading,'humidity')).toEqual({value:55,label:'上次读取'});
+  expect(environmentSeries(reading.history,'temperature').at(-1)?.[1]).toBe(25);s.reset();
+ });
+ it('updates room metadata during a read and on cache hits without additional transport',async()=>{
+  vi.useFakeTimers();const reply=deferred<SensorHistory>(),history=vi.fn(()=>reply.promise);
+  const {s}=state({panel:measuredPanel,history});
+  const pending=s.loadEnvironment([thermometer]);
+  const moved={...thermometer,roomId:'r2',roomName:'卧室'};
+  const next=s.loadEnvironment([moved]);reply.resolve(observations(21,51));await Promise.all([pending,next]);
+  expect(s.environment.get('t')!.device.roomId).toBe('r2');
+  await s.loadEnvironment([{...moved,roomName:'主卧'}]);
+  expect(s.environment.get('t')!.device.roomName).toBe('主卧');
+  expect(history).toHaveBeenCalledTimes(1);s.reset();
+ });
  const responses={panel:vi.fn(async()=>({services:[]} as unknown as DevicePanel)),history:vi.fn(async()=>({did:'t',model:'test.model',channels:[]} as unknown as SensorHistory))};
  it('fetches initially then exactly on clock hours, including after navigation',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:42:10Z'));const {s,transport}=state(responses);
@@ -114,6 +234,30 @@ describe('environment hourly refresh',()=>{
   await vi.advanceTimersByTimeAsync(1);expect(transport.history).toHaveBeenCalledTimes(first+1);
   await s.loadEnvironment([thermometer]);expect(transport.history).toHaveBeenCalledTimes(first+1);
   await vi.advanceTimersByTimeAsync(3600000);expect(transport.history).toHaveBeenCalledTimes(first+2);s.reset();expect(vi.getTimerCount()).toBe(0);
+ });
+ it('publishes fast sensors, bounds stalled reads and retries only the failed channel once',async()=>{
+  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:15:00Z'));
+  const slow=deferred<SensorHistory>();
+  const history=vi.fn(async({did}:{did:string})=>did==='slow'?slow.promise:{did,model:'test.model',channels:[]} as unknown as SensorHistory);
+  const {s}=state({panel:responses.panel,history});
+  const pending=s.loadEnvironment([device('slow','temperature-humidity-sensor'),thermometer]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(s.environment.get('t')?.history?.did).toBe('t');
+  await vi.advanceTimersByTimeAsync(25_000);await pending;
+  expect(s.environmentLoading).toBe(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(history.mock.calls.map(([r])=>r.did)).toEqual(['slow','t','slow']);
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(history).toHaveBeenCalledTimes(3);
+  s.hideEnvironment();await vi.advanceTimersByTimeAsync(3600000);
+  expect(history).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
+ });
+ it('limits sensor concurrency and stops dispatching on permission failure',async()=>{
+  const history=vi.fn(async()=>{throw {kind:'permissionDenied',message:'denied'};});
+  const {s}=state({panel:responses.panel,history});
+  await s.loadEnvironment(Array.from({length:8},(_,i)=>device(String(i),'temperature-humidity-sensor')));
+  expect(history).toHaveBeenCalledTimes(3);s.reset();
  });
  it('deduplicates a slow hourly request and cancels the old household timer',async()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-10T03:59:00Z'));const reply=deferred<SensorHistory>(),{s,transport}=state({panel:responses.panel,history:vi.fn(()=>reply.promise)});
