@@ -442,13 +442,13 @@ export class SceneUsageDetailView {
           fontSize:11,
           margin:10,
           interval:0,
-          alignMinLabel:isWater?'left':undefined,
-          alignMaxLabel:isWater?'right':undefined,
+          alignMinLabel:isWater||period==='month'?'left':undefined,
+          alignMaxLabel:isWater||period==='month'?'right':undefined,
           rich:{today:{fontSize:11,color:ink,fontWeight:600}},
           formatter:(v:string,i:number)=>{
             if(period==='month'){
-              const day=i+1;
-              return day===1 || day%5===0 || i===lastIdx ? `${day}日` : '';
+              const day=i+1,totalDays=dates.length;
+              return day===1 || i===lastIdx || (day%5===0 && totalDays-day>=3) ? `${day}日` : '';
             }
             return v==='今天' ? '{today|今天}' : v;
           },
