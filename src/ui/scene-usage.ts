@@ -37,14 +37,48 @@ function header(kind:UsageKind,series:UsageSeries,unit:string) {
 }
 
 // Four equal, readable intervals with room for fractional daily totals.
-function chartStep(values:(number|null)[]) {
+export function usageChartStep(values:(number|null)[]) {
   const peak=Math.max(.04,...values.map(v=>v??0));
   const scale=10**Math.floor(Math.log10(peak/4));
   return ([1,2,2.5,4,5,6,8,10].find(n=>n*scale*4>=peak)??10)*scale;
 }
 
-function gradient(top:string,bottom:string) {
+export function usageChartGradient(top:string,bottom:string) {
   return {type:'linear',x:0,y:0,x2:0,y2:1,colorStops:[{offset:0,color:top},{offset:1,color:bottom}]};
+}
+
+export function usageAxisRightGutter(step:number,fontSize=12) {
+  const maxWidth=Math.max(
+    fontSize*.65,
+    ...[0,step,2*step,3*step,4*step].map(v=>
+      [...String(Number(v.toFixed(3)))].reduce((w,ch)=>w+(ch==='.'?fontSize*.32:fontSize*.64),0),
+    ),
+  );
+  return Math.ceil(maxWidth+12);
+}
+
+export function usageAverageMarkLine(average:number|null,lineColor:string,fontSize=12) {
+  if(average==null)return undefined;
+  return {
+    silent:true,
+    z:10,
+    symbol:'none',
+    precision:6,
+    lineStyle:{color:lineColor,width:1.25,type:'dashed'},
+    label:{
+      position:'insideEndTop',
+      distance:0,
+      verticalAlign:'middle',
+      formatter:usageNumber(average),
+      color:'#fff',
+      backgroundColor:'#099e7c',
+      padding:[3,8],
+      fontSize,
+      fontWeight:600,
+      borderRadius:5,
+    },
+    data:[{yAxis:average}],
+  };
 }
 
 class UsageCard {
@@ -124,21 +158,16 @@ class UsageCard {
     const token=(name:string)=>style.getPropertyValue('--'+name).trim();
     const color=token('usage-axis'),grid=token('usage-grid'),ink=token('usage-ink'),water=token('usage-water');
     const {values,average}=this.data;
-    const step=chartStep(values);
+    const step=usageChartStep(values);
+    const rightGutter=usageAxisRightGutter(step,12);
     const dates=this.dates.map((date,i)=>i===7?'今天':date.slice(5).replace('-','/'));
     const compact=chart.getWidth()<370;
-    const markLine=average==null ? undefined : {
-      silent:true,symbol:'none',precision:6,
-      lineStyle:{color:token('usage-average'),width:1.25,type:'dashed'},
-      label:{position:'insideEndTop',distance:0,verticalAlign:'middle',formatter:usageNumber(average),color:'#fff',
-        backgroundColor:'#099e7c',padding:[3,8],fontSize:12,fontWeight:600,borderRadius:5},
-      data:[{yAxis:average}],
-    };
+    const markLine=usageAverageMarkLine(average,token('usage-average') || '#19bd93',12);
     const bars={
       type:'bar',barMaxWidth:30,barWidth:'50%',markLine,
       data:values.map((v,i)=>({
         value:v,
-        itemStyle:{color:i===7?token('usage-today'):gradient(token('usage-blue'),token('usage-sky')),
+        itemStyle:{color:i===7?token('usage-today'):usageChartGradient(token('usage-blue'),token('usage-sky')),
           borderRadius:[5,5,0,0],borderWidth:i===7&&v?1:0,borderColor:token('usage-blue')},
       })),
     };
@@ -147,7 +176,7 @@ class UsageCard {
       symbol:'circle',symbolSize:7,showAllSymbol:true,
       data:[...values.slice(0,7),null],lineStyle:{color:water,width:2},
       itemStyle:{color:token('usage-surface'),borderColor:water,borderWidth:2},
-      areaStyle:{color:gradient(token('usage-area'),'#31c8e808'),opacity:1},
+      areaStyle:{color:usageChartGradient(token('usage-area'),'#31c8e808'),opacity:1},
     };
     const today={
       type:'line',symbol:'circle',symbolSize:8,showAllSymbol:true,
@@ -156,7 +185,7 @@ class UsageCard {
     };
     chart.setOption({
       ...curveEntranceOptions(!this.drawn),textStyle:{fontFamily:style.fontFamily},
-      grid:{left:0,right:Math.max(44,String(Number((4*step).toFixed(3))).length*8+14),top:10,bottom:30},
+      grid:{left:0,right:rightGutter,top:10,bottom:30},
       tooltip:{trigger:'axis',renderMode:'richText',confine:true,backgroundColor:token('chart-tip'),borderColor:grid,
         textStyle:{color:ink,fontSize:13},axisPointer:{type:'line',lineStyle:{color}},
         formatter:(items:{dataIndex:number}[])=>{
@@ -168,7 +197,7 @@ class UsageCard {
         axisLabel:{color,fontSize:12,margin:11,interval:0,rich:{today:{fontSize:12,color:ink,fontWeight:600}},
           formatter:(v:string,i:number)=>i===7?'{today|今天}':compact&&i%2===0?'':v}},
       yAxis:{type:'value',position:'right',min:0,max:4*step,interval:step,axisLine:{show:false},axisTick:{show:false},
-        axisLabel:{color,fontSize:12,margin:12},splitLine:{lineStyle:{color:grid,type:'dashed'}}},
+        axisLabel:{color,fontSize:12,align:'right',margin:rightGutter},splitLine:{lineStyle:{color:grid,type:'dashed'}}},
       series:this.kind==='water'?[line,today]:[bars],
     },{notMerge:true});
     this.drawn=true;

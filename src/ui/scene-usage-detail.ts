@@ -19,6 +19,12 @@ import {deviceSurfaces} from './device-surfaces';
 import {button,element} from './dom';
 import {releaseSvgChartPointer} from './chart-pointer';
 import {curveEntranceOptions} from './curve-motion';
+import {
+  usageAverageMarkLine,
+  usageAxisRightGutter,
+  usageChartGradient,
+  usageChartStep,
+} from './scene-usage';
 import './scene-usage-detail.css';
 
 export interface SceneUsageDetailProps {
@@ -32,19 +38,8 @@ export interface SceneUsageDetailProps {
   rooms:readonly Room[];
   onClose:()=>void;
   onSelectPeriod:(period:UsageDetailPeriod)=>void;
-  onStepPeriod:(delta:-1|1)=>void;
   onPickAnchor:(anchorDate:string)=>void;
   onRetry:()=>void;
-}
-
-function chartStep(values:(number|null)[]) {
-  const peak=Math.max(.04,...values.map(v=>v??0));
-  const scale=10**Math.floor(Math.log10(peak/4));
-  return ([1,2,2.5,4,5,6,8,10].find(n=>n*scale*4>=peak)??10)*scale;
-}
-
-function gradient(top:string,bottom:string) {
-  return {type:'linear',x:0,y:0,x2:0,y2:1,colorStops:[{offset:0,color:top},{offset:1,color:bottom}]};
 }
 
 function defaultRangeLabel(period:UsageDetailPeriod,anchorDate?:string) {
@@ -67,8 +62,6 @@ export class SceneUsageDetailView {
   private page:HTMLElement;
   private titleEl=element('h2','');
   private periodTabs:ReturnType<typeof segmentedTabs<UsageDetailPeriod>>;
-  private prevBtn:HTMLButtonElement;
-  private nextBtn:HTMLButtonElement;
   private rangeBtn:HTMLButtonElement;
   private rangeText=element('span','usage-detail-range-text');
   private avgLabelEl=element('div','usage-detail-stat-label');
@@ -99,14 +92,9 @@ export class SceneUsageDetailView {
       element('span','usage-detail-header-spacer'),
     );
 
-    this.prevBtn=button('','usage-detail-step usage-detail-prev',()=>this.props.onStepPeriod(-1),'chevron');
-    this.prevBtn.setAttribute('aria-label','上一周期');
     this.rangeBtn=button('','usage-detail-range-btn',()=>this.openDatePicker());
     this.rangeBtn.setAttribute('aria-haspopup','dialog');
     this.rangeBtn.append(this.rangeText,icon('chevron','usage-detail-range-caret'));
-    this.nextBtn=button('','usage-detail-step usage-detail-next',()=>this.props.onStepPeriod(1),'chevron');
-    this.nextBtn.setAttribute('aria-label','下一周期');
-    const dateNav=element('div','usage-detail-date-nav',this.prevBtn,this.rangeBtn,this.nextBtn);
 
     this.periodTabs=segmentedTabs<UsageDetailPeriod>(
       [['week','周'],['month','月']],
@@ -119,7 +107,7 @@ export class SceneUsageDetailView {
         select:(next)=>{if(next!==this.props.period)this.props.onSelectPeriod(next);},
       },
     );
-    const toolbar=element('div','usage-detail-toolbar',dateNav,this.periodTabs.root);
+    const toolbar=element('div','usage-detail-toolbar',this.rangeBtn,this.periodTabs.root);
 
     const metrics=element(
       'div',
@@ -231,8 +219,6 @@ export class SceneUsageDetailView {
     this.rangeText.textContent=rangeLabel;
     this.rangeBtn.disabled=loading;
     this.rangeBtn.setAttribute('aria-label',`${period==='month'?'选择月份':'选择日期'}，当前 ${rangeLabel}`);
-    this.prevBtn.disabled=loading || (report?!report.hasPrevious:false);
-    this.nextBtn.disabled=loading || (report?!report.hasNext:true);
 
     this.avgLabelEl.textContent=`日均${metricWord}`;
     this.totalLabelEl.textContent=`${metricWord}总量`;
@@ -376,41 +362,13 @@ export class SceneUsageDetailView {
     const isWater=report.kind==='water';
     const todayIso=dateKey(new Date());
     const {dates,values,average,period}=report;
-    const step=chartStep(values);
+    const step=usageChartStep(values);
+    const rightGutter=usageAxisRightGutter(step,11);
     const labels=dates.map((iso,i)=>{
       if(period==='month')return String(Number(iso.slice(8,10)));
       return iso===todayIso && i===dates.length-1 ? '今天' : iso.slice(5).replace('-','/');
     });
-    const avgColor=isWater ? (token('usage-detail-water-avg') || '#099e7c') : (token('usage-detail-avg') || '#dd742d');
-    const avgLabel=average==null ? '' : formatUsageAmount(average);
-    const maxTickChars=Math.max(
-      1,
-      ...[0,step,2*step,3*step,4*step].map(v=>String(Number(v.toFixed(3))).length),
-    );
-    const yLabelWidth=Math.ceil(maxTickChars*7+2);
-    const pillWidth=average==null ? 0 : Math.ceil(avgLabel.length*6.8+14);
-    const rightGutter=Math.max(yLabelWidth+10,pillWidth+6);
-
-    const markLine=average==null ? undefined : {
-      silent:true,
-      z:10,
-      symbol:'none',
-      precision:6,
-      lineStyle:{color:avgColor,width:1.25,type:'dashed'},
-      label:{
-        position:'end',
-        distance:6,
-        verticalAlign:'middle',
-        formatter:avgLabel,
-        color:'#fff',
-        backgroundColor:avgColor,
-        padding:[3,7],
-        fontSize:11,
-        fontWeight:600,
-        borderRadius:5,
-      },
-      data:[{yAxis:average}],
-    };
+    const markLine=usageAverageMarkLine(average,token('usage-detail-average') || '#19bd93',11);
     const blueTop=token('usage-detail-blue') || '#488bfa';
     const blueBottom=token('usage-detail-sky') || '#3fb6fa';
     const waterColor=token('usage-detail-water') || '#17b4d7';
@@ -431,7 +389,7 @@ export class SceneUsageDetailView {
           data:values,
           lineStyle:{color:waterColor,width:2},
           itemStyle:{color:surface,borderColor:waterColor,borderWidth:2},
-          areaStyle:{color:gradient(waterArea,'#31c8e808'),opacity:1},
+          areaStyle:{color:usageChartGradient(waterArea,'#31c8e808'),opacity:1},
         }]
       : [{
           type:'bar',
@@ -441,7 +399,7 @@ export class SceneUsageDetailView {
           data:values.map(v=>({
             value:v,
             itemStyle:{
-              color:gradient(blueTop,blueBottom),
+              color:usageChartGradient(blueTop,blueBottom),
               borderRadius:[4,4,0,0],
             },
           })),
