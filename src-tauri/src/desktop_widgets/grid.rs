@@ -468,6 +468,7 @@ mod tests {
             fingerprint: "fixture".into(),
             geometry: g,
             layouts: Default::default(),
+            camera_fit: None,
         }
     }
     fn put(l: &mut Layout, id: &str, scope: &str, home: &str, g: Geometry) {

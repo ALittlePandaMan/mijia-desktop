@@ -223,9 +223,9 @@ fn discovery_timeout(network: &CameraNetworkEvidence, sent: bool) -> AppError {
 
 // Hold a short window on the existing worker so interleaved frames do not
 // discard one another. In-order frames leave immediately.
-const REORDER_FRAMES: usize = 4;
+const REORDER_FRAMES: usize = 12;
 const REORDER_BYTES: usize = 2 * MAX_FRAME;
-const REORDER_WAIT: Duration = Duration::from_millis(120);
+const REORDER_WAIT: Duration = Duration::from_millis(200);
 const MAX_FRAME_DISTANCE: u32 = REORDER_FRAMES as u32;
 
 #[derive(Default)]
@@ -1455,17 +1455,45 @@ mod tests {
     fn bounds_pending_frames_and_waits_for_a_hole_even_without_more_datagrams() {
         let mut assembly = Assembly::default();
         let now = Instant::now();
-        for frame in 1..=12 {
+        let total = REORDER_FRAMES as u32 + 8;
+        for frame in 1..=total {
             assembly.insert(&fragment(frame, frame as u16 * 2, 2, 0, false, &[0xaa; 90]), now);
             assert!(assembly.ready(now).is_none());
             assert!(assembly.pending.len() <= REORDER_FRAMES);
             assert!(assembly.bytes <= REORDER_BYTES);
         }
-        assembly.insert(&fragment(13, 26, 1, 0x20, true, &[0xcc; 41]), now);
+        let complete_seq = (total + 1) as u16 * 2;
+        assembly.insert(&fragment(total + 1, complete_seq, 1, 0x20, true, &[0xcc; 41]), now);
         assert!(assembly.ready(now).is_none());
-        assert_eq!(assembly.ready(now + REORDER_WAIT).unwrap(), (26, vec![0xcc; 41]));
+        assert_eq!(assembly.ready(now + REORDER_WAIT).unwrap(), (complete_seq, vec![0xcc; 41]));
         assert!(assembly.discontinuity);
-        assert_eq!(assembly.discarded, 12);
+        assert_eq!(assembly.discarded, u64::from(total));
+        assert!(assembly.pending.is_empty());
+    }
+
+    #[test]
+    fn interleaved_audio_frames_do_not_evict_inflight_video_frame() {
+        let mut assembly = Assembly::default();
+        let now = Instant::now();
+        assembly.insert(&fragment(1, 10, 3, 0, false, &[0x11; 20]), now);
+        assembly.insert(&fragment(1, 11, 3, 1, false, &[0x22; 20]), now);
+        for offset in 0..8u32 {
+            let frame = 2 + offset;
+            let seq = 13 + offset as u16;
+            assembly.insert(&fragment(frame, seq, 1, 0x20, true, &[0x44; 41]), now + Duration::from_millis(10));
+            assert!(assembly.ready(now + Duration::from_millis(10)).is_none());
+        }
+        assembly.insert(&fragment(1, 12, 3, 0x20, true, &[0x33; 32]), now + Duration::from_millis(20));
+        let (ack, video) = assembly.ready(now + Duration::from_millis(20)).unwrap();
+        assert_eq!(ack, 12);
+        assert_eq!(&video[..32], &[0x33; 32]);
+        for offset in 0..8u16 {
+            let (ack, audio) = assembly.ready(now + Duration::from_millis(20)).unwrap();
+            assert_eq!(ack, 13 + offset);
+            assert_eq!(audio, vec![0x44; 41]);
+        }
+        assert!(!assembly.discontinuity);
+        assert_eq!(assembly.discarded, 0);
         assert!(assembly.pending.is_empty());
     }
 

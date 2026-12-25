@@ -86,31 +86,47 @@ fn prefer_tutk_lan<T>(
     Err(error)
 }
 
-// An authenticated directory plus an exact UID/SID punch reply identifies
-// generation 18. It does not authorize DaFang's private start commands.
+// An authenticated discovery or punch reply identifies generation 18 before
+// any handshake. It does not authorize DaFang's private start commands.
 // Only an already prepared, owned, awake HLS request can be used here.
 pub(super) fn ipc009_cloud_fallback(model: &str, firmware: Option<&str>, error: &AppError) -> bool {
+    use crate::error::CameraTransportPhase::{Discovery, Punch};
     model == "chuangmi.camera.ipc009" && firmware == Some("4.0.9_0409")
         && error.kind == "videoProtocolUnsupported"
         && error.camera_diagnostic.as_ref().is_some_and(|d| d.protocol_id == Some(1)
-            && matches!(d.stage,CameraStage::Transport)
-            && d.network.as_ref().is_some_and(|n| n.route == "punch"
-                && matches!(n.phase,crate::error::CameraTransportPhase::Punch)
-                && n.observed_version == Some(18) && n.unrecognized_replies == 0))
+            && matches!(d.stage, CameraStage::Transport)
+            && d.network.as_ref().is_some_and(|n| matches!((n.route, n.phase), ("lan", Discovery) | ("punch", Punch))
+                && n.observed_version == Some(18) && n.unidentified_headers == 0))
 }
 
 #[test]
 fn ipc009_only_falls_back_before_any_handshake_on_the_observed_firmware() {
-    let mut net=CameraNetworkEvidence::tutk();
-    net.route="punch";
-    net.observed_version=Some(18);
-    net.phase=crate::error::CameraTransportPhase::Punch;
-    let gate=|fw,kind,net| ipc009_cloud_fallback("chuangmi.camera.ipc009",Some(fw),&tutk_failure(err(kind,""),net));
-    assert!(gate("4.0.9_0409","videoProtocolUnsupported",net.clone()));
-    assert!(!gate("4.0.9_0408","videoProtocolUnsupported",net.clone()));
-    assert!(!gate("4.0.9_0409","videoAuthRejected",net.clone()));
-    net.route="relay";
-    assert!(!gate("4.0.9_0409","videoProtocolUnsupported",net));
+    use crate::error::CameraTransportPhase::{Discovery, Handshake, Punch};
+    let mut punch = CameraNetworkEvidence::tutk();
+    punch.route = "punch";
+    punch.observed_version = Some(18);
+    punch.phase = Punch;
+    let mut lan = CameraNetworkEvidence::tutk();
+    lan.route = "lan";
+    lan.observed_version = Some(18);
+    lan.phase = Discovery;
+    let gate = |fw, kind, net| ipc009_cloud_fallback("chuangmi.camera.ipc009", Some(fw), &tutk_failure(err(kind, ""), net));
+    assert!(gate("4.0.9_0409", "videoProtocolUnsupported", punch.clone()));
+    assert!(gate("4.0.9_0409", "videoProtocolUnsupported", lan.clone()));
+    let mut punch_with_tutk_replies = punch.clone();
+    punch_with_tutk_replies.unrecognized_replies = 9;
+    punch_with_tutk_replies.tutk_headers = 9;
+    assert!(gate("4.0.9_0409", "videoProtocolUnsupported", punch_with_tutk_replies));
+    let mut punch_with_unknown_headers = punch.clone();
+    punch_with_unknown_headers.unidentified_headers = 1;
+    assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", punch_with_unknown_headers));
+    assert!(!gate("4.0.9_0408", "videoProtocolUnsupported", punch.clone()));
+    assert!(!gate("4.0.9_0409", "videoAuthRejected", punch.clone()));
+    let mut handshake = lan.clone();
+    handshake.phase = Handshake;
+    assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", handshake));
+    punch.route = "relay";
+    assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", punch));
 }
 
 pub(super) fn can_try_alternate(error: &AppError) -> bool {

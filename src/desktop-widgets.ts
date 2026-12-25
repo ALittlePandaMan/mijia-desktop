@@ -1,9 +1,10 @@
 import {invoke} from '@tauri-apps/api/core';
 import type {Device,HomeCardEntry,HomeCardStatus,HomeCardIntent,HomeCardResult,DeviceContext,AppError} from './types';
 export type DesktopGridPreset='6x4'|'8x6';
+export type CameraFit='cover'|'contain';
 export interface WidgetGeometry{size?:import('./card-size').CardSize;monitor:string;x:number;y:number;width:number;grid?:{preset:DesktopGridPreset;column:number;halfRow:number;step:number}}
 export interface PeripheralWidget{artwork?:import('./plugin-extensions').AssetRef|null;id:string;pluginId:string;modelId:string;name:string;connection:'reading'|'connected'|'disconnected';hasBattery:boolean;battery?:number|null}
-export interface WidgetView{id:string;homeId:string;revision:number;device:Device|null;peripheral?:PeripheralWidget;card:HomeCardEntry|null;status:HomeCardStatus|null;presentation?:import('./types').HomeCardPresentation|null;presentationStale?:boolean;groupIntent?:import('./types').SwitchGroupResult|null;controlIntent?:import('./types').CardControlResult|null;pending:HomeCardIntent|null;origin?:string|null;error:AppError|null;geometry:WidgetGeometry}
+export interface WidgetView{id:string;homeId:string;revision:number;device:Device|null;peripheral?:PeripheralWidget;card:HomeCardEntry|null;status:HomeCardStatus|null;presentation?:import('./types').HomeCardPresentation|null;presentationStale?:boolean;groupIntent?:import('./types').SwitchGroupResult|null;controlIntent?:import('./types').CardControlResult|null;pending:HomeCardIntent|null;origin?:string|null;error:AppError|null;geometry:WidgetGeometry;cameraFit?:CameraFit}
 export interface HostViewport{clip?:{x:number;y:number;width:number;height:number};monitor:string;width:number;height:number;scale:number}
 export interface WidgetGesture{sequence:number;kind:'move'}
 export interface HostCard{baseWidth?:number;preview?:boolean;gesture?:WidgetGesture|null;contentScale?:number;view:WidgetView;x:number;y:number;width:number;height:number;z:number;interactive:boolean}
@@ -30,6 +31,7 @@ export const desktopWidgets={
  snapshot:()=>invoke<HostFrame>('desktop_widget_snapshot'),
  viewport:(cssWidth:number,reducedMotion:boolean,revision:number)=>invoke<HostViewport>('desktop_widget_viewport',{cssWidth,reducedMotion,revision}),
  resize:(widgetId:string,size:import('./card-size').CardSize)=>invoke<WidgetGeometry>('desktop_widget_geometry',{widgetId,size}),
+ cameraFit:(widgetId:string,cameraFit:CameraFit)=>invoke<WidgetGeometry>('desktop_widget_geometry',{widgetId,cameraFit}),
  largeAvailable:(widgetId:string)=>invoke<boolean>('desktop_widget_large_available',{widgetId}),
  menu:(rect:{x:number;y:number;width:number;height:number}|null)=>invoke<void>('desktop_widget_menu',{rect}),
  control:(intent:HomeCardIntent,confirm=false,context?:DeviceContext,widgetId?:string)=>{

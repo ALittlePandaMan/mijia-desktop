@@ -7,6 +7,13 @@ import {readingText} from './layout/readings';
 const sources=import.meta.glob<string>(['./**/*.{ts,css}','!./**/*.test.ts'],{eager:true,query:'?raw',import:'default'});
 
 describe('shared device components',()=>{
+  it('bundles adjustment surface styles with shared card controls for desktop widgets',()=>{
+    const adjustmentSurfacesSource=sources['./controls/adjustment-surfaces.ts']??'';
+    const cardControlsSource=sources['./cards/card-controls.ts']??'';
+    expect(adjustmentSurfacesSource).toMatch(/import\s+['"]\.\/adjustment-surfaces\.css['"]/);
+    expect(cardControlsSource).toMatch(/from\s+['"]\.\.\/controls\/adjustment-surfaces['"]/);
+  });
+
   it('keeps a local draft during a gesture and paints only the latest pending update',()=>{
     const values:number[]=[];
     const state=deferDuringGesture<number>(value=>values.push(value));

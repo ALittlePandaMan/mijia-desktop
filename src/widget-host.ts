@@ -92,6 +92,8 @@ class LiveCard {
  }
  get gesturing(){return this.kind!==undefined||this.preview;}
  get geometry(){return this.view?.geometry;}
+ get isCameraCard(){return !!this.view?.device&&monitorEligible(this.view.device);}
+ get cameraFit():'cover'|'contain'{return this.view?.cameraFit==='contain'?'contain':'cover';}
  readbackFailure(event:UiReadbackFailure){const view=this.view;if(view?.homeId!==event.homeId||!view.device||!event.dids.includes(view.device.did))return;for(const field of event.fields){this.templateControls.rejectNative(field.id,field.sequence);this.switchGroup.rejectNative(field.id,field.sequence);if(`${view.card?.binding.siid}:${view.card?.binding.piid}`===field.id)this.operations.rejectNative(view.device.did,field.sequence);}}
  submission(event:UiSubmission):void{const view=this.view;if(!view?.device||view.homeId!==event.homeId||!event.dids.includes(view.device.did))return;this.templateControls.reflect(event.controlIds,event.value,event.sequence,event);if(view.card?.group)this.switchGroup.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);else if(view.card?.binding.siid===event.siid&&view.card.binding.piid===event.piid)this.operations.reflect(view.device.did,event.value===true||event.value===1?'on':'off',cardReportedIntent(view.card),event.sequence);}
  private preview=false;
@@ -271,6 +273,7 @@ class LiveCard {
    card.append(this.camera.root);
   }
   this.camera.setDevice(device);
+  this.camera.setFit(view.cameraFit==='contain'?'contain':'cover');
   this.camera.setEnabled(this.interactive&&!this.gesturing&&!view.error);
   this.camera.setSuspended(!this.shown);
  }
@@ -394,8 +397,17 @@ function openWidgetMenu(placement:HTMLElement,x:number,y:number){
   const active=menu;if(!active)return;const enabled=[...active.querySelectorAll<HTMLButtonElement>('button')].filter(b=>!b.disabled);enabled.forEach(b=>b.disabled=true);
   void desktopWidgets.resize(id,size).then(()=>{if(menu===active)closeMenu();}).catch(error=>{if(menu!==active)return;report(error);active.querySelector('[role=alert]')?.remove();const message=element('small','settings-error',(error as {message?:string})?.message??'卡片尺寸未能保存');message.setAttribute('role','alert');active.append(message);enabled.forEach(b=>b.disabled=false);placeMenu(x,y);});
  },size=>widgetSizeAvailable(frame,size,[...cards.values()].filter(c=>c!==live).flatMap(c=>c.geometry?[c.geometry]:[])));
+ const fitItem=cardSize(frame.size)==='large'&&live.isCameraCard
+  ?(()=>{
+    const nextFit=live.cameraFit==='contain'?'cover':'contain';
+    const item=button(nextFit==='contain'?'完整显示画面':'填充卡片画面','account-menu-item widget-unpin-menu-item',()=>{
+     closeMenu();void desktopWidgets.cameraFit(id,nextFit).catch(report);
+    });
+    item.setAttribute('role','menuitem');
+    return item;
+   })():undefined;
  const remove=button('取消固定','account-menu-item widget-unpin-menu-item',()=>{closeMenu();void desktopWidgets.unpin(id).catch(report);});remove.setAttribute('role','menuitem');
- menu=element('div','widget-menu device-context-menu',choices,remove);menu.setAttribute('role','menu');menu.setAttribute('aria-label','设备选项');
+ menu=element('div','widget-menu device-context-menu',choices,...(fitItem?[fitItem]:[]),remove);menu.setAttribute('role','menu');menu.setAttribute('aria-label','设备选项');
  menu.addEventListener('pointerdown',e=>e.stopPropagation());menu.addEventListener('click',e=>e.stopPropagation());cardMenuKeys(menu,closeMenu);root.append(menu);placeMenu(x,y);menu.querySelector<HTMLButtonElement>('button:not(:disabled):not([hidden])')?.focus({preventScroll:true});
  const active=menu;
  if(cardSize(frame.size)!=='large')void desktopWidgets.largeAvailable(id).then(available=>{

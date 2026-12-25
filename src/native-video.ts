@@ -199,7 +199,14 @@ export function nativeVideoPlayer(video:HTMLVideoElement,error:(kind:PlaybackFai
    }
    if(!current())return;
    if(wantsPlayback)await playCurrent(next);else next.pause();
-  }catch(reason){if(current())fail(decoderRuntimeMissing(reason)?'runtime':'start');}
+  }catch(reason){
+   if(current()){
+    const raw=(reason as {kind?:string}|null)?.kind;
+    const failure=decoderRuntimeMissing(reason)?'runtime':'start';
+    const stage=failure==='runtime'?'runtime':raw==='staleContext'?'staleContext':raw==='decodeUnsupported'?'unsupported':'start';
+    fail(failure,stage);
+   }
+  }
  };
  const softwareFailure=(kind:string)=>{
   if(live&&mode==='software'&&!presented&&kind==='decodeFailed'&&!preference.startupRetryUsed){

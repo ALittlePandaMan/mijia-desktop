@@ -40,6 +40,7 @@ export class CameraLensPlayer {
  private statusVisible=true;
  private disposed=false;
  private hasFrame=false;
+ private unpresentedReattaches=0;
  private warned=false;
  private stats:CameraLensFrameStats={count:0,width:0,height:0};
 
@@ -110,7 +111,7 @@ export class CameraLensPlayer {
   const changed=this.playback.changed;
   this.playback=new PlaybackTrace();this.playback.changed=changed;
   if(this.disposed)return;
-  this.clearDecoder();this.revision=-1;this.hasFrame=false;this.warned=false;
+  this.clearDecoder();this.revision=-1;this.hasFrame=false;this.unpresentedReattaches=0;this.warned=false;
   this.lastRecordingPoint={};
   this.stats={count:0,width:0,height:0};
   this.viewport.dataset.decodedFrames='0';delete this.viewport.dataset.videoWidth;delete this.viewport.dataset.videoHeight;
@@ -154,6 +155,7 @@ export class CameraLensPlayer {
  }
  private attach():void {
   if(!nativeVideoSupported()){this.fail(playbackIssue('unsupported'));return;}
+  if(!this.hasFrame&&++this.unpresentedReattaches>=2)this.recovery.preference.software=true;
   const epoch=this.epoch;
   try {
    const player=nativeVideoPlayer(this.video,kind=>{if(epoch===this.epoch&&!this.disposed)this.fail(playbackIssue(kind));},true,waiting=>{
@@ -175,7 +177,7 @@ export class CameraLensPlayer {
    this.request=undefined;
    if(epoch!==this.epoch||this.disposed||this.presentationHidden)return;
    if(this.player?.canPresent===false||metadata.width<=0||metadata.height<=0||metadata.presentedFrames<=0){this.watchFrame(epoch);return;}
-   this.hasFrame=true;this.warned=false;
+   this.hasFrame=true;this.unpresentedReattaches=0;this.warned=false;
    this.lastRecordingPoint=this.clock.at(mediaView(this.video).currentTime);
    this.stats={count:this.stats.count+1,width:mediaView(this.video).videoWidth,height:mediaView(this.video).videoHeight};
    this.viewport.dataset.decodedFrames=String(this.stats.count);

@@ -96,6 +96,8 @@ pub struct View {
     pub origin: Option<String>,
     pub error: Option<AppError>,
     pub geometry: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_fit: Option<crate::widget_layout::CameraFit>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -722,6 +724,7 @@ impl Widgets {
                 origin: None,
                 error: None,
                 geometry: pin.geometry.clone(),
+                camera_fit: pin.camera_fit,
             });
         self.schedule_refresh(&pin.scope, pin.refresh_group());
         Ok(())
@@ -776,6 +779,7 @@ impl Widgets {
             fingerprint,
             name,
             geometry: Geometry::default(),
+            camera_fit: None,
         };
         self.ensure_grid()?;
         let screens: Vec<_> = {
@@ -1082,6 +1086,7 @@ impl Widgets {
                 origin: None,
                 error: None,
                 geometry: pin.geometry.clone(),
+                camera_fit: pin.camera_fit,
             });
             view.revision = self.next();
             match &result {
@@ -1483,12 +1488,39 @@ pub async fn desktop_widget_geometry(
     widget_id: Option<String>,
     geometry: Option<Geometry>,
     size: Option<crate::preferences::CardSize>,
+    camera_fit: Option<crate::widget_layout::CameraFit>,
 ) -> Result<Geometry> {
     let w = app.state::<Arc<Widgets>>();
     let pin = w.pin_for_window(&window, widget_id.as_deref())?;
     w.check_scope(&pin.scope).await?;
     if w.gestures.lock().unwrap().contains_key(&pin.id) {
         return Err(AppError::new("busy", "请先结束拖动。", true));
+    }
+    if let Some(fit) = camera_fit {
+        let normalized = match fit {
+            crate::widget_layout::CameraFit::Cover => None,
+            crate::widget_layout::CameraFit::Contain => Some(fit),
+        };
+        let mut store = w.store.lock().unwrap();
+        if store.layout.pins.get(&pin.id).is_some_and(|p| p.camera_fit != normalized) {
+            let mut next = store.layout.clone();
+            if let Some(entry) = next.pins.get_mut(&pin.id) {
+                entry.camera_fit = normalized;
+            }
+            store.save(next)?;
+        }
+        if let Some(view) = w.views.lock().unwrap().get_mut(&pin.id) {
+            if view.camera_fit != normalized {
+                view.camera_fit = normalized;
+                view.revision = w.next();
+            }
+        }
+        if geometry.is_none() && size.is_none() {
+            let actual = store.layout.pins[&pin.id].geometry.clone();
+            drop(store);
+            w.schedule_hosts();
+            return Ok(actual);
+        }
     }
     let mut geometry = geometry.unwrap_or_else(|| pin.geometry.clone());
     if let Some(size) = size {

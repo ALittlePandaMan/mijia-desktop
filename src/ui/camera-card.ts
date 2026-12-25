@@ -40,6 +40,7 @@ export interface CameraPreviewView {
  signal:AbortSignal;
  surface:HTMLElement;
  lensId?:number;
+ fit?:()=>'cover'|'contain';
  frame:(canListen:boolean,qualityChanged?:boolean)=>void;
  manualRetry?:boolean;
  userInitiated?:boolean;
@@ -93,6 +94,7 @@ export class CameraCard {
  private fullscreen=control('全屏',cameraOutlineIcon('fullscreen'),()=>{void this.expand();});
  private tools=element('div','camera-card-tools',this.sound,this.pause,this.fullscreen);
  private state:State='idle';
+ private fit:'cover'|'contain'='cover';
  private controller?:AbortController;
  private session?:CameraPreview;
  private cleanup?:Promise<void>;
@@ -171,6 +173,12 @@ export class CameraCard {
   }else{this.resumeVisible();this.update();}
  }
 
+ setFit(fit:'cover'|'contain'):void{
+  if(this.fit===fit)return;
+  this.fit=fit;
+  this.root.dataset.cameraFit=fit;
+ }
+
  setHovered(hovered:boolean):void{
   if(this.root.hasAttribute('data-hover')===hovered)return;
   this.root.toggleAttribute('data-hover',hovered);
@@ -218,7 +226,7 @@ export class CameraCard {
    await this.cleanup;
    if(!current())return;
    this.opening=this.options.driver({
-    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,manualRetry,userInitiated,
+    signal:controller.signal,surface:this.surface,lensId:this.options.lens?.id,fit:()=>this.fit,manualRetry,userInitiated,
     frame:(canListen,qualityChanged)=>{
      if(!current())return;
      if(this.state==='playing'){if(qualityChanged)this.updateQuality();return;}

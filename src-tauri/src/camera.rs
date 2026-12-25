@@ -877,6 +877,8 @@ struct LensStream {
     revision: u64,
     unavailable_since: Option<Instant>,
     codec_unsupported: bool,
+    has_supported_video: bool,
+    unsupported_video_packets: u32,
     bad_preview_frames: u8,
     quality: Option<u8>,
     quality_keyframes: u8,
@@ -892,6 +894,8 @@ impl LensStream {
             revision: 0,
             unavailable_since: None,
             codec_unsupported: false,
+            has_supported_video: false,
+            unsupported_video_packets: 0,
             bad_preview_frames: 0,
             quality: None,
             quality_keyframes: 0,
@@ -931,11 +935,42 @@ impl LensStream {
         self.quality_keyframes = 0;
         true
     }
+    fn observe_unsupported_video(&mut self, playback: bool) -> bool {
+        if playback {
+            return true;
+        }
+        // Ignore isolated auxiliary or thumbnail packets once valid H.264/HEVC is flowing,
+        // and require a small burst before failing startup on a genuinely unsupported stream.
+        if self.has_supported_video {
+            return false;
+        }
+        self.unsupported_video_packets = self.unsupported_video_packets.saturating_add(1);
+        self.unsupported_video_packets >= 5
+    }
+    fn note_transport_discontinuity(&mut self) {
+        self.needs_keyframe = true;
+    }
+    fn prepare_preview_keyframe(&mut self) -> bool {
+        let recovery = self.needs_keyframe;
+        if recovery {
+            if self.revision_pending {
+                self.revision = self.revision.wrapping_add(1);
+                self.mux = ts::Mux::default();
+            } else {
+                self.mux.resync_after_gap();
+            }
+            self.needs_keyframe = false;
+            self.revision_pending = false;
+        }
+        recovery
+    }
     fn received_frame(&mut self, now: Instant) {
         self.bad_preview_frames = 0;
         self.last_frame = now;
         self.unavailable_since = None;
         self.codec_unsupported = false;
+        self.has_supported_video = true;
+        self.unsupported_video_packets = 0;
     }
 }
 #[test]
@@ -1685,8 +1720,7 @@ impl Sessions {
                         };
                         if connection.take_media_discontinuity() && !controls.playback_active() {
                             for stream in streams.values_mut() {
-                                stream.needs_keyframe = true;
-                                stream.revision_pending = true;
+                                stream.note_transport_discontinuity();
                             }
                         }
                         connection.observe_codec(codec);
@@ -1709,10 +1743,13 @@ impl Sessions {
                             seen_mapped_lens = true;
                         }
                         if unsupported {
+                            let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
+                            if !stream.observe_unsupported_video(controls.playback_active()) {
+                                continue;
+                            }
                             if !dual || controls.playback_active() {
                                 return Err(video_codec_unsupported());
                             }
-                            let stream = streams.entry(lens_id).or_insert_with(LensStream::new);
                             if !stream.codec_unsupported {
                                 stream.codec_unsupported = true;
                                 stream.mark_unavailable(Instant::now());
@@ -1759,15 +1796,7 @@ impl Sessions {
                             continue;
                         }
                         if keyframe { stream.quality_keyframes = (stream.quality_keyframes + 1).min(2); }
-                        let recovery = stream.needs_keyframe;
-                        if recovery {
-                            if stream.revision_pending {
-                                stream.revision = stream.revision.wrapping_add(1);
-                            }
-                            stream.mux = ts::Mux::default();
-                            stream.needs_keyframe = false;
-                            stream.revision_pending = false;
-                        }
+                        let recovery = stream.prepare_preview_keyframe();
                         stream.mux.set_playback(controls.playback_active());
                         let parameters;
                         let video = if recovery || keyframe {
@@ -2327,6 +2356,38 @@ mod tests {
         assert!(!video_codec_unsupported().retryable);
         stream.received_frame(now);
         assert!(!stream.codec_unsupported);
+    }
+
+    #[test]
+    fn live_discontinuity_resyncs_on_keyframe_without_bumping_revision() {
+        let mut stream = LensStream::new();
+        assert!(stream.prepare_preview_keyframe());
+        assert_eq!(stream.revision, 0);
+        stream.received_frame(Instant::now());
+        stream.note_transport_discontinuity();
+        assert!(stream.needs_keyframe && !stream.revision_pending);
+        assert!(stream.prepare_preview_keyframe());
+        assert_eq!(stream.revision, 0);
+        // Format or unavailability changes still bump the decoder revision.
+        assert!(stream.mark_unavailable(Instant::now()));
+        assert!(stream.prepare_preview_keyframe());
+        assert_eq!(stream.revision, 1);
+    }
+
+    #[test]
+    fn isolated_unrecognized_video_packets_do_not_abort_supported_stream() {
+        let mut startup = LensStream::new();
+        for _ in 0..4 {
+            assert!(!startup.observe_unsupported_video(false));
+        }
+        assert!(startup.observe_unsupported_video(false));
+        let mut active = LensStream::new();
+        assert!(!active.observe_unsupported_video(false));
+        active.received_frame(Instant::now());
+        for _ in 0..10 {
+            assert!(!active.observe_unsupported_video(false));
+        }
+        assert!(active.observe_unsupported_video(true));
     }
 
     #[test]

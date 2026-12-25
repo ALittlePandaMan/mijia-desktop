@@ -182,6 +182,14 @@ impl Geometry {
         result
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CameraFit {
+    #[default]
+    Cover,
+    Contain,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pin {
@@ -194,6 +202,8 @@ pub struct Pin {
     pub fingerprint: String,
     pub name: String,
     pub geometry: Geometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_fit: Option<CameraFit>,
 }
 pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
 
@@ -445,7 +455,21 @@ mod tests {
             fingerprint: "route".into(),
             name: "灯".into(),
             geometry: Geometry::default(),
+            camera_fit: None,
         }
+    }
+    #[test]
+    fn pin_camera_fit_is_optional_and_backward_compatible() {
+        let mut p = pin("a", "h", "cam");
+        let legacy = serde_json::to_value(&p).unwrap();
+        assert!(legacy.get("cameraFit").is_none());
+        let restored: Pin = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.camera_fit, None);
+        p.camera_fit = Some(CameraFit::Contain);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["cameraFit"], "contain");
+        let restored: Pin = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.camera_fit, Some(CameraFit::Contain));
     }
     #[test]
     fn persistence_is_scoped_and_idempotent() {

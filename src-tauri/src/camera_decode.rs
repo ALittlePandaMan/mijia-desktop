@@ -251,6 +251,45 @@ async fn check_shared_buffers(window:&tauri::WebviewWindow)->Result<()>{
 #[cfg(not(windows))]
 async fn check_shared_buffers(_window:&tauri::WebviewWindow)->Result<()>{Err(error("decodeUnsupported"))}
 
+fn normalize_decoder_dir(path: std::path::PathBuf) -> std::path::PathBuf {
+ #[cfg(windows)]
+ {
+  if let Some(raw) = path.to_str() {
+   if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+    let bytes = stripped.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' && stripped.encode_utf16().count() < 240 {
+     return std::path::PathBuf::from(stripped);
+    }
+   }
+  }
+ }
+ path
+}
+
+fn resolve_decoder_dir(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+ let mut candidates = Vec::new();
+ if let Ok(dir) = app.path().resource_dir() {
+  candidates.push(normalize_decoder_dir(dir.join("media-decoder")));
+ }
+ if let Ok(exe) = std::env::current_exe() {
+  if let Some(parent) = exe.parent() {
+   let fallback = normalize_decoder_dir(parent.join("media-decoder"));
+   if !candidates.contains(&fallback) {
+    candidates.push(fallback);
+   }
+  }
+ }
+ for directory in &candidates {
+  let executable = directory.join("mijia-media-decoder.exe");
+  if executable.is_file() {
+   return Ok((directory.clone(), executable));
+  }
+ }
+ let directory = candidates.into_iter().next().ok_or_else(|| error("decodeMissing"))?;
+ let executable = directory.join("mijia-media-decoder.exe");
+ Ok((directory, executable))
+}
+
 #[tauri::command]
 pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Context,format:String,size:u32,offset:f64,width:Option<u32>,height:Option<u32>,preserve_source:Option<bool>,low_power:Option<bool>,replay:Option<bool>)->Result<()>{
  let transport=format=="mpegts";
@@ -265,8 +304,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let (validated,preview_limit)=identity(window.app_handle(),window.label(),&context).await?;
  check_shared_buffers(&window).await?;
  if identity(window.app_handle(),window.label(),&context).await?!=(validated,preview_limit){return Err(AppError::stale());}
- let directory=window.app_handle().path().resource_dir().map_err(|_|error("decodeMissing"))?.join("media-decoder");
- let executable=directory.join("mijia-media-decoder.exe");
+ let (directory,executable)=resolve_decoder_dir(window.app_handle())?;
  let worker_mode=if low_power{"mpegts-low-power"}else if preserve_source{"mpegts-source"}else if transport{"mpegts-dynamic"}else{"mp4"};
  let mut command=Command::new(&executable);command.current_dir(&directory).args([worker_mode,&viewport.width.clamp(160,1920).to_string(),&offset.to_string(),&size.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
  #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
@@ -451,6 +489,20 @@ mod tests {
   assert!(parse_header(&header).is_none());
   assert!(Viewport::checked(3840,3840).is_err());
   assert!(Viewport::checked(2160,3840).is_ok());
+ }
+
+ #[cfg(windows)]
+ #[test]
+ fn strips_short_verbatim_drive_prefix_for_windows_decoder_dir() {
+  use std::path::PathBuf;
+  assert_eq!(
+   normalize_decoder_dir(PathBuf::from(r"\\?\C:\Program Files\米家Desktop\media-decoder")),
+   PathBuf::from(r"C:\Program Files\米家Desktop\media-decoder")
+  );
+  let unc = PathBuf::from(r"\\?\UNC\server\share\media-decoder");
+  assert_eq!(normalize_decoder_dir(unc.clone()), unc);
+  let long = PathBuf::from(format!(r"\\?\C:\{}\media-decoder", "a".repeat(250)));
+  assert_eq!(normalize_decoder_dir(long.clone()), long);
  }
 }
 

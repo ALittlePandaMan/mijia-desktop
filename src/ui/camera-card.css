@@ -19,6 +19,8 @@
 .camera-card-video>.camera-card-source {opacity:0}
 .camera-card-video :is(.camera-secondary-viewport,video,canvas,img) {background-color:transparent!important}
 .camera-card-video :is(video,canvas,img) {display:block;width:100%;height:100%;object-fit:cover!important}
+.camera-card-preview[data-camera-fit="contain"] .camera-card-video :is(video,canvas,img) {object-fit:contain!important}
+.camera-card-preview[data-camera-fit="contain"][data-preview-state="playing"]:not(:fullscreen) {background:#000}
 .camera-card-preview:fullscreen .camera-card-video :is(video,canvas) {object-fit:contain!important}
 .camera-card-shade {background:linear-gradient(180deg,#10171e86,transparent 44%,transparent 57%,#10171e91)}
 .camera-card-preview:is([data-preview-state="idle"],[data-preview-state="loading"],[data-preview-state="paused"]) .camera-card-shade {

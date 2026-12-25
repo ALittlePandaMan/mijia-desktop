@@ -15,13 +15,13 @@ import type {CameraCardSource,CameraPreview,CameraPreviewDriver,CameraPreviewVie
 
 /** Paint the desktop card into a transparent, rounded frame. Video overlays
  * in the transparent native host can bypass the surrounding CSS clip. */
-function desktopFrames(surface:HTMLElement,video:HTMLVideoElement){
+function desktopFrames(surface:HTMLElement,video:HTMLVideoElement,getFit:()=>'cover'|'contain'=()=>'cover'){
  const canvas=document.createElement('canvas');
  canvas.className='camera-card-frame';
  canvas.setAttribute('role','img');
  canvas.setAttribute('aria-label',video.getAttribute('aria-label')??'摄像机实时画面');
  const context=canvas.getContext('2d');
- let width=0,height=0,radius=0,nextPaint=0;
+ let width=0,height=0,radius=0,nextPaint=0,lastFit:'cover'|'contain'|undefined;
  const measure=()=>{
   const bounds=surface.getBoundingClientRect();
   if(bounds.width<=0||bounds.height<=0||surface.clientWidth<=0)return;
@@ -36,19 +36,22 @@ function desktopFrames(surface:HTMLElement,video:HTMLVideoElement){
   draw(){
    if(!context)return false;
    if(!width||!height)measure();
-   const now=performance.now(),resized=canvas.width!==width||canvas.height!==height;
+   const fit=getFit();
+   const now=performance.now(),resized=canvas.width!==width||canvas.height!==height||lastFit!==fit;
    if(!width||!height)return false;
    if(canvas.isConnected&&!resized&&now<nextPaint)return true;
    const source=mediaSource(video),[sourceWidth,sourceHeight]=source instanceof HTMLCanvasElement
     ?[source.width,source.height]:[video.videoWidth,video.videoHeight];
    if(!sourceWidth||!sourceHeight)return false;
-   if(resized){canvas.width=width;canvas.height=height;}
-   const scale=Math.max(width/sourceWidth,height/sourceHeight);
+   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
+   lastFit=fit;
+   const scale=fit==='contain'?Math.min(width/sourceWidth,height/sourceHeight):Math.max(width/sourceWidth,height/sourceHeight);
    const drawWidth=sourceWidth*scale,drawHeight=sourceHeight*scale;
    context.clearRect(0,0,width,height);
    context.save();
    try{
     context.beginPath();context.roundRect(0,0,width,height,radius);context.clip();
+    if(fit==='contain'){context.fillStyle='#000';context.fillRect(0,0,width,height);}
     context.drawImage(source,(width-drawWidth)/2,(height-drawHeight)/2,drawWidth,drawHeight);
    }catch{return false;}
    finally{context.restore();}
@@ -171,7 +174,7 @@ class CameraPreviewSession {
    setMediaContext(player.video,()=>({...result.context,previewLeaseId:this.id}));
    if('widgetId' in this.source){
     player.viewport.classList.add('camera-card-source');
-    viewer.desktop=desktopFrames(view.surface,player.video);
+    viewer.desktop=desktopFrames(view.surface,player.video,view.fit);
    }
    view.surface.append(player.viewport);
    // Native TUTK can try LAN, remote discovery and one bounded HLS start

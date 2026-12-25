@@ -26,6 +26,10 @@ impl Mux {
     pub fn set_playback(&mut self, playback: bool) {
         self.playback = playback;
     }
+    /// Resume monotonically after a transient live gap without resetting PTS back to zero.
+    pub fn resync_after_gap(&mut self) {
+        self.last_time = None;
+    }
     fn packet(&mut self, pid: u16, start: bool, data: &[u8], pcr: Option<u64>, out: &mut Vec<u8>) {
         let index = if pid == 0 {
             0
@@ -214,6 +218,25 @@ mod tests {
         for time in [10_000, 9_000, 900_000] {
             mux.video(4, time, &frame, true).unwrap();
         }
+        assert_eq!(mux.elapsed, 100);
+    }
+
+    #[test]
+    fn resync_after_gap_keeps_pts_monotonic_for_live_keyframe_recovery() {
+        let frame = [0, 0, 0, 1, 0x65, 1, 2, 3];
+        let mut mux = Mux::default();
+        mux.video(4, 1_000, &frame, true).unwrap();
+        mux.video(4, 1_060, &frame, false).unwrap();
+        assert_eq!(mux.elapsed, 60);
+        mux.resync_after_gap();
+        let resumed = mux.video(4, 3_500, &frame, true).unwrap();
+        assert_eq!(mux.elapsed, 60);
+        let pids = resumed
+            .chunks_exact(188)
+            .map(|p| u16::from_be_bytes([p[1] & 31, p[2]]))
+            .collect::<Vec<_>>();
+        assert_eq!(pids, [0, 0x100, 0x101]);
+        mux.video(4, 3_540, &frame, false).unwrap();
         assert_eq!(mux.elapsed, 100);
     }
 }

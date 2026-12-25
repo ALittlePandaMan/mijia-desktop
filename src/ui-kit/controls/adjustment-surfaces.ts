@@ -1,3 +1,4 @@
+import './adjustment-surfaces.css';
 import {button,element} from '../dom';
 
 export type CurtainOpening = 'single-left' | 'single-right' | 'double';

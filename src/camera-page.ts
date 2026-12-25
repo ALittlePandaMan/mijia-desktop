@@ -144,7 +144,7 @@ export class CameraPlayer{
  private seek=cameraReplaySeek(seconds=>{if(this.clip)void this.selectClip(this.clip,seconds);});private playbackPause=button('','camera-replay-pause',()=>{void this.togglePlayback();});private thumbnailKey='';
  private sessionTutkVersion?:number;
  private liveControls=sessionControls();
- private player?:NativeVideoPlayer;private primaryRecovery=new CameraLensRecovery();private context?:DeviceContext;private data:CameraPageData={};private features?:CameraFeatures;private featureLoad?:Promise<CameraFeatures|undefined>;private session?:string;private epoch=0;private timer?:ReturnType<typeof setTimeout>;
+ private player?:NativeVideoPlayer;private primaryRecovery=new CameraLensRecovery();private primaryUnpresentedReattaches=0;private context?:DeviceContext;private data:CameraPageData={};private features?:CameraFeatures;private featureLoad?:Promise<CameraFeatures|undefined>;private session?:string;private epoch=0;private timer?:ReturnType<typeof setTimeout>;
  private primaryRetryable=false;
  private powerOps=new PropertyOperations((_key,value)=>this.powerRequest(value===true,false),(_key,value)=>this.powerRequest(value===true,true),()=>{if(this.powerValue()===false&&this.busy){this.stop();this.setState('stopped','摄像机休眠中');}this.updateButtons();});
  private auxiliaryOps=new PropertyOperations((key,value)=>this.auxiliaryRequest(key as 'alarm'|'light',value===true,false),(key,value)=>this.auxiliaryRequest(key as 'alarm'|'light',value===true,true),()=>this.updateAuxiliary());
@@ -698,7 +698,7 @@ export class CameraPlayer{
    if(this.listening||this.soundPending)void this.source.cameraCommand(c,s,{kind:'listen',enabled:false}).catch(()=>{});
   }
   this.receiveRate.textContent='0 KB/S';this.qualityReadings.reset(this.quality);
-  this.primaryRecovery.newCycle(true);this.primaryRetryable=false;this.secondary?.recovery.newCycle(true);this.frames.reset();this.secondary?.reset();this.frameClock.reset();this.lastRecordingPoint={};this.mediaGate.reset();this.primaryMediaKey=undefined;this.replayBuffer.reset();this.recordingPending=0;if(this.replayTimer)clearInterval(this.replayTimer);this.replayTimer=undefined;
+  this.primaryRecovery.newCycle(true);this.primaryUnpresentedReattaches=0;this.primaryRetryable=false;this.secondary?.recovery.newCycle(true);this.frames.reset();this.secondary?.reset();this.frameClock.reset();this.lastRecordingPoint={};this.mediaGate.reset();this.primaryMediaKey=undefined;this.replayBuffer.reset();this.recordingPending=0;if(this.replayTimer)clearInterval(this.replayTimer);this.replayTimer=undefined;
   this.qualityOps.reset();
   ++this.epoch;if(this.timer)clearTimeout(this.timer);this.timer=undefined;
   ++this.soundEpoch;this.soundPending=false;this.soundTask=undefined;this.audio.dispose();++this.talkEpoch;this.talkPending=this.talkRequested=false;this.talkRevision=undefined;this.lastTalkStop=0;this.clipPaused=false;this.cloudEvent=undefined;mediaView(this.video).muted=true;this.cloudSequence.dispose();this.video.controls=false;this.talking=this.listening=false;this.setRecording(false);this.playbackRate=1;mediaView(this.video).playbackRate=1;this.renderRate();delete this.stage.dataset.playbackRate;this.renderSoundIcons();this.stage.dataset.audioFrames='0';delete this.stage.dataset.audioCodec;
@@ -798,6 +798,9 @@ export class CameraPlayer{
  private fail(message:string,issue?:AppError):void{this.attempt.fail(issue);this.cleanup();this.setState('error',message);this.diagnosticButton.hidden=!issue;if(issue?.retryable===false&&issue.kind!=='cameraInUse')this.retry.hidden=true;this.failed(issue);}
  private attachPlayer(epoch:number):void{
   this.releaseDecoder();const media=this.mediaEpoch;
+  if(!this.clip&&this.stage.dataset.decodedFrames==='0'){
+   if(++this.primaryUnpresentedReattaches>=2)this.primaryRecovery.preference.software=true;
+  }
   this.frames.reset();this.updateQualityLabels();this.replayBuffer.reset();this.frameClock.reset();
   this.video.autoplay=!this.clip;this.video.playbackRate=this.video.defaultPlaybackRate=this.clip?this.playbackRate:1;
   const current=()=>epoch===this.epoch&&media===this.mediaEpoch;
@@ -959,6 +962,7 @@ export class CameraPlayer{
    this.lastRecordingPoint=this.frameClock.at(view.currentTime);
    if(!this.clip&&!this.cloudEvent&&!this.monitorHidden&&!this.player?.waitingForDecoder){this.frames.data();this.frames.frame();}
    this.clearHandoffFrame(0);
+   this.primaryUnpresentedReattaches=0;
    this.stage.dataset.decodedFrames=String(metadata.presentedFrames);
    let readyChanged=false;
    if(!this.switchingMedia&&!this.replayResult&&(this.browserView==='live'||this.browserView==='care'||!!this.clip||!!this.cloudEvent)){
