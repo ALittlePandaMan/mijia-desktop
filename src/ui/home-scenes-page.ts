@@ -48,14 +48,14 @@ export function sceneShortcuts(state:HomeScenesState,roomId:string,options:Scene
  if(options.arranging&&options.add){const add=button('添加自动化','scene-add',options.add,'plus');add.style.order='100000';host.append(add);}
  host.hidden=!host.children.length;return host;
 }
-export interface ScenePageInput {devices:Device[];rooms:Room[];cards:HomeCardEntry[];state:HomeScenesState}
+export interface ScenePageInput {devices:Device[];consumableDevices?:Device[];rooms:Room[];cards:HomeCardEntry[];state:HomeScenesState}
 interface EnvironmentChart {drawn?:boolean;metric:EnvironmentMetric;plot:HTMLElement;legend:HTMLElement;chart?:EChartsType;observer?:ResizeObserver;initializing?:boolean}
 export class HomeScenesView {
  private usage=new SceneUsageView();
  private supplies=new SceneConsumablesView();
- private updateReports(root:HTMLElement,{state,devices,rooms}:ScenePageInput) {
+ private updateReports(root:HTMLElement,{state,devices,consumableDevices,rooms}:ScenePageInput) {
   this.usage.update(root,state.usage.report);
-  this.supplies.update(root,state.usage.consumables,devices,rooms);
+  this.supplies.update(root,state.usage.consumables,consumableDevices??devices,rooms);
   const empty=root.querySelector<HTMLElement>('.scene-empty');
   if(empty) {
    empty.hidden=!!root.querySelector('.scene-usage, .scene-supplies');

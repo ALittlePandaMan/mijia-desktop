@@ -22,6 +22,18 @@ describe('scene consumables',()=>{
     expect(rows[4].alert).toBe('');
     expect(rows[5].alert).toBe('已用尽');
     expect(rows[6].alert).toBe('');
+
+    const extras=supplyRows([
+      supply('fragrance',reading(10)),supply('repellent',reading(12)),supply('repellentLiquid',reading(0)),
+      supply('desiccant',reading(8)),supply('cartridge',reading(15)),
+    ],[device],rooms);
+    expect(extras.map(r=>[r.kind,r.category,r.alert])).toEqual([
+      ['fragrance','cleaning','余量低'],
+      ['repellent','cleaning','即将到期'],
+      ['repellentLiquid','cleaning','已用尽'],
+      ['desiccant','cleaning','建议更换'],
+      ['cartridge','cleaning','余量低'],
+    ]);
   });
   it('uses authenticated room names and never includes shares, channels or unknown devices',()=>{
     const devices=[device,{...device,roomId:'unknown',did:'b'},{...device,roomId:'@shared-devices',did:'c'},

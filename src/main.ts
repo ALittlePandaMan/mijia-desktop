@@ -3068,13 +3068,15 @@ export class App {
   }
   private sceneDevices(cards=this.homeCards?.cards):Device[]{
     const preferences=this.preferences.view;
-    return preferences?localDevices((this.snapshot?.devices??[]).filter(device=>device.roomId!==SHARED_DEVICES_ROOM_ID),this.snapshot?.order,this.currentHome()?.rooms??[],'*',{...preferences,splitSwitches:true},false,cards):[];
+    // homeHiddenDeviceIds only hides cards from the All-Home ("*") tab, not the Scenes dashboard.
+    return preferences?localDevices((this.snapshot?.devices??[]).filter(device=>device.roomId!==SHARED_DEVICES_ROOM_ID),this.snapshot?.order,this.currentHome()?.rooms??[],'*',{...preferences,splitSwitches:true,homeHiddenDeviceIds:[]},false,cards):[];
   }
   private renderHomeScenes():HTMLElement{
     const devices=this.sceneDevices(),cards=devices.map(d=>this.displayedHomeCard(d)).filter((c):c is HomeCardEntry=>!!c);
+    const consumableDevices=this.snapshot?.devices??[];
     const key=roomTabOrderKey(this.session,this.selectedHomeId);
     const rooms=this.roomTabOrder.project(orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),key);
-    return this.scenesView.render({devices,rooms,cards,state:this.scenes});
+    return this.scenesView.render({devices,consumableDevices,rooms,cards,state:this.scenes});
   }
   private updateHomeScenes():void{
     if(!this.snapshot||this.settingsOpen||this.homeContentLoading)return;

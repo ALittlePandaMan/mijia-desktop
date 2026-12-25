@@ -696,3 +696,132 @@ async fn lx32_verifies_antifake_from_cache_and_ac_filters_keep_specific_kinds() 
     let mop_panel = spec::parse_panel(&mop, &mop_raw).unwrap();
     assert_eq!(compile(&mop, &mop_panel, Some(&mop_raw), None)[0].kind, Kind::Roller);
 }
+
+#[tokio::test]
+async fn diffuser_repellent_desiccant_cartridge_and_writable_level_quirks_are_covered() {
+    // 1. zimi.mosq.v2: battery-level erroneously declares "write" in access + repellent-left-level
+    let mosq_typ = "urn:miot-spec-v2:device:mosquito-dispeller:0000A065:zimi-v2:2:0000C81C";
+    let mosq = device("zimi.mosq.v2", mosq_typ);
+    let mut bat_prop = property(1, "battery-level", "percentage");
+    bat_prop["access"] = json!(["notify", "read", "write"]);
+    let mut rep_svc = service(4, "repellent", "Repellent", vec![property(1, "repellent-left-level", "percentage")]);
+    rep_svc["comment"] = json!("防蚊片");
+    let mosq_raw = json!({"type":mosq_typ,"services":[
+        service(3, "battery", "battery", vec![bat_prop]),
+        rep_svc,
+    ]});
+    let mosq_panel = spec::parse_panel(&mosq, &mosq_raw).unwrap();
+    let mosq_slots = compile(&mosq, &mosq_panel, Some(&mosq_raw), None);
+    assert_eq!(
+        mosq_slots.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [Kind::Battery, Kind::Repellent]
+    );
+
+    // Liquid mosquito dispeller uses RepellentLiquid ("蚊香液")
+    let liq_typ = "urn:miot-spec-v2:device:mosquito-dispeller:0000A065:cokit-coq5s:1";
+    let liq = device("cokit.mosq.coq5s", liq_typ);
+    let mut liq_prop = property(1, "repellent-left-level", "percentage");
+    liq_prop["comment"] = json!("蚊香液余量");
+    let liq_raw = json!({"type":liq_typ,"services":[service(4,"repellent","Repellent",vec![liq_prop])]});
+    let liq_panel = spec::parse_panel(&liq, &liq_raw).unwrap();
+    assert_eq!(
+        compile(&liq, &liq_panel, Some(&liq_raw), None)[0].kind,
+        Kind::RepellentLiquid
+    );
+
+    // 2. xiaomi.diffuser.xwczxf: three fragrance channels auto-numbered as 香液 1/2/3
+    let diff_typ = "urn:miot-spec-v2:device:diffuser:0000A01E:xiaomi-xwczxf:1";
+    let diff = device("xiaomi.diffuser.xwczxf", diff_typ);
+    assert!(candidate(&diff));
+    let mut frag_prop = property(1070, "fragrance-liquid-left-level", "percentage");
+    frag_prop["access"] = json!(["read", "write", "notify"]);
+    let diff_raw = json!({"type":diff_typ,"services":[
+        service(3,"fragrance-liquid-management","Fragrance Liquid Management",vec![frag_prop.clone()]),
+        service(4,"fragrance-liquid-management","Fragrance Liquid Management",vec![frag_prop.clone()]),
+        service(5,"fragrance-liquid-management","Fragrance Liquid Management",vec![frag_prop]),
+    ]});
+    let repo = specs(diff_raw).await;
+    let cloud = mock(|path, _| match path {
+        PATH => Ok(json!({"items":[]})),
+        "/miotspec/prop/get" => Ok(json!([
+            {"did":"secret-device","siid":3,"piid":1070,"code":0,"value":80},
+            {"did":"secret-device","siid":4,"piid":1070,"code":0,"value":12},
+            {"did":"secret-device","siid":5,"piid":1070,"code":0,"value":0}
+        ])),
+        _ => panic!("unexpected path"),
+    });
+    let report = load(&cloud, &home(), 1, &[diff], &repo, &Panels::new(), current)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.items.iter().map(|i| (i.kind, i.label.as_str(), i.reading.unwrap().value)).collect::<Vec<_>>(),
+        vec![
+            (Kind::Fragrance, "香液 1", Some(80.)),
+            (Kind::Fragrance, "香液 2", Some(12.)),
+            (Kind::Fragrance, "香液 3", Some(0.)),
+        ]
+    );
+
+    // 3. pet-feeder desiccant (% + days), pet-drinking-fountain filter-cotton (days), cat-litter-box deodorant-left-time (days)
+    let feeder_typ = "urn:miot-spec-v2:device:pet-feeder:0000A06C:xiaomi-pi2001:1";
+    let feeder = device("xiaomi.feeder.pi2001", feeder_typ);
+    assert!(candidate(&feeder));
+    let feeder_raw = json!({"type":feeder_typ,"services":[service(9,"desiccant","Desiccant",vec![
+        property(1,"desiccant-left-level","percentage"),
+        json!({"iid":2,"format":"uint16","type":"urn:miot-spec-v2:property:desiccant-left-time:1","access":["read"],"unit":"days","value-range":[0,1000,1]})
+    ])]});
+    let feeder_panel = spec::parse_panel(&feeder, &feeder_raw).unwrap();
+    let feeder_slots = compile(&feeder, &feeder_panel, Some(&feeder_raw), None);
+    assert_eq!(feeder_slots.len(), 1);
+    assert_eq!(feeder_slots[0].kind, Kind::Desiccant);
+    assert_eq!(feeder_slots[0].fields.len(), 2);
+
+    let fount_typ = "urn:miot-spec-v2:device:pet-drinking-fountain:0000A067:mmgg-wi11:1";
+    let fount = device("mmgg.pet_waterer.wi11", fount_typ);
+    let fount_raw = json!({"type":fount_typ,"services":[service(5,"filter-cotton","Filter Cotton",vec![
+        json!({"iid":1,"format":"uint8","type":"urn:miot-spec-v2:property:cotton-left-time:1","access":["read"],"unit":"days","value-range":[0,30,1]})
+    ])]});
+    let fount_panel = spec::parse_panel(&fount, &fount_raw).unwrap();
+    let fount_slots = compile(&fount, &fount_panel, Some(&fount_raw), None);
+    assert_eq!(fount_slots[0].kind, Kind::CottonFilter);
+    assert_eq!(fount_slots[0].fields[0].1, Unit::Days);
+
+    let litter_typ = "urn:miot-spec-v2:device:cat-litter-box:0000A066:mmgg-lbc1:1";
+    let litter = device("mmgg.litter_box.lbc1", litter_typ);
+    let litter_raw = json!({"type":litter_typ,"services":[service(6,"deodorant","Deodorant",vec![
+        json!({"iid":1,"format":"uint16","type":"urn:miot-spec-v2:property:deodorant-left-time:1","access":["read"],"unit":"days","value-range":[0,60,1]})
+    ])]});
+    let litter_panel = spec::parse_panel(&litter, &litter_raw).unwrap();
+    let litter_slots = compile(&litter, &litter_panel, Some(&litter_raw), None);
+    assert_eq!(litter_slots[0].kind, Kind::Deodorant);
+    assert_eq!(litter_slots[0].fields[0].1, Unit::Days);
+
+    // 4. printer cartridge rejects -1 unknown sentinel and bool format
+    let prn_typ = "urn:miot-spec-v2:device:printer:0000A060:canon-ij2:1";
+    let prn = device("canon.printer.ij2", prn_typ);
+    assert!(candidate(&prn));
+    let prn_raw = json!({"type":prn_typ,"services":[
+        service(3,"cartridge","Cartridge",vec![
+            json!({"iid":1,"format":"int32","type":"urn:miot-spec-v2:property:cartridge-left-level:1","access":["read"],"unit":"percentage","value-range":[-1,100,1]})
+        ]),
+        service(4,"cartridge","Cartridge",vec![
+            json!({"iid":1,"format":"bool","type":"urn:miot-spec-v2:property:cartridge-left-level:1","access":["read"],"unit":"percentage"})
+        ])
+    ]});
+    let prn_panel = spec::parse_panel(&prn, &prn_raw).unwrap();
+    let prn_slots = compile(&prn, &prn_panel, Some(&prn_raw), None);
+    assert_eq!(prn_slots.len(), 1);
+    assert_eq!(prn_slots[0].kind, Kind::Cartridge);
+    let (cp, cu) = &prn_slots[0].fields[0];
+    assert!(bindings::reading(cp, *cu, &json!(-1), Source::Reported, None).is_none());
+    assert_eq!(bindings::reading(cp, *cu, &json!(45), Source::Reported, None).unwrap().value, Some(45.));
+
+    // 5. vacuum dustbin filter keeps specific DustFilter kind
+    let vac_typ = "urn:miot-spec-v2:device:vacuum:0000A006:zhimi-xa1:1";
+    let vac = device("zhimi.vacuum.xa1", vac_typ);
+    let mut dust = service(8, "filter", "Filter", vec![property(1, "filter-life-level", "percentage")]);
+    dust["comment"] = json!("尘盒滤网");
+    let vac_raw = json!({"type":vac_typ,"services":[dust]});
+    let vac_panel = spec::parse_panel(&vac, &vac_raw).unwrap();
+    assert_eq!(compile(&vac, &vac_panel, Some(&vac_raw), None)[0].kind, Kind::DustFilter);
+}

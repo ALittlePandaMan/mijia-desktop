@@ -78,46 +78,75 @@ fn channels_for<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Option<B
     }
     let find = |name: &str, unit: &str| {
         let role = |p: &Property| p.name == name || (name == "relative-humidity" && p.name == "humidity");
-        let candidates = panel.services.iter().filter(|s|s.name == "temperature-humidity-sensor")
-            .flat_map(|s|&s.properties).filter(|p|role(p) && p.access.iter().any(|a| a=="read"));
-        if candidates.count()!=1 { return None; }
-        let mut properties = panel
-            .services
-            .iter()
-            .filter(|s| s.name == "temperature-humidity-sensor" && panel.services.iter().filter(|other| other.siid == s.siid).count() == 1)
-            .flat_map(|service| {
-                service
-                    .properties
-                    .iter()
-                    .filter(move |property| property.siid == service.siid && service.properties.iter().filter(|p| p.piid == property.piid).count() == 1)
-            })
-            .filter(|p| {
-                role(p) && p.unsupported_reason.is_none() && p.value_list.is_none()
-                    && crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default()) == unit
-                    && p.siid > 0
-                    && p.piid > 0
-                    && p.access.iter().any(|a| a == "read")
-                    && p.value_range.as_ref().is_none_or(|range| {
-                        range.len() == 3
-                            && range.iter().all(|value| value.is_finite())
-                            && range[0] <= range[1]
-                            && range[2] >= 0.0
+        for service_name in ["temperature-humidity-sensor", "environment"] {
+            let candidates = panel
+                .services
+                .iter()
+                .filter(|s| s.name == service_name)
+                .flat_map(|s| &s.properties)
+                .filter(|p| role(p) && p.access.iter().any(|a| a == "read"));
+            let count = candidates.count();
+            if count == 0 {
+                continue;
+            }
+            if count != 1 {
+                return None;
+            }
+            let mut properties = panel
+                .services
+                .iter()
+                .filter(|s| {
+                    s.name == service_name
+                        && panel
+                            .services
+                            .iter()
+                            .filter(|other| other.siid == s.siid)
+                            .count()
+                            == 1
+                })
+                .flat_map(|service| {
+                    service.properties.iter().filter(move |property| {
+                        property.siid == service.siid
+                            && service
+                                .properties
+                                .iter()
+                                .filter(|p| p.piid == property.piid)
+                                .count()
+                                == 1
                     })
-                    && matches!(
-                        p.format.as_str(),
-                        "float" | "double"
-                            | "int8"
-                            | "int16"
-                            | "int32"
-                            | "int64"
-                            | "uint8"
-                            | "uint16"
-                            | "uint32"
-                            | "uint64"
-                    )
-            });
-        let property = properties.next()?;
-        properties.next().is_none().then_some(property)
+                })
+                .filter(|p| {
+                    role(p)
+                        && p.unsupported_reason.is_none()
+                        && p.value_list.is_none()
+                        && crate::reading_units::symbol(p.unit.as_deref().unwrap_or_default()) == unit
+                        && p.siid > 0
+                        && p.piid > 0
+                        && p.access.iter().any(|a| a == "read")
+                        && p.value_range.as_ref().is_none_or(|range| {
+                            range.len() == 3
+                                && range.iter().all(|value| value.is_finite())
+                                && range[0] <= range[1]
+                                && range[2] >= 0.0
+                        })
+                        && matches!(
+                            p.format.as_str(),
+                            "float"
+                                | "double"
+                                | "int8"
+                                | "int16"
+                                | "int32"
+                                | "int64"
+                                | "uint8"
+                                | "uint16"
+                                | "uint32"
+                                | "uint64"
+                        )
+                });
+            let property = properties.next()?;
+            return properties.next().is_none().then_some(property);
+        }
+        None
     };
     let binding = |property: &'a Property, legacy_key: &str| Binding {
         property,
@@ -969,5 +998,27 @@ mod tests {
         .await
         .unwrap();
         assert!(empty.rows.is_empty() && !empty.incomplete);
+    }
+
+    #[test]
+    fn thermometer_falls_back_to_environment_service_when_primary_service_has_no_readings() {
+        let (mut device, mut panel) = standard_fixture();
+        device.model = "tofan.sensor_ht.ht01".into();
+        panel.model = device.model.clone();
+        panel.spec_type =
+            Some("urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:tofan-ht01:1".into());
+        let mut env = panel.services[0].clone();
+        env.siid = 3;
+        env.name = "environment".into();
+        env.properties[0].siid = 3;
+        env.properties[0].piid = 1001;
+        env.properties[1].siid = 3;
+        env.properties[1].piid = 1008;
+        // When both services contain readings, temperature-humidity-sensor wins without ambiguity.
+        panel.services.push(env);
+        assert_eq!(sensor_addresses(&device, &panel), Some([(2, 1001), (2, 1002)]));
+        // When temperature-humidity-sensor is empty (tofan-ht01), environment supplies both channels.
+        panel.services[0].properties.clear();
+        assert_eq!(sensor_addresses(&device, &panel), Some([(3, 1001), (3, 1008)]));
     }
 }

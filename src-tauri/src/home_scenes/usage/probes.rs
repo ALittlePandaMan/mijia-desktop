@@ -34,6 +34,8 @@ pub(super) fn candidate(d: &Device) -> bool {
                         | "cs"
                         | "switch"
                         | "relay"
+                        | "powerstrip"
+                        | "socket"
                         | "fridge"
                         | "valve"
                         | "controller"

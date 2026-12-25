@@ -134,6 +134,11 @@ fn cloud_kind(s: &str) -> Option<Kind> {
         "垃圾袋" => GarbageBag,
         "猫砂" => CatLitter,
         "除臭剂" => Deodorant,
+        "香液" | "香氛" | "香氛液" | "香薰液" | "香囊" => Fragrance,
+        "防蚊片" | "驱蚊片" | "驱蚊耗材" => Repellent,
+        "蚊香液" | "驱蚊液" => RepellentLiquid,
+        "干燥剂" => Desiccant,
+        "墨盒" | "碳粉" | "硒鼓" => Cartridge,
 
         "电池" | "干电池" | "纽扣电池" | "一次性电池" | "Battery" => Battery,
         _ => return None,
@@ -295,6 +300,7 @@ fn candidate(d: &Device) -> bool {
                 | "air-purifier"
                 | "clock"
                 | "dehumidifier"
+                | "diffuser"
                 | "fan"
                 | "fish-tank"
                 | "fridge"
@@ -308,7 +314,9 @@ fn candidate(d: &Device) -> bool {
                 | "occupancy-sensor"
                 | "oven"
                 | "pet-drinking-fountain"
+                | "pet-feeder"
                 | "pressure-sensor"
+                | "printer"
                 | "remote-control"
                 | "safe-box"
                 | "shower"
@@ -355,12 +363,19 @@ fn candidate(d: &Device) -> bool {
                     | "airpurifier"
                     | "airfresh"
                     | "derh"
+                    | "diffuser"
                     | "fan"
+                    | "feeder"
                     | "fridge"
                     | "humidifier"
                     | "magnet"
                     | "motion"
+                    | "pet_feeder"
+                    | "printer"
                     | "sensor_ht"
+                    | "sensor_magnet"
+                    | "sensor_motion"
+                    | "sensor_wleak"
                     | "switch"
                     | "sensor_switch"
                     | "flood"

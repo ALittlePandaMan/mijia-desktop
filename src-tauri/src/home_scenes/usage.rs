@@ -141,6 +141,7 @@ fn usage_event(panel: &DevicePanel, key: &str) -> Option<UsageEvent> {
                     e.name.as_str(),
                     "usage-record" | "set-usage-record" | "wash-record"
                 ),
+                "dishwasher" | "custom-dishwasher" => e.name == "wash-end",
                 _ => false,
             }
     });

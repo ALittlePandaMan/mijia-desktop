@@ -42,6 +42,11 @@ pub(super) enum Kind {
     GarbageBag,
     CatLitter,
     Deodorant,
+    Fragrance,
+    Repellent,
+    RepellentLiquid,
+    Desiccant,
+    Cartridge,
 }
 impl Kind {
     pub(super) fn filter(self) -> bool {
@@ -106,6 +111,11 @@ impl Kind {
             GarbageBag => "垃圾袋",
             CatLitter => "猫砂",
             Deodorant => "除臭剂",
+            Fragrance => "香液",
+            Repellent => "防蚊片",
+            RepellentLiquid => "蚊香液",
+            Desiccant => "干燥剂",
+            Cartridge => "墨盒",
         }
     }
 }
@@ -578,9 +588,21 @@ fn binding(
         .unwrap_or_default()
         .trim();
     let cleaner = matches!(category, "vacuum" | "vacuum-cleaner" | "mopping-machine");
+    // Two published MIoT specs erroneously tag read-only remaining levels with "write"
+    // (e.g. zimi.mosq.v2 battery-level, xiaomi.diffuser.xwcztx fragrance-liquid-left-level).
+    // Consumables only ever perform datasource=3 cache reads, never writes.
+    let allow_writable_level = matches!(
+        (category, s.name.as_str(), p.name.as_str()),
+        ("mosquito-dispeller", "battery", "battery-level")
+            | (
+                "diffuser",
+                "fragrance-liquid-management",
+                "fragrance-liquid-left-level"
+            )
+    );
     if p.unsupported_reason.is_some()
         || !p.access.iter().any(|v| v == "read")
-        || p.access.iter().any(|v| v == "write")
+        || (p.access.iter().any(|v| v == "write") && !allow_writable_level)
         || !matches!(
             p.format.as_str(),
             "int8" | "int16" | "int32" | "uint8" | "uint16" | "uint32" | "float" | "double"
@@ -625,6 +647,7 @@ fn binding(
                     _,
                     "IFD滤芯" | "ifd滤芯" | "ifd静电滤芯" | "MIFD滤芯" | "MIFD健康滤网",
                 ) => IfdFilter,
+                (_, "尘盒滤网" | "尘盒滤芯") => DustFilter,
                 _ => Filter,
             }
         }
@@ -759,7 +782,41 @@ fn binding(
         }
         ("garbage-bag", "garbage-bag-left-level") if category == "garbage-can" => GarbageBag,
         ("cat-litter", "cat-litter-left-level") if category == "cat-litter-box" => CatLitter,
-        ("deodorant", "deodorant-left-level") if category == "cat-litter-box" => Deodorant,
+        ("deodorant", "deodorant-left-level" | "deodorant-left-time")
+            if category == "cat-litter-box" =>
+        {
+            remaining = p.name == "deodorant-left-time";
+            Deodorant
+        }
+        ("fragrance-liquid-management", "fragrance-liquid-left-level")
+            if category == "diffuser" =>
+        {
+            Fragrance
+        }
+        ("repellent", "repellent-left-level") if category == "mosquito-dispeller" => {
+            if service_comment.contains("蚊香液") || comment.contains("蚊香液") {
+                RepellentLiquid
+            } else {
+                Repellent
+            }
+        }
+        ("repellent-liquid", "liquid-left")
+            if category == "mosquito-dispeller"
+                && (service_comment.contains("蚊香液") || comment.contains("蚊香液")) =>
+        {
+            RepellentLiquid
+        }
+        ("desiccant", "desiccant-left-level" | "desiccant-left-time")
+            if category == "pet-feeder" =>
+        {
+            remaining = p.name == "desiccant-left-time";
+            Desiccant
+        }
+        ("filter-cotton", "cotton-left-time") if category == "pet-drinking-fountain" => {
+            remaining = true;
+            CottonFilter
+        }
+        ("cartridge", "cartridge-left-level") if category == "printer" => Cartridge,
         ("rinse-management", "rinse-left-level") if category == "dishwasher" => Rinse,
         ("detergent-management", "detergent-left-level") if category == "dishwasher" => {
             match service_comment.trim() {
