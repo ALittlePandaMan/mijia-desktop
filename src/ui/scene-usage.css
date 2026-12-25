@@ -45,12 +45,13 @@
 .scene-usage-card.is-interactive:focus-visible {outline:2px solid var(--focus-ring,#50c0df);outline-offset:2px}
 .scene-usage-more {
   position:absolute;
-  top:18px;
-  right:18px;
-  display:grid;
-  place-items:center;
-  width:24px;
-  height:24px;
+  top:20px;
+  right:17px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:flex-end;
+  width:16px;
+  height:20px;
   color:var(--usage-caption);
   opacity:.72;
   pointer-events:none;
@@ -83,6 +84,7 @@
 .scene-dashboard .scene-empty[hidden] {display:none}
 @container(width<520px) {
   .scene-usage-card {padding-inline:16px}
+  .scene-usage-more {right:13px}
   .scene-usage-overview {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
   .scene-usage-number {font-size:25px}
   .scene-usage-unit {font-size:15px}
