@@ -4,6 +4,12 @@ import snapshot from '../data/github-stats.json';
 
 // English highlights follow the same public release list and dates as the Chinese notes.
 const highlights: Record<string, string[]> = {
+  '0.1.10': [
+    'Added clickable energy and water detail dialogs with week/month switching, date pickers and full device rankings. Refined responsive scene cards, split temperature and humidity sections, and added disposable-only battery classification and dot pagination for consumables.',
+    'Expanded MIoT spec parsing, device capability coverage, tiered generic fallback panels and diagnostics. Restored live-first reads for online Bluetooth devices, preserved verified gateway reports for offline security devices, and unified numeric precision across fine units.',
+    'Restored transparent desktop large-card control styles, added cover/contain fit switching on desktop camera cards, and improved compatibility playback for legacy TUTK cameras and Windows 10 software decoding.',
+    'Fixed delayed home and desktop card refreshes after Smart Home MCP commands, and moved official Linux builds to an Ubuntu 22.04 (glibc 2.35) baseline for Deepin 25 and Debian 12 compatibility.',
+  ],
   '0.1.9': [
     'Added experimental packages for Windows ARM64, Linux x64 and ARM64, and Intel and Apple silicon Macs. Linux and macOS require manual updates and omit Windows widgets, native notifications and the bundled FFmpeg fallback.',
     'Added Windows device notifications and home insights for energy, water and consumables. Improved temperature and humidity history loading.',
