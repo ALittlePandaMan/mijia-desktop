@@ -915,3 +915,21 @@ async fn dishwasher_wash_end_event_fallback_aggregates_daily_water_litres() {
         .unwrap();
     assert!((r.water.unwrap().values[7].unwrap() - 20.75).abs() < 1e-9);
 }
+
+#[test]
+fn household_does_not_override_undefined_change_rate_when_prior_week_is_zero() {
+    let cal = Calendar::new(Local::now().date_naive()).unwrap();
+    let rows: Vec<_> = (0..15)
+        .map(|i| {
+            json!({
+                "date": (cal.today - Days::new(i)).to_string(),
+                "total_consumption": if i <= 7 { 2.0 } else { 0.0 }
+            })
+        })
+        .collect();
+    let s = cal
+        .household(&json!({"daily_data": rows, "summary": {"daily_avg": 2.0, "change_rate": 100.0}}))
+        .unwrap();
+    assert_eq!(s.average, Some(2.0));
+    assert_eq!(s.change_rate, None);
+}

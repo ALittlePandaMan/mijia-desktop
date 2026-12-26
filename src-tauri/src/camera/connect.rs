@@ -450,7 +450,17 @@ mod tests {
         let net = error.camera_diagnostic.as_ref().unwrap().network.as_deref().unwrap();
         assert_eq!(net.route, "lan");
         assert!(matches!(net.path, CameraNetworkPath::MissingHost));
+        assert!(net.remote_eligibility.is_none());
         assert!(can_try_alternate(&error));
+
+        let mut public_host = config;
+        public_host.host = Some(std::net::Ipv4Addr::new(192, 0, 2, 1));
+        let error = tutk(&public_host, &AtomicBool::new(false)).err().unwrap();
+        assert_eq!(error.kind, "videoTransportUnavailable");
+        let net = error.camera_diagnostic.as_ref().unwrap().network.as_deref().unwrap();
+        assert_eq!(net.route, "lan");
+        assert!(matches!(net.path, CameraNetworkPath::MissingHost));
+        assert!(net.remote_eligibility.is_none());
     }
 
     #[test]

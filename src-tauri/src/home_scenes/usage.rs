@@ -313,7 +313,10 @@ impl Calendar {
         }
         // The home endpoint normally only includes the visible week. Its
         // change_rate is already a percentage, not a fractional multiplier.
-        if series.average.is_some() && series.change_rate.is_none() {
+        // Do not overwrite an intentional None when all 7 prior-week days were
+        // genuinely zero (division by zero is undefined).
+        let previous_week_zero = mean(&days[7..14]).is_some() && mean(&days[..7]) == Some(0.);
+        if series.average.is_some() && series.change_rate.is_none() && !previous_week_zero {
             series.change_rate = signed_percent(&data["summary"]["change_rate"]);
         }
         Some(series)
