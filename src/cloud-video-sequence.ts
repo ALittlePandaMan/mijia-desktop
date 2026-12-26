@@ -17,7 +17,7 @@ const LIMIT=48*1024*1024;
 /** Each part may fall back once, using the same bytes and one playback timeline. */
 export class CloudVideoSequence{
  private parts:VideoPart[]=[];private index=0;private controller?:AbortController;
- private task?:Promise<void>;private softwareParts=new Set<number>();
+ private task?:Promise<void>;private softwareParts=new Set<number>();private preferSoftware=false;
  private wantsPlay=false;private failed=false;
  private suspended?:{time:number;rate:number;muted:boolean;paused:boolean};
  private source?:CloudVideoSession;
@@ -33,6 +33,7 @@ export class CloudVideoSequence{
    const kind=systemPlaybackFailure(video.error?.code);if(!kind)return;
    if(this.source?.container!=='webm'&&canUseSoftware(kind)&&!this.softwareParts.has(this.index)){
     this.softwareParts.add(this.index);
+    this.preferSoftware=true;
     void this.change(this.index,Math.max(0,video.currentTime),this.wantsPlay).catch(e=>this.report(e));
    }else this.report(new MediaFailure(kind));
   });
@@ -115,7 +116,7 @@ export class CloudVideoSequence{
   if(!this.active||!Number.isFinite(time))return;
   const t=Math.max(0,Math.min(time,this.duration-.001)),index=this.partAt(t);
   if(index<0)return;
-  if(index===this.index&&!this.task&&!this.failed&&!this.softwareParts.has(index)){this.video.currentTime=t-this.parts[index].start;return;}
+  if(index===this.index&&!this.task&&!this.failed&&!this.preferSoftware&&!this.softwareParts.has(index)){this.video.currentTime=t-this.parts[index].start;return;}
   void this.change(index,t-this.parts[index].start,this.wantsPlay).catch(e=>this.report(e));
  }
  private change(index:number,offset:number,play:boolean,settings?:Pick<Presentation,'rate'|'muted'>):Promise<void>{
@@ -129,13 +130,19 @@ export class CloudVideoSequence{
   // Take ownership before switching src: old DOM errors must not start a second fallback.
   const task=Promise.resolve().then(async()=>{
    const signal=job.signal;signal.throwIfAborted();
+   const hasCached=!!part.asset||this.prefetching?.index===index;
+   if(this.source&&!hasCached){
+    for(const [i,other] of this.parts.entries())if(i!==index)this.discard(other);
+    if(this.prefetching&&this.prefetching.index!==index)this.prefetching=undefined;
+    if(replace&&!mediaView(this.video).paused)mediaView(this.video).pause();
+   }
+   const asset=await this.loadAsset(index,part,signal);
    if(this.source){
     for(const [i,other] of this.parts.entries())if(i!==index)this.discard(other);
     if(this.prefetching&&this.prefetching.index!==index)this.prefetching=undefined;
-    if(replace){detachSurface(this.video);this.resetSource();}
+    this.prefetch(index+1);
    }
-   const asset=await this.loadAsset(index,part,signal);
-   if(this.softwareParts.has(index)){await this.compatible(part,asset,state,signal);this.prefetch(index+1);return;}
+   if(this.preferSoftware||this.softwareParts.has(index)){await this.compatible(part,asset,state,signal);return;}
    try{
     if(replace){
      detachSurface(this.video);
@@ -152,10 +159,11 @@ export class CloudVideoSequence{
     // The clip bytes are already local. A native startup timeout can use the same fallback as a codec error.
     if(this.source?.container==='webm'||kind!=='timeout'&&!canUseSoftware(kind))throw new MediaFailure(kind);
     this.softwareParts.add(index);
+    this.preferSoftware=true;
     if(!replace)state.offset=Math.max(0,Math.min(this.video.currentTime||state.offset,part.duration-.001));
     await this.compatible(part,asset,state,signal);
    }
-   signal.throwIfAborted();this.prefetch(index+1);
+   signal.throwIfAborted();
   }).catch(error=>{if(job.signal.aborted||this.controller!==job)throw cancelled();throw error;}).finally(()=>{if(this.controller===job)this.task=undefined;});
   this.task=task;return task;
  }
@@ -205,6 +213,6 @@ export class CloudVideoSequence{
   this.controller?.abort();this.controller=undefined;this.task=undefined;this.suspended=undefined;
   this.source?.close();this.source=undefined;this.prefetching=undefined;
   const owned=this.parts;this.parts=[];detachSurface(this.video);if(owned.length)this.resetSource();
-  this.softwareParts.clear();for(const part of owned)this.discard(part);this.index=0;this.wantsPlay=this.failed=false;
+  this.softwareParts.clear();this.preferSoftware=false;for(const part of owned)this.discard(part);this.index=0;this.wantsPlay=this.failed=false;
  }
 }

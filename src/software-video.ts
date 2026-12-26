@@ -316,7 +316,7 @@ export class CompatVideo implements SoftwareSurface{
     if(++this.count===1){
      this.progress('frame');
      this.base=frame.pts;this.started=performance.now();this.video.dispatchEvent(new Event('loadedmetadata'));this.video.dispatchEvent(new Event('loadeddata'));
-    }else if(this.options.replay&&frame.pts<this.clockTime-.25){
+    }else if(paced&&frame.pts<this.clockTime-.25){
      // After late delivery, do not run through all subsequent frames to catch the wall clock.
      this.base=frame.pts;this.started=performance.now();
     }

@@ -558,7 +558,7 @@ export class CameraPlayer{
   const opening=!data.loading&&!!data.takeGesture?.()&&!this.source.monitor;
   if(opening&&(data.openMini||context.galleryId))this.miniReturnArmed=true;
   const gesture=opening&&!data.handoff;
-  if(!data.pauseOnOpen&&!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start(true,false,gesture);});}
+  if(!data.pauseOnOpen&&!this.backgrounded&&!this.autoAttempted&&!data.loading&&this.online&&power!==false&&(!guard||guard.allowCameraAutoplay||this.source.monitor)){this.autoAttempted=true;queueMicrotask(()=>{if(this.stage.isConnected&&sameContext(this.context,context))void this.start(true,doorbell&&gesture,gesture);});}
   return this.stage;
  }
  private powerProperty():Property|undefined{return isCloudDoorbell(this.model)?undefined:capabilityProperty(this.data.panel,'camera-control.on');}

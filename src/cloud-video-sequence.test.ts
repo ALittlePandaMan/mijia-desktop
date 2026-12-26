@@ -94,4 +94,30 @@ describe('cloud video decoder configuration boundaries',()=>{
   v.reject=undefined;await s.load(clip(2),true);
   expect(await first).toBe('AbortError');expect(soft.close).toHaveBeenCalledTimes(1);expect(mediaView(node)).toBe(v);expect(s.duration).toBe(2);s.dispose();
  });
+ it('skips repeating native decoder failures on later segments and prefetches while opening software decode',async()=>{
+  const v=new Video(),node=v as unknown as HTMLVideoElement,s=new CloudVideoSequence(node),soft=mockedSoftware();
+  const playSpy=vi.spyOn(v,'play');
+  v.reject='NotSupportedError';
+  const source=clip(3,4);
+  const loading=s.load(source,true);
+  await tick();
+  // Next part is already prefetched while part 0 is waiting on software decode startup.
+  expect(source.read.mock.calls).toEqual([[0,false],[1,true]]);
+  soft.frame();
+  await loading;
+  expect(playSpy).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(1);
+
+  // Advance to part 1: goes straight to software decode without touching native video.play() again.
+  const surface=mediaView(node) as unknown as {ended?:boolean};
+  surface.ended=true;
+  node.dispatchEvent(new Event('ended'));
+  await tick();
+  expect(playSpy).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(2);
+  soft.frame();
+  await tick();
+  expect(source.read).toHaveBeenCalledTimes(2);
+  s.dispose();
+ });
 });

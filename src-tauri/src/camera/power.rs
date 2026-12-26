@@ -293,6 +293,7 @@ pub(crate) async fn inspect(
 }
 
 const CAMERA_4G_SPEC: &str = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-093ac1:1:0000D070";
+const DOORBELL_MI3IOT_SPEC: &str = "urn:miot-spec-v2:device:video-doorbell:0000A03A:madv-mi3iot:1";
 
 pub(crate) async fn inspect_for_playback(
     cloud: &Cloud,
@@ -310,9 +311,24 @@ pub(crate) async fn inspect_for_playback(
     if online {
         let signals = bindings(panel);
         let strict = matches!(panel.model.as_str(), "chuangmi.camera.v6" | "madv.cateye.mi3iot" | "isa.camera.isc5");
+        // Doorbell 3's sole released spec has no camera-control or privacy
+        // switch. Allow an explicit single-viewer manual open only when that
+        // exact spec is verified and no camera-control/privacy service exists;
+        // write-only switches, auto opens and monitor walls stay blocked.
+        let has_privacy_service = panel.services.iter().any(|s| {
+            matches!(s.name.as_str(), "camera-control" | "camera-privacy" | "privacy-mode")
+        });
+        let verified_no_privacy_doorbell = panel.model == "madv.cateye.mi3iot"
+            && panel.spec_type.as_deref() == Some(DOORBELL_MI3IOT_SPEC)
+            && panel.unsupported_reason.is_none()
+            && !has_privacy_service;
         // A write-only switch, a doorbell operating state or an LED does not grant playback.
         if signals.is_empty() && strict {
-            return Err(unknown_privacy());
+            if verified_no_privacy_doorbell && intent.manual && intent.single_wake {
+                privacy = PrivacyState::Allowed;
+            } else {
+                return Err(unknown_privacy());
+            }
         }
         let has_privacy_switch = signals.iter().any(|s| s.property.name != "on");
         if !signals.is_empty() {
@@ -645,5 +661,39 @@ mod tests {
         let (_, current) = gate.observe(PrivacyState::Allowed, blocked).unwrap();
         assert!(gate.check(current).is_ok());
         assert!(gate.observe(PrivacyState::Allowed, before).is_err());
+    }
+
+    #[tokio::test]
+    async fn doorbell_mi3iot_exact_spec_allows_only_explicit_single_wake_manual_open() {
+        let mut p: DevicePanel = serde_json::from_value(json!({
+            "did": "fixture",
+            "model": "madv.cateye.mi3iot",
+            "specType": DOORBELL_MI3IOT_SPEC,
+            "services": [
+                {"siid": 2, "name": "video-doorbell", "description": "Video Doorbell", "actions": [], "properties": [
+                    {"siid": 2, "piid": 2, "name": "status", "description": "Status", "format": "uint8", "access": ["read", "notify"]}
+                ]},
+                {"siid": 11, "name": "indicator-light", "description": "Indicator Light", "actions": [], "properties": [
+                    {"siid": 11, "piid": 1, "name": "on", "description": "On", "format": "bool", "access": ["read", "write"]}
+                ]}
+            ]
+        })).unwrap();
+        let cloud = fixture_cloud(|_, _| panic!("no unrelated property reads"));
+        for intent in [
+            PlaybackIntent::default(),
+            PlaybackIntent { manual: true, single_wake: false },
+            PlaybackIntent { manual: false, single_wake: true },
+        ] {
+            let err = inspect_for_playback(&cloud, &p, false, true, intent).await.err().unwrap();
+            assert_eq!(err.kind, "cameraPrivacyUnknown");
+        }
+        let reading = inspect_for_playback(&cloud, &p, false, true, PlaybackIntent { manual: true, single_wake: true }).await.unwrap();
+        assert_eq!(reading.privacy, PrivacyState::Allowed);
+        // Any mismatched spec or presence of an unreadable camera-control service stays blocked.
+        p.spec_type = None;
+        assert_eq!(
+            inspect_for_playback(&cloud, &p, false, true, PlaybackIntent { manual: true, single_wake: true }).await.err().unwrap().kind,
+            "cameraPrivacyUnknown"
+        );
     }
 }

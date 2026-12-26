@@ -334,14 +334,44 @@ pub(crate) async fn open_live(
     // A whole-wall open may be manual, but it never carries a single-device wake.
     let can_wake = intent.manual && intent.single_wake && reading.privacy == PrivacyState::Allowed
         && owns_battery_camera(cloud, home, device, panel);
+    let mut woke_rpc_host = false;
     if let Some(request) = can_wake.then(|| battery_wake_request(&device.model)).flatten() {
         cloud.request(&format!("/home/rpc/{}", device.control_did()), request).await
             .map_err(|e| at_stage(e, CameraStage::Wake))?;
         check()?;
+        woke_rpc_host = true;
     }
 
     let mut result = negotiate_with_host(cloud, device, host, &check).await;
     check()?;
+    // After waking a doorbell video host via RPC, the main SoC may still be
+    // registering with MISS for a couple of seconds; retry negotiation once
+    // without repeating the wake RPC.
+    if woke_rpc_host
+        && result.as_ref().err().is_some_and(|e| {
+            e.kind == "videoCloudRejected" && matches!(e.cloud_business_code, Some(-3 | -5))
+        })
+        && started.elapsed() < Duration::from_secs(12)
+    {
+        let prior = result.as_ref().err().and_then(|e| {
+            let mut diag = e.camera_diagnostic.clone();
+            if let Some(d) = diag.as_mut() {
+                d.battery_wake = Some("renegotiated");
+            }
+            diag
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+        while tokio::time::Instant::now() < deadline {
+            check()?;
+            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + Duration::from_millis(100))).await;
+        }
+        check()?;
+        result = negotiate_with_host(cloud, device, host, &check).await;
+        match &mut result {
+            Err(failure) => failure.camera_prior_diagnostic = prior,
+            Ok(config) => config.prior = prior,
+        }
+    }
     let legacy_offer = result.as_ref().err().is_some_and(|error| {
         legacy::can_offer(error, cloud, home, device, panel)
     });
@@ -2578,18 +2608,38 @@ mod tests {
             })).unwrap();
             let count = Arc::new(AtomicU64::new(0));
             let sent = count.clone();
+            let neg = Arc::new(AtomicU64::new(0));
+            let neg_seen = neg.clone();
             let cloud = fixture_cloud(move |path, _| {
                 if path.starts_with("/home/rpc/") {
                     sent.fetch_add(1,Ordering::Relaxed);
                     return Ok(json!({}));
                 }
+                if path == "/v2/device/miss_get_vendor" {
+                    let step = neg_seen.fetch_add(1, Ordering::Relaxed);
+                    if single_wake && !shared && step == 1 {
+                        return Ok(json!({
+                            "vendor":{"vendor":4,"vendor_params":{"p2p_id":"FIXTURE-UID"}},
+                            "public_key":format!("09{}", "00".repeat(31)), "sign":"fixture-signature"
+                        }));
+                    }
+                }
                 Err(AppError::cloud_rejected(-5))
             });
             let reading = Reading { privacy: PrivacyState::Allowed, prior: None, snapshot: power::snapshot(&panel, false, true) };
             let gate = Arc::new(PrivacyGate::default());
-            let _ = open_live(&cloud,&home,&device,&panel,None,&reading,
+            let result = open_live(&cloud,&home,&device,&panel,None,&reading,
                 PlaybackIntent{manual:true,single_wake},gate.clone(),gate.revision().unwrap(),||true).await;
             assert_eq!(count.load(Ordering::Relaxed),u64::from(single_wake && !shared));
+            if single_wake && !shared {
+                let config = result.unwrap();
+                assert_eq!(config.protocol, Protocol::Cs2);
+                assert_eq!(config.prior.as_ref().and_then(|p| p.battery_wake), Some("renegotiated"));
+                assert_eq!(neg.load(Ordering::Relaxed), 2);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(neg.load(Ordering::Relaxed), 1);
+            }
         }
     }
     #[test]
@@ -2608,6 +2658,94 @@ mod tests {
             })
         );
         assert!(battery_wake_request("chuangmi.camera.81ac1").is_none());
+    }
+
+    #[tokio::test]
+    async fn bw701a_wakes_only_on_verified_v2_v3_specs_with_allowed_privacy_and_single_wake() {
+        use power::{PlaybackIntent, PrivacyGate, PrivacyState, Reading};
+        let v3 = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-bw701a:3:0000D070";
+        let v2 = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-bw701a:2:0000D070";
+        let v1 = "urn:miot-spec-v2:device:camera:0000A01C:xiaomi-bw701a:1:0000D070";
+        let device: Device = serde_json::from_value(json!({
+            "did":"fixture-bw701a","model":"xiaomi.camera.bw701a","specType":v3,
+            "name":"Solar 4 Pro","roomId":"","roomName":"","online":true
+        })).unwrap();
+        let home: Home = serde_json::from_value(json!({
+            "id":"fixture","name":"test","rooms":[],"ownerId":"1","shared":false
+        })).unwrap();
+        let make_panel = |spec: &str, with_global: bool| -> crate::models::DevicePanel {
+            let mut services = vec![json!({
+                "siid":2,"name":"camera-control","description":"Camera Control 0","actions":[],
+                "properties":[
+                    {"siid":2,"piid":3,"name":"night-shot","description":"Night Shot","format":"uint8","access":["read","write","notify"],
+                     "valueList":[{"value":0,"description":"Off"},{"value":1,"description":"On"},{"value":2,"description":"On Full Color"}]},
+                    {"siid":2,"piid":20,"name":"on","description":"Switch Status","format":"bool","access":["read","write","notify"]}
+                ]
+            })];
+            if with_global {
+                services.push(json!({
+                    "siid":25,"name":"camera-control","description":"Camera Control","actions":[],
+                    "properties":[{"siid":25,"piid":1,"name":"on","description":"Switch Status","format":"bool","access":["read","write","notify"],"code":0,"value":true}]
+                }));
+            }
+            serde_json::from_value(json!({"did":device.did,"model":device.model,"specType":spec,"services":services})).unwrap()
+        };
+        let panel_v3 = make_panel(v3, true);
+        let panel_v2 = make_panel(v2, true);
+        let panel_v1 = make_panel(v1, false);
+        assert!(profiles::wake_property(&panel_v3, -5).is_some());
+        assert!(profiles::wake_property(&panel_v3, -3).is_some());
+        assert!(profiles::wake_property(&panel_v3, -6).is_none());
+        assert!(profiles::wake_property(&panel_v2, -5).is_some());
+        assert!(profiles::wake_property(&panel_v1, -5).is_none());
+        assert_eq!(power::binding(&panel_v3).map(|p| (p.siid, p.piid)), Some((25, 1)));
+        assert!(power::binding(&panel_v1).is_none());
+
+        let requests = Arc::new(AtomicU64::new(0));
+        let seen = requests.clone();
+        let cloud = fixture_cloud(move |path, body| {
+            let step = seen.fetch_add(1, Ordering::Relaxed);
+            match (step, path) {
+                (0, "/v2/device/miss_get_vendor") => Err(AppError::cloud_rejected(-5)),
+                (1, "/miotspec/prop/get") => {
+                    let body = body.unwrap();
+                    assert_eq!(body["params"][0]["siid"], 2);
+                    assert_eq!(body["params"][0]["piid"], 3);
+                    Ok(json!([{"did":"fixture-bw701a","siid":2,"piid":3,"code":0,"value":2}]))
+                }
+                (2, "/miotspec/prop/set") => {
+                    let body = body.unwrap();
+                    assert_eq!(body["params"][0]["siid"], 2);
+                    assert_eq!(body["params"][0]["piid"], 3);
+                    assert_eq!(body["params"][0]["value"], 2);
+                    Ok(json!([{"did":"fixture-bw701a","siid":2,"piid":3,"code":0}]))
+                }
+                (3, "/v2/device/miss_get_vendor") => Ok(json!({
+                    "vendor":{"vendor":4,"vendor_params":{"p2p_id":"FIXTURE-UID"}},
+                    "public_key":format!("09{}", "00".repeat(31)), "sign":"fixture-signature"
+                })),
+                _ => panic!("unexpected bw701a step {step} {path}"),
+            }
+        });
+        let reading = Reading { privacy: PrivacyState::Allowed, prior: None, snapshot: power::snapshot(&panel_v3, false, true) };
+        let gate = Arc::new(PrivacyGate::default());
+        let config = open_live(&cloud, &home, &device, &panel_v3, None, &reading,
+            PlaybackIntent { manual: false, single_wake: true },
+            gate.clone(), gate.revision().unwrap(), || true).await.unwrap();
+        assert_eq!(config.protocol, Protocol::Cs2);
+        assert_eq!(config.prior.as_ref().and_then(|p| p.battery_wake), Some("renegotiated"));
+        assert_eq!(requests.load(Ordering::Relaxed), 4);
+
+        // Without single_wake, -5 must not wake and must remain retryable.
+        let no_wake = fixture_cloud(|path, _| {
+            assert_eq!(path, "/v2/device/miss_get_vendor");
+            Err(AppError::cloud_rejected(-5))
+        });
+        let err = open_live(&no_wake, &home, &device, &panel_v3, None, &reading,
+            PlaybackIntent { manual: true, single_wake: false },
+            gate.clone(), gate.revision().unwrap(), || true).await.err().unwrap();
+        assert!(err.retryable);
+        assert_eq!(err.cloud_business_code, Some(-5));
     }
     #[test]
     fn superseded_start_ticket_cannot_register_a_stream() {

@@ -4010,7 +4010,7 @@ export class App {
         mapSupported:specVacuumMapEligible(this.panel),error:this.panelError?.message,retry:()=>void this.openPanel(washer)});
     }
     if(washer&&this.context&&isCloudDoorbell(washer.model)&&this.doorbell.view==='cloud'&&this.doorbell.selectedEvent)return this.doorbellPlayer?this.withUiResourceMetadata(this.doorbellPlayer.update({...this.context},washer,this.doorbell.date,this.doorbell.selectedEvent,this.doorbell.report?.events,id=>this.doorbell.thumbnail(id),id=>this.doorbell.play(id))):this.loadMediaDrawer('doorbell',washer);
-    if(washer&&this.context&&isCloudDoorbell(washer.model)&&this.doorbell.view==='events')return this.withUiResourceMetadata(doorbellPage({device:washer,state:this.doorbell,battery:doorbellBattery(this.panel),back:()=>this.closePanel(),live:()=>{this.doorbell.view='live';this.render(true);}}));
+    if(washer&&this.context&&isCloudDoorbell(washer.model)&&this.doorbell.view==='events')return this.withUiResourceMetadata(doorbellPage({device:washer,state:this.doorbell,battery:doorbellBattery(this.panel),back:()=>this.closePanel(),live:()=>{this.noticePaused=false;this.cameraOpenGesture=true;this.doorbell.view='live';this.render(true);}}));
     if(washer&&this.context&&cameraPageEligible(washer)){
       if(!this.cameraPlayer)return this.loadMediaDrawer('camera',washer);
       this.cameraPlayer.setWidgetFullscreen(this.widgetCameraFullscreen?()=>this.exitWidgetCameraFullscreen():undefined);
