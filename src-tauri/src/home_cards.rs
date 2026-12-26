@@ -1143,7 +1143,9 @@ fn relay_shortcut(device: &Device, panel: &DevicePanel, urn: &str) -> Option<Car
         }
         (ops,deps)
     } else if let Some(mode) = modes.next() {
-        let wired = "Wired And Wireless";
+        let Some(wired) = crate::switch_mode::normal_choice_description(mode) else {
+            return None;
+        };
         if modes.next().is_some()
             || mode.siid != service.siid
             || service.properties.iter().filter(|p| p.piid == mode.piid).count() != 1
@@ -1299,6 +1301,15 @@ fn matcher_matches(plan: &CardPlan, matcher: &Value, values: &Values) -> Option<
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| desired.to_string());
+    // Align MiJia's switch mode disable matcher with switch_mode::validate so
+    // Wireless Switch, Flex/Flex Switch, Scene Switch and unknown modes are all
+    // hidden/disabled on home and desktop cards, not only exact "Wireless".
+    if matcher["key"].as_str() == Some("p:switch:mode")
+        && dependency.property.name == "mode"
+        && desired_text.eq_ignore_ascii_case("Wireless")
+    {
+        return Some(!crate::switch_mode::is_normal_description(&actual));
+    }
     Some(
         actual.eq_ignore_ascii_case(&desired_text)
             || desired
@@ -1684,6 +1695,28 @@ mod tests {
             let described = describe(&plan, &values(&plan, json!(true), json!(mode)));
             assert_eq!(described.mode_allowed, Some(false));
             assert!(!described.visible && !described.enabled);
+        }
+    }
+    #[test]
+    fn wired_switch_enum_allows_normal_mode_and_excludes_wireless_flex_and_scene() {
+        let mut d = device("switch");
+        d.model = "bean.switch.bl04".into();
+        let mut raw = switch_service(2);
+        raw["properties"][1]["value-list"] = json!([
+            {"value":0,"description":"Wired Switch"},
+            {"value":1,"description":"Wireless Switch"},
+            {"value":2,"description":"Flex Switch"},
+            {"value":3,"description":"Scene Switch"}
+        ]);
+        let p = panel(&d, vec![raw]);
+        let plan = compile_panel(&config(), &d, &p).unwrap().unwrap();
+        let ok = describe(&plan, &values(&plan, json!(false), json!(0)));
+        assert_eq!(ok.mode_allowed, Some(true));
+        assert!(ok.visible && ok.enabled);
+        for mode in [1, 2, 3] {
+            let blocked = describe(&plan, &values(&plan, json!(true), json!(mode)));
+            assert_eq!(blocked.mode_allowed, Some(false));
+            assert!(!blocked.visible && !blocked.enabled);
         }
     }
     #[test]

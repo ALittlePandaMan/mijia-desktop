@@ -12,3 +12,14 @@ it('requires the current successful same-channel mode read, never a reported rec
  const p=panel(1);p.services.unshift({...p.services[0],siid:6,properties:[{...on,siid:6}]});expect(switchPolicy(p,{...on,siid:6})).toEqual({});
 });
 it('does not call another brand mode 2 flex without evidence',()=>{const p=panel(2);p.model='other.switch.model';expect(switchPolicy(p,on).label).toBe('无线开关')});
+it('allows verified Wired Switch mode on bean.switch.bl04 while blocking wireless, flex, scene and unknown modes',()=>{
+ const bl04On:Property={siid:2,piid:1,name:'on',description:'',format:'bool',access:['read','write','notify'],value:false,code:0};
+ const bl04=(value:number|null,code=0):DevicePanel=>({did:'fixture',model:'bean.switch.bl04',services:[{siid:2,name:'switch',description:'',actions:[],properties:[bl04On,{...bl04On,piid:2,name:'mode',format:'uint8',value,code,valueList:[{value:0,description:'Wired Switch'},{value:1,description:'Wireless Switch'},{value:2,description:'Flex Switch'},{value:3,description:'Scene Switch'}]}]}]});
+ expect(switchPolicy(bl04(0),bl04On)).toEqual({});
+ for(const [value,label] of [[1,'无线开关'],[2,'灵动开关'],[3,'场景开关']] as const){
+  const policy=switchPolicy(bl04(value),bl04On);
+  expect(policy.label).toBe(label);
+  expect(policy.reason).toContain('不能切断供电');
+ }
+ for(const bad of [bl04(null),bl04(0,-1),bl04(9)])expect(switchPolicy(bad,bl04On).reason).toBeTruthy();
+});

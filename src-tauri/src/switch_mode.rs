@@ -14,6 +14,21 @@ pub fn property(panel: &DevicePanel, siid: u32) -> Option<&Property> {
         .iter()
         .find(|p| p.name == "mode" && p.access.iter().any(|a| a == "read"))
 }
+pub fn is_normal_description(description: &str) -> bool {
+    let name = description
+        .to_ascii_lowercase()
+        .replace([' ', '-', '_'], "");
+    matches!(name.as_str(), "wiredandwireless" | "wiredswitch")
+}
+pub fn normal_choice_description(property: &Property) -> Option<&str> {
+    let mut matches = property
+        .value_list
+        .as_ref()?
+        .iter()
+        .filter(|c| is_normal_description(&c.description));
+    let choice = matches.next()?;
+    matches.next().is_none().then_some(choice.description.as_str())
+}
 pub fn label(model: &str, property: &Property, value: &Value) -> Option<&'static str> {
     let choice = property
         .value_list
@@ -30,6 +45,7 @@ pub fn label(model: &str, property: &Property, value: &Value) -> Option<&'static
     match name.as_str() {
         "wireless" | "wirelessswitch" => Some("无线开关"),
         "flex" | "flexswitch" => Some("灵动开关"),
+        "scene" | "sceneswitch" => Some("场景开关"),
         _ => None,
     }
 }
@@ -82,7 +98,7 @@ pub fn validate(panel: &DevicePanel, siid: u32) -> Result<()> {
     }
     let normal = p.value_list.as_ref().is_some_and(|list| {
         list.iter()
-            .any(|c| c.value == *value && c.description.eq_ignore_ascii_case("Wired And Wireless"))
+            .any(|c| c.value == *value && is_normal_description(&c.description))
     });
     if !normal {
         return Err(AppError::new(
@@ -150,6 +166,26 @@ mod tests {
         let prop = property(&p, 7).unwrap();
         assert_eq!(label(&p.model, prop, &json!(2)), Some("灵动开关"));
         assert_eq!(label("other.switch", prop, &json!(2)), Some("无线开关"))
+    }
+    #[test]
+    fn wired_switch_mode_allows_relay_and_rejects_wireless_flex_and_scene() {
+        let bl04 = |value: Value, code: i32| -> DevicePanel {
+            serde_json::from_value(json!({"did":"fixture","model":"bean.switch.bl04","services":[{"siid":2,"name":"switch","description":"","actions":[],"properties":[{"siid":2,"piid":2,"name":"mode","description":"Mode","format":"uint8","access":["read","write","notify"],"code":code,"value":value,"valueList":[{"value":0,"description":"Wired Switch"},{"value":1,"description":"Wireless Switch"},{"value":2,"description":"Flex Switch"},{"value":3,"description":"Scene Switch"}]}]}]})).unwrap()
+        };
+        let p0 = bl04(json!(0), 0);
+        assert!(validate(&p0, 2).is_ok());
+        assert_eq!(normal_choice_description(property(&p0, 2).unwrap()), Some("Wired Switch"));
+        for (mode, expected_label) in [(1, "无线开关"), (2, "灵动开关"), (3, "场景开关")] {
+            let p = bl04(json!(mode), 0);
+            let prop = property(&p, 2).unwrap();
+            assert_eq!(label(&p.model, prop, &json!(mode)), Some(expected_label));
+            let err = validate(&p, 2).unwrap_err();
+            assert_eq!(err.kind, "switchModeRestricted");
+            assert!(err.message.contains(expected_label));
+        }
+        for bad in [bl04(Value::Null, 0), bl04(json!(0), -1), bl04(json!(9), 0)] {
+            assert_eq!(validate(&bad, 2).unwrap_err().kind, "switchModeUnavailable");
+        }
     }
     #[tokio::test]
     async fn live_guard_uses_the_current_mode_and_only_reads_its_dependency() {
