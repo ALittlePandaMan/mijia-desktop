@@ -2,7 +2,9 @@
 use super::{startup::Route, transport::Connection, *};
 use std::sync::mpsc;
 
-use crate::error::{CameraNetworkEvidence, CameraNetworkPath, CameraTutkRemote};
+use crate::error::{CameraNetworkEvidence, CameraNetworkPath};
+#[cfg(test)]
+use crate::error::CameraTutkRemote;
 
 fn connection_failure(mut error: AppError, protocol: u8) -> AppError {
     if matches!(error.kind.as_str(), "staleContext" | "authExpired" | "permissionDenied" | "forbidden" | "offline") {
@@ -53,18 +55,13 @@ pub(super) fn tutk(config: &Config, stop: &AtomicBool) -> Result<(tutk25::Connec
             allow_18: tutk25::supports_miss18(&config.model, config.firmware.as_deref()),
         },
     };
-    let local = local_tutk(config, dialect, stop).map(|mut connection| {
-        connection.set_remote_eligibility(config.tutk_remote);
-        connection
-    });
-    prefer_tutk_lan(local, config.tutk_remote, |network| {
-        let uid = config.uid.as_deref().ok_or_else(invalid_negotiation)?;
-        let remote = tutk25::Connection::remote(uid, network, dialect, stop)?;
-        let route = if remote.is_relay() { Route::Relay } else { Route::Punch };
-        Ok((remote, route))
-    })
+    // Legacy TUTK cameras are intentionally LAN-only; cross-network TUTK
+    // relay/punch dialing is disabled so off-LAN attempts report immediately
+    // or fall through to verified cloud live where supported (e.g. ipc009/v3).
+    local_tutk(config, dialect, stop).map(|connection| (connection, Route::Local))
 }
 
+#[cfg(test)]
 fn prefer_tutk_lan<T>(
     local: Result<T>,
     eligibility: Option<CameraTutkRemote>,
@@ -142,7 +139,7 @@ fn local_tutk(config: &Config, dialect: tutk25::Dialect<'_>, stop: &AtomicBool) 
         let mut network = CameraNetworkEvidence::tutk();
         network.path = CameraNetworkPath::MissingHost;
         tutk_failure(
-            AppError::new("videoTransportUnavailable", "此摄像机需要局域网连接。", false),
+            AppError::new("videoTransportUnavailable", "此摄像机仅支持同一局域网下观看。", false),
             network,
         )
     })?;
@@ -425,6 +422,35 @@ mod tests {
             let error = tutk_failure(err(kind, ""), network.clone());
             assert!(prefer_tutk_lan::<()>(Err(error), eligible, |_| panic!("scoped failure")).is_err());
         }
+    }
+
+    #[test]
+    fn tutk_connect_is_lan_only_and_preserves_cloud_live_fallback_signal() {
+        let config = Config {
+            protocol: Protocol::Tutk,
+            tutk_remote: Some(CameraTutkRemote::Eligible),
+            read_only: false,
+            initial_vendor: None,
+            model: "chuangmi.camera.ipc019".into(),
+            firmware: Some("4.3.9_0448".into()),
+            quality: 0,
+            host: None,
+            uid: Some(Zeroizing::new("FIXTUREUID1234567890".into())),
+            servers: Vec::new(),
+            auth: LiveAuth::Legacy(legacy::Auth::Password),
+            startup: None,
+            privacy: None,
+            opening_stop: None,
+            share_scope: None,
+            cloud_live: None,
+            prior: None,
+        };
+        let error = tutk(&config, &AtomicBool::new(false)).err().unwrap();
+        assert_eq!(error.kind, "videoTransportUnavailable");
+        let net = error.camera_diagnostic.as_ref().unwrap().network.as_deref().unwrap();
+        assert_eq!(net.route, "lan");
+        assert!(matches!(net.path, CameraNetworkPath::MissingHost));
+        assert!(can_try_alternate(&error));
     }
 
     #[test]

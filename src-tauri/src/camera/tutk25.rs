@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg_attr(not(test), allow(dead_code))]
 mod remote;
 mod talk;
 
@@ -192,7 +193,7 @@ impl DiscoveryProbe {
 
 fn validate_discovery_route(network: &CameraNetworkEvidence) -> Result<()> {
     if network.same_subnet == Some(false) {
-        return Err(err("videoTutkRemoteUnavailable", "当前与摄像机不在同一局域网。"));
+        return Err(err("videoTutkRemoteUnavailable", "旧款摄像机暂不支持跨网 TUTK 访问，请在同一局域网下观看。"));
     }
     Ok(())
 }
@@ -627,6 +628,7 @@ impl Connection {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn set_remote_eligibility(&mut self, value: Option<CameraTutkRemote>) {
         self.network.remote_eligibility = value;
     }
@@ -792,6 +794,7 @@ impl Connection {
         Self::start_peer(socket, sid, version, dialect, network.same_subnet, stop, deadline, None)
     }
 
+    #[allow(dead_code)]
     pub(super) fn is_relay(&self) -> bool {
         self.relay.is_some()
     }

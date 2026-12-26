@@ -203,6 +203,7 @@ fn video_codec_unsupported() -> AppError {
 }
 pub struct Config {
     protocol: Protocol,
+    #[cfg_attr(not(test), allow(dead_code))]
     tutk_remote: Option<crate::error::CameraTutkRemote>,
     read_only: bool,
     initial_vendor: Option<u8>,

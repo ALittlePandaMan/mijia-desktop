@@ -161,7 +161,7 @@ export function cameraDiagnosticMessage(kind:string,value:unknown):string|undefi
     if(network.phase==='rendezvous')return '未获取到摄像机远程地址。';
     return '摄像机远程直连未建立。';
    }
-   if(network?.route==='lan'&&network.sameSubnet===false&&network.path==='crossSubnet')return '当前网络下未建立摄像机远程连接。';
+   if(network?.route==='lan'&&network.sameSubnet===false&&network.path==='crossSubnet')return '旧款摄像机暂不支持跨网 TUTK 访问，请在同一局域网下观看。';
    if(kind==='videoTransportUnavailable'){
     if(network?.path==='missingHost')return '没有可用的摄像机局域网地址。';
     if(network?.path==='noOnLink'||network?.path==='unknown')return '无法确认到摄像机的局域网路径。';

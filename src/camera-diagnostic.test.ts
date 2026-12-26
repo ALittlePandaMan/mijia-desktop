@@ -226,7 +226,7 @@ it('exports the observed TUTK protocol, network counters and timings from explic
 });
 
 it.each([
- ['videoTutkRemoteUnavailable',{sameSubnet:false,path:'crossSubnet'},'当前网络下未建立摄像机远程连接。'],
+ ['videoTutkRemoteUnavailable',{sameSubnet:false,path:'crossSubnet'},'旧款摄像机暂不支持跨网 TUTK 访问，请在同一局域网下观看。'],
  ['videoConnectTimeout',{phase:'discovery',targetReplies:0},'等待摄像机 UDP 发现应答超时。'],
  ['videoConnectTimeout',{phase:'handshake',targetReplies:1},'摄像机视频握手超时。'],
  ['videoNetwork',{path:'onLink'},'摄像机视频网络连接异常。'],
