@@ -99,6 +99,7 @@ import type {CardSize} from './card-size';
 import { bindScrollStrip } from './ui/scroll-strip';
 import {
   captureRoomTransition,
+  disposeRoomTransition,
   playRoomTransition,
   syncRoomIndicator,
   type ActiveRoomTransition,
@@ -943,7 +944,7 @@ export class App {
     const applicationRead=isTauri()?this.application.load():undefined;
     if(isTauri())void this.plugins.loadInstalled();
     window.addEventListener('pagehide',()=>{
-      this.disposed=true;this.feedbackGuide?.dispose();this.feedback?.close();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
+      this.disposed=true;this.activeRoomTransition?.cancel();this.activeRoomTransition=undefined;this.pendingRoomTransition=undefined;this.pendingRoomSwitch=false;disposeRoomTransition();this.feedbackGuide?.dispose();this.feedback?.close();this.plugins.setView();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
       this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
@@ -990,7 +991,7 @@ export class App {
     for(const event of ['focusout','pointerup','pointercancel','click','keyup'])
       this.root.addEventListener(event,applyDeferredUpdates,{signal:this.lifetime.signal});
     document.addEventListener('keydown',event=>{if(event.key!=='Escape')return;if(this.monitorSettingsReorder?.cancel()){event.preventDefault();event.stopImmediatePropagation();return;}if(this.monitorWall?.active){event.preventDefault();event.stopImmediatePropagation();if(this.monitorWall.cancelOrderGesture()||this.monitorWall.dismissPopup()||this.monitorWall.leaveTileFullscreen())return;if(!document.fullscreenElement&&nativeFullscreen())void setNativeFullscreen(false);else this.monitorWall.handleEscape();}else if(this.cameraPlayer?.stage.isConnected&&this.cameraPlayer.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.usageDetailView?.stage.isConnected&&this.usageDetailView.dismissPopup()){event.preventDefault();event.stopImmediatePropagation();}else if(this.widgetCameraFullscreen){event.preventDefault();event.stopImmediatePropagation();this.exitWidgetCameraFullscreen();}},{capture:true,signal:this.lifetime.signal});
-    window.addEventListener('resize',()=>{this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);sizeSceneRoomGrids(this.root);},{signal:this.lifetime.signal});
+    window.addEventListener('resize',()=>{this.activeRoomTransition?.cancel();this.activeRoomTransition=undefined;this.closeDeviceMenu();this.cardPress.clear();this.drag.cancel();this.sceneDrag.cancel();for(const grid of this.root.querySelectorAll<HTMLElement>('.device-grid'))sizeDeviceGrid(grid);for(const host of this.root.querySelectorAll<HTMLElement>('.home-screen .scene-shortcuts'))sizeSceneShortcuts(host);sizeSceneRoomGrids(this.root);},{signal:this.lifetime.signal});
     document.addEventListener('click',event=>{
       const target=event.target;if(!(target instanceof Element))return;
       if(this.feedbackGuide?.contains(target))return;
@@ -1512,6 +1513,8 @@ export class App {
     if((deviceOnly||!!this.currentDevice()&&cameraPageEligible(this.currentDevice()!))&&previousStage&&this.context&&this.session?.loggedIn&&!this.accountOpen){
       const nextStage=createDeviceStage();updateComponents(nextStage);if(nextStage!==previousStage)previousStage.replaceWith(nextStage);
      }else if(keepScenesForUsage){
+      this.activeRoomTransition?.cancel();
+      this.activeRoomTransition=undefined;
       const nextStage=this.usageDetail?this.ensureUsageDetailStage():undefined;
       updateComponents(nextStage);
       if(previousStage&&previousStage!==nextStage)previousStage.remove();
@@ -2357,7 +2360,7 @@ export class App {
     this.closeDeviceMenu();
     const fromId=this.currentRoomTabId();
     if(fromId===id)return;
-    if(this.session?.loggedIn&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId){
+    if(this.session?.loggedIn&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId&&!this.usageDetail){
       this.activeRoomTransition?.cancel();
       this.activeRoomTransition=undefined;
       const home=this.root.querySelector<HTMLElement>('.home-screen');
@@ -3824,9 +3827,12 @@ export class App {
       const data=await this.transport.outletEnergy(context,selection);if(!current())return;
       if(data.did!==context.did||data.model!==this.currentDevice()?.model||data.selection.period!==selection.period||data.selection.date!==selection.date)throw Error('统计记录与当前设备或周期不匹配，请重试。');
       const previous=this.energyData;
-      const reportError=!automatic&&data.error&&data.summary.today===null&&data.summary.month===null?data.error:undefined;
-      changed||=!!this.energyError!==!!reportError||this.energyError?.message!==reportError?.message||!previous||JSON.stringify({...previous,fetchedAt:0})!==JSON.stringify({...data,fetchedAt:0});
-      this.energyData=data;this.energyError=reportError;
+      const emptyError=!!data.error&&data.summary.today===null&&data.summary.month===null;
+      if(!(automatic&&emptyError&&previous&&(previous.summary.today!==null||previous.summary.month!==null))){
+        const reportError=emptyError?(!automatic?(data.error??undefined):this.energyError):undefined;
+        changed||=!!this.energyError!==!!reportError||this.energyError?.message!==reportError?.message||!previous||JSON.stringify({...previous,fetchedAt:0})!==JSON.stringify({...data,fetchedAt:0});
+        this.energyData=data;this.energyError=reportError;
+      }
     }catch(error){if(!current())return;const failure=normalizeError(error);this.handleSessionError(failure);if(!automatic)this.energyError=failure;}
     finally{
       if(current()){
@@ -3839,7 +3845,7 @@ export class App {
             if(card){
               if(!next)card.remove();
               else if(!card.isEqualNode(next))card.replaceWith(next);
-              this.root.querySelector('.device-stage .outlet-energy-warning')?.remove();
+              if(!this.energyError)this.root.querySelector('.device-stage .outlet-energy-warning')?.remove();
             }else if(next){
               this.render(true);
             }

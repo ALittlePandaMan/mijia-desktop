@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   captureRoomIndicator,
+  disposeRoomTransition,
+  freezeMediaInClone,
   roomSlideDirection,
   syncRoomIndicator,
 } from './ui/room-transition';
@@ -72,6 +74,7 @@ function makeFakeStrip(tabs: { id: string; left: number; width: number; active?:
 
 describe('room transition direction and sliding ::after tab indicator', () => {
   afterEach(() => {
+    disposeRoomTransition();
     vi.unstubAllGlobals();
   });
 
@@ -95,9 +98,13 @@ describe('room transition direction and sliding ::after tab indicator', () => {
       { id: 'r2', left: 260, width: 90 },
     ]);
     vi.stubGlobal('document', { fonts: undefined });
-    vi.stubGlobal('getComputedStyle', () => ({ fontSize: '17px', rowGap: '8px', color: 'rgb(255, 255, 255)', transform: 'none' }));
+    vi.stubGlobal('getComputedStyle', (el: { className?: string }) => ({
+      fontSize: '17px',
+      rowGap: '8px',
+      color: el?.className?.includes('active') ? 'rgb(255, 255, 255)' : 'rgba(255, 255, 255, 0.4)',
+      transform: 'none',
+    }));
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
-    vi.stubGlobal('CSS', { escape: (v: string) => v });
 
     syncRoomIndicator(strip);
     expect(classes.has('has-indicator')).toBe(true);
@@ -137,5 +144,112 @@ describe('room transition direction and sliding ::after tab indicator', () => {
     syncRoomIndicator(strip, { left: 66, width: 34, fromId: '*' }, true);
     expect(stripAnimate).not.toHaveBeenCalled();
     expect(scrollTo).toHaveBeenCalledWith({ left: 118, behavior: 'instant' });
+  });
+
+  it('prunes detached strip ResizeObservers and cancels stale indicator animations only on real geometry changes', () => {
+    const observers: { target?: Element; disconnect: ReturnType<typeof vi.fn>; cb: ResizeObserverCallback }[] = [];
+    class FakeResizeObserver {
+      disconnect = vi.fn();
+      target?: Element;
+      constructor(cb: ResizeObserverCallback) {
+        observers.push({ disconnect: this.disconnect, cb });
+      }
+      observe(target: Element) {
+        this.target = target;
+        observers[observers.length - 1].target = target;
+      }
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.stubGlobal('document', { fonts: undefined });
+    vi.stubGlobal('getComputedStyle', (el: { className?: string }) => ({
+      fontSize: '17px',
+      rowGap: '8px',
+      color: el?.className?.includes('active') ? 'rgb(255, 255, 255)' : 'rgba(255, 255, 255, 0.4)',
+      transform: 'none',
+    }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+
+    const first = makeFakeStrip([
+      { id: '*', left: 10, width: 34 },
+      { id: 'r1', left: 70, width: 50, active: true },
+    ]);
+    syncRoomIndicator(first.strip, { left: 10, width: 34, fromId: '*' }, true);
+    const anim = first.stripAnimate.mock.results[0]?.value as { cancel: ReturnType<typeof vi.fn> };
+    expect(observers.length).toBe(1);
+
+    // Initial ResizeObserver tick with unchanged geometry must NOT cancel the running animation.
+    observers[0].cb([], {} as ResizeObserver);
+    expect(anim.cancel).not.toHaveBeenCalled();
+
+    // Actual resize shifts active tab position -> stale animation IS cancelled.
+    first.children[1].offsetLeft = 95;
+    observers[0].cb([], {} as ResizeObserver);
+    expect(anim.cancel).toHaveBeenCalledTimes(1);
+
+    // Detach first strip and render a new one -> first observer is disconnected immediately.
+    (first.strip as unknown as { isConnected: boolean }).isConnected = false;
+    const second = makeFakeStrip([{ id: '*', left: 10, width: 34, active: true }]);
+    syncRoomIndicator(second.strip);
+    expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+    expect(observers.length).toBe(2);
+    expect(observers[1].disconnect).not.toHaveBeenCalled();
+
+    // Navigating away from home (null strip) prunes detached second strip too.
+    (second.strip as unknown as { isConnected: boolean }).isConnected = false;
+    syncRoomIndicator(null);
+    expect(observers[1].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('freezes existing canvases before replacing videos so canvas indices never shift', () => {
+    const drawLog: { target: string; source: unknown }[] = [];
+    const makeCanvas = (name: string, width = 0, height = 0) => ({
+      tagName: 'CANVAS',
+      width,
+      height,
+      className: '',
+      style: { cssText: '', objectFit: '' },
+      getContext: () => ({
+        drawImage: (source: unknown) => drawLog.push({ target: name, source }),
+      }),
+    });
+    const srcVideo = { tagName: 'VIDEO', videoWidth: 320, videoHeight: 180 };
+    const srcCanvas = makeCanvas('src-chart', 200, 100);
+    const dstCanvas = makeCanvas('dst-chart', 0, 0);
+    const cloneNodes: unknown[] = [];
+    const cloneVideo = {
+      tagName: 'VIDEO',
+      className: 'camera-video',
+      style: { cssText: '' },
+      replaceWith: (replacement: unknown) => { cloneNodes.unshift(replacement); },
+      remove: vi.fn(),
+    };
+    cloneNodes.push(dstCanvas);
+
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => (tag === 'canvas' ? makeCanvas('frozen-video') : {}),
+    });
+    vi.stubGlobal('getComputedStyle', () => ({ objectFit: 'contain' }));
+
+    const source = {
+      querySelectorAll: (sel: string) =>
+        sel === 'video' ? [srcVideo] : sel === 'canvas' ? [srcCanvas] : [],
+    } as unknown as HTMLElement;
+    const clone = {
+      querySelectorAll: (sel: string) =>
+        sel === 'video'
+          ? [cloneVideo]
+          : sel === 'canvas'
+            ? cloneNodes.filter((n): n is { tagName: string } => (n as { tagName?: string }).tagName === 'CANVAS')
+            : [],
+    } as unknown as HTMLElement;
+
+    freezeMediaInClone(source, clone);
+    expect(drawLog).toEqual([
+      { target: 'dst-chart', source: srcCanvas },
+      { target: 'frozen-video', source: srcVideo },
+    ]);
+    expect(dstCanvas.width).toBe(200);
+    expect(dstCanvas.height).toBe(100);
   });
 });

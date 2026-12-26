@@ -22,9 +22,9 @@ export interface ActiveRoomTransition {
   cancel(): void;
 }
 
-const stripObservers = new WeakMap<HTMLElement, ResizeObserver>();
+const stripObservers = new Map<HTMLElement, ResizeObserver>();
 const indicatorAnimations = new WeakMap<HTMLElement, Animation>();
-const sheetCache = new WeakMap<CSSStyleSheet, { count: number; sheet: CSSStyleSheet }>();
+const sheetCache = new WeakMap<CSSStyleSheet, { count: number; sourceText?: string | null; sheet: CSSStyleSheet }>();
 let ghostOverrideSheet: CSSStyleSheet | undefined;
 
 function reducedMotion(): boolean {
@@ -59,10 +59,15 @@ function adoptedDocumentSheets(): CSSStyleSheet[] {
   if (typeof CSSStyleSheet === 'undefined') return [];
   const sheets: CSSStyleSheet[] = [];
   for (const styleSheet of Array.from(document.styleSheets)) {
+    if (styleSheet.disabled) continue;
     try {
       const rules = styleSheet.cssRules;
+      const sourceText =
+        typeof HTMLStyleElement !== 'undefined' && styleSheet.ownerNode instanceof HTMLStyleElement
+          ? styleSheet.ownerNode.textContent
+          : undefined;
       const cached = sheetCache.get(styleSheet);
-      if (cached && cached.count === rules.length) {
+      if (cached && cached.count === rules.length && cached.sourceText === sourceText) {
         sheets.push(cached.sheet);
         continue;
       }
@@ -72,7 +77,7 @@ function adoptedDocumentSheets(): CSSStyleSheet[] {
         text += rules[i].cssText + '\n';
       }
       copy.replaceSync(text);
-      sheetCache.set(styleSheet, { count: rules.length, sheet: copy });
+      sheetCache.set(styleSheet, { count: rules.length, sourceText, sheet: copy });
       sheets.push(copy);
     } catch {
       // Ignore cross-origin or unreadable stylesheets.
@@ -81,6 +86,22 @@ function adoptedDocumentSheets(): CSSStyleSheet[] {
   const override = getGhostOverrideSheet();
   if (override) sheets.push(override);
   return sheets;
+}
+
+function pruneStripObservers(): void {
+  for (const [el, observer] of stripObservers) {
+    if (!el.isConnected) {
+      observer.disconnect();
+      stripObservers.delete(el);
+    }
+  }
+}
+
+export function disposeRoomTransition(): void {
+  for (const observer of stripObservers.values()) {
+    observer.disconnect();
+  }
+  stripObservers.clear();
 }
 
 function measureIndicatorTop(tab: HTMLElement): number {
@@ -141,9 +162,12 @@ export function syncRoomIndicator(
   previous?: TabIndicatorMetrics,
   animate = false,
 ): void {
+  pruneStripObservers();
   if (!strip) return;
   const active = strip.querySelector<HTMLElement>(':scope > .room-tab.active');
   if (!active || active.offsetWidth <= 0) {
+    indicatorAnimations.get(strip)?.cancel();
+    indicatorAnimations.delete(strip);
     strip.classList.remove('has-indicator');
     strip.style.removeProperty('--room-indicator-top');
     strip.style.removeProperty('--room-indicator-width');
@@ -155,14 +179,19 @@ export function syncRoomIndicator(
   const toLeft = active.offsetLeft;
   const toWidth = active.offsetWidth;
   const top = measureIndicatorTop(active);
+  const prevX = strip.style.getPropertyValue('--room-indicator-x');
+  const prevWidth = strip.style.getPropertyValue('--room-indicator-width');
+  const nextX = `${toLeft}px`;
+  const nextWidth = `${toWidth}px`;
   strip.style.setProperty('--room-indicator-top', `${top}px`);
-  strip.style.setProperty('--room-indicator-width', `${toWidth}px`);
-  strip.style.setProperty('--room-indicator-x', `${toLeft}px`);
+  strip.style.setProperty('--room-indicator-width', nextWidth);
+  strip.style.setProperty('--room-indicator-x', nextX);
 
   if (animate && previous && previous.width > 0 && !reducedMotion() && typeof strip.animate === 'function') {
     const distance = Math.abs(previous.left - toLeft) + Math.abs(previous.width - toWidth);
+    indicatorAnimations.get(strip)?.cancel();
+    indicatorAnimations.delete(strip);
     if (distance >= 0.5) {
-      indicatorAnimations.get(strip)?.cancel();
       const scaleX = previous.width / toWidth;
       try {
         const animation = strip.animate(
@@ -182,14 +211,20 @@ export function syncRoomIndicator(
       }
     }
     if (previous.fromId && previous.fromId !== active.dataset.roomId && typeof active.animate === 'function') {
-      const inactiveColor = 'rgba(255, 255, 255, 0.4)';
+      const prevTab = Array.from(strip.querySelectorAll<HTMLElement>(':scope > .room-tab'))
+        .find(tab => tab.dataset.roomId === previous.fromId);
+      const inactiveColor = (prevTab && getComputedStyle(prevTab).color) || 'rgba(255, 255, 255, 0.4)';
       const activeColor = getComputedStyle(active).color || '#ffffff';
-      active.animate([{ color: inactiveColor }, { color: activeColor }], { duration: 220, easing: ROOM_EASING });
-      const prevTab = strip.querySelector<HTMLElement>(`:scope > .room-tab[data-room-id="${CSS.escape(previous.fromId)}"]`);
-      if (prevTab && typeof prevTab.animate === 'function') {
-        prevTab.animate([{ color: activeColor }, { color: inactiveColor }], { duration: 220, easing: ROOM_EASING });
+      if (inactiveColor !== activeColor) {
+        active.animate([{ color: inactiveColor }, { color: activeColor }], { duration: 220, easing: ROOM_EASING });
+        if (prevTab && typeof prevTab.animate === 'function') {
+          prevTab.animate([{ color: activeColor }, { color: inactiveColor }], { duration: 220, easing: ROOM_EASING });
+        }
       }
     }
+  } else if (animate || (prevX !== '' && prevX !== nextX) || (prevWidth !== '' && prevWidth !== nextWidth)) {
+    indicatorAnimations.get(strip)?.cancel();
+    indicatorAnimations.delete(strip);
   }
 
   if (animate) {
@@ -218,7 +253,24 @@ export function roomSlideDirection(strip: HTMLElement | null | undefined, fromId
   return toIndex > fromIndex ? 1 : -1;
 }
 
-function freezeMediaInClone(source: HTMLElement, clone: HTMLElement): void {
+export function freezeMediaInClone(source: HTMLElement, clone: HTMLElement): void {
+  // Copy existing canvases BEFORE replacing <video> elements with new <canvas>
+  // nodes, otherwise inserted canvases shift the querySelectorAll('canvas') indices.
+  const sourceCanvases = source.querySelectorAll('canvas');
+  const cloneCanvases = clone.querySelectorAll('canvas');
+  for (let i = 0; i < cloneCanvases.length && i < sourceCanvases.length; i++) {
+    const src = sourceCanvases[i];
+    const dst = cloneCanvases[i];
+    if (src.width <= 0 || src.height <= 0) continue;
+    try {
+      dst.width = src.width;
+      dst.height = src.height;
+      dst.getContext('2d')?.drawImage(src, 0, 0);
+    } catch {
+      // Ignore tainted canvas.
+    }
+  }
+
   const sourceVideos = source.querySelectorAll('video');
   const cloneVideos = clone.querySelectorAll('video');
   for (let i = 0; i < cloneVideos.length; i++) {
@@ -245,21 +297,6 @@ function freezeMediaInClone(source: HTMLElement, clone: HTMLElement): void {
     cloneVideo.remove();
   }
 
-  const sourceCanvases = source.querySelectorAll('canvas');
-  const cloneCanvases = clone.querySelectorAll('canvas');
-  for (let i = 0; i < cloneCanvases.length && i < sourceCanvases.length; i++) {
-    const src = sourceCanvases[i];
-    const dst = cloneCanvases[i];
-    if (src.width <= 0 || src.height <= 0) continue;
-    try {
-      dst.width = src.width;
-      dst.height = src.height;
-      dst.getContext('2d')?.drawImage(src, 0, 0);
-    } catch {
-      // Ignore tainted canvas.
-    }
-  }
-
   for (const node of clone.querySelectorAll<HTMLElement>('[id],[tabindex],[autofocus]')) {
     node.removeAttribute('id');
     node.removeAttribute('tabindex');
@@ -282,6 +319,9 @@ function buildOutgoingGhost(content: HTMLElement, scrollTop: number): HTMLElemen
   const clonedContent = content.cloneNode(true) as HTMLElement;
   clonedContent.classList.add('room-ghost-content');
   freezeMediaInClone(content, clonedContent);
+  if (content.offsetHeight > 0) {
+    clonedContent.style.minHeight = `${content.offsetHeight}px`;
+  }
   if (scrollTop > 0) {
     clonedContent.style.marginTop = `${-scrollTop}px`;
   }
