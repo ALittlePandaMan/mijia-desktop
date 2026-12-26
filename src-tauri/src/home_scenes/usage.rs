@@ -85,6 +85,15 @@ fn stat_number(v: &Value) -> Option<f64> {
     .filter(|n| n.is_finite() && *n >= 0.)
 }
 
+fn signed_percent(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) if s.len() < 64 => s.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|n| n.is_finite() && *n >= -100.)
+}
+
 fn stat_value(row: &Value, divisor: f64) -> Option<f64> {
     let raw = row["value"].as_str().filter(|s| s.len() < 4096)?;
     let parsed: Value = serde_json::from_str(raw).ok()?;
@@ -270,11 +279,12 @@ impl Calendar {
             }
             let index = 14 - offset as usize;
             let value = if household {
-                row["total_consumption"].as_f64()
+                row["total_consumption"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.)
             } else {
                 stat_value(row, divisor)
-            }
-            .filter(|v| v.is_finite() && *v >= 0.);
+            };
             // Identical duplicates are harmless. A corrupt/conflicting sample
             // invalidates only this day and cannot be repaired by another row.
             if !seen[index] || days[index] != value {
@@ -303,10 +313,8 @@ impl Calendar {
         }
         // The home endpoint normally only includes the visible week. Its
         // change_rate is already a percentage, not a fractional multiplier.
-        if series.average.is_some() && days[..7].iter().all(Option::is_none) {
-            series.change_rate = data["summary"]["change_rate"]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v >= -100.);
+        if series.average.is_some() && series.change_rate.is_none() {
+            series.change_rate = signed_percent(&data["summary"]["change_rate"]);
         }
         Some(series)
     }
@@ -584,13 +592,12 @@ impl Sum {
     }
 }
 
-// A meter can be missing on one day without invalidating every other meter.
-// Within a meter we still require all channels (Sum above).
+// A meter can be missing on one day (e.g. off/0 kWh) without invalidating
+// every other meter. Within a meter we still require all channels (Sum above).
 #[derive(Default)]
 struct Electricity {
     days: DaysRead,
     present: bool,
-    partial_week: bool,
 }
 
 impl Electricity {
@@ -599,8 +606,6 @@ impl Electricity {
         for (i, value) in days.into_iter().enumerate() {
             if let Some(value) = value {
                 self.days[i] = Some(self.days[i].unwrap_or_default() + value);
-            } else if i < 14 {
-                self.partial_week = true;
             }
         }
     }
@@ -608,15 +613,10 @@ impl Electricity {
         if !self.present {
             return None;
         }
-        let mut series = Series::new(
+        Some(Series::new(
             self.days.map(|d| d.filter(|v| v.is_finite())),
             Source::Devices,
-        );
-        // Comparing two weeks would be misleading when coverage changed.
-        if self.partial_week {
-            series.change_rate = None;
-        }
-        Some(series)
+        ))
     }
 }
 

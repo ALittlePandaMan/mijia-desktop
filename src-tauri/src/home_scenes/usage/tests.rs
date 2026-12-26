@@ -448,10 +448,11 @@ fn home_summary_is_independent_of_daily_buckets() {
     assert_eq!(s.values[7], Some(3.5));
     assert_eq!(s.values[6], None);
     let s = cal
-        .household(&json!({"summary":{"daily_avg":1.25}}))
+        .household(&json!({"summary":{"daily_avg":1.25,"change_rate":"-18.5%"}}))
         .unwrap();
     assert!(s.values.iter().all(Option::is_none));
     assert_eq!(s.average, Some(1.25));
+    assert_eq!(s.change_rate, Some(-18.5));
     assert!(cal
         .household(&json!({"summary":{"daily_avg":-1}}))
         .is_none());
@@ -610,7 +611,7 @@ fn daily_spike_stays_on_its_reported_date_without_carrying_or_double_counting() 
 }
 
 #[test]
-fn five_of_eight_meters_keep_the_average_but_not_a_misleading_comparison() {
+fn five_of_eight_meters_keep_the_average_and_week_over_week_comparison() {
     let mut meters = Electricity::default();
     for i in 0..8 {
         let mut days = [Some(1.); 15];
@@ -625,7 +626,8 @@ fn five_of_eight_meters_keep_the_average_but_not_a_misleading_comparison() {
     assert_eq!(result.values[6], Some(5.));
     assert_eq!(result.values[7], None);
     assert_eq!(result.average, Some(53. / 7.));
-    assert_eq!(result.change_rate, None);
+    let expected_rate = ((53. / 7.) / 8. - 1.) * 100.;
+    assert!((result.change_rate.unwrap() - expected_rate).abs() < 1e-9);
     let mut drums = Sum::default();
     drums.add([Some(2.); 15]);
     drums.add([None; 15]);
