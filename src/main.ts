@@ -97,6 +97,13 @@ import { deviceGridCardId, deviceGridCardSelector, homeMonitorCardId, sizeDevice
 import {cardSizeMenu,cardMenuKeys,showLargeCardChoice} from './ui/card-size-menu';
 import type {CardSize} from './card-size';
 import { bindScrollStrip } from './ui/scroll-strip';
+import {
+  captureRoomTransition,
+  playRoomTransition,
+  syncRoomIndicator,
+  type ActiveRoomTransition,
+  type RoomTransitionSnapshot,
+} from './ui/room-transition';
 import {AirerCommands,airerModel,airerProfile,airerStatus,airerNight,type AirerView} from './airer';
 import {airerPageEligible} from './airer-spec';
 import {SpecAirerCommands} from './airer-spec-commands';
@@ -738,6 +745,10 @@ export class App {
   private renderedContext: DeviceContext | undefined;
   private renderedComponentScope?:string;
   private renderedHomeId='';
+  private renderedRoomId='';
+  private pendingRoomTransition?:RoomTransitionSnapshot;
+  private pendingRoomSwitch=false;
+  private activeRoomTransition?:ActiveRoomTransition;
   private panelNotice: Notice | undefined;
   private panelEpoch = 0;
   private presentationRoute=new DevicePresentationRoute();
@@ -1452,12 +1463,19 @@ export class App {
     const scrollTop=restoredScaleReturn?.scrollTop??
       (keepPeripheral||keepFocus&&this.renderedHistoryKey===historyKey?previousScroll?.scrollTop??0:0);
     const sameHome=this.renderedHomeId===this.selectedHomeId;
-    const homeScroll=sameHome?this.root.querySelector('.home-screen')?.scrollTop??this.homeScrollTop:0;
+    const activeRoomTab=this.currentRoomTabId();
+    const sameRoom=sameHome&&this.renderedRoomId===activeRoomTab;
+    const homeScroll=sameRoom?this.root.querySelector('.home-screen')?.scrollTop??this.homeScrollTop:0;
     const roomsScroll=sameHome?this.root.querySelector('.room-tabs')?.scrollLeft??this.roomsScrollLeft:0;
+    const roomTransition=sameHome&&!sameRoom?this.pendingRoomTransition:undefined;
+    const roomSwitched=sameHome&&!sameRoom&&this.pendingRoomSwitch;
+    this.pendingRoomTransition=undefined;
+    this.pendingRoomSwitch=false;
     this.homeScrollTop=homeScroll;
     this.roomsScrollLeft=roomsScroll;
     if(!sameHome)this.cardPress.clear();
     this.renderedHomeId=this.selectedHomeId;
+    this.renderedRoomId=activeRoomTab;
     const previousHistoryKey=this.renderedHistoryKey;
     this.renderedHistoryKey = historyKey;
     setCurveMotionScope(`${this.context?.homeId??''}/${this.context?.did??''}/${historyKey}`);
@@ -1500,6 +1518,8 @@ export class App {
       if(nextStage&&!nextStage.isConnected)existingShell.append(nextStage);
       existingShell.classList.toggle('has-device-page',!!nextStage);
      }else{
+     this.activeRoomTransition?.cancel();
+     this.activeRoomTransition=undefined;
      this.resourceInventoryPending=undefined;
      this.resourceRenderPending=undefined;
      this.peripheralChangesPending=false;
@@ -1531,8 +1551,15 @@ export class App {
       });
     }
     const scroll = this.root.querySelector('.device-page-scroll'); if (scroll) scroll.scrollTop = scrollTop;
-    const homeScrollView=this.root.querySelector('.home-screen');if(homeScrollView)homeScrollView.scrollTop=homeScroll;
-    const roomStrip=this.root.querySelector('.room-tabs');if(roomStrip)roomStrip.scrollLeft=roomsScroll;
+    const homeScrollView=this.root.querySelector<HTMLElement>('.home-screen');if(homeScrollView)homeScrollView.scrollTop=homeScroll;
+    const roomStrip=this.root.querySelector<HTMLElement>('.room-tabs');if(roomStrip)roomStrip.scrollLeft=roomsScroll;
+    const showOverlay=!!this.context||!!this.pluginDeviceId||!!this.usageDetail||this.settingsOpen||this.accountOpen;
+    syncRoomIndicator(roomStrip,roomTransition?.indicatorFrom,roomSwitched&&!showOverlay);
+    let playedRoomSlide=false;
+    if(roomTransition&&homeScrollView&&!showOverlay){
+      this.activeRoomTransition=playRoomTransition(homeScrollView,roomTransition);
+      playedRoomSlide=!!this.activeRoomTransition;
+    }
     const devicePage=this.root.querySelector<HTMLElement>('.device-page');
     if(this.context&&devicePage&&!this.reportedPages.has(devicePage)&&!devicePage.classList.contains('device-page-loading')){
       const name=devicePage.dataset.presentationTemplate??(devicePage.matches('.page-washer')?'washer':undefined);
@@ -1553,7 +1580,7 @@ export class App {
     const navigationKey=JSON.stringify([this.session?.loggedIn,this.selectedHomeId,this.roomId,this.deviceRoomOpen,this.pluginDeviceId,this.usageDetail?.kind,this.settingsOpen,this.context?.did,historyKey,devicePage?.className.replace(/\bmotion-\S+/g,'').trim()]);
     if(navigationKey!==this.navigationKey){
       void this.refreshVisibleState();
-      if(this.motionFromInteraction&&!devicePage?.querySelector('video,[data-plugin-custom-detail]')){
+      if(this.motionFromInteraction&&!playedRoomSlide&&!devicePage?.querySelector('video,[data-plugin-custom-detail]')){
         const target=devicePage??this.root.querySelector<HTMLElement>('.settings-page,.home-content,.login-screen');
         if(target)enter(target,'page');
       }
@@ -2322,9 +2349,27 @@ export class App {
     if(hidden)this.root.querySelector<HTMLElement>('.room-tab.active')?.focus({preventScroll:true});
   }
 
+  private currentRoomTabId():string{
+    return this.deviceRoomOpen?deviceTabId:this.roomId;
+  }
+
   private selectRoomTab(id:string):void{
     this.closeDeviceMenu();
-    if(id===deviceTabId){this.openDevices();return;}
+    const fromId=this.currentRoomTabId();
+    if(fromId===id)return;
+    if(this.session?.loggedIn&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId){
+      this.activeRoomTransition?.cancel();
+      this.activeRoomTransition=undefined;
+      const home=this.root.querySelector<HTMLElement>('.home-screen');
+      this.pendingRoomTransition=captureRoomTransition(home,fromId,id);
+      this.pendingRoomSwitch=true;
+    }
+    if(id===deviceTabId){
+      this.openDevices();
+      this.pendingRoomTransition=undefined;
+      this.pendingRoomSwitch=false;
+      return;
+    }
     this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
     this.disposeUsageDetail(true);
     this.roomId=id;this.render();
@@ -2352,16 +2397,6 @@ export class App {
         if(!id||!this.roomChoices().some(room=>room.id===id))return;
         if(this.startupMonitorTicket)this.cancelStartupMonitor();
         this.selectRoomTab(id);
-        const active=this.root.querySelector<HTMLElement>('.room-tab.active');
-        if(!active||active.dataset.roomId!==id)return;
-        const strip=active.parentElement!;
-        const tab=active.getBoundingClientRect(),box=strip.getBoundingClientRect();
-        const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-        const offset=Math.min(0,tab.left-box.left)+Math.max(0,tab.right-box.right);
-        if(offset)strip.scrollBy({left:offset,behavior:reduced?'instant':'smooth'});
-        const content=this.root.querySelector<HTMLElement>('.home-content');
-        if(content&&!reduced)content.animate([{translate:delta*24+'px 0',opacity:.82},{translate:'none',opacity:1}],
-          {duration:200,easing:'cubic-bezier(.2,0,0,1)'});
       };
     });
   }
@@ -2406,6 +2441,7 @@ export class App {
     }
     for(const tab of old.values())tab.remove();
     if(strip.scrollLeft!==scroll)strip.scrollLeft=scroll;
+    syncRoomIndicator(strip);
     if(focused&&document.activeElement!==focused)(focused.isConnected?focused:strip.querySelector<HTMLElement>('.room-tab.active'))?.focus({preventScroll:true});
   }
 
@@ -2489,11 +2525,14 @@ export class App {
     bindScrollStrip(rooms,orderKey?{
       menu:(id,x,y)=>this.openRoomMenu(id,x,y),
       save:ids=>{
-        if(rooms.isConnected&&roomTabOrderKey(this.session,this.selectedHomeId)===orderKey)this.roomTabOrder.save(orderKey,ids);
+        if(rooms.isConnected&&roomTabOrderKey(this.session,this.selectedHomeId)===orderKey){
+          this.roomTabOrder.save(orderKey,ids);
+          syncRoomIndicator(rooms);
+        }
       },
       ended:()=>{
         if(this.pendingRoomTabRender===rooms){this.pendingRoomTabRender=undefined;if(rooms.isConnected)this.render();}
-        else this.applyDeferredUpdates();
+        else {if(rooms.isConnected)syncRoomIndicator(rooms);this.applyDeferredUpdates();}
       },
     }:undefined);main.append(rooms);
     this.bindRoomSwipe(main,rooms);

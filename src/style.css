@@ -114,11 +114,16 @@ body :is(.device-card,.home-monitor-card).device-drag-ghost { position:fixed; z-
 .room-tabs { overscroll-behavior-x:contain; touch-action:pan-x; }
 .room-tabs[data-sortable] { touch-action:pan-y; user-select:none; }
 .room-tabs:is(.is-panning,.is-reordering),.room-tabs:is(.is-panning,.is-reordering) * { cursor:grabbing!important; user-select:none; }
-.room-tab { position: relative; flex-shrink: 0; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(7px,.45em,11px); min-width: 34px; margin: 0; padding: 0; border:0; background:transparent; color:#ffffff65; font-size: 17px; line-height: 1; font-weight: 400; }
-.room-tab::after { content: ''; flex: 0 0 2px; width: 100%; height: 2px; background:transparent; }
+.room-tab { position: relative; flex-shrink: 0; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(7px,.45em,11px); min-width: 34px; margin: 0; padding: 0; border:0; background:transparent; color:#ffffff65; font-size: 17px; line-height: 1; font-weight: 400; transition: color .22s cubic-bezier(.22,1,.36,1); }
+.room-tab::after { content: ''; flex: 0 0 2px; width: 100%; height: 2px; border-radius: 999px; background:transparent; }
 .room-tab.active { color:var(--on-color,white); }
 .room-tab.active::after { background:var(--surface-selected,white); }
+.room-tabs.has-indicator .room-tab.active::after { background:transparent; }
+.room-tabs.has-indicator::after { content:''; position:absolute; left:0; top:var(--room-indicator-top,37px); width:var(--room-indicator-width,0px); height:2px; border-radius:999px; background:var(--surface-selected,white); pointer-events:none; transform-origin:left center; transform:translate3d(var(--room-indicator-x,0px),0,0); will-change:transform; }
+.room-tabs.is-reordering::after { opacity:0; }
+.room-tabs.is-reordering .room-tab.active::after { background:var(--surface-selected,white); }
 .room-tab.is-reordering-tab { color:var(--on-color,white); }
+@media(prefers-reduced-motion:reduce) { .room-tab { transition:none; } }
 .home-content { position: relative; padding-top: 16px; padding-bottom: 24px; scrollbar-width: none; }
 .home-content::-webkit-scrollbar { display:none; }
 .home-content > .notice { margin-bottom: 10px; }
