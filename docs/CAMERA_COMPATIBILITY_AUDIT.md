@@ -14,6 +14,7 @@
 | `chuangmi.camera.081ae2` | 仅对公开报告的 `5.3.2_0808` 固件使用 16 kHz 单声道、40 ms Opus 帧。其他固件继续走已有配置。见 [C700 对讲样本](https://github.com/AlexxIT/go2rtc/pull/2778)。 |
 | `midr.camera.bw400`（BW500） | [公开规格](https://home.miot-spec.com/spec/midr.camera.bw400)确认 12.1 可读写。仅在自有设备主动播放、隐私明确允许且视频协商拒绝码为 -3 时，读取一次合法夜视值并原值写回一次。收到成功回执后等待 5 秒，重新协商一次。唤醒效果仍待实机确认。 |
 | `midr.camera.bw300` | 公开样本在媒体低功耗拒绝后，通过原值回写 `banya-ipc.camera-night-shot`（兼容已核实的 `night-shot`） 唤醒媒体核。仅精确型号、明确允许的隐私状态、主动播放、明确归属和匹配的新鲜合法返回一起成立时才执行。保留云台、对讲和 SD 为未核实。见 [电池摄像机样本](https://github.com/AlexxIT/go2rtc/pull/2512)。 |
+| `xiaomi.camera.bw701a` | 同属 `banya-ipc` 太阳能 4G 低功耗双摄平台；[公开规格 v2/v3](https://home.miot-spec.com/spec/xiaomi.camera.bw701a) 确认全局电源 `25.1` 与夜视属性 `2.3`（`camera-control.night-shot`，`0..=2` 可读写）。仅在自有设备主动打开/重试、全局电源明确允许且 MISS 协商返回 `-3` 或 `-5` 时，读取一次合法夜视值并原值写回一次，等待 5 秒后重新协商一次。实机唤醒与双镜头能力仍待实机确认。 |
 
 同一有效账号及家庭中的详情和监控可共享直播连接。附加观看者使用独立的有界队列，控制留在原会话。明确隐私禁止会停止该连接。现有录像文件保持原样。
 

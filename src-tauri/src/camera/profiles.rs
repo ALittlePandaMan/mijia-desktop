@@ -93,7 +93,13 @@ pub(crate) fn wake_property(
     panel: &crate::models::DevicePanel,
     rejection: i64,
 ) -> Option<&crate::models::Property> {
-    let profile = registry().battery_wake.iter().find(|profile| profile.model == panel.model)?;
+    let profile = registry().battery_wake.iter().find(|profile| {
+        profile.model == panel.model
+            && match panel.spec_type.as_deref() {
+                Some(spec) => spec == profile.spec,
+                None => profile.legacy.is_some(),
+            }
+    })?;
     if !profile.codes.contains(&rejection) || panel.unsupported_reason.is_some() {
         return None;
     }
