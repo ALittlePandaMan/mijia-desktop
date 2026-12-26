@@ -24,5 +24,9 @@ export function switchPolicy(panel:DevicePanel|undefined,on:Property|undefined):
   :name==='scene'||name==='sceneswitch'?'场景开关'
   :undefined;
  if(label)return {label,reason:`此按键已转为${label}，不能切断供电。`};
- return name==='wiredandwireless'||name==='wiredswitch'?{}:{reason:'无法确认开关模式，暂不能操作此按键。'};
+ const normalChoices=mode.valueList?.filter(c=>{
+  const normalized=c.description.toLowerCase().replace(/[\s_-]/g,'');
+  return normalized==='wiredandwireless'||normalized==='wiredswitch';
+ });
+ return normalChoices?.length===1&&normalChoices[0].value===mode.value?{}:{reason:'无法确认开关模式，暂不能操作此按键。'};
 }

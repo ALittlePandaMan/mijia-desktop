@@ -402,10 +402,8 @@ fn compile_supplemental(device: &Device, panel: &DevicePanel, urn: &str, categor
                 || [true, false].into_iter().any(|value| power_value(p, value).is_none()) { return None; }
             let mode = if s.properties.iter().any(|p| p.name == "mode") {
                 let mode = crate::switch_mode::property(panel, s.siid).filter(|p| readable(p))?;
-                let mut options = mode.value_list.as_ref()?.iter().filter(|o| o.description.eq_ignore_ascii_case("Wired And Wireless"));
-                let normal = options.next()?;
-                if options.next().is_some() { return None; }
-                Some((mode, json!(&normal.description)))
+                let normal = crate::switch_mode::normal_choice_description(mode)?;
+                Some((mode, json!(normal)))
             } else { None };
             Some((p, mode))
         }).collect();
@@ -1961,5 +1959,49 @@ mod tests {
                 .kind,
             "invalidInput"
         );
+    }
+    #[test]
+    fn multi_gang_wired_switch_compiles_large_card_and_guards_each_channel() {
+        let (mut device, _) = fixture("switch");
+        device.model = "bean.switch.bl04".into();
+        let mode_list = json!({"value-list":[
+            {"value":0,"description":"Wired Switch"},
+            {"value":1,"description":"Wireless Switch"},
+            {"value":2,"description":"Flex Switch"},
+            {"value":3,"description":"Scene Switch"}
+        ]});
+        let services: Vec<_> = (2..=5)
+            .map(|siid| {
+                service(
+                    siid,
+                    "switch",
+                    vec![
+                        prop(1, "on", "bool", json!({})),
+                        prop(2, "mode", "uint8", mode_list.clone()),
+                    ],
+                    &[],
+                )
+            })
+            .collect();
+        let panel = crate::spec::parse_panel(
+            &device,
+            &json!({"type": device.spec_type, "services": services}),
+        )
+        .unwrap();
+        let plan = compile(&config(), &device, &panel).unwrap();
+        assert_eq!(plan.controls.len(), 4);
+        let mut values = Values::new();
+        for (i, siid) in (2..=5).enumerate() {
+            values.insert((device.control_did().into(), siid, 1), json!(i == 0));
+            values.insert((device.control_did().into(), siid, 2), json!(i));
+        }
+        let card = describe_plan(&plan, &values, &device.did, 1);
+        assert!(card.controls[0].enabled && card.controls[0].value == Some(json!(true)));
+        for blocked in &card.controls[1..] {
+            assert!(!blocked.enabled);
+        }
+        // Missing mode reading keeps channel 0 disabled too.
+        values.remove(&(device.control_did().into(), 2, 2));
+        assert!(!describe_control(&plan.controls[0], &values).enabled);
     }
 }

@@ -22,4 +22,6 @@ it('allows verified Wired Switch mode on bean.switch.bl04 while blocking wireles
   expect(policy.reason).toContain('不能切断供电');
  }
  for(const bad of [bl04(null),bl04(0,-1),bl04(9)])expect(switchPolicy(bad,bl04On).reason).toBeTruthy();
+ const ambiguous:DevicePanel={did:'fixture',model:'bean.switch.bl04',services:[{siid:2,name:'switch',description:'',actions:[],properties:[bl04On,{...bl04On,piid:2,name:'mode',format:'uint8',value:0,code:0,valueList:[{value:0,description:'Wired Switch'},{value:1,description:'Wired And Wireless'}]}]}]};
+ expect(switchPolicy(ambiguous,bl04On).reason).toBeTruthy();
 });

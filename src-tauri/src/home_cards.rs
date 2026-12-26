@@ -1280,7 +1280,16 @@ fn matcher_applies(matcher: &Value, urn: &str) -> bool {
             .get("enable_type")
             .is_none_or(|value| contains_urn(value, urn))
 }
+#[cfg(test)]
 fn matcher_matches(plan: &CardPlan, matcher: &Value, values: &Values) -> Option<bool> {
+    matcher_matches_for(plan, matcher, values, false)
+}
+fn matcher_matches_for(
+    plan: &CardPlan,
+    matcher: &Value,
+    values: &Values,
+    is_disable: bool,
+) -> Option<bool> {
     if !matcher_applies(matcher, &plan.urn) {
         return Some(false);
     }
@@ -1302,13 +1311,16 @@ fn matcher_matches(plan: &CardPlan, matcher: &Value, values: &Values) -> Option<
         .map(str::to_owned)
         .unwrap_or_else(|| desired.to_string());
     // Align MiJia's switch mode disable matcher with switch_mode::validate so
-    // Wireless Switch, Flex/Flex Switch, Scene Switch and unknown modes are all
-    // hidden/disabled on home and desktop cards, not only exact "Wireless".
-    if matcher["key"].as_str() == Some("p:switch:mode")
+    // Wireless Switch, Flex/Flex Switch, Scene Switch and unknown/ambiguous
+    // modes are all hidden/disabled on home and desktop cards, not only exact
+    // "Wireless". Apply only to disable_status so enable_status stays exact.
+    if is_disable
+        && matcher["key"].as_str() == Some("p:switch:mode")
         && dependency.property.name == "mode"
         && desired_text.eq_ignore_ascii_case("Wireless")
     {
-        return Some(!crate::switch_mode::is_normal_description(&actual));
+        let normal = crate::switch_mode::normal_choice_description(&dependency.property);
+        return Some(normal.is_none_or(|expected| !actual.eq_ignore_ascii_case(expected)));
     }
     Some(
         actual.eq_ignore_ascii_case(&desired_text)
@@ -1328,7 +1340,7 @@ fn operation_enabled(plan: &CardPlan, operation: &Value, values: &Values) -> Opt
     let mut unknown = false;
     if let Some(enables) = enables {
         for matcher in enables {
-            match matcher_matches(plan, matcher, values) {
+            match matcher_matches_for(plan, matcher, values, false) {
                 Some(true) => return Some(true),
                 None => unknown = true,
                 _ => {}
@@ -1337,7 +1349,7 @@ fn operation_enabled(plan: &CardPlan, operation: &Value, values: &Values) -> Opt
     }
     if let Some(disables) = disables {
         for matcher in disables {
-            match matcher_matches(plan, matcher, values) {
+            match matcher_matches_for(plan, matcher, values, true) {
                 Some(true) => return if unknown { None } else { Some(false) },
                 None => unknown = true,
                 _ => {}
@@ -1709,15 +1721,22 @@ mod tests {
             {"value":3,"description":"Scene Switch"}
         ]);
         let p = panel(&d, vec![raw]);
-        let plan = compile_panel(&config(), &d, &p).unwrap().unwrap();
+        let mut plan = compile_panel(&config(), &d, &p).unwrap().unwrap();
         let ok = describe(&plan, &values(&plan, json!(false), json!(0)));
         assert_eq!(ok.mode_allowed, Some(true));
         assert!(ok.visible && ok.enabled);
-        for mode in [1, 2, 3] {
+        for mode in [1, 2, 3, 99] {
             let blocked = describe(&plan, &values(&plan, json!(true), json!(mode)));
             assert_eq!(blocked.mode_allowed, Some(false));
             assert!(!blocked.visible && !blocked.enabled);
         }
+        // Broadened disable_status match must not leak into enable_status.
+        let enable_only = json!({"enable_status":[{"key":"p:switch:mode","value":"Wireless"}]});
+        plan.dependencies[0].matcher = json!({"key":"p:switch:mode","value":"Wireless"});
+        assert_eq!(
+            operation_enabled(&plan, &enable_only, &values(&plan, json!(false), json!(2))),
+            Some(false)
+        );
     }
     #[test]
     fn binary_state_accepts_only_bool_or_numeric_zero_one() {

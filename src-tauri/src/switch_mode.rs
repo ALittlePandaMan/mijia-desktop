@@ -96,9 +96,11 @@ pub fn validate(panel: &DevicePanel, siid: u32) -> Result<()> {
             false,
         ));
     }
-    let normal = p.value_list.as_ref().is_some_and(|list| {
-        list.iter()
-            .any(|c| c.value == *value && is_normal_description(&c.description))
+    let normal = normal_choice_description(p).is_some_and(|expected| {
+        p.value_list.as_ref().is_some_and(|list| {
+            list.iter()
+                .any(|c| c.value == *value && c.description == expected)
+        })
     });
     if !normal {
         return Err(AppError::new(
@@ -186,6 +188,9 @@ mod tests {
         for bad in [bl04(Value::Null, 0), bl04(json!(0), -1), bl04(json!(9), 0)] {
             assert_eq!(validate(&bad, 2).unwrap_err().kind, "switchModeUnavailable");
         }
+        let ambiguous: DevicePanel = serde_json::from_value(json!({"did":"fixture","model":"bean.switch.bl04","services":[{"siid":2,"name":"switch","description":"","actions":[],"properties":[{"siid":2,"piid":2,"name":"mode","description":"Mode","format":"uint8","access":["read","write"],"code":0,"value":0,"valueList":[{"value":0,"description":"Wired Switch"},{"value":1,"description":"Wired And Wireless"}]}]}]})).unwrap();
+        assert_eq!(normal_choice_description(property(&ambiguous, 2).unwrap()), None);
+        assert_eq!(validate(&ambiguous, 2).unwrap_err().kind, "switchModeUnavailable");
     }
     #[tokio::test]
     async fn live_guard_uses_the_current_mode_and_only_reads_its_dependency() {
