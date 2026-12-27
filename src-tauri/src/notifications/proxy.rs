@@ -1,12 +1,15 @@
 use super::mqtt::{Fault, Wire};
 use crate::network::{self, Route};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::{ptr::null, sync::Arc};
+#[cfg(windows)]
+use std::ptr::null;
+use std::sync::Arc;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 use tokio_rustls::TlsConnector;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{GetLastError, GlobalFree},
     Networking::WinHttp::*,
@@ -126,6 +129,7 @@ pub(super) async fn dial(
     encrypt(socket, host, tls).await
 }
 
+#[cfg(any(windows, test))]
 fn choose(server: &str, bypass: &str, host: &str) -> Result<Option<String>> {
     let mut general = None;
     let mut secure = None;
@@ -165,6 +169,134 @@ fn choose(server: &str, bypass: &str, host: &str) -> Result<Option<String>> {
     }
     Ok(Some(address))
 }
+#[cfg(any(not(windows), test))]
+fn host_bypassed(bypass: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    bypass
+        .split([',', ';', ' ', '\t', '\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|raw| {
+            let entry = raw.split_once(':').map(|(h, _)| h).unwrap_or(raw);
+            if entry == "*" || entry.eq_ignore_ascii_case(&host) {
+                return true;
+            }
+            let suffix = entry
+                .strip_prefix("*.")
+                .or_else(|| entry.strip_prefix('.'));
+            suffix.is_some_and(|v| {
+                !v.is_empty()
+                    && host
+                        .strip_suffix(&format!(".{}", v.to_ascii_lowercase()))
+                        .is_some_and(|prefix| !prefix.is_empty() && !prefix.ends_with('.'))
+            })
+        })
+}
+#[cfg(any(not(windows), test))]
+fn parse_unix_proxy_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Fault::Route);
+    }
+    let address = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let url = url::Url::parse(&address).map_err(|_| Fault::Route)?;
+    if url.host().is_none()
+        || !matches!(url.scheme(), "http" | "https")
+        || url.port_or_known_default().is_none()
+    {
+        return Err(Fault::Route);
+    }
+    Ok(address)
+}
+#[cfg(any(not(windows), test))]
+fn choose_unix_env(
+    https: Option<&str>,
+    all: Option<&str>,
+    http: Option<&str>,
+    no_proxy: Option<&str>,
+    host: &str,
+) -> Result<Option<String>> {
+    let selected = [https, all, http]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.trim().is_empty());
+    let Some(raw) = selected else {
+        return Ok(None);
+    };
+    let address = parse_unix_proxy_url(raw)?;
+    if no_proxy.is_some_and(|list| host_bypassed(list, host)) {
+        return Ok(None);
+    }
+    Ok(Some(address))
+}
+#[cfg(any(target_os = "macos", test))]
+fn parse_scutil_proxy(output: &str, host: &str) -> Result<Option<String>> {
+    let mut https_enabled = false;
+    let mut https_host = None::<String>;
+    let mut https_port = None::<u16>;
+    let mut http_enabled = false;
+    let mut http_host = None::<String>;
+    let mut http_port = None::<u16>;
+    let mut exceptions = Vec::<String>::new();
+    let mut in_exceptions = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("ExceptionsList") && trimmed.contains('{') {
+            in_exceptions = true;
+            continue;
+        }
+        if in_exceptions {
+            if trimmed == "}" {
+                in_exceptions = false;
+            } else if let Some((_, value)) = trimmed.split_once(':') {
+                let item = value.trim();
+                if !item.is_empty() {
+                    exceptions.push(item.to_string());
+                }
+            }
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        match key {
+            "HTTPSEnable" => https_enabled = value == "1",
+            "HTTPSProxy" if !value.is_empty() => https_host = Some(value.to_string()),
+            "HTTPSPort" => https_port = value.parse::<u16>().ok(),
+            "HTTPEnable" => http_enabled = value == "1",
+            "HTTPProxy" if !value.is_empty() => http_host = Some(value.to_string()),
+            "HTTPPort" => http_port = value.parse::<u16>().ok(),
+            _ => {}
+        }
+    }
+    let endpoint = if https_enabled {
+        let (Some(h), Some(p)) = (https_host, https_port) else {
+            return Err(Fault::Route);
+        };
+        Some(format!("http://{h}:{p}"))
+    } else if http_enabled {
+        let (Some(h), Some(p)) = (http_host, http_port) else {
+            return Err(Fault::Route);
+        };
+        Some(format!("http://{h}:{p}"))
+    } else {
+        None
+    };
+    let Some(raw) = endpoint else {
+        return Ok(None);
+    };
+    let address = parse_unix_proxy_url(&raw)?;
+    if exceptions.iter().any(|entry| host_bypassed(entry, host)) {
+        return Ok(None);
+    }
+    Ok(Some(address))
+}
+#[cfg(windows)]
 fn system_proxy(host: &str, port: u16) -> Result<Option<String>> {
     // WinHTTP returns GlobalAlloc strings, including the PAC-resolved response.
     unsafe fn take(p: *mut u16) -> Result<String> {
@@ -227,6 +359,85 @@ fn system_proxy(host: &str, port: u16) -> Result<Option<String>> {
             _ => Err(Fault::Route),
         }
     }
+}
+#[cfg(not(windows))]
+fn system_proxy(host: &str, _port: u16) -> Result<Option<String>> {
+    let env_any = |a: &str, b: &str| std::env::var(a).ok().or_else(|| std::env::var(b).ok());
+    let https = env_any("HTTPS_PROXY", "https_proxy");
+    let all = env_any("ALL_PROXY", "all_proxy");
+    let http = env_any("HTTP_PROXY", "http_proxy");
+    let no_proxy = env_any("NO_PROXY", "no_proxy");
+    if let Some(proxy) = choose_unix_env(
+        https.as_deref(),
+        all.as_deref(),
+        http.as_deref(),
+        no_proxy.as_deref(),
+        host,
+    )? {
+        return Ok(Some(proxy));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                return parse_scutil_proxy(&text, host);
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn unix_proxy_env_and_scutil_preserve_subdomain_boundaries() {
+    assert_eq!(
+        choose_unix_env(
+            Some("http://127.0.0.1:7890"),
+            None,
+            None,
+            Some("*.IO.MI.COM"),
+            "mqtt.io.mi.com"
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        choose_unix_env(
+            Some("http://127.0.0.1:7890"),
+            None,
+            None,
+            Some("*.IO.MI.COM"),
+            "evil-io.mi.com"
+        )
+        .unwrap()
+        .as_deref(),
+        Some("http://127.0.0.1:7890")
+    );
+    assert!(choose_unix_env(Some("socks5://127.0.0.1:1080"), None, None, None, "mqtt.io.mi.com").is_err());
+
+    let scutil = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : *.IO.MI.COM
+  }
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+}
+"#;
+    assert_eq!(parse_scutil_proxy(scutil, "mqtt.io.mi.com").unwrap(), None);
+    assert_eq!(
+        parse_scutil_proxy(scutil, "evil-io.mi.com").unwrap().as_deref(),
+        Some("http://127.0.0.1:7890")
+    );
+    assert_eq!(
+        parse_scutil_proxy(scutil, "io.mi.com").unwrap().as_deref(),
+        Some("http://127.0.0.1:7890")
+    );
 }
 
 #[test]

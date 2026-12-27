@@ -1,16 +1,24 @@
 mod baseline;
 mod catalog;
+#[cfg(windows)]
+mod coordinator;
+#[cfg(not(windows))]
+#[path = "unix_coordinator.rs"]
 mod coordinator;
 mod delivery;
 mod directory;
 mod mqtt;
+#[cfg(windows)]
+mod native;
+#[cfg(not(windows))]
+#[path = "unix_native.rs"]
 mod native;
 mod proxy;
 mod rules;
 mod settings;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod wire_tests;
 mod worker;
 use crate::{
@@ -19,7 +27,11 @@ use crate::{
     state::AppState,
 };
 use coordinator::{query, Request};
-use native::{Platform, Windows};
+use native::Platform;
+#[cfg(windows)]
+use native::Windows as NativePlatform;
+#[cfg(not(windows))]
+use native::Unix as NativePlatform;
 use serde_json::{json, Value};
 use settings::*;
 use std::sync::{LazyLock, Mutex};
@@ -180,9 +192,9 @@ async fn save(
     let bg = preferences.background;
     f.accounts.insert(account.clone(), preferences);
     if active || before.current().is_some() {
-        if let Err(e) = Windows.register(bg, active) {
+        if let Err(e) = NativePlatform.register(bg, active) {
             if let Some(old) = before.current().filter(|_| before.owned()) {
-                let _ = Windows.register(old.background, true);
+                let _ = NativePlatform.register(old.background, true);
                 let _ = coordinator::ensure().await;
             }
             return Err(storage(e));
@@ -190,10 +202,10 @@ async fn save(
     }
     if let Err(e) = f.save(&File::path()?) {
         if let Some(p) = before.current().filter(|_| before.owned()) {
-            let _ = Windows.register(p.background, true);
+            let _ = NativePlatform.register(p.background, true);
             let _ = coordinator::ensure().await;
         } else {
-            let _ = Windows.register(false, false);
+            let _ = NativePlatform.register(false, false);
         }
         return Err(e);
     }
@@ -291,6 +303,7 @@ pub fn activation(args: &[String]) -> bool {
     *ACTION.lock().unwrap() = Some(action);
     true
 }
+#[cfg(windows)]
 pub fn worker_argument() -> Option<i32> {
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1)?.to_str()? != "--notification-worker" {
@@ -389,10 +402,15 @@ pub async fn revoked() {
             if let Ok(path) = File::path() {
                 let _ = f.save(&path);
             }
-            let _ = Windows.register(false, false);
+            let _ = NativePlatform.register(false, false);
         }
     }
     CACHE.clear();
+}
+#[cfg(not(windows))]
+pub async fn shutdown() {
+    let _change = CHANGE.lock().await;
+    let _ = coordinator::stop(std::path::PathBuf::new()).await;
 }
 pub(crate) async fn change_route<T>(save: impl FnOnce() -> Result<T>) -> Result<T> {
     let _guard = CHANGE.lock().await;

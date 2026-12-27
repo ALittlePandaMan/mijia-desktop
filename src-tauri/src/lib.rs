@@ -14,7 +14,7 @@ mod bathroom;
 mod bed;
 mod kettle;
 mod network;
-#[cfg(all(windows,feature="desktop"))]
+#[cfg(feature = "desktop")]
 pub mod notifications;
 pub mod camera;
 #[cfg(feature = "desktop")]
@@ -1388,12 +1388,9 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        let builder=tauri::Builder::default();
-        #[cfg(windows)]
-        let builder=builder.plugin(crate::notifications::plugin());
+        let builder=tauri::Builder::default().plugin(crate::notifications::plugin());
         builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-                #[cfg(windows)]
                 if crate::notifications::activation(&args) {
                     crate::app_runtime::Runtime::show(app, "notification");
                     return;

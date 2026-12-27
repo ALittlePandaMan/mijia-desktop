@@ -381,10 +381,7 @@ pub(crate) async fn save_network_settings(
     if window.label() != "main" {
         return Err(AppError::stale());
     }
-    #[cfg(windows)]
-    return crate::notifications::change_route(|| commit_network_settings(settings)).await;
-    #[cfg(not(windows))]
-    commit_network_settings(settings)
+    crate::notifications::change_route(|| commit_network_settings(settings)).await
 }
 
 #[cfg(feature = "desktop")]

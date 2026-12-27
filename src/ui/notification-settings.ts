@@ -1,4 +1,5 @@
 import {notificationApi as api} from '../api';
+import {windowsClient} from '../platform';
 import {noticeLimitText,noticeList,noticeMatches,validNoticeRule,type NoticeDevice,type NoticeRule,type NoticeSignal,type NoticeView} from '../notifications';
 import {deviceArtwork} from './device-artwork';
 import {dropdownSelect} from './dropdown';
@@ -107,7 +108,10 @@ export function notificationSettings(owner:SettingsViewState,homeId:string|undef
  }
  function render(){
   const p=view.settings;card.replaceChildren();
-  for(const [k,label] of [['enabled','设备通知'],['background','退出后仍接收通知'],['private','隐藏通知详情']] as const){
+  const toggles = windowsClient
+   ? ([['enabled','设备通知'],['background','退出后仍接收通知'],['private','隐藏通知详情']] as const)
+   : ([['enabled','设备通知'],['private','隐藏通知详情']] as const);
+  for(const [k,label] of toggles){
    const control=toggle(label,p[k],k,v=>void change(p=>{p[k]=v}));
    control.disabled=k!=='enabled'&&!p.enabled;
    const row=element('div','settings-row',settingsCopy(label));

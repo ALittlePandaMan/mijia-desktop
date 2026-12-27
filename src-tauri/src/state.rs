@@ -574,7 +574,7 @@ impl AppState {
             ui_resources: Arc::new(crate::ui_resources::UiResourceRepository::new()),
         })
     }
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) async fn notification_home<T>(
         &self, home_id: &str, epoch: u64, inspect: impl FnOnce(&[Device]) -> T,
     ) -> Result<(String, T)> {
@@ -586,7 +586,7 @@ impl AppState {
         let home = inner.homes.iter().find(|h| h.id == home_id).ok_or_else(AppError::stale)?;
         Ok((home.owner_id.clone(), inspect(&inner.devices)))
     }
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) async fn notification_session(&self, epoch: u64) -> Result<impl Send + '_> {
         let guard = self.inner.lock().await;
         if !guard.authenticated() || guard.auth_version != epoch {
@@ -707,7 +707,7 @@ impl AppState {
                 // A failed keyring write must leave the old account and its workers intact.
                 auth::save(&cloud.credentials)?;
                 if !same_account{let _=self.assistant.logout().await;}
-                #[cfg(all(windows,feature="desktop",not(test)))]
+                #[cfg(all(feature="desktop",not(test)))]
                 if !same_account { crate::notifications::revoked().await; }
                 #[cfg(feature = "desktop")]
                 let ended_epoch = inner.auth_version;
@@ -730,7 +730,7 @@ impl AppState {
                 drop(inner);
                 #[cfg(feature = "desktop")]
                 self.end_detached_monitor(ended_epoch);
-                #[cfg(all(windows,feature="desktop",not(test)))]
+                #[cfg(all(feature="desktop",not(test)))]
                 {
                     let session = self.inner.clone();
                     tokio::spawn(async move {
@@ -755,7 +755,7 @@ impl AppState {
         let mut inner = self.session_state().lock().await;
         #[cfg(feature = "desktop")]
         let ended_epoch = inner.auth_version;
-        #[cfg(all(windows,feature="desktop",not(test)))]
+        #[cfg(all(feature="desktop",not(test)))]
         crate::notifications::revoked().await;
         let assistant_result=self.assistant.logout().await;
         self.stop_camera_sessions();
@@ -820,7 +820,7 @@ impl AppState {
             inner.epoch += 1;
             inner.clear_home();
             inner.homes.clear();
-            #[cfg(all(windows,feature="desktop",not(test)))]
+            #[cfg(all(feature="desktop",not(test)))]
             crate::notifications::revoked().await;
             if let Err(error) = auth::delete() {
                 inner.boot_error = Some(error);

@@ -73,7 +73,6 @@ impl Runtime {
         if app.autolaunch().is_enabled().unwrap_or(false) {
             let _ = app.autolaunch().enable();
         }
-        #[cfg(windows)]
         crate::notifications::startup(app);
         tray(app).map_err(crate::app_settings::storage)?;
         tauri::async_runtime::spawn(async move {
@@ -245,7 +244,6 @@ impl Runtime {
         tauri::async_runtime::spawn(async move {
             let rt = app.state::<Self>();
             let updates = app.state::<Arc<crate::app_update::Updates>>();
-            #[cfg(windows)]
             if install_update {
                 if let Err(error) = crate::notifications::before_update().await {
                     rt.exiting.store(false, Ordering::Release);
@@ -263,7 +261,6 @@ impl Runtime {
                     .await
                     .unwrap_or_else(|_| Err(crate::error::AppError::new("appUpdate", "更新助手启动失败。", true)));
                 if let Err(error) = handoff {
-                    #[cfg(windows)]
                     crate::notifications::update_cancelled().await;
                     rt.exiting.store(false, Ordering::Release);
                     updates.install_failed(&app, &error);
@@ -284,6 +281,8 @@ impl Runtime {
                 widgets.shutdown();
             }
             app.state::<Arc<crate::resources::Resources>>().stop();
+            #[cfg(not(windows))]
+            crate::notifications::shutdown().await;
             #[cfg(not(windows))]
             if install_update {
                 app.request_restart();
@@ -601,13 +600,99 @@ impl Drop for PowerRequest {
         }
     }
 }
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn keep_awake_command(os: &str, pid: u32) -> Option<(&'static str, Vec<String>)> {
+    match os {
+        "macos" => Some((
+            "/usr/bin/caffeinate",
+            vec!["-d".into(), "-i".into(), "-w".into(), pid.to_string()],
+        )),
+        "linux" => Some((
+            "systemd-inhibit",
+            vec![
+                "--what=idle".into(),
+                "--who=mijia-desktop".into(),
+                "--why=fullscreen-monitor".into(),
+                "--mode=block".into(),
+                "cat".into(),
+            ],
+        )),
+        _ => None,
+    }
+}
+#[cfg(target_os = "macos")]
+struct PowerRequest(std::process::Child);
+#[cfg(target_os = "macos")]
+impl PowerRequest {
+    fn new() -> Option<Self> {
+        let (program, args) = keep_awake_command("macos", std::process::id())?;
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+            .map(Self)
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for PowerRequest {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[cfg(target_os = "linux")]
+struct PowerRequest {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+}
+#[cfg(target_os = "linux")]
+impl PowerRequest {
+    fn new() -> Option<Self> {
+        let (program, args) = keep_awake_command("linux", std::process::id())?;
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take();
+        Some(Self { child, stdin })
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for PowerRequest {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 struct PowerRequest;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 impl PowerRequest {
     fn new() -> Option<Self> {
         None
     }
+}
+#[cfg(test)]
+#[test]
+fn unix_keep_awake_commands_bind_session_lifetime() {
+    let (mac_prog, mac_args) = keep_awake_command("macos", 4242).unwrap();
+    assert_eq!(mac_prog, "/usr/bin/caffeinate");
+    assert_eq!(mac_args, vec!["-d", "-i", "-w", "4242"]);
+
+    let (linux_prog, linux_args) = keep_awake_command("linux", 4242).unwrap();
+    assert_eq!(linux_prog, "systemd-inhibit");
+    assert!(linux_args.contains(&"--what=idle".to_string()));
+    assert!(linux_args.contains(&"--mode=block".to_string()));
+    assert_eq!(linux_args.last().map(String::as_str), Some("cat"));
+
+    assert_eq!(keep_awake_command("windows", 1), None);
 }
 #[cfg(windows)]
 pub(crate) fn desktop_unlocked() -> bool {

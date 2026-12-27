@@ -1,15 +1,17 @@
 use super::{
     baseline,
-    coordinator::{self, Shared},
-    delivery::{self, Outbox},
+    coordinator::Shared,
+    delivery::Outbox,
     directory::{self, Binding, Directory},
-    mqtt::{Fault, Mqtt, NotificationTransport},
-    native,
+    mqtt::{Fault, NotificationTransport},
     rules::Engine,
     settings::*,
 };
+#[cfg(windows)]
+use super::{coordinator, delivery, mqtt::Mqtt, native};
+#[cfg(windows)]
+use crate::auth::CredentialStore;
 use crate::{
-    auth::CredentialStore,
     cloud::Cloud,
     error::{AppError, Result},
 };
@@ -19,13 +21,17 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use tokio::time::{sleep, Instant};
+#[cfg(windows)]
+use tokio::time::sleep;
+use tokio::time::Instant;
 fn now() -> u64 {
     chrono::Utc::now().timestamp_millis() as u64
 }
+#[cfg(windows)]
 pub fn allowed(f: &File, attached: bool) -> bool {
     f.owned() && f.current().is_some_and(|p| attached || p.background)
 }
+#[cfg(windows)]
 pub fn boot(attached: bool) -> Result<()> {
     let _exclusive = coordinator::exclusive("worker").map_err(crate::app_settings::storage)?;
     let f = File::load()?;
@@ -63,6 +69,7 @@ pub fn boot(attached: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 async fn supervise(
     shared: &Shared,
     attached: bool,
@@ -171,7 +178,7 @@ pub(super) fn activate(
     added
 }
 
-async fn run<T: NotificationTransport>(
+pub(super) async fn run<T: NotificationTransport>(
     shared: &Shared,
     cloud: Arc<Cloud>,
     p: &Preferences,
