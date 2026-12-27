@@ -1,0 +1,28 @@
+{
+  "apiVersion": 3,
+  "id": "flydigi.bs2-pro",
+  "name": "飞智 BS2 Pro",
+  "version": "3.0.0",
+  "description": "通过 BLE GATT 实时读取飞智 BS2 Pro 转速与档位并支持卡片快捷切挡（Plugin API v3 卡片版）。",
+  "author": "Mijia Desktop",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/bs2-pro.webp",
+  "platforms": ["windows"],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "ble": {
+      "serviceUuids": ["0000fff0-0000-1000-8000-00805f9b34fb"],
+      "namePrefixes": ["FlyDigi BS2PRO"]
+    },
+    "telemetry": true,
+    "storage": true,
+    "desktopWidgets": true
+  },
+  "optionalPermissions": {
+    "telemetryService": true
+  }
+}

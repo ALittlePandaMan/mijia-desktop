@@ -1,0 +1,104 @@
+{
+  "hostPlatform": {
+    "os": "windows",
+    "arch": "x64",
+    "target": "windows-x64",
+    "packageKind": "portable",
+    "hostVersion": "0.1.10"
+  },
+  "mock": {
+    "bleDevices": [
+      {
+        "id": "ble://flydigi-bs2pro-01",
+        "name": "FlyDigi BS2PRO",
+        "connected": true,
+        "battery": null,
+        "lowEnergy": true,
+        "paired": true
+      }
+    ],
+    "bleInitialNotifications": [
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+        "payloadHex": "5aa5ef09620000600960092c",
+        "delayMs": 0
+      }
+    ],
+    "bleWriteRules": [
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa509020b",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa50903ff0b",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa50803030e",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa50803010c",
+            "delayMs": 0
+          },
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa5ef09640000b80bb80be2",
+            "delayMs": 5
+          }
+        ]
+      }
+    ],
+    "telemetry": {
+      "cpuTemperature": {
+        "metric": "cpuTemperature",
+        "value": 64,
+        "source": "mockSensor"
+      }
+    },
+    "hostInfo": {
+      "cpuName": "Offline Mock CPU"
+    }
+  },
+  "expectInitialCard": {
+    "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
+    "subtitle": "已连接 | 标准 | 2400 rpm",
+    "connection": "connected",
+    "active": true
+  },
+  "actions": [
+    {
+      "kind": "cardAction",
+      "deviceId": "bs2-pro",
+      "action": "cycleGear",
+      "expectCard": {
+        "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
+        "subtitle": "已连接 | 超频 | 3000 rpm",
+        "connection": "connected",
+        "active": true
+      }
+    }
+  ],
+  "expectWrites": [
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa509020b"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa50803030e"
+    }
+  ]
+}
