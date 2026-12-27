@@ -19,6 +19,18 @@ use std::{
 };
 
 pub const FORBIDDEN_HID_OVER_GATT_UUID: &str = "00001812-0000-1000-8000-00805f9b34fb";
+/// Standard BLE HID over GATT input/control characteristics (0x2A22, 0x2A32, 0x2A33, 0x2A4A..=0x2A4E)
+/// blocked across both Mock and Native backends to prevent HID keylogging / input hijacking.
+pub const FORBIDDEN_BLE_HID_CHARACTERISTICS: &[&str] = &[
+    "00002a22-0000-1000-8000-00805f9b34fb", // Boot Keyboard Input Report
+    "00002a32-0000-1000-8000-00805f9b34fb", // Boot Keyboard Output Report
+    "00002a33-0000-1000-8000-00805f9b34fb", // Boot Mouse Input Report
+    "00002a4a-0000-1000-8000-00805f9b34fb", // HID Information
+    "00002a4b-0000-1000-8000-00805f9b34fb", // Report Map
+    "00002a4c-0000-1000-8000-00805f9b34fb", // HID Control Point
+    "00002a4d-0000-1000-8000-00805f9b34fb", // Report
+    "00002a4e-0000-1000-8000-00805f9b34fb", // Protocol Mode
+];
 pub const MAX_PLUGIN_STORAGE_BYTES: usize = 1024 * 1024; // 1 MiB per plugin
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -49,6 +61,30 @@ pub fn normalize_uuid(uuid: &str) -> String {
 
 pub fn is_forbidden_ble_service(service_uuid: &str) -> bool {
     normalize_uuid(service_uuid) == FORBIDDEN_HID_OVER_GATT_UUID
+}
+
+pub fn is_forbidden_ble_characteristic(characteristic_uuid: &str) -> bool {
+    let norm = normalize_uuid(characteristic_uuid);
+    FORBIDDEN_BLE_HID_CHARACTERISTICS.contains(&norm.as_str())
+}
+
+pub fn check_ble_target_allowed(
+    service_uuid: &str,
+    characteristic_uuid: &str,
+) -> Result<(), BackendError> {
+    if is_forbidden_ble_service(service_uuid) {
+        return Err(BackendError::new(
+            "PERMISSION_DENIED",
+            "禁止访问标准 HID over GATT (0x1812) 服务。",
+        ));
+    }
+    if is_forbidden_ble_characteristic(characteristic_uuid) {
+        return Err(BackendError::new(
+            "PERMISSION_DENIED",
+            "禁止访问标准 BLE HID 输入/控制特征值（0x2A22/0x2A32/0x2A33/0x2A4A–0x2A4E）。",
+        ));
+    }
+    Ok(())
 }
 
 pub trait PluginBackend: Send + Sync + 'static {
@@ -393,9 +429,7 @@ impl PluginBackend for MockPluginBackend {
         let conn_id = conn_id.to_owned();
         let state = self.state.clone();
         Box::pin(async move {
-            if is_forbidden_ble_service(&svc) {
-                return Err(BackendError::new("PERMISSION_DENIED", "禁止访问标准 HID over GATT (0x1812) 服务。"));
-            }
+            check_ble_target_allowed(&svc, &ch)?;
             let guard = state.lock().unwrap();
             if !guard.connections.contains_key(&conn_id) {
                 return Err(BackendError::new("BLE_DISCONNECTED", "蓝牙连接已关闭。"));
@@ -422,9 +456,7 @@ impl PluginBackend for MockPluginBackend {
         let conn_id = conn_id.to_owned();
         let state = self.state.clone();
         Box::pin(async move {
-            if is_forbidden_ble_service(&svc) {
-                return Err(BackendError::new("PERMISSION_DENIED", "禁止访问标准 HID over GATT (0x1812) 服务。"));
-            }
+            check_ble_target_allowed(&svc, &ch)?;
             let hex = encode_hex(&data);
             let pending_notifies: Vec<(u64, Vec<u8>, Vec<BleNotifyCallback>)> = {
                 let mut guard = state.lock().unwrap();
@@ -491,9 +523,7 @@ impl PluginBackend for MockPluginBackend {
         let state = self.state.clone();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
-            if is_forbidden_ble_service(&svc) {
-                return Err(BackendError::new("PERMISSION_DENIED", "禁止访问标准 HID over GATT (0x1812) 服务。"));
-            }
+            check_ble_target_allowed(&svc, &ch)?;
             let (sub_id, initial) = {
                 let mut guard = state.lock().unwrap();
                 if !guard.connections.contains_key(&conn_id) {
@@ -759,13 +789,8 @@ impl PluginBackend for NativePluginBackend {
     ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
-        if is_forbidden_ble_service(&svc) {
-            return Box::pin(async {
-                Err(BackendError::new(
-                    "PERMISSION_DENIED",
-                    "禁止访问标准 HID over GATT (0x1812) 服务。",
-                ))
-            });
+        if let Err(err) = check_ble_target_allowed(&svc, &ch) {
+            return Box::pin(async move { Err(err) });
         }
         #[cfg(windows)]
         {
@@ -791,13 +816,8 @@ impl PluginBackend for NativePluginBackend {
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
-        if is_forbidden_ble_service(&svc) {
-            return Box::pin(async {
-                Err(BackendError::new(
-                    "PERMISSION_DENIED",
-                    "禁止访问标准 HID over GATT (0x1812) 服务。",
-                ))
-            });
+        if let Err(err) = check_ble_target_allowed(&svc, &ch) {
+            return Box::pin(async move { Err(err) });
         }
         #[cfg(windows)]
         {
@@ -822,13 +842,8 @@ impl PluginBackend for NativePluginBackend {
     ) -> BoxFuture<'_, Result<String, BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
-        if is_forbidden_ble_service(&svc) {
-            return Box::pin(async {
-                Err(BackendError::new(
-                    "PERMISSION_DENIED",
-                    "禁止访问标准 HID over GATT (0x1812) 服务。",
-                ))
-            });
+        if let Err(err) = check_ble_target_allowed(&svc, &ch) {
+            return Box::pin(async move { Err(err) });
         }
         #[cfg(windows)]
         {
@@ -999,16 +1014,23 @@ mod native_ble {
             BluetoothCacheMode, BluetoothLEDevice,
             GenericAttributeProfile::{
                 GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue,
-                GattCommunicationStatus, GattValueChangedEventArgs, GattWriteOption,
+                GattCommunicationStatus, GattDeviceService, GattOpenStatus, GattSession,
+                GattSharingMode, GattValueChangedEventArgs, GattWriteOption,
             },
         },
         Foundation::TypedEventHandler,
         Storage::Streams::{DataReader, DataWriter},
     };
 
+    /// Holds `GattSession` (`MaintainConnection = true`) and every opened `GattDeviceService`
+    /// for the entire connection lifetime (mirroring `crate::plugins::gatt::Native`), preventing
+    /// Windows BLE drivers from prematurely reclaiming services and silently dropping notifications.
     struct OpenConn {
         device: BluetoothLEDevice,
+        session: Option<GattSession>,
+        services: HashMap<String, GattDeviceService>,
         chars: HashMap<(String, String), GattCharacteristic>,
+        paired: bool,
     }
 
     struct NotifySub {
@@ -1038,15 +1060,127 @@ mod native_ble {
                 .await
                 .map_err(|_| BackendError::new("BLE_TIMEOUT", "蓝牙连接超时。"))?
                 .map_err(|_| BackendError::new("BLE_CONNECT_FAILED", "蓝牙连接失败。"))?;
+            let (paired, session_op) = {
+                let paired = device
+                    .DeviceInformation()
+                    .ok()
+                    .and_then(|info| info.Pairing().ok())
+                    .and_then(|p| p.IsPaired().ok())
+                    .unwrap_or(false);
+                let session_op = device
+                    .BluetoothDeviceId()
+                    .ok()
+                    .and_then(|bid| GattSession::FromDeviceIdAsync(&bid).ok());
+                (paired, session_op)
+            };
+            let session = if let Some(op) = session_op {
+                match tokio::time::timeout(Duration::from_secs(3), op).await {
+                    Ok(Ok(s)) => {
+                        if s.CanMaintainConnection().unwrap_or(false) {
+                            let _ = s.SetMaintainConnection(true);
+                        }
+                        Some(s)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let id = format!("ble-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
             self.conns.lock().unwrap().insert(
                 id.clone(),
                 OpenConn {
                     device,
+                    session,
+                    services: HashMap::new(),
                     chars: HashMap::new(),
+                    paired,
                 },
             );
             Ok(id)
+        }
+
+        async fn fetch_service(
+            device: &BluetoothLEDevice,
+            svc_guid: GUID,
+            cache: BluetoothCacheMode,
+        ) -> Result<GattDeviceService, BackendError> {
+            let svc_op = device
+                .GetGattServicesForUuidWithCacheModeAsync(svc_guid, cache)
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法查询 GATT 服务。"))?;
+            let svcs = tokio::time::timeout(Duration::from_secs(5), svc_op)
+                .await
+                .map_err(|_| BackendError::new("BLE_TIMEOUT", "查询 GATT 服务超时。"))?
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "查询 GATT 服务失败。"))?;
+            if svcs.Status().ok() != Some(GattCommunicationStatus::Success) {
+                return Err(BackendError::new("BLE_GATT_ERROR", "未找到目标 GATT 服务。"));
+            }
+            let list = svcs
+                .Services()
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法读取服务列表。"))?;
+            if list.Size().unwrap_or(0) == 0 {
+                return Err(BackendError::new("BLE_GATT_ERROR", "目标 GATT 服务不存在。"));
+            }
+            list.GetAt(0)
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法打开 GATT 服务。"))
+        }
+
+        async fn resolve_service(
+            &self,
+            conn_id: &str,
+            svc: &str,
+        ) -> Result<GattDeviceService, BackendError> {
+            let (existing, device, paired) = {
+                let guard = self.conns.lock().unwrap();
+                let conn = guard
+                    .get(conn_id)
+                    .ok_or_else(|| BackendError::new("BLE_DISCONNECTED", "蓝牙连接不存在或已关闭。"))?;
+                (
+                    conn.services.get(svc).cloned(),
+                    conn.device.clone(),
+                    conn.paired,
+                )
+            };
+            if let Some(service) = existing {
+                return Ok(service);
+            }
+            let svc_guid = parse_guid(svc)?;
+            let service = if paired {
+                match Self::fetch_service(&device, svc_guid, BluetoothCacheMode::Cached).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        Self::fetch_service(&device, svc_guid, BluetoothCacheMode::Uncached).await?
+                    }
+                }
+            } else {
+                Self::fetch_service(&device, svc_guid, BluetoothCacheMode::Uncached).await?
+            };
+            drop(device);
+            let open_op = service
+                .OpenAsync(GattSharingMode::SharedReadAndWrite)
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法打开 GATT 服务句柄。"))?;
+            let open_status = tokio::time::timeout(Duration::from_secs(4), open_op)
+                .await
+                .map_err(|_| BackendError::new("BLE_TIMEOUT", "打开 GATT 服务超时。"))?
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "打开 GATT 服务失败。"))?;
+            if !matches!(
+                open_status,
+                GattOpenStatus::Success | GattOpenStatus::AlreadyOpened
+            ) {
+                let _ = service.Close();
+                return Err(BackendError::new("BLE_GATT_ERROR", "GATT 服务未获共享读写授权。"));
+            }
+            let mut guard = self.conns.lock().unwrap();
+            let Some(conn) = guard.get_mut(conn_id) else {
+                let _ = service.Close();
+                return Err(BackendError::new("BLE_DISCONNECTED", "蓝牙连接已关闭。"));
+            };
+            let entry = conn
+                .services
+                .entry(svc.to_owned())
+                .or_insert_with(|| service.clone())
+                .clone();
+            Ok(entry)
         }
 
         async fn resolve_char(
@@ -1055,50 +1189,30 @@ mod native_ble {
             svc: &str,
             ch: &str,
         ) -> Result<GattCharacteristic, BackendError> {
-            let (cached, device) = {
+            let (cached, paired) = {
                 let guard = self.conns.lock().unwrap();
                 let conn = guard
                     .get(conn_id)
                     .ok_or_else(|| BackendError::new("BLE_DISCONNECTED", "蓝牙连接不存在或已关闭。"))?;
                 (
                     conn.chars.get(&(svc.to_owned(), ch.to_owned())).cloned(),
-                    conn.device.clone(),
+                    conn.paired,
                 )
             };
             if let Some(found) = cached {
                 return Ok(found);
             }
-            let svc_guid = parse_guid(svc)?;
             let ch_guid = parse_guid(ch)?;
-            let svc_op = device
-                .GetGattServicesForUuidWithCacheModeAsync(svc_guid, BluetoothCacheMode::Uncached)
-                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法查询 GATT 服务。"))?;
-            drop(device);
-            let svcs = tokio::time::timeout(Duration::from_secs(5), svc_op)
-                .await
-                .map_err(|_| BackendError::new("BLE_TIMEOUT", "查询 GATT 服务超时。"))?
-                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "查询 GATT 服务失败。"))?;
-            let char_op = {
-                if svcs.Status().ok() != Some(GattCommunicationStatus::Success) {
-                    return Err(BackendError::new("BLE_GATT_ERROR", "未找到目标 GATT 服务。"));
-                }
-                let list = svcs
-                    .Services()
-                    .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法读取服务列表。"))?;
-                if list.Size().unwrap_or(0) == 0 {
-                    return Err(BackendError::new("BLE_GATT_ERROR", "目标 GATT 服务不存在。"));
-                }
-                let service = list
-                    .GetAt(0)
-                    .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法打开 GATT 服务。"))?;
-                service
-                    .GetCharacteristicsForUuidWithCacheModeAsync(
-                        ch_guid,
-                        BluetoothCacheMode::Uncached,
-                    )
-                    .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法查询特征值。"))?
+            let service = self.resolve_service(conn_id, svc).await?;
+            let cache_mode = if paired {
+                BluetoothCacheMode::Cached
+            } else {
+                BluetoothCacheMode::Uncached
             };
-            drop(svcs);
+            let char_op = service
+                .GetCharacteristicsForUuidWithCacheModeAsync(ch_guid, cache_mode)
+                .map_err(|_| BackendError::new("BLE_GATT_ERROR", "无法查询特征值。"))?;
+            drop(service);
             let chars = tokio::time::timeout(Duration::from_secs(5), char_op)
                 .await
                 .map_err(|_| BackendError::new("BLE_TIMEOUT", "查询特征值超时。"))?
@@ -1289,10 +1403,50 @@ mod native_ble {
             for id in sub_ids {
                 let _ = self.unsubscribe(&id).await;
             }
-            if let Some(conn) = self.conns.lock().unwrap().remove(conn_id) {
+            if let Some(mut conn) = self.conns.lock().unwrap().remove(conn_id) {
+                conn.chars.clear();
+                if let Some(session) = conn.session.take() {
+                    let _ = session.SetMaintainConnection(false);
+                    let _ = session.Close();
+                }
+                for service in conn.services.values() {
+                    let _ = service.Close();
+                }
+                conn.services.clear();
                 let _ = conn.device.Close();
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_hid_over_gatt_service_and_standard_hid_input_characteristics() {
+        assert!(check_ble_target_allowed("1812", "fff1").is_err());
+        assert!(check_ble_target_allowed("00001812-0000-1000-8000-00805f9b34fb", "fff1").is_err());
+        for forbidden in ["2a22", "2a32", "2a33", "2a4a", "2a4b", "2a4c", "2a4d", "2a4e"] {
+            assert!(
+                check_ble_target_allowed("fff0", forbidden).is_err(),
+                "expected {forbidden} to be blocked"
+            );
+            assert!(
+                check_ble_target_allowed(
+                    "0000fff0-0000-1000-8000-00805f9b34fb",
+                    &format!("0000{forbidden}-0000-1000-8000-00805f9b34fb")
+                )
+                .is_err(),
+                "expected 128-bit {forbidden} to be blocked"
+            );
+        }
+        assert!(check_ble_target_allowed("fff0", "fff1").is_ok());
+        assert!(check_ble_target_allowed(
+            "0000fff0-0000-1000-8000-00805f9b34fb",
+            "0000fff2-0000-1000-8000-00805f9b34fb"
+        )
+        .is_ok());
     }
 }

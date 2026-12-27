@@ -59,6 +59,7 @@ struct DeviceRecord {
 #[derive(Default)]
 struct RegistryInner {
     revision: u64,
+    plugin_epochs: BTreeMap<String, u64>,
     devices: BTreeMap<String, DeviceRecord>,
     history: VecDeque<PluginCardDelta>,
 }
@@ -92,6 +93,14 @@ impl DeviceStateRegistry {
         self.inner.read().unwrap().revision
     }
 
+    pub fn set_plugin_reload_epoch(&self, plugin_id: &str, reload_epoch: u64) {
+        self.inner
+            .write()
+            .unwrap()
+            .plugin_epochs
+            .insert(plugin_id.to_owned(), reload_epoch);
+    }
+
     pub fn register_device(
         &self,
         plugin_id: &str,
@@ -103,6 +112,7 @@ impl DeviceStateRegistry {
         let card_id = format_plugin_card_id(plugin_id, &descriptor.device_id);
         let mut inner = self.inner.write().unwrap();
         let revision = inner.next_revision();
+        let reload_epoch = inner.plugin_epochs.get(plugin_id).copied().unwrap_or(0);
         let properties = BTreeMap::new();
         let connection = CardConnectionState::Reading;
         let snapshot = build_snapshot(
@@ -112,10 +122,12 @@ impl DeviceStateRegistry {
             connection,
             &properties,
             None,
+            reload_epoch,
             revision,
         );
         let delta = snapshot.clone().map(|card| {
             inner.record_delta(PluginCardDelta {
+                from_revision: Some(revision),
                 revision,
                 plugin_id: plugin_id.to_owned(),
                 ops: vec![CardOp::Upsert { card }],
@@ -170,6 +182,7 @@ impl DeviceStateRegistry {
         }
 
         let revision = inner.next_revision();
+        let reload_epoch = inner.plugin_epochs.get(plugin_id).copied().unwrap_or(0);
         let (prev_snapshot, next_snapshot) = {
             let record = inner
                 .devices
@@ -207,6 +220,7 @@ impl DeviceStateRegistry {
                 record.connection,
                 &record.properties,
                 record.card_override.as_ref(),
+                reload_epoch,
                 revision,
             );
             record.snapshot = next.clone();
@@ -222,6 +236,7 @@ impl DeviceStateRegistry {
         };
         Ok(op.map(|op| {
             inner.record_delta(PluginCardDelta {
+                from_revision: Some(revision),
                 revision,
                 plugin_id: plugin_id.to_owned(),
                 ops: vec![op],
@@ -236,6 +251,7 @@ impl DeviceStateRegistry {
         removed.snapshot?;
         let revision = inner.next_revision();
         Some(inner.record_delta(PluginCardDelta {
+            from_revision: Some(revision),
             revision,
             plugin_id: plugin_id.to_owned(),
             ops: vec![CardOp::Remove { card_id }],
@@ -266,6 +282,7 @@ impl DeviceStateRegistry {
         }
         let revision = inner.next_revision();
         Some(inner.record_delta(PluginCardDelta {
+            from_revision: Some(revision),
             revision,
             plugin_id: plugin_id.to_owned(),
             ops,
@@ -413,6 +430,7 @@ fn build_snapshot(
     connection: CardConnectionState,
     properties: &BTreeMap<String, Value>,
     card_override: Option<&CardRenderOverride>,
+    reload_epoch: u64,
     revision: u64,
 ) -> Option<PluginCardSnapshot> {
     let binding = descriptor.card.as_ref()?;
@@ -479,6 +497,7 @@ fn build_snapshot(
         active,
         shortcut: binding.shortcut.clone(),
         large_presentation: binding.large_presentation.clone(),
+        reload_epoch,
         revision,
     })
 }
@@ -515,6 +534,10 @@ fn diff_snapshot(prev: &PluginCardSnapshot, next: &PluginCardSnapshot) -> Option
     }
     if prev.large_presentation != next.large_presentation {
         patch.large_presentation = Some(next.large_presentation.clone());
+        changed = true;
+    }
+    if prev.reload_epoch != next.reload_epoch {
+        patch.reload_epoch = Some(next.reload_epoch);
         changed = true;
     }
     changed.then_some(CardOp::Patch { patch })

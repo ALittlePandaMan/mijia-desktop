@@ -53,7 +53,20 @@
           {
             "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
             "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
-            "payloadHex": "5aa5ef09640000b80bb80be2",
+            "payloadHex": "5aa5ef096400006009b80b88",
+            "delayMs": 5
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5220224",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa52206b80bb80bae",
             "delayMs": 5
           }
         ]
@@ -99,6 +112,11 @@
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa50803030e"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa5220224"
     }
   ]
 }

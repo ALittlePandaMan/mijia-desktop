@@ -503,6 +503,8 @@ pub struct PluginCardSnapshot {
     pub shortcut: Option<CardShortcutBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large_presentation: Option<CardLargePresentationBinding>,
+    #[serde(default)]
+    pub reload_epoch: u64,
     pub revision: u64,
 }
 
@@ -524,6 +526,8 @@ pub struct PluginCardPatch {
     pub shortcut: Option<Option<CardShortcutBinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large_presentation: Option<Option<CardLargePresentationBinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload_epoch: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -540,6 +544,8 @@ pub enum CardOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCardDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_revision: Option<u64>,
     pub revision: u64,
     pub plugin_id: String,
     pub ops: Vec<CardOp>,

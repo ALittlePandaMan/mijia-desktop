@@ -119,10 +119,14 @@ export class PluginV3CardsStore {
     this.listeners.clear();
   }
 
-  /** Accepts a live pushed delta; automatically triggers `sync()` if a revision gap is detected. */
+  /** Accepts a live pushed (possibly coalesced) delta; triggers `sync()` only on true revision gaps. */
   acceptDelta(delta: PluginCardDelta): void {
     if (delta.revision <= this.rev) return;
-    if (this.rev > 0 && delta.revision > this.rev + 1) {
+    const fromRev =
+      delta.fromRevision !== undefined
+        ? Math.min(delta.fromRevision, delta.revision)
+        : delta.revision;
+    if (this.rev > 0 && fromRev > this.rev + 1) {
       void this.sync();
       return;
     }

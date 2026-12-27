@@ -11,10 +11,11 @@
 //!   jobs/pump, dual token-bucket rate limiter, 32 in-flight cap, and `Faulted (CircuitOpen)` with
 //!   deterministic `EffectScope` zero-leak cleanup.
 use super::{
-    backend::{BackendError, PluginBackend},
+    assets::is_reparse_or_symlink,
+    backend::{normalize_uuid, BackendError, PluginBackend},
     manifest::{
-        check_platform_compatibility, is_safe_relative_path, HostPlatform, PluginManifestV3,
-        MAX_JS_BYTES, MAX_JS_FILES,
+        check_platform_compatibility, is_safe_relative_path, BlePermission, HostPlatform,
+        PluginManifestV3, MAX_JS_BYTES, MAX_JS_FILES,
     },
     protocol::{
         DeviceCapabilityDescriptor, PluginCardDelta, PluginV3ErrorCode, PublishStatePayload,
@@ -90,10 +91,7 @@ pub fn validate_esm_package(plugin_root: &Path, entry_rel: &str) -> Result<usize
             "Total JS size {total_bytes} bytes exceeds maximum {MAX_JS_BYTES} bytes"
         ));
     }
-    let entry_path = plugin_root.join(entry_rel);
-    if !entry_path.is_file() {
-        return Err(format!("Missing JS entry file: {entry_rel}"));
-    }
+    let entry_path = validate_plugin_file_no_symlink(plugin_root, Path::new(entry_rel))?;
     let source = fs::read_to_string(&entry_path)
         .map_err(|e| format!("Failed to read entry {entry_rel}: {e}"))?;
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
@@ -122,8 +120,8 @@ fn collect_js_files(
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err("Symlinks are forbidden inside plugin packages.".into());
+        if is_reparse_or_symlink(&meta) {
+            return Err("Symlinks and reparse points are forbidden inside plugin packages.".into());
         }
         if meta.is_dir() {
             if entry.file_name() == "node_modules" {
@@ -145,6 +143,74 @@ fn collect_js_files(
         }
     }
     Ok(())
+}
+
+/// Validates every path component under `root` against symlinks, Windows reparse points, and
+/// canonical escape before any ESM file is resolved or loaded at runtime.
+fn validate_plugin_file_no_symlink(root: &Path, rel: &Path) -> Result<PathBuf, String> {
+    let root_meta =
+        fs::symlink_metadata(root).map_err(|e| format!("Invalid plugin root: {e}"))?;
+    if is_reparse_or_symlink(&root_meta) || !root_meta.is_dir() {
+        return Err("Plugin root cannot be a symlink or reparse point.".into());
+    }
+    let mut current = root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => {
+                current.push(seg);
+                let meta = fs::symlink_metadata(&current)
+                    .map_err(|_| format!("ESM file not found: {}", rel.display()))?;
+                if is_reparse_or_symlink(&meta) {
+                    return Err("Symlink or reparse point traversal is forbidden in ESM imports.".into());
+                }
+            }
+            _ => return Err("Unsafe ESM path component.".into()),
+        }
+    }
+    let canonical_root =
+        fs::canonicalize(root).map_err(|e| format!("Failed to canonicalize plugin root: {e}"))?;
+    let canonical_file = fs::canonicalize(&current)
+        .map_err(|_| format!("ESM file not found: {}", rel.display()))?;
+    if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
+        return Err("ESM file escaped plugin root or is not a regular file.".into());
+    }
+    Ok(canonical_file)
+}
+
+fn resolve_allowed_ble_services(manifest: &PluginManifestV3) -> Option<Vec<String>> {
+    let mut scoped = Vec::new();
+    for spec in [
+        manifest.permissions.ble.as_ref(),
+        manifest.optional_permissions.ble.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            BlePermission::Enabled(true) => return None,
+            BlePermission::Enabled(false) => {}
+            BlePermission::Scoped { service_uuids, .. } => {
+                for uuid in service_uuids {
+                    let norm = normalize_uuid(uuid);
+                    if !norm.is_empty() && !scoped.contains(&norm) {
+                        scoped.push(norm);
+                    }
+                }
+            }
+        }
+    }
+    (!scoped.is_empty()).then_some(scoped)
+}
+
+fn is_ble_service_permitted(allowed: &Option<Vec<String>>, service_uuid: &str) -> bool {
+    match allowed {
+        None => true,
+        Some(list) => {
+            let norm = normalize_uuid(service_uuid);
+            list.iter().any(|u| u == &norm)
+        }
+    }
 }
 
 // ============================================================================
@@ -203,14 +269,9 @@ impl Resolver for PluginEsmResolver {
                 "Resolved module must be a safe relative .mjs or .js file",
             ));
         }
-        let full = self.root.join(&normalized);
-        if !full.is_file() {
-            return Err(QjsError::new_resolving_message(
-                base,
-                name,
-                "Imported ESM file not found",
-            ));
-        }
+        validate_plugin_file_no_symlink(&self.root, &normalized).map_err(|msg| {
+            QjsError::new_resolving_message(base, name, msg)
+        })?;
         Ok(rel)
     }
 }
@@ -234,7 +295,8 @@ impl Loader for PluginEsmLoader {
                 "Exceeded maximum 16 ESM modules per plugin",
             ));
         }
-        let full = self.root.join(name);
+        let full = validate_plugin_file_no_symlink(&self.root, Path::new(name))
+            .map_err(|msg| QjsError::new_loading_message(name, msg))?;
         let source = fs::read_to_string(&full)
             .map_err(|_| QjsError::new_loading_message(name, "Failed to read ESM file"))?;
         if self.loaded_bytes.saturating_add(source.len()) > MAX_JS_BYTES {
@@ -610,7 +672,14 @@ async fn run_plugin_worker(
     boot_tx: oneshot::Sender<Result<(), String>>,
 ) {
     let plugin_id = manifest.id.clone();
-    let entry_path = plugin_root.join(&entry_rel);
+    let allowed_ble_services = resolve_allowed_ble_services(&manifest);
+    let entry_path = match validate_plugin_file_no_symlink(&plugin_root, Path::new(&entry_rel)) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = boot_tx.send(Err(format!("Unsafe or missing entry '{entry_rel}': {e}")));
+            return;
+        }
+    };
     let entry_source = match fs::read_to_string(&entry_path) {
         Ok(s) => s,
         Err(e) => {
@@ -802,6 +871,7 @@ async fn run_plugin_worker(
                 &plugin_id,
                 &host_platform,
                 &active_capabilities,
+                &allowed_ble_services,
                 &hints,
                 &scope,
                 &logs,
@@ -1421,6 +1491,7 @@ fn install_host_bridge<'js>(
     plugin_id: &str,
     host_platform: &HostPlatform,
     active_capabilities: &[super::manifest::CapabilityKey],
+    allowed_ble_services: &Option<Vec<String>>,
     hints: &[super::manifest::CapabilityCompatibilityHint],
     scope: &EffectScope,
     logs: &LogRing,
@@ -1561,6 +1632,7 @@ fn install_host_bridge<'js>(
         let rl = rate_limiter.clone();
         let br = breaker.clone();
         let caps: Vec<super::manifest::CapabilityKey> = active_capabilities.to_vec();
+        let ble_allow = allowed_ble_services.clone();
         let f = Function::new(
             ctx.clone(),
             move |call_id: f64, method: String, params_json: String| -> String {
@@ -1569,7 +1641,7 @@ fn install_host_bridge<'js>(
                 }
                 let id = call_id.max(0.0) as u64;
                 let params: Value = serde_json::from_str(&params_json).unwrap_or(Value::Null);
-                let req = match build_json_rpc(id, &method, params, &caps) {
+                let req = match build_json_rpc(id, &method, params, &caps, &ble_allow) {
                     Ok(r) => r,
                     Err((code, msg)) => return err_json(code, msg),
                 };
@@ -1588,6 +1660,7 @@ fn install_host_bridge<'js>(
         let rl = rate_limiter.clone();
         let br = breaker.clone();
         let has_ble = active_capabilities.contains(&super::manifest::CapabilityKey::Ble);
+        let ble_allow = allowed_ble_services.clone();
         let f = Function::new(
             ctx.clone(),
             move |call_id: f64,
@@ -1599,6 +1672,12 @@ fn install_host_bridge<'js>(
                   -> String {
                 if !has_ble {
                     return err_json(PluginV3ErrorCode::PermissionDenied, "插件未声明或当前平台不支持 ble 权限。");
+                }
+                if !is_ble_service_permitted(&ble_allow, &service_uuid) {
+                    return err_json(
+                        PluginV3ErrorCode::PermissionDenied,
+                        "目标 BLE Service UUID 不在插件 manifest 声明的白名单范围内。",
+                    );
                 }
                 if let Err(code) = check_binary_rate(&rl, &br) {
                     return err_json(code, "二进制写入触发限流。");
@@ -1670,6 +1749,7 @@ fn build_json_rpc(
     method: &str,
     params: Value,
     caps: &[super::manifest::CapabilityKey],
+    allowed_ble_services: &Option<Vec<String>>,
 ) -> Result<RpcRequest, (PluginV3ErrorCode, &'static str)> {
     use super::manifest::CapabilityKey;
     let need = |cap: CapabilityKey| {
@@ -1702,19 +1782,33 @@ fn build_json_rpc(
         }
         "ble.read" => {
             need(CapabilityKey::Ble)?;
+            let service_uuid = str_param("serviceUuid")?;
+            if !is_ble_service_permitted(allowed_ble_services, &service_uuid) {
+                return Err((
+                    PluginV3ErrorCode::PermissionDenied,
+                    "目标 BLE Service UUID 不在插件 manifest 声明的白名单范围内。",
+                ));
+            }
             Ok(RpcRequest::BleRead {
                 call_id,
                 conn_id: str_param("connId")?,
-                service_uuid: str_param("serviceUuid")?,
+                service_uuid,
                 characteristic_uuid: str_param("characteristicUuid")?,
             })
         }
         "ble.subscribeNotify" => {
             need(CapabilityKey::Ble)?;
+            let service_uuid = str_param("serviceUuid")?;
+            if !is_ble_service_permitted(allowed_ble_services, &service_uuid) {
+                return Err((
+                    PluginV3ErrorCode::PermissionDenied,
+                    "目标 BLE Service UUID 不在插件 manifest 声明的白名单范围内。",
+                ));
+            }
             Ok(RpcRequest::BleSubscribeNotify {
                 call_id,
                 conn_id: str_param("connId")?,
-                service_uuid: str_param("serviceUuid")?,
+                service_uuid,
                 characteristic_uuid: str_param("characteristicUuid")?,
             })
         }
@@ -2599,5 +2693,89 @@ mod tests {
         let snap = handle.shutdown().await;
         assert!(snap.is_zero_leaks());
         assert!(registry.all_cards().is_empty());
+    }
+
+    #[tokio::test]
+    async fn enforces_ble_service_uuid_whitelist_and_blocks_hid_input_characteristics() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                const conn = await ctx.ble.connect('ble://dev-1');
+                let deniedUndeclared = false;
+                let deniedHidChar = false;
+                try {
+                  await conn.write('0000180f-0000-1000-8000-00805f9b34fb', '00002a19-0000-1000-8000-00805f9b34fb', new Uint8Array([1]));
+                } catch (e) {
+                  deniedUndeclared = String(e).includes('白名单') || e.code === 'PERMISSION_DENIED';
+                }
+                try {
+                  await conn.write('0000fff0-0000-1000-8000-00805f9b34fb', '00002a4d-0000-1000-8000-00805f9b34fb', new Uint8Array([1]));
+                } catch (e) {
+                  deniedHidChar = String(e).includes('HID') || e.code === 'PERMISSION_DENIED';
+                }
+                await conn.write('0000fff0-0000-1000-8000-00805f9b34fb', '0000fff2-0000-1000-8000-00805f9b34fb', new Uint8Array([0x5a, 0xa5]));
+                ctx.devices.register({
+                  deviceId: 'guard',
+                  name: 'BLE Guard',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    ok: { label: 'OK', valueType: 'boolean', readable: true, writable: false }
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'ok' }] }
+                });
+                ctx.devices.publishState('guard', {
+                  connection: 'connected',
+                  properties: { ok: deniedUndeclared && deniedHidChar }
+                });
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let fixture = MockFixtureData {
+            ble_devices: vec![crate::plugin_v3::transports::BlePeripheralInfo {
+                id: "ble://dev-1".into(),
+                name: "Test".into(),
+                connected: true,
+                battery: None,
+                low_energy: true,
+                paired: true,
+            }],
+            ..Default::default()
+        };
+        let backend = Arc::new(MockPluginBackend::from_fixture(fixture));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        let mut manifest = test_manifest("demo.ble-guard");
+        manifest.permissions.ble = Some(BlePermission::Scoped {
+            service_uuids: vec!["0000fff0-0000-1000-8000-00805f9b34fb".into()],
+            name_prefixes: vec![],
+        });
+        let handle = spawn_js_plugin(
+            manifest,
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let card = registry.card_snapshot("@plugin:demo.ble-guard:guard").unwrap();
+        assert_eq!(card.subtitle, "开");
+        assert_eq!(backend.recorded_writes().len(), 1);
+        assert_eq!(backend.recorded_writes()[0].payload_hex, "5aa5");
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
     }
 }

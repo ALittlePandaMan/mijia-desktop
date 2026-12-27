@@ -290,17 +290,18 @@ class LiveCard {
   if(pluginCard&&this.view){
    const size=cardSize(this.view.geometry.size);
    const hostOs=/mac/i.test(navigator.platform)?'macos':/linux/i.test(navigator.platform)?'linux':'windows';
+   const artworkKeyFor=(snap:PluginCardSnapshot)=>snap.artwork?`${snap.pluginId}:${snap.artwork}:${snap.reloadEpoch??0}`:'';
    const makeArtwork=(snap:PluginCardSnapshot)=>{
     const art=element('span','device-artwork peripheral-artwork');
     art.setAttribute('aria-hidden','true');
-    art.dataset.artworkKey=snap.artwork?`${snap.pluginId}:${snap.artwork}`:'';
+    art.dataset.artworkKey=artworkKeyFor(snap);
     art.append(icon('device'));
     if(snap.artwork){
      const img=element('img','device-product-image peripheral-product-image');
      img.alt='';img.decoding='async';
      img.addEventListener('error',()=>{art.classList.remove('has-product');art.replaceChildren(icon('device'));},{once:true});
      art.classList.add('has-product');art.replaceChildren(img);
-     try{img.src=pluginAssetUrl(snap.pluginId,snap.artwork,snap.revision,hostOs);}catch{}
+     try{img.src=pluginAssetUrl(snap.pluginId,snap.artwork,snap.reloadEpoch??0,hostOs);}catch{}
     }
     return art;
    };
@@ -309,9 +310,12 @@ class LiveCard {
      const empty=element('span','device-status no-shortcut');empty.setAttribute('aria-hidden','true');return empty;
     }
     const act=snap.shortcut.action??snap.shortcut.prop!;
-    const btn=button('',snap.active?'device-shortcut active':'device-shortcut',()=>{
-     if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.pluginAction(this.id,act).catch(report);
+    const online=snap.connection==='connected';
+    const btn=button('',snap.active&&online?'device-shortcut active':'device-shortcut',()=>{
+     const cur=this.view?.pluginCard;
+     if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(report);
     });
+    btn.disabled=!online;
     btn.setAttribute('aria-label',snap.name);
     btn.append(icon('power'));
     return element('span','device-status',btn);
@@ -323,7 +327,7 @@ class LiveCard {
       if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.open(this.id).catch(report);
      },size,shortcut:makeShortcut(pluginCard)});
     this.card.classList.add('peripheral-card');
-    this.card.classList.toggle('is-active',pluginCard.active);
+    this.card.classList.toggle('is-active',pluginCard.active&&pluginCard.connection==='connected');
     this.card.classList.toggle('offline',pluginCard.connection==='disconnected');
     this.press.bind(this.card,pluginCard.cardId);this.drag.bind(this.card,report);
     if(this.kind)this.drag.native('started',this.kind);
@@ -331,10 +335,19 @@ class LiveCard {
    }else{
     const heading=this.card.querySelector('h3');if(heading&&heading.textContent!==pluginCard.name)heading.textContent=pluginCard.name;
     updateDeviceCaption(this.card,pluginCard.subtitle);
-    this.card.classList.toggle('is-active',pluginCard.active);
+    const online=pluginCard.connection==='connected';
+    this.card.classList.toggle('is-active',pluginCard.active&&online);
     this.card.classList.toggle('offline',pluginCard.connection==='disconnected');
-    const sc=this.card.querySelector('.device-shortcut');
-    if(sc)sc.classList.toggle('active',pluginCard.active);
+    const existingArt=this.card.querySelector<HTMLElement>('.device-artwork');
+    const nextArtKey=artworkKeyFor(pluginCard);
+    if(existingArt&&existingArt.dataset.artworkKey!==nextArtKey){
+     existingArt.replaceWith(makeArtwork(pluginCard));
+    }
+    const sc=this.card.querySelector<HTMLButtonElement>('.device-shortcut');
+    if(sc){
+     sc.disabled=!online;
+     sc.classList.toggle('active',pluginCard.active&&online);
+    }
    }
    this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
    return;

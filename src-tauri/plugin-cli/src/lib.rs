@@ -479,7 +479,7 @@ mod tests {
         assert!(report.ok);
         assert_eq!(report.plugin_id, "flydigi.bs2-pro");
         assert_eq!(report.actions_executed, 1);
-        assert_eq!(report.ble_writes_recorded, 2);
+        assert_eq!(report.ble_writes_recorded, 3);
         assert!(report.final_scope.is_zero_leaks());
         assert_eq!(report.active_ble_connections_after_shutdown, 0);
         assert_eq!(report.active_ble_subscriptions_after_shutdown, 0);

@@ -34,8 +34,10 @@ function parseFrame(bytes) {
   if (bytes[0] !== 0x5a || bytes[1] !== 0xa5) return null;
   const command = bytes[2];
   const length = bytes[3];
+  if (length < 2) return null;
   const checksumIndex = length + 2;
-  if (checksumIndex < 4 || bytes.length !== checksumIndex + 1) return null;
+  // Native Windows BLE notifications may carry trailing zero padding up to 255 bytes.
+  if (bytes.length < checksumIndex + 1) return null;
   let sum = 0;
   for (let i = 2; i < checksumIndex; i++) {
     sum = (sum + bytes[i]) & 0xff;
@@ -63,6 +65,8 @@ let hostCtx = null;
 let bleConn = null;
 let notifyHandle = null;
 let telemetryTimer = null;
+let speedPollInFlight = false;
+let lastSpeedPollMs = -Infinity;
 let state = {
   variant: null,
   running: false,
@@ -73,6 +77,20 @@ let state = {
   targetRpm: null,
   cpuTemp: null,
 };
+
+function requestLiveSpeedPoll() {
+  if (!bleConn || speedPollInFlight) return;
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now - lastSpeedPollMs < 400) return;
+  speedPollInFlight = true;
+  lastSpeedPollMs = now;
+  void bleConn
+    .write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x22, []))
+    .catch(() => {})
+    .finally(() => {
+      speedPollInFlight = false;
+    });
+}
 
 function publishCurrentState(connection = 'connected') {
   if (!hostCtx) return;
@@ -102,6 +120,13 @@ function handleNotifyFrame(bytes) {
     return;
   }
 
+  if (command === 0x22 && payload.length >= 4) {
+    state.actualRpm = payload[0] | (payload[1] << 8);
+    state.targetRpm = payload[2] | (payload[3] << 8);
+    publishCurrentState('connected');
+    return;
+  }
+
   if (command === 0xef && payload.length >= 7) {
     state.running = (payload[0] & 1) === 0;
     state.gear = ((payload[0] >> 1) & 3) + 1;
@@ -110,6 +135,9 @@ function handleNotifyFrame(bytes) {
     state.actualRpm = payload[3] | (payload[4] << 8);
     state.targetRpm = payload[5] | (payload[6] << 8);
     publishCurrentState('connected');
+    if (Math.abs(state.actualRpm - state.targetRpm) > 100) {
+      requestLiveSpeedPoll();
+    }
   }
 }
 
@@ -276,8 +304,12 @@ export default {
 
   async onCardAction(event) {
     if (!bleConn || event.deviceId !== DEVICE_ID) return;
-    if (state.variant && state.variant !== '标准版') {
-      throw new Error('仅 BS2 Pro 标准版支持手动切挡。');
+    if (state.variant !== '标准版') {
+      throw new Error(
+        state.variant === null
+          ? '尚未确认设备版本，暂不可写入。'
+          : '仅 BS2 Pro 标准版支持手动切挡。'
+      );
     }
 
     const maxGear = maxGearForCap(state.supplyCap);

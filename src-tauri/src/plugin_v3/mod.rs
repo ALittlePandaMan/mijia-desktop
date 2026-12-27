@@ -25,7 +25,7 @@ use state_registry::{CardSyncResponse, DeviceStateRegistry};
 #[cfg(feature = "desktop")]
 use std::time::Duration;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -69,33 +69,42 @@ pub struct PluginV3Summary {
     pub compatibility_error: Option<manifest::PlatformCompatibilityError>,
 }
 
-/// 10Hz (100ms trailing-edge) UI card delta coalescer per `cardId` (Architecture Plan Section 3.3).
+/// 10Hz (100ms trailing-edge) UI card delta coalescer across all plugins (Architecture Plan Section 3.3).
+///
+/// Emits ONE single ordered batch covering `[from_revision..=revision]` per 100ms flush so:
+/// - Multi-plugin updates within the same 100ms window never collide on duplicate `revision`s.
+/// - Single-plugin coalesced updates carry `from_revision` so `PluginV3CardsStore` sees continuity
+///   (`fromRevision <= lastRev + 1`) instead of triggering spurious `cardsSync` calls.
+/// - Consecutive `Patch` ops for the same `cardId` merge field-by-field without losing earlier fields.
+#[derive(Default)]
 struct CoalescedDeltaBuffer {
+    from_revision: Option<u64>,
     latest_revision: u64,
-    by_plugin: BTreeMap<String, BTreeMap<String, CardOp>>,
-}
-
-impl Default for CoalescedDeltaBuffer {
-    fn default() -> Self {
-        Self {
-            latest_revision: 0,
-            by_plugin: BTreeMap::new(),
-        }
-    }
+    plugins: BTreeSet<String>,
+    ops_by_card: BTreeMap<String, CardOp>,
 }
 
 impl CoalescedDeltaBuffer {
     fn push(&mut self, delta: PluginCardDelta) {
+        let batch_from = delta
+            .from_revision
+            .map(|from| from.min(delta.revision))
+            .unwrap_or(delta.revision);
+        self.from_revision = Some(match self.from_revision {
+            Some(prev) => prev.min(batch_from),
+            None => batch_from,
+        });
         self.latest_revision = self.latest_revision.max(delta.revision);
-        let ops_map = self.by_plugin.entry(delta.plugin_id).or_default();
+        if !delta.plugin_id.is_empty() {
+            self.plugins.insert(delta.plugin_id);
+        }
         for op in delta.ops {
             let card_id = match &op {
                 CardOp::Upsert { card } => card.card_id.clone(),
                 CardOp::Patch { patch } => patch.card_id.clone(),
                 CardOp::Remove { card_id } => card_id.clone(),
             };
-            // Coalesce consecutive ops for the same cardId while keeping Upsert/Remove exact.
-            match (ops_map.get(&card_id), &op) {
+            match (self.ops_by_card.get(&card_id), &op) {
                 (Some(CardOp::Upsert { card }), CardOp::Patch { patch }) => {
                     let mut merged = card.clone();
                     merged.revision = delta.revision;
@@ -120,28 +129,65 @@ impl CoalescedDeltaBuffer {
                     if let Some(lp) = &patch.large_presentation {
                         merged.large_presentation = lp.clone();
                     }
-                    ops_map.insert(card_id, CardOp::Upsert { card: merged });
+                    if let Some(epoch) = patch.reload_epoch {
+                        merged.reload_epoch = epoch;
+                    }
+                    self.ops_by_card.insert(card_id, CardOp::Upsert { card: merged });
+                }
+                (Some(CardOp::Patch { patch: prev }), CardOp::Patch { patch: next }) => {
+                    let mut merged = prev.clone();
+                    if let Some(name) = &next.name {
+                        merged.name = Some(name.clone());
+                    }
+                    if let Some(artwork) = &next.artwork {
+                        merged.artwork = Some(artwork.clone());
+                    }
+                    if let Some(conn) = next.connection {
+                        merged.connection = Some(conn);
+                    }
+                    if let Some(sub) = &next.subtitle {
+                        merged.subtitle = Some(sub.clone());
+                    }
+                    if let Some(active) = next.active {
+                        merged.active = Some(active);
+                    }
+                    if let Some(shortcut) = &next.shortcut {
+                        merged.shortcut = Some(shortcut.clone());
+                    }
+                    if let Some(lp) = &next.large_presentation {
+                        merged.large_presentation = Some(lp.clone());
+                    }
+                    if let Some(epoch) = next.reload_epoch {
+                        merged.reload_epoch = Some(epoch);
+                    }
+                    self.ops_by_card.insert(card_id, CardOp::Patch { patch: merged });
                 }
                 _ => {
-                    ops_map.insert(card_id, op);
+                    self.ops_by_card.insert(card_id, op);
                 }
             }
         }
     }
 
-    fn drain(&mut self) -> Vec<PluginCardDelta> {
-        let rev = self.latest_revision;
-        std::mem::take(&mut self.by_plugin)
-            .into_iter()
-            .filter_map(|(plugin_id, ops_map)| {
-                let ops: Vec<CardOp> = ops_map.into_values().collect();
-                (!ops.is_empty()).then_some(PluginCardDelta {
-                    revision: rev,
-                    plugin_id,
-                    ops,
-                })
-            })
-            .collect()
+    fn drain(&mut self) -> Option<PluginCardDelta> {
+        let ops: Vec<CardOp> = std::mem::take(&mut self.ops_by_card).into_values().collect();
+        let from_revision = self.from_revision.take();
+        let revision = std::mem::take(&mut self.latest_revision);
+        let plugins = std::mem::take(&mut self.plugins);
+        if ops.is_empty() {
+            return None;
+        }
+        let plugin_id = if plugins.len() == 1 {
+            plugins.into_iter().next().unwrap_or_else(|| "*".to_owned())
+        } else {
+            "*".to_owned()
+        };
+        Some(PluginCardDelta {
+            from_revision,
+            revision,
+            plugin_id,
+            ops,
+        })
     }
 }
 
@@ -317,6 +363,8 @@ impl PluginV3Host {
         // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks).
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
+        self.registry
+            .set_plugin_reload_epoch(plugin_id, entry.record.reload_epoch);
 
         let handle = spawn_js_plugin(
             manifest,
@@ -575,8 +623,8 @@ impl PluginV3Host {
                 let Some(h) = emitter_host.upgrade() else { break };
                 h.delta_notify.notified().await;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let deltas = h.delta_buffer.lock().unwrap().drain();
-                for delta in deltas {
+                let delta = h.delta_buffer.lock().unwrap().drain();
+                if let Some(delta) = delta {
                     let _ = app_handle.emit_to("main", "plugin-v3-card-delta", &delta);
                     if let Some(widgets) =
                         app_handle.try_state::<Arc<crate::desktop_widgets::Widgets>>()
@@ -615,93 +663,126 @@ impl PluginV3Host {
 }
 
 #[cfg(feature = "desktop")]
+fn ensure_main_window(window: &tauri::Window) -> crate::error::Result<()> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(crate::error::AppError::new(
+            "permissionDenied",
+            "仅主窗口允许调用插件管理与详情接口。",
+            false,
+        ))
+    }
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_host_status(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
 ) -> crate::error::Result<PluginV3HostStatus> {
+    ensure_main_window(&window)?;
     Ok(host.status().await)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_list(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
 ) -> crate::error::Result<Vec<PluginV3Summary>> {
+    ensure_main_window(&window)?;
     Ok(host.list_plugins().await)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_link_dir(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     path: String,
 ) -> crate::error::Result<PluginV3Summary> {
+    ensure_main_window(&window)?;
     host.inner().link_directory(PathBuf::from(path)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_import_zip(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     bytes: Vec<u8>,
 ) -> crate::error::Result<PluginV3Summary> {
+    ensure_main_window(&window)?;
     host.inner().import_zip(&bytes).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_reload(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     plugin_id: String,
 ) -> crate::error::Result<u64> {
+    ensure_main_window(&window)?;
     host.inner().reload_plugin(&plugin_id).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_set_enabled(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     plugin_id: String,
     enabled: bool,
 ) -> crate::error::Result<()> {
+    ensure_main_window(&window)?;
     host.inner().set_enabled(&plugin_id, enabled).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_uninstall(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     plugin_id: String,
 ) -> crate::error::Result<()> {
+    ensure_main_window(&window)?;
     host.inner().uninstall_plugin(&plugin_id).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_logs(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     plugin_id: String,
 ) -> crate::error::Result<Vec<PluginLogEntry>> {
+    ensure_main_window(&window)?;
     Ok(host.logs_for(&plugin_id).await)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) fn plugin_v3_cards_sync(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     last_revision: u64,
-) -> CardSyncResponse {
-    host.cards_sync(last_revision)
+) -> crate::error::Result<CardSyncResponse> {
+    ensure_main_window(&window)?;
+    Ok(host.cards_sync(last_revision))
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_v3_card_action(
+    window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
     card_id: String,
     action: String,
     value: Option<Value>,
 ) -> crate::error::Result<()> {
+    ensure_main_window(&window)?;
     host.dispatch_card_action(&card_id, action, value).await
 }
 
@@ -873,5 +954,83 @@ mod golden_fixtures {
             text.ends_with("io.mijiadesktop.client/plugins-v3"),
             "unexpected data dir: {text}"
         );
+    }
+
+    #[test]
+    fn coalesced_delta_buffer_merges_multi_plugin_and_multi_patch_with_revision_range() {
+        use super::{
+            protocol::{CardConnectionState, CardOp, DeviceCategory, PluginCardPatch},
+            CoalescedDeltaBuffer,
+        };
+
+        let mut buf = CoalescedDeltaBuffer::default();
+        buf.push(PluginCardDelta {
+            from_revision: Some(2),
+            revision: 2,
+            plugin_id: "plugin.a".into(),
+            ops: vec![CardOp::Patch {
+                patch: PluginCardPatch {
+                    card_id: "@plugin:plugin.a:dev1".into(),
+                    name: Some("设备 A".into()),
+                    ..Default::default()
+                },
+            }],
+        });
+        buf.push(PluginCardDelta {
+            from_revision: Some(3),
+            revision: 3,
+            plugin_id: "plugin.a".into(),
+            ops: vec![CardOp::Patch {
+                patch: PluginCardPatch {
+                    card_id: "@plugin:plugin.a:dev1".into(),
+                    subtitle: Some("2400 rpm".into()),
+                    ..Default::default()
+                },
+            }],
+        });
+        buf.push(PluginCardDelta {
+            from_revision: Some(4),
+            revision: 4,
+            plugin_id: "plugin.b".into(),
+            ops: vec![CardOp::Upsert {
+                card: PluginCardSnapshot {
+                    card_id: "@plugin:plugin.b:dev2".into(),
+                    plugin_id: "plugin.b".into(),
+                    device_id: "dev2".into(),
+                    name: "设备 B".into(),
+                    category: DeviceCategory::Other,
+                    artwork: None,
+                    connection: CardConnectionState::Connected,
+                    subtitle: "在线".into(),
+                    active: true,
+                    shortcut: None,
+                    large_presentation: None,
+                    reload_epoch: 1,
+                    revision: 4,
+                },
+            }],
+        });
+
+        let batch = buf.drain().expect("must emit one coalesced batch");
+        assert_eq!(batch.from_revision, Some(2));
+        assert_eq!(batch.revision, 4);
+        assert_eq!(batch.plugin_id, "*");
+        assert_eq!(batch.ops.len(), 2);
+
+        // Patch + Patch on plugin.a must preserve BOTH `name` and `subtitle`.
+        let op_a = batch
+            .ops
+            .iter()
+            .find(|op| matches!(op, CardOp::Patch { patch } if patch.card_id == "@plugin:plugin.a:dev1"))
+            .expect("plugin.a patch preserved");
+        match op_a {
+            CardOp::Patch { patch } => {
+                assert_eq!(patch.name.as_deref(), Some("设备 A"));
+                assert_eq!(patch.subtitle.as_deref(), Some("2400 rpm"));
+            }
+            _ => unreachable!(),
+        }
+        assert!(batch.ops.iter().any(|op| matches!(op, CardOp::Upsert { card } if card.card_id == "@plugin:plugin.b:dev2")));
+        assert!(buf.drain().is_none());
     }
 }

@@ -87,6 +87,7 @@ export interface PluginCardSnapshot {
   active: boolean;
   shortcut?: CardShortcutBinding;
   largePresentation?: CardLargePresentationBinding;
+  reloadEpoch?: number;
   revision: number;
 }
 
@@ -99,6 +100,7 @@ export interface PluginCardPatch {
   active?: boolean;
   shortcut?: CardShortcutBinding | null;
   largePresentation?: CardLargePresentationBinding | null;
+  reloadEpoch?: number;
 }
 
 export type CardOp =
@@ -107,6 +109,7 @@ export type CardOp =
   | { op: 'remove'; cardId: string };
 
 export interface PluginCardDelta {
+  fromRevision?: number;
   revision: number;
   pluginId: string;
   ops: CardOp[];
@@ -236,6 +239,9 @@ export function applyCardDelta(
       if (op.patch.largePresentation !== undefined) {
         if (op.patch.largePresentation === null) delete updated.largePresentation;
         else updated.largePresentation = op.patch.largePresentation;
+      }
+      if (op.patch.reloadEpoch !== undefined) {
+        updated.reloadEpoch = op.patch.reloadEpoch;
       }
       next.set(updated.cardId, updated);
     }

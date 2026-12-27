@@ -317,6 +317,7 @@ export interface PluginCardSnapshot {
   active: boolean;
   shortcut?: CardShortcutBinding;
   largePresentation?: CardLargePresentationBinding;
+  reloadEpoch?: number;
   revision: number;
 }
 
@@ -329,6 +330,7 @@ export interface PluginCardPatch {
   active?: boolean;
   shortcut?: CardShortcutBinding | null;
   largePresentation?: CardLargePresentationBinding | null;
+  reloadEpoch?: number;
 }
 
 export type CardOp =
@@ -337,6 +339,7 @@ export type CardOp =
   | { op: 'remove'; cardId: string };
 
 export interface PluginCardDelta {
+  fromRevision?: number;
   revision: number;
   pluginId: string;
   ops: CardOp[];
