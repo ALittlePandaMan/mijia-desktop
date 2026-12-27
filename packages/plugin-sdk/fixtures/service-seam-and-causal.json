@@ -1,0 +1,39 @@
+{
+  "provide": {
+    "name": "openrgb.lighting",
+    "version": "1.0.0",
+    "methods": ["setColor", "listZones"]
+  },
+  "use": {
+    "name": "standard.lighting",
+    "versionReq": "^1.0.0"
+  },
+  "state": "available",
+  "meta": {
+    "callerPluginId": "scene.ambilight",
+    "causal": {
+      "traceId": "9f8e7d6c-5b4a-4321-8765-abcdef012345",
+      "originPluginId": "scene.ambilight",
+      "hop": 1,
+      "visited": ["scene.ambilight", "openrgb"]
+    }
+  },
+  "errorCodes": [
+    "pluginUnsupportedPlatform",
+    "pluginLegacyApi",
+    "INVALID_SERVICE_NAMESPACE",
+    "SERVICE_ALREADY_PROVIDED",
+    "SERVICE_SUSPENDED",
+    "SERVICE_CYCLE_DETECTED",
+    "CAUSAL_LOOP_DETECTED",
+    "BUS_CONTENTION",
+    "FORBIDDEN_HOST_PORT",
+    "RATE_LIMITED",
+    "TOO_MANY_INFLIGHT",
+    "sidecarBlockedBySecuritySoftware",
+    "pluginMcpDisabled",
+    "hardwareWriteBlockedByMcp",
+    "RuntimeInterrupted",
+    "OutOfMemory"
+  ]
+}

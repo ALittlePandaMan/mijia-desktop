@@ -79,6 +79,7 @@ mod monitor_window;
 mod touch_window;
 pub mod order;
 mod platform_paths;
+pub mod plugin_v3;
 #[cfg(feature = "desktop")]
 mod plugins;
 pub mod preferences;
@@ -1388,7 +1389,9 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        let builder=tauri::Builder::default().plugin(crate::notifications::plugin());
+        let builder=tauri::Builder::default()
+            .register_uri_scheme_protocol("plugin-asset", crate::plugin_v3::assets::protocol_handler)
+            .plugin(crate::notifications::plugin());
         builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
                 if crate::notifications::activation(&args) {
@@ -1434,6 +1437,8 @@ mod desktop {
                     .map_err(|e| std::io::Error::other(e.message))?;
                 crate::plugins::PluginHost::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
+                crate::plugin_v3::PluginV3Host::install(app.handle())
+                    .map_err(|e| std::io::Error::other(e.message))?;
                 tauri::async_runtime::spawn_blocking(|| {
                     if let Err(error) = crate::media_storage::initialize() {
                         eprintln!("{}", error.message);
@@ -1455,6 +1460,7 @@ mod desktop {
             .invoke_handler(crate::camera_mini::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
                 crate::plugins::plugins_action,
                 crate::plugins::plugin_image,
+                crate::plugin_v3::plugin_v3_host_status,
                 crate::camera_mini::open_camera_mini,
                 crate::camera_mini::return_camera_mini,
                 crate::camera_mini::camera_mini_info,

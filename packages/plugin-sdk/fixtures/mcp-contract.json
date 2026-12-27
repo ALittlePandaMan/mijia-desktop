@@ -1,0 +1,35 @@
+{
+  "settings": {
+    "exposePlugins": false
+  },
+  "listArgs": {
+    "pluginId": "flydigi.bs2-pro",
+    "category": "cooler"
+  },
+  "readArgs": {
+    "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+    "properties": ["mode", "temp", "rpm"]
+  },
+  "controlArgs": {
+    "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+    "requestId": "11111111-2222-4333-8444-555555555555",
+    "operation": "setProperty",
+    "target": "mode",
+    "value": "overclock"
+  },
+  "journalRecord": {
+    "requestId": "11111111-2222-4333-8444-555555555555",
+    "accountScope": "account:default",
+    "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+    "pluginId": "flydigi.bs2-pro",
+    "deviceId": "bs2-pro-main",
+    "operation": "setProperty",
+    "target": "mode",
+    "riskTier": "L1",
+    "requestFingerprint": "sha256-sample",
+    "attempted": true,
+    "state": "submitted",
+    "createdAtMs": 1798300000000,
+    "deadlineMs": 1798300030000
+  }
+}

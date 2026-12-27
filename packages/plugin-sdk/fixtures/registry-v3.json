@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 3,
+  "apiVersion": 3,
+  "generatedAt": "2026-12-27T08:00:00Z",
+  "plugins": [
+    {
+      "id": "flydigi.bs2-pro",
+      "name": "飞智 BS2 Pro",
+      "description": "BLE 散热器与主机温度联动插件",
+      "author": "Mijia Desktop Community",
+      "homepage": "https://example.invalid/flydigi",
+      "runtimeKind": "js",
+      "categories": ["cooler", "peripheral"],
+      "latest": "3.0.0",
+      "releases": [
+        {
+          "version": "3.0.0",
+          "minHost": "0.1.10",
+          "runtimeKind": "js",
+          "platforms": ["windows"],
+          "requiredCapabilities": ["ble", "telemetry", "storage", "desktopWidgets"],
+          "optionalCapabilities": ["telemetry.service", "services"],
+          "downloadUrl": "https://example.invalid/releases/flydigi-bs2-pro-3.0.0.zip",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "sizeBytes": 163840
+        }
+      ]
+    },
+    {
+      "id": "homeassistant.bridge",
+      "name": "Home Assistant Bridge",
+      "description": "跨平台局域网设备桥接",
+      "author": "Mijia Desktop Community",
+      "runtimeKind": "js",
+      "categories": ["other"],
+      "latest": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "minHost": "0.1.10",
+          "runtimeKind": "js",
+          "platforms": ["windows", "macos", "linux"],
+          "requiredCapabilities": ["net.lan", "storage"],
+          "optionalCapabilities": ["telemetry", "notify", "desktopWidgets"],
+          "downloadUrl": "https://example.invalid/releases/homeassistant-bridge-1.0.0.zip",
+          "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "sizeBytes": 204800
+        }
+      ]
+    }
+  ]
+}

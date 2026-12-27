@@ -339,6 +339,14 @@ pub(super) fn identity(
     native::identity(classes, cancel)
 }
 
+pub(crate) fn read_display_rates() -> Result<Value> {
+    native::read_display()
+}
+
+pub(crate) fn set_display_rate(rate: i32) -> Result<Value> {
+    native::set_display(rate)
+}
+
 #[cfg(not(windows))]
 mod native {
     use super::*;

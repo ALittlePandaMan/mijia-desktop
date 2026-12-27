@@ -1,0 +1,28 @@
+{
+  "apiVersion": 3,
+  "id": "homeassistant.bridge",
+  "name": "Home Assistant Bridge",
+  "version": "1.0.0",
+  "description": "Cross-platform LAN bridge plugin with optional host telemetry.",
+  "author": "Mijia Desktop Community",
+  "homepage": "https://example.invalid/homeassistant-bridge",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/icon.png",
+  "platforms": ["windows", "macos", "linux"],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "net": {
+      "lan": true
+    },
+    "storage": true
+  },
+  "optionalPermissions": {
+    "telemetry": true,
+    "notify": true,
+    "desktopWidgets": true
+  }
+}

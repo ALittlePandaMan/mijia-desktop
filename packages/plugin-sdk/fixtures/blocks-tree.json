@@ -1,0 +1,136 @@
+[
+  {
+    "type": "header",
+    "blockId": "hdr-main",
+    "title": "飞智 BS2 Pro",
+    "subtitle": "超频 | 36.3°C",
+    "artwork": "assets/cooler.webp",
+    "badge": "已连接"
+  },
+  {
+    "type": "power-card",
+    "blockId": "pwr-main",
+    "label": "散热器开关",
+    "prop": "power",
+    "on": true,
+    "action": "togglePower"
+  },
+  {
+    "type": "mode-card",
+    "blockId": "mode-gear",
+    "title": "散热档位",
+    "prop": "mode",
+    "selected": "overclock",
+    "options": [
+      { "value": "silent", "label": "静音" },
+      { "value": "balance", "label": "均衡" },
+      { "value": "overclock", "label": "超频" }
+    ],
+    "action": "setGear"
+  },
+  {
+    "type": "slider",
+    "blockId": "fan-target",
+    "title": "目标转速",
+    "prop": "targetRpm",
+    "value": 2400,
+    "min": 800,
+    "max": 4000,
+    "step": 100,
+    "unit": "rpm",
+    "decimals": 0,
+    "action": "setRpm"
+  },
+  {
+    "type": "curve",
+    "blockId": "fan-curve",
+    "title": "温控曲线",
+    "points": [
+      { "x": 40, "y": 30 },
+      { "x": 65, "y": 60 },
+      { "x": 85, "y": 100 }
+    ],
+    "xLabel": "CPU 温度 (°C)",
+    "yLabel": "转速 (%)",
+    "xMin": 20,
+    "xMax": 100,
+    "yMin": 0,
+    "yMax": 100,
+    "action": "saveCurve"
+  },
+  {
+    "type": "chart",
+    "blockId": "temp-history",
+    "title": "温度趋势",
+    "chartKind": "line",
+    "unit": "°C",
+    "xLabels": ["10:00", "10:05", "10:10"],
+    "series": [
+      {
+        "id": "cpu",
+        "label": "CPU",
+        "values": [52.4, 58.1, null],
+        "color": "#558eff"
+      }
+    ]
+  },
+  {
+    "type": "wizard",
+    "blockId": "pair-wizard",
+    "title": "桥接配对",
+    "stepIndex": 1,
+    "steps": [
+      { "id": "discover", "title": "发现服务", "description": "扫描局域网服务" },
+      { "id": "authorize", "title": "扫码授权", "description": "确认访问令牌" }
+    ],
+    "qrPayload": "mijia-plugin://pair/demo",
+    "canBack": true,
+    "canNext": true,
+    "nextLabel": "下一步",
+    "action": "wizardNext"
+  },
+  {
+    "type": "checklist",
+    "blockId": "import-list",
+    "title": "选择要导入的设备",
+    "searchable": true,
+    "items": [
+      {
+        "id": "light.desk",
+        "label": "书桌灯",
+        "subtitle": "客厅",
+        "group": "照明",
+        "checked": true
+      }
+    ],
+    "submitLabel": "导入已选",
+    "action": "importSelected"
+  },
+  {
+    "type": "file-picker",
+    "blockId": "screen-bg",
+    "title": "上传副屏图片",
+    "description": "仅通过作用域只读句柄读取，不暴露本机路径。",
+    "accept": [".png", ".webp", ".jpg"],
+    "maxBytes": 16777216,
+    "action": "uploadImage"
+  },
+  {
+    "type": "banner",
+    "blockId": "portable-hint",
+    "tone": "info",
+    "title": "基础遥测模式",
+    "message": "便携版使用用户态基础传感器。",
+    "actionLabel": "查看详情",
+    "action": "openLogs"
+  },
+  {
+    "type": "progress",
+    "blockId": "sync-progress",
+    "title": "同步进度",
+    "value": 60,
+    "max": 100,
+    "indeterminate": false,
+    "detail": "正在同步设备状态"
+  }
+]

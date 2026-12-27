@@ -18,6 +18,107 @@ mod tests;
 #[cfg(windows)]
 mod windows;
 
+/// Minimal shared transport re-exports for Plugin API v3 without rewriting legacy v2 flows.
+pub(crate) mod shared_transports {
+    use crate::error::Result;
+    use crate::plugin_v3::transports::{
+        BlePeripheralInfo, HidDeviceSummary, SerialPortSummary, TelemetryReading,
+    };
+    use mijia_plugin_contract::automation::{HostInfo, Metric};
+    use std::collections::{BTreeMap, BTreeSet};
+    use tokio_util::sync::CancellationToken;
+
+    pub(crate) use super::system::{read_display_rates, set_display_rate};
+
+    pub(crate) async fn ble_enumerate(
+        cancel: &CancellationToken,
+        discover_unpaired: bool,
+    ) -> Vec<BlePeripheralInfo> {
+        super::bluetooth::enumerate(cancel, discover_unpaired)
+            .await
+            .into_iter()
+            .map(|p| BlePeripheralInfo {
+                id: p.id,
+                name: p.name,
+                connected: p.connected,
+                battery: p.battery,
+                low_energy: p.low_energy,
+                paired: p.paired,
+            })
+            .collect()
+    }
+
+    pub(crate) fn hid_enumerate() -> Result<Vec<HidDeviceSummary>> {
+        #[cfg(windows)]
+        {
+            Ok(super::windows::enumerate()?
+                .into_iter()
+                .map(|device| HidDeviceSummary {
+                    path: device.path,
+                    vendor_id: device.selector.vendor_id,
+                    product_id: device.selector.product_id,
+                    usage_page: device.selector.usage_page,
+                    usage: device.selector.usage,
+                    product_name: device.selector.product_name,
+                })
+                .collect())
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    pub(crate) async fn serial_enumerate(
+        pairs: BTreeSet<(u16, u16)>,
+        cancel: &CancellationToken,
+    ) -> Vec<SerialPortSummary> {
+        super::serial::enumerate(pairs, cancel)
+            .await
+            .into_iter()
+            .map(|p| SerialPortSummary {
+                id: p.id,
+                vendor_id: p.vendor_id,
+                product_id: p.product_id,
+            })
+            .collect()
+    }
+
+    pub(crate) fn telemetry_snapshot(metrics: &[&str]) -> BTreeMap<String, TelemetryReading> {
+        let parsed: Vec<(String, Metric)> = metrics
+            .iter()
+            .filter_map(|name| {
+                let metric: Metric = serde_json::from_value(serde_json::Value::String((*name).to_owned())).ok()?;
+                Some(((*name).to_owned(), metric))
+            })
+            .collect();
+        if parsed.is_empty() {
+            return BTreeMap::new();
+        }
+        let metric_keys: Vec<Metric> = parsed.iter().map(|(_, m)| *m).collect();
+        let samples = super::telemetry::snapshot(&metric_keys);
+        let mut out = BTreeMap::new();
+        for (name, metric) in parsed {
+            if let Some(sample) = samples.get(&metric) {
+                out.insert(
+                    name.clone(),
+                    TelemetryReading {
+                        metric: name,
+                        value: sample.value,
+                        source: sample.source.to_owned(),
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    pub(crate) fn telemetry_host_info(key: &str) -> Option<String> {
+        let info: HostInfo = serde_json::from_value(serde_json::Value::String(key.to_owned())).ok()?;
+        super::telemetry::host_info(info)
+    }
+}
+
 use crate::error::{AppError, Result};
 use device::{cancelled, offline, Device, Native};
 use github::Entry;

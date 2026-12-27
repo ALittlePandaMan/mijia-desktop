@@ -1,0 +1,157 @@
+{
+  "descriptor": {
+    "deviceId": "bs2-pro-main",
+    "name": "飞智 BS2 Pro",
+    "category": "cooler",
+    "riskTier": "L1",
+    "properties": {
+      "power": {
+        "label": "开关",
+        "valueType": "boolean",
+        "readable": true,
+        "writable": true
+      },
+      "mode": {
+        "label": "散热档位",
+        "valueType": "enum",
+        "enumValues": [
+          { "value": "silent", "label": "静音" },
+          { "value": "balance", "label": "均衡" },
+          { "value": "overclock", "label": "超频" }
+        ],
+        "readable": true,
+        "writable": true
+      },
+      "temp": {
+        "label": "机身温度",
+        "valueType": "number",
+        "unit": "°C",
+        "min": 0,
+        "max": 100,
+        "step": 0.1,
+        "readable": true,
+        "writable": false
+      },
+      "rpm": {
+        "label": "风扇转速",
+        "valueType": "integer",
+        "unit": "rpm",
+        "min": 0,
+        "max": 5000,
+        "step": 100,
+        "readable": true,
+        "writable": false
+      },
+      "humidity": {
+        "label": "湿度",
+        "valueType": "number",
+        "unit": "%",
+        "readable": true,
+        "writable": false
+      }
+    },
+    "actions": {
+      "setGear": {
+        "label": "切换档位",
+        "description": "设置散热器运行档位。",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": ["silent", "balance", "overclock"]
+            }
+          },
+          "required": ["mode"]
+        },
+        "riskTier": "L1",
+        "idempotent": true
+      }
+    },
+    "card": {
+      "artwork": "assets/cooler.webp",
+      "subtitle": [
+        { "prop": "mode" },
+        { "prop": "temp", "suffix": "°C", "decimals": 1 },
+        { "prop": "rpm", "suffix": " rpm" },
+        { "prop": "humidity", "suffix": "%" }
+      ],
+      "activeProp": "power",
+      "shortcut": {
+        "kind": "power",
+        "prop": "power"
+      },
+      "largePresentation": {
+        "kind": "readings",
+        "label": "实时散热",
+        "readingProps": ["temp", "rpm"]
+      }
+    }
+  },
+  "publishState": {
+    "connection": "connected",
+    "properties": {
+      "power": true,
+      "mode": "overclock",
+      "temp": 36.26,
+      "rpm": 0,
+      "humidity": null
+    }
+  },
+  "expectedSubtitle": "超频 | 36.3°C | 0 rpm | —",
+  "snapshot": {
+    "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+    "pluginId": "flydigi.bs2-pro",
+    "deviceId": "bs2-pro-main",
+    "name": "飞智 BS2 Pro",
+    "category": "cooler",
+    "artwork": "assets/cooler.webp",
+    "connection": "connected",
+    "subtitle": "超频 | 36.3°C | 0 rpm | —",
+    "active": true,
+    "shortcut": {
+      "kind": "power",
+      "prop": "power"
+    },
+    "largePresentation": {
+      "kind": "readings",
+      "label": "实时散热",
+      "readingProps": ["temp", "rpm"]
+    },
+    "revision": 7
+  },
+  "delta": {
+    "revision": 8,
+    "pluginId": "flydigi.bs2-pro",
+    "ops": [
+      {
+        "op": "upsert",
+        "card": {
+          "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+          "pluginId": "flydigi.bs2-pro",
+          "deviceId": "bs2-pro-main",
+          "name": "飞智 BS2 Pro",
+          "category": "cooler",
+          "artwork": "assets/cooler.webp",
+          "connection": "connected",
+          "subtitle": "超频 | 36.3°C | 0 rpm | —",
+          "active": true,
+          "revision": 8
+        }
+      },
+      {
+        "op": "patch",
+        "patch": {
+          "cardId": "@plugin:flydigi.bs2-pro:bs2-pro-main",
+          "subtitle": "静音 | 34.0°C | 1200 rpm | —",
+          "active": true
+        }
+      },
+      {
+        "op": "remove",
+        "cardId": "@plugin:flydigi.bs2-pro:obsolete"
+      }
+    ]
+  }
+}
