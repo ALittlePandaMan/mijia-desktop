@@ -613,12 +613,32 @@ impl Widgets {
         rx.await.map_err(crate::app_settings::storage)?
     }
     #[cfg(not(windows))]
-    async fn create_host_window(&self, _: String, _: Viewport) -> Result<WebviewWindow> {
-        Err(AppError::new(
-            "unsupported",
-            "当前平台不支持桌面组件。",
-            false,
-        ))
+    async fn create_host_window(&self, name: String, viewport: Viewport) -> Result<WebviewWindow> {
+        let app = self.app.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let result = tauri::WebviewWindowBuilder::new(
+                &app,
+                &name,
+                tauri::WebviewUrl::App("widget.html".into()),
+            )
+            .title("米家桌面卡片")
+            .inner_size(viewport.width.max(1.), viewport.height.max(1.))
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build()
+            .map_err(crate::app_settings::storage);
+            let _ = tx.send(result);
+        })
+        .map_err(crate::app_settings::storage)?;
+        rx.await.map_err(crate::app_settings::storage)?
     }
     pub(super) fn register_host_targets(&self, window: &WebviewWindow, host: &Host) {
         if !host.ready || !host.has_content() {

@@ -1,7 +1,6 @@
 import type {DesktopPadding} from '../desktop-widgets';
 
 export type SettingsList='monitor'|'homeHidden'|'hidden'|'hiddenRooms';
-import {windowsClient} from '../platform';
 
 const allCategories=[
  {id:'application',title:'应用与启动',home:false},
@@ -15,7 +14,7 @@ const allCategories=[
  {id:'hidden',title:'隐藏页面',home:true},
  {id:'about',title:'关于',home:false},
 ]as const;
-export const settingsCategories=allCategories.filter(({id})=>windowsClient || (id!=='notifications'&&id!=='desktop'));
+export const settingsCategories=allCategories;
 export type SettingsCategory=typeof settingsCategories[number]['id'];
 /** Transient UI only: never serialize with home or media preferences. */
 export interface SettingsPanelState{desktopPaddingDrafts?:Map<string,DesktopPadding>;selectedDesktopDisplayId?:string;expanded?:SettingsList;listContext?:string;scrollTop:number;focusKey:string;focusFallback?:string;focusAlternatives?:string[];inputDrafts?:Record<string,{value:string;baseline:string}>}

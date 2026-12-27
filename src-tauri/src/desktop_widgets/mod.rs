@@ -1943,11 +1943,38 @@ pub async fn desktop_widget_gesture(
     let w = app.state::<Arc<Widgets>>();
     let pin = w.pin_for_window(&window, widget_id.as_deref())?;
     w.check_scope(&pin.scope).await?;
-    if change.phase == "cancel" {
-        w.gestures.lock().unwrap().remove(&pin.id);
-        w.schedule_hosts();
-    } else if change.phase != "arm" {
-        return Err(AppError::invalid("桌面拖动由原生输入接管。"));
+    #[cfg(windows)]
+    {
+        if change.phase == "cancel" {
+            w.gestures.lock().unwrap().remove(&pin.id);
+            w.schedule_hosts();
+        } else if change.phase != "arm" {
+            return Err(AppError::invalid("桌面拖动由原生输入接管。"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match change.phase.as_str() {
+            "arm" => {}
+            "begin" => {
+                if let Some(session) = platform::begin_pointer(window.label(), &pin.id) {
+                    let kind = change._kind.unwrap_or_else(|| "move".into());
+                    start_native_gesture(app.clone(), window.label().to_owned(), pin.id.clone(), session, kind);
+                }
+            }
+            "move" => {
+                platform::update_pointer(&pin.id);
+            }
+            "end" => {
+                platform::finish_pointer(&pin.id, true);
+            }
+            "cancel" => {
+                platform::finish_pointer(&pin.id, false);
+                w.gestures.lock().unwrap().remove(&pin.id);
+                w.schedule_hosts();
+            }
+            _ => return Err(AppError::invalid("无效的组件手势。")),
+        }
     }
     Ok(pin.geometry)
 }
