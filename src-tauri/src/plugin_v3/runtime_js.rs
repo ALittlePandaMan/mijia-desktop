@@ -410,6 +410,16 @@ enum RpcRequest {
         call_id: u64,
         key: String,
     },
+    FileReadChunk {
+        call_id: u64,
+        handle_id: String,
+        offset: u64,
+        length: usize,
+    },
+    FileClose {
+        call_id: u64,
+        handle_id: String,
+    },
     ScheduleTimer {
         timer_id: u64,
         delay_ms: u64,
@@ -492,6 +502,14 @@ impl JsPluginHandle {
         self.scope.snapshot()
     }
 
+    pub fn register_file_handle(&self, handle_id: String) -> bool {
+        self.scope.register_file_handle(handle_id)
+    }
+
+    pub fn unregister_file_handle(&self, handle_id: &str) {
+        self.scope.unregister_file_handle(handle_id);
+    }
+
     pub fn logs(&self) -> Vec<PluginLogEntry> {
         self.logs.snapshot()
     }
@@ -520,7 +538,7 @@ impl JsPluginHandle {
             .send(WorkerCommand::BlockAction { payload, reply: tx })
             .await
             .map_err(|_| "插件运行线程已退出。".to_owned())?;
-        tokio::time::timeout(Duration::from_secs(5), rx)
+        tokio::time::timeout(Duration::from_secs(15), rx)
             .await
             .map_err(|_| "插件积木操作超时。".to_owned())?
             .map_err(|_| "插件运行线程未返回响应。".to_owned())?
@@ -1097,6 +1115,7 @@ async fn cleanup_plugin_resources(
     for conn_id in conns {
         let _ = backend.ble_close(plugin_id, &conn_id).await;
     }
+    backend.file_close_all_for_plugin(plugin_id).await;
     if let Some(delta) = registry.remove_plugin(plugin_id) {
         delta_sink(delta);
     }
@@ -1136,7 +1155,9 @@ fn rpc_call_id(req: &RpcRequest) -> u64 {
         | RpcRequest::StorageDelete { call_id, .. }
         | RpcRequest::StorageGetSecret { call_id, .. }
         | RpcRequest::StorageSetSecret { call_id, .. }
-        | RpcRequest::StorageDeleteSecret { call_id, .. } => *call_id,
+        | RpcRequest::StorageDeleteSecret { call_id, .. }
+        | RpcRequest::FileReadChunk { call_id, .. }
+        | RpcRequest::FileClose { call_id, .. } => *call_id,
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
     }
 }
@@ -1307,6 +1328,27 @@ async fn execute_rpc(
         RpcRequest::StorageDeleteSecret { key, .. } => {
             match backend.storage_delete_secret(plugin_id, &key).await {
                 Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::FileReadChunk {
+            handle_id,
+            offset,
+            length,
+            ..
+        } => match backend
+            .file_read_chunk(plugin_id, &handle_id, offset, length)
+            .await
+        {
+            Ok(bytes) => RpcReplyPayload::Bytes(bytes),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::FileClose { handle_id, .. } => {
+            match backend.file_close(plugin_id, &handle_id).await {
+                Ok(()) => {
+                    scope.unregister_file_handle(&handle_id);
+                    RpcReplyPayload::Json(Value::Null)
+                }
                 Err(e) => RpcReplyPayload::Error(e),
             }
         }
@@ -1706,6 +1748,35 @@ fn install_host_bridge<'js>(
         globals.set("__hostBleWrite", f)?;
     }
 
+    // Data-plane zero-Base64 scoped file chunk reader (governed by binary token bucket + in-flight cap)
+    {
+        let tx = rpc_tx.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
+        let f = Function::new(
+            ctx.clone(),
+            move |call_id: f64, handle_id: String, offset: f64, length: f64| -> String {
+                if let Err(code) = check_binary_rate(&rl, &br) {
+                    return err_json(code, "文件分块读取触发限流。");
+                }
+                if !offset.is_finite() || offset < 0.0 || !length.is_finite() || length < 0.0 {
+                    return err_json(PluginV3ErrorCode::InvalidParams, "文件偏移或读取长度无效。");
+                }
+                let req = RpcRequest::FileReadChunk {
+                    call_id: call_id.max(0.0) as u64,
+                    handle_id,
+                    offset: offset as u64,
+                    length: length as usize,
+                };
+                if tx.try_send(req).is_err() {
+                    return err_json(PluginV3ErrorCode::TooManyInflight, "出站宿主调用队列已满。");
+                }
+                json!({ "ok": true }).to_string()
+            },
+        )?;
+        globals.set("__hostFileReadChunk", f)?;
+    }
+
     // Monotonic high-resolution timer for `performance.now()`
     {
         let start = Instant::now();
@@ -1887,6 +1958,10 @@ fn build_json_rpc(
                 key: str_param("key")?,
             })
         }
+        "files.close" => Ok(RpcRequest::FileClose {
+            call_id,
+            handle_id: str_param("handleId")?,
+        }),
         _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
     }
 }
@@ -2268,6 +2343,25 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       getSecret: (key) => rpcCall('storage.getSecret', { key: String(key) }),
       setSecret: (key, value) => rpcCall('storage.setSecret', { key: String(key), value: String(value) }),
       deleteSecret: (key) => rpcCall('storage.deleteSecret', { key: String(key) }),
+    },
+    files: {
+      readChunk: (handleId, offset, length) =>
+        new Promise((resolve, reject) => {
+          const id = nextRpcId++;
+          pendingRpc.set(id, { resolve, reject });
+          const ack = JSON.parse(__hostFileReadChunk(
+            id,
+            String(handleId),
+            Number(offset),
+            Number(length)
+          ));
+          if (!ack.ok) {
+            pendingRpc.delete(id);
+            reject(makeError(ack.code, ack.message));
+          }
+        }),
+      close: (handleId) => rpcCall('files.close', { handleId: String(handleId) }),
+      release: (handleId) => rpcCall('files.close', { handleId: String(handleId) }),
     },
     scheduler: {
       setInterval: (fn, intervalMs) => {
@@ -2777,5 +2871,127 @@ mod tests {
         assert_eq!(backend.recorded_writes()[0].payload_hex, "5aa5");
         let snap = handle.shutdown().await;
         assert!(snap.is_zero_leaks());
+    }
+
+    #[tokio::test]
+    async fn scoped_file_handles_read_chunks_deny_cross_plugin_and_zero_leak_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        let payload_file = dir.path().join("ota.bin");
+        fs::write(&payload_file, b"HELLO_SCOPED_FILE_V3").unwrap();
+        let foreign_file = dir.path().join("foreign.bin");
+        fs::write(&foreign_file, b"SECRET_OTHER_PLUGIN").unwrap();
+
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            let ctxRef = null;
+            export default {
+              async setup(ctx) {
+                ctxRef = ctx;
+                ctx.devices.register({
+                  deviceId: 'dev',
+                  name: 'File Reader',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    chunkText: { label: '片段', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'chunkText' }] }
+                });
+              },
+              async onBlockAction(event) {
+                if (event.action === 'readOwn') {
+                  const chunk = await ctxRef.files.readChunk(event.value.handleId, 6, 6);
+                  if (!(chunk instanceof Uint8Array)) throw new Error('expected Uint8Array');
+                  const text = new TextDecoder().decode(chunk);
+                  ctxRef.devices.publishState('dev', { connection: 'connected', properties: { chunkText: text } });
+                  await ctxRef.files.close(event.value.handleId);
+                } else if (event.action === 'readForeign') {
+                  await ctxRef.files.readChunk(event.value.handleId, 0, 4);
+                }
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        let handle = spawn_js_plugin(
+            test_manifest("demo.files"),
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // Open own handle + foreign handle + an unclosed handle (to verify shutdown cleanup)
+        let own_meta = backend
+            .file_open_scoped("demo.files", &payload_file, &[".bin".into()], 1024)
+            .unwrap();
+        assert!(handle.register_file_handle(own_meta.handle_id.clone()));
+
+        let unclosed_meta = backend
+            .file_open_scoped("demo.files", &payload_file, &[".bin".into()], 1024)
+            .unwrap();
+        assert!(handle.register_file_handle(unclosed_meta.handle_id.clone()));
+
+        let foreign_meta = backend
+            .file_open_scoped("other.plugin", &foreign_file, &[".bin".into()], 1024)
+            .unwrap();
+
+        // Oversized file must be rejected
+        assert_eq!(
+            backend
+                .file_open_scoped("demo.files", &payload_file, &[".bin".into()], 4)
+                .unwrap_err()
+                .code,
+            "INVALID_PARAMS"
+        );
+
+        // Reading own handle works and closes it (leaving 1 unclosed handle)
+        handle
+            .dispatch_block_action(BlockActionPayload {
+                device_id: "dev".into(),
+                block_id: "fp".into(),
+                action: "readOwn".into(),
+                value: Some(json!({ "handleId": own_meta.handle_id })),
+            })
+            .await
+            .unwrap();
+        let card = registry.card_snapshot("@plugin:demo.files:dev").unwrap();
+        assert_eq!(card.subtitle, "SCOPED");
+        assert_eq!(handle.scope_snapshot().file_handles, 1);
+
+        // Reading foreign handle must be rejected with PERMISSION_DENIED
+        let cross_err = handle
+            .dispatch_block_action(BlockActionPayload {
+                device_id: "dev".into(),
+                block_id: "fp".into(),
+                action: "readForeign".into(),
+                value: Some(json!({ "handleId": foreign_meta.handle_id })),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            cross_err.contains("无权访问") || cross_err.contains("PERMISSION_DENIED"),
+            "unexpected cross-plugin error: {cross_err}"
+        );
+
+        // Shutdown must deterministically release the remaining unclosed handle to zero leaks
+        let snap = handle.shutdown().await;
+        assert_eq!(snap.file_handles, 0);
+        assert!(snap.is_zero_leaks());
+        assert_eq!(backend.active_file_handle_count("demo.files"), 0);
+        // Foreign plugin's handle must remain unaffected
+        assert_eq!(backend.active_file_handle_count("other.plugin"), 1);
     }
 }

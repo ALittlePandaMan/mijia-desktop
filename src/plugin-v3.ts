@@ -26,6 +26,13 @@ export interface PluginV3LogEntry {
   fields?: unknown;
 }
 
+export interface PluginV3FileHandle {
+  handleId: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -45,6 +52,13 @@ export const pluginV3 = {
   list: () => invoke<PluginV3Summary[]>('plugin_v3_list'),
   /** 加载本地插件目录 */
   pickDir: () => invoke<string | null>('plugin_v3_pick_dir'),
+  /** 宿主安全文件选择器：仅返回随机作用域句柄与文件名元数据，绝不暴露磁盘路径 */
+  pickFile: (cardId: string, accept: readonly string[], maxBytes: number) =>
+    invoke<PluginV3FileHandle | null>('plugin_v3_pick_file', {
+      cardId,
+      accept: [...accept],
+      maxBytes: Math.max(0, Math.trunc(maxBytes)),
+    }),
   linkDir: (path: string) => invoke<PluginV3Summary>('plugin_v3_link_dir', { path }),
   importZip: (bytes: Uint8Array) =>
     invoke<PluginV3Summary>('plugin_v3_import_zip', { bytes: Array.from(bytes) }),

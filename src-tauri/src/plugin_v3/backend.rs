@@ -3,13 +3,18 @@
 //! Shared cleanly between:
 //! - Desktop host (`NativePluginBackend` delegating to WinRT BLE GATT + shared telemetry + scoped KV/keyring)
 //! - Offline tests & `mijia-plugin-cli test` (`MockPluginBackend`, zero real hardware touches!)
-use super::transports::{BlePeripheralInfo, TelemetryReading};
+use super::{
+    assets::is_reparse_or_symlink,
+    scope::{MAX_FILE_HANDLES_PER_PLUGIN, MAX_FILE_READ_CHUNK_BYTES},
+    transports::{BlePeripheralInfo, TelemetryReading},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
     future::Future,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
@@ -17,6 +22,226 @@ use std::{
         Arc, Mutex,
     },
 };
+
+pub const MAX_SCOPED_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB hard ceiling
+
+/// Opaque metadata returned to main UI and plugin JS after host-mediated file selection.
+/// Never exposes the underlying filesystem path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedFileHandleMeta {
+    pub handle_id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+struct OpenedScopedFile {
+    owner_plugin_id: String,
+    file: fs::File,
+    size: u64,
+}
+
+/// Host-owned scoped file handle table shared by `NativePluginBackend` and `MockPluginBackend`.
+#[derive(Default)]
+pub struct ScopedFileStore {
+    handles: Mutex<HashMap<String, OpenedScopedFile>>,
+}
+
+fn normalize_accept_ext(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "*.*" {
+        return None;
+    }
+    let stripped = trimmed.trim_start_matches('*').trim_start_matches('.');
+    if stripped.is_empty() || !stripped.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+fn infer_mime_from_ext(ext: &str) -> &'static str {
+    match ext {
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "txt" | "log" | "csv" => "text/plain",
+        "bin" | "fw" | "hex" | "dfu" => "application/octet-stream",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+impl ScopedFileStore {
+    pub fn open_scoped(
+        &self,
+        plugin_id: &str,
+        path: &Path,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> Result<ScopedFileHandleMeta, BackendError> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|_| BackendError::new("INVALID_PARAMS", "无法读取所选文件元数据。"))?;
+        if is_reparse_or_symlink(&meta) {
+            return Err(BackendError::new(
+                "PERMISSION_DENIED",
+                "禁止选择符号链接或重解析点文件。",
+            ));
+        }
+        if !meta.is_file() {
+            return Err(BackendError::new("INVALID_PARAMS", "仅允许选择普通文件。"));
+        }
+        let size = meta.len();
+        let limit = if max_bytes > 0 {
+            max_bytes.min(MAX_SCOPED_FILE_BYTES)
+        } else {
+            MAX_SCOPED_FILE_BYTES
+        };
+        if size > limit {
+            return Err(BackendError::new(
+                "INVALID_PARAMS",
+                format!("文件大小（{size} 字节）超出上限（{limit} 字节）。"),
+            ));
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let allowed_exts: Vec<String> = accept
+            .iter()
+            .filter_map(|item| normalize_accept_ext(item))
+            .collect();
+        let wildcard = accept
+            .iter()
+            .any(|item| matches!(item.trim(), "*" | "*.*"));
+        if !wildcard && !allowed_exts.is_empty() && !allowed_exts.iter().any(|a| a == &ext) {
+            return Err(BackendError::new(
+                "INVALID_PARAMS",
+                "所选文件格式不在允许的扩展名范围内。",
+            ));
+        }
+
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| BackendError::new("INVALID_PARAMS", "无效的文件名。"))?
+            .to_owned();
+
+        let file = fs::File::open(path)
+            .map_err(|_| BackendError::new("IO_ERROR", "无法打开所选文件。"))?;
+
+        let mut handles = self.handles.lock().unwrap();
+        let owned_count = handles
+            .values()
+            .filter(|h| h.owner_plugin_id == plugin_id)
+            .count();
+        if owned_count >= MAX_FILE_HANDLES_PER_PLUGIN {
+            return Err(BackendError::new(
+                "TOO_MANY_INFLIGHT",
+                "单插件同时打开的文件句柄数量已达上限（8）。",
+            ));
+        }
+
+        let handle_id = format!("fh_{}", uuid::Uuid::new_v4().simple());
+        handles.insert(
+            handle_id.clone(),
+            OpenedScopedFile {
+                owner_plugin_id: plugin_id.to_owned(),
+                file,
+                size,
+            },
+        );
+        Ok(ScopedFileHandleMeta {
+            handle_id,
+            name,
+            size,
+            mime: infer_mime_from_ext(&ext).to_owned(),
+        })
+    }
+
+    pub fn read_chunk(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        offset: u64,
+        length: usize,
+    ) -> Result<Vec<u8>, BackendError> {
+        if length > MAX_FILE_READ_CHUNK_BYTES {
+            return Err(BackendError::new(
+                "INVALID_PARAMS",
+                format!("单次分块读取长度超过上限（{MAX_FILE_READ_CHUNK_BYTES} 字节）。"),
+            ));
+        }
+        let mut handles = self.handles.lock().unwrap();
+        let entry = handles
+            .get_mut(handle_id)
+            .ok_or_else(|| BackendError::new("INVALID_PARAMS", "文件句柄不存在或已关闭。"))?;
+        if entry.owner_plugin_id != plugin_id {
+            return Err(BackendError::new(
+                "PERMISSION_DENIED",
+                "无权访问其他插件的文件句柄。",
+            ));
+        }
+        if offset >= entry.size || length == 0 {
+            return Ok(Vec::new());
+        }
+        let to_read = (entry.size - offset).min(length as u64) as usize;
+        entry
+            .file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|_| BackendError::new("IO_ERROR", "文件偏移定位失败。"))?;
+        let mut buf = vec![0u8; to_read];
+        let mut read_total = 0usize;
+        while read_total < to_read {
+            let n = entry
+                .file
+                .read(&mut buf[read_total..])
+                .map_err(|_| BackendError::new("IO_ERROR", "读取文件数据块失败。"))?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+        }
+        buf.truncate(read_total);
+        Ok(buf)
+    }
+
+    pub fn close(&self, plugin_id: &str, handle_id: &str) -> Result<(), BackendError> {
+        let mut handles = self.handles.lock().unwrap();
+        match handles.get(handle_id) {
+            Some(entry) if entry.owner_plugin_id != plugin_id => Err(BackendError::new(
+                "PERMISSION_DENIED",
+                "无权关闭其他插件的文件句柄。",
+            )),
+            Some(_) => {
+                handles.remove(handle_id);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub fn close_all_for_plugin(&self, plugin_id: &str) -> usize {
+        let mut handles = self.handles.lock().unwrap();
+        let before = handles.len();
+        handles.retain(|_, entry| entry.owner_plugin_id != plugin_id);
+        before.saturating_sub(handles.len())
+    }
+
+    pub fn active_count_for_plugin(&self, plugin_id: &str) -> usize {
+        self.handles
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| entry.owner_plugin_id == plugin_id)
+            .count()
+    }
+}
 
 pub const FORBIDDEN_HID_OVER_GATT_UUID: &str = "00001812-0000-1000-8000-00805f9b34fb";
 /// Standard BLE HID over GATT input/control characteristics (0x2A22, 0x2A32, 0x2A33, 0x2A4A..=0x2A4E)
@@ -138,6 +363,23 @@ pub trait PluginBackend: Send + Sync + 'static {
     fn storage_get_secret(&self, plugin_id: &str, key: &str) -> BoxFuture<'_, Result<Option<String>, BackendError>>;
     fn storage_set_secret(&self, plugin_id: &str, key: &str, value: String) -> BoxFuture<'_, Result<(), BackendError>>;
     fn storage_delete_secret(&self, plugin_id: &str, key: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+
+    fn file_open_scoped(
+        &self,
+        plugin_id: &str,
+        path: &Path,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> Result<ScopedFileHandleMeta, BackendError>;
+    fn file_read_chunk(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        offset: u64,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>>;
+    fn file_close(&self, plugin_id: &str, handle_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn file_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
 }
 
 // ============================================================================
@@ -313,6 +555,7 @@ struct MockState {
 pub struct MockPluginBackend {
     next_id: AtomicU64,
     state: Arc<Mutex<MockState>>,
+    files: Arc<ScopedFileStore>,
 }
 
 impl MockPluginBackend {
@@ -323,7 +566,12 @@ impl MockPluginBackend {
                 fixture,
                 ..Default::default()
             })),
+            files: Arc::new(ScopedFileStore::default()),
         }
+    }
+
+    pub fn active_file_handle_count(&self, plugin_id: &str) -> usize {
+        self.files.active_count_for_plugin(plugin_id)
     }
 
     pub fn recorded_writes(&self) -> Vec<MockBleWriteRecord> {
@@ -718,6 +966,48 @@ impl PluginBackend for MockPluginBackend {
             Ok(())
         })
     }
+
+    fn file_open_scoped(
+        &self,
+        plugin_id: &str,
+        path: &Path,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> Result<ScopedFileHandleMeta, BackendError> {
+        self.files.open_scoped(plugin_id, path, accept, max_bytes)
+    }
+
+    fn file_read_chunk(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        offset: u64,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { files.read_chunk(&plugin_id, &handle_id, offset, length) })
+    }
+
+    fn file_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { files.close(&plugin_id, &handle_id) })
+    }
+
+    fn file_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let _ = files.close_all_for_plugin(&plugin_id);
+        })
+    }
 }
 
 // ============================================================================
@@ -727,6 +1017,7 @@ impl PluginBackend for MockPluginBackend {
 #[cfg(feature = "desktop")]
 pub struct NativePluginBackend {
     kv: Arc<ScopedKvStore>,
+    files: Arc<ScopedFileStore>,
     #[cfg(windows)]
     ble: Arc<native_ble::WinRtBleManager>,
 }
@@ -736,6 +1027,7 @@ impl NativePluginBackend {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
+            files: Arc::new(ScopedFileStore::default()),
             #[cfg(windows)]
             ble: Arc::new(native_ble::WinRtBleManager::default()),
         }
@@ -993,6 +1285,48 @@ impl PluginBackend for NativePluginBackend {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(_) => Err(BackendError::new("STORAGE_ERROR", "无法删除插件密钥。")),
             }
+        })
+    }
+
+    fn file_open_scoped(
+        &self,
+        plugin_id: &str,
+        path: &Path,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> Result<ScopedFileHandleMeta, BackendError> {
+        self.files.open_scoped(plugin_id, path, accept, max_bytes)
+    }
+
+    fn file_read_chunk(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        offset: u64,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { files.read_chunk(&plugin_id, &handle_id, offset, length) })
+    }
+
+    fn file_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { files.close(&plugin_id, &handle_id) })
+    }
+
+    fn file_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let files = self.files.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let _ = files.close_all_for_plugin(&plugin_id);
         })
     }
 }
@@ -1448,5 +1782,63 @@ mod tests {
             "0000fff2-0000-1000-8000-00805f9b34fb"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn scoped_file_store_enforces_limits_extensions_ownership_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = dir.path().join("firmware.bin");
+        fs::write(&sample, b"0123456789ABCDEF").unwrap();
+
+        let store = ScopedFileStore::default();
+        // Reject oversized file
+        let err_size = store
+            .open_scoped("plugin.a", &sample, &[".bin".into()], 8)
+            .unwrap_err();
+        assert_eq!(err_size.code, "INVALID_PARAMS");
+
+        // Reject wrong extension
+        let err_ext = store
+            .open_scoped("plugin.a", &sample, &[".json".into()], 1024)
+            .unwrap_err();
+        assert_eq!(err_ext.code, "INVALID_PARAMS");
+
+        // Reject directory
+        let err_dir = store
+            .open_scoped("plugin.a", dir.path(), &[], 1024)
+            .unwrap_err();
+        assert_eq!(err_dir.code, "INVALID_PARAMS");
+
+        // Valid open returns opaque handle & basename only (never raw path)
+        let meta = store
+            .open_scoped("plugin.a", &sample, &[".bin".into()], 1024)
+            .unwrap();
+        assert_eq!(meta.name, "firmware.bin");
+        assert_eq!(meta.size, 16);
+        assert_eq!(meta.mime, "application/octet-stream");
+        assert!(meta.handle_id.starts_with("fh_"));
+
+        // Owner reads chunk accurately
+        assert_eq!(
+            store.read_chunk("plugin.a", &meta.handle_id, 4, 6).unwrap(),
+            b"456789"
+        );
+        // Cross-plugin read & close must fail with PERMISSION_DENIED
+        assert_eq!(
+            store
+                .read_chunk("plugin.b", &meta.handle_id, 0, 4)
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            store.close("plugin.b", &meta.handle_id).unwrap_err().code,
+            "PERMISSION_DENIED"
+        );
+
+        // Cleanup releases all handles for plugin.a
+        assert_eq!(store.active_count_for_plugin("plugin.a"), 1);
+        assert_eq!(store.close_all_for_plugin("plugin.a"), 1);
+        assert_eq!(store.active_count_for_plugin("plugin.a"), 0);
     }
 }

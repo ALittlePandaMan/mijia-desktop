@@ -1473,6 +1473,7 @@ mod desktop {
                 crate::plugin_v3::plugin_v3_render_detail,
                 crate::plugin_v3::plugin_v3_block_action,
                 crate::plugin_v3::plugin_v3_pick_dir,
+                crate::plugin_v3::plugin_v3_pick_file,
                 crate::camera_mini::open_camera_mini,
                 crate::camera_mini::return_camera_mini,
                 crate::camera_mini::camera_mini_info,

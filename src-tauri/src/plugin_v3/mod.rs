@@ -643,6 +643,38 @@ impl PluginV3Host {
             .map_err(|msg| crate::error::AppError::new("pluginActionFailed", &msg, true))
     }
 
+    pub async fn open_scoped_file(
+        &self,
+        card_id: &str,
+        path: &Path,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> crate::error::Result<backend::ScopedFileHandleMeta> {
+        let rest = card_id
+            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
+        let (plugin_id, _device_id) = rest
+            .split_once(':')
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let guard = self.running.lock().await;
+        let handle = guard
+            .get(plugin_id)
+            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        let meta = self
+            .backend
+            .file_open_scoped(plugin_id, path, accept, max_bytes)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        if !handle.register_file_handle(meta.handle_id.clone()) {
+            let _ = self.backend.file_close(plugin_id, &meta.handle_id).await;
+            return Err(crate::error::AppError::new(
+                "TOO_MANY_INFLIGHT",
+                "插件作用域已关闭或打开文件句柄数量已达上限。",
+                false,
+            ));
+        }
+        Ok(meta)
+    }
+
     pub async fn shutdown(&self) {
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
@@ -935,6 +967,46 @@ pub(crate) async fn plugin_v3_pick_dir(
         .into_path()
         .map_err(|_| crate::error::AppError::invalid("请选择本地文件系统目录。"))?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_pick_file(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    card_id: String,
+    accept: Vec<String>,
+    max_bytes: u64,
+) -> crate::error::Result<Option<backend::ScopedFileHandleMeta>> {
+    use tauri_plugin_dialog::DialogExt;
+    ensure_main_window(&window)?;
+    let exts: Vec<String> = accept
+        .iter()
+        .filter_map(|raw| {
+            let s = raw.trim().trim_start_matches('*').trim_start_matches('.');
+            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                .then(|| s.to_ascii_lowercase())
+        })
+        .collect();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = window.dialog().file();
+    if !exts.is_empty() {
+        let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+        builder = builder.add_filter("允许的文件", &refs);
+    }
+    builder.pick_file(move |path| {
+        let _ = tx.send(path);
+    });
+    let Some(picked) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| crate::error::AppError::invalid("请选择本地文件。"))?;
+    let meta = host
+        .open_scoped_file(&card_id, &path, &accept, max_bytes)
+        .await?;
+    Ok(Some(meta))
 }
 
 #[cfg(test)]

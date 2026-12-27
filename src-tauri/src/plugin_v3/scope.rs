@@ -14,6 +14,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_INFLIGHT_RPCS: usize = 32;
+pub const MAX_FILE_HANDLES_PER_PLUGIN: usize = 8;
+pub const MAX_FILE_READ_CHUNK_BYTES: usize = 512 * 1024;
 pub const INBOUND_EVENT_CAPACITY: usize = 256;
 pub const OUTBOUND_RPC_CAPACITY: usize = 64;
 pub const MIN_TIMER_INTERVAL_MS: u64 = 50;
@@ -40,6 +42,7 @@ pub struct ScopeSnapshot {
     pub timers: usize,
     pub ble_connections: usize,
     pub ble_notifications: usize,
+    pub file_handles: usize,
     pub inflight_rpcs: usize,
     pub devices: usize,
     pub dropped_events: u64,
@@ -51,6 +54,7 @@ impl ScopeSnapshot {
         self.timers == 0
             && self.ble_connections == 0
             && self.ble_notifications == 0
+            && self.file_handles == 0
             && self.inflight_rpcs == 0
             && self.devices == 0
     }
@@ -63,6 +67,7 @@ struct ScopeInner {
     timers: BTreeSet<u64>,
     ble_connections: BTreeSet<String>,
     ble_notifications: BTreeSet<String>,
+    file_handles: BTreeSet<String>,
     devices: BTreeSet<String>,
     inflight_rpcs: usize,
     cleanups: Vec<CleanupHook>,
@@ -140,6 +145,32 @@ impl EffectScope {
         self.inner.lock().unwrap().ble_notifications.remove(sub_id);
     }
 
+    pub fn register_file_handle(&self, handle_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.file_handles.len() >= MAX_FILE_HANDLES_PER_PLUGIN {
+            return false;
+        }
+        inner.file_handles.insert(handle_id);
+        true
+    }
+
+    pub fn unregister_file_handle(&self, handle_id: &str) {
+        self.inner.lock().unwrap().file_handles.remove(handle_id);
+    }
+
+    pub fn active_file_handles(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .file_handles
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn register_device(&self, device_id: String) -> bool {
         if self.cancel.is_cancelled() {
             return false;
@@ -201,6 +232,7 @@ impl EffectScope {
             inner.timers.clear();
             inner.ble_connections.clear();
             inner.ble_notifications.clear();
+            inner.file_handles.clear();
             inner.devices.clear();
             std::mem::take(&mut inner.cleanups)
         };
@@ -216,6 +248,7 @@ impl EffectScope {
             timers: inner.timers.len(),
             ble_connections: inner.ble_connections.len(),
             ble_notifications: inner.ble_notifications.len(),
+            file_handles: inner.file_handles.len(),
             inflight_rpcs: inner.inflight_rpcs,
             devices: inner.devices.len(),
             dropped_events: self.dropped_events.load(Ordering::Relaxed),

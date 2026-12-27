@@ -2,6 +2,7 @@ import type { Component } from '../component';
 import { controlHeading } from '../controls/control-heading';
 import { element } from '../dom';
 import { actionFooter, footerButton } from '../layout/action-footer';
+import { renderQrToCanvas } from './qr-encode';
 import './plugin-blocks.css';
 
 export interface WizardStepItem {
@@ -19,53 +20,6 @@ export interface WizardCardState {
   canNext: boolean;
   nextLabel?: string;
   onAction: (direction: 'back' | 'next', stepId: string) => void;
-}
-
-/** Deterministic local Canvas matrix preview for pairing / OAuth payloads (zero external deps). */
-function drawLocalQrMatrix(canvas: HTMLCanvasElement, payload: string): void {
-  const size = 21;
-  const scale = 8;
-  canvas.width = size * scale;
-  canvas.height = size * scale;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#111827';
-
-  const drawFinder = (ox: number, oy: number) => {
-    for (let y = 0; y < 7; y++) {
-      for (let x = 0; x < 7; x++) {
-        const border = x === 0 || y === 0 || x === 6 || y === 6;
-        const inner = x >= 2 && x <= 4 && y >= 2 && y <= 4;
-        if (border || inner) {
-          ctx.fillRect((ox + x) * scale, (oy + y) * scale, scale, scale);
-        }
-      }
-    }
-  };
-  drawFinder(0, 0);
-  drawFinder(size - 7, 0);
-  drawFinder(0, size - 7);
-
-  let hash = 2166136261;
-  for (let i = 0; i < payload.length; i++) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const inFinder =
-        (x < 8 && y < 8) || (x >= size - 8 && y < 8) || (x < 8 && y >= size - 8);
-      if (inFinder) continue;
-      hash ^= (x * 31 + y * 17) & 0xff;
-      hash = Math.imul(hash, 16777619) >>> 0;
-      if ((hash & 1) === 1) {
-        ctx.fillRect(x * scale, y * scale, scale, scale);
-      }
-    }
-  }
 }
 
 /** Multi-step pairing / QR / OAuth wizard block (`wizard`). */
@@ -120,7 +74,11 @@ export function wizardCard(initial: WizardCardState): Component<WizardCardState>
     if (next.qrPayload) {
       qrCanvas.hidden = false;
       qrCanvas.setAttribute('aria-label', `${next.title} 二维码`);
-      drawLocalQrMatrix(qrCanvas, next.qrPayload);
+      try {
+        renderQrToCanvas(qrCanvas, next.qrPayload, 200);
+      } catch {
+        qrCanvas.hidden = true;
+      }
     } else {
       qrCanvas.hidden = true;
     }
