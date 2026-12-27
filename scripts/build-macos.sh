@@ -11,6 +11,9 @@ case "$(uname -m)" in
   *) exit 1 ;;
 esac
 xcrun --find clang >/dev/null
+if [[ ! -f src-tauri/media-decoder/mijia-media-decoder ]]; then
+  MIJIA_MEDIA_OS=macos MIJIA_MEDIA_ARCH="$arch" bash scripts/build-media-decoder-unix.sh
+fi
 npm run version:check
 npm run tauri -- build --ci --target "$cpu-apple-darwin" -- --locked
 if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -z "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]]; then

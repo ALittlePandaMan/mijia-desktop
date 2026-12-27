@@ -38,28 +38,38 @@ jobs:
             platform: windows-x64
             target: x86_64-pc-windows-msvc
             bundles: nsis
+            os: windows
             arch: x64
           - runner: windows-11-arm
             platform: windows-arm64
             target: aarch64-pc-windows-msvc
             bundles: nsis
+            os: windows
             arch: arm64
           - runner: ubuntu-22.04
             platform: linux-x64
             target: x86_64-unknown-linux-gnu
             bundles: deb,rpm
+            os: linux
+            arch: x64
           - runner: ubuntu-22.04-arm
             platform: linux-arm64
             target: aarch64-unknown-linux-gnu
             bundles: deb,rpm
+            os: linux
+            arch: arm64
           - runner: macos-15-intel
             platform: macos-x64
             target: x86_64-apple-darwin
             bundles: app,dmg
+            os: macos
+            arch: x64
           - runner: macos-15
             platform: macos-arm64
             target: aarch64-apple-darwin
             bundles: app,dmg
+            os: macos
+            arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -90,13 +100,16 @@ jobs:
           sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev rpm patchelf
       - run: npm ci
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: runner.os == 'Windows'
         with:
           name: ${{ matrix.platform }}-decoder
           path: src-tauri/media-decoder/
+      - name: Restore Unix decoder executable permissions
+        if: runner.os != 'Windows'
+        shell: bash
+        run: chmod 0755 src-tauri/media-decoder/mijia-media-decoder
       - run: node scripts/write-media-decoder-manifest.mjs src-tauri/media-decoder --verify
-        if: runner.os == 'Windows'
         env:
+          MIJIA_MEDIA_OS: ${{ matrix.os }}
           MIJIA_MEDIA_ARCH: ${{ matrix.arch }}
       - name: Verify the decoder starts on Windows
         if: runner.os == 'Windows'
@@ -106,6 +119,18 @@ jobs:
           & ./src-tauri/media-decoder/mijia-media-decoder.exe
           if ($LASTEXITCODE -ne 2) { throw "The cross-compiled decoder did not start: $LASTEXITCODE" }
           exit 0
+      - name: Verify the decoder starts on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set +e
+          ./src-tauri/media-decoder/mijia-media-decoder
+          code=$?
+          set -e
+          if [[ "$code" -ne 2 ]]; then
+            echo "The native Unix decoder did not start cleanly: $code" >&2
+            exit 1
+          fi
       - run: npm run version:check
       - run: npm run source:check
       - run: node scripts/check-production-boundary.mjs

@@ -46,7 +46,7 @@ impl Viewport{
  }
 }
 
-struct Lease{app:tauri::AppHandle,owner:String,context:Context,identity:usize,child:Mutex<Child>,input:Mutex<Option<SyncSender<Vec<u8>>>>,viewport:Mutex<Option<Viewport>>,pressure:AtomicU64,remaining:AtomicU64,posted:AtomicU64,ack:Mutex<u64>,ack_changed:Condvar,stop:AtomicBool}
+struct Lease{app:tauri::AppHandle,owner:String,context:Context,identity:usize,child:Mutex<Child>,input:Mutex<Option<SyncSender<Vec<u8>>>>,viewport:Mutex<Option<Viewport>>,pressure:AtomicU64,remaining:AtomicU64,posted:AtomicU64,ack:Mutex<u64>,ack_changed:Condvar,stop:AtomicBool,#[cfg(not(windows))] channel:tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>}
 impl Lease{
  fn close(&self)->bool{
   // Change the predicate under the same lock used by the sleeping reader.
@@ -206,8 +206,9 @@ mod decoder_job {
     }
 }
 #[cfg(not(windows))]
-fn contain(_child:&Child)->Result<()>{Err(error("decodeUnsupported"))}
+fn contain(_child:&Child)->Result<()>{Ok(())}
 
+#[cfg(windows)]
 fn runtime_error()->AppError{AppError::new("decodeRuntime","兼容播放需要更新 Microsoft Edge WebView2 Runtime。",false)}
 
 #[cfg(windows)]
@@ -249,7 +250,7 @@ async fn check_shared_buffers(window:&tauri::WebviewWindow)->Result<()>{
  }
 }
 #[cfg(not(windows))]
-async fn check_shared_buffers(_window:&tauri::WebviewWindow)->Result<()>{Err(error("decodeUnsupported"))}
+async fn check_shared_buffers(_window:&tauri::WebviewWindow)->Result<()>{Ok(())}
 
 fn normalize_decoder_dir(path: std::path::PathBuf) -> std::path::PathBuf {
  #[cfg(windows)]
@@ -266,6 +267,12 @@ fn normalize_decoder_dir(path: std::path::PathBuf) -> std::path::PathBuf {
  path
 }
 
+const DECODER_EXECUTABLE: &str = if cfg!(windows) {
+ "mijia-media-decoder.exe"
+} else {
+ "mijia-media-decoder"
+};
+
 fn resolve_decoder_dir(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
  let mut candidates = Vec::new();
  if let Ok(dir) = app.path().resource_dir() {
@@ -280,18 +287,18 @@ fn resolve_decoder_dir(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, st
   }
  }
  for directory in &candidates {
-  let executable = directory.join("mijia-media-decoder.exe");
+  let executable = directory.join(DECODER_EXECUTABLE);
   if executable.is_file() {
    return Ok((directory.clone(), executable));
   }
  }
  let directory = candidates.into_iter().next().ok_or_else(|| error("decodeMissing"))?;
- let executable = directory.join("mijia-media-decoder.exe");
+ let executable = directory.join(DECODER_EXECUTABLE);
  Ok((directory, executable))
 }
 
 #[tauri::command]
-pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Context,format:String,size:u32,offset:f64,width:Option<u32>,height:Option<u32>,preserve_source:Option<bool>,low_power:Option<bool>,replay:Option<bool>)->Result<()>{
+pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Context,format:String,size:u32,offset:f64,width:Option<u32>,height:Option<u32>,preserve_source:Option<bool>,low_power:Option<bool>,replay:Option<bool>,channel:Option<tauri::ipc::JavaScriptChannelId>)->Result<()>{
  let transport=format=="mpegts";
  let preserve_source=preserve_source.unwrap_or(false);
  let low_power=low_power.unwrap_or(false);
@@ -303,11 +310,25 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  let viewport=Viewport::checked(width.unwrap_or(1280),height.unwrap_or(1080))?;
  let (validated,preview_limit)=identity(window.app_handle(),window.label(),&context).await?;
  check_shared_buffers(&window).await?;
+ #[cfg(windows)]
+ let _=channel;
+ #[cfg(not(windows))]
+ let channel=channel.ok_or_else(||error("decodeProtocol"))?.channel_on::<_,tauri::ipc::InvokeResponseBody>(window.as_ref().clone());
  if identity(window.app_handle(),window.label(),&context).await?!=(validated,preview_limit){return Err(AppError::stale());}
  let (directory,executable)=resolve_decoder_dir(window.app_handle())?;
  let worker_mode=if low_power{"mpegts-low-power"}else if preserve_source{"mpegts-source"}else if transport{"mpegts-dynamic"}else{"mp4"};
  let mut command=Command::new(&executable);command.current_dir(&directory).args([worker_mode,&viewport.width.clamp(160,1920).to_string(),&offset.to_string(),&size.to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
  #[cfg(windows)]{use std::os::windows::process::CommandExt;command.creation_flags(0x08000000);}
+ #[cfg(target_os="linux")]{
+  let mut paths=vec![directory.clone()];
+  if let Some(existing)=std::env::var_os("LD_LIBRARY_PATH"){paths.extend(std::env::split_paths(&existing));}
+  if let Ok(joined)=std::env::join_paths(paths){command.env("LD_LIBRARY_PATH",joined);}
+ }
+ #[cfg(target_os="macos")]{
+  let mut paths=vec![directory.clone()];
+  if let Some(existing)=std::env::var_os("DYLD_LIBRARY_PATH"){paths.extend(std::env::split_paths(&existing));}
+  if let Ok(joined)=std::env::join_paths(paths){command.env("DYLD_LIBRARY_PATH",joined);}
+ }
  // Reserve admission while spawning: no duplicate ID or unbounded helper burst.
  let mut map=registry().lock().unwrap();
  if map.contains_key(&id){return Err(AppError::stale());}
@@ -321,7 +342,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  if let Err(e)=contain(&child){let _=child.kill();let _=child.wait();return Err(e);}
  let mut input=child.stdin.take().unwrap();let mut output=child.stdout.take().unwrap();let(tx,rx)=sync_channel::<Vec<u8>>(8);
  let viewport=admit_viewport(&map,&id,viewport);
- let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity:validated,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false)});map.insert(id.clone(),l.clone());drop(map);
+ let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity:validated,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false),#[cfg(not(windows))] channel});map.insert(id.clone(),l.clone());drop(map);
  let input_id=id.clone();
  let writer=l.clone();std::thread::Builder::new().name("preview-input".into()).spawn(move||{
   let mut input_seen=false;
@@ -396,7 +417,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
    if tauri::async_runtime::block_on(valid(&reader)).is_err(){break;}
    if frame.kind==4&&realtime&&!reader.wait_for_ack(sequence,Some(Duration::from_secs(10))){break;}
    sequence+=1;reader.posted.store(sequence,Ordering::Release);let Some(view)=app.get_webview_window(&reader.owner)else{break;};
-   pixels=match post_frame(&view,&task_id,sequence,&frame,pixels){Ok(buffer)=>buffer,Err(_)=>break};
+   pixels=match dispatch_frame(&view,&reader,&task_id,sequence,&frame,pixels){Ok(buffer)=>buffer,Err(_)=>break};
    posted_at=std::time::Instant::now();
    if !realtime||frame.kind==4{
     // A paused clip intentionally holds its next frame until playback resumes.
@@ -435,6 +456,38 @@ fn parse_header(h:&[u8;40])->Option<Frame>{
  if !frame.pts.is_finite()||!(0.0..=864000.0).contains(&frame.pts)||!frame.duration.is_finite()||frame.bytes>UHD_PIXELS*4{return None;}
  match frame.kind{1 if Viewport::checked(frame.width,frame.height).is_ok()&&frame.source_width>=frame.width&&frame.source_height>=frame.height&&frame.width.checked_mul(frame.height)?.checked_mul(4)?==frame.bytes=>Some(frame),2 if frame.rate==48000&&frame.width==2&&frame.bytes<=48000*8&&frame.bytes%8==0=>Some(frame),4 if frame.bytes==0=>Some(frame),_=>None}
 }
+#[allow(dead_code)]
+const CHANNEL_PACKET_HEADER: usize = 64;
+
+#[allow(dead_code)]
+fn encode_channel_packet(sequence: u64, frame: &Frame, payload: &[u8]) -> Vec<u8> {
+ let mut packet = Vec::with_capacity(CHANNEL_PACKET_HEADER + payload.len());
+ packet.extend_from_slice(b"MJCB");
+ packet.extend_from_slice(&frame.kind.to_le_bytes());
+ packet.extend_from_slice(&frame.width.to_le_bytes());
+ packet.extend_from_slice(&frame.height.to_le_bytes());
+ packet.extend_from_slice(&frame.pts.to_le_bytes());
+ packet.extend_from_slice(&frame.duration.to_le_bytes());
+ packet.extend_from_slice(&sequence.to_le_bytes());
+ packet.extend_from_slice(&frame.dropped_frames.to_le_bytes());
+ packet.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+ packet.extend_from_slice(&frame.rate.to_le_bytes());
+ packet.extend_from_slice(&frame.source_width.to_le_bytes());
+ packet.extend_from_slice(&frame.source_height.to_le_bytes());
+ packet.extend_from_slice(payload);
+ packet
+}
+
+#[cfg(windows)]
+fn dispatch_frame(window:&tauri::WebviewWindow,_lease:&Lease,id:&str,sequence:u64,frame:&Frame,pixels:Vec<u8>)->Result<Vec<u8>>{
+ post_frame(window,id,sequence,frame,pixels)
+}
+#[cfg(not(windows))]
+fn dispatch_frame(_window:&tauri::WebviewWindow,lease:&Lease,_id:&str,sequence:u64,frame:&Frame,pixels:Vec<u8>)->Result<Vec<u8>>{
+ let packet=encode_channel_packet(sequence,frame,&pixels);
+ lease.channel.send(tauri::ipc::InvokeResponseBody::Raw(packet)).map_err(|_|error("decodeRender"))?;
+ Ok(pixels)
+}
 #[cfg(windows)]
 fn post_frame(window:&tauri::WebviewWindow,id:&str,sequence:u64,frame:&Frame,pixels:Vec<u8>)->Result<Vec<u8>>{
  use webview2_com::Microsoft::Web::WebView2::Win32::*;use windows::core::{Interface,PCWSTR};
@@ -446,8 +499,6 @@ fn post_frame(window:&tauri::WebviewWindow,id:&str,sequence:u64,frame:&Frame,pix
  })();let _=tx.send(result.is_ok().then_some(pixels));}).map_err(|_|error("decodeRender"))?;
  rx.recv_timeout(Duration::from_secs(5)).ok().flatten().ok_or_else(||error("decodeRender"))
 }
-#[cfg(not(windows))]
-fn post_frame(_window:&tauri::WebviewWindow,_id:&str,_sequence:u64,_frame:&Frame,_pixels:Vec<u8>)->Result<Vec<u8>>{Err(error("decodeUnsupported"))}
 #[tauri::command]
 pub async fn camera_decode_feed(window:tauri::WebviewWindow,id:String,data:String)->Result<()>{
  let l=lease(&window,&id)?;valid(&l).await?;
@@ -489,6 +540,27 @@ mod tests {
   assert!(parse_header(&header).is_none());
   assert!(Viewport::checked(3840,3840).is_err());
   assert!(Viewport::checked(2160,3840).is_ok());
+ }
+
+ #[test]
+ fn channel_packet_encodes_aligned_metadata_and_payload() {
+  let frame=Frame{kind:1,width:2,height:1,pts:12.5,duration:0.066,bytes:8,rate:0,source_width:1920,source_height:1080,dropped_frames:3};
+  let payload=[10u8,20,30,255,40,50,60,255];
+  let packet=encode_channel_packet(42,&frame,&payload);
+  assert_eq!(packet.len(),CHANNEL_PACKET_HEADER+payload.len());
+  assert_eq!(&packet[0..4],b"MJCB");
+  assert_eq!(u32::from_le_bytes(packet[4..8].try_into().unwrap()),1);
+  assert_eq!(u32::from_le_bytes(packet[8..12].try_into().unwrap()),2);
+  assert_eq!(u32::from_le_bytes(packet[12..16].try_into().unwrap()),1);
+  assert_eq!(f64::from_le_bytes(packet[16..24].try_into().unwrap()),12.5);
+  assert_eq!(f64::from_le_bytes(packet[24..32].try_into().unwrap()),0.066);
+  assert_eq!(u64::from_le_bytes(packet[32..40].try_into().unwrap()),42);
+  assert_eq!(u64::from_le_bytes(packet[40..48].try_into().unwrap()),3);
+  assert_eq!(u32::from_le_bytes(packet[48..52].try_into().unwrap()),8);
+  assert_eq!(u32::from_le_bytes(packet[52..56].try_into().unwrap()),0);
+  assert_eq!(u32::from_le_bytes(packet[56..60].try_into().unwrap()),1920);
+  assert_eq!(u32::from_le_bytes(packet[60..64].try_into().unwrap()),1080);
+  assert_eq!(&packet[CHANNEL_PACKET_HEADER..],&payload);
  }
 
  #[cfg(windows)]

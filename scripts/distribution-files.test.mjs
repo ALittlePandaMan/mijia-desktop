@@ -112,6 +112,7 @@ test('the installer deploys PawnIO before starting telemetry and treats driver f
 });
 
 import {targets,releaseFiles,updaterFiles} from './release-platforms.mjs';
+import {mediaDecoderFilesFor,verifyMediaDecoder} from './media-decoder-files.mjs';
 
 test('NSIS may change only the first Tauri bundle type marker in the client',()=>{
  const portable=Buffer.from('MZ..__TAURI_BUNDLE_TYPE_VAR_UNK..__TAURI_BUNDLE_TYPE_VAR_UNK..');
@@ -158,5 +159,52 @@ test('common installer hooks only clean up notifications and x64 opts in to tele
   assert.match(text,/!insertmacro RemoveNotificationRegistration/);
   assert.equal(text.includes('payload-files.nsh'),profile==='windows-x64');
   if(profile==='windows')assert.doesNotMatch(text,/telemetry|PawnIO/i);
+ }
+});
+
+test('decoder manifest verification validates Windows PE, Linux ELF, and macOS Mach-O binaries',()=>{
+ const source=JSON.parse(fs.readFileSync('native/media-decoder.json','utf8'));
+ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const fakeBinary=(osName,arch)=>{
+  const buf=Buffer.alloc(128);
+  if(osName==='windows'){
+   buf.write('MZ',0,'ascii');buf.writeUInt32LE(64,0x3c);buf.write('PE\0\0',64,'ascii');
+   buf.writeUInt16LE(arch==='arm64'?0xaa64:0x8664,68);
+  }else if(osName==='linux'){
+   Buffer.from('7f454c46','hex').copy(buf,0);
+   buf.writeUInt16LE(arch==='arm64'?183:62,18);
+  }else{
+   buf.writeUInt32LE(0xfeedfacf,0);
+   buf.writeUInt32LE(arch==='arm64'?0x0100000c:0x01000007,4);
+  }
+  return buf;
+ };
+ for(const osName of ['windows','linux','macos']){
+  for(const arch of ['x64','arm64']){
+   const dir=fs.mkdtempSync(path.join(os.tmpdir(),`mijia-decoder-${osName}-${arch}-`));
+   try{
+    const list=mediaDecoderFilesFor(osName).filter(name=>name!=='manifest.json');
+    const files=[];
+    for(const name of list){
+     let content;
+     if(name==='ffmpeg-source.tar.xz'){
+      // Match expected hash by patching source object for this offline fixture.
+      content=Buffer.from('offline-source-fixture');
+     }else if(name==='COPYING.LGPLv2.1'||name==='build-decoder.sh'||name==='media-decoder.json'){
+      content=Buffer.from('meta:'+name);
+     }else{
+      content=fakeBinary(osName,arch);
+     }
+     fs.writeFileSync(path.join(dir,name),content);
+     files.push({file:name,bytes:content.length,sha256:sha(content)});
+    }
+    // Verify real sourceSha256 check rejects a mismatched source archive.
+    fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({schemaVersion:1,source,files}));
+    assert.throws(()=>verifyMediaDecoder(dir,arch,osName),/source archive mismatch/);
+    // Wrong architecture is caught before the source archive check.
+    const otherArch=arch==='x64'?'arm64':'x64';
+    assert.throws(()=>verifyMediaDecoder(dir,otherArch,osName),/Incorrect decoder binary architecture/);
+   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+  }
  }
 });

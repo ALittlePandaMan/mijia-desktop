@@ -7,9 +7,14 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
 #include <windows.h>
+#else
+#include <unistd.h>
+#include <errno.h>
+#endif
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
@@ -28,10 +33,20 @@ typedef struct Input {
  int file, framed, source_size, low_power;
 } Input;
 
+static int read_stdin(void *buffer, unsigned length) {
+#ifdef _WIN32
+ return _read(_fileno(stdin),buffer,length);
+#else
+ ssize_t n;
+ do { n=read(STDIN_FILENO,buffer,length); } while(n<0&&errno==EINTR);
+ return n>0?(int)n:0;
+#endif
+}
+
 static int read_exact(void *buffer, unsigned length) {
  uint8_t *bytes=buffer;
  while(length){
-  int n=_read(_fileno(stdin),bytes,length);
+  int n=read_stdin(bytes,length);
   if(n<=0)return 0;
   bytes+=n;length-=n;
  }
@@ -60,7 +75,7 @@ static int read_input(void *opaque,uint8_t *buffer,int length){
   if((unsigned)length>in->remaining)length=(int)in->remaining;
  }
  /* read(), not fread(): live packets must not wait for a full AVIO buffer. */
- int n=_read(_fileno(stdin),buffer,length);
+ int n=read_stdin(buffer,(unsigned)length);
  if(n>0&&in->framed)in->remaining-=n;
  return n>0?n:AVERROR_EOF;
 }
@@ -83,19 +98,26 @@ int main(int argc,char **argv){
  if(!file&&!framed&&strcmp(argv[1],"mpegts"))return 2;
  int max_width=atoi(argv[2]);double seek=atof(argv[3]);unsigned size=(unsigned)strtoul(argv[4],0,10);
  if(max_width<160||max_width>1920||!isfinite(seek)||seek<0||seek>600||(!file&&size)||size>INPUT_LIMIT)return 2;
- _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);setvbuf(stdout,0,_IONBF,0);
+#ifdef _WIN32
+ _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
+#endif
+ setvbuf(stdout,0,_IONBF,0);
 #ifdef MIJIA_OFFLINE_DECODER_DEBUG
  av_log_set_level(AV_LOG_DEBUG);
 #else
  av_log_set_level(AV_LOG_QUIET);
 #endif
+#ifdef _WIN32
  SetPriorityClass(GetCurrentProcess(),BELOW_NORMAL_PRIORITY_CLASS);
+#else
+ if(nice(10)<0){}
+#endif
  Input input={0};input.file=file;input.framed=framed;input.source_size=source_size;input.low_power=low_power;input.width=max_width;input.height=1080;
  int result=3;
  AVFormatContext *format=avformat_alloc_context();AVIOContext *io=0;AVPacket *packet=av_packet_alloc();AVFrame *frame=av_frame_alloc();
  AVCodecContext *video=0,*audio=0;struct SwsContext *scale=0;SwrContext *resample=0;uint8_t *pixels=0;float *samples=0;int pixels_size=0,samples_size=0;
  if(!format||!packet||!frame)goto cleanup;
- if(file){input.size=size;if(!size||(input.data=av_malloc(size))==0)goto cleanup;size_t count=0;while(count<size){int n=_read(_fileno(stdin),input.data+count,(unsigned)(size-count));if(n<=0)goto cleanup;count+=n;}}
+ if(file){input.size=size;if(!size||(input.data=av_malloc(size))==0)goto cleanup;size_t count=0;while(count<size){int n=read_stdin(input.data+count,(unsigned)(size-count));if(n<=0)goto cleanup;count+=n;}}
  uint8_t *buffer=av_malloc(32768);if(!buffer)goto cleanup;io=avio_alloc_context(buffer,32768,0,&input,read_input,0,file?seek_input:0);if(!io){av_free(buffer);goto cleanup;}
  format->pb=io;format->flags|=AVFMT_FLAG_CUSTOM_IO;format->probesize=1024*1024;format->max_analyze_duration=700000;format->max_streams=16;format->max_index_size=1024*1024;
  const AVInputFormat *demux=av_find_input_format(file?"mov":"mpegts");if(!demux||avformat_open_input(&format,0,demux,0)<0)goto cleanup;

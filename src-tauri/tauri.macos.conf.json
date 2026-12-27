@@ -1,7 +1,6 @@
 {
   "bundle": {
     "targets": ["app", "dmg"],
-    "createUpdaterArtifacts": false,
-    "resources": { "media-decoder/": null }
+    "createUpdaterArtifacts": false
   }
 }

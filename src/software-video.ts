@@ -1,4 +1,4 @@
-import {invoke} from '@tauri-apps/api/core';
+import {Channel,invoke} from '@tauri-apps/api/core';
 import {listen,type UnlistenFn} from '@tauri-apps/api/event';
 import {attachSurface,detachSurface,mediaContext,mediaIsInset,mediaLayout,type SoftwareSurface} from './media-surface';
 import {REPLAY_FORWARD_BYTES} from './camera-replay-buffer';
@@ -7,6 +7,22 @@ import type {WorkerProgress} from './camera-playback-trace';
 interface Frame{kind:number;width:number;height:number;sourceWidth:number;sourceHeight:number;pts:number;duration:number;bytes:number;rate:number;droppedFrames?:number}
 interface SharedEvent extends Event{additionalData:{kind:string;id:string;sequence:number;frame:Frame};getBuffer():ArrayBuffer}
 interface Bridge{addEventListener(name:string,listener:EventListener):void;removeEventListener(name:string,listener:EventListener):void;releaseBuffer(buffer:ArrayBuffer):void}
+const CHANNEL_PACKET_HEADER=64;
+export function decodeFramePacket(packet:ArrayBuffer):{frame:Frame;sequence:number;payload:ArrayBuffer}|null{
+ if(!(packet instanceof ArrayBuffer)||packet.byteLength<CHANNEL_PACKET_HEADER)return null;
+ const view=new DataView(packet);
+ if(view.getUint8(0)!==0x4d||view.getUint8(1)!==0x4a||view.getUint8(2)!==0x43||view.getUint8(3)!==0x42)return null;
+ const kind=view.getUint32(4,true),width=view.getUint32(8,true),height=view.getUint32(12,true);
+ const pts=view.getFloat64(16,true),duration=view.getFloat64(24,true);
+ const sequence=Number(view.getBigUint64(32,true)),droppedFrames=Number(view.getBigUint64(40,true));
+ const bytes=view.getUint32(48,true),rate=view.getUint32(52,true);
+ const sourceWidth=view.getUint32(56,true),sourceHeight=view.getUint32(60,true);
+ if(!Number.isSafeInteger(sequence)||!Number.isSafeInteger(droppedFrames)||packet.byteLength!==CHANNEL_PACKET_HEADER+bytes)return null;
+ return {frame:{kind,width,height,sourceWidth,sourceHeight,pts,duration,bytes,rate,droppedFrames},sequence,payload:packet.slice(CHANNEL_PACKET_HEADER)};
+}
+function hasTauriChannel():boolean{
+ return typeof (window as unknown as {__TAURI_INTERNALS__?:{transformCallback?:unknown}}).__TAURI_INTERNALS__?.transformCallback==='function';
+}
 const active=new Map<string,CompatVideo>();
 function bridge():Bridge|undefined{return (window as unknown as {chrome?:{webview?:Bridge}}).chrome?.webview;}
 const receive:EventListener=event=>{const e=event as SharedEvent;if(e.additionalData?.kind!=='mijia-software-media')return;
@@ -154,12 +170,21 @@ export class CompatVideo implements SoftwareSurface{
  }
  static async open(video:HTMLVideoElement,options:Options):Promise<CompatVideo>{
   options.signal?.throwIfAborted();
-  const context=mediaContext(video);if(!context||!bridge())throw Error('兼容播放器暂不可用。');
+  const useBridge=!!bridge();
+  const useChannel=!useBridge&&hasTauriChannel();
+  const context=mediaContext(video);if(!context||(!useBridge&&!useChannel))throw Error('兼容播放器暂不可用。');
   const id=crypto.randomUUID();
   const isInset=()=>!!options.yielded&&mediaIsInset(video);
   opening.add(isInset);
   let admitted=false,waiting=false,surface:CompatVideo|undefined;
   const showWaiting=()=>{if(!waiting){waiting=true;options.capacity?.(true);}};
+  const channel=useChannel?new Channel<ArrayBuffer>(packet=>{
+   const target=active.get(id);
+   if(!target)return;
+   const decoded=decodeFramePacket(packet);
+   if(decoded)target.frame(decoded.frame,decoded.payload,decoded.sequence);
+   else target.fail('decodeProtocol');
+  }):undefined;
   try{
    detachSurface(video);
    await subscribe();
@@ -174,7 +199,7 @@ export class CompatVideo implements SoftwareSurface{
     }
     size=options.preserveSource?undefined:viewportSize(video,options.format,true);
     try{
-     await invoke('camera_decode_open',{id,context,format:options.format,size:options.size??0,offset:options.offset??0,preserveSource:options.preserveSource,replay:options.replay,...size});
+     await invoke('camera_decode_open',{id,context,format:options.format,size:options.size??0,offset:options.offset??0,preserveSource:options.preserveSource,replay:options.replay,...size,...(channel?{channel}:{})});
      admitted=true;options.progress?.('started');
      break;
     }catch(error){

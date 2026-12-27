@@ -1,4 +1,4 @@
-name: Build Windows decoder
+name: Build media decoder
 on:
   workflow_call:
     inputs:
@@ -39,6 +39,55 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-${{ matrix.arch }}-decoder
+          path: src-tauri/media-decoder/
+          retention-days: 3
+          if-no-files-found: error
+  unix-decoder:
+    if: inputs.both
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x64
+            os: linux
+            arch: x64
+          - runner: ubuntu-22.04-arm
+            platform: linux-arm64
+            os: linux
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos-x64
+            os: macos
+            arch: x64
+          - runner: macos-15
+            platform: macos-arm64
+            os: macos
+            arch: arm64
+    env:
+      MIJIA_MEDIA_OS: ${{ matrix.os }}
+      MIJIA_MEDIA_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Install Linux decoder build tools
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update -q
+          extra=()
+          if [[ "${{ matrix.arch }}" == x64 ]]; then extra=(nasm); fi
+          sudo apt-get install -y --no-install-recommends build-essential patchelf "${extra[@]}"
+      - name: Build and verify the pinned Unix LGPL decoder
+        run: bash scripts/build-media-decoder-unix.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.platform }}-decoder
           path: src-tauri/media-decoder/
           retention-days: 3
           if-no-files-found: error
