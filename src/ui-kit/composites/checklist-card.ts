@@ -27,9 +27,13 @@ export interface ChecklistCardState {
 export function checklistCard(initial: ChecklistCardState): Component<ChecklistCardState> {
   let state = initial;
   let query = '';
+  let dirty = false;
+  let knownItemIds = new Set<string>(initial.items.map((item) => item.id));
   const localSelection = new Set<string>(
     initial.items.filter((item) => item.checked).map((item) => item.id)
   );
+
+  const isBatchMode = (s: ChecklistCardState) => Boolean(s.submitLabel && s.onSubmit);
 
   const heading = controlHeading(initial.title, { tag: 'h3' });
   const searchInput = element('input', 'plugin-checklist-search');
@@ -39,6 +43,7 @@ export function checklistCard(initial: ChecklistCardState): Component<ChecklistC
 
   const listWrap = element('div', 'plugin-checklist-groups');
   const submitBtn = button(initial.submitLabel ?? '确认', 'plugin-pill-button is-primary', () => {
+    dirty = false;
     state.onSubmit?.([...localSelection]);
   });
   const footerWrap = element('div', 'plugin-file-picker-row', element('span'), submitBtn);
@@ -84,6 +89,7 @@ export function checklistCard(initial: ChecklistCardState): Component<ChecklistC
           localSelection.has(item.id),
           `plugin-checklist-${state.blockId}-${item.id}`,
           (checked) => {
+            if (isBatchMode(state)) dirty = true;
             if (checked) localSelection.add(item.id);
             else localSelection.delete(item.id);
             heading.setValue(`${localSelection.size} / ${state.items.length}`);
@@ -120,12 +126,27 @@ export function checklistCard(initial: ChecklistCardState): Component<ChecklistC
     state = next;
     heading.setTitle(next.title);
     searchInput.hidden = !next.searchable;
-    localSelection.clear();
-    for (const item of next.items) {
-      if (item.checked) localSelection.add(item.id);
+
+    const nextIds = new Set(next.items.map((item) => item.id));
+    const baseSetReplaced = next.items.some((item) => !knownItemIds.has(item.id));
+    const batch = isBatchMode(next);
+
+    if (batch && dirty && !baseSetReplaced) {
+      // Preserve uncommitted local selection across background refreshes; prune only removed IDs.
+      for (const id of [...localSelection]) {
+        if (!nextIds.has(id)) localSelection.delete(id);
+      }
+    } else {
+      dirty = false;
+      localSelection.clear();
+      for (const item of next.items) {
+        if (item.checked) localSelection.add(item.id);
+      }
     }
-    if (next.submitLabel && next.onSubmit) {
-      submitBtn.textContent = next.submitLabel;
+    knownItemIds = nextIds;
+
+    if (batch) {
+      submitBtn.textContent = next.submitLabel!;
       footerWrap.hidden = false;
     } else {
       footerWrap.hidden = true;

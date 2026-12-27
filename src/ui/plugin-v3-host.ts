@@ -65,11 +65,17 @@ function createPluginArtwork(snap: PluginCardSnapshot): HTMLElement {
 
 const cardSnapshotStore = new WeakMap<HTMLElement, PluginCardSnapshot>();
 
+function rollbackPluginV3Card(card: HTMLElement): void {
+  const latest = cardSnapshotStore.get(card);
+  if (!latest || !card.isConnected) return;
+  const size = (card.dataset.cardSize as CardSize | undefined) ?? 'medium';
+  updatePluginV3Card(card, latest, size);
+}
+
 export function updatePluginV3Card(
   card: HTMLElement,
   snap: PluginCardSnapshot,
-  size: CardSize = 'medium',
-  onError?: (err: unknown) => void
+  size: CardSize = 'medium'
 ): void {
   cardSnapshotStore.set(card, snap);
   const heading = card.querySelector('h3');
@@ -99,7 +105,8 @@ export function updatePluginV3Card(
     (id, value) => {
       const latest = cardSnapshotStore.get(card) ?? snap;
       if (latest.connection !== 'connected') return;
-      void pluginV3.cardAction(latest.cardId, id, value).catch((err) => onError?.(err));
+      // Per AGENTS.md: device control failures roll back silently to confirmed state.
+      void pluginV3.cardAction(latest.cardId, id, value).catch(() => rollbackPluginV3Card(card));
     },
     online
   );
@@ -108,7 +115,6 @@ export function updatePluginV3Card(
 export function renderPluginV3Card(
   snap: PluginCardSnapshot,
   open: (snap: PluginCardSnapshot) => void,
-  onError?: (err: unknown) => void,
   size: CardSize = 'medium'
 ): HTMLElement {
   const online = snap.connection === 'connected';
@@ -125,7 +131,8 @@ export function renderPluginV3Card(
       () => {
         const latest = cardSnapshotStore.get(card) ?? snap;
         if (latest.connection !== 'connected') return;
-        void pluginV3.cardAction(latest.cardId, action).catch((err) => onError?.(err));
+        // Per AGENTS.md: device control failures roll back silently to confirmed state.
+        void pluginV3.cardAction(latest.cardId, action).catch(() => rollbackPluginV3Card(card));
       }
     );
     btn.disabled = !online;
@@ -160,7 +167,7 @@ export function renderPluginV3Card(
     (id, value) => {
       const latest = cardSnapshotStore.get(card) ?? snap;
       if (latest.connection !== 'connected') return;
-      void pluginV3.cardAction(latest.cardId, id, value).catch((err) => onError?.(err));
+      void pluginV3.cardAction(latest.cardId, id, value).catch(() => rollbackPluginV3Card(card));
     },
     online
   );
@@ -197,16 +204,14 @@ export function createPluginV3DetailStage(
     pluginId,
     reloadEpoch: initialSnap?.reloadEpoch ?? 0,
     hostOs: hostOsName(),
+    onPickFile: (accept, maxBytes) => pluginV3.pickFile(cardId, accept, maxBytes),
     onAction: async (blockId, action, value) => {
       try {
-        statusHint.hidden = true;
         await pluginV3.blockAction(cardId, blockId, action, value);
+      } catch {
+        // Per AGENTS.md: device control failures roll back silently to confirmed state.
+      } finally {
         scheduleFetch(true);
-      } catch (err) {
-        const message = (err as { message?: string })?.message ?? '操作失败';
-        statusHint.textContent = message;
-        statusHint.hidden = false;
-        showToast(document.body, message, false);
       }
     },
   });
@@ -223,6 +228,9 @@ export function createPluginV3DetailStage(
   const scheduleFetch = (force = false) => {
     if (disposed) return;
     const snap = cardsStore.get(cardId);
+    if (snap) {
+      tree.setReloadEpoch(snap.reloadEpoch ?? 0);
+    }
     if (!force && snap && snap.revision === lastRevision) return;
     if (pendingFetch) {
       fetchAgain = true;
@@ -233,8 +241,12 @@ export function createPluginV3DetailStage(
       .renderDetail(cardId)
       .then((raw) => {
         if (disposed) return;
+        statusHint.hidden = true;
         const latest = cardsStore.get(cardId);
-        if (latest) lastRevision = latest.revision;
+        if (latest) {
+          lastRevision = latest.revision;
+          tree.setReloadEpoch(latest.reloadEpoch ?? 0);
+        }
         if (Array.isArray(raw)) {
           tree.update(raw as BlockNode[]);
         }
@@ -260,7 +272,8 @@ export function createPluginV3DetailStage(
       close();
       return;
     }
-    scheduleFetch(false);
+    const epochChanged = tree.setReloadEpoch(latest.reloadEpoch ?? 0);
+    scheduleFetch(epochChanged);
   });
 
   scheduleFetch(true);

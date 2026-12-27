@@ -42,11 +42,23 @@ export type PluginBlockActionHandler = (
   value?: unknown
 ) => void | Promise<void>;
 
+export interface PluginPickedFileHandle {
+  handleId: string;
+  name: string;
+  size: number;
+  mime: string;
+}
+
 export interface PluginBlockRenderContext {
   pluginId: string;
   reloadEpoch?: number;
   hostOs?: 'windows' | 'macos' | 'linux';
   onAction: PluginBlockActionHandler;
+  /** Host-mediated scoped file picker for `file-picker` blocks (returns null on user cancel). */
+  onPickFile?: (
+    accept: readonly string[],
+    maxBytes: number
+  ) => Promise<PluginPickedFileHandle | null>;
   /** Optional hook allowing callers to mount ECharts lazily into `chart` blocks. */
   mountChart?: ExternalChartMount;
 }
@@ -54,6 +66,7 @@ export interface PluginBlockRenderContext {
 interface MountedBlock {
   type: BlockNode['type'];
   component: Component<BlockNode>;
+  lastNode: BlockNode;
 }
 
 function detectHostOs(): 'windows' | 'macos' | 'linux' {
@@ -883,24 +896,47 @@ function mountBlock(node: BlockNode, ctx: PluginBlockRenderContext): Component<B
       };
     }
     case 'file-picker': {
+      let current = node;
+      let picking = false;
       const toPicker = (n: Extract<BlockNode, { type: 'file-picker' }>) => ({
         title: n.title,
         description: n.description,
         accept: n.accept,
         maxBytes: n.maxBytes,
         selectedName: n.selectedName,
+        disabled: picking,
         onPick: () => {
-          void ctx.onAction(n.blockId, n.action ?? 'pickFile', {
-            accept: n.accept,
-            maxBytes: n.maxBytes,
-          });
+          if (picking) return;
+          if (!ctx.onPickFile) {
+            void ctx.onAction(current.blockId, current.action ?? 'pickFile', {
+              accept: current.accept,
+              maxBytes: current.maxBytes,
+            });
+            return;
+          }
+          picking = true;
+          comp.update(toPicker(current));
+          void ctx
+            .onPickFile(current.accept, current.maxBytes)
+            .then((picked) => {
+              if (!picked) return;
+              return ctx.onAction(current.blockId, current.action ?? 'pickFile', picked);
+            })
+            .catch(() => {})
+            .finally(() => {
+              picking = false;
+              comp.update(toPicker(current));
+            });
         },
       });
       const comp = filePickerCard(toPicker(node));
       return {
         root: comp.root,
         update(next) {
-          if (next.type === 'file-picker') comp.update(toPicker(next));
+          if (next.type === 'file-picker') {
+            current = next;
+            comp.update(toPicker(next));
+          }
         },
       };
     }
@@ -956,6 +992,22 @@ export class PluginBlockTreeController {
     this.root = element('div', 'plugin-block-stack');
   }
 
+  /**
+   * Synchronizes the live plugin `reloadEpoch` into the render context and immediately
+   * refreshes mounted `header` blocks so `?v=<reloadEpoch>` artwork URLs update on hot-reload.
+   */
+  setReloadEpoch(epoch: number): boolean {
+    const normalized = Number.isFinite(epoch) ? epoch : 0;
+    if ((this.ctx.reloadEpoch ?? 0) === normalized) return false;
+    this.ctx.reloadEpoch = normalized;
+    for (const entry of this.mounted.values()) {
+      if (entry.type === 'header') {
+        entry.component.update(entry.lastNode);
+      }
+    }
+    return true;
+  }
+
   update(nodes: readonly BlockNode[]): void {
     const nextIds = new Set<string>();
     const ordered: HTMLElement[] = [];
@@ -965,6 +1017,7 @@ export class PluginBlockTreeController {
       nextIds.add(node.blockId);
       const existing = this.mounted.get(node.blockId);
       if (existing && existing.type === node.type) {
+        existing.lastNode = node;
         existing.component.update(node);
         ordered.push(existing.component.root);
       } else {
@@ -975,7 +1028,7 @@ export class PluginBlockTreeController {
         const comp = mountBlock(node, this.ctx);
         comp.root.dataset.blockId = node.blockId;
         comp.root.dataset.blockType = node.type;
-        this.mounted.set(node.blockId, { type: node.type, component: comp });
+        this.mounted.set(node.blockId, { type: node.type, component: comp, lastNode: node });
         ordered.push(comp.root);
       }
     }

@@ -1303,10 +1303,9 @@ export class App {
     for(const snap of this.pluginV3Cards.cards()){
       if(!ids.has(snap.pluginId))continue;
       const cardSizeValue=this.deviceRoomOpen?'medium':this.visibleCardSize(snap.cardId);
-      const onCardError=(err:unknown)=>showToast(document.body,normalizeError(err).message,false);
       const prev=existing?.get(snap.cardId);
       if(prev&&prev.dataset.pluginV3Card==='true'){
-        updatePluginV3Card(prev,snap,cardSizeValue,onCardError);
+        updatePluginV3Card(prev,snap,cardSizeValue);
         cards.push(prev);
         continue;
       }
@@ -1322,7 +1321,7 @@ export class App {
           this.pluginV3CardId=opened.cardId;
           this.render();
         });
-      },onCardError,cardSizeValue);
+      },cardSizeValue);
       const indicator=element('span','device-select-indicator',officialIcon('home:selected'));
       indicator.setAttribute('aria-hidden','true');card.append(indicator);
       this.bindWorkspaceCard(card,snap.cardId,()=>card.click(),true);
@@ -2775,7 +2774,7 @@ export class App {
       for(const [card,size] of changes){
         if(card.dataset.pluginV3Card==='true'){
           const snap=this.pluginV3Cards.get(card.dataset.deviceId!);
-          if(snap)updatePluginV3Card(card,snap,size,err=>showToast(document.body,normalizeError(err).message,false));
+          if(snap)updatePluginV3Card(card,snap,size);
           continue;
         }
         if(size!=='large'||!this.templateCards)continue;
@@ -3172,7 +3171,7 @@ export class App {
       const isV3=isPluginV3CardId(did);
       if(this.arrangement||(!isPeripheralCardId(did)&&!isV3))return;
       const canResizeV3=isV3&&!this.deviceRoomOpen&&!!this.preferences.view&&!!this.snapshot;
-      const canPin=this.widgetSupport.supported&&(!!this.snapshot||isV3);
+      const canPin=this.widgetSupport.supported&&!!this.snapshot;
       if(!canResizeV3&&!canPin)return;
     }else if(!this.preferences.view||!this.filteredDevices().some(d=>d.did===did))return;
     this.drag.cancel();this.closeWorkspaceMenus();
@@ -3269,14 +3268,12 @@ export class App {
     return menu;
   }
   private appendDesktopPinAction(menu:HTMLElement,did:string){
-    if(this.widgetSupport.supported){
+    if(this.widgetSupport.supported&&this.snapshot){
       const isPlugin=isPeripheralCardId(did)||isPluginV3CardId(did);
       const pinned=this.widgetSupport.pins.find(p=>p.did===did&&(isPlugin||p.homeId===this.snapshot?.homeId));
       const pin=button(pinned?'取消固定到桌面':'固定到桌面','account-menu-item',()=>{
-        const snapshot=this.snapshot;this.closeDeviceMenu();if(!snapshot&&!isPluginV3CardId(did))return;
-        const homeId=snapshot?.homeId??'';
-        const generation=snapshot?.generation??0;
-        void (pinned?desktopWidgets.unpin(pinned.id):desktopWidgets.pin({homeId,generation,did})).then(()=>this.refreshWidgetSupport()).catch(error=>{if(this.snapshot===snapshot)showToast(document.body,normalizeError(error).message,false);});
+        const snapshot=this.snapshot;this.closeDeviceMenu();if(!snapshot)return;
+        void (pinned?desktopWidgets.unpin(pinned.id):desktopWidgets.pin({homeId:snapshot.homeId,generation:snapshot.generation,did})).then(()=>this.refreshWidgetSupport()).catch(error=>{if(this.snapshot===snapshot)showToast(document.body,normalizeError(error).message,false);});
       });pin.setAttribute('role','menuitem');pin.disabled=!pinned&&this.widgetSupport.enabledDisplays===0;menu.append(pin);
     }
   }

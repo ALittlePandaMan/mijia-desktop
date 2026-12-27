@@ -505,4 +505,202 @@ describe('PluginBlockTreeController', () => {
 
     controller.destroy();
   });
+
+  it('refreshes header artwork cache-buster live on setReloadEpoch without remounting DOM', () => {
+    const controller = new PluginBlockTreeController({
+      pluginId: 'flydigi.bs2-pro',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction: vi.fn(),
+    });
+    controller.update([
+      blocks.header({ blockId: 'hdr', title: '飞智 BS2 Pro', artwork: 'assets/bs2-pro.webp' }),
+    ]);
+    const root = controller.root as unknown as MiniNode;
+    const hdrEl = root.querySelector('[data-block-id="hdr"]');
+    expect(root.querySelector('img.device-product-image')?.src).toContain('v=1');
+
+    // Hot-reload bumps reloadEpoch to 2 -> header artwork URL updates in-place.
+    expect(controller.setReloadEpoch(2)).toBe(true);
+    expect(controller.setReloadEpoch(2)).toBe(false);
+    expect(root.querySelector('[data-block-id="hdr"]')).toBe(hdrEl);
+    expect(root.querySelector('img.device-product-image')?.src).toContain('v=2');
+
+    controller.destroy();
+  });
+
+  it('routes file-picker through host onPickFile, ignores cancel, and forwards opaque handle metadata', async () => {
+    const onAction = vi.fn();
+    const onPickFile = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        handleId: 'fh_abc123',
+        name: 'firmware.bin',
+        size: 4096,
+        mime: 'application/octet-stream',
+      });
+
+    const controller = new PluginBlockTreeController({
+      pluginId: 'demo.ota',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction,
+      onPickFile,
+    });
+    controller.update([
+      blocks.filePicker({
+        blockId: 'fp',
+        title: '选择固件',
+        accept: ['.bin'],
+        maxBytes: 1024 * 1024,
+        action: 'uploadFirmware',
+      }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+    const pickBtn = root.querySelector('[data-block-id="fp"] button.is-primary')!;
+
+    // First click: user cancels -> onAction must NOT be invoked.
+    pickBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onPickFile).toHaveBeenCalledTimes(1);
+    expect(onAction).not.toHaveBeenCalled();
+
+    // Second click: user picks file -> forwards opaque { handleId, name, size, mime } only.
+    pickBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onPickFile).toHaveBeenCalledTimes(2);
+    expect(onAction).toHaveBeenCalledWith('fp', 'uploadFirmware', {
+      handleId: 'fh_abc123',
+      name: 'firmware.bin',
+      size: 4096,
+      mime: 'application/octet-stream',
+    });
+
+    controller.destroy();
+  });
+
+  it('protects uncommitted batch checklist selections across background updates and prunes removed IDs', () => {
+    const onAction = vi.fn();
+    const controller = new PluginBlockTreeController({
+      pluginId: 'demo.bridge',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction,
+    });
+    const baseItems = [
+      { id: 'd1', label: '客厅灯', checked: true },
+      { id: 'd2', label: '书房灯', checked: false },
+      { id: 'd3', label: '阳台灯', checked: false },
+    ];
+    controller.update([
+      blocks.checklist({
+        blockId: 'chk',
+        title: '导入设备',
+        searchable: false,
+        items: baseItems,
+        submitLabel: '确认导入',
+        action: 'importSelected',
+      }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+    // User checks d2 and d3 (batch mode -> dirty = true, no immediate onAction)
+    const inputs1 = root.querySelectorAll('[data-block-id="chk"] input');
+    inputs1[1].checked = true;
+    inputs1[1].dispatchEvent(new Event('change'));
+    inputs1[2].checked = true;
+    inputs1[2].dispatchEvent(new Event('change'));
+    expect(onAction).not.toHaveBeenCalled();
+
+    // Background telemetry push refreshes items with old server checked flags -> MUST NOT clobber d2/d3!
+    controller.update([
+      blocks.checklist({
+        blockId: 'chk',
+        title: '导入设备',
+        searchable: false,
+        items: [
+          { id: 'd1', label: '客厅灯 (在线)', checked: true },
+          { id: 'd2', label: '书房灯 (在线)', checked: false },
+          { id: 'd3', label: '阳台灯 (在线)', checked: false },
+        ],
+        submitLabel: '确认导入',
+        action: 'importSelected',
+      }),
+    ]);
+
+    // If d3 disappears from the server list, d3 is pruned while d2 stays selected.
+    controller.update([
+      blocks.checklist({
+        blockId: 'chk',
+        title: '导入设备',
+        searchable: false,
+        items: [
+          { id: 'd1', label: '客厅灯', checked: true },
+          { id: 'd2', label: '书房灯', checked: false },
+        ],
+        submitLabel: '确认导入',
+        action: 'importSelected',
+      }),
+    ]);
+
+    // Submit sends ['d1', 'd2'] and clears dirty state.
+    root.querySelector('[data-block-id="chk"] button.is-primary')!.click();
+    expect(onAction).toHaveBeenCalledWith('chk', 'importSelected', { selectedIds: ['d1', 'd2'] });
+
+    // After submit, server refresh cleanly synchronizes checked baseline again.
+    controller.update([
+      blocks.checklist({
+        blockId: 'chk',
+        title: '导入设备',
+        searchable: false,
+        items: [
+          { id: 'd1', label: '客厅灯', checked: false },
+          { id: 'd2', label: '书房灯', checked: true },
+        ],
+        submitLabel: '确认导入',
+        action: 'importSelected',
+      }),
+    ]);
+    root.querySelector('[data-block-id="chk"] button.is-primary')!.click();
+    expect(onAction).toHaveBeenLastCalledWith('chk', 'importSelected', { selectedIds: ['d2'] });
+
+    controller.destroy();
+  });
+
+  it('supports silent rollback of device controls after action failure without error prose', async () => {
+    const confirmedOn = { current: false };
+    const controller = new PluginBlockTreeController({
+      pluginId: 'flydigi.bs2-pro',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction: async () => {
+        // Simulate hardware NAK: silently re-render confirmed state without adding error text.
+        controller.update([
+          blocks.switches({
+            blockId: 'sw',
+            title: '底座开关',
+            items: [{ id: 'auto', label: '通电自启', checked: confirmedOn.current, action: 'setAutoStart' }],
+          }),
+        ]);
+      },
+    });
+    controller.update([
+      blocks.switches({
+        blockId: 'sw',
+        title: '底座开关',
+        items: [{ id: 'auto', label: '通电自启', checked: false, action: 'setAutoStart' }],
+      }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+    const swBtn = root.querySelector('[data-block-id="sw"] button')!;
+    swBtn.click();
+    await Promise.resolve();
+    expect(swBtn.getAttribute('aria-checked')).toBe('false');
+    expect(root.querySelector('.settings-error')).toBeNull();
+
+    controller.destroy();
+  });
 });

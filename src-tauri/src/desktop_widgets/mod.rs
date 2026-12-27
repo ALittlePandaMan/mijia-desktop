@@ -1472,6 +1472,15 @@ impl Widgets {
         if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) && (fullscreen || peripheral.is_none()) {
             return Err(AppError::stale());
         }
+        let plugin_v3 = if pin.did.starts_with(PLUGIN_CARD_PREFIX) {
+            let snap = self.plugin_v3_pin(pin);
+            if fullscreen || snap.is_none() {
+                return Err(AppError::stale());
+            }
+            snap.map(|card| card.plugin_id)
+        } else {
+            None
+        };
         if fullscreen {
             let context = self.context(&pin.scope, &pin.home_id).await?;
             if pin.geometry.size != crate::preferences::CardSize::Large
@@ -1487,7 +1496,7 @@ impl Widgets {
             .emit_to(
                 "main",
                 "desktop-widget-open",
-                serde_json::json!({"homeId":pin.home_id,"did":pin.did,"fullscreen":fullscreen,"pluginId":peripheral}),
+                serde_json::json!({"homeId":pin.home_id,"did":pin.did,"fullscreen":fullscreen,"pluginId":peripheral.or(plugin_v3)}),
             )
             .map_err(crate::app_settings::storage)
     }
