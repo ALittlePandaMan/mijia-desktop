@@ -19,6 +19,13 @@ const prefix = `mijia-desktop-v${version}-${platform}`, files = [];
 function walk(directory) { return fs.readdirSync(directory, {withFileTypes:true}).flatMap(entry => entry.isDirectory() ? walk(path.join(directory, entry.name)) : [path.join(directory, entry.name)]); }
 function one(list, description) { if(list.length !== 1) throw Error(`Expected one ${description}, found ${list.length}.`); return list[0]; }
 function copy(source, suffix) { const name=prefix+suffix; fs.copyFileSync(source, path.join(output,name)); files.push(name); return name; }
+function signUpdaterPackage(file) {
+ const filename=path.join(output,file);
+ // The key comes only from the CI secret or the caller's protected key path.
+ execFileSync(process.execPath,['node_modules/@tauri-apps/cli/tauri.js','signer','sign','--app-version',version,filename],{stdio:'pipe'});
+ verifyUpdateSignature(filename,fs.readFileSync(filename+'.sig','utf8'),version);
+ files.push(file+'.sig');
+}
 function machine(binary, expected, kind) {
  const buffer=fs.readFileSync(binary);
  let actual;
@@ -53,13 +60,7 @@ if(platform.startsWith('windows-')) {
  if(zipHash!==createHash('sha256').update(fs.readFileSync(binary)).digest('hex')) throw Error('Portable EXE mismatch.');
  fs.rmSync(stage,{recursive:true});
  files.push(archive);
- if(!unsignedLocal)for(const file of [...files]){
-  const filename=path.join(output,file);
-  // The key comes only from the CI secret or the caller's protected key path.
-  execFileSync(process.execPath,['node_modules/@tauri-apps/cli/tauri.js','signer','sign','--app-version',version,filename],{stdio:'pipe'});
-  verifyUpdateSignature(filename,fs.readFileSync(filename+'.sig','utf8'),version);
-  files.push(file+'.sig');
- }
+ if(!unsignedLocal)for(const file of [...files]) signUpdaterPackage(file);
  if(!arm){
  const sources=prefix+'-telemetry-sources.zip';
  zip(path.resolve(telemetrySourceDirectory),path.join(output,sources));
@@ -72,7 +73,8 @@ if(platform.startsWith('windows-')) {
  if(field('Package')!=='mijia-desktop'||field('Architecture')!==(arm?'arm64':'amd64')) throw Error('Unexpected Debian package or architecture.');
  const rpm=one(walk(path.join(bundle,'rpm')).filter(name=>name.endsWith('.rpm')),'RPM package');
  if(execFileSync('rpm',['-qp','--queryformat','%{NAME} %{ARCH}',rpm],{encoding:'utf8'}).trim()!==(arm?'mijia-desktop aarch64':'mijia-desktop x86_64')) throw Error('Unexpected RPM package or architecture.');
- copy(deb,'.deb'); copy(rpm,'.rpm');
+ const debFile=copy(deb,'.deb'), rpmFile=copy(rpm,'.rpm');
+ if(!unsignedLocal){ signUpdaterPackage(debFile); signUpdaterPackage(rpmFile); }
  // Only collect AppImage when requested explicitly. Never pick up an old build.
  if(process.env.MIJIA_INCLUDE_APPIMAGE==='1'){
   const appImage=one(walk(path.join(bundle,'appimage')).filter(name=>name.endsWith('.AppImage')),'AppImage');
@@ -85,7 +87,8 @@ if(platform.startsWith('windows-')) {
  const dmg=one(walk(path.join(bundle,'dmg')).filter(name=>name.endsWith('.dmg')),'DMG');
  execFileSync('hdiutil',['verify',dmg],{stdio:'inherit'});
  copy(dmg,'.dmg');
- const archive=prefix+'.app.tar.gz'; execFileSync('tar',['-czf',path.join(output,archive),'-C',path.dirname(appPath),path.basename(appPath)]); files.push(archive);
+ const archive=prefix+'.app.tar.gz'; execFileSync('tar',['-czf',path.join(output,archive),'-C',path.dirname(appPath),path.basename(appPath)],{env:{...process.env,COPYFILE_DISABLE:'1'}}); files.push(archive);
+ if(!unsignedLocal) signUpdaterPackage(archive);
 }
 const artifacts=files.map(file=>{const bytes=fs.readFileSync(path.join(output,file));return {file,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};});
 fs.writeFileSync(path.join(output,'build.json'),JSON.stringify({version,platform,target,commit:process.env.GITHUB_SHA??null,artifacts,telemetry,windowsTelemetrySize,unsignedLocal,scope:'static build/package inspection only; no application/UI/device execution'},null,2)+'\n');

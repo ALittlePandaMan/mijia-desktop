@@ -25,8 +25,8 @@ const topics = {
        ['Windows installer and portable ZIP', 'On Windows 10 or 11 x64, run the installer or extract the complete ZIP. Both need WebView2. The experimental Windows 11 ARM64 build needs ARM64 WebView2 and excludes the x64 telemetry service and PawnIO. Keep the same architecture when updating.']],
       [['macOS 12 及以上', '在「关于本机」确认 Apple 芯片或 Intel 处理器。实验版提供 DMG 与应用归档，采用临时签名，尚未公证。核对来源与校验值后，若首次启动被拦截，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。'],
        ['macOS 12 and later', 'Check About This Mac for Apple silicon or Intel. Experimental DMG and app archives are ad-hoc signed and unnotarized. After verifying the source and checksum, if the first launch is blocked, go to System Settings → Privacy & Security → Open Anyway.']],
-      [['Linux 与跨平台限制', 'Linux 实验版需要 WebKitGTK 4.1 和 Secret Service。按发行版选择 DEB 或 RPM。Linux 和 macOS 均需手动更新，暂不含桌面卡片、Windows 原生通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。'],
-       ['Linux and platform limits', 'Linux needs WebKitGTK 4.1 and Secret Service. Choose DEB or RPM for your distribution. Both Linux and macOS require manual updates and lack desktop widgets, Windows notifications and the bundled FFmpeg fallback. Some H.265 or unusual camera streams may fail to play.']],
+      [['Linux 与跨平台限制', 'Linux 实验版需要 WebKitGTK 4.1 和 Secret Service，按发行版选择 DEB 或 RPM。Linux 官方 DEB/RPM 与 macOS 应用包支持应用内签名更新（Linux 需管理员授权，macOS 因采用临时签名，更新后可能需要再次授权钥匙串或重新登录），暂不含桌面卡片、Windows 原生通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。'],
+       ['Linux and platform limits', 'Linux needs WebKitGTK 4.1 and Secret Service. Choose DEB or RPM for your distribution. Official Linux DEB/RPM packages and macOS app builds support signed in-app updates (Linux asks for administrator authorization, and ad-hoc signed macOS updates may re-prompt for Keychain access or sign-in). Both lack desktop widgets, Windows notifications and the bundled FFmpeg fallback. Some H.265 or unusual camera streams may fail to play.']],
     ],
   },
   download: {

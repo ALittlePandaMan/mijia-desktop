@@ -123,19 +123,30 @@ test('NSIS may change only the first Tauri bundle type marker in the client',()=
  assert.throws(()=>verifyInstalledExecutable(installed,installed.subarray(0,5)));
 });
 
-test('six platforms include exactly twelve user downloads and four matching updater targets',()=>{
- const version='0.1.9';
+test('six platforms include exactly twelve user downloads and ten matching updater targets',()=>{
+ const version='0.1.10';
  const files=Object.keys(targets).flatMap(platform=>releaseFiles(version,platform));
- assert.equal(files.length,17);
- assert.equal(new Set(files).size,17);
+ assert.equal(files.length,23);
+ assert.equal(new Set(files).size,23);
  assert.equal(files.filter(name=>name.endsWith('-telemetry-sources.zip')).length,1);
- assert.equal(files.filter(name=>name.endsWith('.sig')).length,4);
+ assert.equal(files.filter(name=>name.endsWith('.sig')).length,10);
+ const updates=updaterFiles(version);
+ assert.equal(Object.keys(updates).length,10);
  for(const cpu of ['x86_64','aarch64']){
+  const arch=cpu==='aarch64'?'arm64':'x64';
   for(const portable of [true,false]){
-   const file=updaterFiles(version)['windows-'+cpu+(portable?'-portable':'')];
-   assert.equal(file,`mijia-desktop-v${version}-windows-${cpu==='aarch64'?'arm64':'x64'}-${portable?'portable.zip':'setup.exe'}`);
+   const file=updates['windows-'+cpu+(portable?'-portable':'')];
+   assert.equal(file,`mijia-desktop-v${version}-windows-${arch}-${portable?'portable.zip':'setup.exe'}`);
    assert.ok(files.includes(file)&&files.includes(file+'.sig'));
   }
+  for(const ext of ['deb','rpm']){
+   const file=updates[`linux-${cpu}-${ext}`];
+   assert.equal(file,`mijia-desktop-v${version}-linux-${arch}.${ext}`);
+   assert.ok(files.includes(file)&&files.includes(file+'.sig'));
+  }
+  const macFile=updates[`darwin-${cpu}`];
+  assert.equal(macFile,`mijia-desktop-v${version}-macos-${arch}.app.tar.gz`);
+  assert.ok(files.includes(macFile)&&files.includes(macFile+'.sig'));
  }
 });
 

@@ -10,13 +10,13 @@ Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运�
 
 ## 分发内容
 
-正式 Release 包含 20 个附件。
+正式 Release 包含 26 个附件。
 
 - `mijia-desktop-v<版本>-windows-<x64|arm64>-setup.exe`
 - `mijia-desktop-v<版本>-windows-<x64|arm64>-portable.zip`
-- 上述四份包各自的 `.sig`
 - Linux x64 和 ARM64 的 `.deb`、`.rpm`
 - macOS Intel 和 Apple Silicon 的 `.dmg`、`.app.tar.gz`
+- 上述 10 份应用内更新包各自的 `.sig`（Windows 安装版/便携版 4 份、Linux DEB/RPM 4 份、macOS `.app.tar.gz` 2 份）
 - `mijia-desktop-v<版本>-windows-x64-telemetry-sources.zip`
 - `latest.json`
 - `SHA256SUMS`
@@ -47,7 +47,7 @@ Tauri 更新签名与 Windows Authenticode 不同；当前没有商业代码签�
 
 ## 更新与依赖
 
-稳定版更新地址保持固定 GitHub 仓库。latest.json 为安装版和便携版分别提供签名包；预发布不替代稳定版。手动检查与更新行为见 [应用内更新](APP_UPDATES.md)。
+稳定版更新地址保持固定 GitHub 仓库。latest.json 为 Windows 安装版与便携版、Linux DEB/RPM 以及 macOS Intel/Apple Silicon 分别提供签名更新包；预发布不替代稳定版。手动检查与更新行为见 [应用内更新](APP_UPDATES.md)。
 
 依赖变动后执行 `cargo fetch --locked` 与 `npm run licenses`，核对锁文件、许可清单和来源。仅删除当前清单已不再引用的生成许可目录；保留素材、字体、协议参考、补充许可和需要随附的源码归档。
 

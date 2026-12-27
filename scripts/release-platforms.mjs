@@ -15,13 +15,22 @@ export function releaseFiles(version, platform) {
     if (platform === 'windows-x64') files.push(prefix+'-telemetry-sources.zip');
     return files;
   }
-  return (platform.startsWith('linux-') ? ['.deb','.rpm'] : ['.dmg','.app.tar.gz']).map(ext => prefix+ext);
+  if (platform.startsWith('linux-')) {
+    return ['.deb','.rpm'].flatMap(ext => [prefix+ext, prefix+ext+'.sig']);
+  }
+  return [prefix+'.dmg', prefix+'.app.tar.gz', prefix+'.app.tar.gz.sig'];
 }
 
 export function updaterFiles(version) {
-  return Object.fromEntries(Object.entries(targets).filter(([name]) => name.startsWith('windows-')).flatMap(([name,target]) => {
-    const key = 'windows-'+target.split('-')[0];
+  return Object.fromEntries(Object.entries(targets).flatMap(([name,target]) => {
+    const cpu = target.split('-')[0];
     const prefix = `mijia-desktop-v${version}-${name}`;
-    return [[key, prefix+'-setup.exe'], [key+'-portable', prefix+'-portable.zip']];
+    if (name.startsWith('windows-')) {
+      return [['windows-'+cpu, prefix+'-setup.exe'], ['windows-'+cpu+'-portable', prefix+'-portable.zip']];
+    }
+    if (name.startsWith('linux-')) {
+      return [['linux-'+cpu+'-deb', prefix+'.deb'], ['linux-'+cpu+'-rpm', prefix+'.rpm']];
+    }
+    return [['darwin-'+cpu, prefix+'.app.tar.gz']];
   }));
 }

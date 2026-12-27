@@ -63,6 +63,7 @@ pub(super) fn launch(update: &tauri_plugin_updater::Update, bytes: &[u8], restar
     })
 }
 
+#[cfg(windows)]
 pub(super) fn cleanup() {
     let Ok(dir) = cache_directory() else { return };
     if safe_directory(&dir).is_err() { return; }

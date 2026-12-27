@@ -13,4 +13,8 @@ esac
 xcrun --find clang >/dev/null
 npm run version:check
 npm run tauri -- build --ci --target "$cpu-apple-darwin" -- --locked
-node scripts/package-artifacts.mjs "macos-$arch"
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -z "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]]; then
+  node scripts/package-artifacts.mjs "macos-$arch" --unsigned-local
+else
+  node scripts/package-artifacts.mjs "macos-$arch"
+fi

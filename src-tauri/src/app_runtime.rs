@@ -64,7 +64,9 @@ impl Runtime {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
         crate::desktop_idle::Idle::install(app);
         let settings = Arc::new(Store::new()?);
-        let silent_startup = silent_startup(settings.desktop_options(), std::env::args_os().skip(1));
+        let pending_update = crate::app_update::result::read().ok().flatten().is_some();
+        let silent_startup =
+            !pending_update && silent_startup(settings.desktop_options(), std::env::args_os().skip(1));
         let mcp = Self::manage(app, settings, silent_startup);
         crate::resources::Resources::install(app);
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -282,6 +284,11 @@ impl Runtime {
                 widgets.shutdown();
             }
             app.state::<Arc<crate::resources::Resources>>().stop();
+            #[cfg(not(windows))]
+            if install_update {
+                app.request_restart();
+                return;
+            }
             app.exit(0);
         });
     }

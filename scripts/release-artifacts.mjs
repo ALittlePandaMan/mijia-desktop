@@ -35,4 +35,4 @@ artifacts.push({file:'latest.json',bytes:latest.length,sha256:createHash('sha256
 artifacts.sort((a,b)=>a.file.localeCompare(b.file,'en'));
 fs.writeFileSync(path.join(output,'SHA256SUMS'),artifacts.map(a=>`${a.sha256}  ${a.file}`).join('\n')+'\n');
 fs.writeFileSync(path.join(output,'SHA256.json'),JSON.stringify({version,commit:process.env.GITHUB_SHA,artifacts},null,2)+'\n');
-console.log('Verified six platforms and four signed Windows updater packages.');
+console.log('Verified six platforms and ten signed updater packages.');

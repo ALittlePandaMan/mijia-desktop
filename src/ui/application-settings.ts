@@ -1,4 +1,3 @@
-import {windowsClient} from '../platform';
 import {checkbox,statusBadge} from '../ui-kit/controls/form';
 import {dropdownSelect} from './dropdown';
 import {isTauri} from '@tauri-apps/api/core';
@@ -92,7 +91,7 @@ export class ApplicationSettingsController{
   const identity=element('div','settings-about-identity',element('h2','settings-about-name','米家Desktop'),element('p','settings-about-version',`版本 ${status.currentVersion}`));
   const check=button(status.state==='checking'?'检查中…':'检查更新','settings-action settings-about-button',()=>{void this.checkUpdate();});
   check.dataset.focusKey='app-update-check';check.disabled=busy||!status.supported;
-  card.append(element('header','settings-about-header',element('div','settings-about-brand',logo,identity),windowsClient&&check));
+  card.append(element('header','settings-about-header',element('div','settings-about-brand',logo,identity),check));
   const result=element('div','settings-update-result');result.dataset.state=this.updateError?'error':status.state;result.setAttribute('role','status');result.setAttribute('aria-live','polite');
   if(this.updateError||['downloading','ready','installing'].includes(status.state))result.append(element('span','settings-update-message',this.updateError||status.message));
   result.hidden=!result.childElementCount&&status.state!=='downloading';
@@ -141,7 +140,7 @@ export class ApplicationSettingsController{
   autoCheck.dataset.focusKey='app-update-auto';
   autoCheck.disabled=!status.supported;
   card.append(element('footer','settings-about-description',links,
-   windowsClient&&element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck)));
+   element('div','settings-about-auto-check',settingsCopy('自动检查更新'),autoCheck)));
   const promotion=this.aboutStar(status.currentVersion,links.querySelector('button'));
   if(promotion)card.append(promotion);
   return card;

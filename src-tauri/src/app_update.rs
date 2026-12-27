@@ -14,6 +14,8 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub mod portable;
 mod installer;
+mod linux;
+mod macos;
 pub mod result;
 const REPOSITORY: &str = "ALittlePandaMan/mijia-desktop";
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
@@ -47,12 +49,54 @@ pub struct Updates {
     operation: tokio::sync::Mutex<()>,
     client: std::sync::OnceLock<reqwest::Client>,
 }
-fn windows_target(cpu: &str, portable: bool) -> Option<(&'static str, &'static str)> {
-    match (cpu, portable) {
-        ("x86_64", false) => Some(("windows-x86_64", "x64")),
-        ("x86_64", true) => Some(("windows-x86_64-portable", "x64")),
-        ("aarch64", false) => Some(("windows-aarch64", "arm64")),
-        ("aarch64", true) => Some(("windows-aarch64-portable", "arm64")),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UpdateTarget {
+    target: &'static str,
+    asset_suffix: &'static str,
+}
+
+fn resolve_target(os: &str, cpu: &str, kind: &str) -> Option<UpdateTarget> {
+    match (os, cpu, kind) {
+        ("windows", "x86_64", "installer") => Some(UpdateTarget {
+            target: "windows-x86_64",
+            asset_suffix: "windows-x64-setup.exe",
+        }),
+        ("windows", "x86_64", "portable") => Some(UpdateTarget {
+            target: "windows-x86_64-portable",
+            asset_suffix: "windows-x64-portable.zip",
+        }),
+        ("windows", "aarch64", "installer") => Some(UpdateTarget {
+            target: "windows-aarch64",
+            asset_suffix: "windows-arm64-setup.exe",
+        }),
+        ("windows", "aarch64", "portable") => Some(UpdateTarget {
+            target: "windows-aarch64-portable",
+            asset_suffix: "windows-arm64-portable.zip",
+        }),
+        ("macos", "x86_64", "app") => Some(UpdateTarget {
+            target: "darwin-x86_64",
+            asset_suffix: "macos-x64.app.tar.gz",
+        }),
+        ("macos", "aarch64", "app") => Some(UpdateTarget {
+            target: "darwin-aarch64",
+            asset_suffix: "macos-arm64.app.tar.gz",
+        }),
+        ("linux", "x86_64", "deb") => Some(UpdateTarget {
+            target: "linux-x86_64-deb",
+            asset_suffix: "linux-x64.deb",
+        }),
+        ("linux", "x86_64", "rpm") => Some(UpdateTarget {
+            target: "linux-x86_64-rpm",
+            asset_suffix: "linux-x64.rpm",
+        }),
+        ("linux", "aarch64", "deb") => Some(UpdateTarget {
+            target: "linux-aarch64-deb",
+            asset_suffix: "linux-arm64.deb",
+        }),
+        ("linux", "aarch64", "rpm") => Some(UpdateTarget {
+            target: "linux-aarch64-rpm",
+            asset_suffix: "linux-arm64.rpm",
+        }),
         _ => None,
     }
 }
@@ -61,16 +105,42 @@ fn issue(message: &str) -> AppError {
     AppError::new("appUpdate", message, true)
 }
 pub(crate) fn package_kind() -> &'static str {
-    if std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_owned()))
-        .is_some_and(|p| {
-            !p.join(".mijia-desktop-portable").exists() && p.join("uninstall.exe").is_file()
-        })
+    #[cfg(windows)]
     {
-        "installer"
-    } else {
-        "portable"
+        if std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_owned()))
+            .is_some_and(|p| {
+                !p.join(".mijia-desktop-portable").exists() && p.join("uninstall.exe").is_file()
+            })
+        {
+            "installer"
+        } else {
+            "portable"
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| macos::is_app_bundle(&exe))
+        {
+            "app"
+        } else {
+            "unknown"
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match tauri::utils::platform::bundle_type() {
+            Some(tauri::utils::config::BundleType::Deb) => "deb",
+            Some(tauri::utils::config::BundleType::Rpm) => "rpm",
+            _ => "unknown",
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        "unknown"
     }
 }
 fn client() -> Result<reqwest::Client> {
@@ -158,8 +228,10 @@ async fn json_get<T: serde::de::DeserializeOwned>(
 
 impl Updates {
     pub fn install(app: &tauri::AppHandle) -> Result<()> {
-        let supported =
-            cfg!(target_os = "windows") && windows_target(std::env::consts::ARCH, false).is_some() && !cfg!(debug_assertions);
+        let kind = package_kind();
+        let supported = resolve_target(std::env::consts::OS, std::env::consts::ARCH, kind)
+            .is_some()
+            && !cfg!(debug_assertions);
         let status = Status {
             revision: 0,
             state: "idle",
@@ -175,7 +247,7 @@ impl Updates {
                 "此运行环境暂不支持应用内更新"
             }
             .into(),
-            package_kind: package_kind(),
+            package_kind: kind,
             supported,
             can_install: false,
             install_failure: false,
@@ -189,6 +261,7 @@ impl Updates {
             client: std::sync::OnceLock::new(),
         });
         app.manage(updates.clone());
+        #[cfg(windows)]
         if supported { installer::cleanup(); }
         if let Some(message) = supported.then(|| portable::previous_failure().or_else(result::unchanged_version)).flatten() {
             updates.change(app, |s| {
@@ -257,24 +330,17 @@ impl Updates {
         }
         let manifest: serde_json::Value = json_get(http, manifest_url.as_str()).await?;
         let kind = self.status().package_kind;
-        let (target, arch) = windows_target(std::env::consts::ARCH, kind == "portable")
-            .ok_or_else(|| issue("此架构不支持应用内更新。"))?;
+        let resolved = resolve_target(std::env::consts::OS, std::env::consts::ARCH, kind)
+            .ok_or_else(|| issue("此架构或安装方式不支持应用内更新。"))?;
         let update = app
             .updater_builder()
-            .target(target)
+            .target(resolved.target)
             .build()
             .map_err(|_| issue("更新配置无效。"))?
             .restore_update(manifest)
             .map_err(|_| issue("更新清单或签名信息无效。"))?
             .ok_or_else(|| issue("更新版本信息不一致。"))?;
-        let name = format!(
-            "mijia-desktop-v{remote}-windows-{arch}-{}",
-            if kind == "portable" {
-                "portable.zip"
-            } else {
-                "setup.exe"
-            }
-        );
+        let name = format!("mijia-desktop-v{remote}-{}", resolved.asset_suffix);
         if update.version.trim_start_matches('v') != remote.to_string()
             || !release_asset(&update.download_url, &tag, &name)
             || !release.assets.iter().any(|a| {
@@ -422,15 +488,23 @@ impl Updates {
             *self.ready.lock().unwrap() = Some(ready);
             return Err(error);
         }
+        let kind = self.status().package_kind;
         self.change(app, |s| {
             s.install_failure = false;
             s.state = "installing";
-            s.message = "正在静默安装，即将重启…".into();
+            s.message = match kind {
+                "deb" | "rpm" => "正在安装更新，请在系统弹窗中确认管理员授权…",
+                "app" => "正在替换应用并准备重启…",
+                _ => "正在静默安装，即将重启…",
+            }
+            .into();
         });
-        let result = if self.status().package_kind == "portable" {
-            portable::launch(&ready.update, &ready.bytes, restart)
-        } else {
-            installer::launch(&ready.update, &ready.bytes, restart)
+        let result = match kind {
+            "portable" => portable::launch(&ready.update, &ready.bytes, restart),
+            "installer" => installer::launch(&ready.update, &ready.bytes, restart),
+            "deb" | "rpm" => linux::install(&ready.update, &ready.bytes, kind),
+            "app" => macos::install(&ready.update, &ready.bytes),
+            _ => Err(issue("当前安装方式不支持应用内更新。")),
         };
         if let Err(error) = result {
             result::clear_failed();
@@ -473,27 +547,60 @@ pub async fn start_app_update(app: tauri::AppHandle) -> Result<Status> {
 
 #[cfg(test)]
 #[test]
-fn four_targets_keep_legacy_windows_selectors_and_reject_cross_updates() {
+fn ten_targets_keep_legacy_windows_selectors_and_reject_cross_updates() {
+    let cases = [
+        ("windows", "x86_64", "installer", "windows-x86_64", "windows-x64-setup.exe"),
+        ("windows", "x86_64", "portable", "windows-x86_64-portable", "windows-x64-portable.zip"),
+        ("windows", "aarch64", "installer", "windows-aarch64", "windows-arm64-setup.exe"),
+        ("windows", "aarch64", "portable", "windows-aarch64-portable", "windows-arm64-portable.zip"),
+        ("macos", "x86_64", "app", "darwin-x86_64", "macos-x64.app.tar.gz"),
+        ("macos", "aarch64", "app", "darwin-aarch64", "macos-arm64.app.tar.gz"),
+        ("linux", "x86_64", "deb", "linux-x86_64-deb", "linux-x64.deb"),
+        ("linux", "x86_64", "rpm", "linux-x86_64-rpm", "linux-x64.rpm"),
+        ("linux", "aarch64", "deb", "linux-aarch64-deb", "linux-arm64.deb"),
+        ("linux", "aarch64", "rpm", "linux-aarch64-rpm", "linux-arm64.rpm"),
+    ];
     let mut platforms = serde_json::Map::new();
-    for (cpu, arch) in [("x86_64","x64"), ("aarch64","arm64")] {
-        for (portable, file) in [(false,"setup.exe"),(true,"portable.zip")] {
-            let target = format!("windows-{cpu}{}", if portable { "-portable" } else { "" });
-            assert_eq!(windows_target(cpu, portable), Some((target.as_str(), arch)));
-            platforms.insert(target.clone(), serde_json::json!({
-                "url": format!("https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.9/mijia-desktop-v0.1.9-windows-{arch}-{file}"),
+    for (os, cpu, kind, target, suffix) in cases {
+        assert_eq!(
+            resolve_target(os, cpu, kind),
+            Some(UpdateTarget {
+                target,
+                asset_suffix: suffix,
+            })
+        );
+        platforms.insert(
+            target.into(),
+            serde_json::json!({
+                "url": format!("https://github.com/ALittlePandaMan/mijia-desktop/releases/download/v0.1.10/mijia-desktop-v0.1.10-{suffix}"),
                 "signature": target
-            }));
-        }
+            }),
+        );
     }
     let release: tauri_plugin_updater::RemoteRelease = serde_json::from_value(
-        serde_json::json!({"version":"0.1.9", "platforms": platforms})
-    ).unwrap();
-    // Exact static selectors used by clients through 0.1.8.
-    for (key, file) in [("windows-x86_64","setup.exe"),("windows-x86_64-portable","portable.zip")] {
+        serde_json::json!({"version": "0.1.10", "platforms": platforms}),
+    )
+    .unwrap();
+    // Exact static selectors used by clients through 0.1.8 remain intact.
+    for (key, suffix) in [
+        ("windows-x86_64", "windows-x64-setup.exe"),
+        ("windows-x86_64-portable", "windows-x64-portable.zip"),
+        ("darwin-aarch64", "macos-arm64.app.tar.gz"),
+        ("linux-x86_64-deb", "linux-x64.deb"),
+        ("linux-aarch64-rpm", "linux-arm64.rpm"),
+    ] {
         let url = release.download_url(key).unwrap();
-        assert!(release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-x64-{file}")));
-        assert!(!release_asset(url,"v0.1.9",&format!("mijia-desktop-v0.1.9-windows-arm64-{file}")));
+        assert!(release_asset(url, "v0.1.10", &format!("mijia-desktop-v0.1.10-{suffix}")));
         assert_eq!(release.signature(key).unwrap(), key);
     }
-    assert_eq!(windows_target("x86", false), None);
+    // Cross-arch and cross-bundle assets are rejected.
+    let mac_arm_url = release.download_url("darwin-aarch64").unwrap();
+    assert!(!release_asset(mac_arm_url, "v0.1.10", "mijia-desktop-v0.1.10-macos-x64.app.tar.gz"));
+    let linux_deb_url = release.download_url("linux-x86_64-deb").unwrap();
+    assert!(!release_asset(linux_deb_url, "v0.1.10", "mijia-desktop-v0.1.10-linux-x64.rpm"));
+    assert_eq!(resolve_target("windows", "x86", "installer"), None);
+    assert_eq!(resolve_target("linux", "x86_64", "unknown"), None);
+    assert_eq!(resolve_target("linux", "x86_64", "appimage"), None);
+    assert_eq!(resolve_target("macos", "aarch64", "unknown"), None);
+    assert_eq!(resolve_target("macos", "aarch64", "portable"), None);
 }

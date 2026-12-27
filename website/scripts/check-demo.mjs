@@ -229,7 +229,11 @@ const packages = ['windows-x64-setup.exe','windows-x64-portable.zip','windows-ar
 const fixtures = Array.from({length:9},(_,index)=>{
  const version=`v0.1.${index+1}`;
  return {...release,tag_name:version,assets:[...packages.map(suffix=>`mijia-desktop-${version}-${suffix}`),
-  `mijia-desktop-${version}-windows-x64-setup.exe.sig`,`mijia-desktop-${version}-windows-x64-telemetry-sources.zip`,
+  `mijia-desktop-${version}-windows-x64-setup.exe.sig`,
+  `mijia-desktop-${version}-linux-x64.deb.sig`,
+  `mijia-desktop-${version}-linux-arm64.rpm.sig`,
+  `mijia-desktop-${version}-macos-arm64.app.tar.gz.sig`,
+  `mijia-desktop-${version}-windows-x64-telemetry-sources.zip`,
   'SHA256.json','SHA256SUMS','latest.json'].map((name,n)=>({name,state:'uploaded',id:index*100+n+1,download_count:1,
    browser_download_url:`${releasesPage}/download/${version}/${name}`}))};
 });

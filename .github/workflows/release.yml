@@ -150,11 +150,7 @@ jobs:
         run: |
           $broker = Start-Process -FilePath ./src-tauri/target/${{ matrix.target }}/release/mijia-hardware-broker.exe -WindowStyle Hidden -Wait -PassThru
           if ($broker.ExitCode -ne 2) { throw "The hardware broker must reject launch without a bound pipe." }
-      - name: Collect Linux and macOS packages
-        if: runner.os != 'Windows'
-        run: node scripts/package-artifacts.mjs ${{ matrix.platform }}
-      - name: Inspect and sign Windows packages
-        if: runner.os == 'Windows'
+      - name: Inspect and sign release packages
         run: node scripts/package-artifacts.mjs ${{ matrix.platform }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

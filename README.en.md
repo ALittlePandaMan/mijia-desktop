@@ -33,7 +33,7 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 - **Linux (experimental)** provides x64 and ARM64 DEB and RPM packages. Install WebKitGTK 4.1 and enable Secret Service.
 - **macOS 12+ (experimental)** offers Intel and Apple Silicon DMG and app archives. The app uses an ad-hoc signature and is not notarized. Verify the source and SHA-256 before opening. If blocked, try opening once, then choose **System Settings → Privacy & Security → Open Anyway**.
 
-Linux and macOS require manual updates. They omit desktop widgets, native Windows device notifications and the built-in FFmpeg software decoder. Some H.265 and nonstandard camera streams may not play. Choose a file listed on the latest release page.
+Official Linux DEB/RPM packages and macOS `.app` builds support signed in-app update checks and updates (Linux requires administrator authorization; because macOS uses ad-hoc signing without notarization, updating may prompt for Keychain access or require signing in again). Linux and macOS omit desktop widgets, native Windows device notifications and the built-in FFmpeg software decoder. Some H.265 and nonstandard camera streams may not play. Choose a file listed on the latest release page.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 

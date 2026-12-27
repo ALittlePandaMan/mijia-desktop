@@ -33,7 +33,7 @@
 - **Linux 实验版**提供 x64 和 ARM64 的 DEB、RPM 包，需 WebKitGTK 4.1 和 Secret Service。
 - **macOS 12 及以上实验版**提供 Intel 与 Apple Silicon 的 DMG 和应用归档。应用采用临时签名，未经 Apple 公证。请先核对来源和 SHA-256，首次打开若被拦截，在**系统设置 → 隐私与安全性**中选择**仍要打开**。
 
-Linux 和 macOS 需手动更新，暂不含桌面卡片、Windows 原生实时通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。可用安装包以最新正式版页面为准。
+Linux 官方 DEB/RPM 和 macOS 应用包均支持应用内签名检查与更新（Linux 更新需管理员授权；macOS 因未公证，更新后可能需再次确认钥匙串权限或重新登录）。Linux 和 macOS 暂不含桌面卡片、Windows 原生实时通知和内置 FFmpeg 软解回退，部分 H.265 或非常规摄像机流可能无法播放。可用安装包以最新正式版页面为准。
 
 打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 

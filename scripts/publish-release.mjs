@@ -13,7 +13,7 @@ if(existing&&!existing.isDraft) throw Error('This version is already public; pub
 const directory=path.resolve('release-assets'),files=fs.readdirSync(directory).sort().map(name=>path.join(directory,name));
 import {targets,releaseFiles} from './release-platforms.mjs';
 const expectedFiles=new Set([...Object.keys(targets).flatMap(platform=>releaseFiles(version,platform)),'latest.json','SHA256SUMS','SHA256.json']);
-if(files.length!==expectedFiles.size||files.some(file=>!expectedFiles.has(path.basename(file)))) throw Error('Expected six platforms, four Windows signatures, updater metadata and checksum files.');
+if(files.length!==expectedFiles.size||files.some(file=>!expectedFiles.has(path.basename(file)))) throw Error('Expected six platforms, ten updater signatures, updater metadata and checksum files.');
 if(!existing){
  const notes=fs.readFileSync('CHANGELOG.md','utf8').split(/^## /m).find(section=>section.startsWith(version+' ')||section.startsWith(version+'\n')||section.startsWith(`[${version}]`));
  if(!notes)throw Error('Missing changelog entry for this release.');
