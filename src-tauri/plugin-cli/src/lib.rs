@@ -9,7 +9,7 @@ use mijia_desktop::plugin_v3::{
         HostPlatform, PackageKind, PluginManifestV3, RuntimeSpec, TargetPlatform, MAX_ASSET_BYTES,
         MAX_JS_ZIP_BYTES, MAX_SIDECAR_ZIP_BYTES,
     },
-    protocol::{CardConnectionState, PluginCardSnapshot},
+    protocol::{BlockNode, CardConnectionState, PluginCardSnapshot},
     runtime_js::{spawn_js_plugin, validate_esm_package, BlockActionPayload, CardActionPayload},
     scope::ScopeSnapshot,
     state_registry::DeviceStateRegistry,
@@ -193,11 +193,16 @@ pub struct ActionStep {
     pub device_id: String,
     #[serde(default)]
     pub block_id: Option<String>,
+    #[serde(default)]
     pub action: String,
     #[serde(default)]
     pub value: Option<Value>,
     #[serde(default)]
     pub expect_card: Option<CardExpectation>,
+    #[serde(default)]
+    pub expect_min_blocks: Option<usize>,
+    #[serde(default)]
+    pub expect_block_types: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -293,6 +298,34 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
                         value: step.value.clone(),
                     })
                     .await?;
+            }
+            "renderDetail" => {
+                let raw = handle.render_detail(step.device_id.clone()).await?;
+                let blocks: Vec<BlockNode> = serde_json::from_value(raw.clone())
+                    .map_err(|e| format!("renderDetail returned invalid BlockNode tree: {e}"))?;
+                if let Some(min) = step.expect_min_blocks {
+                    if blocks.len() < min {
+                        return Err(format!(
+                            "renderDetail returned {} blocks, expected at least {min}",
+                            blocks.len()
+                        ));
+                    }
+                }
+                if let Some(expected_types) = &step.expect_block_types {
+                    let rendered_types: Vec<String> = raw
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.get("type").and_then(Value::as_str).map(str::to_owned))
+                        .collect();
+                    for req in expected_types {
+                        if !rendered_types.iter().any(|t| t == req) {
+                            return Err(format!(
+                                "renderDetail missing expected block type '{req}'; actual types: {rendered_types:?}"
+                            ));
+                        }
+                    }
+                }
             }
             other => return Err(format!("Unsupported fixture action kind: {other}")),
         }
@@ -480,6 +513,27 @@ mod tests {
         assert_eq!(report.plugin_id, "flydigi.bs2-pro");
         assert_eq!(report.actions_executed, 1);
         assert_eq!(report.ble_writes_recorded, 3);
+        assert!(report.final_scope.is_zero_leaks());
+        assert_eq!(report.active_ble_connections_after_shutdown, 0);
+        assert_eq!(report.active_ble_subscriptions_after_shutdown, 0);
+        assert_eq!(report.remaining_cards_after_shutdown, 0);
+    }
+
+    #[tokio::test]
+    async fn cli_test_verifies_flydigi_bs2_pro_v3_full_phase2_detail_and_rgb_streaming() {
+        let plugin_dir = repo_root().join("plugins").join("flydigi-bs2-pro-v3");
+        let fixture = plugin_dir.join("fixtures").join("offline-full.fixture.json");
+
+        let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
+        assert!(report.ok);
+        assert_eq!(report.plugin_id, "flydigi.bs2-pro");
+        assert_eq!(report.actions_executed, 10);
+        // 0x09 + 0x26 + 0x23 + 0x21 + thermal 0x21 + 0x46 + 0x41 + 31*0x47 + 0x43 + 0x0c + 0x48 + 0x0d = 42 writes
+        assert!(
+            report.ble_writes_recorded >= 41,
+            "expected >= 41 BLE writes including 31 RGB chunks, got {}",
+            report.ble_writes_recorded
+        );
         assert!(report.final_scope.is_zero_leaks());
         assert_eq!(report.active_ble_connections_after_shutdown, 0);
         assert_eq!(report.active_ble_subscriptions_after_shutdown, 0);

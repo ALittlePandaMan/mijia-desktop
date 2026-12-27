@@ -3,7 +3,7 @@
   "id": "flydigi.bs2-pro",
   "name": "飞智 BS2 Pro",
   "version": "3.0.0",
-  "description": "通过 BLE GATT 实时读取飞智 BS2 Pro 转速与档位并支持卡片快捷切挡（Plugin API v3 卡片版）。",
+  "description": "通过 BLE GATT 实时控制飞智 BS2 Pro：手动挡位、预设转速、智能温控与 8 点温控曲线、RGB 氛围灯及底座开关。",
   "author": "Mijia Desktop",
   "license": "MIT",
   "minHost": "0.1.10",
