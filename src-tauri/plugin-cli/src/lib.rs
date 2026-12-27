@@ -184,6 +184,8 @@ pub struct CardExpectation {
     pub connection: Option<CardConnectionState>,
     #[serde(default)]
     pub active: Option<bool>,
+    #[serde(default)]
+    pub large_max: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -197,6 +199,8 @@ pub struct ActionStep {
     pub action: String,
     #[serde(default)]
     pub value: Option<Value>,
+    #[serde(default)]
+    pub expect_error: Option<bool>,
     #[serde(default)]
     pub expect_card: Option<CardExpectation>,
     #[serde(default)]
@@ -279,25 +283,48 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
 
     let mut actions_executed = 0usize;
     for step in &fixture.actions {
+        let expect_err = step.expect_error.unwrap_or(false);
         match step.kind.as_str() {
             "cardAction" => {
-                handle
+                let res = handle
                     .dispatch_card_action(CardActionPayload {
                         device_id: step.device_id.clone(),
                         action: step.action.clone(),
                         value: step.value.clone(),
                     })
-                    .await?;
+                    .await;
+                match (expect_err, res) {
+                    (false, Ok(())) => {}
+                    (false, Err(e)) => return Err(e),
+                    (true, Ok(())) => {
+                        return Err(format!(
+                            "cardAction '{}' succeeded unexpectedly (expectError=true)",
+                            step.action
+                        ));
+                    }
+                    (true, Err(_)) => {}
+                }
             }
             "blockAction" => {
-                handle
+                let res = handle
                     .dispatch_block_action(BlockActionPayload {
                         device_id: step.device_id.clone(),
                         block_id: step.block_id.clone().unwrap_or_default(),
                         action: step.action.clone(),
                         value: step.value.clone(),
                     })
-                    .await?;
+                    .await;
+                match (expect_err, res) {
+                    (false, Ok(())) => {}
+                    (false, Err(e)) => return Err(e),
+                    (true, Ok(())) => {
+                        return Err(format!(
+                            "blockAction '{}' succeeded unexpectedly (expectError=true)",
+                            step.action
+                        ));
+                    }
+                    (true, Err(_)) => {}
+                }
             }
             "renderDetail" => {
                 let raw = handle.render_detail(step.device_id.clone()).await?;
@@ -392,7 +419,10 @@ async fn wait_for_card_expectation(
                 .is_none_or(|s| card.subtitle == s);
             let conn_ok = expected.connection.is_none_or(|c| card.connection == c);
             let active_ok = expected.active.is_none_or(|a| card.active == a);
-            if sub_ok && conn_ok && active_ok {
+            let large_max_ok = expected
+                .large_max
+                .is_none_or(|m| card.large_state.as_ref().and_then(|s| s.max) == Some(m));
+            if sub_ok && conn_ok && active_ok && large_max_ok {
                 return Ok(card);
             }
         }
@@ -512,7 +542,8 @@ mod tests {
         assert!(report.ok);
         assert_eq!(report.plugin_id, "flydigi.bs2-pro");
         assert_eq!(report.actions_executed, 1);
-        assert_eq!(report.ble_writes_recorded, 3);
+        // 0x09 + 0x45 + 0x08 + 0x22 convergence poll = 4 writes
+        assert_eq!(report.ble_writes_recorded, 4);
         assert!(report.final_scope.is_zero_leaks());
         assert_eq!(report.active_ble_connections_after_shutdown, 0);
         assert_eq!(report.active_ble_subscriptions_after_shutdown, 0);
@@ -527,11 +558,12 @@ mod tests {
         let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
         assert!(report.ok);
         assert_eq!(report.plugin_id, "flydigi.bs2-pro");
-        assert_eq!(report.actions_executed, 10);
-        // 0x09 + 0x26 + 0x23 + 0x21 + thermal 0x21 + 0x46 + 0x41 + 31*0x47 + 0x43 + 0x0c + 0x48 + 0x0d = 42 writes
+        assert_eq!(report.actions_executed, 12);
+        // 0x09 + 0x45 + NAK 0x08 + 0x26 + 0x22 + 0x23 + 0x21 + 0x22 + thermal 0x21 + 0x22
+        // + 0x45 + 0x44 + 0x46 + 0x45 + 0x45 + 0x41 + 31*0x47 + 0x43 + 0x0c + 0x48 + 0x0d >= 48 writes
         assert!(
-            report.ble_writes_recorded >= 41,
-            "expected >= 41 BLE writes including 31 RGB chunks, got {}",
+            report.ble_writes_recorded >= 45,
+            "expected >= 45 BLE writes including 31 RGB chunks and ACK exchanges, got {}",
             report.ble_writes_recorded
         );
         assert!(report.final_scope.is_zero_leaks());

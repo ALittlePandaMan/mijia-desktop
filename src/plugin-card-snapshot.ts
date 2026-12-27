@@ -62,6 +62,8 @@ export interface CardLargePresentationBinding {
   unit?: string;
   min?: number;
   max?: number;
+  minProp?: string;
+  maxProp?: string;
   step?: number;
   readingProps?: string[];
 }

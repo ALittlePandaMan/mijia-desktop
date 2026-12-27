@@ -566,10 +566,24 @@ fn build_large_state(
                 .and_then(|k| properties.get(k))
                 .filter(|v| !v.is_null())
                 .cloned();
+            let dynamic_min = binding
+                .min_prop
+                .as_deref()
+                .and_then(|k| properties.get(k))
+                .and_then(|v| v.as_f64().filter(|n| n.is_finite()));
+            let dynamic_max = binding
+                .max_prop
+                .as_deref()
+                .and_then(|k| properties.get(k))
+                .and_then(|v| v.as_f64().filter(|n| n.is_finite()));
             Some(PluginLargeCardState {
                 value,
-                min: binding.min.or_else(|| schema.and_then(|s| s.min)),
-                max: binding.max.or_else(|| schema.and_then(|s| s.max)),
+                min: dynamic_min
+                    .or(binding.min)
+                    .or_else(|| schema.and_then(|s| s.min)),
+                max: dynamic_max
+                    .or(binding.max)
+                    .or_else(|| schema.and_then(|s| s.max)),
                 step: binding.step.or_else(|| schema.and_then(|s| s.step)),
                 unit: binding
                     .unit
@@ -773,5 +787,86 @@ mod tests {
         let removed = reg.remove_plugin("flydigi.bs2-pro").unwrap();
         assert!(matches!(removed.ops[0], CardOp::Remove { .. }));
         assert!(reg.all_cards().is_empty());
+    }
+
+    #[test]
+    fn large_presentation_dynamic_max_prop_tracks_supply_cap_and_patches() {
+        let reg = DeviceStateRegistry::new();
+        let mut desc = sample_descriptor();
+        desc.properties.insert(
+            "supplyCap".into(),
+            DevicePropertySchema {
+                label: "供电上限".into(),
+                value_type: PropertyValueType::Integer,
+                unit: Some("rpm".into()),
+                min: Some(0.0),
+                max: Some(4000.0),
+                step: None,
+                enum_values: None,
+                readable: true,
+                writable: false,
+                risk_tier: None,
+            },
+        );
+        desc.card.as_mut().unwrap().large_presentation = Some(CardLargePresentationBinding {
+            kind: CardLargePresentationKind::Slider,
+            prop: Some("rpm".into()),
+            action: Some("setTargetRpm".into()),
+            label: Some("目标转速".into()),
+            unit: Some(" rpm".into()),
+            min: Some(1300.0),
+            max: Some(4000.0),
+            min_prop: None,
+            max_prop: Some("supplyCap".into()),
+            step: Some(50.0),
+            reading_props: None,
+        });
+
+        reg.register_device("flydigi.bs2-pro", desc).unwrap();
+        let initial = reg
+            .card_snapshot("@plugin:flydigi.bs2-pro:bs2-pro")
+            .unwrap();
+        // Before supplyCap is reported, falls back to binding.max (4000).
+        assert_eq!(initial.large_state.as_ref().unwrap().max, Some(4000.0));
+
+        // 5V supply -> dynamic max becomes 2700.
+        let mut props = BTreeMap::new();
+        props.insert("rpm".into(), json!(2100));
+        props.insert("supplyCap".into(), json!(2700));
+        let delta = reg
+            .publish_state(
+                "flydigi.bs2-pro",
+                "bs2-pro",
+                PublishStatePayload {
+                    connection: Some(CardConnectionState::Connected),
+                    properties: Some(props),
+                    card_override: None,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let snap5v = reg
+            .card_snapshot("@plugin:flydigi.bs2-pro:bs2-pro")
+            .unwrap();
+        assert_eq!(snap5v.large_state.as_ref().unwrap().max, Some(2700.0));
+        assert!(matches!(&delta.ops[0], CardOp::Patch { patch } if patch.large_state.is_some()));
+
+        // 9V supply -> dynamic max updates to 3300.
+        let mut props9v = BTreeMap::new();
+        props9v.insert("supplyCap".into(), json!(3300));
+        reg.publish_state(
+            "flydigi.bs2-pro",
+            "bs2-pro",
+            PublishStatePayload {
+                connection: None,
+                properties: Some(props9v),
+                card_override: None,
+            },
+        )
+        .unwrap();
+        let snap9v = reg
+            .card_snapshot("@plugin:flydigi.bs2-pro:bs2-pro")
+            .unwrap();
+        assert_eq!(snap9v.large_state.as_ref().unwrap().max, Some(3300.0));
     }
 }

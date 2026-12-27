@@ -38,6 +38,201 @@
             "delayMs": 0
           }
         ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5450247",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa545030149",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa50803010c",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa50803000b",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa526",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa52603012a",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5230225",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa523030127",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5240226",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa524030128",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa521",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa521030125",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5220224",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa52206800c800c40",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa54603014a",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa54603014a",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa544",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa544030148",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5410243",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa541030145",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa547",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa54703014b",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5430245",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa543030147",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa50c",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa50c030110",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa548",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa54803014c",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa50d",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa50d030111",
+            "delayMs": 0
+          }
+        ]
       }
     ],
     "telemetry": {
@@ -60,7 +255,8 @@
     "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
     "subtitle": "已连接 | 标准 | 2400 rpm",
     "connection": "connected",
-    "active": true
+    "active": true,
+    "largeMax": 4000
   },
   "actions": [
     {
@@ -83,6 +279,21 @@
     {
       "kind": "blockAction",
       "deviceId": "bs2-pro",
+      "blockId": "bs2-manual-gear",
+      "action": "setGear",
+      "value": 1,
+      "expectError": true,
+      "expectCard": {
+        "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
+        "subtitle": "已连接 | 标准 | 2400 rpm",
+        "connection": "connected",
+        "active": true,
+        "largeMax": 4000
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
       "blockId": "bs2-gear-speed",
       "action": "setGearSpeed",
       "value": 2700
@@ -92,7 +303,14 @@
       "deviceId": "bs2-pro",
       "blockId": "bs2-target-rpm",
       "action": "setTargetRpm",
-      "value": 3200
+      "value": 3200,
+      "expectCard": {
+        "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
+        "subtitle": "已连接 | 标准 | 3200 rpm",
+        "connection": "connected",
+        "active": true,
+        "largeMax": 4000
+      }
     },
     {
       "kind": "blockAction",
@@ -109,6 +327,13 @@
         { "x": 90, "y": 3600 },
         { "x": 100, "y": 4000 }
       ]
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
+      "blockId": "bs2-rgb-switch",
+      "action": "setTempLightEnabled",
+      "value": true
     },
     {
       "kind": "blockAction",
@@ -161,6 +386,16 @@
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa5450247"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa50803010c"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa52605018c0ac2"
     },
     {
@@ -172,6 +407,16 @@
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa52104800cb1"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa5220224"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa544030249"
     },
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",

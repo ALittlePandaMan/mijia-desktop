@@ -1,19 +1,26 @@
 /**
  * 飞智 BS2 Pro — Plugin API v3 完整版（纯标准 ESM，零依赖）。
  *
- * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议：
+ * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议（对齐 plugins/flydigi-cooler/src/{lib,lights,thermal}.rs）：
  * - Service: 0000fff0-0000-1000-8000-00805f9b34fb
  * - Notify : 0000fff1-0000-1000-8000-00805f9b34fb
  * - Write  : 0000fff2-0000-1000-8000-00805f9b34fb (WriteWithResponse)
  *
- * 仅在确认 `variant === '标准版'` 后才允许下发任何写入指令（含挡位、预设转速、
- * 智能温控与 8 点温控曲线、306 字节 RGB 氛围灯效及底座开关）。
+ * 关键安全与一致性约束：
+ * 1. 仅确认 `variant === '标准版'` 后才允许任何写入指令；
+ * 2. 所有控制写入均走串行请求-应答 ACK 队列（带超时与 onDispose 清理），绝不盲写；
+ * 3. 未获硬件确认前绝不覆写已确认读数状态（`state.*` 仅由底座通知或 ACK 后更新）；
+ * 4. 切档 / 预设转速 / 目标转速获 ACK 后触发短周期 `0x22` 实时转速收敛查询；
+ * 5. 大卡片通过 `maxProp: 'supplyCap'` 绑定 5V(2700) / 9V(3300) / 20V(4000) 真实动态上限。
  */
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
 const CHAR_NOTIFY = '0000fff1-0000-1000-8000-00805f9b34fb';
 const CHAR_WRITE = '0000fff2-0000-1000-8000-00805f9b34fb';
 const DEVICE_ID = 'bs2-pro';
+const ACK_TIMEOUT_MS = 1500;
+const CONVERGENCE_INTERVAL_MS = 600;
+const CONVERGENCE_MAX_ATTEMPTS = 6;
 
 const GEAR_PRESETS = [
   [1300, 1700, 1900],
@@ -204,8 +211,15 @@ let hostCtx = null;
 let bleConn = null;
 let notifyHandle = null;
 let telemetryTimer = null;
+let convergenceTimer = null;
+let convergenceRemaining = 0;
 let speedPollInFlight = false;
 let lastSpeedPollMs = -Infinity;
+let disposed = false;
+
+// Serialized request-response exchange queue + single active waiter
+let commandChain = Promise.resolve();
+let pendingWaiter = null;
 
 let state = createInitialState();
 
@@ -223,6 +237,8 @@ function createInitialState() {
     smartStopMode: null,
     gearLight: null,
     rgbEnabled: null,
+    smartLightLevel: 0,
+    tempLightEnabled: false,
     cpuTemp: null,
     gpuTemp: null,
     thermalMode: 0,
@@ -234,8 +250,24 @@ function createInitialState() {
   };
 }
 
+function clearConvergenceTimer() {
+  if (convergenceTimer) {
+    convergenceTimer.dispose();
+    convergenceTimer = null;
+  }
+  convergenceRemaining = 0;
+}
+
+function cancelPendingWaiter(reason) {
+  if (!pendingWaiter) return;
+  const waiter = pendingWaiter;
+  pendingWaiter = null;
+  if (waiter.timer) waiter.timer.dispose();
+  waiter.reject(new Error(reason));
+}
+
 function assertWritable() {
-  if (!bleConn || !state.connected) {
+  if (disposed || !bleConn || !state.connected) {
     throw new Error('飞智 BS2 Pro 未连接。');
   }
   if (state.variant !== '标准版') {
@@ -247,18 +279,119 @@ function assertWritable() {
   }
 }
 
-function requestLiveSpeedPoll() {
-  if (!bleConn || speedPollInFlight) return;
+/**
+ * Serialized BLE command request-response exchange matching `plugins/flydigi-cooler/src/lib.rs`.
+ * Registers the waiter BEFORE writing so fast/synchronous notifications are never missed.
+ */
+function sendAndAwaitReply(command, data = [], timeoutMs = ACK_TIMEOUT_MS) {
+  const run = async () => {
+    if (disposed || !bleConn) {
+      throw new Error('飞智 BS2 Pro 未连接。');
+    }
+    const replyPromise = new Promise((resolve, reject) => {
+      const timer = hostCtx
+        ? hostCtx.scheduler.setTimeout(() => {
+            if (pendingWaiter && pendingWaiter.command === command) {
+              pendingWaiter = null;
+              reject(new Error(`设备命令 0x${command.toString(16)} 应答超时。`));
+            }
+          }, timeoutMs)
+        : null;
+      pendingWaiter = { command, resolve, reject, timer };
+    });
+
+    try {
+      await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(command, data));
+    } catch (err) {
+      if (pendingWaiter && pendingWaiter.command === command) {
+        if (pendingWaiter.timer) pendingWaiter.timer.dispose();
+        pendingWaiter = null;
+      }
+      replyPromise.catch(() => {});
+      throw err;
+    }
+    return await replyPromise;
+  };
+
+  const next = commandChain.then(run, run);
+  commandChain = next.catch(() => {});
+  return next;
+}
+
+/** Sends a command and requires a non-zero first payload byte ACK (`lib.rs#ack`). */
+async function sendAndExpectAck(command, data = [], label = '') {
+  const payload = await sendAndAwaitReply(command, data);
+  if (!payload || payload.length === 0 || payload[0] === 0) {
+    throw new Error(label ? `${label}被设备拒绝。` : `设备命令 0x${command.toString(16)} 未确认。`);
+  }
+  return payload;
+}
+
+async function queryRgbStatus() {
+  const payload = await sendAndAwaitReply(0x45, []);
+  if (!payload || payload.length < 1 || (payload[0] !== 0 && payload[0] !== 1)) {
+    throw new Error('无法读取 RGB 开关状态。');
+  }
+  state.rgbEnabled = payload[0] === 1;
+  if (state.connected) publishCurrentState('connected');
+  return state.rgbEnabled;
+}
+
+async function queryLiveSpeed(force = false) {
+  if (disposed || !bleConn || speedPollInFlight) return;
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  if (now - lastSpeedPollMs < 400) return;
+  if (!force && now - lastSpeedPollMs < 400) return;
   speedPollInFlight = true;
   lastSpeedPollMs = now;
-  void bleConn
-    .write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x22, []))
-    .catch(() => {})
-    .finally(() => {
-      speedPollInFlight = false;
+  try {
+    await sendAndAwaitReply(0x22, []);
+  } catch {
+    // Live speed poll failures are silent; confirmed state stays intact.
+  } finally {
+    speedPollInFlight = false;
+  }
+}
+
+/**
+ * Triggers a bounded short-period `0x22` live RPM convergence poll after speed/gear ACK
+ * so downward gear changes converge promptly without waiting for slow heartbeats.
+ */
+function scheduleSpeedConvergencePoll(immediate = true) {
+  if (disposed || !bleConn || !hostCtx) return;
+  clearConvergenceTimer();
+  convergenceRemaining = CONVERGENCE_MAX_ATTEMPTS;
+
+  const scheduleNext = () => {
+    if (disposed || !bleConn || !hostCtx || convergenceRemaining <= 0) {
+      clearConvergenceTimer();
+      return;
+    }
+    if (
+      state.actualRpm !== null &&
+      state.targetRpm !== null &&
+      Math.abs(state.actualRpm - state.targetRpm) <= 100
+    ) {
+      clearConvergenceTimer();
+      return;
+    }
+    convergenceTimer = hostCtx.scheduler.setTimeout(() => {
+      convergenceTimer = null;
+      if (disposed || !bleConn || convergenceRemaining <= 0) return;
+      convergenceRemaining -= 1;
+      void queryLiveSpeed(false).finally(() => {
+        scheduleNext();
+      });
+    }, CONVERGENCE_INTERVAL_MS);
+  };
+
+  if (immediate) {
+    convergenceRemaining -= 1;
+    void queryLiveSpeed(true).finally(() => {
+      scheduleNext();
     });
+  } else {
+    scheduleNext();
+  }
 }
 
 function publishCurrentState(connection = state.connected ? 'connected' : 'disconnected') {
@@ -292,31 +425,22 @@ function handleNotifyFrame(bytes) {
     else if (payload[0] === 2) state.supplyCap = 3300;
     else if (payload[0] === 3) state.supplyCap = 4000;
     if (state.connected) publishCurrentState('connected');
-    return;
-  }
-
-  if (command === 0x09 && payload.length >= 1) {
+  } else if (command === 0x09 && payload.length >= 1) {
     if (payload[0] === 0xff) state.variant = '标准版';
     else if (payload[0] === 0x02) state.variant = 'EVA';
-    return;
-  }
-
-  if (command === 0x45 && payload.length >= 1) {
+  } else if (command === 0x45 && payload.length >= 1) {
     if (payload[0] === 0) state.rgbEnabled = false;
     else if (payload[0] === 1) state.rgbEnabled = true;
     if (state.connected) publishCurrentState('connected');
-    return;
-  }
-
-  if (command === 0x22 && payload.length >= 4) {
+  } else if (command === 0x22 && payload.length >= 4) {
     state.actualRpm = payload[0] | (payload[1] << 8);
     state.targetRpm = payload[2] | (payload[3] << 8);
     state.connected = true;
     publishCurrentState('connected');
-    return;
-  }
-
-  if (command === 0xef && payload.length >= 7) {
+    if (Math.abs(state.actualRpm - state.targetRpm) <= 100) {
+      clearConvergenceTimer();
+    }
+  } else if (command === 0xef && payload.length >= 7) {
     state.connected = true;
     state.running = (payload[0] & 1) === 0;
     state.gear = ((payload[0] >> 1) & 3) + 1;
@@ -330,9 +454,34 @@ function handleNotifyFrame(bytes) {
     state.targetRpm = payload[5] | (payload[6] << 8);
     publishCurrentState('connected');
     if (Math.abs(state.actualRpm - state.targetRpm) > 100) {
-      requestLiveSpeedPoll();
+      if (!convergenceTimer && !speedPollInFlight) {
+        scheduleSpeedConvergencePoll(true);
+      }
+    } else {
+      clearConvergenceTimer();
     }
   }
+
+  // Deliver matching command reply to the serialized ACK waiter.
+  if (pendingWaiter && pendingWaiter.command === command) {
+    const waiter = pendingWaiter;
+    pendingWaiter = null;
+    if (waiter.timer) waiter.timer.dispose();
+    waiter.resolve(new Uint8Array(payload));
+  }
+}
+
+function hottestSensor() {
+  const candidates = [];
+  if (typeof state.cpuTemp === 'number' && state.cpuTemp >= 1 && state.cpuTemp <= 125) {
+    candidates.push([0, state.cpuTemp]);
+  }
+  if (typeof state.gpuTemp === 'number' && state.gpuTemp >= 1 && state.gpuTemp <= 125) {
+    candidates.push([1, state.gpuTemp]);
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : b[0] - a[0]));
+  return candidates[0];
 }
 
 function computeThermalRpm(temp, sensorIndex) {
@@ -351,8 +500,60 @@ function computeThermalRpm(temp, sensorIndex) {
   return clampRpm(raw, cap);
 }
 
+/** Verified temperature-linked light bands mirrored from `plugins/flydigi-cooler/src/lib.rs`. */
+function computeTemperatureLightLevel() {
+  if (state.rgbEnabled !== true) return null;
+  if (!state.smart) return 0;
+  const hot = hottestSensor();
+  if (!hot) return null;
+  const [sensor, degrees] = hot;
+  const [high, upper] = sensor === 1 ? [80, 76] : [90, 85];
+  if (degrees >= high) return 4;
+  if (degrees >= upper) return 3;
+  if (degrees >= 60) return 2;
+  return 1;
+}
+
+async function writeSmartLightLevel(level) {
+  assertWritable();
+  const lv = Math.trunc(Number(level));
+  if (!Number.isInteger(lv) || lv < 0 || lv > 4) {
+    throw new Error('温度联动灯效档位无效。');
+  }
+  const rgbOn = await queryRgbStatus();
+  if (!rgbOn) {
+    throw new Error('请先开启 RGB 氛围灯。');
+  }
+  if (lv !== 0 && !state.smart) {
+    throw new Error('仅智能温控模式下可开启温度联动灯效。');
+  }
+  await sendAndExpectAck(0x44, [lv], '温度联动灯效');
+  state.smartLightLevel = lv;
+}
+
+async function applyTemperatureLightTick() {
+  if (
+    disposed ||
+    !bleConn ||
+    !state.connected ||
+    state.variant !== '标准版' ||
+    !state.tempLightEnabled ||
+    state.rgbEnabled !== true
+  ) {
+    return;
+  }
+  const level = computeTemperatureLightLevel();
+  if (level === null || level === state.smartLightLevel) return;
+  try {
+    await writeSmartLightLevel(level);
+  } catch {
+    // Background tick fails silently and preserves confirmed level.
+  }
+}
+
 async function applyThermalAutoTick() {
   if (
+    disposed ||
     !bleConn ||
     !state.connected ||
     state.variant !== '标准版' ||
@@ -363,16 +564,9 @@ async function applyThermalAutoTick() {
   ) {
     return;
   }
-  const candidates = [];
-  if (typeof state.cpuTemp === 'number' && state.cpuTemp >= 1 && state.cpuTemp <= 125) {
-    candidates.push([0, state.cpuTemp]);
-  }
-  if (typeof state.gpuTemp === 'number' && state.gpuTemp >= 1 && state.gpuTemp <= 125) {
-    candidates.push([1, state.gpuTemp]);
-  }
-  if (candidates.length === 0) return;
-  candidates.sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : b[0] - a[0]));
-  const [sensorIndex, temp] = candidates[0];
+  const hot = hottestSensor();
+  if (!hot) return;
+  const [sensorIndex, temp] = hot;
   const target = computeThermalRpm(temp, sensorIndex);
   if (target === null) return;
   const current = state.targetRpm;
@@ -382,11 +576,16 @@ async function applyThermalAutoTick() {
     const hold = computeThermalRpm(temp + 2, sensorIndex);
     if (hold !== null && hold >= current) return;
   }
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x21, [target & 0xff, (target >> 8) & 0xff]));
+  try {
+    await sendAndExpectAck(0x21, [target & 0xff, (target >> 8) & 0xff], '温控调速');
+    scheduleSpeedConvergencePoll(true);
+  } catch {
+    // Background thermal tick failure never corrupts confirmed state.
+  }
 }
 
 async function sampleTelemetry() {
-  if (!hostCtx || !hostCtx.capabilities.has('telemetry')) return;
+  if (disposed || !hostCtx || !hostCtx.capabilities.has('telemetry')) return;
   try {
     const samples = await hostCtx.telemetry.read(['cpuTemperature', 'gpuTemperature']);
     let updated = false;
@@ -401,23 +600,43 @@ async function sampleTelemetry() {
     if (updated && state.connected && state.actualRpm !== null) {
       publishCurrentState('connected');
       await applyThermalAutoTick();
+      await applyTemperatureLightTick();
     }
   } catch (err) {
     hostCtx.log.warn('Telemetry sample skipped', { error: String(err) });
   }
 }
 
+async function exitSmartModeIfActive() {
+  if (!state.smart) return;
+  const reply = await sendAndAwaitReply(0x24, []);
+  if (!reply || reply.length === 0 || reply[0] === 3) {
+    throw new Error('退出智能温控模式失败。');
+  }
+  state.smart = false;
+  publishCurrentState('connected');
+}
+
+async function enterSmartModeIfInactive() {
+  if (state.smart) return;
+  const reply = await sendAndAwaitReply(0x23, []);
+  if (!reply || reply.length === 0 || (reply[0] !== 1 && reply[0] !== 3)) {
+    throw new Error('进入智能温控模式失败。');
+  }
+  state.smart = true;
+  publishCurrentState('connected');
+}
+
 async function writeManualGear(gear) {
   assertWritable();
   const maxGear = maxGearForCap(state.supplyCap);
   const clamped = Math.max(1, Math.min(maxGear, Math.trunc(gear)));
-  if (state.smart) {
-    await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x24, []));
-  }
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x08, [clamped]));
+  await exitSmartModeIfActive();
+  await sendAndExpectAck(0x08, [clamped], '切换档位');
   if (hostCtx) {
     await hostCtx.storage.set('lastGear', clamped);
   }
+  scheduleSpeedConvergencePoll(true);
 }
 
 async function writeGearPresetSpeed(rpm) {
@@ -428,23 +647,21 @@ async function writeGearPresetSpeed(rpm) {
   if (cap === null || target > cap || !presets.includes(target)) {
     throw new Error('所选预设转速超出当前档位或供电上限。');
   }
-  if (state.smart) {
-    await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x24, []));
-  }
-  await bleConn.write(
-    SERVICE_UUID,
-    CHAR_WRITE,
-    buildFrame(0x26, [state.gear - 1, target & 0xff, (target >> 8) & 0xff])
+  await exitSmartModeIfActive();
+  await sendAndExpectAck(
+    0x26,
+    [state.gear - 1, target & 0xff, (target >> 8) & 0xff],
+    '设置档位预设转速'
   );
+  scheduleSpeedConvergencePoll(true);
 }
 
 async function writeCoolingMode(mode) {
   assertWritable();
   if (mode === 'manual') {
-    if (state.smart) {
-      await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x24, []));
-      state.smart = false;
-      publishCurrentState('connected');
+    await exitSmartModeIfActive();
+    if (state.tempLightEnabled && state.rgbEnabled === true) {
+      await applyTemperatureLightTick();
     }
     return;
   }
@@ -452,10 +669,9 @@ async function writeCoolingMode(mode) {
     if (!state.running || !(state.actualRpm > 0) || state.supplyCap === null) {
       throw new Error('风扇运行中且已识别供电上限时才可开启智能温控。');
     }
-    if (!state.smart) {
-      await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x23, []));
-      state.smart = true;
-      publishCurrentState('connected');
+    await enterSmartModeIfInactive();
+    if (state.tempLightEnabled && state.rgbEnabled === true) {
+      await applyTemperatureLightTick();
     }
   }
 }
@@ -466,26 +682,23 @@ async function writeSmartTargetRpm(rawRpm) {
     throw new Error('风扇运行中且已识别供电上限时才可设置目标转速。');
   }
   const rpm = clampRpm(rawRpm, state.supplyCap);
-  if (!state.smart) {
-    await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x23, []));
-    state.smart = true;
-  }
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x21, [rpm & 0xff, (rpm >> 8) & 0xff]));
-  state.targetRpm = rpm;
-  publishCurrentState('connected');
+  await enterSmartModeIfInactive();
+  await sendAndExpectAck(0x21, [rpm & 0xff, (rpm >> 8) & 0xff], '设置目标转速');
+  scheduleSpeedConvergencePoll(true);
 }
 
 async function writeRgbEnabled(enabled) {
   assertWritable();
   const next = Boolean(enabled);
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x46, [next ? 1 : 0]));
-  state.rgbEnabled = next;
-  publishCurrentState('connected');
+  // A 0x46 reply byte of 0 can indicate light off; follow up with 0x45 to confirm hardware state.
+  await sendAndAwaitReply(0x46, [next ? 1 : 0]);
+  await queryRgbStatus();
 }
 
 async function applyRgbLighting() {
   assertWritable();
-  if (state.rgbEnabled === false) {
+  const rgbOn = await queryRgbStatus();
+  if (!rgbOn) {
     throw new Error('请先开启 RGB 氛围灯开关。');
   }
   const payload306 = encodeRgb306({
@@ -494,16 +707,16 @@ async function applyRgbLighting() {
     speed: state.rgbSpeed,
     color: state.rgbColor,
   });
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x41, []));
+  await sendAndExpectAck(0x41, [], '准备 RGB 灯效');
   for (let chunkIndex = 0; chunkIndex < 31; chunkIndex++) {
     const start = chunkIndex * 10;
     const chunk = new Uint8Array(11);
     chunk[0] = chunkIndex;
     const slice = payload306.subarray(start, Math.min(start + 10, payload306.length));
     chunk.set(slice, 1);
-    await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x47, chunk));
+    await sendAndExpectAck(0x47, chunk, `传输 RGB 分片 ${chunkIndex + 1}/31`);
   }
-  await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x43, []));
+  await sendAndExpectAck(0x43, [], '完成 RGB 灯效应用');
 }
 
 function activeCurvePoints() {
@@ -655,8 +868,8 @@ function buildDetailBlocks() {
       blockId: 'bs2-thermal-curve',
       title: '8 点温控曲线',
       points: activeCurvePoints(),
-      xLabel: '温度 (°C)',
-      yLabel: '转速 (rpm)',
+      xLabel: '°C',
+      yLabel: 'rpm',
       xMin: 30,
       xMax: 100,
       yMin: 1300,
@@ -676,6 +889,13 @@ function buildDetailBlocks() {
           checked: state.rgbEnabled === true,
           disabled: !writable,
           action: 'setRgbEnabled',
+        },
+        {
+          id: 'temp-light',
+          label: '温度联动灯效',
+          checked: state.tempLightEnabled,
+          disabled: !writable || state.rgbEnabled !== true,
+          action: 'setTempLightEnabled',
         },
       ],
     },
@@ -735,7 +955,7 @@ function buildDetailBlocks() {
       primary: {
         label: '应用灯效',
         action: 'applyRgb',
-        disabled: !writable || state.rgbEnabled === false,
+        disabled: !writable || state.rgbEnabled !== true,
       },
     },
     {
@@ -783,6 +1003,12 @@ function buildDetailBlocks() {
 export default {
   async setup(ctx) {
     hostCtx = ctx;
+    disposed = false;
+    commandChain = Promise.resolve();
+    pendingWaiter = null;
+    clearConvergenceTimer();
+    speedPollInFlight = false;
+    lastSpeedPollMs = -Infinity;
     state = createInitialState();
 
     // Restore persisted curve & RGB settings (safe defaults on cold start).
@@ -791,6 +1017,8 @@ export default {
       if (savedMode === 0 || savedMode === 1 || savedMode === 2) state.thermalMode = savedMode;
       const savedCurve = await ctx.storage.get('thermalCurve');
       if (savedCurve) state.thermalCurve = normalizeCustomCurve(savedCurve);
+      const savedTempLight = await ctx.storage.get('tempLightEnabled');
+      if (typeof savedTempLight === 'boolean') state.tempLightEnabled = savedTempLight;
       const savedEffect = await ctx.storage.get('rgbEffect');
       if (Number.isInteger(savedEffect) && savedEffect >= 0 && savedEffect <= 4) {
         state.rgbEffect = savedEffect;
@@ -971,6 +1199,7 @@ export default {
           unit: ' rpm',
           min: 1300,
           max: 4000,
+          maxProp: 'supplyCap',
           step: 50,
         },
       },
@@ -990,13 +1219,11 @@ export default {
 
     bleConn = await ctx.ble.connect(target.id);
     notifyHandle = await bleConn.onNotify(SERVICE_UUID, CHAR_NOTIFY, handleNotifyFrame);
-    await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x09, []));
-
-    telemetryTimer = ctx.scheduler.setInterval(() => {
-      void sampleTelemetry();
-    }, 5000);
 
     ctx.onDispose(() => {
+      disposed = true;
+      clearConvergenceTimer();
+      cancelPendingWaiter('插件已停止，取消等待设备应答。');
       if (telemetryTimer) {
         telemetryTimer.dispose();
         telemetryTimer = null;
@@ -1011,6 +1238,20 @@ export default {
         void conn.close().catch(() => {});
       }
     });
+
+    // Startup hardware identity & RGB state handshake (0x09 -> 0x45)
+    try {
+      await sendAndAwaitReply(0x09, []);
+      if (state.variant === '标准版') {
+        await queryRgbStatus();
+      }
+    } catch (err) {
+      ctx.log.warn('Startup handshake incomplete', { error: String(err) });
+    }
+
+    telemetryTimer = ctx.scheduler.setInterval(() => {
+      void sampleTelemetry();
+    }, 5000);
   },
 
   renderDetail(deviceId) {
@@ -1097,6 +1338,30 @@ export default {
       await writeRgbEnabled(Boolean(value));
       return;
     }
+    if (action === 'setTempLightEnabled') {
+      assertWritable();
+      const next = Boolean(value);
+      if (next) {
+        const level = computeTemperatureLightLevel();
+        if (level === null) {
+          throw new Error('请先开启 RGB 氛围灯并等待温度读数。');
+        }
+        await writeSmartLightLevel(level);
+        state.tempLightEnabled = true;
+        if (hostCtx) await hostCtx.storage.set('tempLightEnabled', true);
+      } else {
+        if (state.rgbEnabled === true) {
+          await writeSmartLightLevel(0);
+        }
+        state.tempLightEnabled = false;
+        if (hostCtx) await hostCtx.storage.set('tempLightEnabled', false);
+      }
+      return;
+    }
+    if (action === 'setSmartLightLevel') {
+      await writeSmartLightLevel(Number(value));
+      return;
+    }
     if (action === 'setRgbEffect') {
       const eff = Number(value);
       if (Number.isInteger(eff) && eff >= 0 && eff <= 4) {
@@ -1133,7 +1398,7 @@ export default {
     if (action === 'setAutoStart') {
       assertWritable();
       const on = Boolean(value);
-      await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x0c, [on ? 1 : 2]));
+      await sendAndExpectAck(0x0c, [on ? 1 : 2], '通电自启');
       state.autoStart = on;
       publishCurrentState('connected');
       return;
@@ -1141,7 +1406,7 @@ export default {
     if (action === 'setGearLight') {
       assertWritable();
       const on = Boolean(value);
-      await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x48, [on ? 1 : 0]));
+      await sendAndExpectAck(0x48, [on ? 1 : 0], '档位指示灯');
       state.gearLight = on;
       publishCurrentState('connected');
       return;
@@ -1150,7 +1415,7 @@ export default {
       assertWritable();
       const mode = Number(value);
       if (mode === 0 || mode === 1 || mode === 2) {
-        await bleConn.write(SERVICE_UUID, CHAR_WRITE, buildFrame(0x0d, [mode]));
+        await sendAndExpectAck(0x0d, [mode], '智能启停');
         state.smartStopMode = mode;
         publishCurrentState('connected');
       }

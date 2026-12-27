@@ -21,7 +21,7 @@
       {
         "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
         "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
-        "payloadHex": "5aa5ef09620000600960092c",
+        "payloadHex": "5aa5ef09420000600960090c",
         "delayMs": 0
       }
     ],
@@ -42,6 +42,19 @@
       {
         "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
         "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+        "matchPrefixHex": "5aa5450247",
+        "emitNotifications": [
+          {
+            "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+            "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+            "payloadHex": "5aa545030149",
+            "delayMs": 0
+          }
+        ]
+      },
+      {
+        "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+        "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
         "matchPrefixHex": "5aa50803030e",
         "emitNotifications": [
           {
@@ -53,8 +66,8 @@
           {
             "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
             "characteristicUuid": "0000fff1-0000-1000-8000-00805f9b34fb",
-            "payloadHex": "5aa5ef096400006009b80b88",
-            "delayMs": 5
+            "payloadHex": "5aa5ef094400006009b80b68",
+            "delayMs": 0
           }
         ]
       },
@@ -87,7 +100,8 @@
     "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
     "subtitle": "已连接 | 标准 | 2400 rpm",
     "connection": "connected",
-    "active": true
+    "active": true,
+    "largeMax": 3300
   },
   "actions": [
     {
@@ -98,7 +112,8 @@
         "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
         "subtitle": "已连接 | 超频 | 3000 rpm",
         "connection": "connected",
-        "active": true
+        "active": true,
+        "largeMax": 3300
       }
     }
   ],
@@ -107,6 +122,11 @@
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa509020b"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa5450247"
     },
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",

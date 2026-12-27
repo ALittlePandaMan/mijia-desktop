@@ -409,6 +409,10 @@ pub struct CardLargePresentationBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_prop: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_prop: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading_props: Option<Vec<String>>,

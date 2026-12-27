@@ -267,8 +267,25 @@ export interface CardLargePresentationBinding {
   unit?: string;
   min?: number;
   max?: number;
+  minProp?: string;
+  maxProp?: string;
   step?: number;
   readingProps?: string[];
+}
+
+export interface PluginLargeReadingItem {
+  id: string;
+  label: string;
+  text: string;
+}
+
+export interface PluginLargeCardState {
+  value?: Json;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  readings?: PluginLargeReadingItem[];
 }
 
 export interface CardTemplateBinding {
@@ -317,6 +334,7 @@ export interface PluginCardSnapshot {
   active: boolean;
   shortcut?: CardShortcutBinding;
   largePresentation?: CardLargePresentationBinding;
+  largeState?: PluginLargeCardState;
   reloadEpoch?: number;
   revision: number;
 }
@@ -330,6 +348,7 @@ export interface PluginCardPatch {
   active?: boolean;
   shortcut?: CardShortcutBinding | null;
   largePresentation?: CardLargePresentationBinding | null;
+  largeState?: PluginLargeCardState | null;
   reloadEpoch?: number;
 }
 
@@ -850,12 +869,14 @@ export interface StorageApi {
 export interface FileHandle {
   readonly handleId: string;
   readonly name: string;
-  readonly sizeBytes: number;
+  readonly size: number;
+  readonly mime: string;
 }
 
 export interface FilesApi {
   readChunk(handleId: string, offset: number, length: number): Promise<Uint8Array>;
-  release(handleId: string): Promise<void>;
+  close(handleId: string): Promise<void>;
+  release?(handleId: string): Promise<void>;
 }
 
 export interface MijiaApi {
