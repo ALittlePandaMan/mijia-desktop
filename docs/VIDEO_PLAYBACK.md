@@ -1,6 +1,6 @@
 # 视频播放与兼容解码
 
-Windows x64 客户端优先使用现有 WebView2 播放路径。系统解码不可用时，随包的 FFmpeg 兼容组件消费同一授权会话的媒体数据，不额外连接摄像头。实时画面、双镜头、监控墙、SD 回放和云端录像共用播放状态与生命周期。
+客户端优先使用系统 WebView 播放路径。系统解码不可用时，随包的 FFmpeg 兼容组件消费同一授权会话的媒体数据，不额外连接摄像头（Windows 使用 WebView2 共享缓冲，macOS 与 Linux 实验版通过 Tauri 二进制通道传输解码帧）。实时画面、双镜头、监控墙、SD 回放和云端录像共用播放状态与生命周期。
 
 ### 摄像机连接路径
 
@@ -63,7 +63,7 @@ SD 回看的原生预览队列达到上限后，先送完已经入队的画面�
 
 监控墙隐藏时，原生会话保持连接，并使用摄像头提供的最低画质。返回前台后，从新关键帧恢复画面，并切回每路原来的画质。正在录像、收听、对讲或回看的会话延后降档。
 
-构建输入见 `native/media-decoder.json`，固定 FFmpeg 9.0.2 官方源码哈希。CI 在 Ubuntu 24.04 使用 MinGW-w64 Win32 工具链与系统 NASM 交叉编译 Windows x64 组件；Windows 打包前重新验证哈希、架构与能否正常启动。Windows 本地可用 `scripts/build-media-decoder.ps1`，需要 Git Bash、MinGW-w64 GCC 和 mingw32-make，使用清单中的 NASM 归档。生成目录为 `src-tauri/media-decoder/`，安装包和便携包使用相同的文件清单。
+构建输入见 `native/media-decoder.json`，固定 FFmpeg 9.0.2 官方源码哈希。CI 在 Ubuntu 24.04 使用 MinGW-w64 Win32 工具链与系统 NASM 交叉编译 Windows x64 组件、使用 LLVM-MinGW 交叉编译 Windows ARM64 组件，并在 Ubuntu 22.04（x64/ARM64）与 macOS 15（Intel/Apple Silicon）原生编译 Linux 和 macOS 对应组件；各平台打包前重新验证哈希、架构与能否正常启动。Windows 本地可用 `scripts/build-media-decoder.ps1`，Linux/macOS 本地可用 `scripts/build-media-decoder-unix.sh`。生成目录为 `src-tauri/media-decoder/`，同平台安装包和便携包使用相同的文件清单。
 
 FFmpeg 动态库使用 LGPL-2.1-or-later，不启用 GPL、nonfree 或网络协议。对应源码、许可、构建命令和组件哈希随软件的 `media-decoder/` 目录提供；本项目没有修改 FFmpeg 源码。组件来源：[FFmpeg](https://ffmpeg.org/)，[许可](https://ffmpeg.org/legal.html)。
 

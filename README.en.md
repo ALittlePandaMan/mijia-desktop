@@ -33,7 +33,7 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 - **Linux (experimental)** provides x64 and ARM64 DEB and RPM packages. Install WebKitGTK 4.1 and enable Secret Service.
 - **macOS 12+ (experimental)** offers Intel and Apple Silicon DMG and app archives. The app uses an ad-hoc signature and is not notarized. Verify the source and SHA-256 before opening. If blocked, try opening once, then choose **System Settings → Privacy & Security → Open Anyway**.
 
-Official Linux DEB/RPM packages and macOS `.app` builds support signed in-app update checks and updates (Linux requires administrator authorization; because macOS uses ad-hoc signing without notarization, updating may prompt for Keychain access or require signing in again). Linux and macOS omit desktop widgets, native Windows device notifications and the built-in FFmpeg software decoder. Some H.265 and nonstandard camera streams may not play. Choose a file listed on the latest release page.
+Official Linux DEB/RPM packages and macOS `.app` builds support signed in-app update checks and updates (Linux requires administrator authorization; because macOS uses ad-hoc signing without notarization, updating may prompt for Keychain access or require signing in again), and include experimental desktop widgets, in-app system notifications while running or minimized to the tray, fullscreen monitor keep-awake and the bundled FFmpeg software decoder. The Windows hardware broker, telemetry service and post-exit background notification daemon remain Windows-only, and Linux desktop widget layering varies by desktop environment (GNOME Wayland restricts client window positioning). Choose a file listed on the latest release page.
 
 After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
@@ -42,7 +42,7 @@ On restricted networks, open **Settings → Network (设置 → 网络)** to con
 ## Features
 
 - **Device control.** Browse homes and rooms, check readings and control supported devices from their cards. Drag cards to reorder them. Models with extra shortcuts or readings can use a larger card.
-- **Desktop widgets.** Pin device cards to the Windows desktop and configure the grid, spacing and layout separately for each monitor. [Desktop widgets guide](docs/DESKTOP_WIDGETS.md)
+- **Desktop widgets.** Pin device cards to the desktop (full support on Windows, experimental support on macOS and Linux) and configure the grid, spacing and layout separately for each monitor. [Desktop widgets guide](docs/DESKTOP_WIDGETS.md)
 - **Multi-camera monitoring.** View cameras from one or more homes together in full screen. Supported models also offer playback, two-way audio, snapshots and recording. If playback fails, open **Diagnostics (脱敏诊断)** and select **Copy JSON (复制 JSON)**. [Video playback and compatibility](docs/VIDEO_PLAYBACK.md)
 - **MCP integration.** Ask a compatible AI assistant to control devices, read sensors or run scenes. Xiaomi Home's cloud service matches devices and processes commands. [MCP setup](docs/MCP.md)
 - **Plugin store.** Find, install and manage independent plugins.
