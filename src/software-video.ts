@@ -3,6 +3,7 @@ import {listen,type UnlistenFn} from '@tauri-apps/api/event';
 import {attachSurface,detachSurface,mediaContext,mediaIsInset,mediaLayout,type SoftwareSurface} from './media-surface';
 import {REPLAY_FORWARD_BYTES} from './camera-replay-buffer';
 import type {WorkerProgress} from './camera-playback-trace';
+import {windowsClient} from './platform';
 
 interface Frame{kind:number;width:number;height:number;sourceWidth:number;sourceHeight:number;pts:number;duration:number;bytes:number;rate:number;droppedFrames?:number}
 interface SharedEvent extends Event{additionalData:{kind:string;id:string;sequence:number;frame:Frame};getBuffer():ArrayBuffer}
@@ -21,7 +22,12 @@ export function decodeFramePacket(packet:ArrayBuffer):{frame:Frame;sequence:numb
  return {frame:{kind,width,height,sourceWidth,sourceHeight,pts,duration,bytes,rate,droppedFrames},sequence,payload:packet.slice(CHANNEL_PACKET_HEADER)};
 }
 function hasTauriChannel():boolean{
- return typeof (window as unknown as {__TAURI_INTERNALS__?:{transformCallback?:unknown}}).__TAURI_INTERNALS__?.transformCallback==='function';
+ return !windowsClient&&typeof (window as unknown as {__TAURI_INTERNALS__?:{transformCallback?:unknown}}).__TAURI_INTERNALS__?.transformCallback==='function';
+}
+function releaseUnusedChannel(channel:Channel<ArrayBuffer>|undefined):void{
+ if(!channel)return;
+ const internals=(window as unknown as {__TAURI_INTERNALS__?:{unregisterCallback?:(id:number)=>void}}).__TAURI_INTERNALS__;
+ internals?.unregisterCallback?.(channel.id);
 }
 const active=new Map<string,CompatVideo>();
 function bridge():Bridge|undefined{return (window as unknown as {chrome?:{webview?:Bridge}}).chrome?.webview;}
@@ -178,13 +184,6 @@ export class CompatVideo implements SoftwareSurface{
   opening.add(isInset);
   let admitted=false,waiting=false,surface:CompatVideo|undefined;
   const showWaiting=()=>{if(!waiting){waiting=true;options.capacity?.(true);}};
-  const channel=useChannel?new Channel<ArrayBuffer>(packet=>{
-   const target=active.get(id);
-   if(!target)return;
-   const decoded=decodeFramePacket(packet);
-   if(decoded)target.frame(decoded.frame,decoded.payload,decoded.sequence);
-   else target.fail('decodeProtocol');
-  }):undefined;
   try{
    detachSurface(video);
    await subscribe();
@@ -198,11 +197,19 @@ export class CompatVideo implements SoftwareSurface{
      continue;
     }
     size=options.preserveSource?undefined:viewportSize(video,options.format,true);
+    const channel=useChannel?new Channel<ArrayBuffer>(packet=>{
+     const target=active.get(id);
+     if(!target)return;
+     const decoded=decodeFramePacket(packet);
+     if(decoded)target.frame(decoded.frame,decoded.payload,decoded.sequence);
+     else target.fail('decodeProtocol');
+    }):undefined;
     try{
      await invoke('camera_decode_open',{id,context,format:options.format,size:options.size??0,offset:options.offset??0,preserveSource:options.preserveSource,replay:options.replay,...size,...(channel?{channel}:{})});
      admitted=true;options.progress?.('started');
      break;
     }catch(error){
+     releaseUnusedChannel(channel);
      if((error as {kind?:string}|null)?.kind!=='decodeCapacity')throw error;
      options.signal?.throwIfAborted();
      showWaiting();

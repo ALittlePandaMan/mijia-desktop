@@ -313,7 +313,7 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  #[cfg(windows)]
  let _=channel;
  #[cfg(not(windows))]
- let channel=channel.ok_or_else(||error("decodeProtocol"))?.channel_on::<_,tauri::ipc::InvokeResponseBody>(window.as_ref().clone());
+ let channel_id=channel.ok_or_else(||error("decodeProtocol"))?;
  if identity(window.app_handle(),window.label(),&context).await?!=(validated,preview_limit){return Err(AppError::stale());}
  let (directory,executable)=resolve_decoder_dir(window.app_handle())?;
  let worker_mode=if low_power{"mpegts-low-power"}else if preserve_source{"mpegts-source"}else if transport{"mpegts-dynamic"}else{"mp4"};
@@ -340,6 +340,8 @@ pub async fn camera_decode_open(window:tauri::WebviewWindow,id:String,context:Co
  if map.len()>=MAX_WORKERS||preview_at_capacity||mini_at_capacity{return Err(error("decodeCapacity"));}
  let mut child=command.spawn().map_err(|_|error("decodeMissing"))?;
  if let Err(e)=contain(&child){let _=child.kill();let _=child.wait();return Err(e);}
+ #[cfg(not(windows))]
+ let channel=channel_id.channel_on::<_,tauri::ipc::InvokeResponseBody>(window.as_ref().clone());
  let mut input=child.stdin.take().unwrap();let mut output=child.stdout.take().unwrap();let(tx,rx)=sync_channel::<Vec<u8>>(8);
  let viewport=admit_viewport(&map,&id,viewport);
  let l=Arc::new(Lease{app:window.app_handle().clone(),owner:window.label().into(),context,identity:validated,child:Mutex::new(child),input:Mutex::new(Some(tx)),viewport:Mutex::new((transport&&!preserve_source).then_some(viewport)),pressure:AtomicU64::new(0),remaining:AtomicU64::new(if transport{u64::MAX}else{size as u64}),posted:AtomicU64::new(0),ack:Mutex::new(0),ack_changed:Condvar::new(),stop:AtomicBool::new(false),#[cfg(not(windows))] channel});map.insert(id.clone(),l.clone());drop(map);

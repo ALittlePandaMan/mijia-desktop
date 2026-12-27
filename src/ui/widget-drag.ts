@@ -29,7 +29,11 @@ export class WidgetDrag{
    if(this.disposed||this.startedDrag||this.pointerId===null)return;
    clearTimeout(this.holdTimer);this.holdTimer=undefined;
    this.startedDrag=true;
-   void desktopWidgets.gesture(this.widgetId,'begin','move').catch(report);
+   this.suppressedUntil=Infinity;
+   void desktopWidgets.gesture(this.widgetId,'begin','move').catch(error=>{
+    if(this.suppressedUntil===Infinity)this.suppressedUntil=0;
+    report(error);
+   });
   };
   card.addEventListener('pointerdown',event=>{
    if(event.button!==0||(event.target as Element).closest('.device-shortcut,.card-control,.widget-menu'))return;
@@ -42,18 +46,17 @@ export class WidgetDrag{
   });
   if(windowsClient)return;
   card.addEventListener('pointermove',event=>{
-   if(event.pointerId!==this.pointerId)return;
-   if(!this.startedDrag){
-    if(Math.hypot(event.clientX-this.startX,event.clientY-this.startY)>=6)beginDrag();
-   }else{
-    void desktopWidgets.gesture(this.widgetId,'move','move').catch(()=>{});
-   }
+   if(event.pointerId!==this.pointerId||this.startedDrag)return;
+   if(Math.hypot(event.clientX-this.startX,event.clientY-this.startY)>=6)beginDrag();
   });
   const endPointer=(commit:boolean)=>(event:PointerEvent)=>{
    if(event.pointerId!==this.pointerId)return;
    const dragging=this.startedDrag;
    clearPointer();
-   if(dragging)void desktopWidgets.gesture(this.widgetId,commit?'end':'cancel','move').catch(()=>{});
+   if(dragging){
+    this.suppressedUntil=performance.now()+200;
+    void desktopWidgets.gesture(this.widgetId,commit?'end':'cancel','move').catch(()=>{});
+   }
   };
   card.addEventListener('pointerup',endPointer(true));
   card.addEventListener('pointercancel',endPointer(false));

@@ -87,17 +87,27 @@ elif [[ "$MIJIA_MEDIA_OS" == macos ]]; then
   chmod 0644 "$dest/$lib"
  done
  chmod 0755 "$dest/mijia-media-decoder"
+ relocate_macos_binary() {
+  local target="$1"
+  while IFS= read -r ref; do
+   [[ -z "$ref" ]] && continue
+   local base="${ref##*/}"
+   for dep in "${libs[@]}"; do
+    local stem="${dep%%.*}"
+    if [[ "$base" == "$dep" || "$base" == "$stem".*.dylib ]]; then
+     install_name_tool -change "$ref" "@loader_path/$dep" "$target"
+     break
+    fi
+   done
+  done < <(otool -L "$target" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/|@loader_path/)' || true)
+ }
  for lib in "${libs[@]}"; do
   install_name_tool -id "@loader_path/$lib" "$dest/$lib"
-  for dep in "${libs[@]}"; do
-   install_name_tool -change "$prefix/lib/$dep" "@loader_path/$dep" "$dest/$lib"
-  done
+  relocate_macos_binary "$dest/$lib"
  done
- for dep in "${libs[@]}"; do
-  install_name_tool -change "$prefix/lib/$dep" "@loader_path/$dep" "$dest/mijia-media-decoder"
- done
+ relocate_macos_binary "$dest/mijia-media-decoder"
  for binary in "$dest"/lib*.dylib "$dest/mijia-media-decoder"; do
-  if otool -L "$binary" | tail -n +2 | grep -E "($prefix|/opt/homebrew|/usr/local)"; then
+  if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/|@loader_path/)'; then
    echo "Unexpected non-relocated dylib reference in $binary" >&2
    exit 1
   fi

@@ -697,6 +697,13 @@ pub fn gesture_preview(g: &Gesture) -> Option<PixelRect> {
 
 fn gesture_point(g: &Gesture) -> Option<(f64, f64)> {
     if let Some(session) = &g.session {
+        if session.0.down.load(Ordering::Acquire) {
+            if let Some(pos) = app_handle().and_then(|app| app.cursor_position().ok()) {
+                let point = (pos.x, pos.y);
+                *session.0.point.lock().unwrap() = point;
+                return Some(point);
+            }
+        }
         return Some(session.point());
     }
     app_handle()?
