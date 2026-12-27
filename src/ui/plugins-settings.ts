@@ -9,6 +9,7 @@ import {mountModal} from '../ui-kit/overlays/modal';
 import {dropdownSelect} from './dropdown';
 import {settingsContentIcon,settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import {settingsNavigationIcon} from './settings-navigation-icons';
+import {pluginV3SettingsSection} from './plugin-v3-host';
 import './plugins-settings.css';
 
 function command(label:string,key:string,run:()=>void,disabled=false,primary=false){
@@ -263,7 +264,9 @@ function listView(controller:PluginsController){
  }
  search.addEventListener('input',()=>{controller.search[tab]=search.value;filter();});
  filter();
- return [element('div','plugin-toolbar',tabs,searchBox),content];
+ return tab==='installed'
+  ?[element('div','plugin-toolbar',tabs,searchBox),content,pluginV3SettingsSection()]
+  :[element('div','plugin-toolbar',tabs,searchBox),content];
 }
 
 function focusAfterRender(page:HTMLElement,controller:PluginsController,key:string,group?:HTMLElement){

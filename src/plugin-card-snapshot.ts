@@ -75,6 +75,21 @@ export interface CardTemplateBinding {
   largePresentation?: CardLargePresentationBinding;
 }
 
+export interface PluginLargeReadingItem {
+  id: string;
+  label: string;
+  text: string;
+}
+
+export interface PluginLargeCardState {
+  value?: unknown;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  readings?: PluginLargeReadingItem[];
+}
+
 export interface PluginCardSnapshot {
   cardId: string;
   pluginId: string;
@@ -87,6 +102,7 @@ export interface PluginCardSnapshot {
   active: boolean;
   shortcut?: CardShortcutBinding;
   largePresentation?: CardLargePresentationBinding;
+  largeState?: PluginLargeCardState;
   reloadEpoch?: number;
   revision: number;
 }
@@ -100,6 +116,7 @@ export interface PluginCardPatch {
   active?: boolean;
   shortcut?: CardShortcutBinding | null;
   largePresentation?: CardLargePresentationBinding | null;
+  largeState?: PluginLargeCardState | null;
   reloadEpoch?: number;
 }
 
@@ -239,6 +256,10 @@ export function applyCardDelta(
       if (op.patch.largePresentation !== undefined) {
         if (op.patch.largePresentation === null) delete updated.largePresentation;
         else updated.largePresentation = op.patch.largePresentation;
+      }
+      if (op.patch.largeState !== undefined) {
+        if (op.patch.largeState === null) delete updated.largeState;
+        else updated.largeState = op.patch.largeState;
       }
       if (op.patch.reloadEpoch !== undefined) {
         updated.reloadEpoch = op.patch.reloadEpoch;

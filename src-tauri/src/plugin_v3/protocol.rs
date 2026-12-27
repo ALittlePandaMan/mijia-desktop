@@ -486,6 +486,31 @@ pub struct PublishStatePayload {
     pub card_override: Option<CardRenderOverride>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginLargeReadingItem {
+    pub id: String,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginLargeCardState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readings: Option<Vec<PluginLargeReadingItem>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCardSnapshot {
@@ -503,6 +528,8 @@ pub struct PluginCardSnapshot {
     pub shortcut: Option<CardShortcutBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large_presentation: Option<CardLargePresentationBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_state: Option<PluginLargeCardState>,
     #[serde(default)]
     pub reload_epoch: u64,
     pub revision: u64,
@@ -526,6 +553,8 @@ pub struct PluginCardPatch {
     pub shortcut: Option<Option<CardShortcutBinding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub large_presentation: Option<Option<CardLargePresentationBinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_state: Option<Option<PluginLargeCardState>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reload_epoch: Option<u64>,
 }

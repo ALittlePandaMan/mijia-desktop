@@ -36,7 +36,7 @@ import {PropertyOperations} from './property-operations';
 import {CardControlSession} from './card-control-session';
 import {SwitchGroupSession} from './switch-group-session';
 import type {UiSubmission,UiReadbackFailure} from './ui-control-events';
-import {updateCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate} from './ui/card-controls';
+import {updateCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate,pluginLargeCardPresentation} from './ui/card-controls';
 import type {HomeCardIntent} from './types';
 
 const root=document.querySelector<HTMLElement>('#app')!,hostLabel=getCurrentWindow().label;
@@ -349,7 +349,16 @@ class LiveCard {
      sc.classList.toggle('active',pluginCard.active&&online);
     }
    }
-   this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
+   this.card.dataset.cardSize=size;
+   const online=pluginCard.connection==='connected';
+   const largePres=size==='large'?pluginLargeCardPresentation(pluginCard):undefined;
+   updateCardControls(this.card,largePres,(id,value)=>{
+    const cur=this.view?.pluginCard;
+    if(this.interactive&&!this.gesturing&&!menu&&cur?.connection==='connected'){
+     void desktopWidgets.pluginCardControl(this.id,id,value).catch(report);
+    }
+   },this.interactive&&!this.gesturing&&online);
+   this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
    return;
   }
   const peripheral=this.view?.peripheral;

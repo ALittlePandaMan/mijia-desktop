@@ -1,0 +1,508 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { blocks } from '../../packages/plugin-sdk/blocks';
+import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
+import { PluginBlockTreeController } from './plugin-blocks';
+
+class MiniNode extends EventTarget {
+  readonly tagName: string;
+  readonly namespaceURI = 'http://www.w3.org/1999/xhtml';
+  readonly attributes = new Map<string, string>();
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, unknown> = {
+    setProperty(k: string, v: string) {
+      (this as Record<string, unknown>)[k] = v;
+    },
+  };
+  readonly children: MiniNode[] = [];
+  readonly childNodes: MiniNode[] = [];
+  parentElement: MiniNode | null = null;
+  parentNode: MiniNode | null = null;
+  className = '';
+  type = '';
+  value = '';
+  checked = false;
+  disabled = false;
+  hidden = false;
+  tabIndex = 0;
+  placeholder = '';
+  min = '';
+  max = '';
+  step = '';
+  src = '';
+  alt = '';
+  decoding = '';
+  loading = '';
+  width = 0;
+  height = 0;
+  isConnected = true;
+  private _text = '';
+
+  readonly classList = {
+    add: (...names: string[]) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      for (const n of names) set.add(n);
+      this.className = [...set].join(' ');
+    },
+    remove: (...names: string[]) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      for (const n of names) set.delete(n);
+      this.className = [...set].join(' ');
+    },
+    toggle: (name: string, force?: boolean) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      const has = set.has(name);
+      const next = force ?? !has;
+      if (next) set.add(name);
+      else set.delete(name);
+      this.className = [...set].join(' ');
+      return next;
+    },
+    contains: (name: string) => this.className.split(/\s+/).includes(name),
+  };
+
+  constructor(tag: string) {
+    super();
+    this.tagName = tag.toUpperCase();
+  }
+
+  get valueAsNumber(): number {
+    return Number(this.value);
+  }
+
+  get firstChild(): MiniNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get lastElementChild(): MiniNode | null {
+    return this.children[this.children.length - 1] ?? null;
+  }
+
+  get textContent(): string {
+    if (this.childNodes.length === 0) return this._text;
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+
+  set textContent(val: string) {
+    this._text = String(val ?? '');
+    this.children.length = 0;
+    this.childNodes.length = 0;
+  }
+
+  private wrap(item: unknown): MiniNode | null {
+    if (item === null || item === undefined || item === false) return null;
+    if (item instanceof MiniNode) return item;
+    const txt = new MiniNode('#text');
+    txt._text = String(item);
+    return txt;
+  }
+
+  private detach(node: MiniNode): void {
+    if (node.parentNode) {
+      const p = node.parentNode;
+      const idx = p.childNodes.indexOf(node);
+      if (idx >= 0) p.childNodes.splice(idx, 1);
+      const eidx = p.children.indexOf(node);
+      if (eidx >= 0) p.children.splice(eidx, 1);
+    }
+    node.parentElement = this;
+    node.parentNode = this;
+  }
+
+  append(...items: unknown[]): void {
+    for (const raw of items) {
+      const node = this.wrap(raw);
+      if (!node) continue;
+      this.detach(node);
+      this.childNodes.push(node);
+      if (node.tagName !== '#TEXT') this.children.push(node);
+    }
+  }
+
+  prepend(...items: unknown[]): void {
+    const wrapped = items.map((i) => this.wrap(i)).filter((n): n is MiniNode => n !== null);
+    for (let i = wrapped.length - 1; i >= 0; i--) {
+      const node = wrapped[i];
+      this.detach(node);
+      this.childNodes.unshift(node);
+      if (node.tagName !== '#TEXT') this.children.unshift(node);
+    }
+  }
+
+  insertBefore(node: MiniNode, ref: MiniNode | null): MiniNode {
+    this.detach(node);
+    if (!ref) {
+      this.childNodes.push(node);
+      if (node.tagName !== '#TEXT') this.children.push(node);
+      return node;
+    }
+    const ci = this.childNodes.indexOf(ref);
+    if (ci >= 0) this.childNodes.splice(ci, 0, node);
+    else this.childNodes.push(node);
+    if (node.tagName !== '#TEXT') {
+      const ei = this.children.indexOf(ref);
+      if (ei >= 0) this.children.splice(ei, 0, node);
+      else this.children.push(node);
+    }
+    return node;
+  }
+
+  after(...items: unknown[]): void {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const nextIdx = parent.childNodes.indexOf(this) + 1;
+    const ref = parent.childNodes[nextIdx] ?? null;
+    for (const raw of items) {
+      const node = this.wrap(raw);
+      if (node) parent.insertBefore(node, ref);
+    }
+  }
+
+  replaceChildren(...items: unknown[]): void {
+    for (const c of this.childNodes) {
+      c.parentElement = null;
+      c.parentNode = null;
+    }
+    this.childNodes.length = 0;
+    this.children.length = 0;
+    this._text = '';
+    this.append(...items);
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const p = this.parentNode;
+    const ci = p.childNodes.indexOf(this);
+    if (ci >= 0) p.childNodes.splice(ci, 1);
+    const ei = p.children.indexOf(this);
+    if (ei >= 0) p.children.splice(ei, 1);
+    this.parentElement = null;
+    this.parentNode = null;
+  }
+
+  contains(other: unknown): boolean {
+    if (other === this) return true;
+    return this.childNodes.some((c) => c.contains(other));
+  }
+
+  isEqualNode(other: unknown): boolean {
+    return other === this;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  click(): void {
+    if (!this.disabled) this.dispatchEvent(new Event('click'));
+  }
+
+  getContext(): Record<string, unknown> {
+    return {
+      fillStyle: '',
+      fillRect: () => {},
+    };
+  }
+
+  private matchesSimple(sel: string): boolean {
+    const parts = sel.trim().split(/\s+/);
+    const tail = parts[parts.length - 1];
+    if (tail === '[title]') return this.attributes.has('title');
+    const blockMatch = tail.match(/^\[data-block-id="([^"]+)"\]$/);
+    if (blockMatch) return this.dataset.blockId === blockMatch[1];
+    if (tail.startsWith('.')) return this.classList.contains(tail.slice(1));
+    if (tail.includes('.')) {
+      const [tag, ...cls] = tail.split('.');
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      return cls.every((c) => this.classList.contains(c));
+    }
+    return this.tagName === tail.toUpperCase();
+  }
+
+  querySelectorAll(selector: string): MiniNode[] {
+    const out: MiniNode[] = [];
+    const tokens = selector.trim().split(/\s+/);
+    const walk = (node: MiniNode) => {
+      for (const child of node.children) {
+        if (tokens.length === 1) {
+          if (child.matchesSimple(tokens[0])) out.push(child);
+        } else {
+          // 2-token descendant selector `[data-block-id="x"] input`
+          if (child.matchesSimple(tokens[0])) {
+            out.push(...child.querySelectorAll(tokens.slice(1).join(' ')));
+          }
+        }
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector: string): MiniNode | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+function all22Blocks(): BlockNode[] {
+  return [
+    blocks.header({ blockId: 'hdr', title: '飞智 BS2 Pro', subtitle: '已连接', artwork: 'assets/bs2-pro.webp', badge: '标准版' }),
+    blocks.powerCard({ blockId: 'pwr', label: '电源', on: true, action: 'togglePower' }),
+    blocks.switches({
+      blockId: 'sw',
+      title: '基础开关',
+      items: [
+        { id: 'rgb', label: 'RGB 氛围灯', checked: true, action: 'setRgbEnabled' },
+        { id: 'auto', label: '通电自启', checked: false, action: 'setAutoPowerOn' },
+      ],
+    }),
+    blocks.modeCard({
+      blockId: 'gear',
+      title: '手动档位',
+      selected: 2,
+      options: [
+        { value: 1, label: '静音' },
+        { value: 2, label: '标准' },
+        { value: 3, label: '超频' },
+      ],
+      action: 'setGear',
+    }),
+    blocks.segmented({
+      blockId: 'mode',
+      title: '散热模式',
+      selected: 'manual',
+      options: [
+        { value: 'manual', label: '手动档位' },
+        { value: 'smart', label: '智能温控' },
+      ],
+      action: 'setCoolingMode',
+    }),
+    blocks.slider({ blockId: 'rpm', title: '目标转速', value: 2400, min: 1300, max: 4000, step: 50, unit: 'rpm', action: 'setSmartRpm' }),
+    blocks.stepper({ blockId: 'temp', title: '目标温度', value: 24, min: 16, max: 30, step: 1, unit: '°C', action: 'setTemp' }),
+    blocks.brightness({ blockId: 'bri', title: '亮度', value: 80, min: 1, max: 100, step: 1, action: 'setBrightness' }),
+    blocks.colorTemp({ blockId: 'ct', title: '色温', value: 4500, min: 2700, max: 6500, step: 100, action: 'setColorTemp' }),
+    blocks.curtain({ blockId: 'curt', title: '窗帘开合', value: 50, opening: 'double', action: 'setCurtain' }),
+    blocks.curve({
+      blockId: 'curve',
+      title: '温控曲线',
+      xLabel: '°C',
+      yLabel: 'rpm',
+      xMin: 30,
+      xMax: 100,
+      yMin: 1300,
+      yMax: 4000,
+      points: [
+        { x: 30, y: 1300 },
+        { x: 40, y: 1700 },
+        { x: 50, y: 2100 },
+        { x: 60, y: 2400 },
+        { x: 70, y: 2700 },
+        { x: 80, y: 3000 },
+        { x: 90, y: 3300 },
+        { x: 100, y: 3700 },
+      ],
+      action: 'setThermalCurve',
+    }),
+    blocks.color({ blockId: 'col', title: '主色调', hex: '#558eff', presets: ['#558eff', '#0ad2c7', '#ff3b30'], action: 'setRgbColor' }),
+    blocks.readings({
+      blockId: 'rd',
+      title: '实时读数',
+      items: [
+        { id: 'actual', label: '实时转速', value: '2400', unit: 'rpm' },
+        { id: 'zero', label: '待机转速', value: '0', unit: 'rpm' },
+        { id: 'gpu', label: 'GPU 温度', value: '—', unit: '°C' },
+      ],
+    }),
+    blocks.dropdown({
+      blockId: 'dd',
+      title: '智能启停',
+      selected: '1',
+      options: [
+        { value: '0', label: '关闭' },
+        { value: '1', label: '常规停转' },
+        { value: '2', label: '抬起停转' },
+      ],
+      action: 'setStartStop',
+    }),
+    blocks.input({ blockId: 'inp', title: '设备备注', value: '书桌底座', inputKind: 'text', action: 'setNote' }),
+    blocks.actionFooter({
+      blockId: 'ftr',
+      primary: { label: '应用灯效', action: 'applyRgb' },
+      secondary: { label: '重置', action: 'resetRgb' },
+    }),
+    blocks.chart({
+      blockId: 'cht',
+      title: '转速历史',
+      chartKind: 'line',
+      unit: 'rpm',
+      xLabels: ['10:00', '10:05', '10:10'],
+      series: [{ id: 'rpm', label: '转速', values: [1700, 2400, 3000] }],
+    }),
+    blocks.wizard({
+      blockId: 'wiz',
+      title: '设备配对',
+      stepIndex: 0,
+      steps: [
+        { id: 'scan', title: '扫码绑定', description: '请扫描下方二维码' },
+        { id: 'done', title: '完成', description: '配对成功' },
+      ],
+      qrPayload: 'mijia-v3://pair-demo',
+      canBack: false,
+      canNext: true,
+      nextLabel: '继续',
+      action: 'wizardNext',
+    }),
+    blocks.checklist({
+      blockId: 'chk',
+      title: '导入设备',
+      searchable: true,
+      items: [
+        { id: 'd1', label: '书桌台灯', subtitle: '客厅', group: '照明', checked: true },
+        { id: 'd2', label: '床头风扇', subtitle: '卧室', group: '环境', checked: false },
+      ],
+      submitLabel: '导入所选',
+      action: 'importSelected',
+    }),
+    blocks.filePicker({
+      blockId: 'fp',
+      title: '固件升级包',
+      description: '仅读取所选文件，不暴露原始路径',
+      accept: ['.bin'],
+      maxBytes: 4 * 1024 * 1024,
+      selectedName: 'bs2-pro.bin',
+      action: 'pickFirmware',
+    }),
+    blocks.banner({
+      blockId: 'bn',
+      tone: 'warning',
+      title: '供电受限',
+      message: '当前 5V 供电上限为 2700 rpm',
+      actionLabel: '重新检测',
+      action: 'refreshSupply',
+    }),
+    blocks.progress({
+      blockId: 'prg',
+      title: '灯效同步',
+      value: 60,
+      max: 100,
+      indeterminate: false,
+      detail: '已传输 18 / 31 帧',
+    }),
+  ];
+}
+
+beforeEach(() => {
+  const body = new MiniNode('body');
+  const doc = {
+    body,
+    documentElement: new MiniNode('html'),
+    activeElement: null,
+    createElement: (tag: string) => new MiniNode(tag),
+    createElementNS: (_ns: string, tag: string) => new MiniNode(tag),
+    createTextNode: (text: string) => {
+      const n = new MiniNode('#text');
+      n.textContent = text;
+      return n;
+    },
+  };
+  const win = new EventTarget();
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('HTMLElement', MiniNode);
+  vi.stubGlobal('HTMLButtonElement', MiniNode);
+  vi.stubGlobal('HTMLInputElement', MiniNode);
+  vi.stubGlobal('HTMLCanvasElement', MiniNode);
+  vi.stubGlobal('Node', MiniNode);
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+    cb();
+    return 1;
+  });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('PluginBlockTreeController', () => {
+  it('renders all 22 BlockNode types via ui-kit without explanatory hover tooltips', () => {
+    const onAction = vi.fn();
+    const controller = new PluginBlockTreeController({
+      pluginId: 'flydigi.bs2-pro',
+      reloadEpoch: 3,
+      hostOs: 'windows',
+      onAction,
+    });
+    controller.update(all22Blocks());
+
+    const root = controller.root as unknown as MiniNode;
+    expect(root.children.length).toBe(22);
+    // Zero explanatory `title` hover tooltips (AGENTS.md rule).
+    expect(root.querySelectorAll('[title]').length).toBe(0);
+
+    // Header uses reloadEpoch=3 in plugin-asset URL.
+    const img = root.querySelector('img.device-product-image');
+    expect(img?.src).toContain('v=3');
+
+    // Readings keep `0` distinct from `—`.
+    const readingText = root.querySelector('[data-block-id="rd"]')?.textContent ?? '';
+    expect(readingText).toContain('0');
+    expect(readingText).toContain('—');
+
+    // Action footer triggers plugin action cleanly.
+    const primaryBtn = root.querySelector('[data-block-id="ftr"] button.primary');
+    primaryBtn?.click();
+    expect(onAction).toHaveBeenCalledWith('ftr', 'applyRgb');
+
+    // Checklist submits selected IDs cleanly.
+    const submitChecklist = root.querySelector('[data-block-id="chk"] button.is-primary');
+    submitChecklist?.click();
+    expect(onAction).toHaveBeenCalledWith('chk', 'importSelected', { selectedIds: ['d1'] });
+
+    controller.destroy();
+  });
+
+  it('performs in-place blockId diffing preserving DOM node identity and defers overwrite during interaction', () => {
+    const onAction = vi.fn();
+    const controller = new PluginBlockTreeController({
+      pluginId: 'flydigi.bs2-pro',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction,
+    });
+
+    controller.update([
+      blocks.input({ blockId: 'note', title: '备注', value: '初始值', inputKind: 'text', action: 'setNote' }),
+      blocks.progress({ blockId: 'sync', title: '同步进度', value: 20, max: 100, indeterminate: false }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+    const noteCardBefore = root.querySelector('[data-block-id="note"]');
+    const inputEl = root.querySelector('[data-block-id="note"] input')!;
+    expect(inputEl.value).toBe('初始值');
+
+    // Begin editing -> interaction lock active.
+    inputEl.dispatchEvent(new Event('focus'));
+    inputEl.value = '正在输入';
+
+    // Remote refresh while editing must NOT overwrite active draft and MUST keep DOM identity.
+    controller.update([
+      blocks.input({ blockId: 'note', title: '备注', value: '远端新值', inputKind: 'text', action: 'setNote' }),
+      blocks.progress({ blockId: 'sync', title: '同步进度', value: 80, max: 100, indeterminate: false }),
+    ]);
+    expect(root.querySelector('[data-block-id="note"]')).toBe(noteCardBefore);
+    expect(inputEl.value).toBe('正在输入');
+    expect(root.querySelector('[data-block-id="sync"]')?.textContent).toContain('80%');
+
+    // End editing -> deferred latest state flushes cleanly.
+    inputEl.dispatchEvent(new Event('blur'));
+    expect(inputEl.value).toBe('远端新值');
+
+    controller.destroy();
+  });
+});

@@ -16,8 +16,13 @@ pub mod transports;
 
 use backend::PluginBackend;
 use manifest::{platform_supports_capability, CapabilityKey, HostPlatform, PluginManifestV3};
-use protocol::{CardOp, PluginCardDelta, PluginCardSnapshot};
-use runtime_js::{spawn_js_plugin, CardActionPayload, DeltaSink, FaultSink, JsPluginHandle};
+use protocol::{
+    format_card_property_value, BlockNode, CardOp, PluginCardDelta, PluginCardSnapshot,
+    ReadingBlockItem,
+};
+use runtime_js::{
+    spawn_js_plugin, BlockActionPayload, CardActionPayload, DeltaSink, FaultSink, JsPluginHandle,
+};
 use scope::{PluginLogEntry, PluginRuntimeStatus};
 use serde::Serialize;
 use serde_json::Value;
@@ -129,6 +134,9 @@ impl CoalescedDeltaBuffer {
                     if let Some(lp) = &patch.large_presentation {
                         merged.large_presentation = lp.clone();
                     }
+                    if let Some(ls) = &patch.large_state {
+                        merged.large_state = ls.clone();
+                    }
                     if let Some(epoch) = patch.reload_epoch {
                         merged.reload_epoch = epoch;
                     }
@@ -156,6 +164,9 @@ impl CoalescedDeltaBuffer {
                     }
                     if let Some(lp) = &next.large_presentation {
                         merged.large_presentation = Some(lp.clone());
+                    }
+                    if let Some(ls) = &next.large_state {
+                        merged.large_state = Some(ls.clone());
                     }
                     if let Some(epoch) = next.reload_epoch {
                         merged.reload_epoch = Some(epoch);
@@ -538,6 +549,100 @@ impl PluginV3Host {
             .map_err(|msg| crate::error::AppError::new("pluginActionFailed", &msg, true))
     }
 
+    pub async fn render_detail(&self, card_id: &str) -> crate::error::Result<Vec<BlockNode>> {
+        let rest = card_id
+            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
+        let (plugin_id, device_id) = rest
+            .split_once(':')
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let raw = {
+            let guard = self.running.lock().await;
+            let handle = guard.get(plugin_id).ok_or_else(|| {
+                crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true)
+            })?;
+            handle
+                .render_detail(device_id.to_owned())
+                .await
+                .map_err(|msg| crate::error::AppError::new("pluginDetailFailed", &msg, true))?
+        };
+        let blocks: Vec<BlockNode> = serde_json::from_value(raw).map_err(|e| {
+            crate::error::AppError::new(
+                "pluginInvalidDetail",
+                &format!("插件详情积木树格式无效：{e}"),
+                false,
+            )
+        })?;
+        if !blocks.is_empty() {
+            return Ok(blocks);
+        }
+        // Clean read-only fallback when a card-only plugin does not implement `renderDetail`.
+        let Some(view) = self.registry.device_view(card_id) else {
+            return Ok(Vec::new());
+        };
+        let mut fallback = vec![BlockNode::Header {
+            block_id: "auto-header".into(),
+            title: view.descriptor.name.clone(),
+            subtitle: view.snapshot.as_ref().map(|s| s.subtitle.clone()),
+            artwork: view.snapshot.as_ref().and_then(|s| s.artwork.clone()),
+            badge: None,
+        }];
+        let items: Vec<ReadingBlockItem> = view
+            .descriptor
+            .properties
+            .iter()
+            .filter(|(_, schema)| schema.readable)
+            .map(|(prop_key, schema)| ReadingBlockItem {
+                id: prop_key.clone(),
+                label: schema.label.clone(),
+                value: format_card_property_value(
+                    view.properties.get(prop_key),
+                    Some(schema),
+                    None,
+                    None,
+                ),
+                unit: schema.unit.clone(),
+                icon: None,
+            })
+            .collect();
+        if !items.is_empty() {
+            fallback.push(BlockNode::Readings {
+                block_id: "auto-readings".into(),
+                title: Some("设备状态".into()),
+                items,
+            });
+        }
+        Ok(fallback)
+    }
+
+    pub async fn dispatch_block_action(
+        &self,
+        card_id: &str,
+        block_id: String,
+        action: String,
+        value: Option<Value>,
+    ) -> crate::error::Result<()> {
+        let rest = card_id
+            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
+        let (plugin_id, device_id) = rest
+            .split_once(':')
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let guard = self.running.lock().await;
+        let handle = guard
+            .get(plugin_id)
+            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        handle
+            .dispatch_block_action(BlockActionPayload {
+                device_id: device_id.to_owned(),
+                block_id,
+                action,
+                value,
+            })
+            .await
+            .map_err(|msg| crate::error::AppError::new("pluginActionFailed", &msg, true))
+    }
+
     pub async fn shutdown(&self) {
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
@@ -786,6 +891,52 @@ pub(crate) async fn plugin_v3_card_action(
     host.dispatch_card_action(&card_id, action, value).await
 }
 
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_render_detail(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    card_id: String,
+) -> crate::error::Result<Vec<BlockNode>> {
+    ensure_main_window(&window)?;
+    host.render_detail(&card_id).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_block_action(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    card_id: String,
+    block_id: String,
+    action: String,
+    value: Option<Value>,
+) -> crate::error::Result<()> {
+    ensure_main_window(&window)?;
+    host.dispatch_block_action(&card_id, block_id, action, value)
+        .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_pick_dir(
+    window: tauri::Window,
+) -> crate::error::Result<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    ensure_main_window(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.dialog().file().pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    let Some(picked) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| crate::error::AppError::invalid("请选择本地文件系统目录。"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[cfg(test)]
 mod golden_fixtures {
     use super::{
@@ -1005,6 +1156,7 @@ mod golden_fixtures {
                     active: true,
                     shortcut: None,
                     large_presentation: None,
+                    large_state: None,
                     reload_epoch: 1,
                     revision: 4,
                 },

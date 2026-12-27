@@ -4,10 +4,11 @@
 //! a single atomic lock bump updates `properties`, derives `PluginCardSnapshot` via authoritative
 //! Rust `derive_card_subtitle`, increments `revision`, and appends to the 256-entry delta history.
 use super::protocol::{
-    derive_card_subtitle, is_valid_device_id, CardConnectionState, CardOp, CardRenderOverride,
+    derive_card_subtitle, format_card_property_value, is_valid_device_id, CardConnectionState,
+    CardLargePresentationBinding, CardLargePresentationKind, CardOp, CardRenderOverride,
     DeviceCapabilityDescriptor, DevicePropertySchema, PluginCardDelta, PluginCardPatch,
-    PluginCardSnapshot, PluginV3ErrorCode, PropertyValueType, PublishStatePayload,
-    MAX_CARD_DELTA_HISTORY,
+    PluginCardSnapshot, PluginLargeCardState, PluginLargeReadingItem, PluginV3ErrorCode,
+    PropertyValueType, PublishStatePayload, MAX_CARD_DELTA_HISTORY,
 };
 use crate::widget_layout::PLUGIN_CARD_PREFIX;
 use serde::{Deserialize, Serialize};
@@ -481,6 +482,11 @@ fn build_snapshot(
                 .unwrap_or(true)
         });
 
+    let large_state = binding
+        .large_presentation
+        .as_ref()
+        .and_then(|lp| build_large_state(lp, properties, &descriptor.properties));
+
     Some(PluginCardSnapshot {
         card_id: card_id.to_owned(),
         plugin_id: plugin_id.to_owned(),
@@ -497,9 +503,82 @@ fn build_snapshot(
         active,
         shortcut: binding.shortcut.clone(),
         large_presentation: binding.large_presentation.clone(),
+        large_state,
         reload_epoch,
         revision,
     })
+}
+
+fn build_large_state(
+    binding: &CardLargePresentationBinding,
+    properties: &BTreeMap<String, Value>,
+    schemas: &BTreeMap<String, DevicePropertySchema>,
+) -> Option<PluginLargeCardState> {
+    match binding.kind {
+        CardLargePresentationKind::Readings => {
+            let keys = binding.reading_props.as_ref()?;
+            if keys.len() < 2 {
+                return None;
+            }
+            let readings = keys
+                .iter()
+                .map(|key| {
+                    let schema = schemas.get(key);
+                    let raw = properties.get(key);
+                    let formatted = format_card_property_value(raw, schema, None, None);
+                    let is_missing = raw.is_none_or(Value::is_null);
+                    let text = if is_missing {
+                        formatted
+                    } else if let Some(unit) = schema.and_then(|s| s.unit.as_deref()) {
+                        let trimmed = unit.trim();
+                        if trimmed.is_empty() {
+                            formatted
+                        } else if trimmed == "%" || trimmed == "°C" || trimmed == "°" {
+                            format!("{formatted}{trimmed}")
+                        } else {
+                            format!("{formatted} {trimmed}")
+                        }
+                    } else {
+                        formatted
+                    };
+                    PluginLargeReadingItem {
+                        id: key.clone(),
+                        label: schema
+                            .map(|s| s.label.clone())
+                            .unwrap_or_else(|| key.clone()),
+                        text,
+                    }
+                })
+                .collect();
+            Some(PluginLargeCardState {
+                readings: Some(readings),
+                ..Default::default()
+            })
+        }
+        CardLargePresentationKind::Slider
+        | CardLargePresentationKind::Stepper
+        | CardLargePresentationKind::Brightness
+        | CardLargePresentationKind::Curtain => {
+            let schema = binding.prop.as_deref().and_then(|k| schemas.get(k));
+            let value = binding
+                .prop
+                .as_deref()
+                .and_then(|k| properties.get(k))
+                .filter(|v| !v.is_null())
+                .cloned();
+            Some(PluginLargeCardState {
+                value,
+                min: binding.min.or_else(|| schema.and_then(|s| s.min)),
+                max: binding.max.or_else(|| schema.and_then(|s| s.max)),
+                step: binding.step.or_else(|| schema.and_then(|s| s.step)),
+                unit: binding
+                    .unit
+                    .clone()
+                    .or_else(|| schema.and_then(|s| s.unit.clone())),
+                readings: None,
+            })
+        }
+    }
 }
 
 fn diff_snapshot(prev: &PluginCardSnapshot, next: &PluginCardSnapshot) -> Option<CardOp> {
@@ -534,6 +613,10 @@ fn diff_snapshot(prev: &PluginCardSnapshot, next: &PluginCardSnapshot) -> Option
     }
     if prev.large_presentation != next.large_presentation {
         patch.large_presentation = Some(next.large_presentation.clone());
+        changed = true;
+    }
+    if prev.large_state != next.large_state {
+        patch.large_state = Some(next.large_state.clone());
         changed = true;
     }
     if prev.reload_epoch != next.reload_epoch {

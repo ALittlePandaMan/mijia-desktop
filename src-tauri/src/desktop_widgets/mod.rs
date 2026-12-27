@@ -1571,6 +1571,20 @@ pub async fn desktop_widget_viewport(
 impl Widgets {
     async fn large_available(&self, pin: &Pin) -> Result<bool> {
         self.check_scope(&pin.scope).await?;
+        if pin.did.starts_with(PLUGIN_CARD_PREFIX) {
+            let available = self
+                .app
+                .try_state::<Arc<PluginV3Host>>()
+                .and_then(|host| host.card_snapshot(&pin.did))
+                .is_some_and(|snap| match snap.large_presentation.as_ref() {
+                    Some(lp) if lp.kind == crate::plugin_v3::protocol::CardLargePresentationKind::Readings => {
+                        lp.reading_props.as_ref().is_some_and(|keys| keys.len() >= 2)
+                    }
+                    Some(_) => true,
+                    None => false,
+                });
+            return Ok(available);
+        }
         if is_plugin_card_id(&pin.did) {
             return Ok(false);
         }

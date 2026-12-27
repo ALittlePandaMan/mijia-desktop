@@ -44,6 +44,7 @@ export const pluginV3 = {
   status: () => invoke<Record<string, unknown>>('plugin_v3_host_status'),
   list: () => invoke<PluginV3Summary[]>('plugin_v3_list'),
   /** 加载本地插件目录 */
+  pickDir: () => invoke<string | null>('plugin_v3_pick_dir'),
   linkDir: (path: string) => invoke<PluginV3Summary>('plugin_v3_link_dir', { path }),
   importZip: (bytes: Uint8Array) =>
     invoke<PluginV3Summary>('plugin_v3_import_zip', { bytes: Array.from(bytes) }),
@@ -58,6 +59,10 @@ export const pluginV3 = {
     invoke<PluginV3CardSyncResponse>('plugin_v3_cards_sync', { lastRevision }),
   cardAction: (cardId: string, action: string, value?: unknown) =>
     invoke<void>('plugin_v3_card_action', { cardId, action, value: value ?? null }),
+  renderDetail: (cardId: string) =>
+    invoke<unknown[]>('plugin_v3_render_detail', { cardId }),
+  blockAction: (cardId: string, blockId: string, action: string, value?: unknown) =>
+    invoke<void>('plugin_v3_block_action', { cardId, blockId, action, value: value ?? null }),
 };
 
 export interface CardsSyncTransport {
