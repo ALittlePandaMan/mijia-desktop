@@ -1,0 +1,2603 @@
+//! Dedicated-thread QuickJS-NG (`rquickjs`, no `bindgen`) runtime for Plugin API v3.
+//!
+//! Architecture Plan ADR-01 / Section 3 invariants enforced here:
+//! - Runs strictly on a dedicated `std::thread` (`plugin-js-<id>`, 2 MiB stack) + private
+//!   `tokio::runtime::Builder::new_current_thread()` — NEVER spawned onto Tauri's main Tokio pool.
+//! - Communicates across thread boundaries solely through bounded channels (`256` inbound events
+//!   with drop-oldest backpressure, `64` outbound RPCs + max `32` concurrent in-flight permits).
+//! - Pure standard ESM only (zero TS transpiler, zero `node_modules`, zero `require()`).
+//! - Native `rquickjs::TypedArray<u8>` (`Uint8Array`) data plane for BLE binary frames (zero Base64).
+//! - 5-layer circuit breaker: 32 MiB memory / 1 MiB stack / 500ms `InterruptHandler`, 1,000 microtask
+//!   jobs/pump, dual token-bucket rate limiter, 32 in-flight cap, and `Faulted (CircuitOpen)` with
+//!   deterministic `EffectScope` zero-leak cleanup.
+use super::{
+    backend::{BackendError, PluginBackend},
+    manifest::{
+        check_platform_compatibility, is_safe_relative_path, HostPlatform, PluginManifestV3,
+        MAX_JS_BYTES, MAX_JS_FILES,
+    },
+    protocol::{
+        DeviceCapabilityDescriptor, PluginCardDelta, PluginV3ErrorCode, PublishStatePayload,
+    },
+    scope::{
+        now_ms, CircuitBreaker, DualRateLimiter, EffectScope, LogRing, PluginLogEntry,
+        PluginRuntimeStatus, ScopeSnapshot, INBOUND_EVENT_CAPACITY, JS_MAX_MICROTASK_JOBS_PER_PUMP,
+        JS_MAX_STACK_BYTES, JS_MEMORY_LIMIT_BYTES, JS_TURN_TIMEOUT_MS, MIN_TIMER_INTERVAL_MS,
+        OUTBOUND_RPC_CAPACITY,
+    },
+    state_registry::DeviceStateRegistry,
+};
+use rquickjs::{
+    loader::{ImportAttributes, Loader, Resolver},
+    Context, Ctx, Error as QjsError, Function, Module, Object, Runtime, TypedArray, Value as JsValue,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use tokio::sync::{mpsc, oneshot};
+
+pub type DeltaSink = Arc<dyn Fn(PluginCardDelta) + Send + Sync + 'static>;
+pub type FaultSink = Arc<dyn Fn(String, PluginRuntimeStatus) + Send + Sync + 'static>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardActionPayload {
+    pub device_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockActionPayload {
+    pub device_id: String,
+    pub block_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+}
+
+/// Validates ESM module syntax, file count (<= 16), and total byte size (<= 4 MiB)
+/// offline using QuickJS-NG `Module::declare` (no plugin code is executed).
+pub fn validate_esm_package(plugin_root: &Path, entry_rel: &str) -> Result<usize, String> {
+    if !is_safe_relative_path(entry_rel)
+        || !(entry_rel.ends_with(".mjs") || entry_rel.ends_with(".js"))
+    {
+        return Err(format!("Invalid JS entry path: {entry_rel}"));
+    }
+    let mut js_files = Vec::new();
+    let mut total_bytes: usize = 0;
+    collect_js_files(plugin_root, plugin_root, &mut js_files, &mut total_bytes)?;
+    if js_files.len() > MAX_JS_FILES {
+        return Err(format!(
+            "JS file count {} exceeds maximum {MAX_JS_FILES}",
+            js_files.len()
+        ));
+    }
+    if total_bytes > MAX_JS_BYTES {
+        return Err(format!(
+            "Total JS size {total_bytes} bytes exceeds maximum {MAX_JS_BYTES} bytes"
+        ));
+    }
+    let entry_path = plugin_root.join(entry_rel);
+    if !entry_path.is_file() {
+        return Err(format!("Missing JS entry file: {entry_rel}"));
+    }
+    let source = fs::read_to_string(&entry_path)
+        .map_err(|e| format!("Failed to read entry {entry_rel}: {e}"))?;
+    let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
+    rt.set_memory_limit(JS_MEMORY_LIMIT_BYTES);
+    rt.set_max_stack_size(JS_MAX_STACK_BYTES);
+    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
+    ctx.with(|ctx| {
+        Module::declare(ctx.clone(), entry_rel, source).map_err(|e| {
+            let detail = format_qjs_error(&ctx, e);
+            format!("ESM syntax error in {entry_rel}: {detail}")
+        })?;
+        Ok::<(), String>(())
+    })?;
+    Ok(js_files.len())
+}
+
+fn collect_js_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    total_bytes: &mut usize,
+) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read plugin dir: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot read dir entry: {e}"))?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err("Symlinks are forbidden inside plugin packages.".into());
+        }
+        if meta.is_dir() {
+            if entry.file_name() == "node_modules" {
+                return Err("node_modules is forbidden inside plugin packages; bundle to pure ESM.".into());
+            }
+            collect_js_files(root, &path, out, total_bytes)?;
+        } else if meta.is_file() {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase);
+            if matches!(ext.as_deref(), Some("mjs" | "js" | "cjs")) {
+                if ext.as_deref() == Some("cjs") {
+                    return Err("CommonJS (.cjs) files are forbidden; use pure ESM (.mjs/.js).".into());
+                }
+                *total_bytes = total_bytes.saturating_add(meta.len() as usize);
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Sandboxed Pure ESM Resolver & Loader (confined strictly to plugin_root)
+// ============================================================================
+
+struct PluginEsmResolver {
+    root: PathBuf,
+}
+
+impl Resolver for PluginEsmResolver {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        if !(name.starts_with("./") || name.starts_with("../")) {
+            return Err(QjsError::new_resolving_message(
+                base,
+                name,
+                "Only relative ESM imports inside the plugin directory are permitted",
+            ));
+        }
+        let base_dir = Path::new(base).parent().unwrap_or_else(|| Path::new(""));
+        let joined = base_dir.join(name);
+        let mut normalized = PathBuf::new();
+        for comp in joined.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::Normal(seg) => normalized.push(seg),
+                Component::ParentDir => {
+                    if !normalized.pop() {
+                        return Err(QjsError::new_resolving_message(
+                            base,
+                            name,
+                            "ESM import escapes plugin root",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(QjsError::new_resolving_message(
+                        base,
+                        name,
+                        "Absolute or prefixed ESM imports are forbidden",
+                    ));
+                }
+            }
+        }
+        let rel = normalized.to_string_lossy().replace('\\', "/");
+        if !is_safe_relative_path(&rel) || !(rel.ends_with(".mjs") || rel.ends_with(".js")) {
+            return Err(QjsError::new_resolving_message(
+                base,
+                name,
+                "Resolved module must be a safe relative .mjs or .js file",
+            ));
+        }
+        let full = self.root.join(&normalized);
+        if !full.is_file() {
+            return Err(QjsError::new_resolving_message(
+                base,
+                name,
+                "Imported ESM file not found",
+            ));
+        }
+        Ok(rel)
+    }
+}
+
+struct PluginEsmLoader {
+    root: PathBuf,
+    loaded_files: usize,
+    loaded_bytes: usize,
+}
+
+impl Loader for PluginEsmLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js, rquickjs::module::Declared>> {
+        if self.loaded_files >= MAX_JS_FILES {
+            return Err(QjsError::new_loading_message(
+                name,
+                "Exceeded maximum 16 ESM modules per plugin",
+            ));
+        }
+        let full = self.root.join(name);
+        let source = fs::read_to_string(&full)
+            .map_err(|_| QjsError::new_loading_message(name, "Failed to read ESM file"))?;
+        if self.loaded_bytes.saturating_add(source.len()) > MAX_JS_BYTES {
+            return Err(QjsError::new_loading_message(
+                name,
+                "Exceeded maximum 4 MiB JS source budget",
+            ));
+        }
+        self.loaded_files += 1;
+        self.loaded_bytes += source.len();
+        Module::declare(ctx.clone(), name, source)
+    }
+}
+
+// ============================================================================
+// Worker Thread Messages & Bounded Event Queue (drop-oldest for telemetry/notify)
+// ============================================================================
+
+enum WorkerCommand {
+    CardAction {
+        payload: CardActionPayload,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    BlockAction {
+        payload: BlockActionPayload,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    RenderDetail {
+        device_id: String,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<ScopeSnapshot>,
+    },
+}
+
+#[derive(Clone)]
+enum InboundEvent {
+    BleNotify { sub_id: String, data: Vec<u8> },
+    TimerFired { timer_id: u64, interval: bool },
+}
+
+enum RpcRequest {
+    BleScan {
+        call_id: u64,
+        include_unpaired: bool,
+    },
+    BleConnect {
+        call_id: u64,
+        device_id: String,
+    },
+    BleRead {
+        call_id: u64,
+        conn_id: String,
+        service_uuid: String,
+        characteristic_uuid: String,
+    },
+    BleWrite {
+        call_id: u64,
+        conn_id: String,
+        service_uuid: String,
+        characteristic_uuid: String,
+        data: Vec<u8>,
+        without_response: bool,
+    },
+    BleSubscribeNotify {
+        call_id: u64,
+        conn_id: String,
+        service_uuid: String,
+        characteristic_uuid: String,
+    },
+    BleUnsubscribeNotify {
+        call_id: u64,
+        sub_id: String,
+    },
+    BleClose {
+        call_id: u64,
+        conn_id: String,
+    },
+    TelemetryRead {
+        call_id: u64,
+        metrics: Vec<String>,
+    },
+    TelemetryHostInfo {
+        call_id: u64,
+        key: String,
+    },
+    StorageGet {
+        call_id: u64,
+        key: String,
+    },
+    StorageSet {
+        call_id: u64,
+        key: String,
+        value: Value,
+    },
+    StorageDelete {
+        call_id: u64,
+        key: String,
+    },
+    StorageGetSecret {
+        call_id: u64,
+        key: String,
+    },
+    StorageSetSecret {
+        call_id: u64,
+        key: String,
+        value: String,
+    },
+    StorageDeleteSecret {
+        call_id: u64,
+        key: String,
+    },
+    ScheduleTimer {
+        timer_id: u64,
+        delay_ms: u64,
+        interval: bool,
+    },
+    CancelTimer {
+        timer_id: u64,
+    },
+}
+
+enum RpcReplyPayload {
+    Json(Value),
+    Bytes(Vec<u8>),
+    Error(BackendError),
+}
+
+struct RpcReply {
+    call_id: u64,
+    payload: RpcReplyPayload,
+}
+
+/// Bounded drop-oldest event ring paired with a Tokio `Notify` wake signal.
+/// Implements Section 3.1: inbound event queue capacity = 256; drops oldest event on overflow.
+#[derive(Clone)]
+struct BoundedEventQueue {
+    queue: Arc<Mutex<VecDeque<InboundEvent>>>,
+    notify: Arc<tokio::sync::Notify>,
+    scope: EffectScope,
+}
+
+impl BoundedEventQueue {
+    fn new(scope: EffectScope) -> Self {
+        Self {
+            queue: Arc::new(Mutex::new(VecDeque::with_capacity(INBOUND_EVENT_CAPACITY))),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            scope,
+        }
+    }
+
+    fn push(&self, event: InboundEvent) {
+        if self.scope.is_cancelled() {
+            return;
+        }
+        {
+            let mut q = self.queue.lock().unwrap();
+            if q.len() >= INBOUND_EVENT_CAPACITY {
+                q.pop_front();
+                self.scope.record_dropped_event();
+            }
+            q.push_back(event);
+        }
+        self.notify.notify_one();
+    }
+
+    fn pop(&self) -> Option<InboundEvent> {
+        self.queue.lock().unwrap().pop_front()
+    }
+}
+
+/// Public handle to one running QuickJS-NG plugin worker thread.
+pub struct JsPluginHandle {
+    plugin_id: String,
+    cmd_tx: mpsc::Sender<WorkerCommand>,
+    scope: EffectScope,
+    logs: LogRing,
+    status: Arc<Mutex<PluginRuntimeStatus>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl JsPluginHandle {
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    pub fn status(&self) -> PluginRuntimeStatus {
+        self.status.lock().unwrap().clone()
+    }
+
+    pub fn scope_snapshot(&self) -> ScopeSnapshot {
+        self.scope.snapshot()
+    }
+
+    pub fn logs(&self) -> Vec<PluginLogEntry> {
+        self.logs.snapshot()
+    }
+
+    pub async fn dispatch_card_action(&self, payload: CardActionPayload) -> Result<(), String> {
+        if matches!(self.status(), PluginRuntimeStatus::Faulted { .. } | PluginRuntimeStatus::Stopped) {
+            return Err("插件当前未运行或已熔断。".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::CardAction { payload, reply: tx })
+            .await
+            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "插件卡片操作超时。".to_owned())?
+            .map_err(|_| "插件运行线程未返回响应。".to_owned())?
+    }
+
+    pub async fn dispatch_block_action(&self, payload: BlockActionPayload) -> Result<(), String> {
+        if matches!(self.status(), PluginRuntimeStatus::Faulted { .. } | PluginRuntimeStatus::Stopped) {
+            return Err("插件当前未运行或已熔断。".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::BlockAction { payload, reply: tx })
+            .await
+            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "插件积木操作超时。".to_owned())?
+            .map_err(|_| "插件运行线程未返回响应。".to_owned())?
+    }
+
+    pub async fn render_detail(&self, device_id: String) -> Result<Value, String> {
+        if matches!(self.status(), PluginRuntimeStatus::Faulted { .. } | PluginRuntimeStatus::Stopped) {
+            return Err("插件当前未运行或已熔断。".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(WorkerCommand::RenderDetail {
+                device_id,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .map_err(|_| "插件详情渲染超时。".to_owned())?
+            .map_err(|_| "插件运行线程未返回响应。".to_owned())?
+    }
+
+    pub async fn shutdown(&self) -> ScopeSnapshot {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(WorkerCommand::Shutdown { reply: tx }).await.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
+        } else {
+            self.scope.dispose();
+        }
+        let handle = self.thread.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+        }
+        self.scope.snapshot()
+    }
+}
+
+/// Spawns a QuickJS-NG plugin on its own dedicated OS thread + private `current_thread` Tokio runtime.
+pub async fn spawn_js_plugin(
+    manifest: PluginManifestV3,
+    plugin_root: PathBuf,
+    host_platform: HostPlatform,
+    backend: Arc<dyn PluginBackend>,
+    registry: Arc<DeviceStateRegistry>,
+    delta_sink: DeltaSink,
+    fault_sink: FaultSink,
+) -> Result<JsPluginHandle, String> {
+    let entry = match &manifest.runtime {
+        super::manifest::RuntimeSpec::Js { entry } => entry.clone(),
+        _ => return Err("RuntimeSpec is not JS.".into()),
+    };
+    let compat = check_platform_compatibility(&manifest, &host_platform)
+        .map_err(|e| format!("{}: {:?}", e.code, e.missing_capabilities))?;
+
+    let plugin_id = manifest.id.clone();
+    let scope = EffectScope::new(&plugin_id);
+    let logs = LogRing::default();
+    let status = Arc::new(Mutex::new(PluginRuntimeStatus::Running));
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>(64);
+    let (boot_tx, boot_rx) = oneshot::channel::<Result<(), String>>();
+
+    let thread_name = format!("plugin-js-{}", plugin_id.chars().take(24).collect::<String>());
+    let worker_scope = scope.clone();
+    let worker_logs = logs.clone();
+    let worker_status = status.clone();
+    let worker_id = plugin_id.clone();
+
+    let handle = std::thread::Builder::new()
+        .name(thread_name)
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = boot_tx.send(Err(format!("Failed to create plugin Tokio runtime: {e}")));
+                    return;
+                }
+            };
+            rt.block_on(run_plugin_worker(
+                manifest,
+                entry,
+                plugin_root,
+                host_platform,
+                compat.active_capabilities,
+                compat.hints,
+                backend,
+                registry,
+                worker_scope,
+                worker_logs,
+                worker_status,
+                delta_sink,
+                fault_sink,
+                cmd_rx,
+                boot_tx,
+            ));
+        })
+        .map_err(|e| format!("Failed to spawn plugin worker thread: {e}"))?;
+
+    match tokio::time::timeout(Duration::from_secs(5), boot_rx).await {
+        Ok(Ok(Ok(()))) => Ok(JsPluginHandle {
+            plugin_id,
+            cmd_tx,
+            scope,
+            logs,
+            status,
+            thread: Mutex::new(Some(handle)),
+        }),
+        Ok(Ok(Err(err))) => {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+            Err(err)
+        }
+        _ => {
+            scope.dispose();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+            Err(format!("Plugin '{worker_id}' setup timed out or aborted."))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_plugin_worker(
+    manifest: PluginManifestV3,
+    entry_rel: String,
+    plugin_root: PathBuf,
+    host_platform: HostPlatform,
+    active_capabilities: Vec<super::manifest::CapabilityKey>,
+    hints: Vec<super::manifest::CapabilityCompatibilityHint>,
+    backend: Arc<dyn PluginBackend>,
+    registry: Arc<DeviceStateRegistry>,
+    scope: EffectScope,
+    logs: LogRing,
+    status: Arc<Mutex<PluginRuntimeStatus>>,
+    delta_sink: DeltaSink,
+    fault_sink: FaultSink,
+    mut cmd_rx: mpsc::Receiver<WorkerCommand>,
+    boot_tx: oneshot::Sender<Result<(), String>>,
+) {
+    let plugin_id = manifest.id.clone();
+    let entry_path = plugin_root.join(&entry_rel);
+    let entry_source = match fs::read_to_string(&entry_path) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = boot_tx.send(Err(format!("Cannot read entry '{entry_rel}': {e}")));
+            return;
+        }
+    };
+
+    let qjs_rt = match Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            let _ = boot_tx.send(Err(format!("QuickJS init failed: {e}")));
+            return;
+        }
+    };
+    qjs_rt.set_memory_limit(JS_MEMORY_LIMIT_BYTES);
+    qjs_rt.set_max_stack_size(JS_MAX_STACK_BYTES);
+    qjs_rt.set_loader(
+        PluginEsmResolver {
+            root: plugin_root.clone(),
+        },
+        PluginEsmLoader {
+            root: plugin_root.clone(),
+            loaded_files: 1,
+            loaded_bytes: entry_source.len(),
+        },
+    );
+
+    // Layer 1 InterruptHandler: interrupts synchronous turns exceeding 500ms or cancelled Scope.
+    let turn_deadline_ms = Arc::new(AtomicU64::new(0));
+    let turn_interrupted = Arc::new(AtomicBool::new(false));
+    let started_epoch = Instant::now();
+    {
+        let deadline = turn_deadline_ms.clone();
+        let interrupted = turn_interrupted.clone();
+        let cancel = scope.token();
+        qjs_rt.set_interrupt_handler(Some(Box::new(move || {
+            if cancel.is_cancelled() {
+                interrupted.store(true, Ordering::Relaxed);
+                return true;
+            }
+            let limit = deadline.load(Ordering::Relaxed);
+            if limit > 0 {
+                let elapsed = started_epoch.elapsed().as_millis() as u64;
+                if elapsed >= limit {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return true;
+                }
+            }
+            false
+        })));
+    }
+
+    let qjs_ctx = match Context::full(&qjs_rt) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = boot_tx.send(Err(format!("QuickJS context failed: {e}")));
+            return;
+        }
+    };
+
+    let event_queue = BoundedEventQueue::new(scope.clone());
+    let (rpc_tx, mut rpc_rx) = mpsc::channel::<RpcRequest>(OUTBOUND_RPC_CAPACITY);
+    let (rpc_reply_tx, mut rpc_reply_rx) = mpsc::channel::<RpcReply>(OUTBOUND_RPC_CAPACITY);
+
+    let rate_limiter = Arc::new(Mutex::new(DualRateLimiter::default()));
+    let breaker = Arc::new(Mutex::new(CircuitBreaker::default()));
+
+    // Spawn host-RPC async dispatcher on THIS plugin's private `current_thread` Tokio runtime.
+    let timer_handles: Arc<Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    {
+        let backend = backend.clone();
+        let scope = scope.clone();
+        let plugin_id = plugin_id.clone();
+        let event_queue = event_queue.clone();
+        let reply_tx = rpc_reply_tx.clone();
+        let timers = timer_handles.clone();
+        tokio::spawn(async move {
+            while let Some(req) = rpc_rx.recv().await {
+                if scope.is_cancelled() {
+                    break;
+                }
+                match req {
+                    RpcRequest::ScheduleTimer {
+                        timer_id,
+                        delay_ms,
+                        interval,
+                    } => {
+                        let effective_ms = if interval {
+                            delay_ms.max(MIN_TIMER_INTERVAL_MS)
+                        } else {
+                            delay_ms.max(1)
+                        };
+                        if !scope.register_timer(timer_id) {
+                            continue;
+                        }
+                        let eq = event_queue.clone();
+                        let sc = scope.clone();
+                        let timers_inner = timers.clone();
+                        let jh = tokio::spawn(async move {
+                            let cancel = sc.token();
+                            if interval {
+                                let mut ticker =
+                                    tokio::time::interval(Duration::from_millis(effective_ms));
+                                ticker.set_missed_tick_behavior(
+                                    tokio::time::MissedTickBehavior::Skip,
+                                );
+                                // First tick fires immediately in Tokio; consume it so interval waits first.
+                                ticker.tick().await;
+                                loop {
+                                    tokio::select! {
+                                        biased;
+                                        _ = cancel.cancelled() => break,
+                                        _ = ticker.tick() => {
+                                            eq.push(InboundEvent::TimerFired { timer_id, interval: true });
+                                        }
+                                    }
+                                }
+                            } else {
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel.cancelled() => {}
+                                    _ = tokio::time::sleep(Duration::from_millis(effective_ms)) => {
+                                        eq.push(InboundEvent::TimerFired { timer_id, interval: false });
+                                    }
+                                }
+                            }
+                            sc.unregister_timer(timer_id);
+                            timers_inner.lock().unwrap().remove(&timer_id);
+                        });
+                        timers.lock().unwrap().insert(timer_id, jh);
+                        continue;
+                    }
+                    RpcRequest::CancelTimer { timer_id } => {
+                        if let Some(jh) = timers.lock().unwrap().remove(&timer_id) {
+                            jh.abort();
+                        }
+                        scope.unregister_timer(timer_id);
+                        continue;
+                    }
+                    other => {
+                        let call_id = rpc_call_id(&other);
+                        let permit = match scope.try_acquire_inflight() {
+                            Ok(p) => p,
+                            Err(code) => {
+                                let _ = reply_tx
+                                    .send(RpcReply {
+                                        call_id,
+                                        payload: RpcReplyPayload::Error(BackendError::new(
+                                            serde_json::to_value(code)
+                                                .ok()
+                                                .and_then(|v| v.as_str().map(str::to_owned))
+                                                .unwrap_or_else(|| "TOO_MANY_INFLIGHT".into()),
+                                            "单插件并发异步调用超过上限（32）。",
+                                        )),
+                                    })
+                                    .await;
+                                continue;
+                            }
+                        };
+                        let backend = backend.clone();
+                        let scope = scope.clone();
+                        let plugin_id = plugin_id.clone();
+                        let event_queue = event_queue.clone();
+                        let reply_tx = reply_tx.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let payload =
+                                execute_rpc(&plugin_id, other, &backend, &scope, &event_queue).await;
+                            let _ = reply_tx.send(RpcReply { call_id, payload }).await;
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    // Install native bridge functions + minimal Web API polyfills + `ctx` factory inside QuickJS.
+    let install_res = run_turn(
+        &qjs_ctx,
+        &started_epoch,
+        &turn_deadline_ms,
+        &turn_interrupted,
+        &breaker,
+        |ctx| {
+            install_host_bridge(
+                ctx,
+                &plugin_id,
+                &host_platform,
+                &active_capabilities,
+                &hints,
+                &scope,
+                &logs,
+                &registry,
+                &delta_sink,
+                &rpc_tx,
+                &rate_limiter,
+                &breaker,
+            )?;
+            ctx.eval::<(), _>(BOOTSTRAP_POLYFILLS_AND_CTX)?;
+            Ok(())
+        },
+    );
+    if let Err(err) = install_res {
+        let _ = boot_tx.send(Err(format!("Failed to bootstrap JS environment: {err}")));
+        cleanup_plugin_resources(&plugin_id, &scope, &backend, &registry, &delta_sink, &timer_handles).await;
+        return;
+    }
+
+    // Load & evaluate pure ESM plugin entry, then invoke `setup(ctx)`.
+    let setup_res = run_turn(
+        &qjs_ctx,
+        &started_epoch,
+        &turn_deadline_ms,
+        &turn_interrupted,
+        &breaker,
+        |ctx| {
+            let module = Module::declare(ctx.clone(), entry_rel.as_str(), entry_source)?;
+            let (evaluated, _promise) = module.eval()?;
+            let ns = evaluated.namespace()?;
+            let plugin_obj: Object = if let Ok(def) = ns.get::<_, Object>("default") {
+                def
+            } else {
+                ns
+            };
+            ctx.globals().set("__mijiaPlugin", plugin_obj)?;
+            ctx.eval::<(), _>("globalThis.__mijiaBootPromise = globalThis.__mijiaInvokeSetup();")?;
+            Ok(())
+        },
+    );
+
+    if let Err(err) = setup_res {
+        record_fault_and_notify(
+            &plugin_id,
+            &status,
+            &logs,
+            &fault_sink,
+            PluginV3ErrorCode::RuntimeInterrupted,
+            err.clone(),
+        );
+        cleanup_plugin_resources(&plugin_id, &scope, &backend, &registry, &delta_sink, &timer_handles).await;
+        let _ = boot_tx.send(Err(err));
+        return;
+    }
+
+    // Track pending async action/setup/detail callbacks keyed by request id.
+    let mut boot_tx = Some(boot_tx);
+    let mut pending_actions: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+    let mut next_action_id: u64 = 1;
+
+    // Pump initial setup microtasks (and check if setup already resolved synchronously).
+    if check_boot_settled(&qjs_ctx, &mut boot_tx) {
+        // Boot settled immediately!
+    }
+
+    let mut shutdown_reply: Option<oneshot::Sender<ScopeSnapshot>> = None;
+
+    // Main deterministic event loop on this plugin's isolated OS thread.
+    loop {
+        if breaker.lock().unwrap().is_open() {
+            let (code, reason) = breaker
+                .lock()
+                .unwrap()
+                .fault_info()
+                .cloned()
+                .unwrap_or((PluginV3ErrorCode::CircuitOpen, "插件触发安全熔断。".into()));
+            record_fault_and_notify(&plugin_id, &status, &logs, &fault_sink, code, reason.clone());
+            if let Some(tx) = boot_tx.take() {
+                let _ = tx.send(Err(reason));
+            }
+            for (_, tx) in pending_actions.drain() {
+                let _ = tx.send(Err("插件已触发熔断。".into()));
+            }
+            break;
+        }
+
+        // Wait for next RPC reply, inbound event (BLE notify / timer), or host command.
+        tokio::select! {
+            biased;
+            Some(reply) = rpc_reply_rx.recv() => {
+                let turn_res = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                    deliver_rpc_reply(ctx, reply)
+                });
+                if let Err(err) = turn_res {
+                    logs.push("error", &format!("RPC callback error: {err}"), None);
+                }
+                drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+            }
+            _ = event_queue.notify.notified() => {
+                let mut batch = 0;
+                while batch < 32 {
+                    let Some(ev) = event_queue.pop() else { break };
+                    batch += 1;
+                    let turn_res = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                        deliver_inbound_event(ctx, ev)
+                    });
+                    if let Err(err) = turn_res {
+                        logs.push("error", &format!("Event handler error: {err}"), None);
+                        if breaker.lock().unwrap().is_open() {
+                            break;
+                        }
+                    }
+                }
+                drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+            }
+            Some(cmd) = cmd_rx.recv() => {
+                match cmd {
+                    WorkerCommand::CardAction { payload, reply } => {
+                        let action_id = next_action_id;
+                        next_action_id += 1;
+                        let (vtx, vrx) = oneshot::channel();
+                        pending_actions.insert(action_id, vtx);
+                        tokio::spawn(async move {
+                            let mapped = match vrx.await {
+                                Ok(Ok(_)) => Ok(()),
+                                Ok(Err(e)) => Err(e),
+                                Err(_) => Err("操作未完成。".into()),
+                            };
+                            let _ = reply.send(mapped);
+                        });
+                        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+                        let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                            let f: Function = ctx.globals().get("__mijiaDispatchCardAction")?;
+                            f.call::<_, ()>((action_id as f64, payload_json))?;
+                            Ok(())
+                        });
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                    }
+                    WorkerCommand::BlockAction { payload, reply } => {
+                        let action_id = next_action_id;
+                        next_action_id += 1;
+                        let (vtx, vrx) = oneshot::channel();
+                        pending_actions.insert(action_id, vtx);
+                        tokio::spawn(async move {
+                            let mapped = match vrx.await {
+                                Ok(Ok(_)) => Ok(()),
+                                Ok(Err(e)) => Err(e),
+                                Err(_) => Err("操作未完成。".into()),
+                            };
+                            let _ = reply.send(mapped);
+                        });
+                        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+                        let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                            let f: Function = ctx.globals().get("__mijiaDispatchBlockAction")?;
+                            f.call::<_, ()>((action_id as f64, payload_json))?;
+                            Ok(())
+                        });
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                    }
+                    WorkerCommand::RenderDetail { device_id, reply } => {
+                        let action_id = next_action_id;
+                        next_action_id += 1;
+                        pending_actions.insert(action_id, reply);
+                        let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                            let f: Function = ctx.globals().get("__mijiaDispatchRenderDetail")?;
+                            f.call::<_, ()>((action_id as f64, device_id))?;
+                            Ok(())
+                        });
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                    }
+                    WorkerCommand::Shutdown { reply } => {
+                        let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                            if let Ok(f) = ctx.globals().get::<_, Function>("__mijiaRunDispose") {
+                                let _ = f.call::<_, ()>(());
+                            }
+                            Ok(())
+                        });
+                        shutdown_reply = Some(reply);
+                        break;
+                    }
+                }
+            }
+            else => break,
+        }
+    }
+
+    // Deterministic teardown: cancel Scope, abort all timers, close BLE connections/subscriptions,
+    // remove plugin devices from DeviceStateRegistry, and drop QuickJS cleanly.
+    cleanup_plugin_resources(&plugin_id, &scope, &backend, &registry, &delta_sink, &timer_handles).await;
+    drop(qjs_ctx);
+    drop(qjs_rt);
+    {
+        let mut st = status.lock().unwrap();
+        if !matches!(*st, PluginRuntimeStatus::Faulted { .. }) {
+            *st = PluginRuntimeStatus::Stopped;
+        }
+    }
+    let final_snap = scope.snapshot();
+    if let Some(reply) = shutdown_reply {
+        let _ = reply.send(final_snap);
+    }
+}
+
+async fn cleanup_plugin_resources(
+    plugin_id: &str,
+    scope: &EffectScope,
+    backend: &Arc<dyn PluginBackend>,
+    registry: &Arc<DeviceStateRegistry>,
+    delta_sink: &DeltaSink,
+    timers: &Arc<Mutex<HashMap<u64, tokio::task::JoinHandle<()>>>>,
+) {
+    let subs = scope.active_ble_notifications();
+    let conns = scope.active_ble_connections();
+    let active_timers: Vec<tokio::task::JoinHandle<()>> =
+        timers.lock().unwrap().drain().map(|(_, jh)| jh).collect();
+    for jh in active_timers {
+        jh.abort();
+    }
+    scope.dispose();
+    for sub_id in subs {
+        let _ = backend.ble_unsubscribe_notify(plugin_id, &sub_id).await;
+    }
+    for conn_id in conns {
+        let _ = backend.ble_close(plugin_id, &conn_id).await;
+    }
+    if let Some(delta) = registry.remove_plugin(plugin_id) {
+        delta_sink(delta);
+    }
+}
+
+fn record_fault_and_notify(
+    plugin_id: &str,
+    status: &Arc<Mutex<PluginRuntimeStatus>>,
+    logs: &LogRing,
+    fault_sink: &FaultSink,
+    code: PluginV3ErrorCode,
+    reason: String,
+) {
+    let fault = PluginRuntimeStatus::Faulted {
+        code,
+        reason: reason.clone(),
+        at_ms: now_ms(),
+    };
+    *status.lock().unwrap() = fault.clone();
+    logs.push("error", &format!("Plugin faulted ({code:?}): {reason}"), None);
+    fault_sink(plugin_id.to_owned(), fault);
+}
+
+fn rpc_call_id(req: &RpcRequest) -> u64 {
+    match req {
+        RpcRequest::BleScan { call_id, .. }
+        | RpcRequest::BleConnect { call_id, .. }
+        | RpcRequest::BleRead { call_id, .. }
+        | RpcRequest::BleWrite { call_id, .. }
+        | RpcRequest::BleSubscribeNotify { call_id, .. }
+        | RpcRequest::BleUnsubscribeNotify { call_id, .. }
+        | RpcRequest::BleClose { call_id, .. }
+        | RpcRequest::TelemetryRead { call_id, .. }
+        | RpcRequest::TelemetryHostInfo { call_id, .. }
+        | RpcRequest::StorageGet { call_id, .. }
+        | RpcRequest::StorageSet { call_id, .. }
+        | RpcRequest::StorageDelete { call_id, .. }
+        | RpcRequest::StorageGetSecret { call_id, .. }
+        | RpcRequest::StorageSetSecret { call_id, .. }
+        | RpcRequest::StorageDeleteSecret { call_id, .. } => *call_id,
+        RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
+    }
+}
+
+async fn execute_rpc(
+    plugin_id: &str,
+    req: RpcRequest,
+    backend: &Arc<dyn PluginBackend>,
+    scope: &EffectScope,
+    event_queue: &BoundedEventQueue,
+) -> RpcReplyPayload {
+    match req {
+        RpcRequest::BleScan {
+            include_unpaired, ..
+        } => match backend.ble_scan(plugin_id, include_unpaired).await {
+            Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::BleConnect { device_id, .. } => {
+            match backend.ble_connect(plugin_id, &device_id).await {
+                Ok(conn_id) => {
+                    if !scope.register_ble_connection(conn_id.clone()) {
+                        let _ = backend.ble_close(plugin_id, &conn_id).await;
+                        return RpcReplyPayload::Error(BackendError::new(
+                            "CIRCUIT_OPEN",
+                            "插件作用域已释放。",
+                        ));
+                    }
+                    RpcReplyPayload::Json(Value::String(conn_id))
+                }
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::BleRead {
+            conn_id,
+            service_uuid,
+            characteristic_uuid,
+            ..
+        } => match backend
+            .ble_read(plugin_id, &conn_id, &service_uuid, &characteristic_uuid)
+            .await
+        {
+            Ok(bytes) => RpcReplyPayload::Bytes(bytes),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::BleWrite {
+            conn_id,
+            service_uuid,
+            characteristic_uuid,
+            data,
+            without_response,
+            ..
+        } => match backend
+            .ble_write(
+                plugin_id,
+                &conn_id,
+                &service_uuid,
+                &characteristic_uuid,
+                data,
+                without_response,
+            )
+            .await
+        {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::BleSubscribeNotify {
+            conn_id,
+            service_uuid,
+            characteristic_uuid,
+            ..
+        } => {
+            let eq = event_queue.clone();
+            let sub_id_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let pending_early: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+            let slot_cb = sub_id_slot.clone();
+            let early_cb = pending_early.clone();
+            let cb = Arc::new(move |bytes: Vec<u8>| {
+                if let Some(sub_id) = slot_cb.lock().unwrap().clone() {
+                    eq.push(InboundEvent::BleNotify {
+                        sub_id,
+                        data: bytes,
+                    });
+                } else {
+                    early_cb.lock().unwrap().push(bytes);
+                }
+            });
+            match backend
+                .ble_subscribe_notify(plugin_id, &conn_id, &service_uuid, &characteristic_uuid, cb)
+                .await
+            {
+                Ok(sub_id) => {
+                    if !scope.register_ble_notification(sub_id.clone()) {
+                        let _ = backend.ble_unsubscribe_notify(plugin_id, &sub_id).await;
+                        return RpcReplyPayload::Error(BackendError::new(
+                            "CIRCUIT_OPEN",
+                            "插件作用域已释放。",
+                        ));
+                    }
+                    *sub_id_slot.lock().unwrap() = Some(sub_id.clone());
+                    let buffered: Vec<Vec<u8>> =
+                        std::mem::take(&mut *pending_early.lock().unwrap());
+                    for bytes in buffered {
+                        event_queue.push(InboundEvent::BleNotify {
+                            sub_id: sub_id.clone(),
+                            data: bytes,
+                        });
+                    }
+                    RpcReplyPayload::Json(Value::String(sub_id))
+                }
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::BleUnsubscribeNotify { sub_id, .. } => {
+            scope.unregister_ble_notification(&sub_id);
+            match backend.ble_unsubscribe_notify(plugin_id, &sub_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::BleClose { conn_id, .. } => {
+            scope.unregister_ble_connection(&conn_id);
+            match backend.ble_close(plugin_id, &conn_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::TelemetryRead { metrics, .. } => {
+            match backend.telemetry_read(plugin_id, metrics).await {
+                Ok(map) => RpcReplyPayload::Json(serde_json::to_value(map).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::TelemetryHostInfo { key, .. } => {
+            match backend.telemetry_host_info(plugin_id, key).await {
+                Ok(val) => RpcReplyPayload::Json(val.map(Value::String).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::StorageGet { key, .. } => match backend.storage_get(plugin_id, &key).await {
+            Ok(val) => RpcReplyPayload::Json(val.unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::StorageSet { key, value, .. } => {
+            match backend.storage_set(plugin_id, &key, value).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::StorageDelete { key, .. } => {
+            match backend.storage_delete(plugin_id, &key).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::StorageGetSecret { key, .. } => {
+            match backend.storage_get_secret(plugin_id, &key).await {
+                Ok(val) => RpcReplyPayload::Json(val.map(Value::String).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::StorageSetSecret { key, value, .. } => {
+            match backend.storage_set_secret(plugin_id, &key, value).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::StorageDeleteSecret { key, .. } => {
+            match backend.storage_delete_secret(plugin_id, &key).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
+            RpcReplyPayload::Json(Value::Null)
+        }
+    }
+}
+
+/// Runs one synchronous JS turn + bounded microtask pump (<= 1,000 jobs) under a 500ms InterruptHandler budget.
+fn run_turn<F>(
+    qjs_ctx: &Context,
+    started_epoch: &Instant,
+    turn_deadline_ms: &Arc<AtomicU64>,
+    turn_interrupted: &Arc<AtomicBool>,
+    breaker: &Arc<Mutex<CircuitBreaker>>,
+    f: F,
+) -> Result<(), String>
+where
+    F: for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<()>,
+{
+    turn_interrupted.store(false, Ordering::Relaxed);
+    let now_elapsed = started_epoch.elapsed().as_millis() as u64;
+    turn_deadline_ms.store(now_elapsed.saturating_add(JS_TURN_TIMEOUT_MS), Ordering::Relaxed);
+
+    let rt_ptr = qjs_ctx.get_runtime_ptr();
+    let mut hit_microtask_cap = false;
+    let result = qjs_ctx.with(|ctx| {
+        if let Err(err) = f(&ctx) {
+            return Err(format_qjs_error(&ctx, err));
+        }
+        // Layer 2: pump at most 1,000 pending Promise microtask jobs per turn.
+        let mut jobs = 0usize;
+        loop {
+            if jobs >= JS_MAX_MICROTASK_JOBS_PER_PUMP {
+                hit_microtask_cap = true;
+                breaker.lock().unwrap().record_microtask_storm();
+                return Ok(());
+            }
+            let mut pctx = std::ptr::null_mut();
+            let step = unsafe { rquickjs::qjs::JS_ExecutePendingJob(rt_ptr, &mut pctx) };
+            if step == 0 {
+                break;
+            }
+            if step < 0 {
+                let msg = format_qjs_error(&ctx, QjsError::Exception);
+                return Err(msg);
+            }
+            jobs += 1;
+        }
+        Ok(())
+    });
+
+    turn_deadline_ms.store(0, Ordering::Relaxed);
+    let was_interrupted = turn_interrupted.swap(false, Ordering::Relaxed);
+
+    match result {
+        Ok(()) => {
+            if !was_interrupted && !hit_microtask_cap {
+                breaker.lock().unwrap().record_turn_ok();
+            }
+            Ok(())
+        }
+        Err(msg) => {
+            let code = if was_interrupted || msg.contains("interrupted") {
+                PluginV3ErrorCode::RuntimeInterrupted
+            } else if msg.contains("out of memory") {
+                PluginV3ErrorCode::OutOfMemory
+            } else {
+                PluginV3ErrorCode::RuntimeInterrupted
+            };
+            breaker.lock().unwrap().record_fault(code, msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+fn deliver_rpc_reply<'js>(ctx: &Ctx<'js>, reply: RpcReply) -> rquickjs::Result<()> {
+    let resolver: Function = ctx.globals().get("__mijiaResolveRpc")?;
+    match reply.payload {
+        RpcReplyPayload::Json(val) => {
+            let json_str = serde_json::to_string(&val).unwrap_or_else(|_| "null".into());
+            resolver.call::<_, ()>((reply.call_id as f64, true, "json", json_str))?;
+        }
+        RpcReplyPayload::Bytes(bytes) => {
+            // Zero-Base64 direct Uint8Array delivery into QuickJS heap!
+            let ta = TypedArray::<u8>::new(ctx.clone(), bytes)?;
+            resolver.call::<_, ()>((reply.call_id as f64, true, "bytes", ta))?;
+        }
+        RpcReplyPayload::Error(err) => {
+            let err_json = json!({ "code": err.code, "message": err.message }).to_string();
+            resolver.call::<_, ()>((reply.call_id as f64, false, "error", err_json))?;
+        }
+    }
+    Ok(())
+}
+
+fn deliver_inbound_event<'js>(ctx: &Ctx<'js>, ev: InboundEvent) -> rquickjs::Result<()> {
+    match ev {
+        InboundEvent::BleNotify { sub_id, data } => {
+            let handler: Function = ctx.globals().get("__mijiaDeliverBleNotify")?;
+            let ta = TypedArray::<u8>::new(ctx.clone(), data)?;
+            handler.call::<_, ()>((sub_id, ta))?;
+        }
+        InboundEvent::TimerFired { timer_id, interval } => {
+            let handler: Function = ctx.globals().get("__mijiaFireTimer")?;
+            handler.call::<_, ()>((timer_id as f64, interval))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_boot_settled(
+    qjs_ctx: &Context,
+    boot_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
+) -> bool {
+    if boot_tx.is_none() {
+        return true;
+    }
+    let settled: Option<String> = qjs_ctx.with(|ctx| {
+        ctx.globals()
+            .get::<_, Function>("__mijiaTakeBootOutcome")
+            .ok()
+            .and_then(|f| f.call::<_, Option<String>>(()).ok())
+            .flatten()
+    });
+    if let Some(json_str) = settled {
+        if let Some(tx) = boot_tx.take() {
+            let parsed: Value = serde_json::from_str(&json_str).unwrap_or(Value::Null);
+            if parsed["ok"].as_bool() == Some(true) {
+                let _ = tx.send(Ok(()));
+            } else {
+                let _ = tx.send(Err(
+                    parsed["error"]
+                        .as_str()
+                        .unwrap_or("Plugin setup rejected")
+                        .to_owned(),
+                ));
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn drain_settled_js_promises(
+    qjs_ctx: &Context,
+    boot_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
+    pending_actions: &mut HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+) {
+    let _ = check_boot_settled(qjs_ctx, boot_tx);
+    let results_json: Option<String> = qjs_ctx.with(|ctx| {
+        ctx.globals()
+            .get::<_, Function>("__mijiaDrainActionOutcomes")
+            .ok()
+            .and_then(|f| f.call::<_, Option<String>>(()).ok())
+            .flatten()
+    });
+    if let Some(raw) = results_json {
+        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
+            for item in items {
+                let Some(id) = item["id"].as_u64() else { continue };
+                let Some(tx) = pending_actions.remove(&id) else { continue };
+                if item["ok"].as_bool() == Some(true) {
+                    let _ = tx.send(Ok(item["value"].clone()));
+                } else {
+                    let _ = tx.send(Err(
+                        item["error"]
+                            .as_str()
+                            .unwrap_or("Plugin action failed")
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_host_bridge<'js>(
+    ctx: &Ctx<'js>,
+    plugin_id: &str,
+    host_platform: &HostPlatform,
+    active_capabilities: &[super::manifest::CapabilityKey],
+    hints: &[super::manifest::CapabilityCompatibilityHint],
+    scope: &EffectScope,
+    logs: &LogRing,
+    registry: &Arc<DeviceStateRegistry>,
+    delta_sink: &DeltaSink,
+    rpc_tx: &mpsc::Sender<RpcRequest>,
+    rate_limiter: &Arc<Mutex<DualRateLimiter>>,
+    breaker: &Arc<Mutex<CircuitBreaker>>,
+) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+
+    let meta_json = json!({
+        "pluginId": plugin_id,
+        "platform": host_platform,
+        "capabilities": active_capabilities,
+        "hints": hints,
+    })
+    .to_string();
+    globals.set("__mijiaHostMetaJson", meta_json)?;
+
+    // Log bridge (<= 4 KiB per line)
+    {
+        let logs = logs.clone();
+        let f = Function::new(
+            ctx.clone(),
+            move |level: String, message: String, fields_json: Option<String>| {
+                let fields = fields_json.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                logs.push(&level, &message, fields);
+            },
+        )?;
+        globals.set("__hostLog", f)?;
+    }
+
+    // Synchronous device single-source-of-truth bindings (`ctx.devices`)
+    {
+        let pid = plugin_id.to_owned();
+        let reg = registry.clone();
+        let sink = delta_sink.clone();
+        let sc = scope.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
+        let f = Function::new(ctx.clone(), move |desc_json: String| -> String {
+            if let Err(code) = check_control_rate(&rl, &br) {
+                return err_json(code, "控制面调用触发限流。");
+            }
+            let desc: DeviceCapabilityDescriptor = match serde_json::from_str(&desc_json) {
+                Ok(d) => d,
+                Err(e) => return err_json(PluginV3ErrorCode::InvalidParams, &e.to_string()),
+            };
+            let dev_id = desc.device_id.clone();
+            match reg.register_device(&pid, desc) {
+                Ok(delta) => {
+                    sc.register_device(dev_id);
+                    if let Some(d) = delta {
+                        sink(d);
+                    }
+                    json!({ "ok": true }).to_string()
+                }
+                Err(code) => err_json(code, "设备能力描述校验失败。"),
+            }
+        })?;
+        globals.set("__hostDeviceRegister", f)?;
+    }
+    {
+        let pid = plugin_id.to_owned();
+        let reg = registry.clone();
+        let sink = delta_sink.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
+        let f = Function::new(
+            ctx.clone(),
+            move |device_id: String, payload_json: String| -> String {
+                if let Err(code) = check_control_rate(&rl, &br) {
+                    return err_json(code, "控制面调用触发限流。");
+                }
+                let payload: PublishStatePayload = match serde_json::from_str(&payload_json) {
+                    Ok(p) => p,
+                    Err(e) => return err_json(PluginV3ErrorCode::InvalidParams, &e.to_string()),
+                };
+                match reg.publish_state(&pid, &device_id, payload) {
+                    Ok(delta) => {
+                        if let Some(d) = delta {
+                            sink(d);
+                        }
+                        json!({ "ok": true }).to_string()
+                    }
+                    Err(code) => err_json(code, "状态发布未通过属性 Schema 校验。"),
+                }
+            },
+        )?;
+        globals.set("__hostDevicePublishState", f)?;
+    }
+    {
+        let pid = plugin_id.to_owned();
+        let reg = registry.clone();
+        let sink = delta_sink.clone();
+        let sc = scope.clone();
+        let f = Function::new(ctx.clone(), move |device_id: String| {
+            sc.unregister_device(&device_id);
+            if let Some(d) = reg.remove_device(&pid, &device_id) {
+                sink(d);
+            }
+        })?;
+        globals.set("__hostDeviceRemove", f)?;
+    }
+
+    // Scope-bound timers (`setTimeout`/`setInterval`/`ctx.scheduler`)
+    {
+        let tx = rpc_tx.clone();
+        let f = Function::new(
+            ctx.clone(),
+            move |timer_id: f64, delay_ms: f64, interval: bool| -> bool {
+                let tid = timer_id.max(0.0) as u64;
+                let ms = delay_ms.max(0.0) as u64;
+                tx.try_send(RpcRequest::ScheduleTimer {
+                    timer_id: tid,
+                    delay_ms: ms,
+                    interval,
+                })
+                .is_ok()
+            },
+        )?;
+        globals.set("__hostScheduleTimer", f)?;
+    }
+    {
+        let tx = rpc_tx.clone();
+        let f = Function::new(ctx.clone(), move |timer_id: f64| {
+            let _ = tx.try_send(RpcRequest::CancelTimer {
+                timer_id: timer_id.max(0.0) as u64,
+            });
+        })?;
+        globals.set("__hostCancelTimer", f)?;
+    }
+
+    // Control-plane JSON async RPC submission (`ble.scan/connect/subscribe/close`, `telemetry`, `storage`)
+    {
+        let tx = rpc_tx.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
+        let caps: Vec<super::manifest::CapabilityKey> = active_capabilities.to_vec();
+        let f = Function::new(
+            ctx.clone(),
+            move |call_id: f64, method: String, params_json: String| -> String {
+                if let Err(code) = check_control_rate(&rl, &br) {
+                    return err_json(code, "控制面调用触发限流。");
+                }
+                let id = call_id.max(0.0) as u64;
+                let params: Value = serde_json::from_str(&params_json).unwrap_or(Value::Null);
+                let req = match build_json_rpc(id, &method, params, &caps) {
+                    Ok(r) => r,
+                    Err((code, msg)) => return err_json(code, msg),
+                };
+                if tx.try_send(req).is_err() {
+                    return err_json(PluginV3ErrorCode::TooManyInflight, "出站宿主调用队列已满。");
+                }
+                json!({ "ok": true }).to_string()
+            },
+        )?;
+        globals.set("__hostRpcCall", f)?;
+    }
+
+    // Data-plane zero-Base64 binary BLE write (`TypedArray<u8>` direct copy!)
+    {
+        let tx = rpc_tx.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
+        let has_ble = active_capabilities.contains(&super::manifest::CapabilityKey::Ble);
+        let f = Function::new(
+            ctx.clone(),
+            move |call_id: f64,
+                  conn_id: String,
+                  service_uuid: String,
+                  char_uuid: String,
+                  data_val: JsValue<'_>,
+                  without_response: bool|
+                  -> String {
+                if !has_ble {
+                    return err_json(PluginV3ErrorCode::PermissionDenied, "插件未声明或当前平台不支持 ble 权限。");
+                }
+                if let Err(code) = check_binary_rate(&rl, &br) {
+                    return err_json(code, "二进制写入触发限流。");
+                }
+                let Ok(ta) = TypedArray::<u8>::from_value(data_val) else {
+                    return err_json(PluginV3ErrorCode::InvalidParams, "BLE 写入数据必须为 Uint8Array。");
+                };
+                let bytes = match unsafe { ta.as_bytes() } {
+                    Some(slice) => slice.to_vec(),
+                    None => return err_json(PluginV3ErrorCode::InvalidParams, "Uint8Array 缓冲区已分离。"),
+                };
+                let req = RpcRequest::BleWrite {
+                    call_id: call_id.max(0.0) as u64,
+                    conn_id,
+                    service_uuid,
+                    characteristic_uuid: char_uuid,
+                    data: bytes,
+                    without_response,
+                };
+                if tx.try_send(req).is_err() {
+                    return err_json(PluginV3ErrorCode::TooManyInflight, "出站宿主调用队列已满。");
+                }
+                json!({ "ok": true }).to_string()
+            },
+        )?;
+        globals.set("__hostBleWrite", f)?;
+    }
+
+    // Monotonic high-resolution timer for `performance.now()`
+    {
+        let start = Instant::now();
+        let f = Function::new(ctx.clone(), move || -> f64 {
+            start.elapsed().as_secs_f64() * 1000.0
+        })?;
+        globals.set("__hostPerfNow", f)?;
+    }
+
+    Ok(())
+}
+
+fn check_control_rate(
+    limiter: &Arc<Mutex<DualRateLimiter>>,
+    breaker: &Arc<Mutex<CircuitBreaker>>,
+) -> Result<(), PluginV3ErrorCode> {
+    if limiter.lock().unwrap().take_control().is_err() {
+        breaker.lock().unwrap().record_rate_limit();
+        return Err(PluginV3ErrorCode::RateLimited);
+    }
+    Ok(())
+}
+
+fn check_binary_rate(
+    limiter: &Arc<Mutex<DualRateLimiter>>,
+    breaker: &Arc<Mutex<CircuitBreaker>>,
+) -> Result<(), PluginV3ErrorCode> {
+    if limiter.lock().unwrap().take_binary().is_err() {
+        breaker.lock().unwrap().record_rate_limit();
+        return Err(PluginV3ErrorCode::RateLimited);
+    }
+    Ok(())
+}
+
+fn err_json(code: PluginV3ErrorCode, message: &str) -> String {
+    json!({ "ok": false, "code": code, "message": message }).to_string()
+}
+
+fn build_json_rpc(
+    call_id: u64,
+    method: &str,
+    params: Value,
+    caps: &[super::manifest::CapabilityKey],
+) -> Result<RpcRequest, (PluginV3ErrorCode, &'static str)> {
+    use super::manifest::CapabilityKey;
+    let need = |cap: CapabilityKey| {
+        if caps.contains(&cap) {
+            Ok(())
+        } else {
+            Err((PluginV3ErrorCode::PermissionDenied, "插件缺少所需能力权限。"))
+        }
+    };
+    let str_param = |key: &str| {
+        params[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or((PluginV3ErrorCode::InvalidParams, "缺少必需的字符串参数。"))
+    };
+    match method {
+        "ble.scan" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleScan {
+                call_id,
+                include_unpaired: params["includeUnpaired"].as_bool().unwrap_or(false),
+            })
+        }
+        "ble.connect" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleConnect {
+                call_id,
+                device_id: str_param("deviceId")?,
+            })
+        }
+        "ble.read" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleRead {
+                call_id,
+                conn_id: str_param("connId")?,
+                service_uuid: str_param("serviceUuid")?,
+                characteristic_uuid: str_param("characteristicUuid")?,
+            })
+        }
+        "ble.subscribeNotify" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleSubscribeNotify {
+                call_id,
+                conn_id: str_param("connId")?,
+                service_uuid: str_param("serviceUuid")?,
+                characteristic_uuid: str_param("characteristicUuid")?,
+            })
+        }
+        "ble.unsubscribeNotify" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleUnsubscribeNotify {
+                call_id,
+                sub_id: str_param("subId")?,
+            })
+        }
+        "ble.close" => {
+            need(CapabilityKey::Ble)?;
+            Ok(RpcRequest::BleClose {
+                call_id,
+                conn_id: str_param("connId")?,
+            })
+        }
+        "telemetry.read" => {
+            need(CapabilityKey::Telemetry)?;
+            let metrics = params["metrics"]
+                .as_array()
+                .ok_or((PluginV3ErrorCode::InvalidParams, "metrics 必须为数组。"))?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            Ok(RpcRequest::TelemetryRead { call_id, metrics })
+        }
+        "telemetry.hostInfo" => {
+            need(CapabilityKey::Telemetry)?;
+            Ok(RpcRequest::TelemetryHostInfo {
+                call_id,
+                key: str_param("key")?,
+            })
+        }
+        "storage.get" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageGet {
+                call_id,
+                key: str_param("key")?,
+            })
+        }
+        "storage.set" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageSet {
+                call_id,
+                key: str_param("key")?,
+                value: params["value"].clone(),
+            })
+        }
+        "storage.delete" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageDelete {
+                call_id,
+                key: str_param("key")?,
+            })
+        }
+        "storage.getSecret" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageGetSecret {
+                call_id,
+                key: str_param("key")?,
+            })
+        }
+        "storage.setSecret" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageSetSecret {
+                call_id,
+                key: str_param("key")?,
+                value: str_param("value")?,
+            })
+        }
+        "storage.deleteSecret" => {
+            need(CapabilityKey::Storage)?;
+            Ok(RpcRequest::StorageDeleteSecret {
+                call_id,
+                key: str_param("key")?,
+            })
+        }
+        _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
+    }
+}
+
+fn format_qjs_error(ctx: &Ctx<'_>, err: QjsError) -> String {
+    if matches!(err, QjsError::Exception) {
+        let caught = ctx.catch();
+        if let Some(exc) = caught.as_exception() {
+            let msg = exc.message().unwrap_or_else(|| "JS Exception".into());
+            let stack = exc.stack().unwrap_or_default();
+            if stack.is_empty() {
+                return msg;
+            }
+            return format!("{msg}\n{stack}");
+        }
+        if let Ok(s) = caught.get::<String>() {
+            return s;
+        }
+    }
+    err.to_string()
+}
+
+/// Minimal frozen Web API polyfills (Section 3.1) + `PluginContext` harness.
+const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
+(function () {
+  const g = globalThis;
+
+  // 1. Structured console -> Rust LogRing (<= 4 KiB)
+  const formatArg = (a) => {
+    if (typeof a === 'string') return a;
+    if (a instanceof Error) return a.stack || a.message || String(a);
+    try { return JSON.stringify(a); } catch (_) { return String(a); }
+  };
+  const logLevel = (level) => (...args) => {
+    __hostLog(level, args.map(formatArg).join(' '), null);
+  };
+  g.console = {
+    debug: logLevel('debug'),
+    info: logLevel('info'),
+    log: logLevel('info'),
+    warn: logLevel('warn'),
+    error: logLevel('error'),
+  };
+
+  // 2. performance.now()
+  g.performance = { now: () => __hostPerfNow() };
+
+  // 3. queueMicrotask
+  if (typeof g.queueMicrotask !== 'function') {
+    g.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
+  }
+
+  // 4. UTF-8 TextEncoder / TextDecoder
+  if (typeof g.TextEncoder !== 'function') {
+    g.TextEncoder = class TextEncoder {
+      encode(input = '') {
+        const str = String(input);
+        const out = [];
+        for (let i = 0; i < str.length; i++) {
+          let cp = str.charCodeAt(i);
+          if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
+            const lo = str.charCodeAt(i + 1);
+            if (lo >= 0xdc00 && lo <= 0xdfff) {
+              cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+              i++;
+            }
+          }
+          if (cp < 0x80) out.push(cp);
+          else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+          else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+          else out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        }
+        return new Uint8Array(out);
+      }
+    };
+  }
+  if (typeof g.TextDecoder !== 'function') {
+    g.TextDecoder = class TextDecoder {
+      decode(input) {
+        if (!input) return '';
+        const bytes = input instanceof Uint8Array ? input : new Uint8Array(input.buffer || input);
+        let out = '';
+        for (let i = 0; i < bytes.length;) {
+          const b0 = bytes[i++];
+          if (b0 < 0x80) { out += String.fromCharCode(b0); }
+          else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+            const b1 = bytes[i++];
+            out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+          } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+            const b1 = bytes[i++], b2 = bytes[i++];
+            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+          } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+            const b1 = bytes[i++], b2 = bytes[i++], b3 = bytes[i++];
+            const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+            const u = cp - 0x10000;
+            out += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
+          } else {
+            out += '\ufffd';
+          }
+        }
+        return out;
+      }
+    };
+  }
+
+  // 5. Base64 atob / btoa
+  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  if (typeof g.btoa !== 'function') {
+    g.btoa = (str) => {
+      const s = String(str);
+      let out = '';
+      for (let i = 0; i < s.length; i += 3) {
+        const a = s.charCodeAt(i), b = i + 1 < s.length ? s.charCodeAt(i + 1) : NaN, c = i + 2 < s.length ? s.charCodeAt(i + 2) : NaN;
+        if (a > 255 || (!Number.isNaN(b) && b > 255) || (!Number.isNaN(c) && c > 255)) throw new Error('InvalidCharacterError');
+        out += B64[a >> 2] + B64[((a & 3) << 4) | (Number.isNaN(b) ? 0 : b >> 4)]
+          + (Number.isNaN(b) ? '=' : B64[((b & 15) << 2) | (Number.isNaN(c) ? 0 : c >> 6)])
+          + (Number.isNaN(c) ? '=' : B64[c & 63]);
+      }
+      return out;
+    };
+  }
+  if (typeof g.atob !== 'function') {
+    g.atob = (input) => {
+      const s = String(input).replace(/[\t\n\f\r ]+/g, '');
+      if (s.length % 4 === 1) throw new Error('InvalidCharacterError');
+      let out = '';
+      for (let i = 0; i < s.length; i += 4) {
+        const a = B64.indexOf(s[i]), b = B64.indexOf(s[i + 1]);
+        const c = s[i + 2] === '=' ? -1 : B64.indexOf(s[i + 2]);
+        const d = s[i + 3] === '=' ? -1 : B64.indexOf(s[i + 3]);
+        if (a < 0 || b < 0 || (s[i + 2] !== '=' && c < 0) || (s[i + 3] !== '=' && d < 0)) throw new Error('InvalidCharacterError');
+        out += String.fromCharCode((a << 2) | (b >> 4));
+        if (c >= 0) out += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+        if (d >= 0) out += String.fromCharCode(((c & 3) << 6) | d);
+      }
+      return out;
+    };
+  }
+
+  // 6. URLSearchParams & URL
+  if (typeof g.URLSearchParams !== 'function') {
+    g.URLSearchParams = class URLSearchParams {
+      constructor(init = '') {
+        this._entries = [];
+        if (typeof init === 'string') {
+          const raw = init.startsWith('?') ? init.slice(1) : init;
+          if (raw) {
+            for (const part of raw.split('&')) {
+              if (!part) continue;
+              const idx = part.indexOf('=');
+              const k = decodeURIComponent((idx >= 0 ? part.slice(0, idx) : part).replace(/\+/g, ' '));
+              const v = decodeURIComponent((idx >= 0 ? part.slice(idx + 1) : '').replace(/\+/g, ' '));
+              this._entries.push([k, v]);
+            }
+          }
+        } else if (init && typeof init === 'object') {
+          for (const [k, v] of Object.entries(init)) this._entries.push([String(k), String(v)]);
+        }
+      }
+      get(k) { const f = this._entries.find(([x]) => x === k); return f ? f[1] : null; }
+      has(k) { return this._entries.some(([x]) => x === k); }
+      set(k, v) { this.delete(k); this._entries.push([String(k), String(v)]); }
+      append(k, v) { this._entries.push([String(k), String(v)]); }
+      delete(k) { this._entries = this._entries.filter(([x]) => x !== k); }
+      toString() { return this._entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&'); }
+      [Symbol.iterator]() { return this._entries[Symbol.iterator](); }
+    };
+  }
+  if (typeof g.URL !== 'function') {
+    g.URL = class URL {
+      constructor(input, base) {
+        const raw = base ? (input.includes('://') ? input : String(base).replace(/\/[^/]*$/, '/') + input.replace(/^\//, '')) : String(input);
+        const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(raw);
+        if (!m) throw new TypeError(`Invalid URL: ${raw}`);
+        this.protocol = m[1].toLowerCase() + ':';
+        this.host = m[2];
+        const hp = m[2].split(':');
+        this.hostname = hp[0];
+        this.port = hp[1] || '';
+        this.pathname = m[3] || '/';
+        this.search = m[4] || '';
+        this.hash = m[5] || '';
+        this.origin = `${this.protocol}//${this.host}`;
+        this.searchParams = new g.URLSearchParams(this.search);
+      }
+      get href() {
+        const q = this.searchParams.toString();
+        return `${this.origin}${this.pathname}${q ? '?' + q : ''}${this.hash}`;
+      }
+      toString() { return this.href; }
+    };
+  }
+
+  // 7. AbortSignal / AbortController
+  if (typeof g.AbortController !== 'function') {
+    class AbortSignal {
+      constructor() { this.aborted = false; this.reason = undefined; this._listeners = new Set(); }
+      addEventListener(type, fn) { if (type === 'abort' && typeof fn === 'function') this._listeners.add(fn); }
+      removeEventListener(type, fn) { if (type === 'abort') this._listeners.delete(fn); }
+      _abort(reason) {
+        if (this.aborted) return;
+        this.aborted = true;
+        this.reason = reason === undefined ? new Error('AbortError') : reason;
+        for (const fn of [...this._listeners]) { try { fn({ type: 'abort', target: this }); } catch (_) {} }
+      }
+    }
+    g.AbortSignal = AbortSignal;
+    g.AbortController = class AbortController {
+      constructor() { this.signal = new AbortSignal(); }
+      abort(reason) { this.signal._abort(reason); }
+    };
+  }
+
+  // 8. structuredClone
+  if (typeof g.structuredClone !== 'function') {
+    g.structuredClone = (value) => {
+      if (value === null || typeof value !== 'object') return value;
+      if (value instanceof Uint8Array) return new Uint8Array(value);
+      if (value instanceof Date) return new Date(value.getTime());
+      if (Array.isArray(value)) return value.map((v) => g.structuredClone(v));
+      const out = {};
+      for (const [k, v] of Object.entries(value)) out[k] = g.structuredClone(v);
+      return out;
+    };
+  }
+
+  // 9. Scope-bound timers (min interval enforced in Rust >= 50ms)
+  let nextTimerId = 1;
+  const timers = new Map();
+  g.setTimeout = (fn, delay = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, interval: false });
+    __hostScheduleTimer(id, Math.max(0, Number(delay) || 0), false);
+    return id;
+  };
+  g.clearTimeout = (id) => {
+    if (timers.delete(id)) __hostCancelTimer(id);
+  };
+  g.setInterval = (fn, delay = 50) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, interval: true });
+    __hostScheduleTimer(id, Math.max(50, Number(delay) || 50), true);
+    return id;
+  };
+  g.clearInterval = (id) => {
+    if (timers.delete(id)) __hostCancelTimer(id);
+  };
+  g.__mijiaFireTimer = (id, interval) => {
+    const rec = timers.get(id);
+    if (!rec) return;
+    if (!interval) timers.delete(id);
+    rec.fn();
+  };
+
+  // 10. Async RPC resolver + BLE notify router
+  let nextRpcId = 1;
+  const pendingRpc = new Map();
+  const bleNotifyHandlers = new Map();
+
+  const makeError = (code, message) => {
+    const err = new Error(message || code || 'Host RPC failed');
+    err.code = code || 'HOST_ERROR';
+    return err;
+  };
+
+  const rpcCall = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = nextRpcId++;
+    pendingRpc.set(id, { resolve, reject });
+    const ack = JSON.parse(__hostRpcCall(id, method, JSON.stringify(params)));
+    if (!ack.ok) {
+      pendingRpc.delete(id);
+      reject(makeError(ack.code, ack.message));
+    }
+  });
+
+  g.__mijiaResolveRpc = (id, ok, kind, payload) => {
+    const slot = pendingRpc.get(id);
+    if (!slot) return;
+    pendingRpc.delete(id);
+    if (!ok) {
+      const parsed = JSON.parse(payload);
+      slot.reject(makeError(parsed.code, parsed.message));
+      return;
+    }
+    if (kind === 'bytes') {
+      slot.resolve(payload);
+    } else {
+      slot.resolve(JSON.parse(payload));
+    }
+  };
+
+  g.__mijiaDeliverBleNotify = (subId, uint8) => {
+    const fn = bleNotifyHandlers.get(subId);
+    if (fn) fn(uint8);
+  };
+
+  // 11. Build frozen PluginContext
+  const meta = JSON.parse(__mijiaHostMetaJson);
+  const capSet = new Set(meta.capabilities || []);
+  const disposeHooks = [];
+
+  const ctx = {
+    pluginId: meta.pluginId,
+    platform: Object.freeze(meta.platform),
+    capabilities: {
+      has: (cap) => capSet.has(cap),
+      list: () => [...capSet],
+      hints: () => g.structuredClone(meta.hints || []),
+    },
+    devices: {
+      register: (descriptor) => {
+        const res = JSON.parse(__hostDeviceRegister(JSON.stringify(descriptor)));
+        if (!res.ok) throw makeError(res.code, res.message);
+        const deviceId = descriptor.deviceId;
+        return { dispose: () => { __hostDeviceRemove(deviceId); } };
+      },
+      publishState: (deviceId, payload) => {
+        const res = JSON.parse(__hostDevicePublishState(String(deviceId), JSON.stringify(payload || {})));
+        if (!res.ok) throw makeError(res.code, res.message);
+      },
+      remove: (deviceId) => { __hostDeviceRemove(String(deviceId)); },
+    },
+    ble: {
+      scan: (opts = {}) => rpcCall('ble.scan', { includeUnpaired: !!opts.includeUnpaired }),
+      connect: async (deviceId) => {
+        const connId = await rpcCall('ble.connect', { deviceId: String(deviceId) });
+        const localSubs = new Set();
+        return {
+          deviceId: String(deviceId),
+          read: (serviceUuid, characteristicUuid) =>
+            rpcCall('ble.read', { connId, serviceUuid, characteristicUuid }),
+          write: (serviceUuid, characteristicUuid, data, opts = {}) =>
+            new Promise((resolve, reject) => {
+              const id = nextRpcId++;
+              pendingRpc.set(id, { resolve, reject });
+              const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+              const ack = JSON.parse(__hostBleWrite(
+                id,
+                connId,
+                String(serviceUuid),
+                String(characteristicUuid),
+                bytes,
+                !!opts.withoutResponse
+              ));
+              if (!ack.ok) {
+                pendingRpc.delete(id);
+                reject(makeError(ack.code, ack.message));
+              }
+            }),
+          onNotify: async (serviceUuid, characteristicUuid, listener) => {
+            const subId = await rpcCall('ble.subscribeNotify', { connId, serviceUuid, characteristicUuid });
+            bleNotifyHandlers.set(subId, listener);
+            localSubs.add(subId);
+            return {
+              dispose: () => {
+                if (localSubs.delete(subId)) {
+                  bleNotifyHandlers.delete(subId);
+                  void rpcCall('ble.unsubscribeNotify', { subId }).catch(() => {});
+                }
+              },
+            };
+          },
+          close: async () => {
+            for (const subId of localSubs) bleNotifyHandlers.delete(subId);
+            localSubs.clear();
+            await rpcCall('ble.close', { connId });
+          },
+        };
+      },
+    },
+    telemetry: {
+      read: (metrics) => rpcCall('telemetry.read', { metrics: Array.isArray(metrics) ? metrics : [] }),
+      hostInfo: (key) => rpcCall('telemetry.hostInfo', { key: String(key) }),
+    },
+    storage: {
+      get: (key) => rpcCall('storage.get', { key: String(key) }),
+      set: (key, value) => rpcCall('storage.set', { key: String(key), value }),
+      delete: (key) => rpcCall('storage.delete', { key: String(key) }),
+      getSecret: (key) => rpcCall('storage.getSecret', { key: String(key) }),
+      setSecret: (key, value) => rpcCall('storage.setSecret', { key: String(key), value: String(value) }),
+      deleteSecret: (key) => rpcCall('storage.deleteSecret', { key: String(key) }),
+    },
+    scheduler: {
+      setInterval: (fn, intervalMs) => {
+        const id = g.setInterval(fn, Math.max(50, Number(intervalMs) || 50));
+        return { dispose: () => g.clearInterval(id) };
+      },
+      setTimeout: (fn, delayMs) => {
+        const id = g.setTimeout(fn, Math.max(0, Number(delayMs) || 0));
+        return { dispose: () => g.clearTimeout(id) };
+      },
+    },
+    log: {
+      debug: (msg, fields) => __hostLog('debug', String(msg), fields ? JSON.stringify(fields) : null),
+      info: (msg, fields) => __hostLog('info', String(msg), fields ? JSON.stringify(fields) : null),
+      warn: (msg, fields) => __hostLog('warn', String(msg), fields ? JSON.stringify(fields) : null),
+      error: (msg, fields) => __hostLog('error', String(msg), fields ? JSON.stringify(fields) : null),
+    },
+    onDispose: (cleanup) => {
+      if (typeof cleanup === 'function') disposeHooks.push(cleanup);
+      return {
+        dispose: () => {
+          const idx = disposeHooks.indexOf(cleanup);
+          if (idx >= 0) disposeHooks.splice(idx, 1);
+        },
+      };
+    },
+  };
+
+  let bootOutcome = null;
+  const actionOutcomes = [];
+
+  g.__mijiaInvokeSetup = () => {
+    const plugin = g.__mijiaPlugin;
+    if (!plugin || typeof plugin.setup !== 'function') {
+      bootOutcome = JSON.stringify({ ok: false, error: 'Plugin entry must export setup(ctx).' });
+      return Promise.resolve();
+    }
+    return Promise.resolve()
+      .then(() => plugin.setup(ctx))
+      .then(() => { bootOutcome = JSON.stringify({ ok: true }); })
+      .catch((err) => { bootOutcome = JSON.stringify({ ok: false, error: (err && err.stack) || String(err) }); });
+  };
+
+  g.__mijiaTakeBootOutcome = () => {
+    const out = bootOutcome;
+    bootOutcome = null;
+    return out;
+  };
+
+  const trackAction = (id, promise) => {
+    Promise.resolve(promise)
+      .then((value) => actionOutcomes.push({ id, ok: true, value: value === undefined ? null : value }))
+      .catch((err) => actionOutcomes.push({ id, ok: false, error: (err && err.message) || String(err) }));
+  };
+
+  g.__mijiaDispatchCardAction = (id, payloadJson) => {
+    const plugin = g.__mijiaPlugin;
+    if (!plugin || typeof plugin.onCardAction !== 'function') {
+      actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onCardAction.' });
+      return;
+    }
+    trackAction(id, Promise.resolve().then(() => plugin.onCardAction(JSON.parse(payloadJson))));
+  };
+
+  g.__mijiaDispatchBlockAction = (id, payloadJson) => {
+    const plugin = g.__mijiaPlugin;
+    if (!plugin || typeof plugin.onBlockAction !== 'function') {
+      actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onBlockAction.' });
+      return;
+    }
+    trackAction(id, Promise.resolve().then(() => plugin.onBlockAction(JSON.parse(payloadJson))));
+  };
+
+  g.__mijiaDispatchRenderDetail = (id, deviceId) => {
+    const plugin = g.__mijiaPlugin;
+    if (!plugin || typeof plugin.renderDetail !== 'function') {
+      actionOutcomes.push({ id, ok: true, value: [] });
+      return;
+    }
+    trackAction(id, Promise.resolve().then(() => plugin.renderDetail(deviceId)));
+  };
+
+  g.__mijiaDrainActionOutcomes = () => {
+    if (!actionOutcomes.length) return null;
+    return JSON.stringify(actionOutcomes.splice(0, actionOutcomes.length));
+  };
+
+  g.__mijiaRunDispose = () => {
+    for (const fn of disposeHooks.splice(0, disposeHooks.length).reverse()) {
+      try { fn(); } catch (_) {}
+    }
+    for (const id of [...timers.keys()]) {
+      timers.delete(id);
+      __hostCancelTimer(id);
+    }
+    bleNotifyHandlers.clear();
+  };
+})();
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin_v3::{
+        backend::{MockBleNotification, MockBleWriteRule, MockFixtureData, MockPluginBackend},
+        manifest::{
+            BlePermission, PackageKind, PermissionsSpec, PlatformSelector, RuntimeSpec,
+            TargetPlatform,
+        },
+        transports::{BlePeripheralInfo, TelemetryReading},
+    };
+    use std::collections::BTreeMap;
+
+    fn test_manifest(id: &str) -> PluginManifestV3 {
+        PluginManifestV3 {
+            api_version: 3,
+            id: id.into(),
+            name: "Test Plugin".into(),
+            version: "1.0.0".into(),
+            description: None,
+            author: None,
+            homepage: None,
+            license: Some("MIT".into()),
+            min_host: "0.1.10".into(),
+            icon: None,
+            platforms: vec![PlatformSelector::Windows],
+            runtime: RuntimeSpec::Js {
+                entry: "dist/index.mjs".into(),
+            },
+            permissions: PermissionsSpec {
+                ble: Some(BlePermission::Enabled(true)),
+                telemetry: true,
+                storage: true,
+                ..Default::default()
+            },
+            optional_permissions: PermissionsSpec::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn js_plugin_end_to_end_ble_uint8_telemetry_storage_and_zero_leak_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            let conn = null;
+            export default {
+              async setup(ctx) {
+                const encoded = new TextEncoder().encode('hello');
+                const decoded = new TextDecoder().decode(encoded);
+                const u = new URL('https://example.invalid/path?a=1');
+                if (decoded !== 'hello' || u.searchParams.get('a') !== '1' || atob(btoa('ok')) !== 'ok') {
+                  throw new Error('polyfill failed');
+                }
+                await ctx.storage.set('boot', { ok: true });
+                const stored = await ctx.storage.get('boot');
+                if (!stored || !stored.ok) throw new Error('storage failed');
+
+                const tel = await ctx.telemetry.read(['cpuTemperature']);
+                ctx.devices.register({
+                  deviceId: 'cooler',
+                  name: 'Mock Cooler',
+                  category: 'cooler',
+                  riskTier: 'L1',
+                  properties: {
+                    rpm: { label: '转速', valueType: 'integer', unit: 'rpm', min: 0, max: 5000, readable: true, writable: false },
+                    cpuTemp: { label: 'CPU', valueType: 'integer', unit: '°C', readable: true, writable: false }
+                  },
+                  actions: {},
+                  card: {
+                    subtitle: [
+                      { literal: '已连接' },
+                      { prop: 'rpm', suffix: ' rpm' },
+                      { prop: 'cpuTemp', prefix: 'CPU ', suffix: '°C' }
+                    ],
+                    activeProp: 'rpm',
+                    shortcut: { kind: 'action', action: 'boost' }
+                  }
+                });
+
+                const devs = await ctx.ble.scan();
+                conn = await ctx.ble.connect(devs[0].id);
+                await conn.onNotify('fff0', 'fff1', (bytes) => {
+                  if (!(bytes instanceof Uint8Array)) throw new Error('expected Uint8Array');
+                  const rpm = bytes[0] | (bytes[1] << 8);
+                  ctx.devices.publishState('cooler', {
+                    connection: 'connected',
+                    properties: { rpm, cpuTemp: tel.cpuTemperature.value }
+                  });
+                });
+                ctx.scheduler.setInterval(() => {}, 100);
+              },
+              async onCardAction(ev) {
+                if (ev.action === 'boost' && conn) {
+                  await conn.write('fff0', 'fff2', new Uint8Array([0x5a, 0xa5, 0x08]));
+                }
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut telemetry = BTreeMap::new();
+        telemetry.insert(
+            "cpuTemperature".into(),
+            TelemetryReading {
+                metric: "cpuTemperature".into(),
+                value: 62,
+                source: "mock".into(),
+            },
+        );
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData {
+            ble_devices: vec![BlePeripheralInfo {
+                id: "ble-bs2".into(),
+                name: "FlyDigi BS2PRO".into(),
+                connected: true,
+                battery: None,
+                low_energy: true,
+                paired: true,
+            }],
+            ble_initial_notifications: vec![MockBleNotification {
+                service_uuid: "fff0".into(),
+                characteristic_uuid: "fff1".into(),
+                payload_hex: "6009".into(), // 2400 LE
+                delay_ms: 0,
+            }],
+            ble_write_rules: vec![MockBleWriteRule {
+                service_uuid: "fff0".into(),
+                characteristic_uuid: "fff2".into(),
+                match_prefix_hex: Some("5aa508".into()),
+                emit_notifications: vec![MockBleNotification {
+                    service_uuid: "fff0".into(),
+                    characteristic_uuid: "fff1".into(),
+                    payload_hex: "b80b".into(), // 3000 LE
+                    delay_ms: 0,
+                }],
+            }],
+            telemetry,
+            ..Default::default()
+        }));
+
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let deltas = Arc::new(Mutex::new(Vec::new()));
+        let d_sink = deltas.clone();
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        let handle = spawn_js_plugin(
+            test_manifest("demo.ble-cooler"),
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(move |d| d_sink.lock().unwrap().push(d)),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // Wait briefly for initial BLE notify to flow into single-source-of-truth registry.
+        for _ in 0..40 {
+            if registry
+                .card_snapshot("@plugin:demo.ble-cooler:cooler")
+                .is_some_and(|c| c.subtitle == "已连接 | 2400 rpm | CPU 62°C")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            registry
+                .card_snapshot("@plugin:demo.ble-cooler:cooler")
+                .unwrap()
+                .subtitle,
+            "已连接 | 2400 rpm | CPU 62°C"
+        );
+
+        // Trigger onCardAction -> writes Uint8Array -> receives 3000 rpm notify!
+        handle
+            .dispatch_card_action(CardActionPayload {
+                device_id: "cooler".into(),
+                action: "boost".into(),
+                value: None,
+            })
+            .await
+            .unwrap();
+        for _ in 0..40 {
+            if registry
+                .card_snapshot("@plugin:demo.ble-cooler:cooler")
+                .is_some_and(|c| c.subtitle == "已连接 | 3000 rpm | CPU 62°C")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            registry
+                .card_snapshot("@plugin:demo.ble-cooler:cooler")
+                .unwrap()
+                .subtitle,
+            "已连接 | 3000 rpm | CPU 62°C"
+        );
+        assert_eq!(backend.recorded_writes().len(), 1);
+        assert_eq!(backend.recorded_writes()[0].payload_hex, "5aa508");
+
+        // Shutdown must leave ZERO leaks across EffectScope, BLE backend, and DeviceStateRegistry!
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks(), "expected zero leaks, got {snap:?}");
+        assert_eq!(backend.active_connection_count(), 0);
+        assert_eq!(backend.active_subscription_count(), 0);
+        assert!(registry.all_cards().is_empty());
+    }
+
+    #[tokio::test]
+    async fn infinite_loop_interrupts_without_blocking_main_tokio_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup() {
+                while (true) {}
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        // Prove main Tokio pool remains responsive while plugin infinite loop runs on its own OS thread.
+        let main_ping = tokio::spawn(async {
+            let start = Instant::now();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            start.elapsed()
+        });
+        let plugin_boot = spawn_js_plugin(
+            test_manifest("demo.infinite-loop"),
+            dir.path().to_path_buf(),
+            host,
+            backend,
+            registry,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        );
+        let (ping_elapsed, boot_res) = tokio::join!(main_ping, plugin_boot);
+        assert!(
+            ping_elapsed.unwrap() < Duration::from_millis(250),
+            "main Tokio pool must NOT be starved by plugin infinite loop"
+        );
+        assert!(boot_res.is_err(), "infinite loop must be interrupted by 500ms budget");
+    }
+
+    #[tokio::test]
+    async fn microtask_storm_trips_circuit_breaker_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                ctx.devices.register({
+                  deviceId: 'storm',
+                  name: 'Storm',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {},
+                  actions: {},
+                  card: { subtitle: [{ literal: 'ok' }] }
+                });
+              },
+              onCardAction() {
+                function flood() { Promise.resolve().then(flood); }
+                flood();
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+        let handle = spawn_js_plugin(
+            test_manifest("demo.storm"),
+            dir.path().to_path_buf(),
+            host,
+            backend,
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // Trigger 5 consecutive microtask storms -> must trip CircuitOpen!
+        for _ in 0..5 {
+            let _ = handle
+                .dispatch_card_action(CardActionPayload {
+                    device_id: "storm".into(),
+                    action: "go".into(),
+                    value: None,
+                })
+                .await;
+        }
+        for _ in 0..40 {
+            if matches!(handle.status(), PluginRuntimeStatus::Faulted { .. }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(matches!(
+            handle.status(),
+            PluginRuntimeStatus::Faulted {
+                code: PluginV3ErrorCode::CircuitOpen,
+                ..
+            }
+        ));
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
+        assert!(registry.all_cards().is_empty());
+    }
+}

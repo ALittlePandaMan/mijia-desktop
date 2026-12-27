@@ -14,6 +14,9 @@ import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
 import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
 import {peripheralCard,updatePeripheralCard} from './ui/peripheral-card';
+import {pluginAssetUrl,type PluginCardSnapshot} from './plugin-card-snapshot';
+import {deviceCardFrame} from './ui/device-card-view';
+import {icon} from './icons';
 import {CameraCard} from './ui/camera-card';
 import {liveCameraDriver} from './camera-card-source';
 import {monitorEligible} from './monitor';
@@ -283,6 +286,59 @@ class LiveCard {
   // A drag can enter a still-idle monitor before its visibility event.
   // Paint the mirror without waking previews, controls or hit testing.
   if(!this.shown&&!this.gesturing)return;
+  const pluginCard=this.view?.pluginCard;
+  if(pluginCard&&this.view){
+   const size=cardSize(this.view.geometry.size);
+   const hostOs=/mac/i.test(navigator.platform)?'macos':/linux/i.test(navigator.platform)?'linux':'windows';
+   const makeArtwork=(snap:PluginCardSnapshot)=>{
+    const art=element('span','device-artwork peripheral-artwork');
+    art.setAttribute('aria-hidden','true');
+    art.dataset.artworkKey=snap.artwork?`${snap.pluginId}:${snap.artwork}`:'';
+    art.append(icon('device'));
+    if(snap.artwork){
+     const img=element('img','device-product-image peripheral-product-image');
+     img.alt='';img.decoding='async';
+     img.addEventListener('error',()=>{art.classList.remove('has-product');art.replaceChildren(icon('device'));},{once:true});
+     art.classList.add('has-product');art.replaceChildren(img);
+     try{img.src=pluginAssetUrl(snap.pluginId,snap.artwork,snap.revision,hostOs);}catch{}
+    }
+    return art;
+   };
+   const makeShortcut=(snap:PluginCardSnapshot)=>{
+    if(!snap.shortcut?.action&&!snap.shortcut?.prop){
+     const empty=element('span','device-status no-shortcut');empty.setAttribute('aria-hidden','true');return empty;
+    }
+    const act=snap.shortcut.action??snap.shortcut.prop!;
+    const btn=button('',snap.active?'device-shortcut active':'device-shortcut',()=>{
+     if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.pluginAction(this.id,act).catch(report);
+    });
+    btn.setAttribute('aria-label',snap.name);
+    btn.append(icon('power'));
+    return element('span','device-status',btn);
+   };
+   if(!this.card||this.card.dataset.deviceId!==pluginCard.cardId){
+    this.drag.dispose();this.press.clear();
+    this.card=deviceCardFrame({id:pluginCard.cardId,name:pluginCard.name,caption:pluginCard.subtitle,artwork:makeArtwork(pluginCard),
+     entranceLabel:pluginCard.name+'，查看设备',open:()=>{
+      if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.open(this.id).catch(report);
+     },size,shortcut:makeShortcut(pluginCard)});
+    this.card.classList.add('peripheral-card');
+    this.card.classList.toggle('is-active',pluginCard.active);
+    this.card.classList.toggle('offline',pluginCard.connection==='disconnected');
+    this.press.bind(this.card,pluginCard.cardId);this.drag.bind(this.card,report);
+    if(this.kind)this.drag.native('started',this.kind);
+    this.surface.replaceChildren(this.card);this.root.replaceChildren(this.surface);
+   }else{
+    const heading=this.card.querySelector('h3');if(heading&&heading.textContent!==pluginCard.name)heading.textContent=pluginCard.name;
+    updateDeviceCaption(this.card,pluginCard.subtitle);
+    this.card.classList.toggle('is-active',pluginCard.active);
+    this.card.classList.toggle('offline',pluginCard.connection==='disconnected');
+    const sc=this.card.querySelector('.device-shortcut');
+    if(sc)sc.classList.toggle('active',pluginCard.active);
+   }
+   this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
+   return;
+  }
   const peripheral=this.view?.peripheral;
   if(peripheral&&this.view){
    const size=cardSize(this.view.geometry.size);

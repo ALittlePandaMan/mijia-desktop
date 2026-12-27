@@ -113,9 +113,11 @@ describe('Plugin API v3 Phase 0 Golden Fixtures', () => {
     expect(subtitle).toBe('超频 | 36.3°C | 0 rpm | —');
     expect(snapshot.subtitle).toBe(subtitle);
 
-    // Explicit edge checks: zero != missing, enum fallback, decimals clamping.
+    // Explicit edge checks: zero != missing, boolean 开/关, enum fallback, decimals rounding.
     expect(formatCardPropertyValue(0, descriptor.properties.rpm)).toBe('0');
     expect(formatCardPropertyValue(null, descriptor.properties.rpm)).toBe('—');
+    expect(formatCardPropertyValue(true)).toBe('开');
+    expect(formatCardPropertyValue(false)).toBe('关');
     expect(formatCardPropertyValue('silent', descriptor.properties.mode)).toBe('静音');
     expect(formatCardPropertyValue(36.26, descriptor.properties.temp, 1)).toBe('36.3');
     expect(formatCardPropertyValue(36.26, descriptor.properties.temp, 2)).toBe('36.26');

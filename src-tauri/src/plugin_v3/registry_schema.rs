@@ -1,8 +1,8 @@
 //! Frozen `registry-v3.json` store index schema, isolated from legacy `registry-v1.json`.
 use super::manifest::{
-    is_valid_plugin_id, is_valid_semver, is_valid_sha256_hex, platform_supports_capability,
-    CapabilityKey, HostPlatform, PlatformSelector, TargetPlatform, MAX_JS_ZIP_BYTES,
-    MAX_SIDECAR_ZIP_BYTES, PLUGIN_API_VERSION,
+    host_satisfies_min_version, is_valid_plugin_id, is_valid_semver, is_valid_sha256_hex,
+    platform_supports_capability, CapabilityKey, HostPlatform, PlatformSelector, TargetPlatform,
+    MAX_JS_ZIP_BYTES, MAX_SIDECAR_ZIP_BYTES, PLUGIN_API_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +38,7 @@ pub struct RegistryV3Release {
 impl RegistryV3Release {
     pub fn is_compatible_with(&self, host: &HostPlatform) -> bool {
         let platform_hit = self.platforms.iter().any(|p| p.matches(host.target));
-        if !platform_hit {
+        if !platform_hit || !host_satisfies_min_version(&host.host_version, &self.min_host) {
             return false;
         }
         if self.runtime_kind == RuntimeKind::Sidecar && !self.sidecar_targets.contains(&host.target)

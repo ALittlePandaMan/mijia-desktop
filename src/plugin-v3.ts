@@ -1,0 +1,169 @@
+/**
+ * Lightweight Plugin API v3 frontend card delta sync & 30-second sleep self-healing store.
+ *
+ * Shared cleanly with main window & desktop widgets; strictly zero heavy dependencies
+ * (no ECharts, zrender, mpegts, or detail block renderers).
+ */
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import {
+  applyCardDelta,
+  type PluginCardDelta,
+  type PluginCardSnapshot,
+} from './plugin-card-snapshot';
+
+export interface PluginV3CardSyncResponse {
+  reset: boolean;
+  revision: number;
+  deltas: PluginCardDelta[];
+  cards?: PluginCardSnapshot[];
+}
+
+export interface PluginV3LogEntry {
+  timestampMs: number;
+  level: string;
+  message: string;
+  fields?: unknown;
+}
+
+export interface PluginV3Summary {
+  id: string;
+  source: { kind: 'installed' } | { kind: 'linked'; path: string };
+  enabled: boolean;
+  reloadEpoch: number;
+  manifest: Record<string, unknown> | null;
+  status:
+    | { state: 'stopped' }
+    | { state: 'running' }
+    | { state: 'faulted'; code: string; reason: string; atMs: number }
+    | { state: 'incompatiblePlatform'; reason: string };
+  compatibilityError?: Record<string, unknown>;
+}
+
+export const pluginV3 = {
+  status: () => invoke<Record<string, unknown>>('plugin_v3_host_status'),
+  list: () => invoke<PluginV3Summary[]>('plugin_v3_list'),
+  /** 加载本地插件目录 */
+  linkDir: (path: string) => invoke<PluginV3Summary>('plugin_v3_link_dir', { path }),
+  importZip: (bytes: Uint8Array) =>
+    invoke<PluginV3Summary>('plugin_v3_import_zip', { bytes: Array.from(bytes) }),
+  /** 热重载 */
+  reload: (pluginId: string) => invoke<number>('plugin_v3_reload', { pluginId }),
+  setEnabled: (pluginId: string, enabled: boolean) =>
+    invoke<void>('plugin_v3_set_enabled', { pluginId, enabled }),
+  uninstall: (pluginId: string) => invoke<void>('plugin_v3_uninstall', { pluginId }),
+  /** 插件日志 */
+  logs: (pluginId: string) => invoke<PluginV3LogEntry[]>('plugin_v3_logs', { pluginId }),
+  cardsSync: (lastRevision: number) =>
+    invoke<PluginV3CardSyncResponse>('plugin_v3_cards_sync', { lastRevision }),
+  cardAction: (cardId: string, action: string, value?: unknown) =>
+    invoke<void>('plugin_v3_card_action', { cardId, action, value: value ?? null }),
+};
+
+export interface CardsSyncTransport {
+  sync(lastRevision: number): Promise<PluginV3CardSyncResponse>;
+  listenDelta(handler: (delta: PluginCardDelta) => void): Promise<() => void>;
+}
+
+const defaultTransport: CardsSyncTransport = {
+  sync: (lastRevision) => pluginV3.cardsSync(lastRevision),
+  listenDelta: (handler) => listen<PluginCardDelta>('plugin-v3-card-delta', (ev) => handler(ev.payload)),
+};
+
+/**
+ * Revision-tracked card store with automatic gap detection and 30s background-sleep self-healing.
+ */
+export class PluginV3CardsStore {
+  private map = new Map<string, PluginCardSnapshot>();
+  private rev = 0;
+  private syncing = false;
+  private resyncPending = false;
+  private listeners = new Set<() => void>();
+  private unlisten?: () => void;
+
+  constructor(private readonly transport: CardsSyncTransport = defaultTransport) {}
+
+  get revision(): number {
+    return this.rev;
+  }
+
+  cards(): PluginCardSnapshot[] {
+    return [...this.map.values()];
+  }
+
+  get(cardId: string): PluginCardSnapshot | undefined {
+    return this.map.get(cardId);
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) listener();
+  }
+
+  async start(): Promise<void> {
+    if (!this.unlisten) {
+      this.unlisten = await this.transport.listenDelta((delta) => this.acceptDelta(delta));
+    }
+    await this.sync();
+  }
+
+  dispose(): void {
+    this.unlisten?.();
+    this.unlisten = undefined;
+    this.listeners.clear();
+  }
+
+  /** Accepts a live pushed delta; automatically triggers `sync()` if a revision gap is detected. */
+  acceptDelta(delta: PluginCardDelta): void {
+    if (delta.revision <= this.rev) return;
+    if (this.rev > 0 && delta.revision > this.rev + 1) {
+      void this.sync();
+      return;
+    }
+    this.map = applyCardDelta(this.map, delta);
+    this.rev = delta.revision;
+    this.emit();
+  }
+
+  /** Called on startup, revision gap, or waking from 30s background idle/sleep. */
+  async sync(): Promise<void> {
+    if (this.syncing) {
+      this.resyncPending = true;
+      return;
+    }
+    this.syncing = true;
+    try {
+      const response = await this.transport.sync(this.rev);
+      if (response.reset) {
+        this.map = new Map((response.cards ?? []).map((card) => [card.cardId, card]));
+        this.rev = response.revision;
+        this.emit();
+      } else if (response.deltas.length > 0) {
+        let next = this.map;
+        for (const delta of response.deltas) {
+          if (delta.revision > this.rev) {
+            next = applyCardDelta(next, delta);
+            this.rev = delta.revision;
+          }
+        }
+        this.map = next;
+        this.rev = Math.max(this.rev, response.revision);
+        this.emit();
+      } else if (response.revision > this.rev) {
+        this.rev = response.revision;
+      }
+    } finally {
+      this.syncing = false;
+      if (this.resyncPending) {
+        this.resyncPending = false;
+        void this.sync();
+      }
+    }
+  }
+}

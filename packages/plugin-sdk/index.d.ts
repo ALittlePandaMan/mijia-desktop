@@ -174,6 +174,7 @@ export interface PluginManifestV3 {
 
 export type PluginV3ErrorCode =
   | 'pluginUnsupportedPlatform'
+  | 'pluginHostTooOld'
   | 'pluginLegacyApi'
   | 'INVALID_SERVICE_NAMESPACE'
   | 'SERVICE_ALREADY_PROVIDED'
@@ -235,8 +236,10 @@ export interface DeviceActionSchema {
 
 /**
  * Subtitle fragment in `CardTemplateBinding.subtitle`.
+ * Rust host evaluation is the authoritative source of truth:
  * - Enum properties default to their matching `enumValues[i].label`.
- * - Numeric properties honor `decimals` (clamped 0..=6).
+ * - Boolean values default to `'开'` / `'关'`.
+ * - Numeric properties round to `decimals` (clamped 0..=6).
  * - Missing/null values render `fallback` or `'—'` (keeping `0` distinct from missing).
  */
 export type CardTextPart =

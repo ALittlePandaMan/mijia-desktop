@@ -1,25 +1,48 @@
-//! Plugin API v3 frozen contracts, shared transport seams, safe asset protocol,
-//! and parallel host skeleton (Phase 0).
+//! Plugin API v3 contracts, Effect Scope, dedicated-thread QuickJS-NG runtime,
+//! atomic single-source-of-truth state registry, store, and parallel host manager (Phase 1).
 //!
 //! Legacy v2 (`crate::plugins`) remains untouched and active in parallel until Phase 2.5.
 pub mod assets;
+pub mod backend;
 pub mod manifest;
 pub mod mcp_contract;
 pub mod protocol;
 pub mod registry_schema;
+pub mod runtime_js;
+pub mod scope;
+pub mod state_registry;
+pub mod store;
 pub mod transports;
 
-use manifest::{platform_supports_capability, CapabilityKey, HostPlatform};
+use backend::PluginBackend;
+use manifest::{platform_supports_capability, CapabilityKey, HostPlatform, PluginManifestV3};
+use protocol::{CardOp, PluginCardDelta, PluginCardSnapshot};
+use runtime_js::{spawn_js_plugin, CardActionPayload, DeltaSink, FaultSink, JsPluginHandle};
+use scope::{PluginLogEntry, PluginRuntimeStatus};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use serde_json::Value;
+use state_registry::{CardSyncResponse, DeviceStateRegistry};
+#[cfg(feature = "desktop")]
+use std::time::Duration;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use store::{LoadedPluginEntry, PluginSource, PluginV3Store};
 
 #[cfg(feature = "desktop")]
-pub(crate) fn default_installed_dir() -> PathBuf {
+use tauri::{Emitter, Manager};
+
+pub(crate) const APP_CLIENT_DIR_ID: &str = "io.mijiadesktop.client";
+
+/// Fallback local data directory matching `app.path().app_local_data_dir()`
+/// (`<LOCALAPPDATA>/io.mijiadesktop.client/plugins-v3`), without creating a separate `mijia-desktop/` dir.
+pub(crate) fn default_data_dir() -> PathBuf {
     crate::platform_paths::local_data_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("mijia-desktop")
+        .join(APP_CLIENT_DIR_ID)
         .join("plugins-v3")
-        .join("installed")
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -29,55 +52,657 @@ pub struct PluginV3HostStatus {
     pub status: &'static str,
     pub platform: HostPlatform,
     pub supported_capabilities: Vec<CapabilityKey>,
+    pub running_count: usize,
+    pub card_count: usize,
 }
 
-/// Phase 0 parallel host skeleton mounted alongside legacy `crate::plugins::PluginHost`.
-/// No JS runtime (`rquickjs`) or filesystem watcher (`notify`) is started in Phase 0.
-pub struct PluginV3Host {
-    platform: HostPlatform,
-    installed_dir: PathBuf,
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginV3Summary {
+    pub id: String,
+    pub source: PluginSource,
+    pub enabled: bool,
+    pub reload_epoch: u64,
+    pub manifest: Option<PluginManifestV3>,
+    pub status: PluginRuntimeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_error: Option<manifest::PlatformCompatibilityError>,
 }
 
-impl PluginV3Host {
-    pub fn new(platform: HostPlatform, installed_dir: PathBuf) -> Self {
+/// 10Hz (100ms trailing-edge) UI card delta coalescer per `cardId` (Architecture Plan Section 3.3).
+struct CoalescedDeltaBuffer {
+    latest_revision: u64,
+    by_plugin: BTreeMap<String, BTreeMap<String, CardOp>>,
+}
+
+impl Default for CoalescedDeltaBuffer {
+    fn default() -> Self {
         Self {
-            platform,
-            installed_dir,
+            latest_revision: 0,
+            by_plugin: BTreeMap::new(),
+        }
+    }
+}
+
+impl CoalescedDeltaBuffer {
+    fn push(&mut self, delta: PluginCardDelta) {
+        self.latest_revision = self.latest_revision.max(delta.revision);
+        let ops_map = self.by_plugin.entry(delta.plugin_id).or_default();
+        for op in delta.ops {
+            let card_id = match &op {
+                CardOp::Upsert { card } => card.card_id.clone(),
+                CardOp::Patch { patch } => patch.card_id.clone(),
+                CardOp::Remove { card_id } => card_id.clone(),
+            };
+            // Coalesce consecutive ops for the same cardId while keeping Upsert/Remove exact.
+            match (ops_map.get(&card_id), &op) {
+                (Some(CardOp::Upsert { card }), CardOp::Patch { patch }) => {
+                    let mut merged = card.clone();
+                    merged.revision = delta.revision;
+                    if let Some(name) = &patch.name {
+                        merged.name = name.clone();
+                    }
+                    if let Some(artwork) = &patch.artwork {
+                        merged.artwork = artwork.clone();
+                    }
+                    if let Some(conn) = patch.connection {
+                        merged.connection = conn;
+                    }
+                    if let Some(sub) = &patch.subtitle {
+                        merged.subtitle = sub.clone();
+                    }
+                    if let Some(active) = patch.active {
+                        merged.active = active;
+                    }
+                    if let Some(shortcut) = &patch.shortcut {
+                        merged.shortcut = shortcut.clone();
+                    }
+                    if let Some(lp) = &patch.large_presentation {
+                        merged.large_presentation = lp.clone();
+                    }
+                    ops_map.insert(card_id, CardOp::Upsert { card: merged });
+                }
+                _ => {
+                    ops_map.insert(card_id, op);
+                }
+            }
         }
     }
 
-    pub fn installed_dir(&self) -> &Path {
-        &self.installed_dir
+    fn drain(&mut self) -> Vec<PluginCardDelta> {
+        let rev = self.latest_revision;
+        std::mem::take(&mut self.by_plugin)
+            .into_iter()
+            .filter_map(|(plugin_id, ops_map)| {
+                let ops: Vec<CardOp> = ops_map.into_values().collect();
+                (!ops.is_empty()).then_some(PluginCardDelta {
+                    revision: rev,
+                    plugin_id,
+                    ops,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Parallel Plugin API v3 Host Manager (mounted alongside legacy `crate::plugins::PluginHost`).
+pub struct PluginV3Host {
+    platform: HostPlatform,
+    data_dir: PathBuf,
+    store: Mutex<PluginV3Store>,
+    registry: Arc<DeviceStateRegistry>,
+    backend: Arc<dyn PluginBackend>,
+    running: tokio::sync::Mutex<HashMap<String, JsPluginHandle>>,
+    faults: Arc<Mutex<HashMap<String, PluginRuntimeStatus>>>,
+    delta_buffer: Arc<Mutex<CoalescedDeltaBuffer>>,
+    delta_notify: Arc<tokio::sync::Notify>,
+    #[cfg(feature = "desktop")]
+    app: Option<tauri::AppHandle>,
+    #[cfg(feature = "desktop")]
+    watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+}
+
+impl PluginV3Host {
+    pub fn new(
+        platform: HostPlatform,
+        data_dir: PathBuf,
+        backend: Arc<dyn PluginBackend>,
+    ) -> crate::error::Result<Self> {
+        let store = PluginV3Store::open(data_dir.clone())
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        Ok(Self {
+            platform,
+            data_dir,
+            store: Mutex::new(store),
+            registry: Arc::new(DeviceStateRegistry::new()),
+            backend,
+            running: tokio::sync::Mutex::new(HashMap::new()),
+            faults: Arc::new(Mutex::new(HashMap::new())),
+            delta_buffer: Arc::new(Mutex::new(CoalescedDeltaBuffer::default())),
+            delta_notify: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(feature = "desktop")]
+            app: None,
+            #[cfg(feature = "desktop")]
+            watchers: Mutex::new(HashMap::new()),
+        })
     }
 
-    pub fn status(&self) -> PluginV3HostStatus {
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn installed_dir(&self) -> PathBuf {
+        self.data_dir.join("installed")
+    }
+
+    pub fn registry(&self) -> &Arc<DeviceStateRegistry> {
+        &self.registry
+    }
+
+    /// Resolves a plugin's root directory across both linked local dev folders and installed plugins.
+    /// Used by `plugin-asset` URI scheme handler so local hot-reload assets work seamlessly.
+    pub fn resolve_plugin_root(&self, plugin_id: &str) -> Option<PathBuf> {
+        if let Some(root) = self.store.lock().unwrap().plugin_root_for(plugin_id) {
+            return Some(root);
+        }
+        let candidate = self.installed_dir().join(plugin_id);
+        candidate.is_dir().then_some(candidate)
+    }
+
+    pub fn card_snapshot(&self, card_id: &str) -> Option<PluginCardSnapshot> {
+        self.registry.card_snapshot(card_id)
+    }
+
+    pub fn cards_sync(&self, last_revision: u64) -> CardSyncResponse {
+        self.registry.sync_since(last_revision)
+    }
+
+    pub async fn status(&self) -> PluginV3HostStatus {
         let supported_capabilities = CapabilityKey::ALL
             .into_iter()
             .filter(|cap| platform_supports_capability(&self.platform, *cap))
             .collect();
+        let running_count = self.running.lock().await.len();
+        let card_count = self.registry.all_cards().len();
         PluginV3HostStatus {
             api_version: manifest::PLUGIN_API_VERSION,
-            status: "phase0-skeleton",
+            status: "phase1-active",
             platform: self.platform.clone(),
             supported_capabilities,
+            running_count,
+            card_count,
+        }
+    }
+
+    pub async fn list_plugins(&self) -> Vec<PluginV3Summary> {
+        let scanned: Vec<LoadedPluginEntry> = self.store.lock().unwrap().scan(&self.platform);
+        let running = self.running.lock().await;
+        let faults = self.faults.lock().unwrap();
+        scanned
+            .into_iter()
+            .map(|entry| {
+                let id = entry.record.id.clone();
+                let status = if matches!(entry.status, PluginRuntimeStatus::IncompatiblePlatform { .. }) {
+                    entry.status
+                } else if let Some(handle) = running.get(&id) {
+                    handle.status()
+                } else if let Some(fault) = faults.get(&id) {
+                    fault.clone()
+                } else {
+                    PluginRuntimeStatus::Stopped
+                };
+                PluginV3Summary {
+                    id,
+                    source: entry.record.source,
+                    enabled: entry.record.enabled,
+                    reload_epoch: entry.record.reload_epoch,
+                    manifest: entry.manifest,
+                    status,
+                    compatibility_error: entry.compatibility_error,
+                }
+            })
+            .collect()
+    }
+
+    fn make_delta_sink(&self) -> DeltaSink {
+        let buf = self.delta_buffer.clone();
+        let notify = self.delta_notify.clone();
+        Arc::new(move |delta| {
+            buf.lock().unwrap().push(delta);
+            notify.notify_one();
+        })
+    }
+
+    fn make_fault_sink(&self) -> FaultSink {
+        let faults = self.faults.clone();
+        #[cfg(feature = "desktop")]
+        let app = self.app.clone();
+        Arc::new(move |plugin_id, status| {
+            faults.lock().unwrap().insert(plugin_id.clone(), status.clone());
+            #[cfg(feature = "desktop")]
+            if let Some(app) = &app {
+                let _ = app.emit_to(
+                    "main",
+                    "plugin-v3-fault",
+                    serde_json::json!({ "pluginId": plugin_id, "status": status }),
+                );
+            }
+        })
+    }
+
+    pub async fn start_plugin(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<()> {
+        let entry = {
+            let store = self.store.lock().unwrap();
+            store
+                .scan(&self.platform)
+                .into_iter()
+                .find(|e| e.record.id == plugin_id)
+                .ok_or_else(|| crate::error::AppError::invalid("插件未安装或未挂载。"))?
+        };
+        if let Some(err) = entry.compatibility_error {
+            let se = store::PluginStoreError::from_compat(err);
+            return Err(crate::error::AppError::new(&se.code, &se.message, false));
+        }
+        let manifest = entry
+            .manifest
+            .ok_or_else(|| crate::error::AppError::invalid("插件清单无效。"))?;
+        if !matches!(manifest.runtime, manifest::RuntimeSpec::Js { .. }) {
+            return Err(crate::error::AppError::new(
+                "pluginUnsupportedRuntime",
+                "当前版本仅支持 QuickJS-NG 插件运行时（Sidecar 将在后续阶段开放）。",
+                false,
+            ));
+        }
+
+        // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks).
+        self.stop_plugin(plugin_id).await;
+        self.faults.lock().unwrap().remove(plugin_id);
+
+        let handle = spawn_js_plugin(
+            manifest,
+            entry.root.clone(),
+            self.platform.clone(),
+            self.backend.clone(),
+            self.registry.clone(),
+            self.make_delta_sink(),
+            self.make_fault_sink(),
+        )
+        .await
+        .map_err(|msg| crate::error::AppError::new("pluginStartFailed", &msg, true))?;
+
+        self.running
+            .lock()
+            .await
+            .insert(plugin_id.to_owned(), handle);
+
+        #[cfg(feature = "desktop")]
+        if matches!(entry.record.source, PluginSource::Linked { .. }) {
+            self.watch_linked_plugin(plugin_id.to_owned(), entry.root);
+        }
+
+        Ok(())
+    }
+
+    pub async fn stop_plugin(&self, plugin_id: &str) {
+        #[cfg(feature = "desktop")]
+        self.watchers.lock().unwrap().remove(plugin_id);
+
+        let handle = self.running.lock().await.remove(plugin_id);
+        if let Some(handle) = handle {
+            let _ = handle.shutdown().await;
+        }
+        if let Some(delta) = self.registry.remove_plugin(plugin_id) {
+            self.delta_buffer.lock().unwrap().push(delta);
+            self.delta_notify.notify_one();
+        }
+    }
+
+    pub async fn link_directory(
+        self: &Arc<Self>,
+        dir: PathBuf,
+    ) -> crate::error::Result<PluginV3Summary> {
+        let (record, manifest) = self
+            .store
+            .lock()
+            .unwrap()
+            .link_directory(&dir, &self.platform)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        self.start_plugin(&record.id).await?;
+        let status = self
+            .running
+            .lock()
+            .await
+            .get(&record.id)
+            .map(JsPluginHandle::status)
+            .unwrap_or(PluginRuntimeStatus::Stopped);
+        Ok(PluginV3Summary {
+            id: record.id,
+            source: record.source,
+            enabled: record.enabled,
+            reload_epoch: record.reload_epoch,
+            manifest: Some(manifest),
+            status,
+            compatibility_error: None,
+        })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn import_zip(
+        self: &Arc<Self>,
+        bytes: &[u8],
+    ) -> crate::error::Result<PluginV3Summary> {
+        let (record, manifest) = self
+            .store
+            .lock()
+            .unwrap()
+            .import_zip(bytes, &self.platform)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        self.start_plugin(&record.id).await?;
+        let status = self
+            .running
+            .lock()
+            .await
+            .get(&record.id)
+            .map(JsPluginHandle::status)
+            .unwrap_or(PluginRuntimeStatus::Stopped);
+        Ok(PluginV3Summary {
+            id: record.id,
+            source: record.source,
+            enabled: record.enabled,
+            reload_epoch: record.reload_epoch,
+            manifest: Some(manifest),
+            status,
+            compatibility_error: None,
+        })
+    }
+
+    pub async fn reload_plugin(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<u64> {
+        let epoch = self
+            .store
+            .lock()
+            .unwrap()
+            .bump_reload_epoch(plugin_id)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        self.start_plugin(plugin_id).await?;
+        Ok(epoch)
+    }
+
+    pub async fn set_enabled(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        enabled: bool,
+    ) -> crate::error::Result<()> {
+        self.store
+            .lock()
+            .unwrap()
+            .set_enabled(plugin_id, enabled)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        if enabled {
+            self.start_plugin(plugin_id).await?;
+        } else {
+            self.stop_plugin(plugin_id).await;
+        }
+        Ok(())
+    }
+
+    pub async fn uninstall_plugin(&self, plugin_id: &str) -> crate::error::Result<()> {
+        self.stop_plugin(plugin_id).await;
+        self.faults.lock().unwrap().remove(plugin_id);
+        self.store
+            .lock()
+            .unwrap()
+            .remove(plugin_id)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))
+    }
+
+    pub async fn logs_for(&self, plugin_id: &str) -> Vec<PluginLogEntry> {
+        self.running
+            .lock()
+            .await
+            .get(plugin_id)
+            .map(JsPluginHandle::logs)
+            .unwrap_or_default()
+    }
+
+    pub async fn dispatch_card_action(
+        &self,
+        card_id: &str,
+        action: String,
+        value: Option<Value>,
+    ) -> crate::error::Result<()> {
+        let rest = card_id
+            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
+        let (plugin_id, device_id) = rest
+            .split_once(':')
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let guard = self.running.lock().await;
+        let handle = guard
+            .get(plugin_id)
+            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        handle
+            .dispatch_card_action(CardActionPayload {
+                device_id: device_id.to_owned(),
+                action,
+                value,
+            })
+            .await
+            .map_err(|msg| crate::error::AppError::new("pluginActionFailed", &msg, true))
+    }
+
+    pub async fn shutdown(&self) {
+        #[cfg(feature = "desktop")]
+        self.watchers.lock().unwrap().clear();
+
+        let handles: Vec<JsPluginHandle> = self
+            .running
+            .lock()
+            .await
+            .drain()
+            .map(|(_, h)| h)
+            .collect();
+        for handle in handles {
+            let pid = handle.plugin_id().to_owned();
+            let _ = handle.shutdown().await;
+            let _ = self.registry.remove_plugin(&pid);
         }
     }
 
     #[cfg(feature = "desktop")]
+    fn watch_linked_plugin(self: &Arc<Self>, plugin_id: String, root: PathBuf) {
+        use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(16);
+        let Ok(mut watcher) = RecommendedWatcher::new(
+            move |res: notify::Result<Event>| {
+                if let Ok(ev) = res {
+                    if !matches!(ev.kind, notify::EventKind::Access(_)) {
+                        let _ = tx.try_send(());
+                    }
+                }
+            },
+            Config::default(),
+        ) else {
+            return;
+        };
+        if watcher.watch(&root, RecursiveMode::Recursive).is_err() {
+            return;
+        }
+        self.watchers
+            .lock()
+            .unwrap()
+            .insert(plugin_id.clone(), watcher);
+
+        let host = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            while rx.recv().await.is_some() {
+                // 80ms debounce window (Architecture Plan Section 3.1)
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                while rx.try_recv().is_ok() {}
+                let Some(host) = host.upgrade() else { break };
+                let still_linked = host
+                    .store
+                    .lock()
+                    .unwrap()
+                    .get_record(&plugin_id)
+                    .is_some_and(|r| r.enabled && matches!(r.source, PluginSource::Linked { .. }));
+                if !still_linked {
+                    break;
+                }
+                let _ = host.reload_plugin(&plugin_id).await;
+            }
+        });
+    }
+
+    #[cfg(feature = "desktop")]
     pub fn install(app: &tauri::AppHandle) -> crate::error::Result<()> {
-        use tauri::Manager;
-        let host = Self::new(HostPlatform::current(), default_installed_dir());
-        app.manage(host);
+        let data_dir = app
+            .path()
+            .app_local_data_dir()
+            .map(|dir| dir.join("plugins-v3"))
+            .unwrap_or_else(|_| default_data_dir());
+        let backend: Arc<dyn PluginBackend> =
+            Arc::new(backend::NativePluginBackend::new(data_dir.clone()));
+        let mut host = Self::new(HostPlatform::current(), data_dir, backend)?;
+        host.app = Some(app.clone());
+        let host = Arc::new(host);
+        app.manage(host.clone());
+
+        // Spawn 10Hz (100ms trailing-edge) coalesced card delta emitter.
+        let emitter_host = Arc::downgrade(&host);
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let Some(h) = emitter_host.upgrade() else { break };
+                h.delta_notify.notified().await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let deltas = h.delta_buffer.lock().unwrap().drain();
+                for delta in deltas {
+                    let _ = app_handle.emit_to("main", "plugin-v3-card-delta", &delta);
+                    if let Some(widgets) =
+                        app_handle.try_state::<Arc<crate::desktop_widgets::Widgets>>()
+                    {
+                        widgets.publish_plugin_v3_delta(&delta);
+                    }
+                }
+            }
+        });
+
+        // Boot enabled compatible plugins on startup (Gate 3 skips incompatible plugins safely).
+        let startup_host = host.clone();
+        tauri::async_runtime::spawn(async move {
+            let candidates: Vec<String> = {
+                let store = startup_host.store.lock().unwrap();
+                store
+                    .scan(&startup_host.platform)
+                    .into_iter()
+                    .filter(|e| {
+                        e.record.enabled
+                            && e.compatibility_error.is_none()
+                            && e.manifest
+                                .as_ref()
+                                .is_some_and(|m| matches!(m.runtime, manifest::RuntimeSpec::Js { .. }))
+                    })
+                    .map(|e| e.record.id)
+                    .collect()
+            };
+            for id in candidates {
+                let _ = startup_host.start_plugin(&id).await;
+            }
+        });
+
         Ok(())
     }
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) fn plugin_v3_host_status(
-    host: tauri::State<'_, PluginV3Host>,
-) -> PluginV3HostStatus {
-    host.status()
+pub(crate) async fn plugin_v3_host_status(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<PluginV3HostStatus> {
+    Ok(host.status().await)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_list(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<Vec<PluginV3Summary>> {
+    Ok(host.list_plugins().await)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_link_dir(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    path: String,
+) -> crate::error::Result<PluginV3Summary> {
+    host.inner().link_directory(PathBuf::from(path)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_import_zip(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    bytes: Vec<u8>,
+) -> crate::error::Result<PluginV3Summary> {
+    host.inner().import_zip(&bytes).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_reload(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+) -> crate::error::Result<u64> {
+    host.inner().reload_plugin(&plugin_id).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_set_enabled(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+    enabled: bool,
+) -> crate::error::Result<()> {
+    host.inner().set_enabled(&plugin_id, enabled).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_uninstall(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+) -> crate::error::Result<()> {
+    host.inner().uninstall_plugin(&plugin_id).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_logs(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+) -> crate::error::Result<Vec<PluginLogEntry>> {
+    Ok(host.logs_for(&plugin_id).await)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_cards_sync(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    last_revision: u64,
+) -> CardSyncResponse {
+    host.cards_sync(last_revision)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_card_action(
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    card_id: String,
+    action: String,
+    value: Option<Value>,
+) -> crate::error::Result<()> {
+    host.dispatch_card_action(&card_id, action, value).await
 }
 
 #[cfg(test)]
@@ -160,7 +785,6 @@ mod golden_fixtures {
         assert!(check_platform_compatibility(&sidecar, &win_arm).is_ok());
         assert!(check_platform_compatibility(&sidecar, &mac).is_err());
 
-        // Roundtrip serialization preserves strict structure.
         let re_encoded = serde_json::to_string(&sidecar).unwrap();
         let re_parsed: PluginManifestV3 = serde_json::from_str(&re_encoded).unwrap();
         validate_manifest_structure(&re_parsed).unwrap();
@@ -239,5 +863,15 @@ mod golden_fixtures {
         assert_eq!(mcp.read_args.card_id, "@plugin:flydigi.bs2-pro:bs2-pro-main");
         assert_eq!(mcp.control_args.target, "mode");
         assert!(!mcp.journal_record.can_replay());
+    }
+
+    #[test]
+    fn default_data_dir_uses_client_identifier_directory() {
+        let dir = super::default_data_dir();
+        let text = dir.to_string_lossy().replace('\\', "/");
+        assert!(
+            text.ends_with("io.mijiadesktop.client/plugins-v3"),
+            "unexpected data dir: {text}"
+        );
     }
 }

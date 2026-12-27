@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "cargoLock": "a5b4186a1c8896d9abec52aac34edf04a02ab92a2f0291168388940ba31984dd",
-    "packageLock": "f20643266bddd7ffcd47c47cbf0ea0fea924445ffdb136be48b3da70b5551ccb",
+    "cargoLock": "097b7b66e8e2aa475b5348fd7786a956ad23b07d0676959b6fc4044fcf06bf3f",
+    "packageLock": "14f2966cb93aa6f8c186383f91bfd02463d6143b1d5e54f1d3488bf8d2ee190d",
     "telemetryNuGetLock": "d537363af352d5cfbbc58c9cfc813e9be4b9edb482dfefe097250361a3966ed6",
     "platform": "x86_64-pc-windows-msvc"
   },
@@ -103,6 +103,24 @@
           "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
           "source": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
           "commit": "0a81fd6928ea3b33c8cd484aa4575d50ffb98012"
+        }
+      ]
+    },
+    {
+      "name": "allocator-api2",
+      "version": "0.2.22",
+      "license": "MIT OR Apache-2.0",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/allocator-api2/0.2.22/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/allocator-api2-0.2.22/LICENSE-APACHE",
+          "sha256": "20fe7b00e904ed690e3b9fd6073784d3fc428141dbd10b81c01fd143d0797f58"
+        },
+        {
+          "path": "licenses/cargo/allocator-api2-0.2.22/LICENSE-MIT",
+          "sha256": "36516aefdc84c5d5a1e7485425913a22dbda69eb1930c5e84d6ae4972b5194b9"
         }
       ]
     },
@@ -327,7 +345,7 @@
       "version": "3.5.0",
       "license": "Apache-2.0 OR MIT",
       "dependencyKind": "transitive",
-      "windowsMetadata": false,
+      "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/async-lock/3.5.0/download",
       "texts": [
         {
@@ -2300,7 +2318,7 @@
       "version": "5.4.2",
       "license": "Apache-2.0 OR MIT",
       "dependencyKind": "transitive",
-      "windowsMetadata": false,
+      "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/event-listener/5.4.2/download",
       "texts": [
         {
@@ -2318,7 +2336,7 @@
       "version": "0.5.4",
       "license": "Apache-2.0 OR MIT",
       "dependencyKind": "transitive",
-      "windowsMetadata": false,
+      "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/event-listener-strategy/0.5.4/download",
       "texts": [
         {
@@ -3766,6 +3784,34 @@
       ]
     },
     {
+      "name": "inotify",
+      "version": "0.11.5",
+      "license": "ISC",
+      "dependencyKind": "transitive",
+      "windowsMetadata": false,
+      "source": "https://crates.io/api/v1/crates/inotify/0.11.5/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/inotify-0.11.5/LICENSE",
+          "sha256": "7f78b31de4e7a3e2ac8de40e2b409eda313f03637aa62b8416fbde9bdc5ce4c9"
+        }
+      ]
+    },
+    {
+      "name": "inotify-sys",
+      "version": "0.1.8",
+      "license": "ISC",
+      "dependencyKind": "transitive",
+      "windowsMetadata": false,
+      "source": "https://crates.io/api/v1/crates/inotify-sys/0.1.8/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/inotify-sys-0.1.8/LICENSE",
+          "sha256": "f68878c9ca61b25d4b2c470de571cb85ce97804a62bb153607f7e0e0d2684c8a"
+        }
+      ]
+    },
+    {
       "name": "inout",
       "version": "0.1.4",
       "license": "MIT OR Apache-2.0",
@@ -4138,6 +4184,34 @@
         {
           "path": "licenses/cargo/keyring-3.6.3/LICENSE-MIT",
           "sha256": "157cc607717b1b372a69f6b4526f6ad18c1279af9f3267835cca2943f37bc07d"
+        }
+      ]
+    },
+    {
+      "name": "kqueue",
+      "version": "1.2.1",
+      "license": "MIT",
+      "dependencyKind": "transitive",
+      "windowsMetadata": false,
+      "source": "https://crates.io/api/v1/crates/kqueue/1.2.1/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/kqueue-1.2.1/LICENSE",
+          "sha256": "9dc7535841863372cb757676c5acd69c010572a85df23d3467d6bb3cc2829e84"
+        }
+      ]
+    },
+    {
+      "name": "kqueue-sys",
+      "version": "1.1.2",
+      "license": "MIT",
+      "dependencyKind": "transitive",
+      "windowsMetadata": false,
+      "source": "https://crates.io/api/v1/crates/kqueue-sys/1.1.2/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/kqueue-sys-1.1.2/LICENSE",
+          "sha256": "9dc7535841863372cb757676c5acd69c010572a85df23d3467d6bb3cc2829e84"
         }
       ]
     },
@@ -4820,6 +4894,38 @@
       ]
     },
     {
+      "name": "notify",
+      "version": "9.0.1",
+      "license": "CC0-1.0",
+      "dependencyKind": "normal",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/notify/9.0.1/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/notify-9.0.1/LICENSE-CC0",
+          "sha256": "e0456cbab4f7b5e7203e678faff37eadbdfef02e822db3b7a52a1dd9d3dc514a"
+        }
+      ]
+    },
+    {
+      "name": "notify-types",
+      "version": "2.3.1",
+      "license": "MIT OR Apache-2.0",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/notify-types/2.3.1/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/notify-types-2.3.1/LICENSE-APACHE",
+          "sha256": "b5b413d7421d728c14f33d78198d6e255a0018beef717d78c4c3f6188be3dfb4"
+        },
+        {
+          "path": "licenses/cargo/notify-types-2.3.1/LICENSE-MIT",
+          "sha256": "b63e167d61ced1d872a588c5ac764b0dda477d62209dc4f6b6bfea5517d0a24c"
+        }
+      ]
+    },
+    {
       "name": "num",
       "version": "0.4.3",
       "license": "MIT OR Apache-2.0",
@@ -5129,6 +5235,22 @@
       "texts": [
         {
           "path": "licenses/cargo/objc2-core-location-0.3.2/upstream/LICENSE.md",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+          "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+        }
+      ]
+    },
+    {
+      "name": "objc2-core-services",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "dependencyKind": "transitive",
+      "windowsMetadata": false,
+      "source": "https://crates.io/api/v1/crates/objc2-core-services/0.3.2/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/objc2-core-services-0.3.2/upstream/LICENSE.md",
           "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
           "source": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
           "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
@@ -5479,7 +5601,7 @@
       "version": "2.2.1",
       "license": "Apache-2.0 OR MIT",
       "dependencyKind": "transitive",
-      "windowsMetadata": false,
+      "windowsMetadata": true,
       "source": "https://crates.io/api/v1/crates/parking/2.2.1/download",
       "texts": [
         {
@@ -6451,6 +6573,24 @@
       ]
     },
     {
+      "name": "relative-path",
+      "version": "2.1.0",
+      "license": "MIT OR Apache-2.0",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/relative-path/2.1.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/relative-path-2.1.0/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/cargo/relative-path-2.1.0/LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
       "name": "reqwest",
       "version": "0.12.28",
       "license": "MIT OR Apache-2.0",
@@ -6547,6 +6687,58 @@
         {
           "path": "licenses/cargo/rmcp-macros-3.9.0/LICENSE",
           "sha256": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+        }
+      ]
+    },
+    {
+      "name": "rquickjs",
+      "version": "0.15.0",
+      "license": "MIT",
+      "dependencyKind": "normal",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/rquickjs/0.15.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/rquickjs-0.15.0/LICENSE",
+          "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70"
+        }
+      ]
+    },
+    {
+      "name": "rquickjs-core",
+      "version": "0.15.0",
+      "license": "MIT",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/rquickjs-core/0.15.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/rquickjs-core-0.15.0/upstream/LICENSE",
+          "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70",
+          "source": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE",
+          "commit": "65683b3eb73a1818287357ddf2c3fddd23d281d4"
+        }
+      ]
+    },
+    {
+      "name": "rquickjs-sys",
+      "version": "0.15.0",
+      "license": "MIT",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/rquickjs-sys/0.15.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/rquickjs-sys-0.15.0/upstream/LICENSE",
+          "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70",
+          "source": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE",
+          "commit": "65683b3eb73a1818287357ddf2c3fddd23d281d4"
+        },
+        {
+          "path": "licenses/cargo/rquickjs-sys-0.15.0/upstream/QUICKJS-NG-LICENSE",
+          "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171",
+          "source": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/sys/quickjs/LICENSE",
+          "commit": "65683b3eb73a1818287357ddf2c3fddd23d281d4"
         }
       ]
     },
@@ -10401,6 +10593,24 @@
     },
     {
       "name": "windows-link",
+      "version": "0.101.0",
+      "license": "MIT OR Apache-2.0",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/windows-link/0.101.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/windows-link-0.101.0/license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "path": "licenses/cargo/windows-link-0.101.0/license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ]
+    },
+    {
+      "name": "windows-link",
       "version": "0.2.1",
       "license": "MIT OR Apache-2.0",
       "dependencyKind": "transitive",
@@ -10485,6 +10695,24 @@
         },
         {
           "path": "licenses/cargo/windows-strings-0.5.1/license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ]
+    },
+    {
+      "name": "windows-sys",
+      "version": "0.101.0",
+      "license": "MIT OR Apache-2.0",
+      "dependencyKind": "normal",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/windows-sys/0.101.0/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/windows-sys-0.101.0/license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "path": "licenses/cargo/windows-sys-0.101.0/license-mit",
           "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
         }
       ]
@@ -10858,6 +11086,20 @@
         {
           "path": "licenses/cargo/xdg-home-1.3.0/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "xxhash-rust",
+      "version": "0.8.21",
+      "license": "BSL-1.0",
+      "dependencyKind": "transitive",
+      "windowsMetadata": true,
+      "source": "https://crates.io/api/v1/crates/xxhash-rust/0.8.21/download",
+      "texts": [
+        {
+          "path": "licenses/cargo/xxhash-rust-0.8.21/LICENSE",
+          "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
         }
       ]
     },

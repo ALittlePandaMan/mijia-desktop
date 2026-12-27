@@ -28,6 +28,8 @@ pub fn guard(
                     | "plugin_image"
                     | "desktop_widget_control"
                     | "desktop_widget_card_control"
+                    | "desktop_widget_plugin_action"
+                    | "desktop_widget_plugin_card_control"
                     | "desktop_widget_switch_group"
                     | "desktop_widget_unpin"
                     | "desktop_widget_open"
@@ -62,9 +64,13 @@ use crate::{
     error::{AppError, Result},
     home_cards::{HomeCardEntry, HomeCardResult, HomeCardStatus},
     models::Device,
+    plugin_v3::{
+        protocol::{CardOp, PluginCardDelta, PluginCardSnapshot},
+        PluginV3Host,
+    },
     plugins::{PeripheralCard, PeripheralConnection, PluginHost, PERIPHERAL_CARD_PREFIX},
     state::AppState,
-    widget_layout::{Geometry, Pin, Store},
+    widget_layout::{is_plugin_card_id, Geometry, Pin, Store, PLUGIN_CARD_PREFIX},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -88,6 +94,8 @@ pub struct View {
     pub device: Option<Device>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) peripheral: Option<PeripheralCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_card: Option<PluginCardSnapshot>,
     pub card: Option<HomeCardEntry>,
     pub status: Option<HomeCardStatus>,
     pub presentation: Option<crate::home_cards::presentation::HomeCardPresentation>,
@@ -702,8 +710,60 @@ impl Widgets {
         }))
     }
 
+    fn plugin_v3_pin(&self, pin: &Pin) -> Option<PluginCardSnapshot> {
+        if !pin.did.starts_with(PLUGIN_CARD_PREFIX) {
+            return None;
+        }
+        self.app
+            .try_state::<Arc<PluginV3Host>>()
+            .and_then(|host| host.card_snapshot(&pin.did))
+    }
+
+    /// Targeted desktop-widget update: only touches `widget-*` pins whose `did` matches the delta
+    /// AND whose card is currently visible (`resources.card_visible(&pin.id)`).
+    pub(crate) fn publish_plugin_v3_delta(&self, delta: &PluginCardDelta) {
+        let Ok(scope) = self.current_scope() else {
+            return;
+        };
+        let resources = self.app.state::<Arc<crate::resources::Resources>>();
+        let pins: Vec<Pin> = self
+            .active_pins(&scope)
+            .into_iter()
+            .filter(|pin| {
+                pin.did.starts_with(PLUGIN_CARD_PREFIX) && resources.card_visible(&pin.id)
+            })
+            .collect();
+        if pins.is_empty() {
+            return;
+        }
+        let Some(host) = self.app.try_state::<Arc<PluginV3Host>>() else {
+            return;
+        };
+        let touched: HashSet<&str> = delta
+            .ops
+            .iter()
+            .map(|op| match op {
+                CardOp::Upsert { card } => card.card_id.as_str(),
+                CardOp::Patch { patch } => patch.card_id.as_str(),
+                CardOp::Remove { card_id } => card_id.as_str(),
+            })
+            .collect();
+        for pin in pins {
+            if !touched.contains(pin.did.as_str()) {
+                continue;
+            }
+            let view = self.views.lock().unwrap().get(&pin.id).cloned();
+            if let Some(mut view) = view {
+                view.plugin_card = host.card_snapshot(&pin.did);
+                view.revision = self.next();
+                self.notify(view);
+            }
+        }
+    }
+
     async fn create(&self, pin: &Pin) -> Result<()> {
         let peripheral = self.peripheral_pin(pin);
+        let plugin_card = self.plugin_v3_pin(pin);
         self.views
             .lock()
             .unwrap()
@@ -714,6 +774,7 @@ impl Widgets {
                 revision: self.next(),
                 device: None,
                 peripheral,
+                plugin_card,
                 card: None,
                 status: None,
                 presentation: None,
@@ -750,6 +811,13 @@ impl Widgets {
         let (name, fingerprint) = if did.starts_with(PERIPHERAL_CARD_PREFIX) {
             let card = self.app.state::<PluginHost>().peripheral_card(&did).ok_or_else(AppError::stale)?;
             (card.name, format!("peripheral:{}:{}", card.plugin_id, card.model_id))
+        } else if did.starts_with(PLUGIN_CARD_PREFIX) {
+            let card = self
+                .app
+                .state::<Arc<PluginV3Host>>()
+                .card_snapshot(&did)
+                .ok_or_else(AppError::stale)?;
+            (card.name, format!("plugin-v3:{}:{}", card.plugin_id, card.device_id))
         } else {
             let device = root.context_devices().await?.into_iter()
                 .find(|d| d.did == did).ok_or_else(AppError::stale)?;
@@ -959,9 +1027,29 @@ impl Widgets {
             .or_default()
             .wake_token();
         let resources=self.app.state::<Arc<crate::resources::Resources>>();
-        let (peripherals, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
+        let (plugin_pins, mut pins): (Vec<_>, Vec<_>) = self.active_pins(scope).into_iter()
             .filter(|pin| pin.refresh_group() == home && resources.card_visible(&pin.id))
+            .partition(|pin| is_plugin_card_id(&pin.did));
+        let (peripherals, v3_pins): (Vec<_>, Vec<_>) = plugin_pins
+            .into_iter()
             .partition(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX));
+        if !v3_pins.is_empty() && self.check_scope(scope).await.is_ok() {
+            if let Some(host) = self.app.try_state::<Arc<PluginV3Host>>() {
+                for pin in v3_pins {
+                    if !resources.card_visible(&pin.id)
+                        || !self.store.lock().unwrap().layout.pins.contains_key(&pin.id)
+                    {
+                        continue;
+                    }
+                    let view = self.views.lock().unwrap().get(&pin.id).cloned();
+                    if let Some(mut view) = view {
+                        view.plugin_card = host.card_snapshot(&pin.did);
+                        view.revision = self.next();
+                        self.notify(view);
+                    }
+                }
+            }
+        }
         if !peripherals.is_empty() && self.check_scope(scope).await.is_ok() {
             let host = self.app.state::<PluginHost>();
             let mut pending = peripherals.into_iter().peekable();
@@ -1094,6 +1182,7 @@ impl Widgets {
                 revision: 0,
                 device: None,
                 peripheral: None,
+                plugin_card: None,
                 card: None,
                 status: None,
                 presentation: None,
@@ -1178,7 +1267,7 @@ impl Widgets {
         origin: String,
         pin_binding: Option<Pin>,
     ) -> Result<HomeCardResult> {
-        if did.starts_with(PERIPHERAL_CARD_PREFIX) {
+        if is_plugin_card_id(did) {
             return Err(AppError::stale());
         }
         let scope = self.app.state::<AppState>().account_scope().await?;
@@ -1482,7 +1571,7 @@ pub async fn desktop_widget_viewport(
 impl Widgets {
     async fn large_available(&self, pin: &Pin) -> Result<bool> {
         self.check_scope(&pin.scope).await?;
-        if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) {
+        if is_plugin_card_id(&pin.did) {
             return Ok(false);
         }
         let context = self.context(&pin.scope, &pin.home_id).await?;
@@ -1735,16 +1824,50 @@ pub async fn desktop_widget_open(
 #[tauri::command]
 pub async fn desktop_widget_switch_group(window:WebviewWindow,app:tauri::AppHandle,widget_id:String,group_id:String,on:bool,request_id:String,confirm_only:Option<bool>)->Result<crate::home_cards::switch_group::GroupResult>{
     let w=app.state::<Arc<Widgets>>();let pin=w.pin_for_window(&window,Some(&widget_id))?;w.check_scope(&pin.scope).await?;
-    if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) { return Err(AppError::stale()); }
+    if is_plugin_card_id(&pin.did) { return Err(AppError::stale()); }
     let context=w.context(&pin.scope,&pin.home_id).await?;let (_,generation)=context.context_identity().await?;
     if !context.context_devices().await?.iter().any(|d|d.did==pin.did&&crate::widget_layout::device_fingerprint(d)==pin.fingerprint){return Err(AppError::stale());}
     let result = context.control_switch_group(pin.home_id.clone(), generation, pin.did.clone(), group_id, on, request_id, confirm_only.unwrap_or(false)).await?;
     w.check_scope(&pin.scope).await?;w.publish_switch_group(&result);Ok(result)
 }
 #[tauri::command]
+pub async fn desktop_widget_plugin_action(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    widget_id: String,
+    action: String,
+    value: Option<serde_json::Value>,
+) -> Result<()> {
+    let w = app.state::<Arc<Widgets>>();
+    let pin = w.pin_for_window(&window, Some(&widget_id))?;
+    w.check_scope(&pin.scope).await?;
+    if !pin.did.starts_with(PLUGIN_CARD_PREFIX) {
+        return Err(AppError::stale());
+    }
+    let host = app.state::<Arc<PluginV3Host>>();
+    host.dispatch_card_action(&pin.did, action, value).await
+}
+#[tauri::command]
+pub async fn desktop_widget_plugin_card_control(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    widget_id: String,
+    action: String,
+    value: serde_json::Value,
+) -> Result<()> {
+    let w = app.state::<Arc<Widgets>>();
+    let pin = w.pin_for_window(&window, Some(&widget_id))?;
+    w.check_scope(&pin.scope).await?;
+    if !pin.did.starts_with(PLUGIN_CARD_PREFIX) {
+        return Err(AppError::stale());
+    }
+    let host = app.state::<Arc<PluginV3Host>>();
+    host.dispatch_card_action(&pin.did, action, Some(value)).await
+}
+#[tauri::command]
 pub async fn desktop_widget_card_control(window:WebviewWindow,app:tauri::AppHandle,widget_id:String,change:crate::home_cards::presentation::CardControlChange)->Result<crate::home_cards::presentation::CardControlResult>{
     let w=app.state::<Arc<Widgets>>();let pin=w.pin_for_window(&window,Some(&widget_id))?;
-    if pin.did.starts_with(PERIPHERAL_CARD_PREFIX) { return Err(AppError::stale()); }
+    if is_plugin_card_id(&pin.did) { return Err(AppError::stale()); }
     if pin.geometry.size!=crate::preferences::CardSize::Large {return Err(AppError::stale());}
     if !change.confirm_only&&w.views.lock().unwrap().get(&pin.id).is_none_or(|v|v.error.is_some()) {return Err(AppError::stale());}
     w.check_scope(&pin.scope).await?;

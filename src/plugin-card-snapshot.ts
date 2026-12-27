@@ -147,10 +147,12 @@ export function parsePluginCardId(cardId: string): { pluginId: string; deviceId:
 }
 
 /**
- * Formats a property reading identically to `src-tauri/src/plugin_v3/protocol.rs#format_card_property_value`.
+ * Formats a property reading mirroring Rust `src-tauri/src/plugin_v3/protocol.rs#format_card_property_value`.
+ * Note: Rust host subtitle output is the authoritative source of truth.
  * - Missing / null values return `fallback ?? '—'` while keeping `0` and `false` distinct.
  * - Enum properties resolve by default to the matching `enumValues[i].label`.
- * - Numeric values respect `decimals` (clamped 0..=6).
+ * - Boolean values render `'开'` / `'关'` (matching existing Chinese cards).
+ * - Numeric values round to `decimals` (clamped 0..=6) via `toFixed`.
  */
 export function formatCardPropertyValue(
   value: unknown,
@@ -174,7 +176,7 @@ export function formatCardPropertyValue(
     return String(value);
   }
   if (typeof value === 'string') return value;
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'boolean') return value ? '开' : '关';
   return JSON.stringify(value);
 }
 

@@ -827,6 +827,10 @@ pub struct PlatformCompatibilityError {
     pub supported_platforms: Vec<PlatformSelector>,
     pub missing_capabilities: Vec<CapabilityKey>,
     pub missing_sidecar_target: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_too_old: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_host: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<CapabilityCompatibilityHint>,
 }
@@ -847,26 +851,34 @@ pub fn is_valid_sha256_hex(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub fn is_valid_semver(version: &str) -> bool {
-    let core = version.split('+').next().unwrap_or("");
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Option<String>,
+}
+
+pub fn parse_semver(version: &str) -> Option<SemVer> {
+    let core = version.split('+').next()?;
     let (main, pre) = match core.split_once('-') {
         Some((m, p)) => (m, Some(p)),
         None => (core, None),
     };
     let mut parts = main.split('.');
-    let Some(major) = parts.next() else { return false };
-    let Some(minor) = parts.next() else { return false };
-    let Some(patch) = parts.next() else { return false };
+    let major_s = parts.next()?;
+    let minor_s = parts.next()?;
+    let patch_s = parts.next()?;
     if parts.next().is_some() {
-        return false;
+        return None;
     }
     let valid_num = |s: &str| {
         !s.is_empty()
             && s.bytes().all(|b| b.is_ascii_digit())
             && (s.len() == 1 || !s.starts_with('0'))
     };
-    if !valid_num(major) || !valid_num(minor) || !valid_num(patch) {
-        return false;
+    if !valid_num(major_s) || !valid_num(minor_s) || !valid_num(patch_s) {
+        return None;
     }
     if let Some(pre) = pre {
         if pre.is_empty()
@@ -877,10 +889,59 @@ pub fn is_valid_semver(version: &str) -> bool {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
         {
-            return false;
+            return None;
         }
     }
-    true
+    Some(SemVer {
+        major: major_s.parse().ok()?,
+        minor: minor_s.parse().ok()?,
+        patch: patch_s.parse().ok()?,
+        pre: pre.map(str::to_owned),
+    })
+}
+
+pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let a = parse_semver(a)?;
+    let b = parse_semver(b)?;
+    let core = (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch));
+    if core != Ordering::Equal {
+        return Some(core);
+    }
+    match (a.pre.as_deref(), b.pre.as_deref()) {
+        (None, None) => Some(Ordering::Equal),
+        (None, Some(_)) => Some(Ordering::Greater),
+        (Some(_), None) => Some(Ordering::Less),
+        (Some(ap), Some(bp)) => {
+            let mut ai = ap.split('.');
+            let mut bi = bp.split('.');
+            loop {
+                match (ai.next(), bi.next()) {
+                    (None, None) => return Some(Ordering::Equal),
+                    (None, Some(_)) => return Some(Ordering::Less),
+                    (Some(_), None) => return Some(Ordering::Greater),
+                    (Some(x), Some(y)) if x == y => continue,
+                    (Some(x), Some(y)) => {
+                        return Some(match (x.parse::<u64>(), y.parse::<u64>()) {
+                            (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => x.cmp(y),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn host_satisfies_min_version(host_version: &str, min_host: &str) -> bool {
+    compare_semver(host_version, min_host)
+        .is_some_and(|ord| ord != std::cmp::Ordering::Less)
+}
+
+pub fn is_valid_semver(version: &str) -> bool {
+    parse_semver(version).is_some()
 }
 
 pub fn is_safe_relative_path(path: &str) -> bool {
@@ -1022,25 +1083,40 @@ pub fn validate_manifest_structure(manifest: &PluginManifestV3) -> Result<(), Ma
             }
         }
     }
-    if let Some(net) = &manifest.permissions.net {
+    validate_permissions_spec(&manifest.id, "permissions", &manifest.permissions)?;
+    validate_permissions_spec(
+        &manifest.id,
+        "optionalPermissions",
+        &manifest.optional_permissions,
+    )?;
+    Ok(())
+}
+
+fn validate_permissions_spec(
+    plugin_id: &str,
+    field_prefix: &str,
+    spec: &PermissionsSpec,
+) -> Result<(), ManifestValidationError> {
+    if let Some(net) = &spec.net {
         if let Some(loopback) = &net.loopback {
             if loopback.ports.contains(&0) {
-                return Err(err(
-                    "invalidManifest",
-                    "permissions.net.loopback.ports",
-                    "Loopback ports must be in 1..=65535.",
-                ));
+                return Err(ManifestValidationError {
+                    code: "invalidManifest".into(),
+                    field: format!("{field_prefix}.net.loopback.ports"),
+                    message: "Loopback ports must be in 1..=65535.".into(),
+                });
             }
         }
     }
-    if let Some(services) = &manifest.permissions.services {
+    if let Some(services) = &spec.services {
         for name in &services.provide {
-            if crate::plugin_v3::protocol::validate_service_name(&manifest.id, name).is_err() {
-                return Err(err(
-                    "INVALID_SERVICE_NAMESPACE",
-                    "permissions.services.provide",
-                    "Provided service name must start with '<pluginId>.' or 'standard.'.",
-                ));
+            if crate::plugin_v3::protocol::validate_service_name(plugin_id, name).is_err() {
+                return Err(ManifestValidationError {
+                    code: "INVALID_SERVICE_NAMESPACE".into(),
+                    field: format!("{field_prefix}.services.provide"),
+                    message: "Provided service name must start with '<pluginId>.' or 'standard.'."
+                        .into(),
+                });
             }
         }
     }
@@ -1118,14 +1194,23 @@ pub fn check_platform_compatibility(
             .is_none_or(|bin| !is_valid_sha256_hex(&bin.sha256) || !is_safe_relative_path(&bin.path)),
     };
 
-    if !platform_hit || !missing_capabilities.is_empty() || missing_sidecar_target {
+    let host_too_old = !host_satisfies_min_version(&host.host_version, &manifest.min_host);
+
+    if !platform_hit || !missing_capabilities.is_empty() || missing_sidecar_target || host_too_old {
+        let code = if !platform_hit || !missing_capabilities.is_empty() || missing_sidecar_target {
+            "pluginUnsupportedPlatform"
+        } else {
+            "pluginHostTooOld"
+        };
         return Err(PlatformCompatibilityError {
-            code: "pluginUnsupportedPlatform".into(),
+            code: code.into(),
             current_platform: host.target,
             current_package_kind: host.package_kind,
             supported_platforms: manifest.platforms.clone(),
             missing_capabilities,
             missing_sidecar_target,
+            host_too_old,
+            min_host: host_too_old.then(|| manifest.min_host.clone()),
             hints,
         });
     }
@@ -1316,5 +1401,33 @@ mod tests {
         });
         let err = validate_manifest_structure(&m2).unwrap_err();
         assert_eq!(err.code, "INVALID_SERVICE_NAMESPACE");
+
+        // Optional permissions must enforce symmetric loopback port & service namespace rules.
+        let mut m3 = sample_js_manifest();
+        m3.optional_permissions.net = Some(NetPermissions {
+            loopback: Some(NetLoopbackPermission { ports: vec![0] }),
+            ..Default::default()
+        });
+        assert_eq!(
+            validate_manifest_structure(&m3).unwrap_err().field,
+            "optionalPermissions.net.loopback.ports"
+        );
+        let mut m4 = sample_js_manifest();
+        m4.optional_permissions.services = Some(ServicesPermission {
+            provide: vec!["spoofed.svc".into()],
+            consume: vec![],
+        });
+        assert_eq!(
+            validate_manifest_structure(&m4).unwrap_err().code,
+            "INVALID_SERVICE_NAMESPACE"
+        );
+
+        // Host version < minHost must be rejected with `pluginHostTooOld`.
+        let old_host =
+            HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.9");
+        let err = check_platform_compatibility(&sample_js_manifest(), &old_host).unwrap_err();
+        assert_eq!(err.code, "pluginHostTooOld");
+        assert!(err.host_too_old);
+        assert_eq!(err.min_host.as_deref(), Some("0.1.10"));
     }
 }

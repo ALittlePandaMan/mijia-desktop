@@ -10,10 +10,17 @@ test('widget media engine must be reached through the lazy camera preview entry'
   assert.throws(()=>checkWidgetDependencies(entry,id=>graph.get(id)),/heavyweight/);
  }
 });
-test('plugin-card-snapshot stays zero-dependency and safe for desktop widgets',()=>{
- const source=fs.readFileSync('src/plugin-card-snapshot.ts','utf8');
- assert.doesNotMatch(source,/^\s*import\s+/m,'plugin-card-snapshot.ts must not import runtime modules');
- assert.doesNotMatch(source,/import\s*\(/,'plugin-card-snapshot.ts must not dynamically import modules');
- const graph=new Map([['/src/widget.ts',{importedIds:['/src/plugin-card-snapshot.ts'],dynamicallyImportedIds:[]}],['/src/plugin-card-snapshot.ts',{importedIds:[],dynamicallyImportedIds:[]}]]);
- assert.equal(checkWidgetDependencies('/src/widget.ts',id=>graph.get(id)),2);
+test('plugin-card-snapshot and plugin-v3 stay lightweight and safe for desktop widgets',()=>{
+ const snapSource=fs.readFileSync('src/plugin-card-snapshot.ts','utf8');
+ assert.doesNotMatch(snapSource,/^\s*import\s+/m,'plugin-card-snapshot.ts must not import runtime modules');
+ assert.doesNotMatch(snapSource,/import\s*\(/,'plugin-card-snapshot.ts must not dynamically import modules');
+ const v3Source=fs.readFileSync('src/plugin-v3.ts','utf8');
+ const v3Imports=[...v3Source.matchAll(/\b(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)].map(m=>m[1]);
+ assert.deepEqual(v3Imports.sort(),['./plugin-card-snapshot','@tauri-apps/api/core','@tauri-apps/api/event']);
+ const graph=new Map([
+  ['/src/widget.ts',{importedIds:['/src/plugin-card-snapshot.ts','/src/plugin-v3.ts'],dynamicallyImportedIds:[]}],
+  ['/src/plugin-card-snapshot.ts',{importedIds:[],dynamicallyImportedIds:[]}],
+  ['/src/plugin-v3.ts',{importedIds:['/src/plugin-card-snapshot.ts'],dynamicallyImportedIds:[]}],
+ ]);
+ assert.equal(checkWidgetDependencies('/src/widget.ts',id=>graph.get(id)),3);
 });

@@ -1,7 +1,9 @@
 //! Shared low-level transport primitives reused between legacy v2 and Plugin API v3.
 //!
 //! All automated tests MUST use offline mock implementations and never write to real hardware.
-use crate::error::{AppError, Result};
+#[cfg(any(feature = "desktop", test))]
+use crate::error::AppError;
+use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;

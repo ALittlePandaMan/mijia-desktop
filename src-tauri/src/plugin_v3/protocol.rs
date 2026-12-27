@@ -21,6 +21,8 @@ pub const MAX_CARD_DELTA_HISTORY: usize = 256;
 pub enum PluginV3ErrorCode {
     #[serde(rename = "pluginUnsupportedPlatform")]
     PluginUnsupportedPlatform,
+    #[serde(rename = "pluginHostTooOld")]
+    PluginHostTooOld,
     #[serde(rename = "pluginLegacyApi")]
     PluginLegacyApi,
     #[serde(rename = "INVALID_SERVICE_NAMESPACE")]
@@ -334,10 +336,13 @@ impl DeviceActionSchema {
 
 /// Text segment inside `CardTemplateBinding.subtitle`.
 ///
-/// Formatting contract (shared 1:1 with `src/plugin-card-snapshot.ts`):
+/// Formatting contract (Rust host output is the authoritative source of truth;
+/// `src/plugin-card-snapshot.ts` mirrors this logic for local preview/tests):
 /// - For enum properties (or any property defining `enumValues`), matching values default to
 ///   `enumValues[i].label`.
-/// - For numeric values, optional `decimals` (clamped 0..=6) controls fixed decimal formatting.
+/// - For boolean values, defaults to `"开"` / `"关"` (matching existing Chinese device cards).
+/// - For numeric values, optional `decimals` (clamped 0..=6) rounds to fixed decimal places
+///   via standard Rust `{:.p$}` / JS `Number.prototype.toFixed(p)` formatting.
 /// - Missing/`null` values render `fallback` or `"—"` (keeping `0` distinct from missing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -574,7 +579,7 @@ pub fn format_card_property_value(
             }
         }
         Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
+        Value::Bool(b) => if *b { "开" } else { "关" }.to_owned(),
         _ => value.to_string(),
     }
 }
@@ -1309,6 +1314,14 @@ mod tests {
 
         let subtitle = derive_card_subtitle(&parts, &props, &schemas);
         assert_eq!(subtitle, "超频 | 36.3°C | 0 rpm | —");
+        assert_eq!(
+            format_card_property_value(Some(&json!(true)), None, None, None),
+            "开"
+        );
+        assert_eq!(
+            format_card_property_value(Some(&json!(false)), None, None, None),
+            "关"
+        );
     }
 
     #[test]

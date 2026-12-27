@@ -221,6 +221,16 @@ fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
 
 /// Resolves and validates a `plugin-asset` request under `<installed_root>/<pluginId>/assets/`.
 pub fn serve_asset(installed_root: &Path, uri: &str) -> AssetResponse {
+    serve_asset_with_resolver(uri, |plugin_id| Some(installed_root.join(plugin_id)))
+}
+
+/// Resolves and validates a `plugin-asset` request using a custom `plugin_id -> plugin_root`
+/// resolver (supporting both `<data_dir>/plugins-v3/installed/<id>` and linked local directories
+/// with identical bitmap whitelist, anti-SVG, anti-symlink, magic-byte, and 2 MiB limits).
+pub fn serve_asset_with_resolver<F>(uri: &str, resolve_plugin_root: F) -> AssetResponse
+where
+    F: FnOnce(&str) -> Option<PathBuf>,
+{
     let req = match parse_asset_uri(uri) {
         Ok(r) => r,
         Err(status) => return AssetResponse::error(status, "Invalid plugin asset path."),
@@ -231,7 +241,10 @@ pub fn serve_asset(installed_root: &Path, uri: &str) -> AssetResponse {
         return AssetResponse::error(415, "Only PNG, WebP, and JPEG bitmap assets are allowed.");
     };
 
-    let assets_dir = installed_root.join(&req.plugin_id).join("assets");
+    let Some(plugin_root) = resolve_plugin_root(&req.plugin_id) else {
+        return AssetResponse::error(404, "Plugin asset not found.");
+    };
+    let assets_dir = plugin_root.join("assets");
     let Ok(assets_meta) = fs::symlink_metadata(&assets_dir) else {
         return AssetResponse::error(404, "Plugin asset not found.");
     };
@@ -302,13 +315,14 @@ pub fn protocol_handler<R: tauri::Runtime>(
     ctx: tauri::UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
+    use std::sync::Arc;
     use tauri::Manager;
-    let installed_root = ctx
-        .app_handle()
-        .try_state::<super::PluginV3Host>()
-        .map(|host| host.installed_dir().to_path_buf())
-        .unwrap_or_else(super::default_installed_dir);
-    let response = serve_asset(&installed_root, &request.uri().to_string());
+    let host = ctx.app_handle().try_state::<Arc<super::PluginV3Host>>();
+    let response = serve_asset_with_resolver(&request.uri().to_string(), |plugin_id| {
+        host.as_ref()
+            .and_then(|h| h.resolve_plugin_root(plugin_id))
+            .or_else(|| Some(super::default_data_dir().join("installed").join(plugin_id)))
+    });
     tauri::http::Response::builder()
         .status(response.status)
         .header(tauri::http::header::CONTENT_TYPE, response.content_type)
@@ -407,5 +421,30 @@ mod tests {
         .unwrap();
         let huge = serve_asset(&root, "http://plugin-asset.localhost/demo.plugin/huge.png");
         assert_eq!(huge.status, 413);
+    }
+
+    #[test]
+    fn resolver_supports_linked_plugin_directory_with_identical_security_checks() {
+        let linked = tempfile::tempdir().unwrap();
+        let assets = linked.path().join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("bs2.webp"), MINIMAL_WEBP).unwrap();
+        fs::write(assets.join("bad.svg"), b"<svg/>").unwrap();
+
+        let root_path = linked.path().to_path_buf();
+        let ok = serve_asset_with_resolver(
+            "http://plugin-asset.localhost/flydigi.bs2-pro/bs2.webp?v=epoch2",
+            |id| (id == "flydigi.bs2-pro").then(|| root_path.clone()),
+        );
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.content_type, "image/webp");
+        assert_eq!(ok.body, MINIMAL_WEBP);
+
+        let root_path2 = linked.path().to_path_buf();
+        let svg = serve_asset_with_resolver(
+            "http://plugin-asset.localhost/flydigi.bs2-pro/bad.svg?v=epoch2",
+            |id| (id == "flydigi.bs2-pro").then(|| root_path2.clone()),
+        );
+        assert_eq!(svg.status, 415);
     }
 }
