@@ -6,6 +6,8 @@ export const homepage = 'https://mijia.panda626.site/';
 export const englishPage = homepage + 'en/';
 export const demoPage = homepage + 'demo/';
 export const baiduSiteVerification = 'codeva-guo2VT4FLW';
+export const bytedanceSiteVerification = 'cOfFdPcNO0ndEjVj9HtL';
+export const sogouSiteVerification = 'abHUeCxXUC';
 
 const licenseUrl = `${repository}/blob/main/LICENSE`;
 const authorUrl = 'https://github.com/ALittlePandaMan';
@@ -56,6 +58,8 @@ export const zhMetadata: Metadata = {
     other: {
       ...(process.env.BING_SITE_VERIFICATION ? {'msvalidate.01': process.env.BING_SITE_VERIFICATION} : {}),
       'baidu-site-verification': baiduSiteVerification,
+      'bytedance-verification-code': bytedanceSiteVerification,
+      'sogou_site_verification': sogouSiteVerification,
     },
   },
   robots: { index: true, follow: true },

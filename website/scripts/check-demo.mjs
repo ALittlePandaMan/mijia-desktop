@@ -109,6 +109,8 @@ assert.ok(fs.readFileSync('out/robots.txt', 'utf8').includes('Sitemap: ' + homep
 assert.ok(page.includes('<html lang="zh-CN"') && enPage.includes('<html lang="en"'), 'Localized html lang attributes');
 const headSection = page.match(/<head>[\s\S]*?<\/head>/)?.[0] ?? '';
 assert.ok(headSection.includes('name="baidu-site-verification" content="codeva-guo2VT4FLW"'), 'Baidu verification tag in static homepage head');
+assert.ok(headSection.includes('name="bytedance-verification-code" content="cOfFdPcNO0ndEjVj9HtL"'), 'ByteDance verification tag in static homepage head');
+assert.ok(headSection.includes('name="sogou_site_verification" content="abHUeCxXUC"'), 'Sogou verification tag in static homepage head');
 for (const html of [page, enPage]) {
   const feedback = (base ? homepage : '/') + 'feedback/' + (html === enPage ? '?lang=en' : '');
   const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0] ?? '';
