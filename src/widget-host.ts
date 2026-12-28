@@ -25,6 +25,7 @@ import {cardCaption,cardDisplay,cardReportedIntent,cardActive} from './home-card
 import {confirmGroupCaption,projectCardStatus,retainConfirmedStatus} from './home-card-display';
 import type {DisplayIntent} from './local-display-intent';
 import {updateHomeShortcut} from './ui/home-shortcut';
+import {createShortcut,updateShortcut,type ShortcutState} from './ui-kit/cards/shortcut';
 import {element,button} from './ui/dom';
 import {CardPress} from './ui/card-press';
 import {cancelCardMotion,captureCardHeader,cardResizeTiming,measureCardMotion,pauseCardMotion} from './ui/card-size-motion';
@@ -305,27 +306,33 @@ class LiveCard {
     }
     return art;
    };
-   const makeShortcut=(snap:PluginCardSnapshot)=>{
+   const shortcutState=(snap:PluginCardSnapshot):ShortcutState=>{
+    const online=snap.connection==='connected';
     if(!snap.shortcut?.action&&!snap.shortcut?.prop){
-     const empty=element('span','device-status no-shortcut');empty.setAttribute('aria-hidden','true');return empty;
+     return {online,placeholder:'blank'};
     }
     const act=snap.shortcut.action??snap.shortcut.prop!;
-    const online=snap.connection==='connected';
-    const btn=button('',snap.active&&online?'device-shortcut active':'device-shortcut',()=>{
-     const cur=this.view?.pluginCard;
-     if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(report);
-    });
-    btn.disabled=!online;
-    btn.setAttribute('aria-label',snap.name);
-    btn.append(icon('power'));
-    return element('span','device-status',btn);
+    return {
+     online,
+     kind:snap.shortcut.kind,
+     selected:snap.active,
+     on:snap.shortcut.kind==='power'&&snap.active&&online,
+     enabled:online&&this.interactive,
+     label:snap.name,
+     graphic:()=>icon('power'),
+     graphicKey:'power',
+     press:()=>{
+      const cur=this.view?.pluginCard;
+      if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(report);
+     },
+    };
    };
    if(!this.card||this.card.dataset.deviceId!==pluginCard.cardId){
     this.drag.dispose();this.press.clear();
     this.card=deviceCardFrame({id:pluginCard.cardId,name:pluginCard.name,caption:pluginCard.subtitle,artwork:makeArtwork(pluginCard),
      entranceLabel:pluginCard.name+'，查看设备',open:()=>{
       if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.open(this.id).catch(report);
-     },size,shortcut:makeShortcut(pluginCard)});
+     },size,shortcut:createShortcut(shortcutState(pluginCard))});
     this.card.classList.add('peripheral-card');
     this.card.classList.toggle('is-active',pluginCard.active&&pluginCard.connection==='connected');
     this.card.classList.toggle('offline',pluginCard.connection==='disconnected');
@@ -343,11 +350,8 @@ class LiveCard {
     if(existingArt&&existingArt.dataset.artworkKey!==nextArtKey){
      existingArt.replaceWith(makeArtwork(pluginCard));
     }
-    const sc=this.card.querySelector<HTMLButtonElement>('.device-shortcut');
-    if(sc){
-     sc.disabled=!online;
-     sc.classList.toggle('active',pluginCard.active&&online);
-    }
+    const sc=this.card.querySelector('.device-status');
+    if(sc)updateShortcut(sc,shortcutState(pluginCard));
    }
    this.card.dataset.cardSize=size;
    const online=pluginCard.connection==='connected';

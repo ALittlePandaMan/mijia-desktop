@@ -802,6 +802,49 @@ pub enum BannerTone {
     Error,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderConnectionInfo {
+    pub label: String,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderMetricItem {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeaderStatusItem {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModeCardVariant {
+    Icons,
+    Segments,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModeHeaderSwitch {
+    pub id: String,
+    pub label: String,
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    pub action: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum BlockNode {
@@ -815,6 +858,17 @@ pub enum BlockNode {
         artwork: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         badge: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<HeaderConnectionInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics: Option<Vec<HeaderMetricItem>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<Vec<HeaderStatusItem>>,
+    },
+    Section {
+        #[serde(rename = "blockId")]
+        block_id: String,
+        title: String,
     },
     PowerCard {
         #[serde(rename = "blockId")]
@@ -845,6 +899,10 @@ pub enum BlockNode {
         prop: Option<String>,
         selected: Value,
         options: Vec<ModeBlockOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variant: Option<ModeCardVariant>,
+        #[serde(default, rename = "headerSwitch", skip_serializing_if = "Option::is_none")]
+        header_switch: Option<ModeHeaderSwitch>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -973,7 +1031,14 @@ pub enum BlockNode {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prop: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         hex: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<Vec<String>>,
+        #[serde(default, rename = "minColors", skip_serializing_if = "Option::is_none")]
+        min_colors: Option<usize>,
+        #[serde(default, rename = "maxColors", skip_serializing_if = "Option::is_none")]
+        max_colors: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presets: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

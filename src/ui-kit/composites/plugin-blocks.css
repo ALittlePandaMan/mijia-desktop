@@ -1,12 +1,55 @@
 /* Shared styles for Plugin API v3 general blocks (MiSans typography & theme tokens). */
 
 .plugin-block-stack {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
+}
+
+.plugin-block-header {
+  padding-inline: 14px;
+}
+
+.plugin-header-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+}
+
+.plugin-header-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--device-auxiliary-size, 12px);
+  background: var(--surface-subtle, #f2f4f7);
+  color: var(--text-secondary);
 }
 
 .plugin-block-card {
   padding: 19px 15px 15px;
+}
+
+.plugin-switches-card.plugin-switches-titled {
+  padding-top: 19px;
+}
+
+.plugin-switches-card.plugin-switches-titled > .control-heading {
+  margin-bottom: 6px;
+}
+
+/* Readings block wrapping grid so 4+ items never clip horizontally */
+.plugin-readings-host .plugin-reading-summary .reading-summary-grid {
+  grid-template-columns: repeat(var(--reading-columns, 3), minmax(0, 1fr));
+  row-gap: 14px;
+}
+
+.plugin-readings-host .reading-summary-value {
+  overflow-wrap: anywhere;
 }
 
 /* 1. Chart block (trend line / bar chart) */
@@ -361,7 +404,7 @@
   color: var(--text-primary);
 }
 
-/* Segmented block wrapper */
+/* Segmented block wrapper (crisp light & dark theme surface contrast) */
 .plugin-segmented-group {
   display: grid;
   grid-auto-flow: column;
@@ -370,7 +413,8 @@
   padding: 4px;
   margin-top: 12px;
   border-radius: 12px;
-  background: var(--surface-subtle);
+  background: var(--surface-subtle, #f2f4f7);
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
 }
 
 .plugin-segmented-tab {
@@ -378,16 +422,29 @@
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-secondary, #536572);
   font: inherit;
   font-size: var(--device-secondary-size, 14px);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .plugin-segmented-tab.selected {
-  background: var(--surface-card);
-  color: var(--text-primary);
+  background: var(--surface-card, #fff);
+  color: var(--text-primary, #1a2530);
   font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .plugin-segmented-group {
+  background: var(--surface-subtle, #2b3034);
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+[data-theme="dark"] .plugin-segmented-tab.selected {
+  background: var(--surface-raised, #343a40);
+  color: var(--text-primary, #edf0f2);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 /* Stepper block */

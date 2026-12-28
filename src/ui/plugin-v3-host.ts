@@ -1,9 +1,11 @@
 /**
  * Main-window Plugin API v3 UI host integration:
- * - Home grid card rendering & in-place updates (shared geometry with desktop widgets)
- * - Detail drawer powered by `src/ui/plugin-blocks.ts` (in-place `blockId` diff + interaction lock)
+ * - Home grid card rendering & in-place updates (shared native shortcut & geometry with desktop widgets)
+ * - Detail drawer powered by `src/ui/plugin-blocks.ts` inside the native `detailPage` / `product-panel` / `deviceSurfaces` shell
  * - Settings panel section for 「加载本地插件目录 / 热重载 / 插件日志」 (production-boundary safe copy)
  */
+import './peripheral-room.css';
+import './plugin-controls.css';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
 import { icon } from '../icons';
 import { pluginAssetUrl, type PluginCardSnapshot } from '../plugin-card-snapshot';
@@ -13,14 +15,17 @@ import {
   type PluginV3LogEntry,
   type PluginV3Summary,
 } from '../plugin-v3';
+import { createShortcut, updateShortcut, type ShortcutState } from '../ui-kit/cards/shortcut';
 import { statusBadge } from '../ui-kit/controls/form';
+import { controlRegion, detailPage, groupedHeaderMetric } from '../ui-kit/layout/detail';
 import { mountModal } from '../ui-kit/overlays/modal';
 import type { CardSize } from '../card-size';
 import { pluginLargeCardPresentation, updateCardControls } from './card-controls';
 import { deviceCardFrame, updateDeviceCaption } from './device-card-view';
 import { deviceDetailHeader } from './device-loading';
+import { deviceSurfaces } from './device-surfaces';
 import { button, element } from './dom';
-import { PluginBlockTreeController } from './plugin-blocks';
+import { PluginBlockTreeController, resolvePluginIcon } from './plugin-blocks';
 import { settingsCopy, settingsGroup, settingsSwitch } from './settings-content';
 import { showToast } from './toast';
 
@@ -72,6 +77,36 @@ function rollbackPluginV3Card(card: HTMLElement): void {
   updatePluginV3Card(card, latest, size);
 }
 
+function pluginShortcutState(
+  snap: PluginCardSnapshot,
+  getCard: () => HTMLElement | undefined
+): ShortcutState {
+  const online = snap.connection === 'connected';
+  if (!snap.shortcut?.action && !snap.shortcut?.prop) {
+    return { online, placeholder: 'blank' };
+  }
+  const action = snap.shortcut.action ?? snap.shortcut.prop!;
+  return {
+    online,
+    kind: snap.shortcut.kind,
+    selected: snap.active,
+    on: snap.shortcut.kind === 'power' && snap.active && online,
+    enabled: online,
+    label: snap.name,
+    graphic: () => icon('power'),
+    graphicKey: 'power',
+    press: () => {
+      const card = getCard();
+      const latest = (card ? cardSnapshotStore.get(card) : undefined) ?? snap;
+      if (latest.connection !== 'connected') return;
+      // Per AGENTS.md: device control failures roll back silently to confirmed state.
+      void pluginV3.cardAction(latest.cardId, action).catch(() => {
+        if (card) rollbackPluginV3Card(card);
+      });
+    },
+  };
+}
+
 export function updatePluginV3Card(
   card: HTMLElement,
   snap: PluginCardSnapshot,
@@ -92,10 +127,9 @@ export function updatePluginV3Card(
     existingArt.replaceWith(createPluginArtwork(snap));
   }
 
-  const sc = card.querySelector<HTMLButtonElement>('.device-shortcut');
+  const sc = card.querySelector('.device-status');
   if (sc) {
-    sc.disabled = !online;
-    sc.classList.toggle('active', snap.active && online);
+    updateShortcut(sc, pluginShortcutState(snap, () => card));
   }
 
   const largePres = size === 'large' ? pluginLargeCardPresentation(snap) : undefined;
@@ -118,30 +152,8 @@ export function renderPluginV3Card(
   size: CardSize = 'medium'
 ): HTMLElement {
   const online = snap.connection === 'connected';
-  const makeShortcut = () => {
-    if (!snap.shortcut?.action && !snap.shortcut?.prop) {
-      const empty = element('span', 'device-status no-shortcut');
-      empty.setAttribute('aria-hidden', 'true');
-      return empty;
-    }
-    const action = snap.shortcut.action ?? snap.shortcut.prop!;
-    const btn = button(
-      '',
-      snap.active && online ? 'device-shortcut active' : 'device-shortcut',
-      () => {
-        const latest = cardSnapshotStore.get(card) ?? snap;
-        if (latest.connection !== 'connected') return;
-        // Per AGENTS.md: device control failures roll back silently to confirmed state.
-        void pluginV3.cardAction(latest.cardId, action).catch(() => rollbackPluginV3Card(card));
-      }
-    );
-    btn.disabled = !online;
-    btn.setAttribute('aria-label', snap.name);
-    btn.append(icon('power'));
-    return element('span', 'device-status', btn);
-  };
-
-  const card = deviceCardFrame({
+  let card!: HTMLElement;
+  card = deviceCardFrame({
     id: snap.cardId,
     name: snap.name,
     caption: snap.subtitle,
@@ -150,7 +162,7 @@ export function renderPluginV3Card(
     entranceFocusKey: `plugin-v3-card-${snap.cardId}`,
     open: () => open(cardSnapshotStore.get(card) ?? snap),
     size,
-    shortcut: makeShortcut(),
+    shortcut: createShortcut(pluginShortcutState(snap, () => card)),
   });
   card.classList.add('peripheral-card');
   card.dataset.pluginV3Card = 'true';
@@ -180,9 +192,21 @@ export interface PluginV3DetailStageHandle {
   dispose: () => void;
 }
 
+type HeaderBlockNode = Extract<BlockNode, { type: 'header' }>;
+
+function isHeroHeaderBlock(node: BlockNode | undefined): node is HeaderBlockNode {
+  if (!node || node.type !== 'header') return false;
+  return Boolean(
+    node.artwork ||
+      node.connection ||
+      (node.metrics && node.metrics.length > 0) ||
+      (node.status && node.status.length > 0)
+  );
+}
+
 /**
- * Mounts a full Plugin API v3 detail drawer driven by `PluginBlockTreeController`.
- * Refreshes blocks in-place whenever `cardsStore` receives a new revision for `cardId`.
+ * Mounts a full Plugin API v3 detail drawer inside the native `detailPage` +
+ * `product-panel` + `deviceSurfaces` visual shell, driven by `PluginBlockTreeController`.
  */
 export function createPluginV3DetailStage(
   cardId: string,
@@ -191,19 +215,41 @@ export function createPluginV3DetailStage(
 ): PluginV3DetailStageHandle {
   const initialSnap = cardsStore.get(cardId);
   const pluginId = initialSnap?.pluginId ?? cardId.slice('@plugin:'.length).split(':')[0] ?? '';
+  const hostOs = hostOsName();
   let disposed = false;
   let lastRevision = -1;
   let pendingFetch = false;
   let fetchAgain = false;
+  let currentReloadEpoch = initialSnap?.reloadEpoch ?? 0;
+  let lastHeroNode: HeaderBlockNode | null = null;
+  let lastHeroArtKey = '';
 
-  const header = deviceDetailHeader(initialSnap?.name ?? '插件设备', close, '返回首页');
+  const header = deviceDetailHeader(
+    initialSnap?.name ?? '插件设备',
+    close,
+    '返回设备',
+    'plugin-v3-back'
+  );
+  header.classList.add('peripheral-detail-header');
+  const headerTitle = header.querySelector('h2');
+
+  const heroArtwork = element('span', 'device-artwork peripheral-artwork');
+  heroArtwork.setAttribute('aria-hidden', 'true');
+  heroArtwork.append(icon('device'));
+  const heroMetrics = element('div', 'product-temperatures');
+  const heroLeftStats = element('div', 'product-stats');
+  const heroRightStats = element('div', 'product-stats');
+  const heroStatusBar = element('div', 'product-status-bar', heroLeftStats, heroRightStats);
+  const hero = element('div', 'peripheral-product-hero', heroArtwork, heroMetrics, heroStatusBar);
+  hero.hidden = true;
+
   const statusHint = element('p', 'settings-error');
   statusHint.hidden = true;
 
   const tree = new PluginBlockTreeController({
     pluginId,
-    reloadEpoch: initialSnap?.reloadEpoch ?? 0,
-    hostOs: hostOsName(),
+    reloadEpoch: currentReloadEpoch,
+    hostOs,
     onPickFile: (accept, maxBytes) => pluginV3.pickFile(cardId, accept, maxBytes),
     onAction: async (blockId, action, value) => {
       try {
@@ -216,20 +262,116 @@ export function createPluginV3DetailStage(
     },
   });
 
-  const scroll = element('div', 'device-page-scroll', statusHint, tree.root);
-  const page = element('section', 'device-page plugin-v3-detail-page', header, scroll);
-  page.setAttribute('role', 'dialog');
-  page.setAttribute('aria-modal', 'true');
+  const controls = controlRegion(statusHint, tree.root);
+  const page = detailPage(
+    'peripheral-page declared-peripheral-detail-layout declared-peripheral-detail plugin-v3-detail-page',
+    header,
+    hero,
+    controls
+  );
   page.setAttribute('aria-label', initialSnap?.name ?? '插件设备');
+  deviceSurfaces(page);
 
   const stage = element('div', 'device-stage', page);
   stage.dataset.pluginV3Detail = cardId;
+
+  const syncHeroArtwork = (artwork?: string) => {
+    const nextKey = artwork ? `${pluginId}:${artwork}:${currentReloadEpoch}` : '';
+    if (nextKey === lastHeroArtKey) return;
+    lastHeroArtKey = nextKey;
+    heroArtwork.classList.remove('has-product');
+    heroArtwork.replaceChildren(icon('device'));
+    if (!artwork) return;
+    const img = element('img', 'device-product-image peripheral-product-image');
+    img.alt = '';
+    img.decoding = 'async';
+    img.addEventListener(
+      'error',
+      () => {
+        heroArtwork.classList.remove('has-product');
+        heroArtwork.replaceChildren(icon('device'));
+      },
+      { once: true }
+    );
+    try {
+      img.src = pluginAssetUrl(pluginId, artwork, currentReloadEpoch, hostOs);
+      heroArtwork.classList.add('has-product');
+      heroArtwork.replaceChildren(img);
+    } catch {
+      // Keep default device icon fallback.
+    }
+  };
+
+  const applyHeroHeader = (heroNode: HeaderBlockNode | null) => {
+    lastHeroNode = heroNode;
+    const active = heroNode !== null;
+    page.classList.toggle('product-panel', active);
+    tree.setProductPanel(active);
+    hero.hidden = !active;
+
+    if (!active) {
+      if (header.parentElement !== page) {
+        page.prepend(header);
+      }
+      return;
+    }
+
+    if (headerTitle && headerTitle.textContent !== heroNode.title) {
+      headerTitle.textContent = heroNode.title;
+    }
+    page.setAttribute('aria-label', heroNode.title);
+    if (header.parentElement !== hero) {
+      hero.prepend(header);
+    }
+
+    syncHeroArtwork(heroNode.artwork);
+
+    if (heroNode.metrics && heroNode.metrics.length > 0) {
+      heroMetrics.hidden = false;
+      heroMetrics.replaceChildren(
+        ...heroNode.metrics.map((m) => groupedHeaderMetric(m.label, m.value, m.label))
+      );
+    } else {
+      heroMetrics.hidden = true;
+      heroMetrics.replaceChildren();
+    }
+
+    const leftNodes: HTMLElement[] = [];
+    if (heroNode.connection) {
+      const link = element('span', 'peripheral-link-status', heroNode.connection.label);
+      link.dataset.online = String(heroNode.connection.online);
+      leftNodes.push(link);
+      if (heroNode.connection.online && heroNode.connection.transport) {
+        leftNodes.push(element('span', 'product-stat', heroNode.connection.transport));
+      }
+    } else if (heroNode.badge || heroNode.subtitle) {
+      if (heroNode.badge) {
+        const badge = element('span', 'peripheral-link-status', heroNode.badge);
+        badge.dataset.online = String(cardsStore.get(cardId)?.connection === 'connected');
+        leftNodes.push(badge);
+      }
+      if (heroNode.subtitle) {
+        leftNodes.push(element('span', 'product-stat', heroNode.subtitle));
+      }
+    }
+    heroLeftStats.replaceChildren(...leftNodes);
+
+    const rightNodes: HTMLElement[] = (heroNode.status ?? []).map((item) => {
+      const glyph = resolvePluginIcon(item.icon, true);
+      return groupedHeaderMetric(item.label, item.value, glyph ?? item.label);
+    });
+    heroRightStats.replaceChildren(...rightNodes);
+    heroStatusBar.hidden = leftNodes.length === 0 && rightNodes.length === 0;
+  };
 
   const scheduleFetch = (force = false) => {
     if (disposed) return;
     const snap = cardsStore.get(cardId);
     if (snap) {
-      tree.setReloadEpoch(snap.reloadEpoch ?? 0);
+      currentReloadEpoch = snap.reloadEpoch ?? 0;
+      if (tree.setReloadEpoch(currentReloadEpoch) && lastHeroNode) {
+        syncHeroArtwork(lastHeroNode.artwork);
+      }
     }
     if (!force && snap && snap.revision === lastRevision) return;
     if (pendingFetch) {
@@ -245,10 +387,18 @@ export function createPluginV3DetailStage(
         const latest = cardsStore.get(cardId);
         if (latest) {
           lastRevision = latest.revision;
-          tree.setReloadEpoch(latest.reloadEpoch ?? 0);
+          currentReloadEpoch = latest.reloadEpoch ?? 0;
+          tree.setReloadEpoch(currentReloadEpoch);
         }
         if (Array.isArray(raw)) {
-          tree.update(raw as BlockNode[]);
+          const allNodes = raw as BlockNode[];
+          if (isHeroHeaderBlock(allNodes[0])) {
+            applyHeroHeader(allNodes[0]);
+            tree.update(allNodes.slice(1));
+          } else {
+            applyHeroHeader(null);
+            tree.update(allNodes);
+          }
         }
       })
       .catch((err) => {
@@ -272,7 +422,11 @@ export function createPluginV3DetailStage(
       close();
       return;
     }
-    const epochChanged = tree.setReloadEpoch(latest.reloadEpoch ?? 0);
+    currentReloadEpoch = latest.reloadEpoch ?? 0;
+    const epochChanged = tree.setReloadEpoch(currentReloadEpoch);
+    if (epochChanged && lastHeroNode) {
+      syncHeroArtwork(lastHeroNode.artwork);
+    }
     scheduleFetch(epochChanged);
   });
 

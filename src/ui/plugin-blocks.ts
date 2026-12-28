@@ -3,10 +3,15 @@
  *
  * Strictly confined to the main-window chunk (NEVER imported by `src/widget.ts` or `src/plugin-v3.ts`).
  * - Reuses 100% of `src/ui-kit` shared device components + 5 new general composites.
+ * - Shares the native `declaredPeripheralDetail` / `product-panel` visual hierarchy & CSS tokens.
  * - Performs in-place diffing by `(blockId, type)` to preserve DOM identity & keyboard focus.
  * - Honors `data-interacting="true"` / `deferDuringGesture` overwrite locks during active drag or text input.
  * - Zero explanatory hover tooltips or disabled-reason prose (per `AGENTS.md`).
  */
+import './peripheral-room.css';
+import './plugin-controls.css';
+import '../ui-kit/composites/plugin-blocks.css';
+import widgetIcons from '../../plugins/contract/data/widget-icons.json';
 import type { BlockNode, CurvePoint } from '../../packages/plugin-sdk/index.d.ts';
 import { deferDuringGesture, type Component } from '../ui-kit/component';
 import {
@@ -14,26 +19,28 @@ import {
   curtainSliderSurface,
   setRangeReadout,
   temperatureSurface,
-  type CurtainOpening,
-} from '../ui-kit/controls/adjustment-surfaces';
+} from './adjustment-surfaces';
+import type { CurtainOpening } from '../ui-kit/controls/adjustment-surfaces';
 import { controlHeading } from '../ui-kit/controls/control-heading';
 import { dropdownSelect } from '../ui-kit/controls/dropdown';
 import { inlineSwitch } from '../ui-kit/controls/inline-switch';
-import { mountModeCard } from '../ui-kit/controls/mode-card';
+import { mountModeCard, type ModeOption } from '../ui-kit/controls/mode-card';
 import { mountRoundPowerButton, powerCard } from '../ui-kit/controls/power-button';
 import { mountRange, rangeCardShell, rangeInput } from '../ui-kit/controls/range-card';
 import { segmentedButtons } from '../ui-kit/controls/segmented-tabs';
 import { chartCard, type ChartCardState, type ExternalChartMount } from '../ui-kit/composites/chart-card';
 import { checklistCard } from '../ui-kit/composites/checklist-card';
+import { colorSwatchCard } from '../ui-kit/composites/color-swatch-card';
 import { curveCard } from '../ui-kit/composites/curve-card';
 import { filePickerCard } from '../ui-kit/composites/file-picker-card';
 import { progressCard, statusBanner } from '../ui-kit/composites/status-banner';
 import { wizardCard } from '../ui-kit/composites/wizard-modal';
 import { button, element } from '../ui-kit/dom';
 import { actionFooter, footerButton } from '../ui-kit/layout/action-footer';
+import { settingRow } from '../ui-kit/layout/detail';
 import { productHeader } from '../ui-kit/layout/product-header';
 import { missingReadingText, readingSummary } from '../ui-kit/layout/readings';
-import { icon } from '../icons';
+import { icon, productIcon, type IconName } from '../icons';
 import { pluginAssetUrl } from '../plugin-card-snapshot';
 
 export type PluginBlockActionHandler = (
@@ -53,6 +60,8 @@ export interface PluginBlockRenderContext {
   pluginId: string;
   reloadEpoch?: number;
   hostOs?: 'windows' | 'macos' | 'linux';
+  /** Enables native `.product-panel` outline icons and swatch layout. */
+  productPanel?: boolean;
   onAction: PluginBlockActionHandler;
   /** Host-mediated scoped file picker for `file-picker` blocks (returns null on user cancel). */
   onPickFile?: (
@@ -67,6 +76,37 @@ interface MountedBlock {
   type: BlockNode['type'];
   component: Component<BlockNode>;
   lastNode: BlockNode;
+}
+
+const allowedOptionIcons = new Set<string>(widgetIcons);
+
+function systemMark(mac: boolean): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  svg.setAttribute('viewBox', mac ? '0 0 16 16' : '0 0 24 24');
+  svg.setAttribute('class', 'icon peripheral-system-mark');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute(
+    'd',
+    mac
+      ? 'M11.182.008C11.148-.03 9.923.023 8.857 1.18c-1.066 1.156-.902 2.482-.878 2.516s1.52.087 2.475-1.258.762-2.391.728-2.43m3.314 11.733c-.048-.096-2.325-1.234-2.113-3.422s1.675-2.789 1.698-2.854-.597-.79-1.254-1.157a3.7 3.7 0 0 0-1.563-.434c-.108-.003-.483-.095-1.254.116-.508.139-1.653.589-1.968.607-.316.018-1.256-.522-2.267-.665-.647-.125-1.333.131-1.824.328-.49.196-1.422.754-2.074 2.237-.652 1.482-.311 3.83-.067 4.56s.625 1.924 1.273 2.796c.576.984 1.34 1.667 1.659 1.899s1.219.386 1.843.067c.502-.308 1.408-.485 1.766-.472.357.013 1.061.154 1.782.539.571.197 1.111.115 1.652-.105.541-.221 1.324-1.059 2.238-2.758q.52-1.185.473-1.282'
+      : 'M1 1h10v10H1zm12 0h10v10H13zM1 13h10v10H1zm12 0h10v10H13z'
+  );
+  svg.append(path);
+  return svg;
+}
+
+/** Resolves a validated plugin widget icon glyph using the host's native icon set. */
+export function resolvePluginIcon(
+  name: string | undefined,
+  product = false
+): SVGSVGElement | undefined {
+  if (!name) return undefined;
+  if (name === 'windows' || name === 'macos') return systemMark(name === 'macos');
+  if (!allowedOptionIcons.has(name)) return undefined;
+  const glyph = name as IconName;
+  return product ? productIcon(glyph) : icon(glyph);
 }
 
 function detectHostOs(): 'windows' | 'macos' | 'linux' {
@@ -84,7 +124,26 @@ function formatNumeric(value: number | null, unit?: string, decimals?: number): 
       : Number.isInteger(value)
         ? String(value)
         : value.toFixed(1).replace(/\.?0+$/, '');
-  return unit ? `${text} ${unit}` : text;
+  const trimmedUnit = unit?.trim();
+  if (!trimmedUnit) return text;
+  if (trimmedUnit === '%' || trimmedUnit === '°C') return `${text}${trimmedUnit}`;
+  return `${text} ${trimmedUnit}`;
+}
+
+/** Applies `deviceSurfaces` structural classes onto dynamically mounted blocks. */
+function markSurfaceElement(el: HTMLElement): void {
+  if (el.classList.contains('native-card')) {
+    el.classList.add('device-control-unit');
+  }
+  for (const card of el.querySelectorAll<HTMLElement>('.native-card')) {
+    card.classList.add('device-control-unit');
+  }
+  for (const opt of el.querySelectorAll<HTMLElement>('.air-choice')) {
+    opt.classList.add('device-option');
+  }
+  for (const row of el.querySelectorAll<HTMLElement>('.device-setting-row')) {
+    if (!row.dataset.surfaceRow) row.dataset.surfaceRow = 'text';
+  }
 }
 
 function mountHeaderBlock(
@@ -144,6 +203,19 @@ function mountHeaderBlock(
   return { root, update };
 }
 
+function mountSectionBlock(
+  initial: Extract<BlockNode, { type: 'section' }>
+): Component<BlockNode> {
+  const root = element('h3', 'device-section-title', initial.title);
+  return {
+    root,
+    update(node) {
+      if (node.type !== 'section') return;
+      if (root.textContent !== node.title) root.textContent = node.title;
+    },
+  };
+}
+
 function mountPowerBlock(
   initial: Extract<BlockNode, { type: 'power-card' }>,
   ctx: PluginBlockRenderContext
@@ -189,8 +261,7 @@ function mountSwitchesBlock(
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
   const heading = controlHeading(initial.title ?? '', { tag: 'h3' });
-  const rowsHost = element('div', 'plugin-switch-rows');
-  const root = element('section', 'native-card plugin-block-card plugin-switches-card', heading.root, rowsHost);
+  const root = element('section', 'native-card peripheral-switch-card plugin-switches-card');
   const rowMap = new Map<
     string,
     {
@@ -203,16 +274,17 @@ function mountSwitchesBlock(
 
   const update = (node: BlockNode) => {
     if (node.type !== 'switches') return;
+    const hasTitle = Boolean(node.title);
     heading.setTitle(node.title ?? '');
-    heading.root.hidden = !node.title;
+    root.classList.toggle('plugin-switches-titled', hasTitle);
     const seen = new Set<string>();
     const ordered: HTMLElement[] = [];
+    if (hasTitle) ordered.push(heading.root);
 
     for (const item of node.items) {
       seen.add(item.id);
       let entry = rowMap.get(item.id);
       if (!entry) {
-        const labelEl = element('span', 'plugin-switch-label', item.label);
         const toggle = inlineSwitch({
           label: item.label,
           checked: item.checked,
@@ -224,7 +296,9 @@ function mountSwitchesBlock(
             void ctx.onAction(node.blockId, act, checked);
           },
         });
-        const row = element('div', 'plugin-switch-item', labelEl, toggle.root);
+        const row = settingRow(item.label, toggle.root, 'peripheral-setting-row');
+        row.dataset.surfaceRow = 'text';
+        const labelEl = row.querySelector<HTMLElement>('span')!;
         entry = { row, labelEl, toggle, item };
         rowMap.set(item.id, entry);
       } else {
@@ -245,6 +319,9 @@ function mountSwitchesBlock(
       ordered.push(entry.row);
     }
 
+    if (!hasTitle && heading.root.parentElement === root) {
+      heading.root.remove();
+    }
     for (const [id, entry] of rowMap) {
       if (!seen.has(id)) {
         entry.row.remove();
@@ -252,8 +329,8 @@ function mountSwitchesBlock(
       }
     }
     ordered.forEach((el, idx) => {
-      if (rowsHost.children[idx] !== el) {
-        rowsHost.insertBefore(el, rowsHost.children[idx] ?? null);
+      if (root.children[idx] !== el) {
+        root.insertBefore(el, root.children[idx] ?? null);
       }
     });
   };
@@ -266,31 +343,81 @@ function mountModeBlock(
   initial: Extract<BlockNode, { type: 'mode-card' }>,
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
-  const toState = (node: Extract<BlockNode, { type: 'mode-card' }>) => ({
-    current: node.subtitle ?? undefined,
-    options: node.options.map((opt) => ({
+  let current = initial;
+  const toState = (node: Extract<BlockNode, { type: 'mode-card' }>) => {
+    const isSegments = node.variant === 'segments';
+    const options: ModeOption[] = node.options.map((opt) => ({
       label: opt.label,
+      graphic: isSegments ? undefined : resolvePluginIcon(opt.icon, !!ctx.productPanel),
       selected: JSON.stringify(node.selected) === JSON.stringify(opt.value),
       focusKey: `plugin-mode-${node.blockId}-${String(opt.value)}`,
+      decorate: (btn) => btn.classList.add('device-option'),
       press:
         node.disabled || opt.disabled
           ? undefined
           : () => {
-              const act = node.action ?? node.prop ?? 'select';
-              void ctx.onAction(node.blockId, act, opt.value);
+              const act = current.action ?? current.prop ?? 'select';
+              void ctx.onAction(current.blockId, act, opt.value);
             },
-    })),
-  });
+    }));
+    return {
+      current: node.subtitle !== undefined ? node.subtitle : undefined,
+      options,
+    };
+  };
 
   const comp = mountModeCard(initial.title, toState(initial));
   const titleNode = comp.root.querySelector<HTMLElement>('.air-choices-title');
+  const headingNode = comp.root.querySelector<HTMLElement>('.control-heading');
+  let headerToggle: ReturnType<typeof inlineSwitch> | undefined;
+
+  const syncDecoration = (node: Extract<BlockNode, { type: 'mode-card' }>) => {
+    const isSegments = node.variant === 'segments';
+    comp.root.classList.toggle('peripheral-options', isSegments);
+    comp.root.classList.toggle('product-segments', isSegments);
+    comp.root.classList.toggle('product-six-choices', node.options.length === 6);
+
+    if (headingNode) {
+      const sw = node.headerSwitch;
+      headingNode.classList.toggle('plugin-header-switch', Boolean(sw));
+      if (sw) {
+        const swState = {
+          label: sw.label,
+          checked: sw.checked,
+          blocked: !!sw.disabled,
+          focusKey: `plugin-mode-switch-${node.blockId}-${sw.id}`,
+          change: (checked: boolean) => {
+            const latestSw = current.headerSwitch ?? sw;
+            void ctx.onAction(current.blockId, latestSw.action, checked);
+          },
+        };
+        if (!headerToggle) {
+          headerToggle = inlineSwitch(swState);
+          headingNode.append(headerToggle.root);
+        } else {
+          headerToggle.update(swState);
+          if (headerToggle.root.parentElement !== headingNode) {
+            headingNode.append(headerToggle.root);
+          }
+        }
+      } else if (headerToggle) {
+        headerToggle.root.remove();
+        headerToggle = undefined;
+      }
+    }
+    markSurfaceElement(comp.root);
+  };
+
+  syncDecoration(initial);
 
   return {
     root: comp.root,
     update(node) {
       if (node.type !== 'mode-card') return;
+      current = node;
       if (titleNode) titleNode.textContent = node.title;
       comp.update(toState(node));
+      syncDecoration(node);
     },
   };
 }
@@ -349,18 +476,27 @@ function mountContinuousRangeBlock(
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
   let current = initial;
-  const { heading, root } = rangeCardShell(`plugin-range-card plugin-range-${initial.type}`, initial.title, {
+  const shellClass =
+    initial.type === 'brightness'
+      ? 'native-slider-card device-slider-card peripheral-range plugin-range-card plugin-range-brightness'
+      : `native-slider-card device-slider-card peripheral-range plugin-range-card plugin-range-${initial.type}`;
+  const { heading, root } = rangeCardShell(shellClass, initial.title, {
     tag: 'h3',
+    className: 'native-slider-heading',
   });
   const input = rangeInput(
-    initial.type === 'color-temp' ? 'native-slider color-temp-slider' : 'native-slider',
+    initial.type === 'brightness'
+      ? ''
+      : initial.type === 'color-temp'
+        ? 'native-slider color-temp-slider'
+        : 'native-slider',
     initial.title,
     `plugin-range-${initial.blockId}`
   );
 
   let trackWrap: HTMLElement;
   if (initial.type === 'brightness') {
-    trackWrap = brightnessSurface(input, 'white', [icon('sun'), icon('sun')]);
+    trackWrap = brightnessSurface(input, 'white');
   } else if (initial.type === 'curtain') {
     const openingMap: Record<'left' | 'right' | 'double', CurtainOpening> = {
       left: 'single-left',
@@ -394,7 +530,12 @@ function mountContinuousRangeBlock(
       val !== null && Number.isFinite(val) && max > min
         ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
         : 0;
-    trackWrap.style.setProperty('--fill', val === null ? '0%' : `${pct}%`);
+    const fill = val === null ? '0%' : `${pct}%`;
+    el.style.setProperty('--fill', fill);
+    trackWrap.style.setProperty('--fill', fill);
+    if (current.type === 'curtain') {
+      trackWrap.style.setProperty('--curtain-progress', fill);
+    }
     const text = formatNumeric(val, unitOf(current), decimalsOf(current));
     heading.setValue(text);
     setRangeReadout(el, val === null ? undefined : text);
@@ -462,8 +603,7 @@ function mountStepperBlock(
         void ctx.onAction(current.blockId, act, next);
       }
     },
-    [`降低 ${initial.title}`, `提高 ${initial.title}`],
-    (dir) => icon(dir < 0 ? 'minus' : 'plus')
+    [`降低 ${initial.title}`, `提高 ${initial.title}`]
   );
   root.append(surface.root);
 
@@ -551,6 +691,7 @@ function mountCurveBlock(
 
   let comp = curveCard(toSpec(initial), toState(initial));
   const wrapper = element('div', 'plugin-curve-host', comp.root);
+  markSurfaceElement(wrapper);
   let shapeKey = JSON.stringify([initial.points.map((p) => p.x), initial.yMin, initial.yMax]);
 
   return {
@@ -565,6 +706,7 @@ function mountCurveBlock(
         comp.destroy?.();
         comp = curveCard(toSpec(node), toState(node));
         wrapper.replaceChildren(comp.root);
+        markSurfaceElement(wrapper);
       } else {
         comp.update(toState(node));
       }
@@ -580,74 +722,116 @@ function mountColorBlock(
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
   let current = initial;
-  const heading = controlHeading(initial.title, { tag: 'h3' });
-  const picker = element('input', '');
-  picker.type = 'color';
-  picker.setAttribute('aria-label', initial.title);
-  picker.dataset.focusKey = `plugin-color-${initial.blockId}`;
-  const hexLabel = element('span', '', initial.hex ?? missingReadingText);
-  const pickerWrap = element('label', 'plugin-color-picker-wrap', picker, hexLabel);
-  const presetsRow = element('div', 'plugin-color-presets');
-  const root = element(
-    'section',
-    'native-card plugin-block-card plugin-color-card',
-    heading.root,
-    presetsRow
-  );
+  const host = element('div', 'plugin-color-host');
+  let comp: ReturnType<typeof colorSwatchCard> | undefined;
+  let presetsRow: HTMLElement | undefined;
+  let shapeKey = '';
 
-  const apply = (node: Extract<BlockNode, { type: 'color' }>) => {
-    current = node;
-    heading.setTitle(node.title);
-    heading.setValue(node.hex ?? missingReadingText);
-    picker.disabled = !!node.disabled;
-    if (node.hex && /^#[0-9a-f]{6}$/i.test(node.hex)) {
-      picker.value = node.hex;
+  const colorListOf = (node: Extract<BlockNode, { type: 'color' }>): string[] => {
+    if (Array.isArray(node.colors)) return node.colors.filter((c) => typeof c === 'string');
+    return typeof node.hex === 'string' && node.hex ? [node.hex] : [];
+  };
+
+  const isPaletteNode = (node: Extract<BlockNode, { type: 'color' }>): boolean =>
+    Array.isArray(node.colors);
+
+  const shapeOf = (node: Extract<BlockNode, { type: 'color' }>): string =>
+    JSON.stringify([
+      node.title,
+      isPaletteNode(node),
+      colorListOf(node).length,
+      node.minColors ?? null,
+      node.maxColors ?? null,
+      !!ctx.productPanel,
+    ]);
+
+  const toState = (node: Extract<BlockNode, { type: 'color' }>) => ({
+    colors: colorListOf(node),
+    blocked: !!node.disabled,
+    commit: (nextColors: string[]) => {
+      const act = current.action ?? current.prop ?? (isPaletteNode(current) ? 'setColors' : 'setColor');
+      void ctx.onAction(current.blockId, act, isPaletteNode(current) ? nextColors : nextColors[0]);
+    },
+  });
+
+  const syncPresets = (node: Extract<BlockNode, { type: 'color' }>) => {
+    if (!comp) return;
+    if (!node.presets?.length) {
+      presetsRow?.remove();
+      presetsRow = undefined;
+      return;
     }
-    hexLabel.textContent = node.hex ?? missingReadingText;
-    const presetButtons = (node.presets ?? []).map((hex) => {
-      const swatch = button('', 'plugin-color-preset', () => {
-        if (current.disabled) return;
-        const act = current.action ?? current.prop ?? 'setColor';
-        void ctx.onAction(current.blockId, act, hex);
-      });
-      swatch.style.backgroundColor = hex;
-      swatch.disabled = !!node.disabled;
-      swatch.setAttribute('aria-label', `${node.title} ${hex}`);
-      swatch.classList.toggle(
-        'is-selected',
-        !!node.hex && node.hex.toLowerCase() === hex.toLowerCase()
-      );
-      return swatch;
-    });
-    presetsRow.replaceChildren(pickerWrap, ...presetButtons);
+    if (!presetsRow) {
+      presetsRow = element('div', 'plugin-color-presets');
+      comp.root.append(presetsRow);
+    } else if (presetsRow.parentElement !== comp.root) {
+      comp.root.append(presetsRow);
+    }
+    const activeHex = colorListOf(node)[0]?.toLowerCase();
+    presetsRow.replaceChildren(
+      ...node.presets.map((hex) => {
+        const swatch = button('', 'plugin-color-preset', () => {
+          if (current.disabled) return;
+          const act = current.action ?? current.prop ?? 'setColor';
+          void ctx.onAction(
+            current.blockId,
+            act,
+            isPaletteNode(current) ? [hex, ...colorListOf(current).slice(1)] : hex
+          );
+        });
+        swatch.style.backgroundColor = hex;
+        swatch.disabled = !!node.disabled;
+        swatch.setAttribute('aria-label', `${node.title} ${hex}`);
+        swatch.classList.toggle('is-selected', Boolean(activeHex && activeHex === hex.toLowerCase()));
+        return swatch;
+      })
+    );
   };
 
-  const pending = deferDuringGesture(apply);
-  picker.addEventListener('focus', () => {
-    root.dataset.interacting = 'true';
-    pending.begin();
-  });
-  const finishEdit = () => {
-    delete root.dataset.interacting;
-    pending.end();
+  const mountInner = (node: Extract<BlockNode, { type: 'color' }>) => {
+    comp?.destroy?.();
+    presetsRow = undefined;
+    const palette = isPaletteNode(node)
+      ? {
+          minColors: node.minColors ?? 1,
+          maxColors: node.maxColors ?? Math.max(1, colorListOf(node).length),
+        }
+      : undefined;
+    comp = colorSwatchCard(
+      {
+        id: node.blockId,
+        label: node.title,
+        palette,
+        product: !!ctx.productPanel,
+        icon: (glyph) => icon(glyph),
+      },
+      toState(node)
+    );
+    host.replaceChildren(comp.root);
+    syncPresets(node);
+    markSurfaceElement(host);
   };
-  picker.addEventListener('blur', finishEdit);
-  picker.addEventListener('input', () => {
-    hexLabel.textContent = picker.value;
-    heading.setValue(picker.value);
-  });
-  picker.addEventListener('change', () => {
-    const act = current.action ?? current.prop ?? 'setColor';
-    finishEdit();
-    void ctx.onAction(current.blockId, act, picker.value);
-  });
 
-  apply(initial);
+  const update = (node: BlockNode) => {
+    if (node.type !== 'color') return;
+    current = node;
+    const nextShape = shapeOf(node);
+    if (!comp || nextShape !== shapeKey) {
+      if (comp && host.querySelector('[data-interacting="true"]')) return;
+      shapeKey = nextShape;
+      mountInner(node);
+    } else {
+      comp.update(toState(node));
+      syncPresets(node);
+    }
+  };
+
+  update(initial);
   return {
-    root,
-    update(node) {
-      if (node.type !== 'color') return;
-      pending.update(node);
+    root: host,
+    update,
+    destroy() {
+      comp?.destroy?.();
     },
   };
 }
@@ -664,7 +848,13 @@ function mountReadingsBlock(initial: Extract<BlockNode, { type: 'readings' }>): 
         unit: item.unit,
       }))
     );
+    // Cap columns to 3 so 4+ readings wrap cleanly without horizontal clipping.
+    const grid = card.querySelector<HTMLElement>('.reading-summary-grid');
+    if (grid) {
+      grid.style.setProperty('--reading-columns', String(Math.max(1, Math.min(3, node.items.length))));
+    }
     host.replaceChildren(card);
+    markSurfaceElement(host);
   };
   paint(initial);
   return {
@@ -804,6 +994,8 @@ function mountBlock(node: BlockNode, ctx: PluginBlockRenderContext): Component<B
   switch (node.type) {
     case 'header':
       return mountHeaderBlock(node, ctx);
+    case 'section':
+      return mountSectionBlock(node);
     case 'power-card':
       return mountPowerBlock(node, ctx);
     case 'switches':
@@ -989,7 +1181,19 @@ export class PluginBlockTreeController {
   private mounted = new Map<string, MountedBlock>();
 
   constructor(private readonly ctx: PluginBlockRenderContext) {
-    this.root = element('div', 'plugin-block-stack');
+    this.root = element('div', 'device-card-stack peripheral-controls plugin-block-stack');
+  }
+
+  /** Enables or disables native product-panel icon & palette styling and refreshes affected blocks. */
+  setProductPanel(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (Boolean(this.ctx.productPanel) === next) return;
+    this.ctx.productPanel = next;
+    for (const entry of this.mounted.values()) {
+      if (entry.type === 'mode-card' || entry.type === 'color') {
+        entry.component.update(entry.lastNode);
+      }
+    }
   }
 
   /**
@@ -1019,6 +1223,7 @@ export class PluginBlockTreeController {
       if (existing && existing.type === node.type) {
         existing.lastNode = node;
         existing.component.update(node);
+        markSurfaceElement(existing.component.root);
         ordered.push(existing.component.root);
       } else {
         if (existing) {
@@ -1028,6 +1233,7 @@ export class PluginBlockTreeController {
         const comp = mountBlock(node, this.ctx);
         comp.root.dataset.blockId = node.blockId;
         comp.root.dataset.blockType = node.type;
+        markSurfaceElement(comp.root);
         this.mounted.set(node.blockId, { type: node.type, component: comp, lastNode: node });
         ordered.push(comp.root);
       }

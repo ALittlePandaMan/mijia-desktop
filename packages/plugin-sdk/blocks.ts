@@ -12,9 +12,14 @@ import type {
   CurvePoint,
   DropdownOption,
   FooterButton,
+  HeaderConnectionInfo,
+  HeaderMetricItem,
+  HeaderStatusItem,
   InputFieldKind,
   Json,
   ModeBlockOption,
+  ModeCardVariant,
+  ModeHeaderSwitch,
   ReadingBlockItem,
   SegmentedOption,
   SwitchBlockItem,
@@ -36,8 +41,32 @@ export const blocks = {
     subtitle?: string;
     artwork?: string;
     badge?: string;
+    connection?: HeaderConnectionInfo;
+    metrics?: HeaderMetricItem[];
+    status?: HeaderStatusItem[];
   }): Extract<BlockNode, { type: 'header' }> {
-    return omitUndefined({ type: 'header' as const, ...opts });
+    return omitUndefined({
+      type: 'header' as const,
+      blockId: opts.blockId,
+      title: opts.title,
+      subtitle: opts.subtitle,
+      artwork: opts.artwork,
+      badge: opts.badge,
+      connection: opts.connection ? omitUndefined({ ...opts.connection }) : undefined,
+      metrics: opts.metrics?.map((m) => omitUndefined({ ...m })),
+      status: opts.status?.map((s) => omitUndefined({ ...s })),
+    });
+  },
+
+  section(opts: {
+    blockId: string;
+    title: string;
+  }): Extract<BlockNode, { type: 'section' }> {
+    return {
+      type: 'section' as const,
+      blockId: opts.blockId,
+      title: opts.title,
+    };
   },
 
   powerCard(opts: {
@@ -88,6 +117,8 @@ export const blocks = {
     prop?: string;
     selected: Json;
     options: ModeBlockOption[];
+    variant?: ModeCardVariant;
+    headerSwitch?: ModeHeaderSwitch;
     disabled?: boolean;
     action?: string;
   }): Extract<BlockNode, { type: 'mode-card' }> {
@@ -106,6 +137,16 @@ export const blocks = {
           disabled: opt.disabled ? true : undefined,
         })
       ),
+      variant: opts.variant,
+      headerSwitch: opts.headerSwitch
+        ? omitUndefined({
+            id: opts.headerSwitch.id,
+            label: opts.headerSwitch.label,
+            checked: opts.headerSwitch.checked,
+            disabled: opts.headerSwitch.disabled ? true : undefined,
+            action: opts.headerSwitch.action,
+          })
+        : undefined,
       disabled: opts.disabled ? true : undefined,
       action: opts.action,
     });
@@ -294,7 +335,10 @@ export const blocks = {
     blockId: string;
     title: string;
     prop?: string;
-    hex: string | null;
+    hex?: string | null;
+    colors?: string[];
+    minColors?: number;
+    maxColors?: number;
     presets?: string[];
     disabled?: boolean;
     action?: string;
@@ -305,6 +349,9 @@ export const blocks = {
       title: opts.title,
       prop: opts.prop,
       hex: opts.hex,
+      colors: opts.colors,
+      minColors: opts.minColors,
+      maxColors: opts.maxColors,
       presets: opts.presets,
       disabled: opts.disabled ? true : undefined,
       action: opts.action,

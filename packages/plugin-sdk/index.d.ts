@@ -443,6 +443,33 @@ export interface ChecklistItem {
 
 export type BannerTone = 'info' | 'warning' | 'error';
 
+export interface HeaderConnectionInfo {
+  label: string;
+  online: boolean;
+  transport?: string;
+}
+
+export interface HeaderMetricItem {
+  label: string;
+  value: string;
+}
+
+export interface HeaderStatusItem {
+  label: string;
+  value: string;
+  icon?: string;
+}
+
+export type ModeCardVariant = 'icons' | 'segments';
+
+export interface ModeHeaderSwitch {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  action: string;
+}
+
 export type BlockNode =
   | {
       type: 'header';
@@ -451,6 +478,14 @@ export type BlockNode =
       subtitle?: string;
       artwork?: string;
       badge?: string;
+      connection?: HeaderConnectionInfo;
+      metrics?: HeaderMetricItem[];
+      status?: HeaderStatusItem[];
+    }
+  | {
+      type: 'section';
+      blockId: string;
+      title: string;
     }
   | {
       type: 'power-card';
@@ -475,6 +510,8 @@ export type BlockNode =
       prop?: string;
       selected: Json;
       options: ModeBlockOption[];
+      variant?: ModeCardVariant;
+      headerSwitch?: ModeHeaderSwitch;
       disabled?: boolean;
       action?: string;
     }
@@ -569,7 +606,10 @@ export type BlockNode =
       blockId: string;
       title: string;
       prop?: string;
-      hex: string | null;
+      hex?: string | null;
+      colors?: string[];
+      minColors?: number;
+      maxColors?: number;
       presets?: string[];
       disabled?: boolean;
       action?: string;

@@ -586,6 +586,9 @@ impl PluginV3Host {
             subtitle: view.snapshot.as_ref().map(|s| s.subtitle.clone()),
             artwork: view.snapshot.as_ref().and_then(|s| s.artwork.clone()),
             badge: None,
+            connection: None,
+            metrics: None,
+            status: None,
         }];
         let items: Vec<ReadingBlockItem> = view
             .descriptor
@@ -1125,7 +1128,7 @@ mod golden_fixtures {
     #[test]
     fn golden_blocks_service_registry_and_mcp_fixtures_roundtrip() {
         let blocks: Vec<BlockNode> = serde_json::from_str(FIXTURE_BLOCKS_TREE).unwrap();
-        assert_eq!(blocks.len(), 11);
+        assert_eq!(blocks.len(), 13);
         let re_blocks: Vec<BlockNode> =
             serde_json::from_str(&serde_json::to_string(&blocks).unwrap()).unwrap();
         assert_eq!(blocks, re_blocks);

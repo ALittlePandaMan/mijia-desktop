@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blocks } from '../../packages/plugin-sdk/blocks';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
+import type { PluginCardSnapshot } from '../plugin-card-snapshot';
+import { PluginV3CardsStore, pluginV3 } from '../plugin-v3';
 import { PluginBlockTreeController } from './plugin-blocks';
+import { createPluginV3DetailStage, renderPluginV3Card, updatePluginV3Card } from './plugin-v3-host';
 
 class MiniNode extends EventTarget {
   readonly tagName: string;
@@ -58,6 +61,7 @@ class MiniNode extends EventTarget {
       return next;
     },
     contains: (name: string) => this.className.split(/\s+/).includes(name),
+    [Symbol.iterator]: () => this.className.split(/\s+/).filter(Boolean)[Symbol.iterator](),
   };
 
   constructor(tag: string) {
@@ -168,6 +172,33 @@ class MiniNode extends EventTarget {
     this.append(...items);
   }
 
+  replaceWith(...items: unknown[]): void {
+    const parent = this.parentNode;
+    if (!parent) return;
+    for (const raw of items) {
+      const node = this.wrap(raw);
+      if (node) parent.insertBefore(node, this);
+    }
+    this.remove();
+  }
+
+  matches(selector: string): boolean {
+    return selector
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .some((part) => this.matchesSimple(part));
+  }
+
+  closest(selector: string): MiniNode | null {
+    let cur: MiniNode | null = this;
+    while (cur) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   remove(): void {
     if (!this.parentNode) return;
     const p = this.parentNode;
@@ -215,9 +246,15 @@ class MiniNode extends EventTarget {
     const parts = sel.trim().split(/\s+/);
     const tail = parts[parts.length - 1];
     if (tail === '[title]') return this.attributes.has('title');
+    if (tail === '[role="dialog"]') return this.attributes.get('role') === 'dialog';
     const blockMatch = tail.match(/^\[data-block-id="([^"]+)"\]$/);
     if (blockMatch) return this.dataset.blockId === blockMatch[1];
-    if (tail.startsWith('.')) return this.classList.contains(tail.slice(1));
+    if (tail.startsWith('.')) {
+      return tail
+        .slice(1)
+        .split('.')
+        .every((c) => this.classList.contains(c));
+    }
     if (tail.includes('.')) {
       const [tag, ...cls] = tail.split('.');
       if (tag && this.tagName !== tag.toUpperCase()) return false;
@@ -251,9 +288,10 @@ class MiniNode extends EventTarget {
   }
 }
 
-function all22Blocks(): BlockNode[] {
+function all23Blocks(): BlockNode[] {
   return [
     blocks.header({ blockId: 'hdr', title: '飞智 BS2 Pro', subtitle: '已连接', artwork: 'assets/bs2-pro.webp', badge: '标准版' }),
+    blocks.section({ blockId: 'sec', title: 'RGB 灯光' }),
     blocks.powerCard({ blockId: 'pwr', label: '电源', on: true, action: 'togglePower' }),
     blocks.switches({
       blockId: 'sw',
@@ -430,20 +468,26 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('PluginBlockTreeController', () => {
-  it('renders all 22 BlockNode types via ui-kit without explanatory hover tooltips', () => {
+  it('renders all 23 BlockNode types via ui-kit without explanatory hover tooltips', () => {
     const onAction = vi.fn();
     const controller = new PluginBlockTreeController({
       pluginId: 'flydigi.bs2-pro',
       reloadEpoch: 3,
       hostOs: 'windows',
+      productPanel: true,
       onAction,
     });
-    controller.update(all22Blocks());
+    controller.update(all23Blocks());
 
     const root = controller.root as unknown as MiniNode;
-    expect(root.children.length).toBe(22);
+    expect(root.children.length).toBe(23);
     // Zero explanatory `title` hover tooltips (AGENTS.md rule).
     expect(root.querySelectorAll('[title]').length).toBe(0);
+
+    // Section block renders native device-section-title heading.
+    const secEl = root.querySelector('[data-block-id="sec"]');
+    expect(secEl?.classList.contains('device-section-title')).toBe(true);
+    expect(secEl?.textContent).toBe('RGB 灯光');
 
     // Header uses reloadEpoch=3 in plugin-asset URL.
     const img = root.querySelector('img.device-product-image');
@@ -702,5 +746,216 @@ describe('PluginBlockTreeController', () => {
     expect(root.querySelector('.settings-error')).toBeNull();
 
     controller.destroy();
+  });
+
+  it('renders mode-card icons, segments, 6-choice grid, headerSwitch, multi-color palette, and 5-item wrapping readings', () => {
+    const onAction = vi.fn();
+    const controller = new PluginBlockTreeController({
+      pluginId: 'flydigi.bs2-pro',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      productPanel: true,
+      onAction,
+    });
+
+    controller.update([
+      blocks.modeCard({
+        blockId: 'gear-seg',
+        title: '当前档位转速',
+        variant: 'segments',
+        selected: 1700,
+        options: [
+          { value: 1300, label: '1,300 rpm' },
+          { value: 1700, label: '1,700 rpm' },
+          { value: 1900, label: '1,900 rpm' },
+        ],
+        action: 'setGearSpeed',
+      }),
+      blocks.modeCard({
+        blockId: 'rgb-fx',
+        title: '灯效模式',
+        selected: 1,
+        headerSwitch: {
+          id: 'rgb-en',
+          label: '灯光开关',
+          checked: true,
+          action: 'setRgbEnabled',
+        },
+        options: [
+          { value: 0, label: '单色常亮', icon: 'color-circle' },
+          { value: 1, label: '多色分区', icon: 'palette' },
+          { value: 2, label: '流光旋转', icon: 'rotate-cw' },
+          { value: 3, label: '呼吸灯', icon: 'wind' },
+          { value: 4, label: '幻彩律动', icon: 'waves' },
+          { value: 5, label: '温度联动', icon: 'sparkles' },
+        ],
+        action: 'setRgbEffect',
+      }),
+      blocks.color({
+        blockId: 'rgb-pal',
+        title: '颜色',
+        colors: ['#4477ff', '#ff5599', '#00bb88'],
+        minColors: 1,
+        maxColors: 3,
+        action: 'setRgbColors',
+      }),
+      blocks.readings({
+        blockId: 'rd-5',
+        title: '实时状态',
+        items: [
+          { id: 'a', label: 'A', value: '1' },
+          { id: 'b', label: 'B', value: '2' },
+          { id: 'c', label: 'C', value: '3' },
+          { id: 'd', label: 'D', value: '4' },
+          { id: 'e', label: 'E', value: '5' },
+        ],
+      }),
+      blocks.switches({
+        blockId: 'base-sw',
+        items: [
+          { id: 'gl', label: '档位指示灯', checked: true, action: 'setGearLight' },
+          { id: 'as', label: '通电自启', checked: false, action: 'setAutoStart' },
+        ],
+      }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+
+    // 1. Segments mode-card applies native peripheral-options + product-segments and omits icons.
+    const segCard = root.querySelector('[data-block-id="gear-seg"]')!;
+    expect(segCard.classList.contains('peripheral-options')).toBe(true);
+    expect(segCard.classList.contains('product-segments')).toBe(true);
+    expect(segCard.querySelectorAll('.air-choice-symbol').length).toBe(0);
+
+    // 2. 6-choice mode-card applies product-six-choices + embedded headerSwitch + icons.
+    const fxCard = root.querySelector('[data-block-id="rgb-fx"]')!;
+    expect(fxCard.classList.contains('product-six-choices')).toBe(true);
+    expect(fxCard.querySelector('.control-heading')?.classList.contains('plugin-header-switch')).toBe(true);
+    expect(fxCard.querySelectorAll('.air-choice-symbol').length).toBe(6);
+    const headerToggle = fxCard.querySelector('button.device-inline-switch')!;
+    headerToggle.click();
+    expect(onAction).toHaveBeenCalledWith('rgb-fx', 'setRgbEnabled', false);
+
+    // 3. Multi-color palette reuses colorSwatchCard with count selector & 3 color inputs.
+    const palHost = root.querySelector('[data-block-id="rgb-pal"]')!;
+    expect(palHost.querySelector('.plugin-palette-card')).not.toBeNull();
+    const countSelect = palHost.querySelector('select.plugin-color-count')!;
+    expect(countSelect.value).toBe('3');
+    countSelect.value = '2';
+    countSelect.dispatchEvent(new Event('change'));
+    expect(onAction).toHaveBeenCalledWith('rgb-pal', 'setRgbColors', ['#4477ff', '#ff5599']);
+
+    // 4. 5-item readings caps --reading-columns at 3 so items wrap instead of clipping.
+    const grid = root.querySelector('[data-block-id="rd-5"] .reading-summary-grid')!;
+    expect(grid.style['--reading-columns']).toBe('3');
+
+    // 5. Switches without title reuse native peripheral-switch-card + peripheral-setting-row.
+    const swCard = root.querySelector('[data-block-id="base-sw"]')!;
+    expect(swCard.classList.contains('peripheral-switch-card')).toBe(true);
+    expect(swCard.querySelectorAll('.peripheral-setting-row').length).toBe(2);
+
+    controller.destroy();
+  });
+
+  it('uses native createShortcut / updateShortcut on Plugin v3 cards (blank placeholder vs circular shortcut)', () => {
+    const baseSnap: PluginCardSnapshot = {
+      cardId: '@plugin:flydigi.bs2-pro:bs2-pro',
+      pluginId: 'flydigi.bs2-pro',
+      deviceId: 'bs2-pro',
+      name: '飞智 BS2 Pro',
+      category: 'cooler',
+      artwork: 'assets/bs2-pro.webp',
+      connection: 'connected',
+      subtitle: '已连接 | 1300 rpm',
+      active: true,
+      reloadEpoch: 1,
+      revision: 1,
+    };
+
+    // Without shortcut: renders blank placeholder span.device-status.no-shortcut (NO nested button!).
+    const card = renderPluginV3Card(baseSnap, vi.fn(), 'medium') as unknown as MiniNode;
+    const blankStatus = card.querySelector('.device-status')!;
+    expect(blankStatus.tagName).toBe('SPAN');
+    expect(blankStatus.classList.contains('no-shortcut')).toBe(true);
+    expect(card.querySelector('button.device-shortcut')).toBeNull();
+
+    // Upgrading snapshot to declare a power shortcut swaps cleanly to native button.device-status.device-shortcut.
+    updatePluginV3Card(
+      card as unknown as HTMLElement,
+      {
+        ...baseSnap,
+        shortcut: { kind: 'power', action: 'toggle' },
+        revision: 2,
+      },
+      'medium'
+    );
+    const shortcutBtn = card.querySelector('.device-status')!;
+    expect(shortcutBtn.tagName).toBe('BUTTON');
+    expect(shortcutBtn.classList.contains('device-shortcut')).toBe(true);
+    expect(shortcutBtn.classList.contains('is-on')).toBe(true);
+    expect(shortcutBtn.disabled).toBe(false);
+  });
+
+  it('mounts hero header blocks inside native product-panel shell without duplicate titles', async () => {
+    const snap: PluginCardSnapshot = {
+      cardId: '@plugin:flydigi.bs2-pro:bs2-pro',
+      pluginId: 'flydigi.bs2-pro',
+      deviceId: 'bs2-pro',
+      name: '飞智 BS2 Pro',
+      category: 'cooler',
+      artwork: 'assets/bs2-pro.webp',
+      connection: 'connected',
+      subtitle: '已连接 | 1300 rpm',
+      active: true,
+      reloadEpoch: 1,
+      revision: 1,
+    };
+    const store = new PluginV3CardsStore();
+    store.acceptDelta({
+      fromRevision: 1,
+      revision: 1,
+      pluginId: 'flydigi.bs2-pro',
+      ops: [{ op: 'upsert', card: snap }],
+    });
+
+    const spy = vi.spyOn(pluginV3, 'renderDetail').mockResolvedValue([
+      blocks.header({
+        blockId: 'bs2-header',
+        title: '飞智 BS2 Pro',
+        artwork: 'assets/bs2-pro.webp',
+        connection: { label: '已连接', online: true, transport: '蓝牙' },
+        metrics: [
+          { label: 'CPU 温度', value: '62 °C' },
+          { label: 'GPU 温度', value: '47 °C' },
+        ],
+        status: [
+          { label: '实际转速', value: '1,300 rpm', icon: 'fan' },
+          { label: '输入电压', value: '20 V', icon: 'bolt' },
+        ],
+      }),
+      blocks.section({ blockId: 'sec-rgb', title: 'RGB 灯光' }),
+    ]);
+
+    const handle = createPluginV3DetailStage(snap.cardId, store, vi.fn());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const stage = handle.stage as unknown as MiniNode;
+    const page = stage.querySelector('.device-page')!;
+    expect(page.classList.contains('product-panel')).toBe(true);
+    expect(page.classList.contains('device-surfaces')).toBe(true);
+    expect(page.classList.contains('declared-peripheral-detail')).toBe(true);
+
+    // Single title inside `.peripheral-product-hero > .peripheral-detail-header` (ZERO duplicate `<h1>`).
+    const hero = stage.querySelector('.peripheral-product-hero')!;
+    expect(hero.hidden).toBe(false);
+    expect(hero.querySelector('.peripheral-detail-header h2')?.textContent).toBe('飞智 BS2 Pro');
+    expect(stage.querySelectorAll('h1').length).toBe(0);
+    expect(stage.querySelectorAll('h2').length).toBe(1);
+    expect(hero.querySelector('.product-temperatures')?.textContent).toContain('62 °C');
+    expect(hero.querySelector('.product-status-bar')?.textContent).toContain('1,300 rpm');
+    expect(hero.querySelector('.product-status-bar')?.textContent).toContain('20 V');
+
+    handle.dispose();
+    spy.mockRestore();
   });
 });
