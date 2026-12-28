@@ -488,6 +488,11 @@ pub trait PluginBackend: Send + Sync + 'static {
         value: Value,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
     fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
+
+    /// Gracefully shuts down persistent backend resources (e.g. L2 hardware broker session).
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 // ============================================================================
@@ -1685,17 +1690,37 @@ pub struct NativePluginBackend {
     files: Arc<ScopedFileStore>,
     l2: Arc<L2HardwareManager>,
     #[cfg(windows)]
+    broker: Arc<super::hardware_l2::BrokerV3Client>,
+    #[cfg(windows)]
     ble: Arc<native_ble::WinRtBleManager>,
 }
 
 #[cfg(feature = "desktop")]
 impl NativePluginBackend {
     pub fn new(data_dir: PathBuf, platform: HostPlatform) -> Self {
+        let l2 = Arc::new(L2HardwareManager::new(platform));
         Self {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
             files: Arc::new(ScopedFileStore::default()),
-            l2: Arc::new(L2HardwareManager::new(platform)),
             #[cfg(windows)]
+            broker: Arc::new(super::hardware_l2::BrokerV3Client::new(l2.clone())),
+            l2,
+            #[cfg(windows)]
+            ble: Arc::new(native_ble::WinRtBleManager::default()),
+        }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn with_l2_and_broker(
+        data_dir: PathBuf,
+        l2: Arc<L2HardwareManager>,
+        broker: Arc<super::hardware_l2::BrokerV3Client>,
+    ) -> Self {
+        Self {
+            kv: Arc::new(ScopedKvStore::new(data_dir)),
+            files: Arc::new(ScopedFileStore::default()),
+            l2,
+            broker,
             ble: Arc::new(native_ble::WinRtBleManager::default()),
         }
     }
@@ -2172,14 +2197,24 @@ impl PluginBackend for NativePluginBackend {
         plugin_id: &str,
         lease_id: &str,
     ) -> BoxFuture<'_, Result<u64, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        Box::pin(async move {
-            l2.verify_lease(&plugin_id, &lease_id)
-                .map(|(_, _, epoch)| epoch)
-                .map_err(|(code, msg)| BackendError::new(code, msg))
-        })
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move { broker.heartbeat(&plugin_id, &lease_id).await })
+        }
+        #[cfg(not(windows))]
+        {
+            let l2 = self.l2.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move {
+                l2.verify_lease(&plugin_id, &lease_id)
+                    .map(|(_, _, epoch)| epoch)
+                    .map_err(|(code, msg)| BackendError::new(code, msg))
+            })
+        }
     }
 
     fn hardware_release_lease(
@@ -2187,13 +2222,23 @@ impl PluginBackend for NativePluginBackend {
         plugin_id: &str,
         lease_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        Box::pin(async move {
-            l2.release_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))
-        })
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move { broker.release_lease(&plugin_id, &lease_id).await })
+        }
+        #[cfg(not(windows))]
+        {
+            let l2 = self.l2.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move {
+                l2.release_lease(&plugin_id, &lease_id)
+                    .map_err(|(code, msg)| BackendError::new(code, msg))
+            })
+        }
     }
 
     fn hardware_set_gpu_power(
@@ -2202,28 +2247,47 @@ impl PluginBackend for NativePluginBackend {
         lease_id: &str,
         watts: i32,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        Box::pin(async move {
-            let (_bus, phys, _epoch) = l2
-                .verify_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            l2.check_contention_backoff(&phys)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            let status = l2.status();
-            if status.mode == "service" && !status.service_running {
-                return Err(BackendError::new(
+        #[cfg(windows)]
+        {
+            let l2 = self.l2.clone();
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move {
+                use mijia_hardware_broker::{
+                    gpu::{Control, GpuVendor},
+                    protocol::v3::HardwareTargetV3,
+                };
+                let (_bus, phys, _epoch) = l2
+                    .verify_lease(&plugin_id, &lease_id)
+                    .map_err(|(code, msg)| BackendError::new(code, msg))?;
+                let device = l2
+                    .resolve_gpu_device(&phys)
+                    .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU 设备。"))?;
+                let control = match device.vendor {
+                    GpuVendor::Amd => Control::PowerOffsetPercent,
+                    _ => Control::PowerLimitWatts,
+                };
+                broker
+                    .write(
+                        &plugin_id,
+                        &lease_id,
+                        HardwareTargetV3::GpuPower { device, control },
+                        Value::from(watts),
+                    )
+                    .await
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, lease_id, watts);
+            Box::pin(async {
+                Err(BackendError::new(
                     "DRIVER_UNAVAILABLE",
-                    "请先在「设置 → 插件」完成硬件控制后台服务（MijiaDesktopHardwareControl）的一次性安装注册。",
-                ));
-            }
-            let _ = watts;
-            Err(BackendError::new(
-                "DRIVER_UNAVAILABLE",
-                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
-            ))
-        })
+                    "当前平台不支持 L2 硬件控制代理。",
+                ))
+            })
+        }
     }
 
     fn hardware_set_gpu_temp_limit(
@@ -2232,19 +2296,40 @@ impl PluginBackend for NativePluginBackend {
         lease_id: &str,
         celsius: i32,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        Box::pin(async move {
-            let _ = l2
-                .verify_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            let _ = celsius;
-            Err(BackendError::new(
-                "DRIVER_UNAVAILABLE",
-                "当前硬件代理会话尚未就绪或目标 GPU 驱动暂不支持温度墙写入。",
-            ))
-        })
+        #[cfg(windows)]
+        {
+            let l2 = self.l2.clone();
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            Box::pin(async move {
+                use mijia_hardware_broker::protocol::v3::HardwareTargetV3;
+                let (_bus, phys, _epoch) = l2
+                    .verify_lease(&plugin_id, &lease_id)
+                    .map_err(|(code, msg)| BackendError::new(code, msg))?;
+                let device = l2
+                    .resolve_gpu_device(&phys)
+                    .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU 设备。"))?;
+                broker
+                    .write(
+                        &plugin_id,
+                        &lease_id,
+                        HardwareTargetV3::GpuTempLimit { device },
+                        Value::from(celsius),
+                    )
+                    .await
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, lease_id, celsius);
+            Box::pin(async {
+                Err(BackendError::new(
+                    "DRIVER_UNAVAILABLE",
+                    "当前平台不支持 L2 硬件控制代理。",
+                ))
+            })
+        }
     }
 
     fn hardware_set_gpu_fan(
@@ -2255,19 +2340,72 @@ impl PluginBackend for NativePluginBackend {
         mode: &str,
         percent: Option<i32>,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        let _ = (fan, mode, percent);
-        Box::pin(async move {
-            let _ = l2
-                .verify_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            Err(BackendError::new(
-                "DRIVER_UNAVAILABLE",
-                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
-            ))
-        })
+        #[cfg(windows)]
+        {
+            let l2 = self.l2.clone();
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            let mode = mode.to_owned();
+            Box::pin(async move {
+                use mijia_hardware_broker::{
+                    gpu::GpuFanControl,
+                    protocol::v3::HardwareTargetV3,
+                };
+                if fan > 15 {
+                    return Err(BackendError::new("INVALID_PARAMS", "无效的风扇索引。"));
+                }
+                let (_bus, phys, _epoch) = l2
+                    .verify_lease(&plugin_id, &lease_id)
+                    .map_err(|(code, msg)| BackendError::new(code, msg))?;
+                let device = l2
+                    .resolve_gpu_device(&phys)
+                    .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU 设备。"))?;
+                let (control, val) = match mode.as_str() {
+                    "auto" => (GpuFanControl::FanMode, 0),
+                    "manual" => {
+                        let pct = percent.ok_or_else(|| {
+                            BackendError::new("INVALID_PARAMS", "手动风扇必须提供转速百分比。")
+                        })?;
+                        if !(1..=100).contains(&pct) {
+                            return Err(BackendError::new(
+                                "OUT_OF_BOUNDS",
+                                "目标风扇转速必须在 1–100% 之间。",
+                            ));
+                        }
+                        (GpuFanControl::FanTargetPercent, pct)
+                    }
+                    _ => {
+                        return Err(BackendError::new(
+                            "INVALID_PARAMS",
+                            "mode 必须为 auto 或 manual。",
+                        ));
+                    }
+                };
+                broker
+                    .write(
+                        &plugin_id,
+                        &lease_id,
+                        HardwareTargetV3::GpuFan {
+                            device,
+                            fan,
+                            control,
+                        },
+                        Value::from(val),
+                    )
+                    .await
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, lease_id, fan, mode, percent);
+            Box::pin(async {
+                Err(BackendError::new(
+                    "DRIVER_UNAVAILABLE",
+                    "当前平台不支持 L2 硬件控制代理。",
+                ))
+            })
+        }
     }
 
     fn hardware_set_motherboard_pwm(
@@ -2278,19 +2416,37 @@ impl PluginBackend for NativePluginBackend {
         channel: u8,
         percent: i32,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        let _ = (chip_id, channel, percent);
-        Box::pin(async move {
-            let _ = l2
-                .verify_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            Err(BackendError::new(
-                "DRIVER_UNAVAILABLE",
-                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
-            ))
-        })
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            let chip_id = chip_id.to_owned();
+            Box::pin(async move {
+                use mijia_hardware_broker::protocol::v3::HardwareTargetV3;
+                if !(0..=100).contains(&percent) || channel > 31 || chip_id.is_empty() {
+                    return Err(BackendError::new("OUT_OF_BOUNDS", "主板 PWM 参数超出安全范围。"));
+                }
+                broker
+                    .write(
+                        &plugin_id,
+                        &lease_id,
+                        HardwareTargetV3::MotherboardPwm { chip_id, channel },
+                        Value::from(percent),
+                    )
+                    .await
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, lease_id, chip_id, channel, percent);
+            Box::pin(async {
+                Err(BackendError::new(
+                    "DRIVER_UNAVAILABLE",
+                    "当前平台不支持 L2 硬件控制代理。",
+                ))
+            })
+        }
     }
 
     fn hardware_wmi_write(
@@ -2301,27 +2457,71 @@ impl PluginBackend for NativePluginBackend {
         channel: &str,
         value: Value,
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        let lease_id = lease_id.to_owned();
-        let _ = (namespace, channel, value);
-        Box::pin(async move {
-            let _ = l2
-                .verify_lease(&plugin_id, &lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            Err(BackendError::new(
-                "DRIVER_UNAVAILABLE",
-                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
-            ))
-        })
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            let lease_id = lease_id.to_owned();
+            let namespace = namespace.to_owned();
+            let channel = channel.to_owned();
+            Box::pin(async move {
+                use mijia_hardware_broker::protocol::v3::HardwareTargetV3;
+                if namespace.is_empty() || channel.is_empty() {
+                    return Err(BackendError::new("INVALID_PARAMS", "无效的 WMI 通道参数。"));
+                }
+                broker
+                    .write(
+                        &plugin_id,
+                        &lease_id,
+                        HardwareTargetV3::WmiChannel { namespace, channel },
+                        value,
+                    )
+                    .await
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, lease_id, namespace, channel, value);
+            Box::pin(async {
+                Err(BackendError::new(
+                    "DRIVER_UNAVAILABLE",
+                    "当前平台不支持 L2 硬件控制代理。",
+                ))
+            })
+        }
     }
 
     fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
-        let l2 = self.l2.clone();
-        let plugin_id = plugin_id.to_owned();
-        Box::pin(async move {
-            let _ = l2.release_all_for_plugin(&plugin_id);
-        })
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            let plugin_id = plugin_id.to_owned();
+            Box::pin(async move {
+                broker.release_all_for_plugin(&plugin_id).await;
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let l2 = self.l2.clone();
+            let plugin_id = plugin_id.to_owned();
+            Box::pin(async move {
+                let _ = l2.release_all_for_plugin(&plugin_id);
+            })
+        }
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        #[cfg(windows)]
+        {
+            let broker = self.broker.clone();
+            Box::pin(async move {
+                broker.shutdown().await;
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Box::pin(async {})
+        }
     }
 }
 

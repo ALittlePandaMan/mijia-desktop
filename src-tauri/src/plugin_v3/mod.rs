@@ -699,6 +699,7 @@ impl PluginV3Host {
             let _ = handle.shutdown().await;
             let _ = self.registry.remove_plugin(&pid);
         }
+        self.backend.shutdown().await;
     }
 
     #[cfg(feature = "desktop")]
