@@ -242,9 +242,12 @@ pub struct TestRunReport {
     pub deltas_emitted: usize,
     pub actions_executed: usize,
     pub ble_writes_recorded: usize,
+    pub display_writes_recorded: usize,
+    pub hardware_writes_recorded: usize,
     pub final_scope: ScopeSnapshot,
     pub active_ble_connections_after_shutdown: usize,
     pub active_ble_subscriptions_after_shutdown: usize,
+    pub active_hardware_leases_after_shutdown: usize,
     pub remaining_cards_after_shutdown: usize,
 }
 
@@ -384,25 +387,35 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
     let final_scope = handle.shutdown().await;
     let active_conns = backend.active_connection_count();
     let active_subs = backend.active_subscription_count();
+    let active_hw_leases = backend.active_hardware_lease_count_for_plugin(&manifest.id);
     let remaining_cards = registry.all_cards().len();
 
-    if !final_scope.is_zero_leaks() || active_conns != 0 || active_subs != 0 || remaining_cards != 0
+    if !final_scope.is_zero_leaks()
+        || active_conns != 0
+        || active_subs != 0
+        || active_hw_leases != 0
+        || remaining_cards != 0
     {
         return Err(format!(
-            "EffectScope leak detected after shutdown! scope={final_scope:?}, ble_conns={active_conns}, ble_subs={active_subs}, cards={remaining_cards}"
+            "EffectScope leak detected after shutdown! scope={final_scope:?}, ble_conns={active_conns}, ble_subs={active_subs}, hw_leases={active_hw_leases}, cards={remaining_cards}"
         ));
     }
 
     let deltas_emitted = deltas.lock().unwrap().len();
+    let display_writes_recorded = backend.recorded_display_writes().len();
+    let hardware_writes_recorded = backend.recorded_hardware_writes().len();
     Ok(TestRunReport {
         ok: true,
         plugin_id: manifest.id,
         deltas_emitted,
         actions_executed,
         ble_writes_recorded: recorded.len(),
+        display_writes_recorded,
+        hardware_writes_recorded,
         final_scope,
         active_ble_connections_after_shutdown: active_conns,
         active_ble_subscriptions_after_shutdown: active_subs,
+        active_hardware_leases_after_shutdown: active_hw_leases,
         remaining_cards_after_shutdown: remaining_cards,
     })
 }
@@ -573,6 +586,34 @@ mod tests {
         assert!(report.final_scope.is_zero_leaks());
         assert_eq!(report.active_ble_connections_after_shutdown, 0);
         assert_eq!(report.active_ble_subscriptions_after_shutdown, 0);
+        assert_eq!(report.active_hardware_leases_after_shutdown, 0);
+        assert_eq!(report.remaining_cards_after_shutdown, 0);
+    }
+
+    #[tokio::test]
+    async fn cli_check_and_test_verify_pc_hardware_control_v3_with_zero_leaks() {
+        let plugin_dir = repo_root().join("plugins").join("pc-hardware-control-v3");
+        let fixture = plugin_dir.join("fixtures").join("offline-full.fixture.json");
+
+        let check = check_path(&plugin_dir).unwrap();
+        assert!(check.ok);
+        assert_eq!(check.plugin_id, "mijia.pc-hardware-control");
+        assert_eq!(check.runtime_kind, "js");
+        assert_eq!(check.expanded_targets, vec!["windows-x64", "windows-arm64"]);
+
+        let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
+        assert!(report.ok);
+        assert_eq!(report.plugin_id, "mijia.pc-hardware-control");
+        assert_eq!(report.actions_executed, 14);
+        assert_eq!(report.display_writes_recorded, 3);
+        assert!(
+            report.hardware_writes_recorded >= 6,
+            "expected >= 6 L2 hardware writes (power/temp/fan/curve/auto), got {}",
+            report.hardware_writes_recorded
+        );
+        assert!(report.final_scope.is_zero_leaks());
+        assert_eq!(report.final_scope.hardware_leases, 0);
+        assert_eq!(report.active_hardware_leases_after_shutdown, 0);
         assert_eq!(report.remaining_cards_after_shutdown, 0);
     }
 }

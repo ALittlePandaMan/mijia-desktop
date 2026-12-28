@@ -1,0 +1,34 @@
+{
+  "apiVersion": 3,
+  "id": "mijia.pc-hardware-control",
+  "name": "PC 硬件控制",
+  "version": "0.1.0",
+  "description": "显卡功耗墙/风扇曲线（L2 硬件代理）与显示器亮度/刷新率控制（L1 用户态 DDC/CI）。",
+  "author": "Mijia Desktop",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/pc-hardware.png",
+  "platforms": [
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "hardware": {
+      "display": true,
+      "gpu": true
+    },
+    "storage": true
+  },
+  "optionalPermissions": {
+    "hardware": {
+      "fans": true,
+      "wmi": true
+    },
+    "telemetry": true,
+    "desktopWidgets": true
+  }
+}

@@ -1,0 +1,193 @@
+{
+  "hostPlatform": {
+    "os": "windows",
+    "arch": "x64",
+    "target": "windows-x64",
+    "packageKind": "portable",
+    "hostVersion": "0.1.10"
+  },
+  "mock": {
+    "displayRefresh": {
+      "currentHz": 120,
+      "ratesHz": [60, 120, 144, 165]
+    },
+    "displayMonitors": [
+      {
+        "id": "display-1",
+        "name": "主显示器 (4K 165Hz)",
+        "primary": true,
+        "supportsBrightness": true,
+        "brightness": {
+          "current": 70,
+          "min": 0,
+          "max": 100
+        },
+        "inputSource": {
+          "current": 15,
+          "supported": [15, 17, 18, 27]
+        }
+      }
+    ],
+    "hardwareGpus": [
+      {
+        "physicalId": "pci:0000:01:00.0:GPU-OFFLINE-4080",
+        "vendor": "nvidia",
+        "pci": "0000:01:00.0",
+        "uuid": "GPU-OFFLINE-4080",
+        "name": "NVIDIA RTX 4080 (模拟)",
+        "powerBounds": {
+          "min": 150,
+          "max": 350,
+          "step": 5,
+          "current": 300
+        },
+        "tempLimitBounds": {
+          "min": 65,
+          "max": 88,
+          "step": 1,
+          "current": 83
+        },
+        "fanCount": 2,
+        "fanBounds": {
+          "min": 25,
+          "max": 100,
+          "step": 1,
+          "current": 42
+        },
+        "temperatureC": 58,
+        "hotspotC": 70,
+        "powerWatts": 125,
+        "fanPercent": 42,
+        "fanManual": false
+      }
+    ],
+    "hardwareElevationBanner": "便携模式硬件控制授权仅本次运行有效，退出后自动恢复显卡自动温控。"
+  },
+  "expectInitialCard": {
+    "cardId": "@plugin:mijia.pc-hardware-control:gpu-main",
+    "subtitle": "58°C | 300 W | 42%",
+    "connection": "connected",
+    "largeMax": 350,
+    "hasShortcut": false
+  },
+  "actions": [
+    {
+      "kind": "renderDetail",
+      "deviceId": "gpu-main",
+      "expectMinBlocks": 7,
+      "expectBlockTypes": ["header", "banner", "section", "slider", "mode-card"]
+    },
+    {
+      "kind": "renderDetail",
+      "deviceId": "display-main",
+      "expectMinBlocks": 5,
+      "expectBlockTypes": ["header", "section", "slider", "mode-card", "segmented"]
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "gpu-main",
+      "action": "setPowerLimit",
+      "value": 280,
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:gpu-main",
+        "subtitle": "58°C | 280 W | 42%"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-power-slider",
+      "action": "setPowerLimit",
+      "value": 999,
+      "expectError": true
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-temp-slider",
+      "action": "setTempLimit",
+      "value": 80
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-fan-mode",
+      "action": "setFanMode",
+      "value": "manual"
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-fan-percent",
+      "action": "setFanPercent",
+      "value": 68,
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:gpu-main",
+        "subtitle": "58°C | 280 W | 68%"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-fan-mode",
+      "action": "setFanMode",
+      "value": "curve"
+    },
+    {
+      "kind": "renderDetail",
+      "deviceId": "gpu-main",
+      "expectMinBlocks": 8,
+      "expectBlockTypes": ["header", "banner", "section", "slider", "mode-card", "curve"]
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-fan-curve",
+      "action": "setFanCurve",
+      "value": [
+        { "x": 40, "y": 35 },
+        { "x": 58, "y": 60 },
+        { "x": 80, "y": 90 }
+      ],
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:gpu-main",
+        "subtitle": "58°C | 280 W | 60%"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "gpu-main",
+      "blockId": "gpu-fan-mode",
+      "action": "setFanMode",
+      "value": "auto"
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "display-main",
+      "action": "setBrightness",
+      "value": 85,
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:display-main",
+        "subtitle": "亮度 85% | 120 Hz"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "display-main",
+      "blockId": "display-refresh",
+      "action": "setRefreshRate",
+      "value": 165,
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:display-main",
+        "subtitle": "亮度 85% | 165 Hz"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "display-main",
+      "blockId": "display-input",
+      "action": "setInputSource",
+      "value": 17
+    }
+  ]
+}

@@ -97,5 +97,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/flydigi-bs2-pro-v3 --fixture plugins/flydigi-bs2-pro-v3/fixtures/offline-full.fixture.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/pc-hardware-control-v3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/pc-hardware-control-v3 --fixture plugins/pc-hardware-control-v3/fixtures/offline-full.fixture.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Rust source and retained test sources without running tests
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --target ${{ matrix.target }}
