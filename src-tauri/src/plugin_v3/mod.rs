@@ -2,6 +2,7 @@
 //! atomic single-source-of-truth state registry, store, and host manager.
 pub mod assets;
 pub mod backend;
+pub mod hardware_l2;
 pub mod manifest;
 pub mod mcp_contract;
 #[cfg(feature = "desktop")]
@@ -752,9 +753,10 @@ impl PluginV3Host {
             .app_local_data_dir()
             .map(|dir| dir.join("plugins-v3"))
             .unwrap_or_else(|_| default_data_dir());
+        let platform = HostPlatform::current();
         let backend: Arc<dyn PluginBackend> =
-            Arc::new(backend::NativePluginBackend::new(data_dir.clone()));
-        let mut host = Self::new(HostPlatform::current(), data_dir, backend)?;
+            Arc::new(backend::NativePluginBackend::new(data_dir.clone(), platform.clone()));
+        let mut host = Self::new(platform, data_dir, backend)?;
         host.app = Some(app.clone());
         #[cfg(windows)]
         {
@@ -1062,6 +1064,36 @@ pub(crate) async fn plugin_v3_pick_file(
         .open_scoped_file(&card_id, &path, &accept, max_bytes)
         .await?;
     Ok(Some(meta))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_hardware_service_status(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<hardware_l2::HardwareServiceStatus> {
+    ensure_main_window(&window)?;
+    host.backend
+        .hardware_status("__host__")
+        .await
+        .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_install_hardware_service(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<hardware_l2::HardwareServiceStatus> {
+    ensure_main_window(&window)?;
+    let platform = host.platform.clone();
+    tokio::task::spawn_blocking(move || hardware_l2::install_hardware_service_via_uac(&platform))
+        .await
+        .map_err(|_| crate::error::AppError::new("hardwareServiceInstallFailed", "安装服务任务异常。", true))??;
+    host.backend
+        .hardware_status("__host__")
+        .await
+        .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))
 }
 
 #[cfg(test)]

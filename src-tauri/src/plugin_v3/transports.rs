@@ -47,6 +47,34 @@ pub struct DisplayRefreshSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DisplayBrightnessInfo {
+    pub current: u32,
+    pub min: u32,
+    pub max: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInputSourceInfo {
+    pub current: u32,
+    pub supported: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayMonitorInfo {
+    pub id: String,
+    pub name: String,
+    pub primary: bool,
+    pub supports_brightness: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<DisplayBrightnessInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<DisplayInputSourceInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TelemetryReading {
     pub metric: String,
     pub value: i32,

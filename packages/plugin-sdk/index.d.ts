@@ -843,11 +843,116 @@ export interface DisplayRefreshSnapshot {
   ratesHz: number[];
 }
 
+export interface DisplayBrightnessInfo {
+  current: number;
+  min: number;
+  max: number;
+}
+
+export interface DisplayInputSourceInfo {
+  current: number;
+  supported: number[];
+}
+
+export interface DisplayMonitorInfo {
+  id: string;
+  name: string;
+  primary: boolean;
+  supportsBrightness: boolean;
+  brightness?: DisplayBrightnessInfo;
+  inputSource?: DisplayInputSourceInfo;
+}
+
+/** L1 main-process user-mode display control (`hardware.display`, ADR-05). */
+export interface DisplayApi {
+  getRefreshRates(): Promise<DisplayRefreshSnapshot>;
+  setRefreshRate(hz: number): Promise<void>;
+  listMonitors(): Promise<DisplayMonitorInfo[]>;
+  getBrightness(monitorId: string): Promise<DisplayBrightnessInfo>;
+  setBrightness(monitorId: string, value: number): Promise<void>;
+  getInputSource(monitorId: string): Promise<DisplayInputSourceInfo>;
+  setInputSource(monitorId: string, code: number): Promise<void>;
+}
+
+export interface HardwareBounds {
+  min: number;
+  max: number;
+  step: number;
+  current: number;
+}
+
+export interface HardwareGpuInfo {
+  physicalId: string;
+  vendor: string;
+  pci: string;
+  uuid: string;
+  name: string;
+  powerBounds?: HardwareBounds;
+  tempLimitBounds?: HardwareBounds;
+  fanCount: number;
+  fanBounds?: HardwareBounds;
+  temperatureC?: number;
+  hotspotC?: number;
+  powerWatts?: number;
+  fanPercent?: number;
+  fanManual?: boolean;
+}
+
+export interface HardwareServiceStatus {
+  mode: 'service' | 'session' | 'unsupported';
+  serviceInstalled: boolean;
+  serviceRunning: boolean;
+  canInstallService: boolean;
+  powerEpoch: number;
+  powerSuspended: boolean;
+  elevationBanner?: string;
+  contentionBanner?: string;
+}
+
+export interface HardwareLeaseReceipt {
+  leaseId: string;
+  bus: string;
+  physicalId: string;
+  powerEpoch: number;
+}
+
+export interface HardwareWriteOutcome {
+  accepted: boolean;
+  value?: Json;
+  errorCode?: string;
+  contentionBanner?: string;
+}
+
 export interface HardwareApi {
-  display: {
-    getRefreshRates(): Promise<DisplayRefreshSnapshot>;
-    setRefreshRate(hz: number): Promise<void>;
-  };
+  display: DisplayApi;
+  status(): Promise<HardwareServiceStatus>;
+  listGpus(): Promise<HardwareGpuInfo[]>;
+  acquireLease(
+    bus: 'gpu' | 'motherboard-pwm' | 'wmi' | 'ec' | 'smbus',
+    physicalId: string
+  ): Promise<HardwareLeaseReceipt>;
+  heartbeatLease(leaseId: string): Promise<{ ok: boolean; powerEpoch: number }>;
+  releaseLease(leaseId: string): Promise<void>;
+  setGpuPower(leaseId: string, watts: number): Promise<HardwareWriteOutcome>;
+  setGpuTempLimit(leaseId: string, celsius: number): Promise<HardwareWriteOutcome>;
+  setGpuFan(
+    leaseId: string,
+    fan: number,
+    mode: 'auto' | 'manual',
+    percent?: number | null
+  ): Promise<HardwareWriteOutcome>;
+  setMotherboardPwm(
+    leaseId: string,
+    chipId: string,
+    channel: number,
+    percent: number
+  ): Promise<HardwareWriteOutcome>;
+  wmiWrite(
+    leaseId: string,
+    namespace: string,
+    channel: string,
+    value: Json
+  ): Promise<HardwareWriteOutcome>;
 }
 
 export interface TelemetrySample {
@@ -964,6 +1069,7 @@ export interface PluginContext {
   readonly ble: BleApi;
   readonly hid: HidApi;
   readonly serial: SerialApi;
+  readonly display: DisplayApi;
   readonly hardware: HardwareApi;
   readonly telemetry: TelemetryApi;
   readonly net: NetApi;

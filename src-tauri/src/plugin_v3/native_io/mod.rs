@@ -16,7 +16,12 @@ use crate::plugin_v3::transports::{
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;
 
-pub use display::{read_display_rates, set_display_rate};
+pub use display::{
+    get_brightness as get_display_brightness, get_input_source as get_display_input_source,
+    list_monitors as list_display_monitors, read_display_rates,
+    set_brightness as set_display_brightness, set_display_rate,
+    set_input_source as set_display_input_source,
+};
 pub use telemetry::{HostInfo, Metric};
 
 pub async fn ble_enumerate(

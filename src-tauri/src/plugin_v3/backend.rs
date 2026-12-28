@@ -5,8 +5,16 @@
 //! - Offline tests & `mijia-plugin-cli test` (`MockPluginBackend`, zero real hardware touches!)
 use super::{
     assets::is_reparse_or_symlink,
+    hardware_l2::{
+        HardwareGpuInfo, HardwareLeaseReceipt, HardwareServiceStatus, HardwareWriteOutcome,
+        L2HardwareManager,
+    },
+    manifest::{HostPlatform, PackageKind, TargetPlatform},
     scope::{MAX_FILE_HANDLES_PER_PLUGIN, MAX_FILE_READ_CHUNK_BYTES},
-    transports::{BlePeripheralInfo, TelemetryReading},
+    transports::{
+        BlePeripheralInfo, DisplayBrightnessInfo, DisplayInputSourceInfo, DisplayMonitorInfo,
+        DisplayRefreshSnapshot, TelemetryReading,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -380,6 +388,106 @@ pub trait PluginBackend: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>>;
     fn file_close(&self, plugin_id: &str, handle_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
     fn file_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
+
+    // L1 Main-Process User-Mode Display Control (`hardware.display`, ADR-05)
+    fn display_get_refresh_rates(
+        &self,
+        plugin_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayRefreshSnapshot, BackendError>>;
+    fn display_set_refresh_rate(
+        &self,
+        plugin_id: &str,
+        hz: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn display_list_monitors(
+        &self,
+        plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<DisplayMonitorInfo>, BackendError>>;
+    fn display_get_brightness(
+        &self,
+        plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayBrightnessInfo, BackendError>>;
+    fn display_set_brightness(
+        &self,
+        plugin_id: &str,
+        monitor_id: &str,
+        value: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn display_get_input_source(
+        &self,
+        plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayInputSourceInfo, BackendError>>;
+    fn display_set_input_source(
+        &self,
+        plugin_id: &str,
+        monitor_id: &str,
+        code: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+
+    // L2 Broker-Controlled Hardware (`hardware.gpu`, `hardware.fans`, `hardware.wmi`)
+    fn hardware_status(
+        &self,
+        plugin_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareServiceStatus, BackendError>>;
+    fn hardware_list_gpus(
+        &self,
+        plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<HardwareGpuInfo>, BackendError>>;
+    fn hardware_acquire_lease(
+        &self,
+        plugin_id: &str,
+        bus: &str,
+        physical_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareLeaseReceipt, BackendError>>;
+    fn hardware_heartbeat_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<u64, BackendError>>;
+    fn hardware_release_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn hardware_set_gpu_power(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        watts: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
+    fn hardware_set_gpu_temp_limit(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        celsius: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
+    fn hardware_set_gpu_fan(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        fan: u8,
+        mode: &str,
+        percent: Option<i32>,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
+    fn hardware_set_motherboard_pwm(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        chip_id: &str,
+        channel: u8,
+        percent: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
+    fn hardware_wmi_write(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        namespace: &str,
+        channel: &str,
+        value: Value,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
+    fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
 }
 
 // ============================================================================
@@ -516,6 +624,24 @@ pub struct MockBleWriteRecord {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MockDisplayWriteRecord {
+    pub kind: String,
+    pub target: String,
+    pub value: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MockHardwareWriteRecord {
+    pub plugin_id: String,
+    pub lease_id: String,
+    pub kind: String,
+    pub target: String,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MockFixtureData {
     #[serde(default)]
     pub ble_devices: Vec<BlePeripheralInfo>,
@@ -533,6 +659,16 @@ pub struct MockFixtureData {
     pub host_info: BTreeMap<String, String>,
     #[serde(default)]
     pub initial_storage: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub display_refresh: Option<DisplayRefreshSnapshot>,
+    #[serde(default)]
+    pub display_monitors: Vec<DisplayMonitorInfo>,
+    #[serde(default)]
+    pub hardware_gpus: Vec<HardwareGpuInfo>,
+    #[serde(default)]
+    pub hardware_bus_contention_channels: Vec<String>,
+    #[serde(default)]
+    pub hardware_elevation_banner: Option<String>,
 }
 
 struct MockSubscription {
@@ -548,6 +684,8 @@ struct MockState {
     connections: HashMap<String, String>, // conn_id -> device_id
     subscriptions: HashMap<String, MockSubscription>,
     writes: Vec<MockBleWriteRecord>,
+    display_writes: Vec<MockDisplayWriteRecord>,
+    hardware_writes: Vec<MockHardwareWriteRecord>,
     kv: BTreeMap<String, BTreeMap<String, Value>>,
     secrets: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -556,10 +694,12 @@ pub struct MockPluginBackend {
     next_id: AtomicU64,
     state: Arc<Mutex<MockState>>,
     files: Arc<ScopedFileStore>,
+    l2: Arc<L2HardwareManager>,
 }
 
 impl MockPluginBackend {
     pub fn from_fixture(fixture: MockFixtureData) -> Self {
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
         Self {
             next_id: AtomicU64::new(1),
             state: Arc::new(Mutex::new(MockState {
@@ -567,6 +707,7 @@ impl MockPluginBackend {
                 ..Default::default()
             })),
             files: Arc::new(ScopedFileStore::default()),
+            l2: Arc::new(L2HardwareManager::with_debug_flag(host, false)),
         }
     }
 
@@ -574,8 +715,24 @@ impl MockPluginBackend {
         self.files.active_count_for_plugin(plugin_id)
     }
 
+    pub fn active_hardware_lease_count_for_plugin(&self, plugin_id: &str) -> usize {
+        self.l2.active_lease_count_for_plugin(plugin_id)
+    }
+
     pub fn recorded_writes(&self) -> Vec<MockBleWriteRecord> {
         self.state.lock().unwrap().writes.clone()
+    }
+
+    pub fn recorded_display_writes(&self) -> Vec<MockDisplayWriteRecord> {
+        self.state.lock().unwrap().display_writes.clone()
+    }
+
+    pub fn recorded_hardware_writes(&self) -> Vec<MockHardwareWriteRecord> {
+        self.state.lock().unwrap().hardware_writes.clone()
+    }
+
+    pub fn l2_manager(&self) -> &Arc<L2HardwareManager> {
+        &self.l2
     }
 
     pub fn active_connection_count(&self) -> usize {
@@ -1008,29 +1165,543 @@ impl PluginBackend for MockPluginBackend {
             let _ = files.close_all_for_plugin(&plugin_id);
         })
     }
+
+    fn display_get_refresh_rates(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayRefreshSnapshot, BackendError>> {
+        let snap = self.state.lock().unwrap().fixture.display_refresh.clone();
+        Box::pin(async move {
+            snap.ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "Mock 未配置显示器刷新率。"))
+        })
+    }
+
+    fn display_set_refresh_rate(
+        &self,
+        _plugin_id: &str,
+        hz: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let Some(refresh) = guard.fixture.display_refresh.as_mut() else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "Mock 未配置显示器刷新率。"));
+            };
+            if !refresh.rates_hz.contains(&hz) {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "目标刷新率不在支持列表中。"));
+            }
+            refresh.current_hz = hz;
+            guard.display_writes.push(MockDisplayWriteRecord {
+                kind: "refreshRate".into(),
+                target: "primary".into(),
+                value: hz,
+            });
+            Ok(())
+        })
+    }
+
+    fn display_list_monitors(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<DisplayMonitorInfo>, BackendError>> {
+        let monitors = self.state.lock().unwrap().fixture.display_monitors.clone();
+        Box::pin(async move { Ok(monitors) })
+    }
+
+    fn display_get_brightness(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayBrightnessInfo, BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            guard
+                .fixture
+                .display_monitors
+                .iter()
+                .find(|m| m.id == monitor_id)
+                .and_then(|m| m.brightness.clone())
+                .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "目标显示器不支持亮度读取。"))
+        })
+    }
+
+    fn display_set_brightness(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+        value: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let Some(mon) = guard
+                .fixture
+                .display_monitors
+                .iter_mut()
+                .find(|m| m.id == monitor_id)
+            else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到目标物理显示器。"));
+            };
+            let Some(b) = mon.brightness.as_mut() else {
+                return Err(BackendError::new("DRIVER_UNAVAILABLE", "目标显示器不支持 DDC/CI 亮度。"));
+            };
+            if value < b.min || value > b.max {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "亮度值超出显示器允许范围。"));
+            }
+            b.current = value;
+            guard.display_writes.push(MockDisplayWriteRecord {
+                kind: "brightness".into(),
+                target: monitor_id,
+                value,
+            });
+            Ok(())
+        })
+    }
+
+    fn display_get_input_source(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayInputSourceInfo, BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            guard
+                .fixture
+                .display_monitors
+                .iter()
+                .find(|m| m.id == monitor_id)
+                .and_then(|m| m.input_source.clone())
+                .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "目标显示器不支持输入源读取。"))
+        })
+    }
+
+    fn display_set_input_source(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+        code: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let Some(mon) = guard
+                .fixture
+                .display_monitors
+                .iter_mut()
+                .find(|m| m.id == monitor_id)
+            else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到目标物理显示器。"));
+            };
+            let Some(src) = mon.input_source.as_mut() else {
+                return Err(BackendError::new("DRIVER_UNAVAILABLE", "目标显示器不支持 DDC/CI 输入源。"));
+            };
+            if !src.supported.is_empty() && !src.supported.contains(&code) {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "输入源编码不在支持范围内。"));
+            }
+            src.current = code;
+            guard.display_writes.push(MockDisplayWriteRecord {
+                kind: "inputSource".into(),
+                target: monitor_id,
+                value: code,
+            });
+            Ok(())
+        })
+    }
+
+    fn hardware_status(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareServiceStatus, BackendError>> {
+        let mut status = self.l2.status();
+        if let Some(banner) = self
+            .state
+            .lock()
+            .unwrap()
+            .fixture
+            .hardware_elevation_banner
+            .clone()
+        {
+            status.elevation_banner = Some(banner);
+        }
+        Box::pin(async move { Ok(status) })
+    }
+
+    fn hardware_list_gpus(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<HardwareGpuInfo>, BackendError>> {
+        let gpus = self.state.lock().unwrap().fixture.hardware_gpus.clone();
+        Box::pin(async move { Ok(gpus) })
+    }
+
+    fn hardware_acquire_lease(
+        &self,
+        plugin_id: &str,
+        bus: &str,
+        physical_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareLeaseReceipt, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let bus = bus.to_owned();
+        let physical_id = physical_id.to_owned();
+        Box::pin(async move {
+            l2.acquire_lease(&plugin_id, &bus, &physical_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_heartbeat_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<u64, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            l2.verify_lease(&plugin_id, &lease_id)
+                .map(|(_, _, epoch)| epoch)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_release_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            if let Ok((_, phys, _)) = l2.verify_lease(&plugin_id, &lease_id) {
+                let mut guard = state.lock().unwrap();
+                for gpu in &mut guard.fixture.hardware_gpus {
+                    if gpu.physical_id == phys {
+                        gpu.fan_manual = Some(false);
+                    }
+                }
+            }
+            l2.release_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_set_gpu_power(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        watts: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            l2.check_contention_backoff(&phys)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            let mut guard = state.lock().unwrap();
+            if guard
+                .fixture
+                .hardware_bus_contention_channels
+                .iter()
+                .any(|c| c == &phys)
+            {
+                let banner = l2.record_bus_contention(&phys);
+                return Err(BackendError::new(
+                    "BUS_CONTENTION",
+                    banner.unwrap_or_else(|| "硬件总线互斥锁竞争超时（250ms）。".into()),
+                ));
+            }
+            let Some(gpu) = guard
+                .fixture
+                .hardware_gpus
+                .iter_mut()
+                .find(|g| g.physical_id == phys)
+            else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU。"));
+            };
+            let Some(bounds) = gpu.power_bounds.as_mut() else {
+                return Err(BackendError::new("DRIVER_UNAVAILABLE", "该 GPU 不支持功耗墙调节。"));
+            };
+            if !bounds.accepts(watts) {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "目标功耗超出驱动实时范围。"));
+            }
+            bounds.current = watts;
+            gpu.power_watts = Some(watts);
+            l2.record_bus_success(&phys);
+            guard.hardware_writes.push(MockHardwareWriteRecord {
+                plugin_id,
+                lease_id,
+                kind: "gpuPower".into(),
+                target: phys,
+                value: Value::from(watts),
+            });
+            Ok(HardwareWriteOutcome {
+                accepted: true,
+                value: Some(Value::from(watts)),
+                error_code: None,
+                contention_banner: None,
+            })
+        })
+    }
+
+    fn hardware_set_gpu_temp_limit(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        celsius: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            let mut guard = state.lock().unwrap();
+            let Some(gpu) = guard
+                .fixture
+                .hardware_gpus
+                .iter_mut()
+                .find(|g| g.physical_id == phys)
+            else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU。"));
+            };
+            let Some(bounds) = gpu.temp_limit_bounds.as_mut() else {
+                return Err(BackendError::new("DRIVER_UNAVAILABLE", "该 GPU 不支持温度墙调节。"));
+            };
+            if !bounds.accepts(celsius) {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "目标温度墙超出驱动实时范围。"));
+            }
+            bounds.current = celsius;
+            guard.hardware_writes.push(MockHardwareWriteRecord {
+                plugin_id,
+                lease_id,
+                kind: "gpuTempLimit".into(),
+                target: phys,
+                value: Value::from(celsius),
+            });
+            Ok(HardwareWriteOutcome {
+                accepted: true,
+                value: Some(Value::from(celsius)),
+                error_code: None,
+                contention_banner: None,
+            })
+        })
+    }
+
+    fn hardware_set_gpu_fan(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        fan: u8,
+        mode: &str,
+        percent: Option<i32>,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let mode = mode.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            l2.check_contention_backoff(&phys)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            let mut guard = state.lock().unwrap();
+            if guard
+                .fixture
+                .hardware_bus_contention_channels
+                .iter()
+                .any(|c| c == &phys)
+            {
+                let banner = l2.record_bus_contention(&phys);
+                return Err(BackendError::new(
+                    "BUS_CONTENTION",
+                    banner.unwrap_or_else(|| "硬件总线互斥锁竞争超时（250ms）。".into()),
+                ));
+            }
+            let Some(gpu) = guard
+                .fixture
+                .hardware_gpus
+                .iter_mut()
+                .find(|g| g.physical_id == phys)
+            else {
+                return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到对应物理 GPU。"));
+            };
+            if fan > 15 {
+                return Err(BackendError::new("INVALID_PARAMS", "无效的风扇索引。"));
+            }
+            match mode.as_str() {
+                "auto" => {
+                    gpu.fan_manual = Some(false);
+                }
+                "manual" => {
+                    let pct = percent
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "手动风扇必须提供转速百分比。"))?;
+                    if let Some(bounds) = gpu.fan_bounds.as_mut() {
+                        if !bounds.accepts(pct) {
+                            return Err(BackendError::new("OUT_OF_BOUNDS", "目标风扇转速超出允许范围。"));
+                        }
+                        bounds.current = pct;
+                    } else if !(1..=100).contains(&pct) {
+                        return Err(BackendError::new("OUT_OF_BOUNDS", "目标风扇转速必须在 1–100% 之间。"));
+                    }
+                    gpu.fan_manual = Some(true);
+                    gpu.fan_percent = Some(pct);
+                }
+                _ => {
+                    return Err(BackendError::new("INVALID_PARAMS", "mode 必须为 auto 或 manual。"));
+                }
+            }
+            l2.record_bus_success(&phys);
+            guard.hardware_writes.push(MockHardwareWriteRecord {
+                plugin_id,
+                lease_id,
+                kind: "gpuFan".into(),
+                target: format!("{phys}#fan{fan}"),
+                value: serde_json::json!({ "mode": mode, "percent": percent }),
+            });
+            Ok(HardwareWriteOutcome {
+                accepted: true,
+                value: Some(serde_json::json!({ "mode": mode, "percent": percent })),
+                error_code: None,
+                contention_banner: None,
+            })
+        })
+    }
+
+    fn hardware_set_motherboard_pwm(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        chip_id: &str,
+        channel: u8,
+        percent: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let chip_id = chip_id.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            if !(0..=100).contains(&percent) || channel > 31 || chip_id.is_empty() {
+                return Err(BackendError::new("OUT_OF_BOUNDS", "主板 PWM 参数超出安全范围。"));
+            }
+            let mut guard = state.lock().unwrap();
+            guard.hardware_writes.push(MockHardwareWriteRecord {
+                plugin_id,
+                lease_id,
+                kind: "motherboardPwm".into(),
+                target: format!("{phys}:{chip_id}:ch{channel}"),
+                value: Value::from(percent),
+            });
+            Ok(HardwareWriteOutcome {
+                accepted: true,
+                value: Some(Value::from(percent)),
+                error_code: None,
+                contention_banner: None,
+            })
+        })
+    }
+
+    fn hardware_wmi_write(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        namespace: &str,
+        channel: &str,
+        value: Value,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let namespace = namespace.to_owned();
+        let channel = channel.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            if namespace.is_empty() || channel.is_empty() {
+                return Err(BackendError::new("INVALID_PARAMS", "无效的 WMI 通道参数。"));
+            }
+            let mut guard = state.lock().unwrap();
+            guard.hardware_writes.push(MockHardwareWriteRecord {
+                plugin_id,
+                lease_id,
+                kind: "wmi".into(),
+                target: format!("{phys}:{namespace}/{channel}"),
+                value: value.clone(),
+            });
+            Ok(HardwareWriteOutcome {
+                accepted: true,
+                value: Some(value),
+                error_code: None,
+                contention_banner: None,
+            })
+        })
+    }
+
+    fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let l2 = self.l2.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let count = l2.release_all_for_plugin(&plugin_id);
+            if count > 0 {
+                let mut guard = state.lock().unwrap();
+                for gpu in &mut guard.fixture.hardware_gpus {
+                    gpu.fan_manual = Some(false);
+                }
+            }
+        })
+    }
 }
 
 // ============================================================================
-// Desktop Native Backend (BLE WinRT + shared telemetry + scoped disk KV & keyring)
+// Desktop Native Backend (BLE WinRT + L1 Display + L2 Hardware + Telemetry + KV)
 // ============================================================================
 
 #[cfg(feature = "desktop")]
 pub struct NativePluginBackend {
     kv: Arc<ScopedKvStore>,
     files: Arc<ScopedFileStore>,
+    l2: Arc<L2HardwareManager>,
     #[cfg(windows)]
     ble: Arc<native_ble::WinRtBleManager>,
 }
 
 #[cfg(feature = "desktop")]
 impl NativePluginBackend {
-    pub fn new(data_dir: PathBuf) -> Self {
+    pub fn new(data_dir: PathBuf, platform: HostPlatform) -> Self {
         Self {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
             files: Arc::new(ScopedFileStore::default()),
+            l2: Arc::new(L2HardwareManager::new(platform)),
             #[cfg(windows)]
             ble: Arc::new(native_ble::WinRtBleManager::default()),
         }
+    }
+
+    pub fn l2_manager(&self) -> &Arc<L2HardwareManager> {
+        &self.l2
     }
 
     fn keyring_entry(plugin_id: &str, key: &str) -> Result<keyring::Entry, BackendError> {
@@ -1327,6 +1998,329 @@ impl PluginBackend for NativePluginBackend {
         let plugin_id = plugin_id.to_owned();
         Box::pin(async move {
             let _ = files.close_all_for_plugin(&plugin_id);
+        })
+    }
+
+    fn display_get_refresh_rates(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayRefreshSnapshot, BackendError>> {
+        Box::pin(async move {
+            let value = crate::plugin_v3::native_io::read_display_rates()
+                .map_err(|e| BackendError::new("DRIVER_UNAVAILABLE", e.message))?;
+            let current_hz = value["current"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| BackendError::new("DRIVER_UNAVAILABLE", "无效的刷新率读数。"))?;
+            let rates_hz = value["rates"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(DisplayRefreshSnapshot {
+                current_hz,
+                rates_hz,
+            })
+        })
+    }
+
+    fn display_set_refresh_rate(
+        &self,
+        _plugin_id: &str,
+        hz: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async move {
+            let rate = i32::try_from(hz)
+                .map_err(|_| BackendError::new("OUT_OF_BOUNDS", "刷新率超出有效范围。"))?;
+            crate::plugin_v3::native_io::set_display_rate(rate)
+                .map(|_| ())
+                .map_err(|e| BackendError::new("OUT_OF_BOUNDS", e.message))
+        })
+    }
+
+    fn display_list_monitors(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<DisplayMonitorInfo>, BackendError>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(crate::plugin_v3::native_io::list_display_monitors)
+                .await
+                .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "枚举显示器任务异常。"))?
+                .map_err(|e| BackendError::new("DRIVER_UNAVAILABLE", e.message))
+        })
+    }
+
+    fn display_get_brightness(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayBrightnessInfo, BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::plugin_v3::native_io::get_display_brightness(&monitor_id)
+            })
+            .await
+            .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "读取显示器亮度异常。"))?
+            .map_err(|e| BackendError::new("DRIVER_UNAVAILABLE", e.message))
+        })
+    }
+
+    fn display_set_brightness(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+        value: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::plugin_v3::native_io::set_display_brightness(&monitor_id, value)
+            })
+            .await
+            .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "设置显示器亮度异常。"))?
+            .map_err(|e| BackendError::new("OUT_OF_BOUNDS", e.message))
+        })
+    }
+
+    fn display_get_input_source(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+    ) -> BoxFuture<'_, Result<DisplayInputSourceInfo, BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::plugin_v3::native_io::get_display_input_source(&monitor_id)
+            })
+            .await
+            .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "读取显示器输入源异常。"))?
+            .map_err(|e| BackendError::new("DRIVER_UNAVAILABLE", e.message))
+        })
+    }
+
+    fn display_set_input_source(
+        &self,
+        _plugin_id: &str,
+        monitor_id: &str,
+        code: u32,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let monitor_id = monitor_id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::plugin_v3::native_io::set_display_input_source(&monitor_id, code)
+            })
+            .await
+            .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "切换显示器输入源异常。"))?
+            .map_err(|e| BackendError::new("OUT_OF_BOUNDS", e.message))
+        })
+    }
+
+    fn hardware_status(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareServiceStatus, BackendError>> {
+        let l2 = self.l2.clone();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let ps = crate::plugin_v3::native_io::power::power_state();
+                l2.sync_power_state(ps.epoch, ps.suspended);
+            }
+            Ok(l2.status())
+        })
+    }
+
+    fn hardware_list_gpus(
+        &self,
+        _plugin_id: &str,
+    ) -> BoxFuture<'_, Result<Vec<HardwareGpuInfo>, BackendError>> {
+        let l2 = self.l2.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || l2.list_native_gpus())
+                .await
+                .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "探测 GPU 硬件列表失败。"))
+        })
+    }
+
+    fn hardware_acquire_lease(
+        &self,
+        plugin_id: &str,
+        bus: &str,
+        physical_id: &str,
+    ) -> BoxFuture<'_, Result<HardwareLeaseReceipt, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let bus = bus.to_owned();
+        let physical_id = physical_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let ps = crate::plugin_v3::native_io::power::power_state();
+                l2.sync_power_state(ps.epoch, ps.suspended);
+            }
+            l2.acquire_lease(&plugin_id, &bus, &physical_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_heartbeat_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<u64, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            l2.verify_lease(&plugin_id, &lease_id)
+                .map(|(_, _, epoch)| epoch)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_release_lease(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            l2.release_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))
+        })
+    }
+
+    fn hardware_set_gpu_power(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        watts: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            let (_bus, phys, _epoch) = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            l2.check_contention_backoff(&phys)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            let status = l2.status();
+            if status.mode == "service" && !status.service_running {
+                return Err(BackendError::new(
+                    "DRIVER_UNAVAILABLE",
+                    "请先在「设置 → 插件」完成硬件控制后台服务（MijiaDesktopHardwareControl）的一次性安装注册。",
+                ));
+            }
+            let _ = watts;
+            Err(BackendError::new(
+                "DRIVER_UNAVAILABLE",
+                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
+            ))
+        })
+    }
+
+    fn hardware_set_gpu_temp_limit(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        celsius: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        Box::pin(async move {
+            let _ = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            let _ = celsius;
+            Err(BackendError::new(
+                "DRIVER_UNAVAILABLE",
+                "当前硬件代理会话尚未就绪或目标 GPU 驱动暂不支持温度墙写入。",
+            ))
+        })
+    }
+
+    fn hardware_set_gpu_fan(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        fan: u8,
+        mode: &str,
+        percent: Option<i32>,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let _ = (fan, mode, percent);
+        Box::pin(async move {
+            let _ = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            Err(BackendError::new(
+                "DRIVER_UNAVAILABLE",
+                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
+            ))
+        })
+    }
+
+    fn hardware_set_motherboard_pwm(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        chip_id: &str,
+        channel: u8,
+        percent: i32,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let _ = (chip_id, channel, percent);
+        Box::pin(async move {
+            let _ = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            Err(BackendError::new(
+                "DRIVER_UNAVAILABLE",
+                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
+            ))
+        })
+    }
+
+    fn hardware_wmi_write(
+        &self,
+        plugin_id: &str,
+        lease_id: &str,
+        namespace: &str,
+        channel: &str,
+        value: Value,
+    ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        let lease_id = lease_id.to_owned();
+        let _ = (namespace, channel, value);
+        Box::pin(async move {
+            let _ = l2
+                .verify_lease(&plugin_id, &lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
+            Err(BackendError::new(
+                "DRIVER_UNAVAILABLE",
+                "当前硬件代理会话尚未就绪，请先完成服务安装或会话授权。",
+            ))
+        })
+    }
+
+    fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let l2 = self.l2.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let _ = l2.release_all_for_plugin(&plugin_id);
         })
     }
 }

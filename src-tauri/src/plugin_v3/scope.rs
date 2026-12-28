@@ -43,6 +43,7 @@ pub struct ScopeSnapshot {
     pub ble_connections: usize,
     pub ble_notifications: usize,
     pub file_handles: usize,
+    pub hardware_leases: usize,
     pub inflight_rpcs: usize,
     pub devices: usize,
     pub dropped_events: u64,
@@ -55,6 +56,7 @@ impl ScopeSnapshot {
             && self.ble_connections == 0
             && self.ble_notifications == 0
             && self.file_handles == 0
+            && self.hardware_leases == 0
             && self.inflight_rpcs == 0
             && self.devices == 0
     }
@@ -68,6 +70,7 @@ struct ScopeInner {
     ble_connections: BTreeSet<String>,
     ble_notifications: BTreeSet<String>,
     file_handles: BTreeSet<String>,
+    hardware_leases: BTreeSet<String>,
     devices: BTreeSet<String>,
     inflight_rpcs: usize,
     cleanups: Vec<CleanupHook>,
@@ -171,6 +174,28 @@ impl EffectScope {
             .collect()
     }
 
+    pub fn register_hardware_lease(&self, lease_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner.lock().unwrap().hardware_leases.insert(lease_id);
+        true
+    }
+
+    pub fn unregister_hardware_lease(&self, lease_id: &str) {
+        self.inner.lock().unwrap().hardware_leases.remove(lease_id);
+    }
+
+    pub fn active_hardware_leases(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hardware_leases
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn register_device(&self, device_id: String) -> bool {
         if self.cancel.is_cancelled() {
             return false;
@@ -233,6 +258,7 @@ impl EffectScope {
             inner.ble_connections.clear();
             inner.ble_notifications.clear();
             inner.file_handles.clear();
+            inner.hardware_leases.clear();
             inner.devices.clear();
             std::mem::take(&mut inner.cleanups)
         };
@@ -249,6 +275,7 @@ impl EffectScope {
             ble_connections: inner.ble_connections.len(),
             ble_notifications: inner.ble_notifications.len(),
             file_handles: inner.file_handles.len(),
+            hardware_leases: inner.hardware_leases.len(),
             inflight_rpcs: inner.inflight_rpcs,
             devices: inner.devices.len(),
             dropped_events: self.dropped_events.load(Ordering::Relaxed),

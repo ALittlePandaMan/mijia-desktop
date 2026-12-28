@@ -420,6 +420,84 @@ enum RpcRequest {
         call_id: u64,
         handle_id: String,
     },
+    DisplayGetRefreshRates {
+        call_id: u64,
+    },
+    DisplaySetRefreshRate {
+        call_id: u64,
+        hz: u32,
+    },
+    DisplayListMonitors {
+        call_id: u64,
+    },
+    DisplayGetBrightness {
+        call_id: u64,
+        monitor_id: String,
+    },
+    DisplaySetBrightness {
+        call_id: u64,
+        monitor_id: String,
+        value: u32,
+    },
+    DisplayGetInputSource {
+        call_id: u64,
+        monitor_id: String,
+    },
+    DisplaySetInputSource {
+        call_id: u64,
+        monitor_id: String,
+        code: u32,
+    },
+    HardwareStatus {
+        call_id: u64,
+    },
+    HardwareListGpus {
+        call_id: u64,
+    },
+    HardwareAcquireLease {
+        call_id: u64,
+        bus: String,
+        physical_id: String,
+    },
+    HardwareHeartbeatLease {
+        call_id: u64,
+        lease_id: String,
+    },
+    HardwareReleaseLease {
+        call_id: u64,
+        lease_id: String,
+    },
+    HardwareSetGpuPower {
+        call_id: u64,
+        lease_id: String,
+        watts: i32,
+    },
+    HardwareSetGpuTempLimit {
+        call_id: u64,
+        lease_id: String,
+        celsius: i32,
+    },
+    HardwareSetGpuFan {
+        call_id: u64,
+        lease_id: String,
+        fan: u8,
+        mode: String,
+        percent: Option<i32>,
+    },
+    HardwareSetMotherboardPwm {
+        call_id: u64,
+        lease_id: String,
+        chip_id: String,
+        channel: u8,
+        percent: i32,
+    },
+    HardwareWmiWrite {
+        call_id: u64,
+        lease_id: String,
+        namespace: String,
+        channel: String,
+        value: Value,
+    },
     ScheduleTimer {
         timer_id: u64,
         delay_ms: u64,
@@ -654,6 +732,8 @@ pub async fn spawn_js_plugin(
             thread: Mutex::new(Some(handle)),
         }),
         Ok(Ok(Err(err))) => {
+            drop(cmd_tx);
+            scope.dispose();
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
             })
@@ -661,6 +741,7 @@ pub async fn spawn_js_plugin(
             Err(err)
         }
         _ => {
+            drop(cmd_tx);
             scope.dispose();
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
@@ -950,15 +1031,14 @@ async fn run_plugin_worker(
     let mut pending_actions: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
     let mut next_action_id: u64 = 1;
 
-    // Pump initial setup microtasks (and check if setup already resolved synchronously).
-    if check_boot_settled(&qjs_ctx, &mut boot_tx) {
-        // Boot settled immediately!
-    }
+    // Pump initial setup microtasks (and check if setup already resolved/rejected synchronously).
+    let mut boot_failed = check_boot_settled(&qjs_ctx, &mut boot_tx) == Some(false);
 
     let mut shutdown_reply: Option<oneshot::Sender<ScopeSnapshot>> = None;
+    let cancel_token = scope.token();
 
     // Main deterministic event loop on this plugin's isolated OS thread.
-    loop {
+    while !boot_failed {
         if breaker.lock().unwrap().is_open() {
             let (code, reason) = breaker
                 .lock()
@@ -979,6 +1059,9 @@ async fn run_plugin_worker(
         // Wait for next RPC reply, inbound event (BLE notify / timer), or host command.
         tokio::select! {
             biased;
+            _ = cancel_token.cancelled() => {
+                break;
+            }
             Some(reply) = rpc_reply_rx.recv() => {
                 let turn_res = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
                     deliver_rpc_reply(ctx, reply)
@@ -986,7 +1069,9 @@ async fn run_plugin_worker(
                 if let Err(err) = turn_res {
                     logs.push("error", &format!("RPC callback error: {err}"), None);
                 }
-                drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions) {
+                    boot_failed = true;
+                }
             }
             _ = event_queue.notify.notified() => {
                 let mut batch = 0;
@@ -1003,7 +1088,9 @@ async fn run_plugin_worker(
                         }
                     }
                 }
-                drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions) {
+                    boot_failed = true;
+                }
             }
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
@@ -1116,6 +1203,7 @@ async fn cleanup_plugin_resources(
         let _ = backend.ble_close(plugin_id, &conn_id).await;
     }
     backend.file_close_all_for_plugin(plugin_id).await;
+    backend.hardware_release_all_for_plugin(plugin_id).await;
     if let Some(delta) = registry.remove_plugin(plugin_id) {
         delta_sink(delta);
     }
@@ -1157,7 +1245,24 @@ fn rpc_call_id(req: &RpcRequest) -> u64 {
         | RpcRequest::StorageSetSecret { call_id, .. }
         | RpcRequest::StorageDeleteSecret { call_id, .. }
         | RpcRequest::FileReadChunk { call_id, .. }
-        | RpcRequest::FileClose { call_id, .. } => *call_id,
+        | RpcRequest::FileClose { call_id, .. }
+        | RpcRequest::DisplayGetRefreshRates { call_id }
+        | RpcRequest::DisplaySetRefreshRate { call_id, .. }
+        | RpcRequest::DisplayListMonitors { call_id }
+        | RpcRequest::DisplayGetBrightness { call_id, .. }
+        | RpcRequest::DisplaySetBrightness { call_id, .. }
+        | RpcRequest::DisplayGetInputSource { call_id, .. }
+        | RpcRequest::DisplaySetInputSource { call_id, .. }
+        | RpcRequest::HardwareStatus { call_id }
+        | RpcRequest::HardwareListGpus { call_id }
+        | RpcRequest::HardwareAcquireLease { call_id, .. }
+        | RpcRequest::HardwareHeartbeatLease { call_id, .. }
+        | RpcRequest::HardwareReleaseLease { call_id, .. }
+        | RpcRequest::HardwareSetGpuPower { call_id, .. }
+        | RpcRequest::HardwareSetGpuTempLimit { call_id, .. }
+        | RpcRequest::HardwareSetGpuFan { call_id, .. }
+        | RpcRequest::HardwareSetMotherboardPwm { call_id, .. }
+        | RpcRequest::HardwareWmiWrite { call_id, .. } => *call_id,
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
     }
 }
@@ -1352,6 +1457,152 @@ async fn execute_rpc(
                 Err(e) => RpcReplyPayload::Error(e),
             }
         }
+        RpcRequest::DisplayGetRefreshRates { .. } => {
+            match backend.display_get_refresh_rates(plugin_id).await {
+                Ok(snap) => RpcReplyPayload::Json(serde_json::to_value(snap).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::DisplaySetRefreshRate { hz, .. } => {
+            match backend.display_set_refresh_rate(plugin_id, hz).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::DisplayListMonitors { .. } => {
+            match backend.display_list_monitors(plugin_id).await {
+                Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::DisplayGetBrightness { monitor_id, .. } => {
+            match backend.display_get_brightness(plugin_id, &monitor_id).await {
+                Ok(info) => RpcReplyPayload::Json(serde_json::to_value(info).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::DisplaySetBrightness {
+            monitor_id, value, ..
+        } => match backend
+            .display_set_brightness(plugin_id, &monitor_id, value)
+            .await
+        {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::DisplayGetInputSource { monitor_id, .. } => {
+            match backend.display_get_input_source(plugin_id, &monitor_id).await {
+                Ok(info) => RpcReplyPayload::Json(serde_json::to_value(info).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::DisplaySetInputSource {
+            monitor_id, code, ..
+        } => match backend
+            .display_set_input_source(plugin_id, &monitor_id, code)
+            .await
+        {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareStatus { .. } => match backend.hardware_status(plugin_id).await {
+            Ok(st) => RpcReplyPayload::Json(serde_json::to_value(st).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareListGpus { .. } => match backend.hardware_list_gpus(plugin_id).await {
+            Ok(gpus) => RpcReplyPayload::Json(serde_json::to_value(gpus).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareAcquireLease {
+            bus, physical_id, ..
+        } => match backend
+            .hardware_acquire_lease(plugin_id, &bus, &physical_id)
+            .await
+        {
+            Ok(receipt) => {
+                if !scope.register_hardware_lease(receipt.lease_id.clone()) {
+                    let _ = backend
+                        .hardware_release_lease(plugin_id, &receipt.lease_id)
+                        .await;
+                    return RpcReplyPayload::Error(BackendError::new(
+                        "CIRCUIT_OPEN",
+                        "插件作用域已释放。",
+                    ));
+                }
+                RpcReplyPayload::Json(serde_json::to_value(receipt).unwrap_or(Value::Null))
+            }
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareHeartbeatLease { lease_id, .. } => {
+            match backend.hardware_heartbeat_lease(plugin_id, &lease_id).await {
+                Ok(epoch) => RpcReplyPayload::Json(json!({ "ok": true, "powerEpoch": epoch })),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::HardwareReleaseLease { lease_id, .. } => {
+            scope.unregister_hardware_lease(&lease_id);
+            match backend.hardware_release_lease(plugin_id, &lease_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::HardwareSetGpuPower {
+            lease_id, watts, ..
+        } => match backend
+            .hardware_set_gpu_power(plugin_id, &lease_id, watts)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareSetGpuTempLimit {
+            lease_id, celsius, ..
+        } => match backend
+            .hardware_set_gpu_temp_limit(plugin_id, &lease_id, celsius)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareSetGpuFan {
+            lease_id,
+            fan,
+            mode,
+            percent,
+            ..
+        } => match backend
+            .hardware_set_gpu_fan(plugin_id, &lease_id, fan, &mode, percent)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareSetMotherboardPwm {
+            lease_id,
+            chip_id,
+            channel,
+            percent,
+            ..
+        } => match backend
+            .hardware_set_motherboard_pwm(plugin_id, &lease_id, &chip_id, channel, percent)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HardwareWmiWrite {
+            lease_id,
+            namespace,
+            channel,
+            value,
+            ..
+        } => match backend
+            .hardware_wmi_write(plugin_id, &lease_id, &namespace, &channel, value)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
             RpcReplyPayload::Json(Value::Null)
         }
@@ -1464,9 +1715,9 @@ fn deliver_inbound_event<'js>(ctx: &Ctx<'js>, ev: InboundEvent) -> rquickjs::Res
 fn check_boot_settled(
     qjs_ctx: &Context,
     boot_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
-) -> bool {
+) -> Option<bool> {
     if boot_tx.is_none() {
-        return true;
+        return None;
     }
     let settled: Option<String> = qjs_ctx.with(|ctx| {
         ctx.globals()
@@ -1476,9 +1727,11 @@ fn check_boot_settled(
             .flatten()
     });
     if let Some(json_str) = settled {
+        let mut ok_flag = false;
         if let Some(tx) = boot_tx.take() {
             let parsed: Value = serde_json::from_str(&json_str).unwrap_or(Value::Null);
             if parsed["ok"].as_bool() == Some(true) {
+                ok_flag = true;
                 let _ = tx.send(Ok(()));
             } else {
                 let _ = tx.send(Err(
@@ -1489,17 +1742,17 @@ fn check_boot_settled(
                 ));
             }
         }
-        return true;
+        return Some(ok_flag);
     }
-    false
+    None
 }
 
 fn drain_settled_js_promises(
     qjs_ctx: &Context,
     boot_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
     pending_actions: &mut HashMap<u64, oneshot::Sender<Result<Value, String>>>,
-) {
-    let _ = check_boot_settled(qjs_ctx, boot_tx);
+) -> bool {
+    let boot_failed = check_boot_settled(qjs_ctx, boot_tx) == Some(false);
     let results_json: Option<String> = qjs_ctx.with(|ctx| {
         ctx.globals()
             .get::<_, Function>("__mijiaDrainActionOutcomes")
@@ -1525,6 +1778,7 @@ fn drain_settled_js_promises(
             }
         }
     }
+    boot_failed
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1962,6 +2216,198 @@ fn build_json_rpc(
             call_id,
             handle_id: str_param("handleId")?,
         }),
+        "display.getRefreshRates" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            Ok(RpcRequest::DisplayGetRefreshRates { call_id })
+        }
+        "display.setRefreshRate" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            let hz = params["hz"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "hz 必须为正整数。"))?;
+            Ok(RpcRequest::DisplaySetRefreshRate { call_id, hz })
+        }
+        "display.listMonitors" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            Ok(RpcRequest::DisplayListMonitors { call_id })
+        }
+        "display.getBrightness" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            Ok(RpcRequest::DisplayGetBrightness {
+                call_id,
+                monitor_id: str_param("monitorId")?,
+            })
+        }
+        "display.setBrightness" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            let value = params["value"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "亮度值必须为非负整数。"))?;
+            Ok(RpcRequest::DisplaySetBrightness {
+                call_id,
+                monitor_id: str_param("monitorId")?,
+                value,
+            })
+        }
+        "display.getInputSource" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            Ok(RpcRequest::DisplayGetInputSource {
+                call_id,
+                monitor_id: str_param("monitorId")?,
+            })
+        }
+        "display.setInputSource" => {
+            need(CapabilityKey::HardwareDisplay)?;
+            let code = params["code"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "输入源编码必须为非负整数。"))?;
+            Ok(RpcRequest::DisplaySetInputSource {
+                call_id,
+                monitor_id: str_param("monitorId")?,
+                code,
+            })
+        }
+        "hardware.status" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::HardwareGpu
+                        | CapabilityKey::HardwareFans
+                        | CapabilityKey::HardwareWmi
+                )
+            }) {
+                return Err((
+                    PluginV3ErrorCode::PermissionDenied,
+                    "插件未声明 L2 硬件控制权限（hardware.gpu / hardware.fans / hardware.wmi）。",
+                ));
+            }
+            Ok(RpcRequest::HardwareStatus { call_id })
+        }
+        "hardware.listGpus" => {
+            need(CapabilityKey::HardwareGpu)?;
+            Ok(RpcRequest::HardwareListGpus { call_id })
+        }
+        "hardware.acquireLease" => {
+            let bus = str_param("bus")?;
+            match bus.to_ascii_lowercase().as_str() {
+                "gpu" => need(CapabilityKey::HardwareGpu)?,
+                "motherboard-pwm" | "motherboardpwm" | "fans" => {
+                    need(CapabilityKey::HardwareFans)?
+                }
+                "wmi" | "ec" | "smbus" => need(CapabilityKey::HardwareWmi)?,
+                _ => return Err((PluginV3ErrorCode::InvalidParams, "未知硬件总线类型。")),
+            }
+            Ok(RpcRequest::HardwareAcquireLease {
+                call_id,
+                bus,
+                physical_id: str_param("physicalId")?,
+            })
+        }
+        "hardware.heartbeatLease" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::HardwareGpu
+                        | CapabilityKey::HardwareFans
+                        | CapabilityKey::HardwareWmi
+                )
+            }) {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件缺少 L2 硬件控制权限。"));
+            }
+            Ok(RpcRequest::HardwareHeartbeatLease {
+                call_id,
+                lease_id: str_param("leaseId")?,
+            })
+        }
+        "hardware.releaseLease" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::HardwareGpu
+                        | CapabilityKey::HardwareFans
+                        | CapabilityKey::HardwareWmi
+                )
+            }) {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件缺少 L2 硬件控制权限。"));
+            }
+            Ok(RpcRequest::HardwareReleaseLease {
+                call_id,
+                lease_id: str_param("leaseId")?,
+            })
+        }
+        "hardware.setGpuPower" => {
+            need(CapabilityKey::HardwareGpu)?;
+            let watts = params["watts"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "watts 必须为整数。"))?;
+            Ok(RpcRequest::HardwareSetGpuPower {
+                call_id,
+                lease_id: str_param("leaseId")?,
+                watts,
+            })
+        }
+        "hardware.setGpuTempLimit" => {
+            need(CapabilityKey::HardwareGpu)?;
+            let celsius = params["celsius"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "celsius 必须为整数。"))?;
+            Ok(RpcRequest::HardwareSetGpuTempLimit {
+                call_id,
+                lease_id: str_param("leaseId")?,
+                celsius,
+            })
+        }
+        "hardware.setGpuFan" => {
+            need(CapabilityKey::HardwareGpu)?;
+            let fan = params["fan"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+            let mode = str_param("mode")?;
+            let percent = params["percent"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok());
+            Ok(RpcRequest::HardwareSetGpuFan {
+                call_id,
+                lease_id: str_param("leaseId")?,
+                fan,
+                mode,
+                percent,
+            })
+        }
+        "hardware.setMotherboardPwm" => {
+            need(CapabilityKey::HardwareFans)?;
+            let channel = params["channel"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "channel 必须为非负整数。"))?;
+            let percent = params["percent"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "percent 必须为整数。"))?;
+            Ok(RpcRequest::HardwareSetMotherboardPwm {
+                call_id,
+                lease_id: str_param("leaseId")?,
+                chip_id: str_param("chipId")?,
+                channel,
+                percent,
+            })
+        }
+        "hardware.wmiWrite" => {
+            need(CapabilityKey::HardwareWmi)?;
+            Ok(RpcRequest::HardwareWmiWrite {
+                call_id,
+                lease_id: str_param("leaseId")?,
+                namespace: str_param("namespace")?,
+                channel: str_param("channel")?,
+                value: params["value"].clone(),
+            })
+        }
         _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
     }
 }
@@ -2336,6 +2782,61 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       read: (metrics) => rpcCall('telemetry.read', { metrics: Array.isArray(metrics) ? metrics : [] }),
       hostInfo: (key) => rpcCall('telemetry.hostInfo', { key: String(key) }),
     },
+    display: {
+      getRefreshRates: () => rpcCall('display.getRefreshRates', {}),
+      setRefreshRate: (hz) => rpcCall('display.setRefreshRate', { hz: Number(hz) }),
+      listMonitors: () => rpcCall('display.listMonitors', {}),
+      getBrightness: (monitorId) => rpcCall('display.getBrightness', { monitorId: String(monitorId) }),
+      setBrightness: (monitorId, value) =>
+        rpcCall('display.setBrightness', { monitorId: String(monitorId), value: Number(value) }),
+      getInputSource: (monitorId) => rpcCall('display.getInputSource', { monitorId: String(monitorId) }),
+      setInputSource: (monitorId, code) =>
+        rpcCall('display.setInputSource', { monitorId: String(monitorId), code: Number(code) }),
+    },
+    hardware: {
+      display: {
+        getRefreshRates: () => rpcCall('display.getRefreshRates', {}),
+        setRefreshRate: (hz) => rpcCall('display.setRefreshRate', { hz: Number(hz) }),
+        listMonitors: () => rpcCall('display.listMonitors', {}),
+        getBrightness: (monitorId) => rpcCall('display.getBrightness', { monitorId: String(monitorId) }),
+        setBrightness: (monitorId, value) =>
+          rpcCall('display.setBrightness', { monitorId: String(monitorId), value: Number(value) }),
+        getInputSource: (monitorId) => rpcCall('display.getInputSource', { monitorId: String(monitorId) }),
+        setInputSource: (monitorId, code) =>
+          rpcCall('display.setInputSource', { monitorId: String(monitorId), code: Number(code) }),
+      },
+      status: () => rpcCall('hardware.status', {}),
+      listGpus: () => rpcCall('hardware.listGpus', {}),
+      acquireLease: (bus, physicalId) =>
+        rpcCall('hardware.acquireLease', { bus: String(bus), physicalId: String(physicalId) }),
+      heartbeatLease: (leaseId) => rpcCall('hardware.heartbeatLease', { leaseId: String(leaseId) }),
+      releaseLease: (leaseId) => rpcCall('hardware.releaseLease', { leaseId: String(leaseId) }),
+      setGpuPower: (leaseId, watts) =>
+        rpcCall('hardware.setGpuPower', { leaseId: String(leaseId), watts: Number(watts) }),
+      setGpuTempLimit: (leaseId, celsius) =>
+        rpcCall('hardware.setGpuTempLimit', { leaseId: String(leaseId), celsius: Number(celsius) }),
+      setGpuFan: (leaseId, fan, mode, percent) =>
+        rpcCall('hardware.setGpuFan', {
+          leaseId: String(leaseId),
+          fan: Number(fan),
+          mode: String(mode),
+          percent: percent === undefined || percent === null ? null : Number(percent),
+        }),
+      setMotherboardPwm: (leaseId, chipId, channel, percent) =>
+        rpcCall('hardware.setMotherboardPwm', {
+          leaseId: String(leaseId),
+          chipId: String(chipId),
+          channel: Number(channel),
+          percent: Number(percent),
+        }),
+      wmiWrite: (leaseId, namespace, channel, value) =>
+        rpcCall('hardware.wmiWrite', {
+          leaseId: String(leaseId),
+          namespace: String(namespace),
+          channel: String(channel),
+          value,
+        }),
+    },
     storage: {
       get: (key) => rpcCall('storage.get', { key: String(key) }),
       set: (key, value) => rpcCall('storage.set', { key: String(key), value }),
@@ -2402,7 +2903,12 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     return Promise.resolve()
       .then(() => plugin.setup(ctx))
       .then(() => { bootOutcome = JSON.stringify({ ok: true }); })
-      .catch((err) => { bootOutcome = JSON.stringify({ ok: false, error: (err && err.stack) || String(err) }); });
+      .catch((err) => {
+        const msg = err
+          ? (err.code ? `[${err.code}] ` : '') + (err.message || String(err)) + (err.stack ? `\n${err.stack}` : '')
+          : String(err);
+        bootOutcome = JSON.stringify({ ok: false, error: msg });
+      });
   };
 
   g.__mijiaTakeBootOutcome = () => {
@@ -2993,5 +3499,216 @@ mod tests {
         assert_eq!(backend.active_file_handle_count("demo.files"), 0);
         // Foreign plugin's handle must remain unaffected
         assert_eq!(backend.active_file_handle_count("other.plugin"), 1);
+    }
+
+    #[tokio::test]
+    async fn l1_display_and_l2_hardware_enforce_lease_conflict_and_zero_leak_restore() {
+        use crate::plugin_v3::{
+            hardware_l2::{HardwareBounds, HardwareGpuInfo},
+            manifest::HardwarePermissions,
+            transports::{
+                DisplayBrightnessInfo, DisplayInputSourceInfo, DisplayMonitorInfo,
+                DisplayRefreshSnapshot,
+            },
+        };
+
+        let dir_a = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_a.path().join("dist")).unwrap();
+        fs::write(
+            dir_a.path().join("dist/index.mjs"),
+            r#"
+            let gpuLease = null;
+            let gpuPhys = null;
+            export default {
+              async setup(ctx) {
+                const rates = await ctx.display.getRefreshRates();
+                await ctx.display.setRefreshRate(144);
+                const mons = await ctx.display.listMonitors();
+                const m0 = mons[0];
+                await ctx.display.setBrightness(m0.id, 75);
+                await ctx.display.setInputSource(m0.id, 17);
+
+                const gpus = await ctx.hardware.listGpus();
+                gpuPhys = gpus[0].physicalId;
+                const receipt = await ctx.hardware.acquireLease('gpu', gpuPhys);
+                gpuLease = receipt.leaseId;
+                await ctx.hardware.heartbeatLease(gpuLease);
+                await ctx.hardware.setGpuPower(gpuLease, 280);
+                await ctx.hardware.setGpuFan(gpuLease, 0, 'manual', 65);
+
+                ctx.devices.register({
+                  deviceId: 'rig',
+                  name: '测试主机',
+                  category: 'pc-hardware',
+                  riskTier: 'L2',
+                  properties: {
+                    summary: { label: '状态', valueType: 'string', readable: true, writable: false }
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'summary' }] }
+                });
+                ctx.devices.publishState('rig', {
+                  connection: 'connected',
+                  properties: { summary: `${rates.currentHz}->144Hz|280W|65%` }
+                });
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_b.path().join("dist")).unwrap();
+        fs::write(
+            dir_b.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                const gpus = await ctx.hardware.listGpus();
+                // Attempting to acquire the GPU already leased by plugin A must throw LEASE_CONFLICT!
+                await ctx.hardware.acquireLease('gpu', gpus[0].physicalId);
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut manifest_a = test_manifest("demo.hw.a");
+        manifest_a.permissions = PermissionsSpec {
+            hardware: Some(HardwarePermissions {
+                display: true,
+                gpu: true,
+                fans: true,
+                wmi: false,
+            }),
+            storage: true,
+            ..Default::default()
+        };
+        let mut manifest_b = manifest_a.clone();
+        manifest_b.id = "demo.hw.b".into();
+
+        let fixture = MockFixtureData {
+            display_refresh: Some(DisplayRefreshSnapshot {
+                current_hz: 60,
+                rates_hz: vec![60, 120, 144],
+            }),
+            display_monitors: vec![DisplayMonitorInfo {
+                id: "display-1".into(),
+                name: "Mock Monitor".into(),
+                primary: true,
+                supports_brightness: true,
+                brightness: Some(DisplayBrightnessInfo {
+                    current: 50,
+                    min: 0,
+                    max: 100,
+                }),
+                input_source: Some(DisplayInputSourceInfo {
+                    current: 15,
+                    supported: vec![15, 17, 18],
+                }),
+            }],
+            hardware_gpus: vec![HardwareGpuInfo {
+                physical_id: "pci:0000:01:00.0:GPU-MOCK-1".into(),
+                vendor: "nvidia".into(),
+                pci: "0000:01:00.0".into(),
+                uuid: "GPU-MOCK-1".into(),
+                name: "Mock RTX".into(),
+                power_bounds: Some(HardwareBounds {
+                    min: 100,
+                    max: 350,
+                    step: 5,
+                    current: 300,
+                }),
+                temp_limit_bounds: Some(HardwareBounds {
+                    min: 65,
+                    max: 90,
+                    step: 1,
+                    current: 83,
+                }),
+                fan_count: 1,
+                fan_bounds: Some(HardwareBounds {
+                    min: 25,
+                    max: 100,
+                    step: 1,
+                    current: 40,
+                }),
+                temperature_c: Some(64),
+                hotspot_c: Some(76),
+                power_watts: Some(180),
+                fan_percent: Some(40),
+                fan_manual: Some(false),
+            }],
+            ..Default::default()
+        };
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(fixture));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+
+        let handle_a = spawn_js_plugin(
+            manifest_a,
+            dir_a.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            registry.card_snapshot("@plugin:demo.hw.a:rig").unwrap().subtitle,
+            "60->144Hz|280W|65%"
+        );
+        assert_eq!(handle_a.scope_snapshot().hardware_leases, 1);
+        assert_eq!(backend.active_hardware_lease_count_for_plugin("demo.hw.a"), 1);
+        assert_eq!(backend.recorded_display_writes().len(), 3);
+        assert_eq!(backend.recorded_hardware_writes().len(), 2);
+
+        // Plugin B attempting to steal the leased GPU must fail with LEASE_CONFLICT!
+        let err_b = spawn_js_plugin(
+            manifest_b.clone(),
+            dir_b.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .err()
+        .expect("conflicting L2 hardware lease MUST be rejected");
+        assert!(
+            err_b.contains("独占控制") || err_b.contains("LEASE_CONFLICT"),
+            "unexpected lease conflict error: {err_b}"
+        );
+
+        // Shutting down plugin A deterministically releases the L2 lease, restores GPU fan auto,
+        // and leaves EffectScope at zero leaks (including hardware_leases == 0).
+        let snap_a = handle_a.shutdown().await;
+        assert_eq!(snap_a.hardware_leases, 0);
+        assert!(snap_a.is_zero_leaks());
+        assert_eq!(backend.active_hardware_lease_count_for_plugin("demo.hw.a"), 0);
+        let gpus_after = backend.hardware_list_gpus("probe").await.unwrap();
+        assert_eq!(gpus_after[0].fan_manual, Some(false));
+
+        // Now plugin B can cleanly acquire the released GPU lease, then shut down with zero leaks!
+        let handle_b = spawn_js_plugin(
+            manifest_b,
+            dir_b.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(handle_b.scope_snapshot().hardware_leases, 1);
+        let snap_b = handle_b.shutdown().await;
+        assert_eq!(snap_b.hardware_leases, 0);
+        assert!(snap_b.is_zero_leaks());
+        assert_eq!(backend.active_hardware_lease_count_for_plugin("demo.hw.b"), 0);
     }
 }

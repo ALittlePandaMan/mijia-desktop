@@ -1149,4 +1149,65 @@ describe('PluginBlockTreeController', () => {
     search.dispatchEvent(new Event('input'));
     expect(panel.querySelectorAll('.plugin-installed-row').length).toBe(1);
   });
+
+  it('shows L2 hardware service registration action for installer when an L2 plugin is present', async () => {
+    const installHardwareService = vi.fn(async () => ({
+      mode: 'service' as const,
+      serviceInstalled: true,
+      serviceRunning: true,
+      canInstallService: false,
+      powerEpoch: 0,
+      powerSuspended: false,
+    }));
+    const api: PluginSettingsApi = {
+      list: vi.fn(async () => [
+        {
+          id: 'mijia.pc-hardware-control',
+          source: { kind: 'installed' as const },
+          enabled: true,
+          reloadEpoch: 1,
+          manifest: {
+            apiVersion: 3,
+            id: 'mijia.pc-hardware-control',
+            name: 'PC 硬件控制',
+            version: '0.1.0',
+            permissions: { hardware: { gpu: true, display: true } },
+          },
+          status: { state: 'running' as const },
+        },
+      ]),
+      pickAndImportZip: vi.fn(async () => null),
+      pickDir: vi.fn(async () => null),
+      linkDir: vi.fn(async () => {
+        throw new Error('unused');
+      }),
+      reload: vi.fn(async () => 2),
+      setEnabled: vi.fn(async () => {}),
+      uninstall: vi.fn(async () => {}),
+      hardwareServiceStatus: vi.fn(async () => ({
+        mode: 'service' as const,
+        serviceInstalled: false,
+        serviceRunning: false,
+        canInstallService: true,
+        powerEpoch: 0,
+        powerSuspended: false,
+        elevationBanner: '硬件控制后台服务尚未安装，请先注册。',
+      })),
+      installHardwareService,
+    };
+
+    const panel = pluginsSettings({ api }) as unknown as MiniNode;
+    (document.body as unknown as MiniNode).append(panel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const banner = panel.querySelector('.plugin-hw-banner');
+    expect(banner?.hidden).toBe(false);
+    expect(banner?.textContent).toContain('硬件控制后台服务');
+    const btn = panel.querySelector('[data-focus-key="plugins-install-hw-service"]');
+    expect(btn).not.toBeNull();
+    btn?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(installHardwareService).toHaveBeenCalledTimes(1);
+    expect(panel.querySelector('.plugin-hw-banner')?.hidden).toBe(true);
+  });
 });

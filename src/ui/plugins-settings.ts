@@ -8,7 +8,11 @@
  */
 import { icon } from '../icons';
 import { pluginAssetUrl } from '../plugin-card-snapshot';
-import { pluginV3, type PluginV3Summary } from '../plugin-v3';
+import {
+  pluginV3,
+  type PluginV3HardwareServiceStatus,
+  type PluginV3Summary,
+} from '../plugin-v3';
 import type { Room } from '../types';
 import { statusBadge } from '../ui-kit/controls/form';
 import { mountModal } from '../ui-kit/overlays/modal';
@@ -43,6 +47,8 @@ export interface PluginSettingsApi {
   reload: (pluginId: string) => Promise<number>;
   setEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
   uninstall: (pluginId: string) => Promise<void>;
+  hardwareServiceStatus?: () => Promise<PluginV3HardwareServiceStatus>;
+  installHardwareService?: () => Promise<PluginV3HardwareServiceStatus>;
 }
 
 export interface PluginsSettingsOptions {
@@ -174,6 +180,20 @@ function openUninstallModal(name: string, onConfirm: () => void): void {
   mountModal({ dialog, close, dismissible: () => true, initial: () => cancel });
 }
 
+function hasL2HardwarePermissions(item: PluginV3Summary): boolean {
+  const m = item.manifest;
+  if (!m) return false;
+  for (const field of ['permissions', 'optionalPermissions'] as const) {
+    const perm = m[field] as
+      | { hardware?: { gpu?: boolean; fans?: boolean; wmi?: boolean } }
+      | undefined;
+    if (perm?.hardware?.gpu || perm?.hardware?.fans || perm?.hardware?.wmi) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLElement {
   const api = options.api ?? pluginV3;
   const openLogs = options.openLogs ?? openPluginLogsModal;
@@ -185,6 +205,8 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   errorBox.setAttribute('role', 'alert');
   errorBox.hidden = true;
 
+  const hwBannerCard = element('div', 'settings-card plugin-hw-banner');
+  hwBannerCard.hidden = true;
   const listCard = element('div', 'settings-card plugin-list');
   const search = element('input');
   search.type = 'search';
@@ -197,6 +219,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
   let busy = false;
   let items: PluginV3Summary[] = [];
+  let hwStatus: PluginV3HardwareServiceStatus | null = null;
   let loaded = false;
 
   const setError = (msg?: string) => {
@@ -267,6 +290,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     busy = next;
     importZipBtn.disabled = next;
     linkDirBtn.disabled = next;
+    renderHardwareBanner();
     renderRows();
   }
 
@@ -463,15 +487,82 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     listCard.replaceChildren(...rows);
   }
 
+  function renderHardwareBanner(): void {
+    const needsL2 = items.some(hasL2HardwarePermissions);
+    if (!needsL2 || !hwStatus) {
+      hwBannerCard.hidden = true;
+      hwBannerCard.replaceChildren();
+      return;
+    }
+    const text = hwStatus.contentionBanner || hwStatus.elevationBanner;
+    if (!text && !hwStatus.canInstallService) {
+      hwBannerCard.hidden = true;
+      hwBannerCard.replaceChildren();
+      return;
+    }
+    const title = hwStatus.canInstallService
+      ? '硬件控制后台服务（可选）'
+      : hwStatus.mode === 'session'
+        ? '便携/开发模式硬件控制授权'
+        : '硬件控制状态提示';
+    const row = element(
+      'div',
+      'settings-row plugin-row',
+      settingsCopy(
+        title,
+        text ?? '按需注册 MijiaDesktopHardwareControl 服务后可免弹窗执行 L2 硬件控制。'
+      )
+    );
+    if (hwStatus.canInstallService && api.installHardwareService) {
+      const installBtn = command(
+        '安装硬件控制服务',
+        'plugins-install-hw-service',
+        () => {
+          if (busy) return;
+          setBusy(true);
+          setError();
+          void api
+            .installHardwareService!()
+            .then((next) => {
+              hwStatus = next;
+              showToast(document.body, '硬件控制后台服务已安装并就绪', true);
+              renderHardwareBanner();
+            })
+            .catch((err) => {
+              const msg = formatPluginActionError(err, '安装硬件控制后台服务失败');
+              setError(msg);
+              showToast(document.body, msg, false);
+            })
+            .finally(() => {
+              setBusy(false);
+            });
+        },
+        busy,
+        true
+      );
+      row.append(installBtn);
+    }
+    hwBannerCard.hidden = false;
+    hwBannerCard.replaceChildren(row);
+  }
+
   async function refresh(): Promise<void> {
     try {
       items = await api.list();
+      if (items.some(hasL2HardwarePermissions) && api.hardwareServiceStatus) {
+        hwStatus = await api.hardwareServiceStatus().catch(() => null);
+      } else {
+        hwStatus = null;
+      }
       loaded = true;
+      renderHardwareBanner();
       renderRows();
     } catch (err) {
       loaded = true;
       items = [];
+      hwStatus = null;
       setError(formatPluginActionError(err, '无法读取已安装插件列表'));
+      renderHardwareBanner();
       renderRows();
     }
   }
@@ -485,7 +576,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     element('div', 'plugin-actions', importZipBtn, linkDirBtn)
   );
 
-  page.append(toolbar, errorBox, listCard);
+  page.append(toolbar, errorBox, hwBannerCard, listCard);
   renderRows();
   void refresh();
   return page;

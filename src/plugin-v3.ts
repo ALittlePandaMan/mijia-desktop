@@ -33,6 +33,17 @@ export interface PluginV3FileHandle {
   mime: string;
 }
 
+export interface PluginV3HardwareServiceStatus {
+  mode: 'service' | 'session' | 'unsupported';
+  serviceInstalled: boolean;
+  serviceRunning: boolean;
+  canInstallService: boolean;
+  powerEpoch: number;
+  powerSuspended: boolean;
+  elevationBanner?: string;
+  contentionBanner?: string;
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -79,6 +90,10 @@ export const pluginV3 = {
     invoke<unknown[]>('plugin_v3_render_detail', { cardId }),
   blockAction: (cardId: string, blockId: string, action: string, value?: unknown) =>
     invoke<void>('plugin_v3_block_action', { cardId, blockId, action, value: value ?? null }),
+  hardwareServiceStatus: () =>
+    invoke<PluginV3HardwareServiceStatus>('plugin_v3_hardware_service_status'),
+  installHardwareService: () =>
+    invoke<PluginV3HardwareServiceStatus>('plugin_v3_install_hardware_service'),
 };
 
 export interface CardsSyncTransport {
