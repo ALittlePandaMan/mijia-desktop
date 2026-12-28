@@ -63,9 +63,8 @@ function installFixture() {
         case 'open_detached_monitor': await new Promise(resolve => window.finishMonitor = resolve); return false;
         case 'desktop_resource_snapshot': return { version: 1, revision: 1, visible: true };
         case 'desktop_widget_support': return { supported: false, enabledDisplays: 0, pins: [] };
-        case 'plugins_action':
-          if (args.action.type === 'inventory' || args.action.type === 'open') return { installed: [], broken: [] };
-          return [];
+        case 'plugin_v3_list': return [];
+        case 'plugin_v3_cards_sync': return { revision: 0, cards: [] };
         case 'app_update_result':
           if (!params.has('updated')) return null;
           await new Promise(resolve => window.finishUpdateRead = resolve);

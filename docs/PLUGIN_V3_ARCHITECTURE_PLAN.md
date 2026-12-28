@@ -287,7 +287,7 @@ AMD ADLX 与部分 NVIDIA NVAPI 调用在 Session 0（`LocalSystem`）中可能�
    - Watchdog 调用 `peer::verified_parent(broker_pid, "mijia-hardware-broker.exe")` 取得带 `SYNCHRONIZE` 权限的 `broker_process_handle`，在独立等待线程执行 `WaitForSingleObject(broker_process_handle, INFINITE)` 并与命令管并发 `tokio::select!`：Broker 崩毁或被任务管理器强杀时，**OS 内核毫秒级触发 Watchdog 立即执行 `HardwareRestorePlan`**。
    - 同时保留单插件 5 秒租约续期心跳：单个插件卡死/断连超 5 秒即由 Broker 主动触发该插件名下执行器的恢复。
 3. **全电源周期覆盖（Win11 S0ix Modern Standby + 关机/重启）**：
-   - Watchdog 与 Broker 均注册 **`PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ...)`**（复用 [automation.rs](../src-tauri/src/plugins/automation.rs) 经验证实现）：收到 `PBT_APMSUSPEND`（含 Win11 S0ix）立即执行 `HardwareRestorePlan` 并拒绝后续写入；收到 `PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND` 递增 `power_epoch`、释放旧租约并通知插件重探。
+   - Watchdog 与 Broker 均注册 **`PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ...)`**（复用 [power.rs](../src-tauri/src/plugin_v3/native_io/power.rs) 经验证实现）：收到 `PBT_APMSUSPEND`（含 Win11 S0ix）立即执行 `HardwareRestorePlan` 并拒绝后续写入；收到 `PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND` 递增 `power_epoch`、释放旧租约并通知插件重探。
    - Windows Service 模式（`MijiaDesktopHardwareControl`）在 SCM 处理器声明接受 **`SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_POWEREVENT | SERVICE_ACCEPT_STOP`**；收到 `SERVICE_CONTROL_PRESHUTDOWN` 时上报 `SERVICE_STOP_PENDING`，**同步完成全部恢复后再上报 `SERVICE_STOPPED`**。
 4. **优雅停机握手（彻底防止 Watchdog 锁死 `mijia-hardware-broker.exe` 导致 NSIS 更新失败）**：
    - 正常退出（`Runtime::quit()`）、禁用插件、`SERVICE_CONTROL_STOP` 以及 `NSIS_HOOK_PREINSTALL` 停服流程中：
@@ -306,7 +306,7 @@ AMD ADLX 与部分 NVIDIA NVAPI 调用在 Session 0（`LocalSystem`）中可能�
    - **区分会话校验**：便携版继续校验 `same_interactive_session(client_pid)`；**服务版（Session 0）改为校验 `ProcessIdToSessionId(client_pid) != 0` 且等于活跃交互会话**（规避原有 `same_interactive_session` 在 Session 0 必败的陷阱）；
    - `QueryFullProcessImageNameW` + `peer::open_locked()`（逐级检查零 `FILE_ATTRIBUTE_REPARSE_POINT` 防联接点劫持）+ `GetFileInformationByHandle` 比对卷号与 FileIndex 精确匹配安装目录下的 `mijia-desktop.exe`；
    - **SHA-256 摘要钉扎**：安装版通过仅 `SYSTEM`/`Administrators` 可写的 `hardware-broker.manifest.json` 钉扎 `mijia-desktop.exe` 的 SHA-256，服务握手时校验锁定句柄的完整哈希，彻底封堵任意本机恶意进程借道 Broker 或 PawnIO 提权。
-3. **客户端反向校验服务端**：沿用 [pipe.rs](../src-tauri/src/plugins/telemetry/pipe.rs) 的 `GetNamedPipeServerProcessId` + `trusted_owner`（仅 `WinLocalSystemSid` / `WinBuiltinAdministratorsSid`）+ SCM PID 复核，防假管道钓鱼。
+3. **客户端反向校验服务端**：沿用 [pipe.rs](../src-tauri/src/plugin_v3/native_io/telemetry/pipe.rs) 的 `GetNamedPipeServerProcessId` + `trusted_owner`（仅 `WinLocalSystemSid` / `WinBuiltinAdministratorsSid`）+ SCM PID 复核，防假管道钓鱼。
 4. **物理身份 + 动态驱动边界**：Broker 只接受不可变物理标识（`PCI Domain:Bus:Device.Function + UUID`），拒绝逻辑索引；写入前按实时驱动边界 `[min, max, step]` 硬校验；保持 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防 DLL 劫持。
 
 ### 4.4 外部硬件监控软件并发总线防蓝屏

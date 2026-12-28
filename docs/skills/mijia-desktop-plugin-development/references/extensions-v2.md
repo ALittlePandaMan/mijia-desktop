@@ -17,7 +17,7 @@
 | --- | --- |
 | `control` | 单个控件。按 `reading`、`switch`、`enum` 或 `range` 渲染。 |
 | `range`、`brightness`、`discrete` | 单个范围或枚举。可填 `minimum`、显示用的 `scale` 和 `suffix`。 |
-| `choices` | 单个枚举。用 `icons` 将枚举数值或通配符 `*` 绑定到 [宿主支持的图标](../../../../plugins/contract/data/widget-icons.json)，用 `omit` 隐藏指定选项。 |
+| `choices` | 单个枚举。用 `icons` 将枚举数值或通配符 `*` 绑定到 [宿主支持的图标](../../../../packages/plugin-sdk/widget-icons.json)，用 `omit` 隐藏指定选项。 |
 | `rate` | 单个枚举。使用设备返回的选项子集，按声明值的相对顺序绘制强度。 |
 | `stepper` | 单个范围。默认每次前进一个支持的值，可用 `quickStep` 指定步幅。 |
 | `stages` | 绑定 `stages.active` 枚举。挡位值从 1 对应到 `slots`；`value` 和各槽位是范围控件。可调数量和删除分别绑定范围控件 `count` 和 `remove`。 |
@@ -61,7 +61,7 @@
 
 `system.channels` 声明绑定的控件、能力和操作阶段，用同名 `system.operations` 声明操作。WMI 查询接收固定属性名。`ROOT\WMI` 方法需要匹配宿主审核的机型和操作。宿主和 Broker 校验包、参数和联锁，写入需要设备卡片授权。`bytes` 接收定长字节数组。离线夹具使用 `ioctl` 模拟传输，真实设备通道仅提供已接入的 WMI、显示和 GPU 操作。
 
-GPU 规则使用 `gpuIndex`，默认 `0`，按厂商及完整 PCI 地址稳定排序。已有的 `pci` 规则也支持可选 `domain`。两种字段互斥。Broker 按实际显卡身份重新核验，设备变化后重新授权。功耗支持 NVIDIA 的 `powerLimitWatts` 与 AMD 的 `powerOffsetPercent`。风扇通过 `gpuFan` 绑定 `fanMode`（自动为 0，手动为 1）和 `fanTargetPercent`。读数、实际转速与目标值分开。写入取决于驱动报告的能力、温度和可恢复性。可以从 [GPU 示例](../../../../plugins/gpu-example/) 生成测试 ZIP。
+GPU 规则使用 `gpuIndex`，默认 `0`，按厂商及完整 PCI 地址稳定排序。已有的 `pci` 规则也支持可选 `domain`。两种字段互斥。Broker 按实际显卡身份重新核验，设备变化后重新授权。功耗支持 NVIDIA 的 `powerLimitWatts` 与 AMD 的 `powerOffsetPercent`。风扇通过 `gpuFan` 绑定 `fanMode`（自动为 0，手动为 1）和 `fanTargetPercent`。读数、实际转速与目标值分开。写入取决于驱动报告的能力、温度和可恢复性。Plugin API v3 硬件控制契约见 [Plugin API v3 架构方案](../../../PLUGIN_V3_ARCHITECTURE_PLAN.md)。
 
 `devices[].localHttp` 引用一个默认值为空的文本设置。用户填写完整的私有 IPv4 或 IPv6 ULA 设备地址后出现标准卡片。每条通道固定一个相对路径，读操作使用 GET，写操作使用 POST 和 JSON 对象。每个请求和响应最多 2048 字节。重定向、回环、链路本地地址和自动代理均不适用于该传输。更新或回退后须重新绑定设备地址。
 

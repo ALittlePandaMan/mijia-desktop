@@ -29,4 +29,4 @@ description: Develop and validate 米家 Desktop API v2 plugins with settings, a
 - Release 放在作者的独立仓库，上传打包后的 `mijia-plugin.zip`。GitHub 链接安装可以独立验证。商店关键词来自独立目录仓库 main 分支的 `registry-v1.json`，维护者合并收录或更新条目后才会反映在目录版本和搜索中。
 - 只有用户明确授权发布、推送或提交 PR 时才执行对应外部操作。报告实际完成的验证及当前阶段，区分本地构建、公开 Release、PR 审核以及目录已合并。
 
-插件的规范、示例和 SDK 随 [米家 Desktop 源码](https://github.com/ALittlePandaMan/mijia-desktop) 维护。多型号适配可以参考 [MCHOSE HUB](../../../plugins/mchose-hub/COMPATIBILITY.md)。
+插件的规范、示例和 SDK 随 [米家 Desktop 源码](https://github.com/ALittlePandaMan/mijia-desktop) 维护。Plugin API v3 参考实现见 [飞智 BS2 Pro v3](../../../plugins/flydigi-bs2-pro-v3/plugin.json) 与 [Plugin API v3 架构方案](../../PLUGIN_V3_ARCHITECTURE_PLAN.md)。
