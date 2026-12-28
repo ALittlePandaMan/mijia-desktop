@@ -186,6 +186,8 @@ pub struct CardExpectation {
     pub active: Option<bool>,
     #[serde(default)]
     pub large_max: Option<f64>,
+    #[serde(default)]
+    pub has_shortcut: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -422,7 +424,10 @@ async fn wait_for_card_expectation(
             let large_max_ok = expected
                 .large_max
                 .is_none_or(|m| card.large_state.as_ref().and_then(|s| s.max) == Some(m));
-            if sub_ok && conn_ok && active_ok && large_max_ok {
+            let shortcut_ok = expected
+                .has_shortcut
+                .is_none_or(|want| card.shortcut.is_some() == want);
+            if sub_ok && conn_ok && active_ok && large_max_ok && shortcut_ok {
                 return Ok(card);
             }
         }
@@ -558,12 +563,11 @@ mod tests {
         let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
         assert!(report.ok);
         assert_eq!(report.plugin_id, "flydigi.bs2-pro");
-        assert_eq!(report.actions_executed, 12);
-        // 0x09 + 0x45 + NAK 0x08 + 0x26 + 0x22 + 0x23 + 0x21 + 0x22 + thermal 0x21 + 0x22
-        // + 0x45 + 0x44 + 0x46 + 0x45 + 0x45 + 0x41 + 31*0x47 + 0x43 + 0x0c + 0x48 + 0x0d >= 48 writes
+        assert_eq!(report.actions_executed, 15);
+        // Includes 0x09 + 0x45 + NAK 0x08 + 0x26 + 0x23 + 0x21 + 0x44 (on/off) + multiple 33-frame RGB streams + 0x46 + 0x0c + 0x48 + 0x0d
         assert!(
-            report.ble_writes_recorded >= 45,
-            "expected >= 45 BLE writes including 31 RGB chunks and ACK exchanges, got {}",
+            report.ble_writes_recorded >= 100,
+            "expected >= 100 BLE writes including multi-color RGB streams and ACK exchanges, got {}",
             report.ble_writes_recorded
         );
         assert!(report.final_scope.is_zero_leaks());

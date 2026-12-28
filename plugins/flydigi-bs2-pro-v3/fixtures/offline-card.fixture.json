@@ -98,10 +98,11 @@
   },
   "expectInitialCard": {
     "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
-    "subtitle": "已连接 | 标准 | 2400 rpm",
+    "subtitle": "已连接 | 2400 rpm",
     "connection": "connected",
     "active": true,
-    "largeMax": 3300
+    "largeMax": 3300,
+    "hasShortcut": false
   },
   "actions": [
     {
@@ -110,10 +111,11 @@
       "action": "cycleGear",
       "expectCard": {
         "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
-        "subtitle": "已连接 | 超频 | 3000 rpm",
+        "subtitle": "已连接 | 3000 rpm",
         "connection": "connected",
         "active": true,
-        "largeMax": 3300
+        "largeMax": 3300,
+        "hasShortcut": false
       }
     }
   ],

@@ -253,27 +253,24 @@
   },
   "expectInitialCard": {
     "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
-    "subtitle": "已连接 | 标准 | 2400 rpm",
+    "subtitle": "已连接 | 2400 rpm",
     "connection": "connected",
     "active": true,
-    "largeMax": 4000
+    "largeMax": 4000,
+    "hasShortcut": false
   },
   "actions": [
     {
       "kind": "renderDetail",
       "deviceId": "bs2-pro",
-      "expectMinBlocks": 14,
+      "expectMinBlocks": 11,
       "expectBlockTypes": [
         "header",
-        "readings",
-        "segmented",
+        "section",
         "mode-card",
-        "slider",
-        "curve",
-        "switches",
+        "brightness",
         "color",
-        "action-footer",
-        "dropdown"
+        "switches"
       ]
     },
     {
@@ -285,10 +282,11 @@
       "expectError": true,
       "expectCard": {
         "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
-        "subtitle": "已连接 | 标准 | 2400 rpm",
+        "subtitle": "已连接 | 2400 rpm",
         "connection": "connected",
         "active": true,
-        "largeMax": 4000
+        "largeMax": 4000,
+        "hasShortcut": false
       }
     },
     {
@@ -301,16 +299,37 @@
     {
       "kind": "blockAction",
       "deviceId": "bs2-pro",
-      "blockId": "bs2-target-rpm",
-      "action": "setTargetRpm",
-      "value": 3200,
+      "blockId": "bs2-cooling-mode",
+      "action": "setCoolingMode",
+      "value": 1,
       "expectCard": {
         "cardId": "@plugin:flydigi.bs2-pro:bs2-pro",
-        "subtitle": "已连接 | 标准 | 3200 rpm",
+        "subtitle": "已连接 | 3200 rpm",
         "connection": "connected",
         "active": true,
         "largeMax": 4000
       }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
+      "blockId": "bs2-thermal-mode",
+      "action": "setThermalMode",
+      "value": 2
+    },
+    {
+      "kind": "renderDetail",
+      "deviceId": "bs2-pro",
+      "expectMinBlocks": 11,
+      "expectBlockTypes": [
+        "header",
+        "mode-card",
+        "curve",
+        "section",
+        "brightness",
+        "color",
+        "switches"
+      ]
     },
     {
       "kind": "blockAction",
@@ -331,29 +350,37 @@
     {
       "kind": "blockAction",
       "deviceId": "bs2-pro",
-      "blockId": "bs2-rgb-switch",
-      "action": "setTempLightEnabled",
-      "value": true
+      "blockId": "bs2-rgb-effect",
+      "action": "setRgbEffect",
+      "value": 5
     },
     {
       "kind": "blockAction",
       "deviceId": "bs2-pro",
-      "blockId": "bs2-rgb-switch",
+      "blockId": "bs2-rgb-effect",
+      "action": "setRgbEffect",
+      "value": 1
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
+      "blockId": "bs2-rgb-speed",
+      "action": "setRgbSpeed",
+      "value": 15
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
+      "blockId": "bs2-rgb-colors",
+      "action": "setRgbColors",
+      "value": ["#ff0000", "#0000ff"]
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "bs2-pro",
+      "blockId": "bs2-rgb-effect",
       "action": "setRgbEnabled",
       "value": true
-    },
-    {
-      "kind": "blockAction",
-      "deviceId": "bs2-pro",
-      "blockId": "bs2-rgb-color",
-      "action": "setRgbColor",
-      "value": "#ff0000"
-    },
-    {
-      "kind": "blockAction",
-      "deviceId": "bs2-pro",
-      "blockId": "bs2-rgb-apply",
-      "action": "applyRgb"
     },
     {
       "kind": "blockAction",
@@ -374,7 +401,7 @@
       "deviceId": "bs2-pro",
       "blockId": "bs2-smart-stop",
       "action": "setSmartStopMode",
-      "value": "2"
+      "value": 2
     }
   ],
   "expectWrites": [
@@ -406,11 +433,6 @@
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
-      "payloadHex": "5aa52104800cb1"
-    },
-    {
-      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
-      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa5220224"
     },
     {
@@ -421,7 +443,7 @@
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
-      "payloadHex": "5aa54603014a"
+      "payloadHex": "5aa544030047"
     },
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
@@ -431,12 +453,22 @@
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
-      "payloadHex": "5aa5470d00000200000a50ff000000af"
+      "payloadHex": "5aa5470d00000200000f3cff000000a0"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa5470d030000000000000000ff0056"
     },
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
       "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
       "payloadHex": "5aa5430245"
+    },
+    {
+      "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+      "characteristicUuid": "0000fff2-0000-1000-8000-00805f9b34fb",
+      "payloadHex": "5aa54603014a"
     },
     {
       "serviceUuid": "0000fff0-0000-1000-8000-00805f9b34fb",

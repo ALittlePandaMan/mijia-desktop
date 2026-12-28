@@ -1,7 +1,8 @@
 /**
  * 飞智 BS2 Pro — Plugin API v3 完整版（纯标准 ESM，零依赖）。
  *
- * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议（对齐 plugins/flydigi-cooler/src/{lib,lights,thermal}.rs）：
+ * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议（对齐 plugins/flydigi-cooler/src/{lib,lights,thermal}.rs）
+ * 与原版 `plugins/flydigi-cooler/manifest.json` 卡片及详情页 UI 体验：
  * - Service: 0000fff0-0000-1000-8000-00805f9b34fb
  * - Notify : 0000fff1-0000-1000-8000-00805f9b34fb
  * - Write  : 0000fff2-0000-1000-8000-00805f9b34fb (WriteWithResponse)
@@ -11,7 +12,8 @@
  * 2. 所有控制写入均走串行请求-应答 ACK 队列（带超时与 onDispose 清理），绝不盲写；
  * 3. 未获硬件确认前绝不覆写已确认读数状态（`state.*` 仅由底座通知或 ACK 后更新）；
  * 4. 切档 / 预设转速 / 目标转速获 ACK 后触发短周期 `0x22` 实时转速收敛查询；
- * 5. 大卡片通过 `maxProp: 'supplyCap'` 绑定 5V(2700) / 9V(3300) / 20V(4000) 真实动态上限。
+ * 5. 大卡片通过 `maxProp: 'supplyCap'` 绑定 5V(2700) / 9V(3300) / 20V(4000) 真实动态上限；
+ * 6. 首页与桌面卡片无软电源快捷按钮，副标题仅展示连接态与实时转速（`已连接 | 1200 rpm`）。
  */
 
 const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
@@ -30,7 +32,10 @@ const GEAR_PRESETS = [
 ];
 
 const THERMAL_TEMPS = [30, 40, 50, 60, 70, 80, 90, 100];
-const DEFAULT_CUSTOM_CURVE = [1300, 1700, 2100, 2400, 2700, 3000, 3300, 3700];
+const DEFAULT_CUSTOM_CURVE = [1300, 1400, 1500, 1600, 1750, 1900, 2100, 2300];
+
+const DEFAULT_RGB_COLOR = '#4477ff';
+const DEFAULT_RGB_PALETTE = ['#4477ff', '#ff5599', '#00bb88'];
 
 // Verified profile curves mirrored from plugins/flydigi-cooler/src/thermal.rs
 // [mode 0=静音/1=性能][supplyBand 0=2700/1=3300/2=4000][sensor 0=CPU/1=GPU][point 0..7]
@@ -65,7 +70,10 @@ const THERMAL_PROFILES = [
   ],
 ];
 
-const RGB_PRESETS = ['#0ad2c7', '#558eff', '#ff4d6a', '#ffbc39', '#a855f7', '#22c55e'];
+function formatThousands(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
 
 function buildFrame(command, data = []) {
   const frame = new Uint8Array(5 + data.length);
@@ -109,6 +117,13 @@ function decodeSupplyCap(byte0) {
   return null;
 }
 
+function supplyVoltageForCap(cap) {
+  if (cap === 2700) return '5 V';
+  if (cap === 3300) return '9 V';
+  if (cap === 4000) return '20 V';
+  return '—';
+}
+
 function supplyBandForCap(cap) {
   if (cap === 2700) return 0;
   if (cap === 3300) return 1;
@@ -132,21 +147,39 @@ function parseHexColor(hex) {
   ];
 }
 
-function encodeRgb306({ effect, brightness, speed, color }) {
+function normalizePalette(raw, minLen, maxLen, fallback) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const valid = raw.filter((c) => parseHexColor(c) !== null).slice(0, maxLen);
+  if (valid.length < minLen) return [...fallback];
+  return valid;
+}
+
+/**
+ * Byte-for-byte compatible 306-byte RGB lighting table encoder matching
+ * `plugins/flydigi-cooler/src/lights.rs#encode`.
+ */
+function encodeRgb306({
+  effect,
+  brightness,
+  speed,
+  color,
+  colorsMulti,
+  rotateColors,
+  breatheColors,
+}) {
   const bright = Math.max(0, Math.min(100, Math.round(Number(brightness) || 0)));
   const spd = speed === 5 || speed === 10 || speed === 15 ? speed : 10;
   const mode = Number.isInteger(effect) && effect >= 0 && effect <= 4 ? effect : 0;
-  const primary = parseHexColor(color) ?? [10, 210, 199];
 
   let colors;
   if (mode === 0) {
-    colors = [primary];
+    colors = [parseHexColor(color) ?? [0x44, 0x77, 0xff]];
   } else if (mode === 1) {
-    colors = [primary, [85, 142, 255], [168, 85, 247]];
+    colors = normalizePalette(colorsMulti, 1, 3, DEFAULT_RGB_PALETTE).map(parseHexColor);
   } else if (mode === 2) {
-    colors = [primary, [0, 180, 255], [85, 142, 255], [168, 85, 247], [255, 77, 106], [255, 188, 57]];
+    colors = normalizePalette(rotateColors, 1, 6, DEFAULT_RGB_PALETTE).map(parseHexColor);
   } else if (mode === 3) {
-    colors = [primary, [85, 142, 255]];
+    colors = normalizePalette(breatheColors, 1, 5, DEFAULT_RGB_PALETTE).map(parseHexColor);
   } else {
     colors = [
       [0, 0, 255],
@@ -158,7 +191,8 @@ function encodeRgb306({ effect, brightness, speed, color }) {
     ];
   }
 
-  const loopEnd = mode === 0 || mode === 1 ? 0 : mode === 2 || mode === 4 ? 5 : colors.length * 2 - 1;
+  const loopEnd =
+    mode === 0 || mode === 1 ? 0 : mode === 2 || mode === 4 ? 5 : colors.length * 2 - 1;
   const data = new Uint8Array(306);
   data[0] = 0;
   data[1] = 2;
@@ -175,7 +209,7 @@ function encodeRgb306({ effect, brightness, speed, color }) {
       } else if (mode === 1) {
         rgb = colors[led % colors.length];
       } else if (mode === 2) {
-        rgb = colors[(led + index) % colors.length] ?? [0, 0, 0];
+        rgb = colors[(led + index) % 6] ?? [0, 0, 0];
       } else if (mode === 3) {
         rgb = index % 2 === 1 ? colors[Math.floor(index / 2)] : [0, 0, 0];
       } else if (mode === 4) {
@@ -238,15 +272,19 @@ function createInitialState() {
     gearLight: null,
     rgbEnabled: null,
     smartLightLevel: 0,
-    tempLightEnabled: false,
     cpuTemp: null,
     gpuTemp: null,
-    thermalMode: 0,
+    thermalMode: 1,
     thermalCurve: [...DEFAULT_CUSTOM_CURVE],
+    // 0=单色常亮, 1=多色分区, 2=流光旋转, 3=呼吸灯, 4=幻彩律动, 5=温度联动
     rgbEffect: 0,
-    rgbBrightness: 80,
+    rgbBrightness: 60,
+    // Verified BS2 Pro speed byte order: 15=慢, 10=标准, 5=快
     rgbSpeed: 10,
-    rgbColor: '#0ad2c7',
+    rgbColor: DEFAULT_RGB_COLOR,
+    rgbColors: [...DEFAULT_RGB_PALETTE],
+    rgbRotateColors: [...DEFAULT_RGB_PALETTE],
+    rgbBreatheColors: [...DEFAULT_RGB_PALETTE],
   };
 }
 
@@ -525,7 +563,7 @@ async function writeSmartLightLevel(level) {
     throw new Error('请先开启 RGB 氛围灯。');
   }
   if (lv !== 0 && !state.smart) {
-    throw new Error('仅智能温控模式下可开启温度联动灯效。');
+    throw new Error('仅智能变频模式下可开启温度联动灯效。');
   }
   await sendAndExpectAck(0x44, [lv], '温度联动灯效');
   state.smartLightLevel = lv;
@@ -537,7 +575,7 @@ async function applyTemperatureLightTick() {
     !bleConn ||
     !state.connected ||
     state.variant !== '标准版' ||
-    !state.tempLightEnabled ||
+    state.rgbEffect !== 5 ||
     state.rgbEnabled !== true
   ) {
     return;
@@ -611,7 +649,7 @@ async function exitSmartModeIfActive() {
   if (!state.smart) return;
   const reply = await sendAndAwaitReply(0x24, []);
   if (!reply || reply.length === 0 || reply[0] === 3) {
-    throw new Error('退出智能温控模式失败。');
+    throw new Error('退出智能变频模式失败。');
   }
   state.smart = false;
   publishCurrentState('connected');
@@ -621,7 +659,7 @@ async function enterSmartModeIfInactive() {
   if (state.smart) return;
   const reply = await sendAndAwaitReply(0x23, []);
   if (!reply || reply.length === 0 || (reply[0] !== 1 && reply[0] !== 3)) {
-    throw new Error('进入智能温控模式失败。');
+    throw new Error('进入智能变频模式失败。');
   }
   state.smart = true;
   publishCurrentState('connected');
@@ -658,21 +696,21 @@ async function writeGearPresetSpeed(rpm) {
 
 async function writeCoolingMode(mode) {
   assertWritable();
-  if (mode === 'manual') {
+  const smartTarget = mode === 1 || mode === '1' || mode === 'smart';
+  if (!smartTarget) {
     await exitSmartModeIfActive();
-    if (state.tempLightEnabled && state.rgbEnabled === true) {
+    if (state.rgbEffect === 5 && state.rgbEnabled === true) {
       await applyTemperatureLightTick();
     }
     return;
   }
-  if (mode === 'smart') {
-    if (!state.running || !(state.actualRpm > 0) || state.supplyCap === null) {
-      throw new Error('风扇运行中且已识别供电上限时才可开启智能温控。');
-    }
-    await enterSmartModeIfInactive();
-    if (state.tempLightEnabled && state.rgbEnabled === true) {
-      await applyTemperatureLightTick();
-    }
+  if (!state.running || !(state.actualRpm > 0) || state.supplyCap === null) {
+    throw new Error('风扇运行中且已识别供电上限时才可开启智能变频。');
+  }
+  await enterSmartModeIfInactive();
+  await applyThermalAutoTick();
+  if (state.rgbEffect === 5 && state.rgbEnabled === true) {
+    await applyTemperatureLightTick();
   }
 }
 
@@ -693,20 +731,36 @@ async function writeRgbEnabled(enabled) {
   // A 0x46 reply byte of 0 can indicate light off; follow up with 0x45 to confirm hardware state.
   await sendAndAwaitReply(0x46, [next ? 1 : 0]);
   await queryRgbStatus();
+  if (state.rgbEnabled === true && state.rgbEffect === 5) {
+    await applyTemperatureLightTick();
+  }
 }
 
-async function applyRgbLighting() {
+async function applyRgbLighting(overrides = {}) {
   assertWritable();
   const rgbOn = await queryRgbStatus();
   if (!rgbOn) {
     throw new Error('请先开启 RGB 氛围灯开关。');
   }
-  const payload306 = encodeRgb306({
-    effect: state.rgbEffect,
-    brightness: state.rgbBrightness,
-    speed: state.rgbSpeed,
-    color: state.rgbColor,
-  });
+  const cfg = {
+    effect: overrides.effect ?? state.rgbEffect,
+    brightness: overrides.brightness ?? state.rgbBrightness,
+    speed: overrides.speed ?? state.rgbSpeed,
+    color: overrides.color ?? state.rgbColor,
+    colorsMulti: overrides.colorsMulti ?? state.rgbColors,
+    rotateColors: overrides.rotateColors ?? state.rgbRotateColors,
+    breatheColors: overrides.breatheColors ?? state.rgbBreatheColors,
+  };
+  if (cfg.effect === 5) {
+    const level = computeTemperatureLightLevel();
+    if (level === null) {
+      throw new Error('等待温度读数后才可开启温度联动灯效。');
+    }
+    await sendAndExpectAck(0x44, [level], '温度联动灯效');
+    state.smartLightLevel = level;
+    return;
+  }
+  const payload306 = encodeRgb306(cfg);
   await sendAndExpectAck(0x41, [], '准备 RGB 灯效');
   for (let chunkIndex = 0; chunkIndex < 31; chunkIndex++) {
     const start = chunkIndex * 10;
@@ -736,21 +790,43 @@ function buildDetailBlocks() {
   const cap = state.supplyCap ?? 4000;
   const maxGear = maxGearForCap(state.supplyCap);
   const writable = state.connected && state.variant === '标准版';
-  const smartAllowed = writable && state.running && (state.actualRpm ?? 0) > 0 && state.supplyCap !== null;
-  const fmt = (val) => (val === null || val === undefined ? '—' : String(val));
-
-  const subtitleParts = [state.connected ? '已连接' : '未连接'];
-  if (state.variant) subtitleParts.push(state.variant);
-  if (state.supplyCap !== null) subtitleParts.push(`上限 ${state.supplyCap} rpm`);
+  const smartAllowed =
+    writable &&
+    (state.smart || (state.running && (state.actualRpm ?? 0) > 0 && state.supplyCap !== null));
 
   const nodes = [
     {
       type: 'header',
       blockId: 'bs2-header',
       title: '飞智 BS2 Pro',
-      subtitle: subtitleParts.join(' · '),
       artwork: 'assets/bs2-pro.webp',
-      badge: state.variant ?? (state.connected ? '识别中' : '离线'),
+      connection: {
+        label: state.connected ? '已连接' : '设备未连接',
+        online: state.connected,
+        transport: '蓝牙',
+      },
+      metrics: [
+        {
+          label: 'CPU 温度',
+          value: state.cpuTemp !== null ? `${Math.round(state.cpuTemp)} °C` : '—',
+        },
+        {
+          label: 'GPU 温度',
+          value: state.gpuTemp !== null ? `${Math.round(state.gpuTemp)} °C` : '—',
+        },
+      ],
+      status: [
+        {
+          label: '实际转速',
+          value: state.actualRpm !== null ? `${formatThousands(state.actualRpm)} rpm` : '—',
+          icon: 'fan',
+        },
+        {
+          label: '输入电压',
+          value: supplyVoltageForCap(state.supplyCap),
+          icon: 'bolt',
+        },
+      ],
     },
   ];
 
@@ -762,215 +838,246 @@ function buildDetailBlocks() {
       title: '设备未连接',
       message: '请确认飞智 BS2 Pro 已通电并在系统蓝牙中完成配对。',
     });
-  } else if (state.variant === 'EVA') {
-    nodes.push({
-      type: 'banner',
-      blockId: 'bs2-notice',
-      tone: 'info',
-      title: 'EVA 版只读模式',
-      message: '当前已识别为 EVA 版本，为保护硬件仅展示实时读数，不开放写入控制。',
-    });
-  } else if (state.variant === null) {
+    return nodes;
+  }
+
+  if (state.variant === 'EVA') {
+    nodes.push(
+      {
+        type: 'banner',
+        blockId: 'bs2-notice',
+        tone: 'info',
+        title: 'EVA 版只读模式',
+        message: '当前已识别为 EVA 版本，仅展示实时读数，不开放写入控制。',
+      },
+      {
+        type: 'readings',
+        blockId: 'bs2-eva-readings',
+        title: '目标转速',
+        items: [
+          {
+            id: 'target-rpm',
+            label: '目标转速',
+            value: state.targetRpm !== null ? formatThousands(state.targetRpm) : '—',
+            unit: 'rpm',
+          },
+        ],
+      }
+    );
+    return nodes;
+  }
+
+  if (state.variant === null) {
     nodes.push({
       type: 'banner',
       blockId: 'bs2-notice',
       tone: 'info',
       title: '正在确认设备版本',
-      message: '确认标准版身份后将解锁控制项。',
+      message: '确认标准版身份后将展示完整控制项。',
     });
+    return nodes;
   }
 
-  nodes.push(
-    {
-      type: 'readings',
-      blockId: 'bs2-readings',
-      title: '实时状态',
-      items: [
-        { id: 'actual-rpm', label: '实时转速', value: fmt(state.actualRpm), unit: 'rpm' },
-        { id: 'target-rpm', label: '目标转速', value: fmt(state.targetRpm), unit: 'rpm' },
-        { id: 'supply-cap', label: '供电上限', value: fmt(state.supplyCap), unit: 'rpm' },
-        { id: 'cpu-temp', label: 'CPU 温度', value: fmt(state.cpuTemp), unit: '°C' },
-        { id: 'gpu-temp', label: 'GPU 温度', value: fmt(state.gpuTemp), unit: '°C' },
-      ],
-    },
-    {
-      type: 'segmented',
-      blockId: 'bs2-cooling-mode',
-      title: '散热模式',
-      prop: 'smart',
-      selected: state.smart ? 'smart' : 'manual',
-      options: [
-        { value: 'manual', label: '手动档位' },
-        { value: 'smart', label: '智能温控' },
-      ],
-      disabled: !writable,
-      action: 'setCoolingMode',
-    },
-    {
+  // 1. Core cooling mode (conditional manual vs smart view — zero visual clutter)
+  nodes.push({
+    type: 'mode-card',
+    blockId: 'bs2-cooling-mode',
+    title: '散热模式',
+    prop: 'smart',
+    selected: state.smart ? 1 : 0,
+    options: [
+      { value: 0, label: '手动档位', icon: 'fan' },
+      { value: 1, label: '智能变频', icon: 'thermometer', disabled: !smartAllowed },
+    ],
+    disabled: !writable,
+    action: 'setCoolingMode',
+  });
+
+  if (!state.smart) {
+    nodes.push(
+      {
+        type: 'mode-card',
+        blockId: 'bs2-manual-gear',
+        title: '手动档位',
+        prop: 'gear',
+        selected: state.gear,
+        options: [
+          { value: 1, label: '静音', icon: 'moon', disabled: 1 > maxGear },
+          { value: 2, label: '标准', icon: 'fan', disabled: 2 > maxGear },
+          { value: 3, label: '超频', icon: 'wind', disabled: 3 > maxGear },
+          { value: 4, label: '狂暴', icon: 'bolt', disabled: 4 > maxGear },
+        ],
+        disabled: !writable,
+        action: 'setGear',
+      },
+      {
+        type: 'mode-card',
+        blockId: 'bs2-gear-speed',
+        title: '当前档位转速',
+        variant: 'segments',
+        selected: state.targetRpm ?? (GEAR_PRESETS[state.gear - 1]?.[0] ?? 1300),
+        options: (GEAR_PRESETS[state.gear - 1] ?? GEAR_PRESETS[0]).map((rpm) => ({
+          value: rpm,
+          label: `${formatThousands(rpm)} rpm`,
+          disabled: state.supplyCap !== null && rpm > state.supplyCap,
+        })),
+        disabled: !writable || state.supplyCap === null,
+        action: 'setGearSpeed',
+      }
+    );
+  } else {
+    nodes.push({
       type: 'mode-card',
-      blockId: 'bs2-manual-gear',
-      title: '手动档位',
-      subtitle: state.supplyCap ? `当前供电最高支持 ${maxGear} 档` : '等待供电上限',
-      prop: 'gear',
-      selected: state.gear,
-      options: [
-        { value: 1, label: '静音', disabled: 1 > maxGear },
-        { value: 2, label: '标准', disabled: 2 > maxGear },
-        { value: 3, label: '超频', disabled: 3 > maxGear },
-        { value: 4, label: '狂暴', disabled: 4 > maxGear },
-      ],
-      disabled: !writable,
-      action: 'setGear',
-    },
-    {
-      type: 'mode-card',
-      blockId: 'bs2-gear-speed',
-      title: '当前档位预设转速',
-      subtitle: '写入后切换至对应档位预设值',
-      selected: state.targetRpm ?? (GEAR_PRESETS[state.gear - 1]?.[0] ?? 1300),
-      options: (GEAR_PRESETS[state.gear - 1] ?? GEAR_PRESETS[0]).map((rpm) => ({
-        value: rpm,
-        label: `${rpm} rpm`,
-        disabled: state.supplyCap !== null && rpm > state.supplyCap,
-      })),
-      disabled: !writable || state.supplyCap === null,
-      action: 'setGearSpeed',
-    },
-    {
-      type: 'slider',
-      blockId: 'bs2-target-rpm',
-      title: '智能目标转速',
-      prop: 'targetRpm',
-      value: state.targetRpm,
-      min: 1300,
-      max: cap,
-      step: 50,
-      unit: ' rpm',
-      decimals: 0,
-      disabled: !smartAllowed,
-      action: 'setTargetRpm',
-    },
-    {
-      type: 'segmented',
       blockId: 'bs2-thermal-mode',
-      title: '温控曲线策略',
-      selected: String(state.thermalMode),
+      title: '温控策略',
+      selected: state.thermalMode,
       options: [
-        { value: '0', label: '静音曲线' },
-        { value: '1', label: '性能曲线' },
-        { value: '2', label: '自定义 8 点' },
+        { value: 0, label: '静音', icon: 'moon' },
+        { value: 1, label: '性能', icon: 'gauge' },
+        { value: 2, label: '自定义', icon: 'sliders' },
       ],
       disabled: !writable,
       action: 'setThermalMode',
-    },
+    });
+
+    if (state.thermalMode === 2) {
+      nodes.push({
+        type: 'curve',
+        blockId: 'bs2-thermal-curve',
+        title: '8 点温控曲线',
+        points: activeCurvePoints(),
+        xLabel: '°C',
+        yLabel: 'rpm',
+        xMin: 30,
+        xMax: 100,
+        yMin: 1300,
+        yMax: cap,
+        disabled: !writable,
+        action: 'setThermalCurve',
+      });
+    }
+  }
+
+  // 2. Section: RGB 灯光 (embedded headerSwitch + 6-choice 3x2 grid + dynamic controls)
+  const rgbOn = state.rgbEnabled === true;
+  nodes.push(
     {
-      type: 'curve',
-      blockId: 'bs2-thermal-curve',
-      title: '8 点温控曲线',
-      points: activeCurvePoints(),
-      xLabel: '°C',
-      yLabel: 'rpm',
-      xMin: 30,
-      xMax: 100,
-      yMin: 1300,
-      yMax: cap,
-      disabled: !writable || state.thermalMode !== 2,
-      action: 'setThermalCurve',
-    },
-    {
-      type: 'switches',
-      blockId: 'bs2-rgb-switch',
-      title: 'RGB 氛围灯',
-      items: [
-        {
-          id: 'rgb-enabled',
-          label: '氛围灯开关',
-          prop: 'rgbEnabled',
-          checked: state.rgbEnabled === true,
-          disabled: !writable,
-          action: 'setRgbEnabled',
-        },
-        {
-          id: 'temp-light',
-          label: '温度联动灯效',
-          checked: state.tempLightEnabled,
-          disabled: !writable || state.rgbEnabled !== true,
-          action: 'setTempLightEnabled',
-        },
-      ],
+      type: 'section',
+      blockId: 'bs2-sec-rgb',
+      title: 'RGB 灯光',
     },
     {
       type: 'mode-card',
       blockId: 'bs2-rgb-effect',
       title: '灯效模式',
       selected: state.rgbEffect,
-      options: [
-        { value: 0, label: '单色常亮' },
-        { value: 1, label: '多色分区' },
-        { value: 2, label: '流光旋转' },
-        { value: 3, label: '呼吸灯' },
-        { value: 4, label: '幻彩律动' },
-      ],
-      disabled: !writable,
-      action: 'setRgbEffect',
-    },
-    {
-      type: 'slider',
-      blockId: 'bs2-rgb-brightness',
-      title: '灯效亮度',
-      value: state.rgbBrightness,
-      min: 0,
-      max: 100,
-      step: 5,
-      unit: '%',
-      decimals: 0,
-      disabled: !writable,
-      action: 'setRgbBrightness',
-    },
-    {
-      type: 'segmented',
-      blockId: 'bs2-rgb-speed',
-      title: '灯效速度',
-      selected: String(state.rgbSpeed),
-      options: [
-        { value: '5', label: '慢' },
-        { value: '10', label: '中' },
-        { value: '15', label: '快' },
-      ],
-      disabled: !writable,
-      action: 'setRgbSpeed',
-    },
-    {
-      type: 'color',
-      blockId: 'bs2-rgb-color',
-      title: '主色调',
-      hex: state.rgbColor,
-      presets: RGB_PRESETS,
-      disabled: !writable || state.rgbEffect === 4,
-      action: 'setRgbColor',
-    },
-    {
-      type: 'action-footer',
-      blockId: 'bs2-rgb-apply',
-      primary: {
-        label: '应用灯效',
-        action: 'applyRgb',
-        disabled: !writable || state.rgbEnabled !== true,
+      headerSwitch: {
+        id: 'rgb-enabled',
+        label: '灯光开关',
+        checked: rgbOn,
+        disabled: !writable,
+        action: 'setRgbEnabled',
       },
+      options: [
+        { value: 0, label: '单色常亮', icon: 'color-circle' },
+        { value: 1, label: '多色分区', icon: 'palette' },
+        { value: 2, label: '流光旋转', icon: 'rotate-cw' },
+        { value: 3, label: '呼吸灯', icon: 'wind' },
+        { value: 4, label: '幻彩律动', icon: 'waves' },
+        { value: 5, label: '温度联动', icon: 'sparkles' },
+      ],
+      disabled: !writable || !rgbOn,
+      action: 'setRgbEffect',
+    }
+  );
+
+  if (rgbOn) {
+    if (state.rgbEffect >= 0 && state.rgbEffect <= 4) {
+      nodes.push({
+        type: 'brightness',
+        blockId: 'bs2-rgb-brightness',
+        title: '亮度',
+        value: state.rgbBrightness,
+        min: 0,
+        max: 100,
+        step: 1,
+        disabled: !writable,
+        action: 'setRgbBrightness',
+      });
+    }
+
+    if (state.rgbEffect === 0) {
+      nodes.push({
+        type: 'color',
+        blockId: 'bs2-rgb-color',
+        title: '颜色',
+        hex: state.rgbColor,
+        disabled: !writable,
+        action: 'setRgbColor',
+      });
+    } else if (state.rgbEffect === 1) {
+      nodes.push({
+        type: 'color',
+        blockId: 'bs2-rgb-colors',
+        title: '颜色',
+        colors: state.rgbColors,
+        minColors: 1,
+        maxColors: 3,
+        disabled: !writable,
+        action: 'setRgbColors',
+      });
+    } else if (state.rgbEffect === 2) {
+      nodes.push({
+        type: 'color',
+        blockId: 'bs2-rgb-rotate-colors',
+        title: '颜色',
+        colors: state.rgbRotateColors,
+        minColors: 1,
+        maxColors: 6,
+        disabled: !writable,
+        action: 'setRgbRotateColors',
+      });
+    } else if (state.rgbEffect === 3) {
+      nodes.push({
+        type: 'color',
+        blockId: 'bs2-rgb-breathe-colors',
+        title: '颜色',
+        colors: state.rgbBreatheColors,
+        minColors: 1,
+        maxColors: 5,
+        disabled: !writable,
+        action: 'setRgbBreatheColors',
+      });
+    }
+
+    if (state.rgbEffect === 2 || state.rgbEffect === 3 || state.rgbEffect === 4) {
+      nodes.push({
+        type: 'mode-card',
+        blockId: 'bs2-rgb-speed',
+        title: '变化速度',
+        selected: state.rgbSpeed,
+        options: [
+          { value: 15, label: '慢', icon: 'gauge' },
+          { value: 10, label: '标准', icon: 'gauge' },
+          { value: 5, label: '快', icon: 'gauge' },
+        ],
+        disabled: !writable,
+        action: 'setRgbSpeed',
+      });
+    }
+  }
+
+  // 3. Section: 底座设置 (native divider switch list + 3-icon smart stop mode card)
+  nodes.push(
+    {
+      type: 'section',
+      blockId: 'bs2-sec-base',
+      title: '底座设置',
     },
     {
       type: 'switches',
       blockId: 'bs2-base-switches',
-      title: '底座开关',
       items: [
-        {
-          id: 'auto-start',
-          label: '通电自启',
-          prop: 'autoStart',
-          checked: state.autoStart === true,
-          disabled: !writable,
-          action: 'setAutoStart',
-        },
         {
           id: 'gear-light',
           label: '档位指示灯',
@@ -979,18 +1086,26 @@ function buildDetailBlocks() {
           disabled: !writable,
           action: 'setGearLight',
         },
+        {
+          id: 'auto-start',
+          label: '通电自启',
+          prop: 'autoStart',
+          checked: state.autoStart === true,
+          disabled: !writable,
+          action: 'setAutoStart',
+        },
       ],
     },
     {
-      type: 'dropdown',
+      type: 'mode-card',
       blockId: 'bs2-smart-stop',
       title: '智能启停',
       prop: 'smartStopMode',
-      selected: state.smartStopMode === null ? '0' : String(state.smartStopMode),
+      selected: state.smartStopMode ?? 0,
       options: [
-        { value: '0', label: '关闭' },
-        { value: '1', label: '常规停转' },
-        { value: '2', label: '抬起停转' },
+        { value: 0, label: '关闭', icon: 'circle-off' },
+        { value: 1, label: '常规停转', icon: 'bolt' },
+        { value: 2, label: '抬起停转', icon: 'clock' },
       ],
       disabled: !writable,
       action: 'setSmartStopMode',
@@ -1017,10 +1132,8 @@ export default {
       if (savedMode === 0 || savedMode === 1 || savedMode === 2) state.thermalMode = savedMode;
       const savedCurve = await ctx.storage.get('thermalCurve');
       if (savedCurve) state.thermalCurve = normalizeCustomCurve(savedCurve);
-      const savedTempLight = await ctx.storage.get('tempLightEnabled');
-      if (typeof savedTempLight === 'boolean') state.tempLightEnabled = savedTempLight;
       const savedEffect = await ctx.storage.get('rgbEffect');
-      if (Number.isInteger(savedEffect) && savedEffect >= 0 && savedEffect <= 4) {
+      if (Number.isInteger(savedEffect) && savedEffect >= 0 && savedEffect <= 5) {
         state.rgbEffect = savedEffect;
       }
       const savedBright = await ctx.storage.get('rgbBrightness');
@@ -1033,6 +1146,16 @@ export default {
       }
       const savedColor = await ctx.storage.get('rgbColor');
       if (parseHexColor(savedColor)) state.rgbColor = savedColor;
+      const savedColors = await ctx.storage.get('rgbColors');
+      if (savedColors) state.rgbColors = normalizePalette(savedColors, 1, 3, DEFAULT_RGB_PALETTE);
+      const savedRotate = await ctx.storage.get('rgbRotateColors');
+      if (savedRotate) {
+        state.rgbRotateColors = normalizePalette(savedRotate, 1, 6, DEFAULT_RGB_PALETTE);
+      }
+      const savedBreathe = await ctx.storage.get('rgbBreatheColors');
+      if (savedBreathe) {
+        state.rgbBreatheColors = normalizePalette(savedBreathe, 1, 5, DEFAULT_RGB_PALETTE);
+      }
     } catch {
       // Keep default settings on storage read error.
     }
@@ -1056,7 +1179,7 @@ export default {
           writable: true,
         },
         smart: {
-          label: '智能温控',
+          label: '智能变频',
           valueType: 'boolean',
           readable: true,
           writable: true,
@@ -1166,7 +1289,7 @@ export default {
         },
         setTargetRpm: {
           label: '设置目标转速',
-          description: '开启智能温控并设置目标转速（1300-4000 rpm，步长 50）。',
+          description: '开启智能变频并设置目标转速（1300-4000 rpm，步长 50）。',
           inputSchema: {
             type: 'object',
             additionalProperties: false,
@@ -1183,14 +1306,9 @@ export default {
         artwork: 'assets/bs2-pro.webp',
         subtitle: [
           { literal: '已连接' },
-          { prop: 'gear' },
           { prop: 'actualRpm', suffix: ' rpm' },
         ],
         activeProp: 'actualRpm',
-        shortcut: {
-          kind: 'action',
-          action: 'cycleGear',
-        },
         largePresentation: {
           kind: 'slider',
           prop: 'targetRpm',
@@ -1293,7 +1411,7 @@ export default {
     const { action, value } = event;
 
     if (action === 'setCoolingMode') {
-      await writeCoolingMode(String(value));
+      await writeCoolingMode(value);
       return;
     }
     if (action === 'setGear') {
@@ -1338,61 +1456,91 @@ export default {
       await writeRgbEnabled(Boolean(value));
       return;
     }
-    if (action === 'setTempLightEnabled') {
-      assertWritable();
-      const next = Boolean(value);
-      if (next) {
-        const level = computeTemperatureLightLevel();
-        if (level === null) {
-          throw new Error('请先开启 RGB 氛围灯并等待温度读数。');
-        }
-        await writeSmartLightLevel(level);
-        state.tempLightEnabled = true;
-        if (hostCtx) await hostCtx.storage.set('tempLightEnabled', true);
-      } else {
-        if (state.rgbEnabled === true) {
-          await writeSmartLightLevel(0);
-        }
-        state.tempLightEnabled = false;
-        if (hostCtx) await hostCtx.storage.set('tempLightEnabled', false);
-      }
-      return;
-    }
-    if (action === 'setSmartLightLevel') {
-      await writeSmartLightLevel(Number(value));
-      return;
-    }
     if (action === 'setRgbEffect') {
       const eff = Number(value);
-      if (Number.isInteger(eff) && eff >= 0 && eff <= 4) {
-        state.rgbEffect = eff;
-        if (hostCtx) await hostCtx.storage.set('rgbEffect', eff);
+      if (!Number.isInteger(eff) || eff < 0 || eff > 5) return;
+      if (state.rgbEnabled === true) {
+        if (eff === 5) {
+          const level = computeTemperatureLightLevel();
+          if (level === null) {
+            throw new Error('等待温度读数后才可开启温度联动灯效。');
+          }
+          await writeSmartLightLevel(level);
+        } else {
+          if (state.rgbEffect === 5 && state.smartLightLevel !== 0) {
+            await writeSmartLightLevel(0);
+          }
+          await applyRgbLighting({ effect: eff });
+        }
       }
+      state.rgbEffect = eff;
+      if (hostCtx) await hostCtx.storage.set('rgbEffect', eff);
       return;
     }
     if (action === 'setRgbBrightness') {
       const b = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+      if (state.rgbEnabled === true && state.rgbEffect !== 5) {
+        await applyRgbLighting({ brightness: b });
+      }
       state.rgbBrightness = b;
       if (hostCtx) await hostCtx.storage.set('rgbBrightness', b);
       return;
     }
     if (action === 'setRgbSpeed') {
       const spd = Number(value);
-      if (spd === 5 || spd === 10 || spd === 15) {
-        state.rgbSpeed = spd;
-        if (hostCtx) await hostCtx.storage.set('rgbSpeed', spd);
+      if (spd !== 5 && spd !== 10 && spd !== 15) return;
+      if (state.rgbEnabled === true && state.rgbEffect !== 5) {
+        await applyRgbLighting({ speed: spd });
       }
+      state.rgbSpeed = spd;
+      if (hostCtx) await hostCtx.storage.set('rgbSpeed', spd);
       return;
     }
     if (action === 'setRgbColor') {
-      if (parseHexColor(value)) {
-        state.rgbColor = value;
-        if (hostCtx) await hostCtx.storage.set('rgbColor', value);
+      if (!parseHexColor(value)) return;
+      if (state.rgbEnabled === true && state.rgbEffect === 0) {
+        await applyRgbLighting({ color: value });
       }
+      state.rgbColor = value;
+      if (hostCtx) await hostCtx.storage.set('rgbColor', value);
+      return;
+    }
+    if (action === 'setRgbColors') {
+      const next = normalizePalette(value, 1, 3, []);
+      if (next.length === 0) return;
+      if (state.rgbEnabled === true && state.rgbEffect === 1) {
+        await applyRgbLighting({ colorsMulti: next });
+      }
+      state.rgbColors = next;
+      if (hostCtx) await hostCtx.storage.set('rgbColors', next);
+      return;
+    }
+    if (action === 'setRgbRotateColors') {
+      const next = normalizePalette(value, 1, 6, []);
+      if (next.length === 0) return;
+      if (state.rgbEnabled === true && state.rgbEffect === 2) {
+        await applyRgbLighting({ rotateColors: next });
+      }
+      state.rgbRotateColors = next;
+      if (hostCtx) await hostCtx.storage.set('rgbRotateColors', next);
+      return;
+    }
+    if (action === 'setRgbBreatheColors') {
+      const next = normalizePalette(value, 1, 5, []);
+      if (next.length === 0) return;
+      if (state.rgbEnabled === true && state.rgbEffect === 3) {
+        await applyRgbLighting({ breatheColors: next });
+      }
+      state.rgbBreatheColors = next;
+      if (hostCtx) await hostCtx.storage.set('rgbBreatheColors', next);
       return;
     }
     if (action === 'applyRgb') {
       await applyRgbLighting();
+      return;
+    }
+    if (action === 'setSmartLightLevel') {
+      await writeSmartLightLevel(Number(value));
       return;
     }
     if (action === 'setAutoStart') {
