@@ -80,8 +80,6 @@ mod touch_window;
 pub mod order;
 mod platform_paths;
 pub mod plugin_v3;
-#[cfg(feature = "desktop")]
-mod plugins;
 pub mod preferences;
 pub mod purifier;
 pub mod router;
@@ -820,7 +818,6 @@ mod desktop {
     async fn revoke_assistant_authorization(state:tauri::State<'_,AppState>)->Result<()>{state.revoke_assistant_authorization().await}
     #[tauri::command]
     async fn logout(state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<()> {
-        if let Some(plugins)=app.try_state::<crate::plugins::PluginHost>(){plugins.reset();}
         let result = state.logout().await;
         if let Some(widgets) = app.try_state::<std::sync::Arc<crate::desktop_widgets::Widgets>>() {
             let _ = widgets.reconcile().await;
@@ -1418,9 +1415,6 @@ mod desktop {
                         runtime.main_document_loading();
                     }
                     crate::camera_gallery::reset();
-                    if let Some(plugins) = webview.try_state::<crate::plugins::PluginHost>() {
-                        plugins.reset();
-                    }
                 }
             })
             .on_window_event(crate::app_runtime::Runtime::event)
@@ -1434,8 +1428,6 @@ mod desktop {
                 crate::desktop_widgets::Widgets::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
                 crate::app_update::Updates::install(app.handle())
-                    .map_err(|e| std::io::Error::other(e.message))?;
-                crate::plugins::PluginHost::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
                 crate::plugin_v3::PluginV3Host::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
@@ -1458,12 +1450,11 @@ mod desktop {
                 Ok(())
             })
             .invoke_handler(crate::camera_mini::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
-                crate::plugins::plugins_action,
-                crate::plugins::plugin_image,
                 crate::plugin_v3::plugin_v3_host_status,
                 crate::plugin_v3::plugin_v3_list,
                 crate::plugin_v3::plugin_v3_link_dir,
                 crate::plugin_v3::plugin_v3_import_zip,
+                crate::plugin_v3::plugin_v3_pick_and_import_zip,
                 crate::plugin_v3::plugin_v3_reload,
                 crate::plugin_v3::plugin_v3_set_enabled,
                 crate::plugin_v3::plugin_v3_uninstall,
