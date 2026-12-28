@@ -354,29 +354,71 @@ fn authorize_targets(
 
 #[cfg(windows)]
 fn entry() -> Option<()> {
+    use mijia_hardware_broker::{protocol::v3::BrokerMode, recovery_v3, service};
+    use std::path::PathBuf;
     use windows_sys::Win32::System::LibraryLoader::{
         SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return None;
     }
-    let mut args = std::env::args().skip(1);
-    let mode = args.next()?;
-    let pid = args.next()?.parse::<u32>().ok()?;
-    if args.next().is_some() {
-        return None;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--service" => service::run_windows_service().ok(),
+        [flag] if flag == "--probe-session0" => {
+            let report = service::probe_session0_drivers();
+            if let Ok(text) = serde_json::to_string_pretty(&report) {
+                println!("{text}");
+            }
+            Some(())
+        }
+        [flag, client_exe] if flag == "--install-service" => {
+            service::install_service(&PathBuf::from(client_exe)).ok()
+        }
+        [flag] if flag == "--stop-service" => service::stop_service().ok(),
+        [flag] if flag == "--remove-service" => service::remove_service().ok(),
+        [flag, pid_str] if flag == "--restore-v3" => {
+            let pid = pid_str.parse::<u32>().ok()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let res = runtime.block_on(recovery_v3::serve_v3_watchdog(pid));
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            res.ok()
+        }
+        [flag, id_str, pid_str] if flag == "--v3-session" || flag == "--interactive-worker" => {
+            let id = uuid::Uuid::parse_str(id_str).ok()?;
+            let pid = pid_str.parse::<u32>().ok()?;
+            let mode = if flag == "--interactive-worker" {
+                BrokerMode::InteractiveWorker
+            } else {
+                BrokerMode::Session
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let res = runtime.block_on(service::serve_v3_session(id, pid, mode));
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            res.ok()
+        }
+        [mode, pid_str] => {
+            let pid = pid_str.parse::<u32>().ok()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let result = if mode == "--restore" {
+                runtime.block_on(recovery::serve(pid))
+            } else {
+                runtime.block_on(serve(uuid::Uuid::parse_str(mode).ok()?, pid))
+            };
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            result.ok()
+        }
+        _ => None,
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let result = if mode == "--restore" {
-        runtime.block_on(recovery::serve(pid))
-    } else {
-        runtime.block_on(serve(uuid::Uuid::parse_str(&mode).ok()?, pid))
-    };
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    result.ok()
 }
 
 fn main() {
