@@ -24,6 +24,7 @@ const DEFAULT_FAN_CURVE = [
 
 let ctxRef = null;
 let heartbeatDisposable = null;
+let pollBusy = false;
 
 const state = {
   hwStatus: null,
@@ -265,12 +266,63 @@ export default {
         });
         publishGpuState();
 
-        // Keep L2 lease heartbeat alive well within the 5,000ms Watchdog window.
+        // Keep L2 lease heartbeat alive well within the 5,000ms Watchdog window,
+        // refresh live GPU telemetry, and dynamically converge curve-mode fan speed.
         heartbeatDisposable = ctx.scheduler.setInterval(() => {
-          if (!state.gpuLeaseId || !ctxRef) return;
-          void ctxRef.hardware.heartbeatLease(state.gpuLeaseId).catch((err) => {
-            ctx.log.warn('L2 hardware lease heartbeat failed', { error: String(err) });
-          });
+          if (pollBusy || !state.gpuLeaseId || !ctxRef) return;
+          pollBusy = true;
+          void (async () => {
+            try {
+              await ctxRef.hardware.heartbeatLease(state.gpuLeaseId);
+              const latestGpus = await ctxRef.hardware.listGpus();
+              const matched = Array.isArray(latestGpus)
+                ? latestGpus.find((g) => state.gpu && g.physicalId === state.gpu.physicalId) ||
+                  latestGpus[0]
+                : null;
+              let changed = false;
+              if (matched) {
+                if (typeof matched.temperatureC === 'number' && matched.temperatureC !== state.gpuTempC) {
+                  state.gpuTempC = matched.temperatureC;
+                  changed = true;
+                }
+                if (typeof matched.hotspotC === 'number' && matched.hotspotC !== state.gpuHotspotC) {
+                  state.gpuHotspotC = matched.hotspotC;
+                  changed = true;
+                }
+                if (typeof matched.powerWatts === 'number' && matched.powerWatts !== state.gpuLivePowerW) {
+                  state.gpuLivePowerW = matched.powerWatts;
+                  changed = true;
+                }
+                if (
+                  state.gpuFanMode !== 'curve' &&
+                  typeof matched.fanPercent === 'number' &&
+                  matched.fanPercent !== state.gpuFanPercent
+                ) {
+                  state.gpuFanPercent = matched.fanPercent;
+                  changed = true;
+                }
+              }
+              if (state.gpuFanMode === 'curve') {
+                const prevFan = state.gpuFanPercent;
+                await applyFanFromCurve();
+                if (state.gpuFanPercent !== prevFan) {
+                  changed = true;
+                }
+              }
+              if (changed) {
+                publishGpuState();
+              }
+            } catch (err) {
+              if (err && err.code === 'BUS_CONTENTION') {
+                state.contentionBanner = err.message || '硬件总线并发冲突，已安全退避。';
+              }
+              ctx.log.warn('L2 hardware lease heartbeat/telemetry poll failed', {
+                error: String(err),
+              });
+            } finally {
+              pollBusy = false;
+            }
+          })();
         }, 2000);
       }
     }
@@ -511,14 +563,13 @@ export default {
         },
         { type: 'section', blockId: 'sec-display', title: '显示参数' },
         {
-          type: 'slider',
+          type: 'brightness',
           blockId: 'display-brightness',
           title: '显示器亮度',
           value: state.brightness,
           min: state.brightnessMin,
           max: state.brightnessMax,
           step: 1,
-          unit: '%',
           action: 'setBrightness',
         },
         {

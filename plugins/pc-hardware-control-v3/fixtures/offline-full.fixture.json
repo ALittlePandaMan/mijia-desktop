@@ -81,7 +81,7 @@
       "kind": "renderDetail",
       "deviceId": "display-main",
       "expectMinBlocks": 5,
-      "expectBlockTypes": ["header", "section", "slider", "mode-card", "segmented"]
+      "expectBlockTypes": ["header", "section", "brightness", "mode-card", "segmented"]
     },
     {
       "kind": "cardAction",
