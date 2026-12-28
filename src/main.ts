@@ -43,7 +43,6 @@ import {nextClockHourExpiry,shiftUsageAnchor,type SceneUsageDetailReport,type Us
 import {SceneUsageDetailView,type SceneUsageDetailProps} from './ui/scene-usage-detail';
 import {deviceSurfaces} from './ui/device-surfaces';
 import {destroyComponents,retainComponents} from './ui-kit/component-tree';
-import {pluginDigest} from './plugin-extensions';
 import type {CameraPlayer} from './camera-page';
 import {cameraPageEligible} from './camera-eligibility';
 import {loginPage} from './ui/login-page';
@@ -81,10 +80,8 @@ import { icon, officialIcon } from './icons';
 import { orderedRooms, projectDeviceOrder, visibleHomeDevices } from './home-order';
 import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, moveDeviceIds, PreferenceOperations, type PreferenceChange } from './local-preferences';
 import {createSettingsViewState,captureSettingsView,restoreSettingsView} from './ui/settings-view-state';
-import {isPeripheralCardId,PluginsController} from './plugins';
 import {isPluginV3CardId,parsePluginCardId} from './plugin-card-snapshot';
 import {PluginV3CardsStore} from './plugin-v3';
-import {peripheralRoomCards,peripheralModel,peripheralStage} from './ui/peripheral-room';
 import {
   createPluginV3DetailStage,
   renderPluginV3Card,
@@ -467,11 +464,12 @@ export class App {
     this.cameraPlayer?.setWidgetFullscreen();
     void setNativeFullscreen(false).catch(()=>{});
   }
-  private async openDesktopWidget(homeId:string,did:string,fullscreen=false,pluginId?:string,paused=false,sharedNotice=false):Promise<void>{
+  private async openDesktopWidget(homeId:string,did:string,fullscreen=false,_pluginId?:string,paused=false,sharedNotice=false):Promise<void>{
     const session=this.session;
     if(!session?.loggedIn||this.disposed||this.logoutBusy)return;
-    const peripheral=isPeripheralCardId(did);
+    if(did.startsWith('@peripheral:'))return;
     const pluginV3Card=isPluginV3CardId(did);
+    if(did.startsWith('@plugin:')&&!pluginV3Card)return;
     if(pluginV3Card){
       const parsed=parsePluginCardId(did);
       if(!parsed)return;
@@ -481,13 +479,10 @@ export class App {
       const room=this.peripheralRoomFor(parsed.pluginId);
       this.deviceRoomOpen=room===deviceTabId;
       if(!this.deviceRoomOpen)this.roomId=room;
-      this.pluginDeviceId=undefined;
       this.pluginV3CardId=did;
       this.render();
       return;
     }
-    if(peripheral!==!!pluginId||did.startsWith('@peripheral:')&&!peripheral)return;
-    if(peripheral)homeId=this.selectedHomeId??'';
     const device=this.currentDevice(),context=this.context;
     if(device&&monitorEligible(device)&&this.snapshot?.homeId===homeId&&sameContext(context,{homeId,generation:this.snapshot.generation,did})){
       if(fullscreen)this.enterWidgetCameraFullscreen();
@@ -504,22 +499,6 @@ export class App {
     const current=()=>this.widgetOpening===request&&this.session===session&&!this.disposed&&!this.logoutBusy;
     try{
       this.cancelStartupMonitor();this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
-      if(peripheral&&pluginId){
-        if(this.monitorWall?.active)this.exitMonitor(false);
-        this.cameraGallery?.dispose();this.cameraGallery=undefined;
-        const enabled=()=>this.plugins.enabledPlugins.some(plugin=>plugin.manifest.id===pluginId);
-        if(!enabled()){this.render();return;}
-        this.openDevices(pluginId);
-        const room=this.roomId,tab=this.deviceRoomOpen;
-        const endpoint=()=>this.plugins.endpoints.find(item=>item.cardId===did&&item.pluginId===pluginId);
-        if(!endpoint())await this.plugins.scan();
-        if(!current()||!enabled()||this.settingsOpen||this.accountOpen||this.context||this.pluginDeviceId||
-           (this.selectedHomeId??'')!==homeId||this.roomId!==room||tab!==this.deviceRoomOpen||
-           this.monitorWall?.active||this.cameraGallery||this.arrangement)return;
-        const matched=endpoint();
-        if(matched&&this.peripheralPluginsInRoom().has(pluginId)){this.pluginDeviceId=matched.id;this.render();}
-        return;
-      }
       if(this.snapshot?.homeId!==homeId){
         if(!this.homes.some(h=>h.id===homeId))await this.loadHomes();
         if(!current()||!this.homes.some(h=>h.id===homeId))return;
@@ -850,7 +829,7 @@ export class App {
     };
     if(this.disposed||this.starting||this.logoutBusy||this.startupMonitorTicket!==null||
       this.monitorRunning||this.monitorWall?.active||this.detachedMonitorBusy||this.detachedMonitor||
-      this.cameraGallery||this.context||this.pluginDeviceId||this.usageDetail||this.widgetOpening||this.openingDevice||
+      this.cameraGallery||this.context||this.pluginV3CardId||this.usageDetail||this.widgetOpening||this.openingDevice||
       this.accountOpen||this.deviceRoomOpen||this.deviceMenu||this.homeMenuOpen||hasOpenDropdown()||
       this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.scenePicker?.open||
       this.feedback||this.root.querySelector('.room-tabs[data-tab-gesture]')||
@@ -875,14 +854,12 @@ export class App {
   private settingsView=createSettingsViewState();
   private renderingSettings?:Promise<void>;
   private failedSettingsView?:typeof this.settingsView;
-  private readonly plugins=new PluginsController(()=>this.pluginStateChanged());
   private readonly pluginV3Cards=new PluginV3CardsStore();
   private readonly pluginRooms=new Map<string,string>();
   private readonly peripheralOrders=new Map<string,string[]>();
   private deviceRoomOpen=false;
   private readonly roomTabOrder=new RoomTabOrder();
   private pendingRoomTabRender?:HTMLElement;
-  private pluginDeviceId?:string;
   private pluginV3CardId?:string;
   private pluginV3Detail?:PluginV3DetailStageHandle;
   private usageDetail?:{kind:UsageKind;period:UsageDetailPeriod;anchorDate?:string;loading:boolean;report?:SceneUsageDetailReport;error?:AppError;epoch:number};
@@ -968,12 +945,11 @@ export class App {
     const sessionRead=this.transport.session().then(session=>({session}),error=>({error}));
     const applicationRead=isTauri()?this.application.load():undefined;
     if(isTauri()){
-      void this.plugins.loadInstalled();
       this.pluginV3Cards.subscribe(()=>this.pluginStateChanged());
       void this.pluginV3Cards.start().catch(()=>{});
     }
     window.addEventListener('pagehide',()=>{
-      this.disposed=true;this.activeRoomTransition?.cancel();this.activeRoomTransition=undefined;this.pendingRoomTransition=undefined;this.pendingRoomSwitch=false;disposeRoomTransition();this.feedbackGuide?.dispose();this.feedback?.close();this.plugins.setView();this.pluginV3Detail?.dispose();this.pluginV3Detail=undefined;this.pluginV3Cards.dispose();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
+      this.disposed=true;this.activeRoomTransition?.cancel();this.activeRoomTransition=undefined;this.pendingRoomTransition=undefined;this.pendingRoomSwitch=false;disposeRoomTransition();this.feedbackGuide?.dispose();this.feedback?.close();this.pluginV3Detail?.dispose();this.pluginV3Detail=undefined;this.pluginV3Cards.dispose();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
       this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
@@ -1033,7 +1009,7 @@ export class App {
       if(event.key==='Tab'&&(this.fryerView.picker||this.fryerView.confirmation))return;
       if(event.key==='Tab'&&(this.dispenserView.picker||this.dispenserView.discard||this._dispenserSterilization?.confirming||this._dispenserSelfCheck?.confirming||this.dispenserReminderView.picker||this.dispenserReminderView.confirmation))return;
       if(event.key==='Tab'&&(this.washerReservationOpen||this.washerRuntimeConfirmation||this.airerView.picker))return;
-      if(event.key==='Tab'&&(this.context||this.pluginDeviceId||this.usageDetail)&&!this.accountOpen&&!this.settingsOpen){
+      if(event.key==='Tab'&&(this.context||this.pluginV3CardId||this.usageDetail)&&!this.accountOpen&&!this.settingsOpen){
         if(this.root.querySelector('.camera-calendar-overlay'))return;
         const page=this.root.querySelector('.device-page'),scope=page?.classList.contains('page-washer')?(page.querySelector('.washer-choice-dialog,.washer-order-dialog')??page):page,items=scope?[...scope.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(node=>node.getClientRects().length):[];
         if(items.length&&(!items.includes(document.activeElement as HTMLElement)||(event.shiftKey?document.activeElement===items[0]:document.activeElement===items.at(-1)))){event.preventDefault();(event.shiftKey?items.at(-1)!:items[0]).focus();}
@@ -1054,7 +1030,6 @@ export class App {
         else if(this.settingsOpen){this.settingsOpen=false;this.render();}
         else if(this.usageDetail)this.closeUsageDetail();
         else if(this.pluginV3CardId)this.closePluginV3Detail();
-        else if(this.pluginDeviceId)this.closePeripheral();
         else if(this.fryerView.picker){this.fryerView.picker=undefined;this.render(true);}
         else if(this.fryerView.confirmation){this.fryerView.confirmation=undefined;this.render(true);}
         else if(this.fryerView.draft){this.fryerView.draft=undefined;this.render(true);}
@@ -1115,7 +1090,7 @@ export class App {
     if(this.monitorWall?.active)this.exitMonitor(false);
     this.cameraGallery?.dispose();this.cameraGallery=undefined;
     this.closeDeviceMenu();this.clearPanel();this.settingsOpen=false;this.accountOpen=false;
-    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);
     if('settings' in action&&this.session?.loggedIn){
       this.settingsView=createSettingsViewState('notifications');this.settingsOpen=true;
@@ -1212,19 +1187,12 @@ export class App {
   }
 
   private syncPluginView(){
-    const enabled=this.plugins.enabledPlugins.filter(plugin=>plugin.manifest.devices.length);
-    if(this.deviceRoomOpen&&!this.peripheralPluginsInRoom(deviceTabId).size){this.deviceRoomOpen=false;this.pluginDeviceId=undefined;}
-    const inRoom=this.peripheralPluginsInRoom();
-    if(this.settingsOpen&&this.settingsView.category==='plugins')this.plugins.setView('settings');
-    else if(!this.starting&&!this.settingsOpen&&!this.accountOpen&&!this.monitorRunning&&!this.cameraGallery&&inRoom.size)
-      this.plugins.setView('room');
-    else if(!this.starting&&enabled.length)this.plugins.setView('workspace');
-    else this.plugins.setView();
-    if(this.pluginDeviceId&&this.plugins.scanned&&!this.plugins.endpoints.some(endpoint=>endpoint.id===this.pluginDeviceId&&inRoom.has(endpoint.pluginId))){
-      this.pluginDeviceId=undefined;
-      queueMicrotask(()=>this.root.querySelector<HTMLElement>('.room-tab.active')?.focus({preventScroll:true}));
+    if(this.deviceRoomOpen&&!this.peripheralPluginsInRoom(deviceTabId).size){this.deviceRoomOpen=false;}
+    if(this.pluginV3CardId&&!this.pluginV3Cards.get(this.pluginV3CardId)){
+      this.pluginV3CardId=undefined;
+      this.pluginV3Detail?.dispose();
+      this.pluginV3Detail=undefined;
     }
-    this.plugins.setDetail(this.settingsOpen||this.accountOpen?undefined:this.pluginDeviceId);
   }
 
   private peripheralRoomFor(id:string):string{
@@ -1240,7 +1208,7 @@ export class App {
   }
 
   private peripheralPluginsInRoom(roomId=this.deviceRoomOpen?deviceTabId:this.roomId):Set<string>{
-    const ids=new Set(this.plugins.enabledPlugins.filter(plugin=>plugin.manifest.devices.length).map(plugin=>plugin.manifest.id).filter(id=>this.peripheralRoomFor(id)===roomId));
+    const ids=new Set<string>();
     for(const card of this.pluginV3Cards.cards()){
       if(this.peripheralRoomFor(card.pluginId)===roomId)ids.add(card.pluginId);
     }
@@ -1273,7 +1241,7 @@ export class App {
     if(pluginId?!visible.has(pluginId):!visible.size)return;
     if(this.arrangement)this.finishArrangement(false);
     this.clearPanel();this.homeMenuOpen=false;this.accountMenuOpen=false;this.deviceMenu=undefined;
-    this.settingsOpen=false;this.deviceRoomOpen=room===deviceTabId;this.pluginDeviceId=undefined;
+    this.settingsOpen=false;this.deviceRoomOpen=room===deviceTabId;this.pluginV3CardId=undefined;
     if(!this.deviceRoomOpen)this.roomId=room;
     this.render();
     this.root.querySelector<HTMLElement>('.room-tab.active')?.focus();
@@ -1282,24 +1250,7 @@ export class App {
   private renderPeripheralCards(ids:ReadonlySet<string>,existing?:ReadonlyMap<string,HTMLElement>){
     const order=this.readPeripheralOrder(this.peripheralOrderKey());
     const ranks=new Map(order.map((id,index)=>[id,index]));
-    const cards=peripheralRoomCards(this.plugins,ids,endpoint=>{
-      const id=endpoint.cardId??endpoint.id;
-      if(this.arrangement){
-        this.toggleArrangementCard(id);
-        return;
-      }
-      const card=this.root.querySelector<HTMLElement>(`.peripheral-card[data-layout-id="${CSS.escape(id)}"]`);
-      if(card)this.cardPress.activate(card,id,()=>{
-        if(!card.isConnected||this.arrangement||this.context||this.settingsOpen||this.accountOpen)return;
-        this.pluginDeviceId=endpoint.id;this.render();
-      });
-    },(card,endpoint)=>{
-      const id=endpoint.cardId??endpoint.id;
-      card.dataset.layoutId=id;
-      const indicator=element('span','device-select-indicator',officialIcon('home:selected'));
-      indicator.setAttribute('aria-hidden','true');card.append(indicator);
-      this.bindWorkspaceCard(card,id,()=>card.click(),true);
-    },existing);
+    const cards:HTMLElement[]=[];
     for(const snap of this.pluginV3Cards.cards()){
       if(!ids.has(snap.pluginId))continue;
       const cardSizeValue=this.deviceRoomOpen?'medium':this.visibleCardSize(snap.cardId);
@@ -1317,7 +1268,6 @@ export class App {
         const live=this.root.querySelector<HTMLElement>(`.peripheral-card[data-layout-id="${CSS.escape(opened.cardId)}"]`);
         if(live)this.cardPress.activate(live,opened.cardId,()=>{
           if(!live.isConnected||this.arrangement||this.context||this.settingsOpen||this.accountOpen)return;
-          this.pluginDeviceId=undefined;
           this.pluginV3CardId=opened.cardId;
           this.render();
         });
@@ -1351,7 +1301,7 @@ export class App {
     if(!order){
       try{
         const stored:unknown=JSON.parse(localStorage.getItem(key)??'[]');
-        order=Array.isArray(stored)?[...new Set(stored.filter((item):item is string=>typeof item==='string'&&(isPeripheralCardId(item)||isPluginV3CardId(item))))]:[];
+        order=Array.isArray(stored)?[...new Set(stored.filter((item):item is string=>typeof item==='string'&&isPluginV3CardId(item)))]:[];
       }catch{order=[];}
       this.peripheralOrders.set(key,order);
     }
@@ -1375,7 +1325,7 @@ export class App {
     const home=this.root.querySelector<HTMLElement>('.home-screen');
     if(this.homeContentLoading||home?.querySelector('.room-tabs[data-tab-gesture]'))return;
     this.peripheralChangesPending=false;
-    const hadDetail=!!this.pluginDeviceId||!!this.pluginV3CardId;
+    const hadDetail=!!this.pluginV3CardId;
     this.syncPluginView();
     if(this.pluginV3CardId){
       // Detail stage listens directly to `pluginV3Cards` for in-place block diffing;
@@ -1397,8 +1347,6 @@ export class App {
     const currentOrder=grid?this.gridCardIds(grid):[];
     if(cards.length===existing.size&&cards.every(card=>existing.get(deviceGridCardId(card))===card)
       &&order.length===currentOrder.length&&order.every((id,index)=>id===currentOrder[index])){
-      // The first scan can finish without finding a device.
-      if(this.deviceRoomOpen&&this.plugins.scanned)content.querySelector(':scope > .device-loading')?.remove();
       return;
     }
     const focused=document.activeElement instanceof HTMLElement&&document.activeElement.closest('.peripheral-card')
@@ -1419,16 +1367,9 @@ export class App {
   }
 
   private leaveDevices(){
-    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);
     this.render();
-  }
-
-  private closePeripheral(){
-    const id=this.pluginDeviceId;
-    this.pluginDeviceId=undefined;
-    this.render();
-    this.root.querySelector<HTMLElement>('[data-focus-key="peripheral-card-'+CSS.escape(id??'')+'"]')?.focus({preventScroll:true});
   }
 
   private closePluginV3Detail(){
@@ -1506,7 +1447,7 @@ export class App {
     }
     if(this.monitorWall?.active)this.monitorWall?.close();
     const gesturingTabs=this.root.querySelector<HTMLElement>('.room-tabs[data-tab-gesture]');
-    if(gesturingTabs&&this.renderedHomeId===this.selectedHomeId&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId&&!this.pluginV3CardId){
+    if(gesturingTabs&&this.renderedHomeId===this.selectedHomeId&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginV3CardId){
       this.pendingRoomTabRender=gesturingTabs;return;
     }
     this.pendingRoomTabRender=undefined;
@@ -1515,16 +1456,10 @@ export class App {
     // Keep the native pointer owner mounted while reads or metadata resolve.
     // A close, account/home change or action dialog must still replace it.
     const previousStage=this.root.querySelector<HTMLElement>('.app-shell > .device-stage');
-    const peripheral=this.pluginDeviceId&&!this.settingsOpen&&!this.accountOpen?
-      this.plugins.endpoints.find(endpoint=>endpoint.id===this.pluginDeviceId):undefined;
-    const owner=peripheral&&this.plugins.enabledPlugins.find(plugin=>plugin.manifest.id===peripheral.pluginId);
-    const peripheralView=owner&&peripheral?peripheralModel(owner,peripheral):undefined;
     const identity=[this.session?.region,this.session?.userId,this.selectedHomeId];
     const deviceScope=this.settingsOpen||this.accountOpen||this.starting?undefined:
-      owner&&peripheral&&peripheralView?JSON.stringify([...identity,owner.manifest.id,pluginDigest(owner),peripheral.id]):
       this.session?.loggedIn&&this.context?JSON.stringify([...identity,this.context.homeId,this.context.generation,this.context.did]):undefined;
     const keepDevice=!!deviceScope&&this.renderedComponentScope===deviceScope;
-    const keepPeripheral=keepDevice&&!!peripheralView;
     if(keepDevice&&previousStage?.querySelector('.device-page [data-interacting="true"]'))return;
     if(this.scenePicker?.open){this.deferredRender=true;return;}
     const arranging=this.arrangement;
@@ -1551,7 +1486,7 @@ export class App {
     const historyKey = scaleView!=='overview'?`scale/${scaleView}`:
       this.currentDevice()?.model===dispenserModel?`dispenser/${this.dispenserView.page}/${this.dispenserView.modeId??""}/${this.dispenserView.page==='reminders'?this.dispenserReminderView.page:""}`:this.currentDevice()?.model===airerModel?`airer/${this.airerView.page}`:washerPageEligible(this.currentDevice(),this.panel)?`washer/${this.washerView}/${this.washerDraft?.program??''}`:'';
     const scrollTop=restoredScaleReturn?.scrollTop??
-      (keepPeripheral||keepFocus&&this.renderedHistoryKey===historyKey?previousScroll?.scrollTop??0:0);
+      (keepFocus&&this.renderedHistoryKey===historyKey?previousScroll?.scrollTop??0:0);
     const sameHome=this.renderedHomeId===this.selectedHomeId;
     const activeRoomTab=this.currentRoomTabId();
     const sameRoom=sameHome&&this.renderedRoomId===activeRoomTab;
@@ -1592,7 +1527,7 @@ export class App {
       !this.accountOpen&&
       !devicesOpen&&
       !this.context&&
-      !peripheralView&&
+      !this.pluginV3CardId&&
       !this.deviceMenu&&
       !this.accountMenuOpen&&
       !this.homeMenuOpen&&
@@ -1619,13 +1554,11 @@ export class App {
     if (this.starting) { updateComponents(); this.root.append(deviceLoading('米家',true)); return; }
     if (!this.session?.loggedIn&&!devicesOpen) {updateComponents();this.root.append(this.settingsOpen?this.renderWorkspace():this.renderLogin());if(this.settingsOpen)restoreSettingsView(this.root,this.settingsView); return; }
     const v3DetailStage=this.ensurePluginV3DetailStage();
-    const showDevice=!!this.context||!!peripheralView||!!this.usageDetail||!!v3DetailStage;
+    const showDevice=!!this.context||!!this.usageDetail||!!v3DetailStage;
     const shell = element('div', `app-shell${showDevice ? ' has-device-page' : ''}`, this.renderWorkspace());
     const nextStage=v3DetailStage
-      ??(owner&&peripheral&&peripheralView
-        ?peripheralStage(owner,peripheral,peripheralView,this.plugins,()=>this.closePeripheral(),()=>this.render())
-        :this.context?createDeviceStage()
-        :this.usageDetail?this.ensureUsageDetailStage():undefined);
+      ??(this.context?createDeviceStage()
+      :this.usageDetail?this.ensureUsageDetailStage():undefined);
     updateComponents(nextStage);
     if(nextStage)shell.append(nextStage);
     this.root.append(shell);
@@ -1637,20 +1570,17 @@ export class App {
     }
     const stage=this.root.querySelector<HTMLElement>('.app-shell > .device-stage');
     if(stage&&stage!==previousStage&&stage.dataset.usageDetail!=='true'){
-      const endpoint=stage.dataset.peripheralEndpoint;
       const v3DetailId=stage.dataset.pluginV3Detail;
       dismissOnBackdrop(stage,()=>{
         if(v3DetailId!==undefined){
           if(this.pluginV3CardId===v3DetailId)this.closePluginV3Detail();
-        }else if(endpoint!==undefined){
-          if(this.pluginDeviceId===endpoint)this.closePeripheral();
         }else if(this.context&&!this.controlBusy)this.closePanel();
       });
     }
     const scroll = this.root.querySelector('.device-page-scroll'); if (scroll) scroll.scrollTop = scrollTop;
     const homeScrollView=this.root.querySelector<HTMLElement>('.home-screen');if(homeScrollView)homeScrollView.scrollTop=homeScroll;
     const roomStrip=this.root.querySelector<HTMLElement>('.room-tabs');if(roomStrip)roomStrip.scrollLeft=roomsScroll;
-    const showOverlay=!!this.context||!!this.pluginDeviceId||!!this.pluginV3CardId||!!this.usageDetail||this.settingsOpen||this.accountOpen;
+    const showOverlay=!!this.context||!!this.pluginV3CardId||!!this.usageDetail||this.settingsOpen||this.accountOpen;
     syncRoomIndicator(roomStrip,roomTransition?.indicatorFrom,roomSwitched&&!showOverlay);
     let playedRoomSlide=false;
     if(roomTransition&&homeScrollView&&!showOverlay){
@@ -1674,7 +1604,7 @@ export class App {
     if(keepFocus&&focusKey){const control=[...this.root.querySelectorAll<HTMLElement>('[data-control]')].filter(node=>node.dataset.control===focusKey.kind&&node.dataset.siid===focusKey.siid&&node.dataset.piid===focusKey.piid)[focusKey.index];const target=focusKey.child<0?control:control?.querySelectorAll<HTMLElement>('button,input,select,[tabindex]')[focusKey.child];if(target&&!target.matches(':disabled'))target.focus({preventScroll:true});}
     if(devicePage&&!devicePage.contains(document.activeElement))devicePage.focus({preventScroll:true});
     if(this.settingsOpen&&!this.context&&!this.accountOpen)restoreSettingsView(this.root,this.settingsView);
-    const navigationKey=JSON.stringify([this.session?.loggedIn,this.selectedHomeId,this.roomId,this.deviceRoomOpen,this.pluginDeviceId,this.usageDetail?.kind,this.settingsOpen,this.context?.did,historyKey,devicePage?.className.replace(/\bmotion-\S+/g,'').trim()]);
+    const navigationKey=JSON.stringify([this.session?.loggedIn,this.selectedHomeId,this.roomId,this.deviceRoomOpen,this.pluginV3CardId,this.usageDetail?.kind,this.settingsOpen,this.context?.did,historyKey,devicePage?.className.replace(/\bmotion-\S+/g,'').trim()]);
     if(navigationKey!==this.navigationKey){
       void this.refreshVisibleState();
       if(this.motionFromInteraction&&!playedRoomSlide&&!devicePage?.querySelector('video,[data-plugin-custom-detail]')){
@@ -2090,13 +2020,11 @@ export class App {
       this.cameraGallery?.setPaused(paused);
       this.scenes.setResourcePaused(paused);this._fryer?.setResourcePaused(paused);
       if(paused){
-        this.plugins.setPaused(true);
         this.cameraPlayer?.backgroundPause();
         clearTimeout(this.homeRefreshTimer);clearTimeout(this.panelRefreshTimer);clearTimeout(this.stateTimer);
         this.homeRefreshTimer=this.panelRefreshTimer=this.stateTimer=undefined;
       }else{
         this.syncPluginView();
-        this.plugins.setPaused(false);
         if(isTauri())void this.pluginV3Cards.sync().catch(()=>{});
         this.cameraPlayer?.backgroundResume();
         if(this.profileRefreshPending)this.updateAccountProfile();
@@ -2194,7 +2122,7 @@ export class App {
     const home=this.root.querySelector<HTMLElement>('.app-shell > .home-screen');
     const sameHome=home&&!home.inert&&home.dataset.mountScope===this.homeMountScope()&&!this.starting&&
       !this.root.querySelector('.app-shell > .device-stage,.account-dialog')&&
-      !this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId&&!this.monitorRunning&&!this.cameraGallery;
+      !this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginV3CardId&&!this.monitorRunning&&!this.cameraGallery;
     if(sameHome&&this.snapshot&&this.preferences.view){
       if(this.homeContentLoading||this.arrangement||this.drag.tracking||this.sceneDrag.tracking||this.editing(true)||
         home.querySelector('.room-tabs[data-tab-gesture]'))return;
@@ -2350,7 +2278,7 @@ export class App {
     const snapshot=this.snapshot;
     if(!snapshot||previous.homeId!==snapshot.homeId||previous.generation!==snapshot.generation)return true;
     if(this.deviceRoomOpen)return true;
-    if(this.workPaused||this.context||this.pluginDeviceId||this.pluginV3CardId||this.editing(true))return false;
+    if(this.workPaused||this.context||this.pluginV3CardId||this.editing(true))return false;
     this.refreshGalleryDirectory();
     if(this.cameraGallery||this.monitorWall?.active){this.render();return true;}
     const home=this.root.querySelector<HTMLElement>('.home-screen');
@@ -2363,7 +2291,7 @@ export class App {
     let grid=content.querySelector<HTMLElement>(':scope > .device-grid');
     const empty=content.querySelector('.home-devices-empty');
     const devices=this.filteredDevices(),cameraCount=this.homeMonitorCount();
-    const peripheralIds=grid?this.gridCardIds(grid).filter(id=>isPeripheralCardId(id)||isPluginV3CardId(id)):[];
+    const peripheralIds=grid?this.gridCardIds(grid).filter(isPluginV3CardId):[];
     if(!devices.length&&cameraCount===undefined&&!peripheralIds.length){
       if(grid){
         const hadFocus=grid.contains(document.activeElement);
@@ -2440,7 +2368,7 @@ export class App {
     this.closeDeviceMenu();
     this.roomTabOrder.setHidden(key,id,hidden);
     if(hidden&&(this.deviceRoomOpen?id===deviceTabId:id===this.roomId)){
-      this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+      this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);this.roomId='*';
     }
     this.render();
@@ -2455,7 +2383,7 @@ export class App {
     this.closeDeviceMenu();
     const fromId=this.currentRoomTabId();
     if(fromId===id)return;
-    if(this.session?.loggedIn&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginDeviceId&&!this.usageDetail){
+    if(this.session?.loggedIn&&!this.settingsOpen&&!this.accountOpen&&!this.context&&!this.pluginV3CardId&&!this.usageDetail){
       this.activeRoomTransition?.cancel();
       this.activeRoomTransition=undefined;
       const home=this.root.querySelector<HTMLElement>('.home-screen');
@@ -2468,7 +2396,7 @@ export class App {
       this.pendingRoomSwitch=false;
       return;
     }
-    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);
     this.roomId=id;this.render();
     if(id===sceneTabId){void this.scenes.load();void this.refreshVisibleState();}
@@ -2476,7 +2404,7 @@ export class App {
 
   private bindRoomSwipe(main:HTMLElement,rooms:HTMLElement):void{
     const idle=()=>this.session?.loggedIn&&!this.disposed&&!this.logoutBusy&&!this.workPaused&&
-      !this.context&&!this.pluginDeviceId&&!this.openingDevice&&!this.settingsOpen&&!this.cameraGallery&&
+      !this.context&&!this.pluginV3CardId&&!this.openingDevice&&!this.settingsOpen&&!this.cameraGallery&&
       !this.accountOpen&&!this.accountMenuOpen&&!this.homeMenuOpen&&!this.deviceMenu&&!this.feedback&&
       !this.monitorRunning&&!this.arrangement&&!this.drag.active&&!this.sceneDrag.active&&
       !rooms.hasAttribute('data-tab-gesture')&&!hasOpenDropdown()&&!document.fullscreenElement&&
@@ -2578,7 +2506,7 @@ export class App {
       const loading=this.homesLoading||this.homeContentLoading||this.homeBusy&&!this.snapshot||this.preferencesLoading;
       const homeAvailable=!!this.session?.loggedIn&&(loading||this.homes.length>0||!!this.homeError);
       const error=this.preferencesError||this.preferences.error;
-      return settingsRenderer.settingsPage({plugins:this.plugins,pluginDeviceRooms:this.pluginDeviceRoomSettings(),application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,monitorOrder:this.settingsView.category==='monitor'?this.monitorSettingsSorting():undefined,preferences:this.preferences.view?{...this.preferences.view,monitor:{...this.preferences.view.monitor,enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading,pending:this.preferences.pendingCount>0,error,homeRetry:!this.snapshot&&!!this.homeError,
+      return settingsRenderer.settingsPage({pluginDeviceRooms:this.pluginDeviceRoomSettings(),onPluginsChanged:()=>{void this.pluginV3Cards.sync().catch(()=>{});},application:{card:(category,view)=>this.application.card(category,view,this.homes,this.selectedHomeId)},homeAvailable,changed:()=>this.render(),view:this.settingsView,homeName:this.currentHome()?.name??'',devices:this.snapshot?.devices??[],monitorCatalog:this.monitorCatalog,monitorOrder:this.settingsView.category==='monitor'?this.monitorSettingsSorting():undefined,preferences:this.preferences.view?{...this.preferences.view,monitor:{...this.preferences.view.monitor,enabled:this.monitorRunning||!!this.detachedMonitor,excludedDeviceIds:this.preferences.view.monitor?.excludedDeviceIds??[]}}:undefined,loading,pending:this.preferences.pendingCount>0,error,homeRetry:!this.snapshot&&!!this.homeError,
       hiddenRooms:this.settingsView.category==='hidden'?this.hiddenRooms(orderKey):undefined,restoreRoom:id=>this.setRoomHidden(orderKey,id,false),
       notificationHomeId:this.snapshot?.homeId===this.selectedHomeId?this.selectedHomeId:undefined,
       monitorWindow:this.application.data?{separate:this.application.data.desktopOptions.monitorSeparateWindow,
@@ -2597,7 +2525,7 @@ export class App {
     },{passive:true});
     main.dataset.homeCardsReady=String(!!this.homeCards);main.dataset.quickPending=String(this.homeCardOps.pendingCount+this.propertyOps.pendingCount);
     main.dataset.mountScope=this.homeMountScope();
-    main.inert=!!this.context||!!this.pluginDeviceId;
+    main.inert=!!this.context||!!this.pluginV3CardId;
     main.dataset.localPending=String(this.preferences.pendingCount);main.dataset.localPreferencesReady=String(!!this.preferences.view);
     const top = element('div', 'home-topbar');
     const account = button('', 'home-account', () => { this.accountMenuOpen = !this.accountMenuOpen; this.homeMenuOpen=false;this.deviceMenu=undefined;this.render();if(this.accountMenuOpen)this.root.querySelector<HTMLButtonElement>('.account-menu button')?.focus({preventScroll:true}); });
@@ -2641,7 +2569,6 @@ export class App {
       content.setAttribute('aria-label','设备列表');
       const cards=this.renderPeripheralCards(peripherals);
       if(cards.length)content.append(element('div','device-grid peripheral-grid',...cards));
-      else if(peripherals.size&&!this.plugins.scanned&&!this.plugins.error)content.append(deviceLoading('设备',true));
       main.append(content);return main;
     }
     content.setAttribute('aria-label',this.roomId==='@scenes'?'家庭场景':'设备列表');
@@ -2717,7 +2644,7 @@ export class App {
   private resetLocalView(preserveSettings=false):void{
     this.clearMonitorSettingsReorder();
     this.closeDeviceMenu();
-    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);
     this.cameraGallery?.dispose();this.cameraGallery=undefined;
     this.disposeCardPresentations();
@@ -3015,7 +2942,7 @@ export class App {
   }
   private beginArrangement(id:string,sceneId?:string,pointerDrag=false):boolean{
     const view=this.preferences.view,snapshot=this.snapshot;
-    if(view?.dragLocked||this.preferences.pendingCount||this.context||this.pluginDeviceId||this.settingsOpen||this.sceneDrag.active)return false;
+    if(view?.dragLocked||this.preferences.pendingCount||this.context||this.pluginV3CardId||this.settingsOpen||this.sceneDrag.active)return false;
     if(!this.arrangement){
       const grid=this.root.querySelector<HTMLElement>('.home-content > .device-grid');
       const visible=grid?this.gridCardIds(grid):[];
@@ -3028,8 +2955,7 @@ export class App {
         all=[...new Set([...this.readPeripheralOrder(localOrderKey),...visible])];
       }else{
         if(!view||!snapshot)return false;
-        const isAnyPlugin=(item:string)=>isPeripheralCardId(item)||isPluginV3CardId(item);
-        const peripherals=[...new Set([...visible.filter(isAnyPlugin),...(view.roomOrders[roomId]??[]).filter(isAnyPlugin)])];
+        const peripherals=[...new Set([...visible.filter(isPluginV3CardId),...(view.roomOrders[roomId]??[]).filter(isPluginV3CardId)])];
         const devices=localDevices(snapshot.devices,snapshot.order,this.homeRooms(),roomId,view,true);
         all=this.homeGridOrder(devices.map(device=>device.did),peripherals);
         sizes=Object.fromEntries([
@@ -3169,7 +3095,7 @@ export class App {
     if(!this.drag.settleLanding()||!this.sceneDrag.settleLanding())return;
     if(peripheral){
       const isV3=isPluginV3CardId(did);
-      if(this.arrangement||(!isPeripheralCardId(did)&&!isV3))return;
+      if(this.arrangement||!isV3)return;
       const canResizeV3=isV3&&!this.deviceRoomOpen&&!!this.preferences.view&&!!this.snapshot;
       const canPin=this.widgetSupport.supported&&!!this.snapshot;
       if(!canResizeV3&&!canPin)return;
@@ -3269,7 +3195,7 @@ export class App {
   }
   private appendDesktopPinAction(menu:HTMLElement,did:string){
     if(this.widgetSupport.supported&&this.snapshot){
-      const isPlugin=isPeripheralCardId(did)||isPluginV3CardId(did);
+      const isPlugin=isPluginV3CardId(did);
       const pinned=this.widgetSupport.pins.find(p=>p.did===did&&(isPlugin||p.homeId===this.snapshot?.homeId));
       const pin=button(pinned?'取消固定到桌面':'固定到桌面','account-menu-item',()=>{
         const snapshot=this.snapshot;this.closeDeviceMenu();if(!snapshot)return;
@@ -3686,7 +3612,7 @@ export class App {
 
   private async openPanel(device: Device,prepareHandoff?:()=>CameraCardHandoff|undefined,paused=false): Promise<void> {
     if (!this.snapshot) return;
-    this.deviceRoomOpen=false;this.pluginDeviceId=undefined;
+    this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
     this.disposeUsageDetail(true);
     this.clearPanel();
     this.prepareOpeningCameraHandoff=prepareHandoff;

@@ -14,7 +14,6 @@ import './settings-page.css';
 import {notificationSettings} from './notification-settings';
 import {networkSettings} from './network-settings';
 import {pluginsSettings,type PluginDeviceRooms} from './plugins-settings';
-import type {PluginsController} from '../plugins';
 import {monitorMembers,type MonitorCatalogController} from '../monitor-catalog';
 import {monitorPaneExcluded,monitorPanes,orderMonitorPanes} from '../monitor-panes';
 import {MonitorReorder} from './monitor-reorder';
@@ -23,8 +22,8 @@ import {bindSettingsView,captureSettingsView,restoreSettingsView,settingsCategor
 export {createSettingsViewState,captureSettingsView,restoreSettingsView,type SettingsCategory,type SettingsViewState,type SettingsPanelState} from './settings-view-state';
 
 interface SettingsProps{
- plugins?:PluginsController;
  pluginDeviceRooms?:PluginDeviceRooms;
+ onPluginsChanged?:()=>void;
  application?:{card:(category:'application'|'mcp'|'about',view:SettingsPanelState)=>HTMLElement};
  monitorCatalog?:MonitorCatalogController;
  monitorOrder?:{
@@ -87,9 +86,7 @@ export function settingsPage(props:SettingsProps):HTMLElement{
  if(category==='notifications'){section(category,'通知',notificationSettings(view,props.notificationHomeId,props.loading));return page;}
  if(category==='network'){section(category,'网络',networkSettings(view));return page;}
  if(category==='plugins'){
-  section('plugins','插件',props.plugins?pluginsSettings(props.plugins,props.pluginDeviceRooms):element('p','settings-empty','设置暂不可用'));
-  const title=content.querySelector<HTMLElement>('.settings-section-heading');
-  if(title&&props.plugins?.settingsPlugin)title.hidden=true;
+  section('plugins','插件',pluginsSettings({deviceRooms:props.pluginDeviceRooms,onChanged:props.onPluginsChanged}));
   return page;
  }
  if(category==='desktop'){

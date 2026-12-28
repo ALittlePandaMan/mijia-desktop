@@ -5,6 +5,14 @@ import type { PluginCardSnapshot } from '../plugin-card-snapshot';
 import { PluginV3CardsStore, pluginV3 } from '../plugin-v3';
 import { PluginBlockTreeController } from './plugin-blocks';
 import { createPluginV3DetailStage, renderPluginV3Card, updatePluginV3Card } from './plugin-v3-host';
+import { clearToast } from './toast';
+import {
+  LEGACY_PLUGIN_API_MESSAGE,
+  formatPluginActionError,
+  pluginsSettings,
+  type PluginSettingsApi,
+} from './plugins-settings';
+import type { PluginV3Summary } from '../plugin-v3';
 
 class MiniNode extends EventTarget {
   readonly tagName: string;
@@ -71,6 +79,14 @@ class MiniNode extends EventTarget {
 
   get valueAsNumber(): number {
     return Number(this.value);
+  }
+
+  get ownerDocument(): Document {
+    return globalThis.document;
+  }
+
+  getClientRects(): unknown[] {
+    return this.hidden ? [] : [{}];
   }
 
   get firstChild(): MiniNode | null {
@@ -235,6 +251,16 @@ class MiniNode extends EventTarget {
     if (!this.disabled) this.dispatchEvent(new Event('click'));
   }
 
+  focus(): void {}
+
+  showModal(): void {
+    this.setAttribute('open', '');
+  }
+
+  close(): void {
+    this.removeAttribute('open');
+  }
+
   getContext(): Record<string, unknown> {
     return {
       fillStyle: '',
@@ -247,6 +273,9 @@ class MiniNode extends EventTarget {
     const tail = parts[parts.length - 1];
     if (tail === '[title]') return this.attributes.has('title');
     if (tail === '[role="dialog"]') return this.attributes.get('role') === 'dialog';
+    if (tail === '[role="alert"]') return this.attributes.get('role') === 'alert';
+    const focusMatch = tail.match(/^\[data-focus-key="([^"]+)"\]$/);
+    if (focusMatch) return this.dataset.focusKey === focusMatch[1];
     const blockMatch = tail.match(/^\[data-block-id="([^"]+)"\]$/);
     if (blockMatch) return this.dataset.blockId === blockMatch[1];
     if (tail.startsWith('.')) {
@@ -286,6 +315,25 @@ class MiniNode extends EventTarget {
   querySelector(selector: string): MiniNode | null {
     return this.querySelectorAll(selector)[0] ?? null;
   }
+}
+
+class MiniDialogNode extends MiniNode {
+  open = false;
+
+  override showModal(): void {
+    this.open = true;
+    super.showModal();
+  }
+
+  override close(): void {
+    this.open = false;
+    super.close();
+  }
+}
+
+class MiniMutationObserver {
+  observe(): void {}
+  disconnect(): void {}
 }
 
 function all23Blocks(): BlockNode[] {
@@ -438,11 +486,19 @@ function all23Blocks(): BlockNode[] {
 
 beforeEach(() => {
   const body = new MiniNode('body');
+  const docTarget = new EventTarget();
   const doc = {
     body,
     documentElement: new MiniNode('html'),
     activeElement: null,
-    createElement: (tag: string) => new MiniNode(tag),
+    fullscreenElement: null,
+    addEventListener: docTarget.addEventListener.bind(docTarget),
+    removeEventListener: docTarget.removeEventListener.bind(docTarget),
+    dispatchEvent: docTarget.dispatchEvent.bind(docTarget),
+    querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    querySelector: (sel: string) => body.querySelector(sel),
+    createElement: (tag: string) =>
+      tag.toLowerCase() === 'dialog' ? new MiniDialogNode(tag) : new MiniNode(tag),
     createElementNS: (_ns: string, tag: string) => new MiniNode(tag),
     createTextNode: (text: string) => {
       const n = new MiniNode('#text');
@@ -454,10 +510,12 @@ beforeEach(() => {
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', win);
   vi.stubGlobal('HTMLElement', MiniNode);
+  vi.stubGlobal('HTMLDialogElement', MiniDialogNode);
   vi.stubGlobal('HTMLButtonElement', MiniNode);
   vi.stubGlobal('HTMLInputElement', MiniNode);
   vi.stubGlobal('HTMLCanvasElement', MiniNode);
   vi.stubGlobal('Node', MiniNode);
+  vi.stubGlobal('MutationObserver', MiniMutationObserver);
   vi.stubGlobal('cancelAnimationFrame', () => {});
   vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
     cb();
@@ -465,7 +523,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  clearToast(document.body);
+  vi.unstubAllGlobals();
+});
 
 describe('PluginBlockTreeController', () => {
   it('renders all 23 BlockNode types via ui-kit without explanatory hover tooltips', () => {
@@ -957,5 +1018,135 @@ describe('PluginBlockTreeController', () => {
 
     handle.dispose();
     spy.mockRestore();
+  });
+
+  it('pure v3 pluginsSettings renders statuses, room placement, pluginLegacyApi guidance, and confirmed uninstall', async () => {
+    const makeSummary = (overrides: Partial<PluginV3Summary> = {}): PluginV3Summary => ({
+      id: 'flydigi.bs2-pro',
+      source: { kind: 'linked', path: '/mock/flydigi' },
+      enabled: true,
+      reloadEpoch: 1,
+      manifest: {
+        apiVersion: 3,
+        id: 'flydigi.bs2-pro',
+        name: '飞智 BS2 Pro',
+        version: '0.2.0',
+        description: '笔记本散热底座控制',
+      },
+      status: { state: 'running' },
+      ...overrides,
+    });
+
+    let items: PluginV3Summary[] = [
+      makeSummary(),
+      makeSummary({
+        id: 'faulted.demo',
+        source: { kind: 'installed' },
+        enabled: true,
+        manifest: { name: '异常插件', version: '0.1.0' },
+        status: { state: 'faulted', code: 'OOM', reason: '内存超过上限', atMs: 1234 },
+      }),
+      makeSummary({
+        id: 'mac.unsupported',
+        source: { kind: 'installed' },
+        enabled: false,
+        manifest: { name: '不兼容插件', version: '0.1.0' },
+        status: { state: 'incompatiblePlatform', reason: '当前系统不支持 BLE GATT' },
+      }),
+    ];
+
+    const api: PluginSettingsApi = {
+      list: vi.fn(async () => items.map((item) => ({ ...item }))),
+      pickAndImportZip: vi.fn(async () => {
+        throw { kind: 'pluginLegacyApi', message: LEGACY_PLUGIN_API_MESSAGE };
+      }),
+      pickDir: vi.fn(async () => '/mock/local-dir'),
+      linkDir: vi.fn(async () => {
+        const added = makeSummary({
+          id: 'local.new',
+          manifest: { name: '新本地插件', version: '1.0.0' },
+        });
+        items = [...items, added];
+        return added;
+      }),
+      reload: vi.fn(async () => 2),
+      setEnabled: vi.fn(async () => {}),
+      uninstall: vi.fn(async (id: string) => {
+        items = items.filter((item) => item.id !== id);
+      }),
+    };
+
+    const openLogs = vi.fn();
+    const onChanged = vi.fn();
+    const panel = pluginsSettings({
+      api,
+      openLogs,
+      onChanged,
+      deviceRooms: {
+        choices: [
+          { id: '@devices', name: '设备' },
+          { id: 'r1', name: '书房' },
+        ],
+        selected: () => '@devices',
+        move: vi.fn(),
+        open: vi.fn(),
+      },
+    }) as unknown as MiniNode;
+    (document.body as unknown as MiniNode).append(panel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const rows = panel.querySelectorAll('.plugin-installed-row');
+    expect(rows.length).toBe(3);
+    expect(rows[0].textContent).toContain('飞智 BS2 Pro');
+    expect(rows[0].textContent).toContain('运行中');
+    expect(rows[0].textContent).toContain('本地目录');
+    expect(rows[0].querySelector('.plugin-room-select')).not.toBeNull();
+
+    expect(rows[1].textContent).toContain('已熔断');
+    expect(rows[1].textContent).toContain('已安装');
+    expect(rows[1].textContent).toContain('内存超过上限');
+
+    expect(rows[2].textContent).toContain('平台不兼容');
+    expect(rows[2].textContent).toContain('当前系统不支持 BLE GATT');
+    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-enable"]')?.disabled).toBe(true);
+    expect(rows[2].querySelector('.plugin-room-select')).toBeNull();
+
+    // Logs & reload
+    rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-logs"]')?.click();
+    expect(openLogs).toHaveBeenCalledWith('flydigi.bs2-pro', '飞智 BS2 Pro');
+    rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-reload"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.reload).toHaveBeenCalledWith('flydigi.bs2-pro');
+
+    // Legacy ZIP import shows exact pluginLegacyApi message
+    panel.querySelector('[data-focus-key="plugins-import-zip"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const alert = panel.querySelector('[role="alert"]');
+    expect(alert?.hidden).toBe(false);
+    expect(alert?.textContent).toBe(LEGACY_PLUGIN_API_MESSAGE);
+    expect(formatPluginActionError({ code: 'pluginLegacyApi' }, 'fallback')).toBe(
+      LEGACY_PLUGIN_API_MESSAGE
+    );
+
+    // Local dir link
+    panel.querySelector('[data-focus-key="plugins-link-dir"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.linkDir).toHaveBeenCalledWith('/mock/local-dir');
+    expect(onChanged).toHaveBeenCalled();
+
+    // Confirmed uninstall modal
+    panel.querySelector('[data-focus-key="flydigi.bs2-pro-uninstall"]')?.click();
+    const dialog = (document.body as unknown as MiniNode).querySelector('dialog.plugin-dialog');
+    expect(dialog).not.toBeNull();
+    expect(api.uninstall).not.toHaveBeenCalled();
+    dialog?.querySelector('[data-focus-key="plugins-confirm"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.uninstall).toHaveBeenCalledWith('flydigi.bs2-pro');
+
+    // Search filters rows
+    const search = panel.querySelector('[data-focus-key="plugins-search"]')!;
+    search.value = '异常插件';
+    search.dispatchEvent(new Event('input'));
+    expect(panel.querySelectorAll('.plugin-installed-row').length).toBe(1);
   });
 });

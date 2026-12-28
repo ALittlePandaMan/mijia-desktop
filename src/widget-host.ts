@@ -4,6 +4,7 @@ import {observeFeedback} from './feedback-camera';
 import './ui/widget-base.css';
 import './theme.css';
 import './ui/home-card-motion.css';
+import './ui/peripheral-card.css';
 import './ui/widget.css';
 import {invoke} from '@tauri-apps/api/core';
 import {backgroundWork,setVisualWorkPaused,type ResourceState} from './background-work';
@@ -13,7 +14,6 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
 import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
-import {peripheralCard,updatePeripheralCard} from './ui/peripheral-card';
 import {pluginAssetUrl,type PluginCardSnapshot} from './plugin-card-snapshot';
 import {deviceCardFrame} from './ui/device-card-view';
 import {icon} from './icons';
@@ -363,23 +363,6 @@ class LiveCard {
     }
    },this.interactive&&!this.gesturing&&online);
    this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
-   return;
-  }
-  const peripheral=this.view?.peripheral;
-  if(peripheral&&this.view){
-   const size=cardSize(this.view.geometry.size);
-   if(!this.card||this.card.dataset.deviceId!==peripheral.id){
-    this.drag.dispose();this.press.clear();
-    this.card=peripheralCard({...peripheral,size,open:()=>{
-     if(this.interactive&&!this.drag.suppressOpen&&!menu)void desktopWidgets.open(this.id).catch(report);
-    }});
-    this.press.bind(this.card,peripheral.id);this.drag.bind(this.card,report);
-    if(this.kind)this.drag.native('started',this.kind);
-    this.surface.replaceChildren(this.card);this.root.replaceChildren(this.surface);
-   }else{
-    updatePeripheralCard(this.card,peripheral.name,peripheral);
-   }
-   this.card.dataset.cardSize=size;this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
    return;
   }
   const view=this.view;if(!view?.device){this.syncCamera();if(!this.card)this.root.replaceChildren(element('div','widget-unavailable',view?.error?.message??'正在加载设备'));else{this.card.classList.add('offline');const control=this.card.querySelector<HTMLButtonElement>('.device-shortcut');if(control)control.disabled=true;updateCardControls(this.card,undefined,()=>{},false);updateDeviceCaption(this.card,'设备暂不可用');}return;}

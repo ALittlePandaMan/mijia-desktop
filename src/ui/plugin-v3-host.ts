@@ -4,6 +4,7 @@
  * - Detail drawer powered by `src/ui/plugin-blocks.ts` inside the native `detailPage` / `product-panel` / `deviceSurfaces` shell
  * - Settings panel section for 「加载本地插件目录 / 热重载 / 插件日志」 (production-boundary safe copy)
  */
+import './peripheral-card.css';
 import './peripheral-room.css';
 import './plugin-controls.css';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
@@ -16,7 +17,6 @@ import {
   type PluginV3Summary,
 } from '../plugin-v3';
 import { createShortcut, updateShortcut, type ShortcutState } from '../ui-kit/cards/shortcut';
-import { statusBadge } from '../ui-kit/controls/form';
 import { controlRegion, detailPage, groupedHeaderMetric } from '../ui-kit/layout/detail';
 import { mountModal } from '../ui-kit/overlays/modal';
 import type { CardSize } from '../card-size';
@@ -26,8 +26,6 @@ import { deviceDetailHeader } from './device-loading';
 import { deviceSurfaces } from './device-surfaces';
 import { button, element } from './dom';
 import { PluginBlockTreeController, resolvePluginIcon } from './plugin-blocks';
-import { settingsCopy, settingsGroup, settingsSwitch } from './settings-content';
-import { showToast } from './toast';
 
 function hostOsName(): 'windows' | 'macos' | 'linux' {
   if (typeof navigator === 'undefined') return 'windows';
@@ -444,7 +442,7 @@ export function createPluginV3DetailStage(
   };
 }
 
-function formatStatusLabel(status: PluginV3Summary['status']): { text: string; active: boolean; detail?: string } {
+export function formatStatusLabel(status: PluginV3Summary['status']): { text: string; active: boolean; detail?: string } {
   switch (status.state) {
     case 'running':
       return { text: '运行中', active: true };
@@ -457,7 +455,7 @@ function formatStatusLabel(status: PluginV3Summary['status']): { text: string; a
   }
 }
 
-function openPluginLogsModal(pluginId: string, name: string): void {
+export function openPluginLogsModal(pluginId: string, name: string): void {
   const pre = element('div', 'plugin-logs-list');
   const load = () => {
     pre.replaceChildren(element('p', 'plugin-dialog-secondary', '正在读取插件日志…'));
@@ -513,163 +511,6 @@ function openPluginLogsModal(pluginId: string, name: string): void {
   load();
 }
 
-/**
- * Neutral settings section for Plugin API v3 management:
- * 「加载本地插件目录」「热重载」「插件日志」 + 启停 / 卸载（严格合规生产边界）。
- */
-export function pluginV3SettingsSection(onChanged?: () => void): HTMLElement {
-  const listHost = element('div', 'settings-card plugin-list');
-  const errorBox = element('p', 'settings-error');
-  errorBox.hidden = true;
-
-  let busy = false;
-  const setError = (msg?: string) => {
-    errorBox.textContent = msg ?? '';
-    errorBox.hidden = !msg;
-  };
-
-  const linkBtn = button('加载本地插件目录', 'settings-action settings-update-primary ui-panel-primary', () => {
-    if (busy) return;
-    busy = true;
-    linkBtn.disabled = true;
-    setError();
-    void pluginV3
-      .pickDir()
-      .then(async (picked) => {
-        if (!picked) return;
-        await pluginV3.linkDir(picked);
-        showToast(document.body, '已加载本地插件目录', true);
-        onChanged?.();
-        await refresh();
-      })
-      .catch((err) => {
-        const msg = (err as { message?: string })?.message ?? '加载本地插件目录失败';
-        setError(msg);
-        showToast(document.body, msg, false);
-      })
-      .finally(() => {
-        busy = false;
-        linkBtn.disabled = false;
-      });
-  });
-
-  const refresh = async () => {
-    try {
-      const items = await pluginV3.list();
-      if (!items.length) {
-        listHost.replaceChildren(
-          element(
-            'div',
-            'settings-row plugin-row',
-            settingsCopy('暂无已加载的本地或扩展插件'),
-            element('div', 'plugin-actions', linkBtn)
-          )
-        );
-        return;
-      }
-
-      const rows = items.map((item) => {
-        const manifestName =
-          (item.manifest && typeof item.manifest.name === 'string' ? item.manifest.name : null) ??
-          item.id;
-        const manifestVersion =
-          item.manifest && typeof item.manifest.version === 'string' ? item.manifest.version : '';
-        const st = formatStatusLabel(item.status);
-        const sourceText = item.source.kind === 'linked' ? '本地目录' : '已安装';
-        const metaParts = [sourceText];
-        if (st.detail) metaParts.push(st.detail);
-
-        const reloadBtn = button('热重载', 'settings-action', () => {
-          void pluginV3
-            .reload(item.id)
-            .then(() => {
-              showToast(document.body, `${manifestName} 已热重载`, true);
-              onChanged?.();
-              return refresh();
-            })
-            .catch((err) => {
-              const msg = (err as { message?: string })?.message ?? '热重载失败';
-              setError(msg);
-              showToast(document.body, msg, false);
-            });
-        });
-        const logsBtn = button('插件日志', 'settings-action', () => {
-          openPluginLogsModal(item.id, manifestName);
-        });
-        const removeBtn = button('', 'settings-action plugin-icon-action', () => {
-          void pluginV3
-            .uninstall(item.id)
-            .then(() => {
-              onChanged?.();
-              return refresh();
-            })
-            .catch((err) => {
-              setError((err as { message?: string })?.message ?? '卸载失败');
-            });
-        });
-        removeBtn.setAttribute('aria-label', `卸载 ${manifestName}`);
-        removeBtn.append(icon('trash'));
-
-        const toggle = settingsSwitch(`启用 ${manifestName}`, item.enabled, (next) => {
-          void pluginV3
-            .setEnabled(item.id, next)
-            .then(() => {
-              onChanged?.();
-              return refresh();
-            })
-            .catch((err) => {
-              const msg = (err as { message?: string })?.message ?? '状态切换失败';
-              setError(msg);
-              showToast(document.body, msg, false);
-              return refresh();
-            });
-        });
-
-        return element(
-          'div',
-          'settings-row plugin-list-row plugin-installed-row',
-          element(
-            'div',
-            'plugin-row-copy',
-            element(
-              'div',
-              'plugin-title',
-              element('strong', 'plugin-name', manifestName),
-              manifestVersion ? element('span', 'plugin-version', `v${manifestVersion}`) : null
-            ),
-            element(
-              'div',
-              'plugin-installed-meta',
-              statusBadge(st.text, `plugin-status${st.active ? ' is-enabled' : ''}`),
-              element('span', 'plugin-meta-separator', '·'),
-              element('span', 'plugin-summary', metaParts.join(' · '))
-            )
-          ),
-          element('div', 'plugin-row-actions', reloadBtn, logsBtn, removeBtn, toggle)
-        );
-      });
-
-      listHost.replaceChildren(
-        element(
-          'div',
-          'settings-row plugin-row',
-          settingsCopy('本地插件目录与热重载'),
-          element('div', 'plugin-actions', linkBtn)
-        ),
-        ...rows
-      );
-    } catch {
-      listHost.replaceChildren(
-        element(
-          'div',
-          'settings-row plugin-row',
-          settingsCopy('加载本地插件目录'),
-          element('div', 'plugin-actions', linkBtn)
-        )
-      );
-    }
-  };
-
-  void refresh();
-  return settingsGroup('扩展插件', element('div', 'plugin-v3-settings-body', errorBox, listHost));
+export function pluginHostOsName(): 'windows' | 'macos' | 'linux' {
+  return hostOsName();
 }

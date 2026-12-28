@@ -11,7 +11,7 @@
 import './peripheral-room.css';
 import './plugin-controls.css';
 import '../ui-kit/composites/plugin-blocks.css';
-import widgetIcons from '../../plugins/contract/data/widget-icons.json';
+import widgetIcons from '../../packages/plugin-sdk/widget-icons.json';
 import type { BlockNode, CurvePoint } from '../../packages/plugin-sdk/index.d.ts';
 import { deferDuringGesture, type Component } from '../ui-kit/component';
 import {

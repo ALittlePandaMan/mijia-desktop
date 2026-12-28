@@ -60,6 +60,8 @@ export const pluginV3 = {
       maxBytes: Math.max(0, Math.trunc(maxBytes)),
     }),
   linkDir: (path: string) => invoke<PluginV3Summary>('plugin_v3_link_dir', { path }),
+  /** 导入本地插件压缩包（.zip） */
+  pickAndImportZip: () => invoke<PluginV3Summary | null>('plugin_v3_pick_and_import_zip'),
   importZip: (bytes: Uint8Array) =>
     invoke<PluginV3Summary>('plugin_v3_import_zip', { bytes: Array.from(bytes) }),
   /** 热重载 */
