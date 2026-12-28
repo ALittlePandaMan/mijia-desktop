@@ -1,11 +1,11 @@
 //! Plugin API v3 contracts, Effect Scope, dedicated-thread QuickJS-NG runtime,
-//! atomic single-source-of-truth state registry, store, and parallel host manager (Phase 1).
-//!
-//! Legacy v2 (`crate::plugins`) remains untouched and active in parallel until Phase 2.5.
+//! atomic single-source-of-truth state registry, store, and host manager.
 pub mod assets;
 pub mod backend;
 pub mod manifest;
 pub mod mcp_contract;
+#[cfg(feature = "desktop")]
+pub(crate) mod native_io;
 pub mod protocol;
 pub mod registry_schema;
 pub mod runtime_js;
@@ -202,7 +202,7 @@ impl CoalescedDeltaBuffer {
     }
 }
 
-/// Parallel Plugin API v3 Host Manager (mounted alongside legacy `crate::plugins::PluginHost`).
+/// Plugin API v3 Host Manager.
 pub struct PluginV3Host {
     platform: HostPlatform,
     data_dir: PathBuf,
@@ -217,6 +217,8 @@ pub struct PluginV3Host {
     app: Option<tauri::AppHandle>,
     #[cfg(feature = "desktop")]
     watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+    #[cfg(all(feature = "desktop", windows))]
+    _power_signals: Option<native_io::power::PowerSignals>,
 }
 
 impl PluginV3Host {
@@ -241,6 +243,8 @@ impl PluginV3Host {
             app: None,
             #[cfg(feature = "desktop")]
             watchers: Mutex::new(HashMap::new()),
+            #[cfg(all(feature = "desktop", windows))]
+            _power_signals: None,
         })
     }
 
@@ -752,6 +756,10 @@ impl PluginV3Host {
             Arc::new(backend::NativePluginBackend::new(data_dir.clone()));
         let mut host = Self::new(HostPlatform::current(), data_dir, backend)?;
         host.app = Some(app.clone());
+        #[cfg(windows)]
+        {
+            host._power_signals = native_io::power::PowerSignals::register();
+        }
         let host = Arc::new(host);
         app.manage(host.clone());
 
@@ -950,6 +958,50 @@ pub(crate) async fn plugin_v3_block_action(
     ensure_main_window(&window)?;
     host.dispatch_block_action(&card_id, block_id, action, value)
         .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_pick_and_import_zip(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<Option<PluginV3Summary>> {
+    use tauri_plugin_dialog::DialogExt;
+    ensure_main_window(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .add_filter("插件压缩包", &["zip"])
+        .pick_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let Some(picked) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| crate::error::AppError::invalid("请选择本地插件压缩包（.zip）。"))?;
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| crate::error::AppError::invalid("无法读取所选压缩包元数据。"))?;
+    if assets::is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err(crate::error::AppError::new(
+            "invalidPackage",
+            "仅允许导入普通本地 ZIP 压缩包文件。",
+            false,
+        ));
+    }
+    if meta.len() == 0 || meta.len() > manifest::MAX_SIDECAR_ZIP_BYTES {
+        return Err(crate::error::AppError::new(
+            "invalidPackage",
+            "插件压缩包大小超出允许范围。",
+            false,
+        ));
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|_| crate::error::AppError::invalid("无法读取所选插件压缩包。"))?;
+    let summary = host.inner().import_zip(&bytes).await?;
+    Ok(Some(summary))
 }
 
 #[cfg(feature = "desktop")]

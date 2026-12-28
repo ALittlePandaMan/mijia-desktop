@@ -36,7 +36,7 @@ impl Target {
             && match self {
                 Self::Power { device, control } => device.vendor == control.vendor(),
                 Self::Fan { fan, .. } => *fan <= 15,
-                Self::Wmi { channel } => mijia_plugin_contract::package::identifier(channel),
+                Self::Wmi { channel } => crate::types::identifier(channel),
             }
     }
 }
@@ -94,7 +94,7 @@ pub struct Grant {
 
 pub async fn read_package(wire: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
     let length = wire.read_u32_le().await? as usize;
-    if !(1..=mijia_plugin_contract::package::MAX_ZIP).contains(&length) {
+    if !(1..=crate::types::MAX_ZIP).contains(&length) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; length];
@@ -103,7 +103,7 @@ pub async fn read_package(wire: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec
 }
 
 pub async fn write_package(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
-    if !(1..=mijia_plugin_contract::package::MAX_ZIP).contains(&bytes.len()) {
+    if !(1..=crate::types::MAX_ZIP).contains(&bytes.len()) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     wire.write_u32_le(bytes.len() as u32).await?;
@@ -343,7 +343,7 @@ pub mod v3 {
                 Self::WmiChannel { namespace, channel } => {
                     !namespace.is_empty()
                         && namespace.len() <= 128
-                        && mijia_plugin_contract::package::identifier(channel)
+                        && crate::types::identifier(channel)
                 }
             }
         }

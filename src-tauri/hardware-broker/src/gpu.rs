@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub use mijia_plugin_contract::system::{
+pub use crate::types::{
     GpuDevice, GpuFanControl, GpuMetric, GpuPowerControl as Control, GpuVendor, Pci,
 };
 

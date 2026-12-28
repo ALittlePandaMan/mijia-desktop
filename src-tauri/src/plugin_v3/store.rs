@@ -266,7 +266,7 @@ impl PluginV3Store {
                 if matches!(val.get("pluginApi").and_then(Value::as_u64), Some(1 | 2)) {
                     return Err(PluginStoreError::new(
                         "pluginLegacyApi",
-                        "检测到旧版 Plugin API v1/v2 插件包，请使用 Plugin API v3 插件包。",
+                        "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。",
                     ));
                 }
             }
@@ -466,7 +466,7 @@ pub fn parse_manifest_json(text: &str) -> Result<PluginManifestV3, PluginStoreEr
     {
         return Err(PluginStoreError::new(
             "pluginLegacyApi",
-            "该插件使用旧版 Plugin API，需要升级至 Plugin API v3。",
+            "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。",
         ));
     }
     serde_json::from_value(raw).map_err(|e| {
@@ -477,10 +477,21 @@ pub fn parse_manifest_json(text: &str) -> Result<PluginManifestV3, PluginStoreEr
 pub fn read_manifest_from_dir(dir: &Path) -> Result<PluginManifestV3, PluginStoreError> {
     let path = dir.join("plugin.json");
     if !path.is_file() {
-        if dir.join("manifest.json").is_file() {
+        let legacy = dir.join("manifest.json");
+        if legacy.is_file() {
+            if let Ok(text) = fs::read_to_string(&legacy) {
+                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                    if matches!(val.get("pluginApi").and_then(Value::as_u64), Some(1 | 2)) {
+                        return Err(PluginStoreError::new(
+                            "pluginLegacyApi",
+                            "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。",
+                        ));
+                    }
+                }
+            }
             return Err(PluginStoreError::new(
                 "pluginLegacyApi",
-                "检测到旧版 manifest.json（Plugin API v1/v2），请使用 Plugin API v3 的 plugin.json。",
+                "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。",
             ));
         }
         return Err(PluginStoreError::new(
@@ -655,5 +666,46 @@ mod tests {
             HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.2.0");
         let svg_err = store.link_directory(plugin_dir.path(), &new_host).unwrap_err();
         assert_eq!(svg_err.code, "invalidPackage");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn import_zip_and_link_dir_reject_legacy_v1_v2_with_plugin_legacy_api() {
+        use std::io::Write;
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut store = PluginV3Store::open(store_dir.path().to_path_buf()).unwrap();
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        // Legacy v2 ZIP with manifest.json (pluginApi: 2)
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("manifest.json", opts).unwrap();
+            zip.write_all(br#"{"pluginApi":2,"id":"old.demo","name":"Old","version":"1.0.0"}"#)
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let zip_err = store.import_zip(&cursor.into_inner(), &host).unwrap_err();
+        assert_eq!(zip_err.code, "pluginLegacyApi");
+        assert_eq!(
+            zip_err.message,
+            "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。"
+        );
+
+        // Legacy v2 local directory
+        let legacy_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            legacy_dir.path().join("manifest.json"),
+            r#"{"pluginApi":1,"id":"old.dir"}"#,
+        )
+        .unwrap();
+        let dir_err = store.link_directory(legacy_dir.path(), &host).unwrap_err();
+        assert_eq!(dir_err.code, "pluginLegacyApi");
+        assert_eq!(
+            dir_err.message,
+            "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。"
+        );
     }
 }

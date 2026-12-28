@@ -1,4 +1,4 @@
-//! Shared low-level transport primitives reused between legacy v2 and Plugin API v3.
+//! Shared low-level transport primitives for Plugin API v3.
 //!
 //! All automated tests MUST use offline mock implementations and never write to real hardware.
 #[cfg(any(feature = "desktop", test))]
@@ -84,7 +84,7 @@ pub trait TelemetryTransport: Send + Sync {
     fn host_info(&self, key: &str) -> Option<String>;
 }
 
-/// Native transport facade delegating to the shared low-level primitives in `crate::plugins`.
+/// Native transport facade delegating to the shared low-level primitives in `crate::plugin_v3::native_io`.
 #[cfg(feature = "desktop")]
 #[derive(Default)]
 pub struct NativeTransports;
@@ -99,7 +99,7 @@ impl BleTransport for NativeTransports {
     {
         let cancel = cancel.clone();
         Box::pin(async move {
-            crate::plugins::shared_transports::ble_enumerate(&cancel, discover_unpaired).await
+            crate::plugin_v3::native_io::ble_enumerate(&cancel, discover_unpaired).await
         })
     }
 }
@@ -107,7 +107,7 @@ impl BleTransport for NativeTransports {
 #[cfg(feature = "desktop")]
 impl HidTransport for NativeTransports {
     fn enumerate(&self) -> Result<Vec<HidDeviceSummary>> {
-        crate::plugins::shared_transports::hid_enumerate()
+        crate::plugin_v3::native_io::hid_enumerate()
     }
 }
 
@@ -121,7 +121,7 @@ impl SerialTransport for NativeTransports {
     {
         let cancel = cancel.clone();
         Box::pin(async move {
-            crate::plugins::shared_transports::serial_enumerate(pairs, &cancel).await
+            crate::plugin_v3::native_io::serial_enumerate(pairs, &cancel).await
         })
     }
 }
@@ -129,7 +129,7 @@ impl SerialTransport for NativeTransports {
 #[cfg(feature = "desktop")]
 impl DisplayTransport for NativeTransports {
     fn read_refresh_rates(&self) -> Result<DisplayRefreshSnapshot> {
-        let value = crate::plugins::shared_transports::read_display_rates()?;
+        let value = crate::plugin_v3::native_io::read_display_rates()?;
         let current_hz = value["current"]
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
@@ -159,18 +159,18 @@ impl DisplayTransport for NativeTransports {
             ));
         }
         let rate = i32::try_from(hz).map_err(|_| AppError::invalid("无效的刷新率值。"))?;
-        crate::plugins::shared_transports::set_display_rate(rate).map(|_| ())
+        crate::plugin_v3::native_io::set_display_rate(rate).map(|_| ())
     }
 }
 
 #[cfg(feature = "desktop")]
 impl TelemetryTransport for NativeTransports {
     fn snapshot(&self, metrics: &[&str]) -> BTreeMap<String, TelemetryReading> {
-        crate::plugins::shared_transports::telemetry_snapshot(metrics)
+        crate::plugin_v3::native_io::telemetry_snapshot(metrics)
     }
 
     fn host_info(&self, key: &str) -> Option<String> {
-        crate::plugins::shared_transports::telemetry_host_info(key)
+        crate::plugin_v3::native_io::telemetry_host_info(key)
     }
 }
 

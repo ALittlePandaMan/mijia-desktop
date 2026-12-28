@@ -161,7 +161,7 @@ fn status_succeeded(value: &VARIANT) -> Option<bool> {
 pub fn method(
     class: &str,
     method: &str,
-    arguments: &[(&str, mijia_plugin_contract::system::WmiValue)],
+    arguments: &[(&str, crate::types::WmiValue)],
     output: Option<&str>,
     status: Option<&str>,
     deadline: Instant,
@@ -172,13 +172,13 @@ pub fn method(
 fn invoke_method(
     class: &str,
     method: &str,
-    arguments: &[(&str, mijia_plugin_contract::system::WmiValue)],
+    arguments: &[(&str, crate::types::WmiValue)],
     output: Option<&str>,
     outputs: &std::collections::BTreeMap<String, String>,
     status: Option<&str>,
     deadline: Instant,
 ) -> Option<serde_json::Value> {
-    use mijia_plugin_contract::system::WmiValue;
+    use crate::types::WmiValue;
     use windows::Win32::System::Wmi::{
         IWbemCallResult, CIM_FLAG_ARRAY, CIM_UINT8, WBEM_GENERIC_FLAG_TYPE,
         WBEM_S_NO_ERROR,
@@ -362,10 +362,7 @@ fn unsigned_output(value: &VARIANT) -> Option<u32> {
     }
 }
 
-use mijia_plugin_contract::{
-    package::Operation,
-    system::{GpuVendor, Identity, InlineRule, MethodGuard, Namespace, WmiClass},
-};
+use crate::types::{GpuVendor, Identity, InlineRule, MethodGuard, Namespace, Operation, WmiClass};
 use serde_json::Value;
 use std::{collections::BTreeSet, time::Duration};
 
@@ -514,7 +511,7 @@ pub fn run(rule: &InlineRule, value: &Value, deadline: Instant) -> Option<Value>
 
     let check = |guard: &MethodGuard| {
         let arguments: Vec<_> = guard.arguments.iter()
-            .map(|(name, value)| (name.as_str(), mijia_plugin_contract::system::WmiValue::Scalar(*value)))
+            .map(|(name, value)| (name.as_str(), crate::types::WmiValue::Scalar(*value)))
             .collect();
         method(
             &guard.class,

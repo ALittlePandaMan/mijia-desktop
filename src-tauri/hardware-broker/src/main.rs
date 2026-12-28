@@ -232,16 +232,16 @@ fn admit(
     bytes: &[u8],
 ) -> Option<(
     Vec<Target>,
-    std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
+    std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>,
 )> {
     let inventory = if grant.targets.iter().any(|target| target.device().is_some()) {
         gpu::inventory()
     } else {
         Vec::new()
     };
-    let package_decoded = mijia_plugin_contract::package::Package::decode(bytes, None).ok()?;
-    let classes = package_decoded
-        .manifest
+    let manifest: mijia_hardware_broker::types::BrokerManifest =
+        serde_json::from_slice(bytes).ok()?;
+    let classes = manifest
         .devices
         .iter()
         .find(|model| model.id == grant.model)
@@ -269,12 +269,12 @@ fn authorize(
     grant: protocol::Grant,
     bytes: &[u8],
     inventory: &[gpu::GpuDevice],
-    machine: Option<&mijia_plugin_contract::system::Identity>,
+    machine: Option<&mijia_hardware_broker::types::Identity>,
 ) -> Option<(
     Vec<Target>,
-    std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
+    std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>,
 )> {
-    use mijia_plugin_contract::package::Package;
+    use mijia_hardware_broker::types::BrokerManifest;
     use sha2::{Digest, Sha256};
     if !(1..=64).contains(&grant.targets.len())
         || grant.digest != format!("{:x}", Sha256::digest(bytes))
@@ -282,9 +282,8 @@ fn authorize(
     {
         return None;
     }
-    let package = Package::decode(bytes, None).ok()?;
-    let system = package
-        .manifest
+    let manifest: BrokerManifest = serde_json::from_slice(bytes).ok()?;
+    let system = manifest
         .devices
         .iter()
         .find(|model| model.id == grant.model)?
@@ -296,12 +295,12 @@ fn authorize(
 
 #[cfg(windows)]
 fn authorize_targets(
-    system: &mijia_plugin_contract::system::System,
+    system: &mijia_hardware_broker::types::System,
     targets: &[Target],
     inventory: &[gpu::GpuDevice],
-    machine: Option<&mijia_plugin_contract::system::Identity>,
-) -> Option<std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>> {
-    use mijia_plugin_contract::{package::Operation, system::InlineRule};
+    machine: Option<&mijia_hardware_broker::types::Identity>,
+) -> Option<std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>> {
+    use mijia_hardware_broker::types::{InlineRule, Operation};
     let mut wmi_rules = std::collections::BTreeMap::new();
     let approved_wmi = machine.is_some_and(|identity| system.matches(identity));
     for target in targets {
@@ -391,12 +390,8 @@ fn main() {
 #[cfg(all(windows, test))]
 mod tests {
     use super::*;
-    use mijia_plugin_contract::system::{GpuDevice, GpuFanControl, GpuVendor, Identity, Pci};
+    use mijia_hardware_broker::types::{GpuDevice, GpuFanControl, GpuVendor, Identity, Pci};
     use sha2::{Digest, Sha256};
-
-    fn package(environment: &str) -> Vec<u8> {
-        std::fs::read(std::env::var_os(environment).expect("fixture path")).expect("fixture ZIP")
-    }
 
     fn grant(bytes: &[u8], model: &str, targets: Vec<Target>) -> protocol::Grant {
         protocol::Grant {
@@ -407,9 +402,22 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the packaged GPU example"]
-    fn gpu_zip_authorizes_only_the_resolved_device_on_each_board() {
-        let bytes = package("MIJIA_TEST_GPU_PACKAGE");
+    fn gpu_manifest_authorizes_only_the_resolved_device_on_each_board() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "devices": [{
+                "id": "nvidia",
+                "system": {
+                    "match": [{ "gpu": "nvidia" }],
+                    "channels": {
+                        "fan-mode": { "control": "fan", "capability": "gpu", "operation": "write" }
+                    },
+                    "operations": {
+                        "fan-mode": { "kind": "gpuFan", "vendor": "nvidia", "control": "fanMode", "fan": 0 }
+                    }
+                }
+            }]
+        }))
+        .unwrap();
         for bus in [1, 3, 7] {
             let device = GpuDevice {
                 pci: Pci {

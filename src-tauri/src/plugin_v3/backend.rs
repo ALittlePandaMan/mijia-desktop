@@ -1050,7 +1050,7 @@ impl PluginBackend for NativePluginBackend {
     ) -> BoxFuture<'_, Result<Vec<BlePeripheralInfo>, BackendError>> {
         Box::pin(async move {
             let cancel = tokio_util::sync::CancellationToken::new();
-            Ok(crate::plugins::shared_transports::ble_enumerate(&cancel, include_unpaired).await)
+            Ok(crate::plugin_v3::native_io::ble_enumerate(&cancel, include_unpaired).await)
         })
     }
 
@@ -1193,7 +1193,7 @@ impl PluginBackend for NativePluginBackend {
     ) -> BoxFuture<'_, Result<BTreeMap<String, TelemetryReading>, BackendError>> {
         Box::pin(async move {
             let refs: Vec<&str> = metrics.iter().map(String::as_str).collect();
-            Ok(crate::plugins::shared_transports::telemetry_snapshot(&refs))
+            Ok(crate::plugin_v3::native_io::telemetry_snapshot(&refs))
         })
     }
 
@@ -1202,7 +1202,7 @@ impl PluginBackend for NativePluginBackend {
         _plugin_id: &str,
         key: String,
     ) -> BoxFuture<'_, Result<Option<String>, BackendError>> {
-        Box::pin(async move { Ok(crate::plugins::shared_transports::telemetry_host_info(&key)) })
+        Box::pin(async move { Ok(crate::plugin_v3::native_io::telemetry_host_info(&key)) })
     }
 
     fn storage_get(
@@ -1357,8 +1357,8 @@ mod native_ble {
     };
 
     /// Holds `GattSession` (`MaintainConnection = true`) and every opened `GattDeviceService`
-    /// for the entire connection lifetime (mirroring `crate::plugins::gatt::Native`), preventing
-    /// Windows BLE drivers from prematurely reclaiming services and silently dropping notifications.
+    /// for the entire connection lifetime, preventing Windows BLE drivers from prematurely
+    /// reclaiming services and silently dropping notifications.
     struct OpenConn {
         device: BluetoothLEDevice,
         session: Option<GattSession>,
