@@ -451,6 +451,46 @@ pub mod v3 {
         pub value: Value,
     }
 
+    /// Control-plane and write commands exchanged over the authenticated v3 Named Pipe.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+    pub enum BrokerCommandV3 {
+        Write {
+            request: BrokerRequestV3,
+        },
+        Heartbeat {
+            sequence: u32,
+            lease: HardwareLeaseKey,
+            #[serde(rename = "powerEpoch")]
+            power_epoch: u64,
+        },
+        ReleaseLease {
+            sequence: u32,
+            lease: HardwareLeaseKey,
+        },
+        ReleasePlugin {
+            sequence: u32,
+            #[serde(rename = "pluginId")]
+            plugin_id: String,
+        },
+        Shutdown {
+            sequence: u32,
+            reason: String,
+        },
+    }
+
+    impl BrokerCommandV3 {
+        pub fn sequence(&self) -> u32 {
+            match self {
+                Self::Write { request } => request.sequence,
+                Self::Heartbeat { sequence, .. }
+                | Self::ReleaseLease { sequence, .. }
+                | Self::ReleasePlugin { sequence, .. }
+                | Self::Shutdown { sequence, .. } => *sequence,
+            }
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct BrokerReplyV3 {
@@ -584,6 +624,45 @@ pub mod v3 {
             };
             let encoded = serde_json::to_value(&reply).unwrap();
             assert_eq!(encoded["errorCode"], json!("BUS_CONTENTION"));
+
+            // BrokerCommandV3 wire roundtrip for Write, Heartbeat, ReleaseLease, ReleasePlugin, Shutdown.
+            let commands = vec![
+                BrokerCommandV3::Write {
+                    request: BrokerRequestV3 {
+                        sequence: 1,
+                        lease: lease.clone(),
+                        power_epoch: 0,
+                        target: HardwareTargetV3::GpuFan {
+                            device: sample_gpu(),
+                            fan: 0,
+                            control: GpuFanControl::FanTargetPercent,
+                        },
+                        value: json!(65),
+                    },
+                },
+                BrokerCommandV3::Heartbeat {
+                    sequence: 2,
+                    lease: lease.clone(),
+                    power_epoch: 0,
+                },
+                BrokerCommandV3::ReleaseLease {
+                    sequence: 3,
+                    lease: lease.clone(),
+                },
+                BrokerCommandV3::ReleasePlugin {
+                    sequence: 4,
+                    plugin_id: "pc.gpu-control".into(),
+                },
+                BrokerCommandV3::Shutdown {
+                    sequence: 5,
+                    reason: "appExit".into(),
+                },
+            ];
+            for cmd in commands {
+                write(&mut tx, &cmd).await.unwrap();
+                let decoded: BrokerCommandV3 = read(&mut rx).await.unwrap();
+                assert_eq!(decoded, cmd);
+            }
         }
     }
 }

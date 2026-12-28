@@ -16,7 +16,10 @@ use windows_sys::Win32::{
     },
     System::{
         RemoteDesktop::ProcessIdToSessionId,
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
 };
 
@@ -245,11 +248,12 @@ use windows_sys::Win32::{
     Foundation::{LocalFree, HANDLE},
     Security::{
         Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-            SE_KERNEL_OBJECT, SDDL_REVISION_1,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SE_KERNEL_OBJECT, SDDL_REVISION_1,
         },
-        IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION,
-        PSID, SECURITY_ATTRIBUTES,
+        GetTokenInformation, IsWellKnownSid, TokenUser, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
     },
     Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, SYNCHRONIZE},
     System::{
@@ -345,10 +349,76 @@ pub fn sddl_for_mode(mode: BrokerMode) -> &'static str {
     }
 }
 
+fn current_process_user_sid_string() -> Option<String> {
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0
+        || token.is_null()
+    {
+        return None;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 || needed > 4096 {
+        return None;
+    }
+    let mut buf = vec![0u8; needed as usize];
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return None;
+    }
+    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    if user.User.Sid.is_null() {
+        return None;
+    }
+    let mut sid_wide: *mut u16 = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_wide) } == 0 || sid_wide.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *sid_wide.add(len) != 0 && len < 256 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(sid_wide, len);
+        let text = String::from_utf16_lossy(slice);
+        LocalFree(sid_wide.cast());
+        Some(text)
+    }
+}
+
 /// Creates a Named Pipe server with strict SDDL and `reject_remote_clients(true)`.
 /// Portable / Session / InteractiveWorker pipes also enforce `first_pipe_instance(true)` and `max_instances(1)`.
 pub fn create_secured_pipe_server(name: &str, mode: BrokerMode) -> io::Result<NamedPipeServer> {
-    let sddl = wide(sddl_for_mode(mode));
+    // Under Windows split-token UAC, an elevated `--v3-session` broker's default owner SID is
+    // BUILTIN\Administrators (`BA`), while its Medium-integrity `mijia-desktop.exe` parent runs as
+    // the exact logged-in user SID (`TokenUser`). Appending `(A;;GRGW;;;<TokenUser>)` keeps the
+    // pipe owner `BA` (so client reverse owner verification passes) and allows ONLY that same user
+    // while still rejecting Network logon (`NU`), remote clients, and non-matching processes.
+    let sddl_str = match mode {
+        BrokerMode::Session => match current_process_user_sid_string() {
+            Some(sid) => format!("{PORTABLE_PIPE_SDDL}(A;;GRGW;;;{sid})"),
+            None => sddl_for_mode(mode).to_owned(),
+        },
+        _ => sddl_for_mode(mode).to_owned(),
+    };
+    let sddl = wide(&sddl_str);
     let mut sd: *mut c_void = ptr::null_mut();
     let ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
