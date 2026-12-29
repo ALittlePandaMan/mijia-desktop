@@ -20,13 +20,13 @@ export function switchPolicy(panel:DevicePanel|undefined,on:Property|undefined):
  const name=mode.valueList?.find(c=>c.value===mode.value)?.description.toLowerCase().replace(/[\s_-]/g,'');
  const label=panel?.model==='yeelink.switch.ylsw6'&&mode.value===2&&name==='wireless'?'灵动开关'
   :name==='wireless'||name==='wirelessswitch'?'无线开关'
-  :name==='flex'||name==='flexswitch'?'灵动开关'
+  :name==='flex'||name==='flexswitch'||name==='atom'||name==='atomswitch'?'灵动开关'
   :name==='scene'||name==='sceneswitch'?'场景开关'
   :undefined;
  if(label)return {label,reason:`此按键已转为${label}，不能切断供电。`};
  const normalChoices=mode.valueList?.filter(c=>{
   const normalized=c.description.toLowerCase().replace(/[\s_-]/g,'');
-  return normalized==='wiredandwireless'||normalized==='wiredswitch';
+  return normalized==='wiredandwireless'||normalized==='wiredswitch'||normalized==='normal';
  });
  return normalChoices?.length===1&&normalChoices[0].value===mode.value?{}:{reason:'无法确认开关模式，暂不能操作此按键。'};
 }

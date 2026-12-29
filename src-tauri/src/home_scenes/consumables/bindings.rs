@@ -6,6 +6,8 @@ use crate::models::Service;
 pub(super) enum Kind {
     Battery,
     Filter,
+    PhysicalFilter,
+    BiochemicalFilter,
     Composite,
     Ro,
     Hepa,
@@ -53,6 +55,8 @@ impl Kind {
         matches!(
             self,
             Self::Filter
+                | Self::PhysicalFilter
+                | Self::BiochemicalFilter
                 | Self::Composite
                 | Self::Ro
                 | Self::Hepa
@@ -75,6 +79,8 @@ impl Kind {
         match self {
             Battery => "电池",
             Filter => "滤芯",
+            PhysicalFilter => "物理滤芯",
+            BiochemicalFilter => "生化滤芯",
             Composite => "复合滤芯",
             Ro => "RO 滤芯",
             Hepa => "HEPA 滤网",
@@ -631,6 +637,8 @@ fn binding(
             remaining = p.name != "filter-life-level";
             match (s.description.as_str(), service_comment.trim()) {
                 ("RO Filter Service", _) | (_, "RO滤芯" | "RO反渗透滤芯") => Ro,
+                (_, "物理滤芯" | "物理过滤滤芯") => PhysicalFilter,
+                (_, "生化滤芯" | "生化过滤滤芯") => BiochemicalFilter,
                 (_, "复合滤芯" | "PPC复合滤芯") => Composite,
                 (_, "HEPA滤芯" | "HEPA滤网") => Hepa,
                 ("Mosquito Repellent Filter", _) | (_, "驱蚊滤芯" | "驱蚊滤网") => {

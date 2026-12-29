@@ -99,6 +99,8 @@ fn cloud_kind(s: &str) -> Option<Kind> {
     use Kind::*;
     Some(match s.trim() {
         "滤芯" | "滤网" | "过滤网" | "Filter" | "filter" => Filter,
+        "物理滤芯" | "物理过滤滤芯" => PhysicalFilter,
+        "生化滤芯" | "生化过滤滤芯" => BiochemicalFilter,
         "复合滤芯" | "PPC复合滤芯" => Composite,
         "RO滤芯" | "RO反渗透滤芯" => Ro,
         "HEPA滤芯" | "HEPA滤网" | "海帕" => Hepa,

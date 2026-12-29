@@ -356,10 +356,24 @@ pub fn parse_panel(device: &Device, spec: &Value) -> Result<DevicePanel> {
                 unsupported_reason,
             });
         }
+        let mut service_description = description(raw);
+        if service_name == "filter" && service_description.trim().eq_ignore_ascii_case("filter") {
+            if let Some(comment) = raw["comment"]
+                .as_str()
+                .map(str::trim)
+                .filter(|label| {
+                    !label.is_empty()
+                        && label.chars().count() <= 32
+                        && label.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                })
+            {
+                service_description = comment.to_owned();
+            }
+        }
         services.push(Service {
             siid,
             name: service_name,
-            description: description(raw),
+            description: service_description,
             properties,
             actions,
             events: raw["events"]
@@ -643,6 +657,44 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+    #[test]
+    fn retains_published_filter_comments_when_service_description_is_generic() {
+        let spec = json!({
+            "type": "urn:miot-spec-v2:device:fish-tank:0000A0A2:xiaomi-m300:1",
+            "services": [
+                {
+                    "iid": 6,
+                    "type": "urn:miot-spec-v2:service:filter:0000780B:xiaomi-m300:1",
+                    "description": "Filter",
+                    "comment": "物理滤芯",
+                    "properties": [
+                        {"iid": 1, "type": "urn:miot-spec-v2:property:filter-life-level:0000001E:xiaomi-m300:1", "description": "Filter Life Level", "format": "uint8", "access": ["read", "notify"], "unit": "percentage", "value-range": [0, 100, 1]}
+                    ]
+                },
+                {
+                    "iid": 20,
+                    "type": "urn:miot-spec-v2:service:filter:0000780B:xiaomi-m300:1",
+                    "description": "Filter",
+                    "comment": "生化滤芯",
+                    "properties": [
+                        {"iid": 1, "type": "urn:miot-spec-v2:property:filter-life-level:0000001E:xiaomi-m300:1", "description": "Filter Life Level", "format": "uint8", "access": ["read", "notify"], "unit": "percentage", "value-range": [0, 100, 1]}
+                    ]
+                },
+                {
+                    "iid": 21,
+                    "type": "urn:miot-spec-v2:service:filter:0000780B:xiaomi-m300:1",
+                    "description": "RO Filter Service",
+                    "comment": "RO滤芯",
+                    "properties": []
+                }
+            ]
+        });
+        let device = serde_json::from_value(json!({"did":"fixture","name":"智能鱼缸2 Pro","model":"xiaomi.fishbowl.m300","online":true,"roomId":"","roomName":""})).unwrap();
+        let panel = parse_panel(&device, &spec).unwrap();
+        assert_eq!(panel.services[0].description, "物理滤芯");
+        assert_eq!(panel.services[1].description, "生化滤芯");
+        assert_eq!(panel.services[2].description, "RO Filter Service");
+    }
     #[test]
     fn retains_published_cooking_mode_names_and_wire_values() {
         let spec: Value = serde_json::from_str(include_str!("fixtures/catalog/air-fryer--silen.fryer.sck505.json")).unwrap();

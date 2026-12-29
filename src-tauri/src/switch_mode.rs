@@ -18,7 +18,7 @@ pub fn is_normal_description(description: &str) -> bool {
     let name = description
         .to_ascii_lowercase()
         .replace([' ', '-', '_'], "");
-    matches!(name.as_str(), "wiredandwireless" | "wiredswitch")
+    matches!(name.as_str(), "wiredandwireless" | "wiredswitch" | "normal")
 }
 pub fn normal_choice_description(property: &Property) -> Option<&str> {
     let mut matches = property
@@ -44,7 +44,7 @@ pub fn label(model: &str, property: &Property, value: &Value) -> Option<&'static
     }
     match name.as_str() {
         "wireless" | "wirelessswitch" => Some("无线开关"),
-        "flex" | "flexswitch" => Some("灵动开关"),
+        "flex" | "flexswitch" | "atom" | "atomswitch" => Some("灵动开关"),
         "scene" | "sceneswitch" => Some("场景开关"),
         _ => None,
     }
@@ -189,6 +189,29 @@ mod tests {
             assert_eq!(validate(&bad, 2).unwrap_err().kind, "switchModeUnavailable");
         }
         let ambiguous: DevicePanel = serde_json::from_value(json!({"did":"fixture","model":"bean.switch.bl04","services":[{"siid":2,"name":"switch","description":"","actions":[],"properties":[{"siid":2,"piid":2,"name":"mode","description":"Mode","format":"uint8","access":["read","write"],"code":0,"value":0,"valueList":[{"value":0,"description":"Wired Switch"},{"value":1,"description":"Wired And Wireless"}]}]}]})).unwrap();
+        assert_eq!(normal_choice_description(property(&ambiguous, 2).unwrap()), None);
+        assert_eq!(validate(&ambiguous, 2).unwrap_err().kind, "switchModeUnavailable");
+    }
+    #[test]
+    fn normal_and_atom_modes_allow_normal_relay_and_reject_wireless_atom_scene() {
+        let babai = |value: Value, code: i32| -> DevicePanel {
+            serde_json::from_value(json!({"did":"fixture","model":"babai.switch.304ml","services":[{"siid":2,"name":"switch","description":"Left Switch Service","actions":[],"properties":[{"siid":2,"piid":2,"name":"mode","description":"Mode","format":"uint8","access":["read","write","notify"],"code":code,"value":value,"valueList":[{"value":0,"description":"Normal"},{"value":1,"description":"Wireless"},{"value":2,"description":"Atom"},{"value":3,"description":"Scene"}]}]}]})).unwrap()
+        };
+        let p0 = babai(json!(0), 0);
+        assert!(validate(&p0, 2).is_ok());
+        assert_eq!(normal_choice_description(property(&p0, 2).unwrap()), Some("Normal"));
+        for (mode, expected_label) in [(1, "无线开关"), (2, "灵动开关"), (3, "场景开关")] {
+            let p = babai(json!(mode), 0);
+            let prop = property(&p, 2).unwrap();
+            assert_eq!(label(&p.model, prop, &json!(mode)), Some(expected_label));
+            let err = validate(&p, 2).unwrap_err();
+            assert_eq!(err.kind, "switchModeRestricted");
+            assert!(err.message.contains(expected_label));
+        }
+        for bad in [babai(Value::Null, 0), babai(json!(0), -1), babai(json!(9), 0)] {
+            assert_eq!(validate(&bad, 2).unwrap_err().kind, "switchModeUnavailable");
+        }
+        let ambiguous: DevicePanel = serde_json::from_value(json!({"did":"fixture","model":"babai.switch.304ml","services":[{"siid":2,"name":"switch","description":"","actions":[],"properties":[{"siid":2,"piid":2,"name":"mode","description":"Mode","format":"uint8","access":["read","write"],"code":0,"value":0,"valueList":[{"value":0,"description":"Normal"},{"value":1,"description":"Wired Switch"}]}]}]})).unwrap();
         assert_eq!(normal_choice_description(property(&ambiguous, 2).unwrap()), None);
         assert_eq!(validate(&ambiguous, 2).unwrap_err().kind, "switchModeUnavailable");
     }

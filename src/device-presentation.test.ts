@@ -11,6 +11,9 @@ describe('Chinese daily presentation, separate from source values and control ID
   const choices=panel.services.find(s=>s.name==='ptc-bath-heater')!.properties.find(p=>p.name==='mode')!.valueList!;
   expect(choices.map(c=>deviceChoiceLabel(c.description))).toEqual(['空闲','除湿','除雾','快速除雾','快速制热','其他']);
   expect(deviceServiceLabel({name:'ptc-bath-heater',description:'PTC Bath Heater'})).toBe('浴霸');
+  expect(deviceServiceLabel({name:'filter',description:'Filter'})).toBe('滤芯');
+  expect(deviceServiceLabel({name:'filter',description:'物理滤芯'})).toBe('物理滤芯');
+  expect(deviceServiceLabel({name:'fish-tank',description:'Fish Tank'})).toBe('鱼缸');
  });
  it('retains only immediate presence readings and does not mutate the source',()=>{
   for(const model of ['xiaomi.sensor_occupy.03','linp.sensor_occupy.hb01']){

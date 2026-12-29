@@ -25,7 +25,8 @@ function labelFor(panel: DevicePanel, binding: CapabilityProperty, bindings: Cap
   const service = panel.services.find(service => service.siid === binding.siid && service.name === binding.service);
   // Service description is published metadata, not an assumed channel order.
   const siblings=panel.services.filter(s=>s.name===binding.service),prefix=service?deviceServiceLabel(service):'设备功能';
-  return `${prefix}${siblings.length>1&&!/\d$/.test(prefix)?siblings.findIndex(s=>s.siid===binding.siid)+1:''} · ${binding.label}`;
+  const samePrefix=siblings.filter(s=>deviceServiceLabel(s)===prefix);
+  return `${prefix}${samePrefix.length>1&&!/\d$/.test(prefix)?samePrefix.findIndex(s=>s.siid===binding.siid)+1:''} · ${binding.label}`;
 }
 
 type ControlSection = 'power' | 'motion' | 'adjustment' | 'readings' | 'actions';

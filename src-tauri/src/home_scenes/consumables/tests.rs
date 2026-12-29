@@ -824,4 +824,23 @@ async fn diffuser_repellent_desiccant_cartridge_and_writable_level_quirks_are_co
     let vac_raw = json!({"type":vac_typ,"services":[dust]});
     let vac_panel = spec::parse_panel(&vac, &vac_raw).unwrap();
     assert_eq!(compile(&vac, &vac_panel, Some(&vac_raw), None)[0].kind, Kind::DustFilter);
+
+    // 6. fish-tank dual filters keep distinct PhysicalFilter / BiochemicalFilter labels
+    let fish_typ = "urn:miot-spec-v2:device:fish-tank:0000A0A2:xiaomi-m300:1";
+    let fish = device("xiaomi.fishbowl.m300", fish_typ);
+    assert!(candidate(&fish));
+    let mut physical = service(6, "filter", "Filter", vec![property(1, "filter-life-level", "percentage")]);
+    physical["comment"] = json!("物理滤芯");
+    let mut bio = service(20, "filter", "Filter", vec![property(1, "filter-life-level", "percentage")]);
+    bio["comment"] = json!("生化滤芯");
+    let fish_raw = json!({"type":fish_typ,"services":[physical, bio]});
+    let fish_panel = spec::parse_panel(&fish, &fish_raw).unwrap();
+    let fish_slots = compile(&fish, &fish_panel, Some(&fish_raw), None);
+    assert_eq!(
+        fish_slots.iter().map(|s| (s.kind, s.kind.label())).collect::<Vec<_>>(),
+        vec![
+            (Kind::PhysicalFilter, "物理滤芯"),
+            (Kind::BiochemicalFilter, "生化滤芯"),
+        ]
+    );
 }
