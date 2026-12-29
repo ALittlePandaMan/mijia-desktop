@@ -882,12 +882,14 @@ async fn water_event_pagination_deduplicates_boundary_rows() {
 
 #[tokio::test]
 async fn dishwasher_wash_end_event_fallback_aggregates_daily_water_litres() {
-    let today = Local::now().date_naive();
+    let now = Local::now();
+    let today = now.date_naive();
     let t_today = Local
-        .from_local_datetime(&today.and_hms_opt(12, 0, 0).unwrap())
+        .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
         .earliest()
         .unwrap()
         .timestamp() as u64;
+    let t_second = (now.timestamp() as u64).min(t_today + 60);
     let typ = "urn:miot-spec-v2:device:dishwasher:0000A034:xiaomi-20bi:1";
     let dw = device("xiaomi.dishwasher.20bi", typ);
     let raw = json!({"type":typ,"services":[{"iid":2,"type":"urn:miot-spec-v2:service:dishwasher:1",
@@ -905,7 +907,7 @@ async fn dishwasher_wash_end_event_fallback_aggregates_daily_water_litres() {
             assert_eq!(body["key"], "2.1");
             Ok(json!([
                 {"did":"secret-device","uid":"123","key":"2.1","type":"event","time":t_today,"value":[{"piid":36,"value":11.5},{"piid":37,"value":0.9},{"piid":4,"value":1}]},
-                {"did":"secret-device","uid":"123","key":"2.1","type":"event","time":t_today+60,"value":[{"piid":36,"value":9.25},{"piid":37,"value":0.7},{"piid":4,"value":2}]}
+                {"did":"secret-device","uid":"123","key":"2.1","type":"event","time":t_second,"value":[{"piid":36,"value":9.25},{"piid":37,"value":0.7},{"piid":4,"value":2}]}
             ]))
         }
         _ => panic!("unexpected path {path}"),

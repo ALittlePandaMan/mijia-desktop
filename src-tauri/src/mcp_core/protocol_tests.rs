@@ -68,7 +68,7 @@ async fn modern_protocol_uses_production_guards_auth_challenge_and_sdk_metadata(
  let app=axum::Router::new().nest_service("/mcp",service).layer(middleware::from_fn(|req:Request<Body>,next:Next|async move{
   if let Some(response)=crate::mcp::transport::bearer_rejection(req.headers().get("authorization"),b"Bearer offline-key"){return response;}next.run(req).await
  }));
- let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});let url=format!("http://{addr}/mcp");let client=reqwest::Client::new();
+ let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});let url=format!("http://{addr}/mcp");let client=reqwest::Client::builder().no_proxy().build().unwrap();
  let rpc=|method:&str,mut params:Value|{
   params["_meta"]=json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"offline-modern","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}});
   let mut request=client.post(&url).header("Accept","application/json, text/event-stream").header("Authorization","Bearer offline-key").header("MCP-Protocol-Version","2026-07-28").header("Mcp-Method",method);
@@ -92,7 +92,7 @@ async fn streamable_http_exposes_seven_tools_resources_task_poll_and_cancel(){
  let factory=state.clone();let mut config=StreamableHttpServerConfig::default();config.json_response=true;config.allowed_hosts=vec![addr.to_string()];
  let service=StreamableHttpService::new(move||Ok(factory.clone()),Arc::new(LocalSessionManager::default()),config);
  let app=axum::Router::new().nest_service("/mcp",service);let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
- let client=reqwest::Client::new();let url=format!("http://{addr}/mcp");
+ let client=reqwest::Client::builder().no_proxy().build().unwrap();let url=format!("http://{addr}/mcp");
  let init=client.post(&url).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline-family-fixture","version":"2"}}})).send().await.unwrap();
  assert!(init.status().is_success());let session=init.headers()["mcp-session-id"].to_str().unwrap().to_owned();let info=decode(&init.bytes().await.unwrap());assert!(info["result"]["instructions"].as_str().unwrap().contains("miot_ask_assistant"));assert!(info["result"]["capabilities"]["resources"].is_object());
  client.post(&url).header("Accept","application/json, text/event-stream").header("Mcp-Session-Id",&session).json(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).send().await.unwrap();
@@ -135,7 +135,7 @@ async fn streamable_http_accepts_parallel_independent_uuids_without_discovery_or
  let factory=state.clone();let mut config=StreamableHttpServerConfig::default();config.json_response=true;config.allowed_hosts=vec![addr.to_string()];
  let service=StreamableHttpService::new(move||Ok(factory.clone()),Arc::new(LocalSessionManager::default()),config);
  let server=tokio::spawn(async move{axum::serve(listener,axum::Router::new().nest_service("/mcp",service)).await.unwrap()});
- let client=reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().unwrap();let url=format!("http://{addr}/mcp");
+ let client=reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(5)).build().unwrap();let url=format!("http://{addr}/mcp");
  let init=client.post(&url).header("Accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"offline-parallel-fixture","version":"5"}}})).send().await.unwrap();
  let session=init.headers()["mcp-session-id"].to_str().unwrap().to_owned();let info=decode(&init.bytes().await.unwrap());
  assert!(info["result"]["instructions"].as_str().unwrap().contains("同轮并行"));

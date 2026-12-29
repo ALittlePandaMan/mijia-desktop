@@ -24,10 +24,10 @@ cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plug
 cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/pc-hardware-control-v3 --fixture plugins/pc-hardware-control-v3/fixtures/offline-full.fixture.json
 
 cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/home-assistant-v3
-cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/home-assistant-v3 --fixture plugins/home-assistant-v3/fixtures/offline-55-devices.fixture.json
+cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/home-assistant-v3 --fixture plugins/home-assistant-v3/fixtures/offline-50-devices.fixture.json
 
 cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/openrgb-v3
-cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/openrgb-v3 --fixture plugins/openrgb-v3/fixtures/offline-openrgb.fixture.json
+cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/openrgb-v3 --fixture plugins/openrgb-v3/fixtures/offline-loopback.fixture.json
 ```
 
 ## `check` 检查项
