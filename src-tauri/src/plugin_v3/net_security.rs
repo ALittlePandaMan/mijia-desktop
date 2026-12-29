@@ -579,7 +579,7 @@ pub async fn execute_sandboxed_fetch(
             rb = rb.body(body.clone());
         }
 
-        let resp = rb
+        let mut resp = rb
             .send()
             .await
             .map_err(|e| BackendError::new("NET_ERROR", format!("网络请求失败：{e}")))?;
@@ -617,26 +617,40 @@ pub async fn execute_sandboxed_fetch(
             continue;
         }
 
+        if let Some(cl) = resp.content_length() {
+            if cl > MAX_HTTP_RESPONSE_BYTES as u64 {
+                return Err(BackendError::new(
+                    "NET_ERROR",
+                    format!("HTTP 响应体超过上限（{MAX_HTTP_RESPONSE_BYTES} 字节）。"),
+                ));
+            }
+        }
         let mut headers = BTreeMap::new();
         for (k, v) in resp.headers() {
             if let Ok(vs) = v.to_str() {
                 headers.insert(k.as_str().to_ascii_lowercase(), vs.to_owned());
             }
         }
-        let body = resp
-            .bytes()
+        // Stream response chunks incrementally so oversized / chunked responses abort immediately
+        // without buffering unbounded memory.
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| BackendError::new("NET_ERROR", format!("读取响应体失败：{e}")))?;
-        if body.len() > MAX_HTTP_RESPONSE_BYTES {
-            return Err(BackendError::new(
-                "NET_ERROR",
-                format!("HTTP 响应体超过上限（{MAX_HTTP_RESPONSE_BYTES} 字节）。"),
-            ));
+            .map_err(|e| BackendError::new("NET_ERROR", format!("读取响应体失败：{e}")))?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
+                return Err(BackendError::new(
+                    "NET_ERROR",
+                    format!("HTTP 响应体超过上限（{MAX_HTTP_RESPONSE_BYTES} 字节）。"),
+                ));
+            }
+            body.extend_from_slice(&chunk);
         }
         return Ok(NetFetchResponse {
             status: status.as_u16(),
             headers,
-            body: body.to_vec(),
+            body,
         });
     }
 
@@ -1846,5 +1860,58 @@ mod tests {
             same_raw.contains("authorization: bearer super-secret-token"),
             "same-origin redirect should preserve Authorization: {same_raw}"
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_fetch_aborts_chunked_response_exceeding_max_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            // Send chunked transfer without Content-Length exceeding MAX_HTTP_RESPONSE_BYTES (8 MiB).
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .await;
+            let chunk = vec![b'A'; 65536];
+            let header = format!("{:x}\r\n", chunk.len());
+            // Send up to 160 chunks (10 MiB); client must abort right after 8 MiB!
+            for _ in 0..160 {
+                if sock.write_all(header.as_bytes()).await.is_err()
+                    || sock.write_all(&chunk).await.is_err()
+                    || sock.write_all(b"\r\n").await.is_err()
+                {
+                    break;
+                }
+            }
+            let _ = sock.write_all(b"0\r\n\r\n").await;
+        });
+
+        let perms = NetPermissions {
+            public: None,
+            lan: None,
+            loopback: Some(NetLoopbackPermission { ports: vec![port] }),
+        };
+        let err = execute_sandboxed_fetch(
+            &perms,
+            &HostPortBlacklist::default(),
+            &SystemDnsResolver,
+            NetFetchRequest {
+                url: format!("http://127.0.0.1:{port}/bomb"),
+                method: Some("GET".into()),
+                headers: BTreeMap::new(),
+                body: None,
+                timeout_ms: Some(5000),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "NET_ERROR");
+        assert!(err.message.contains("超过上限"));
+        let _ = srv.await;
     }
 }

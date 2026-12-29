@@ -1,8 +1,7 @@
 /**
  * 飞智 BS2 Pro — Plugin API v3 完整版（纯标准 ESM，零依赖）。
  *
- * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议（对齐 plugins/flydigi-cooler/src/{lib,lights,thermal}.rs）
- * 与原版 `plugins/flydigi-cooler/manifest.json` 卡片及详情页 UI 体验：
+ * 严格遵循经验证的 Flydigi BS2 Pro BLE GATT 0x5A 0xA5 协议与原生卡片及详情页 UI 规范：
  * - Service: 0000fff0-0000-1000-8000-00805f9b34fb
  * - Notify : 0000fff1-0000-1000-8000-00805f9b34fb
  * - Write  : 0000fff2-0000-1000-8000-00805f9b34fb (WriteWithResponse)
@@ -37,7 +36,7 @@ const DEFAULT_CUSTOM_CURVE = [1300, 1400, 1500, 1600, 1750, 1900, 2100, 2300];
 const DEFAULT_RGB_COLOR = '#4477ff';
 const DEFAULT_RGB_PALETTE = ['#4477ff', '#ff5599', '#00bb88'];
 
-// Verified profile curves mirrored from plugins/flydigi-cooler/src/thermal.rs
+// Verified thermal profile curves for Flydigi BS2 Pro standard edition.
 // [mode 0=静音/1=性能][supplyBand 0=2700/1=3300/2=4000][sensor 0=CPU/1=GPU][point 0..7]
 const THERMAL_PROFILES = [
   [
@@ -1383,32 +1382,76 @@ export default {
   },
 
   async onCardAction(event) {
-    if (!bleConn || event.deviceId !== DEVICE_ID) return;
+    if (event.deviceId !== DEVICE_ID) {
+      throw new Error(`Unknown deviceId: ${event.deviceId}`);
+    }
+    if (!bleConn) {
+      throw new Error('设备未连接。');
+    }
     if (event.action === 'cycleGear') {
       const maxGear = maxGearForCap(state.supplyCap);
       const nextGear = state.gear >= maxGear ? 1 : state.gear + 1;
       await writeManualGear(nextGear);
       return;
     }
-    if (event.action === 'setGear') {
+    if (event.action === 'setGear' || event.action === 'gear') {
       const gearVal =
         typeof event.value === 'number'
           ? event.value
           : event.value && typeof event.value.gear === 'number'
             ? event.value.gear
             : null;
-      if (gearVal !== null) await writeManualGear(gearVal);
+      if (gearVal === null) throw new Error('缺少有效档位值。');
+      await writeManualGear(gearVal);
       return;
     }
-    if (event.action === 'setTargetRpm') {
+    if (event.action === 'smart') {
+      await writeCoolingMode(Boolean(event.value) ? 'smart' : 'manual');
+      return;
+    }
+    if (event.action === 'setTargetRpm' || event.action === 'targetRpm') {
       const rpmVal =
         typeof event.value === 'number'
           ? event.value
           : event.value && typeof event.value.rpm === 'number'
             ? event.value.rpm
             : null;
-      if (rpmVal !== null) await writeSmartTargetRpm(rpmVal);
+      if (rpmVal === null) throw new Error('缺少有效目标转速。');
+      await writeSmartTargetRpm(rpmVal);
+      return;
     }
+    if (event.action === 'autoStart') {
+      await this.onBlockAction({
+        deviceId: DEVICE_ID,
+        blockId: 'bs2-base-switches',
+        action: 'setAutoStart',
+        value: Boolean(event.value),
+      });
+      return;
+    }
+    if (event.action === 'smartStopMode') {
+      await this.onBlockAction({
+        deviceId: DEVICE_ID,
+        blockId: 'bs2-smart-stop',
+        action: 'setSmartStopMode',
+        value: Number(event.value),
+      });
+      return;
+    }
+    if (event.action === 'gearLight') {
+      await this.onBlockAction({
+        deviceId: DEVICE_ID,
+        blockId: 'bs2-base-switches',
+        action: 'setGearLight',
+        value: Boolean(event.value),
+      });
+      return;
+    }
+    if (event.action === 'rgbEnabled') {
+      await writeRgbEnabled(Boolean(event.value));
+      return;
+    }
+    throw new Error(`Unknown BS2 Pro card action: ${event.action}`);
   },
 
   async onBlockAction(event) {

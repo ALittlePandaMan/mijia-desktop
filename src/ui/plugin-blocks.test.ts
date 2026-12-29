@@ -3,7 +3,7 @@ import { blocks } from '../../packages/plugin-sdk/blocks';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
 import type { PluginCardSnapshot } from '../plugin-card-snapshot';
 import { PluginV3CardsStore, pluginV3 } from '../plugin-v3';
-import { PluginBlockTreeController } from './plugin-blocks';
+import { PluginBlockTreeController, resolveCurveYStep } from './plugin-blocks';
 import {
   createPluginV3DetailStage,
   formatPluginNotifyToast,
@@ -685,16 +685,17 @@ describe('PluginBlockTreeController', () => {
     expect(onPickFile).toHaveBeenCalledTimes(1);
     expect(onAction).not.toHaveBeenCalled();
 
-    // Second click: user picks file -> forwards opaque { handleId, name, size, mime } only.
-    pickBtn.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(onPickFile).toHaveBeenCalledTimes(2);
-    expect(onAction).toHaveBeenCalledWith('fp', 'uploadFirmware', {
+    // Second click: user picks file -> forwards opaque { handleId, name, size, mime } as both value and 4th fileHandle arg.
+    const expectedHandle = {
       handleId: 'fh_abc123',
       name: 'firmware.bin',
       size: 4096,
       mime: 'application/octet-stream',
-    });
+    };
+    pickBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onPickFile).toHaveBeenCalledTimes(2);
+    expect(onAction).toHaveBeenCalledWith('fp', 'uploadFirmware', expectedHandle, expectedHandle);
 
     controller.destroy();
   });
@@ -1480,5 +1481,121 @@ describe('PluginBlockTreeController', () => {
     const formatted = formatPluginNotifyToast({ title: 'A', body: longBody })!;
     expect(formatted.length).toBeLessThanOrEqual(220);
     expect(formatted.endsWith('…')).toBe(true);
+  });
+
+  it('curve block computes small-range yStep accurately and honors explicit yStep so 25..100 reaches 100', () => {
+    expect(resolveCurveYStep(25, 100)).toBe(1);
+    expect(resolveCurveYStep(0, 500)).toBe(5);
+    expect(resolveCurveYStep(1300, 4000)).toBe(50);
+    expect(resolveCurveYStep(25, 100, 5)).toBe(5);
+
+    const onAction = vi.fn();
+    const controller = new PluginBlockTreeController({
+      pluginId: 'mijia.pc-hardware-control',
+      reloadEpoch: 1,
+      hostOs: 'windows',
+      onAction,
+    });
+    controller.update([
+      blocks.curve({
+        blockId: 'gpu-fan-curve',
+        title: 'GPU 温控风扇曲线',
+        xLabel: '°C',
+        yLabel: '%',
+        xMin: 30,
+        xMax: 90,
+        yMin: 25,
+        yMax: 100,
+        yStep: 1,
+        points: [
+          { x: 40, y: 30 },
+          { x: 60, y: 55 },
+          { x: 88, y: 95 },
+        ],
+        action: 'setFanCurve',
+      }),
+    ]);
+
+    const root = controller.root as unknown as MiniNode;
+    const dots = root.querySelectorAll('button.plugin-curve-point');
+    expect(dots.length).toBe(3);
+    // Pressing End on the last point must reach exact 100 (previously clamped to 75 when step was 50!).
+    const endEv = new Event('keydown') as Event & { key: string };
+    endEv.key = 'End';
+    dots[2].dispatchEvent(endEv);
+    expect(onAction).toHaveBeenCalledWith('gpu-fan-curve', 'setFanCurve', [
+      { x: 40, y: 30 },
+      { x: 60, y: 55 },
+      { x: 88, y: 100 },
+    ]);
+
+    controller.destroy();
+  });
+
+  it('renderPluginV3Card renders declared shortcut.icon and falls back safely to power', () => {
+    const snap: PluginCardSnapshot = {
+      cardId: '@plugin:demo.fan:fan1',
+      pluginId: 'demo.fan',
+      deviceId: 'fan1',
+      name: '桌面风扇',
+      category: 'cooler',
+      connection: 'connected',
+      subtitle: '已连接',
+      active: true,
+      shortcut: { kind: 'action', action: 'cycle', icon: 'fan' },
+      reloadEpoch: 1,
+      revision: 1,
+    };
+    const card = renderPluginV3Card(snap, vi.fn(), 'medium') as unknown as MiniNode;
+    const svg = card.querySelector('.device-shortcut svg');
+    expect(svg?.dataset.iconName).toBe('fan');
+
+    updatePluginV3Card(
+      card as unknown as HTMLElement,
+      {
+        ...snap,
+        shortcut: { kind: 'power', action: 'toggle', icon: 'nonexistent-icon' },
+        revision: 2,
+      },
+      'medium'
+    );
+    expect(card.querySelector('.device-shortcut svg')?.dataset.iconName).toBe('power');
+  });
+
+  it('pluginsSettings refreshes plugin status automatically on plugin-v3-fault window event', async () => {
+    let faulted = false;
+    const list = vi.fn(async (): Promise<PluginV3Summary[]> => [
+      {
+        id: 'demo.fault',
+        source: { kind: 'installed' },
+        enabled: true,
+        reloadEpoch: 1,
+        manifest: { name: '状态测试插件', version: '1.0.0' },
+        status: faulted
+          ? { state: 'faulted', code: 'OOM', reason: '内存超限', atMs: 123 }
+          : { state: 'running' },
+      },
+    ]);
+    const panel = pluginsSettings({
+      api: {
+        list,
+        pickAndImportZip: vi.fn(async () => null),
+        pickDir: vi.fn(async () => null),
+        linkDir: vi.fn(),
+        reload: vi.fn(async () => 2),
+        setEnabled: vi.fn(async () => {}),
+        uninstall: vi.fn(async () => {}),
+      },
+    }) as unknown as MiniNode;
+    (document.body as unknown as MiniNode).append(panel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(panel.textContent).toContain('运行中');
+
+    faulted = true;
+    window.dispatchEvent(new Event('plugin-v3-fault'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(panel.textContent).toContain('已熔断');
+    expect(panel.textContent).toContain('内存超限');
   });
 });

@@ -75,6 +75,8 @@ pub struct BlockActionPayload {
     pub action: String,
     #[serde(default)]
     pub value: Option<Value>,
+    #[serde(default, rename = "fileHandle", skip_serializing_if = "Option::is_none")]
+    pub file_handle: Option<super::backend::ScopedFileHandleMeta>,
 }
 
 /// Resolves a relative ESM module specifier strictly inside `root` without following symlinks.
@@ -664,7 +666,46 @@ fn resolve_serial_filters(manifest: &PluginManifestV3) -> Option<Vec<UsbVidPidFi
     (!out.is_empty()).then_some(out)
 }
 
-fn resolve_mijia_manifest_flags(manifest: &PluginManifestV3) -> (bool, bool, bool) {
+fn resolve_allowed_ble_name_prefixes(manifest: &PluginManifestV3) -> Option<Vec<String>> {
+    let mut prefixes = Vec::new();
+    for spec in [
+        manifest.permissions.ble.as_ref(),
+        manifest.optional_permissions.ble.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            BlePermission::Enabled(true) => return None,
+            BlePermission::Enabled(false) => {}
+            BlePermission::Scoped { name_prefixes, .. } => {
+                for p in name_prefixes {
+                    let trimmed = p.trim();
+                    if !trimmed.is_empty()
+                        && !prefixes
+                            .iter()
+                            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+                    {
+                        prefixes.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    (!prefixes.is_empty()).then_some(prefixes)
+}
+
+fn is_ble_name_permitted(allowed_prefixes: &Option<Vec<String>>, device_name: &str) -> bool {
+    let Some(prefixes) = allowed_prefixes else {
+        return true;
+    };
+    let lower_name = device_name.trim().to_ascii_lowercase();
+    prefixes
+        .iter()
+        .any(|p| lower_name.starts_with(&p.to_ascii_lowercase()))
+}
+
+pub(crate) fn resolve_mijia_manifest_flags(manifest: &PluginManifestV3) -> (bool, bool, bool) {
     let (mut r, mut w, mut s) = (false, false, false);
     for spec in [
         manifest.permissions.mijia.as_ref(),
@@ -1386,6 +1427,7 @@ async fn run_plugin_worker(
 ) {
     let plugin_id = manifest.id.clone();
     let allowed_ble_services = resolve_allowed_ble_services(&manifest);
+    let allowed_ble_name_prefixes = Arc::new(resolve_allowed_ble_name_prefixes(&manifest));
     let (allowed_service_provides, allowed_service_uses) = resolve_allowed_services(&manifest);
     let net_perms = Arc::new(merge_net_permissions(
         manifest.permissions.net.as_ref(),
@@ -1482,6 +1524,7 @@ async fn run_plugin_worker(
         let net_perms = net_perms.clone();
         let hid_filters = hid_filters.clone();
         let serial_filters = serial_filters.clone();
+        let ble_name_prefixes = allowed_ble_name_prefixes.clone();
         tokio::spawn(async move {
             while let Some(req) = rpc_rx.recv().await {
                 if scope.is_cancelled() {
@@ -1573,6 +1616,7 @@ async fn run_plugin_worker(
                         let net_perms = net_perms.clone();
                         let hid_filters = hid_filters.clone();
                         let serial_filters = serial_filters.clone();
+                        let ble_name_prefixes = ble_name_prefixes.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
                             let payload = execute_rpc(
@@ -1584,6 +1628,7 @@ async fn run_plugin_worker(
                                 &net_perms,
                                 &hid_filters,
                                 &serial_filters,
+                                &ble_name_prefixes,
                             )
                             .await;
                             let _ = reply_tx.send(RpcReply { call_id, payload }).await;
@@ -1649,8 +1694,10 @@ async fn run_plugin_worker(
             } else {
                 ns
             };
-            ctx.globals().set("__mijiaPlugin", plugin_obj)?;
-            ctx.eval::<(), _>("globalThis.__mijiaBootPromise = globalThis.__mijiaInvokeSetup();")?;
+            let set_plugin: Function = ctx.globals().get("__mijiaSetPlugin")?;
+            set_plugin.call::<_, ()>((plugin_obj,))?;
+            let invoke_setup: Function = ctx.globals().get("__mijiaInvokeSetup")?;
+            invoke_setup.call::<_, ()>(())?;
             Ok(())
         },
     );
@@ -1816,12 +1863,55 @@ async fn run_plugin_worker(
                         drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes);
                     }
                     WorkerCommand::Shutdown { reply } => {
+                        // Drain queued timer tasks and abort active host timers BEFORE running
+                        // async `ctx.onDispose` hooks so cancelling timers never saturates `rpc_tx`.
+                        tokio::task::yield_now().await;
+                        for (_, jh) in timer_handles.lock().unwrap().drain() {
+                            jh.abort();
+                        }
                         let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
                             if let Ok(f) = ctx.globals().get::<_, Function>("__mijiaRunDispose") {
-                                let _ = f.call::<_, ()>(());
+                                let _ = f.call::<_, ()>((true,));
                             }
                             Ok(())
                         });
+                        // Give async `ctx.onDispose` hooks a bounded 500ms window to flush pending RPCs
+                        // (e.g. saving state or closing BLE connections) before deterministic teardown.
+                        let dispose_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+                        loop {
+                            let settled = qjs_ctx.with(|ctx| {
+                                ctx.globals()
+                                    .get::<_, Function>("__mijiaIsDisposeSettled")
+                                    .ok()
+                                    .and_then(|f| f.call::<_, bool>(()).ok())
+                                    .unwrap_or(true)
+                            });
+                            if settled || breaker.lock().unwrap().is_open() {
+                                break;
+                            }
+                            let now = tokio::time::Instant::now();
+                            if now >= dispose_deadline {
+                                break;
+                            }
+                            match tokio::time::timeout(
+                                dispose_deadline.saturating_duration_since(now),
+                                rpc_reply_rx.recv(),
+                            )
+                            .await
+                            {
+                                Ok(Some(rpc_reply)) => {
+                                    let _ = run_turn(
+                                        &qjs_ctx,
+                                        &started_epoch,
+                                        &turn_deadline_ms,
+                                        &turn_interrupted,
+                                        &breaker,
+                                        |ctx| deliver_rpc_reply(ctx, rpc_reply),
+                                    );
+                                }
+                                _ => break,
+                            }
+                        }
                         shutdown_reply = Some(reply);
                         break;
                     }
@@ -1977,15 +2067,41 @@ async fn execute_rpc(
     net_perms: &NetPermissions,
     hid_filters: &Option<Vec<HidDeviceFilter>>,
     serial_filters: &Option<Vec<UsbVidPidFilter>>,
+    allowed_ble_name_prefixes: &Option<Vec<String>>,
 ) -> RpcReplyPayload {
     match req {
         RpcRequest::BleScan {
             include_unpaired, ..
         } => match backend.ble_scan(plugin_id, include_unpaired).await {
-            Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+            Ok(list) => {
+                let filtered: Vec<_> = list
+                    .into_iter()
+                    .filter(|d| is_ble_name_permitted(allowed_ble_name_prefixes, &d.name))
+                    .collect();
+                RpcReplyPayload::Json(serde_json::to_value(filtered).unwrap_or(Value::Null))
+            }
             Err(e) => RpcReplyPayload::Error(e),
         },
         RpcRequest::BleConnect { device_id, .. } => {
+            if allowed_ble_name_prefixes.is_some() {
+                match backend.ble_scan(plugin_id, true).await {
+                    Ok(devs) => {
+                        let allowed = devs
+                            .iter()
+                            .find(|d| d.id == device_id)
+                            .is_some_and(|d| {
+                                is_ble_name_permitted(allowed_ble_name_prefixes, &d.name)
+                            });
+                        if !allowed {
+                            return RpcReplyPayload::Error(BackendError::new(
+                                "PERMISSION_DENIED",
+                                "目标蓝牙设备名称不在插件 manifest.permissions.ble.namePrefixes 白名单范围内。",
+                            ));
+                        }
+                    }
+                    Err(e) => return RpcReplyPayload::Error(e),
+                }
+            }
             match backend.ble_connect(plugin_id, &device_id).await {
                 Ok(conn_id) => {
                     if !scope.register_ble_connection(conn_id.clone()) {
@@ -3006,29 +3122,49 @@ fn install_host_bridge<'js>(
     }
 
     // Scope-bound timers (`setTimeout`/`setInterval`/`ctx.scheduler`)
+    // Governed by control token bucket AND per-plugin active timer cap (`MAX_TIMERS_PER_PLUGIN`).
     {
         let tx = rpc_tx.clone();
+        let sc = scope.clone();
+        let rl = rate_limiter.clone();
+        let br = breaker.clone();
         let f = Function::new(
             ctx.clone(),
-            move |timer_id: f64, delay_ms: f64, interval: bool| -> bool {
+            move |timer_id: f64, delay_ms: f64, interval: bool| -> String {
+                if let Err(code) = check_timer_rate(&rl, &br) {
+                    return err_json(code, "定时器创建触发限流。");
+                }
                 let tid = timer_id.max(0.0) as u64;
                 let ms = delay_ms.max(0.0) as u64;
-                tx.try_send(RpcRequest::ScheduleTimer {
-                    timer_id: tid,
-                    delay_ms: ms,
-                    interval,
-                })
-                .is_ok()
+                if !sc.register_timer(tid) {
+                    return err_json(
+                        PluginV3ErrorCode::TooManyInflight,
+                        "单插件活跃定时器数量超过上限（64）。",
+                    );
+                }
+                if tx
+                    .try_send(RpcRequest::ScheduleTimer {
+                        timer_id: tid,
+                        delay_ms: ms,
+                        interval,
+                    })
+                    .is_err()
+                {
+                    sc.unregister_timer(tid);
+                    return err_json(PluginV3ErrorCode::TooManyInflight, "出站宿主调用队列已满。");
+                }
+                json!({ "ok": true }).to_string()
             },
         )?;
         globals.set("__hostScheduleTimer", f)?;
     }
     {
         let tx = rpc_tx.clone();
+        let sc = scope.clone();
         let f = Function::new(ctx.clone(), move |timer_id: f64| {
-            let _ = tx.try_send(RpcRequest::CancelTimer {
-                timer_id: timer_id.max(0.0) as u64,
-            });
+            let tid = timer_id.max(0.0) as u64;
+            sc.unregister_timer(tid);
+            let _ = tx.try_send(RpcRequest::CancelTimer { timer_id: tid });
         })?;
         globals.set("__hostCancelTimer", f)?;
     }
@@ -3136,14 +3272,22 @@ fn install_host_bridge<'js>(
         globals.set("__hostBleWrite", f)?;
     }
 
-    // Data-plane zero-Base64 scoped file chunk reader (governed by binary token bucket + in-flight cap)
+    // Data-plane zero-Base64 scoped file chunk reader (governed by `permissions.files`,
+    // binary token bucket, and in-flight cap)
     {
         let tx = rpc_tx.clone();
         let rl = rate_limiter.clone();
         let br = breaker.clone();
+        let has_files = active_capabilities.contains(&super::manifest::CapabilityKey::Files);
         let f = Function::new(
             ctx.clone(),
             move |call_id: f64, handle_id: String, offset: f64, length: f64| -> String {
+                if !has_files {
+                    return err_json(
+                        PluginV3ErrorCode::PermissionDenied,
+                        "插件未声明 files 权限，禁止读取作用域文件句柄。",
+                    );
+                }
                 if let Err(code) = check_binary_rate(&rl, &br) {
                     return err_json(code, "文件分块读取触发限流。");
                 }
@@ -3297,6 +3441,20 @@ fn check_control_rate(
     breaker: &Arc<Mutex<CircuitBreaker>>,
 ) -> Result<(), PluginV3ErrorCode> {
     if limiter.lock().unwrap().take_control().is_err() {
+        breaker.lock().unwrap().record_rate_limit();
+        return Err(PluginV3ErrorCode::RateLimited);
+    }
+    Ok(())
+}
+
+/// Timers use a dedicated token bucket (240 burst, 120/s sustained) paired with the binary I/O
+/// budget so legitimate multi-frame BLE/HID ACK timeout guards do not starve control RPCs while
+/// runaway timer storms still hit `RATE_LIMITED` and trip the circuit breaker.
+fn check_timer_rate(
+    limiter: &Arc<Mutex<DualRateLimiter>>,
+    breaker: &Arc<Mutex<CircuitBreaker>>,
+) -> Result<(), PluginV3ErrorCode> {
+    if limiter.lock().unwrap().take_timer().is_err() {
         breaker.lock().unwrap().record_rate_limit();
         return Err(PluginV3ErrorCode::RateLimited);
     }
@@ -3462,10 +3620,13 @@ fn build_json_rpc(
                 key: str_param("key")?,
             })
         }
-        "files.close" => Ok(RpcRequest::FileClose {
-            call_id,
-            handle_id: str_param("handleId")?,
-        }),
+        "files.close" => {
+            need(CapabilityKey::Files)?;
+            Ok(RpcRequest::FileClose {
+                call_id,
+                handle_id: str_param("handleId")?,
+            })
+        }
         "display.getRefreshRates" => {
             need(CapabilityKey::HardwareDisplay)?;
             Ok(RpcRequest::DisplayGetRefreshRates { call_id })
@@ -4161,10 +4322,57 @@ fn format_qjs_error(ctx: &Ctx<'_>, err: QjsError) -> String {
     err.to_string()
 }
 
-/// Minimal frozen Web API polyfills (Section 3.1) + `PluginContext` harness.
+/// Minimal frozen Web API polyfills (Section 3.1) + hardened `PluginContext` harness.
 const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
 (function () {
   const g = globalThis;
+
+  // Capture raw Rust host bridges strictly inside closure scope and strip them from globalThis
+  // so untrusted plugin code can NEVER invoke or tamper with internal host symbols.
+  const hostLog = g.__hostLog;
+  const hostDeviceRegister = g.__hostDeviceRegister;
+  const hostDevicePublishState = g.__hostDevicePublishState;
+  const hostDeviceRemove = g.__hostDeviceRemove;
+  const hostScheduleTimer = g.__hostScheduleTimer;
+  const hostCancelTimer = g.__hostCancelTimer;
+  const hostRpcCall = g.__hostRpcCall;
+  const hostBleWrite = g.__hostBleWrite;
+  const hostFileReadChunk = g.__hostFileReadChunk;
+  const hostPerfNow = g.__hostPerfNow;
+  const hostServiceProvide = g.__hostServiceProvide;
+  const hostServiceUnprovide = g.__hostServiceUnprovide;
+  const hostServiceUse = g.__hostServiceUse;
+  const hostServiceRelease = g.__hostServiceRelease;
+  const rawMetaJson = g.__mijiaHostMetaJson;
+
+  for (const key of [
+    '__hostLog',
+    '__hostDeviceRegister',
+    '__hostDevicePublishState',
+    '__hostDeviceRemove',
+    '__hostScheduleTimer',
+    '__hostCancelTimer',
+    '__hostRpcCall',
+    '__hostBleWrite',
+    '__hostFileReadChunk',
+    '__hostPerfNow',
+    '__hostServiceProvide',
+    '__hostServiceUnprovide',
+    '__hostServiceUse',
+    '__hostServiceRelease',
+    '__mijiaHostMetaJson',
+  ]) {
+    try { delete g[key]; } catch (_) {}
+  }
+
+  const defineProtectedHook = (name, fn) => {
+    Object.defineProperty(g, name, {
+      value: fn,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  };
 
   // 1. Structured console -> Rust LogRing (<= 4 KiB)
   const formatArg = (a) => {
@@ -4173,7 +4381,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     try { return JSON.stringify(a); } catch (_) { return String(a); }
   };
   const logLevel = (level) => (...args) => {
-    __hostLog(level, args.map(formatArg).join(' '), null);
+    hostLog(level, args.map(formatArg).join(' '), null);
   };
   g.console = {
     debug: logLevel('debug'),
@@ -4184,7 +4392,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   };
 
   // 2. performance.now()
-  g.performance = { now: () => __hostPerfNow() };
+  g.performance = { now: () => hostPerfNow() };
 
   // 3. queueMicrotask
   if (typeof g.queueMicrotask !== 'function') {
@@ -4365,33 +4573,46 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     };
   }
 
-  // 9. Scope-bound timers (min interval enforced in Rust >= 50ms)
+  // 9. Scope-bound timers (min interval enforced in Rust >= 50ms, capped at 64 + rate limited)
   let nextTimerId = 1;
   const timers = new Map();
+  const makeError = (code, message) => {
+    const err = new Error(message || code || 'Host RPC failed');
+    err.code = code || 'HOST_ERROR';
+    return err;
+  };
   g.setTimeout = (fn, delay = 0) => {
     const id = nextTimerId++;
     timers.set(id, { fn, interval: false });
-    __hostScheduleTimer(id, Math.max(0, Number(delay) || 0), false);
+    const ack = JSON.parse(hostScheduleTimer(id, Math.max(0, Number(delay) || 0), false));
+    if (!ack.ok) {
+      timers.delete(id);
+      throw makeError(ack.code, ack.message);
+    }
     return id;
   };
   g.clearTimeout = (id) => {
-    if (timers.delete(id)) __hostCancelTimer(id);
+    if (timers.delete(id)) hostCancelTimer(id);
   };
   g.setInterval = (fn, delay = 50) => {
     const id = nextTimerId++;
     timers.set(id, { fn, interval: true });
-    __hostScheduleTimer(id, Math.max(50, Number(delay) || 50), true);
+    const ack = JSON.parse(hostScheduleTimer(id, Math.max(50, Number(delay) || 50), true));
+    if (!ack.ok) {
+      timers.delete(id);
+      throw makeError(ack.code, ack.message);
+    }
     return id;
   };
   g.clearInterval = (id) => {
-    if (timers.delete(id)) __hostCancelTimer(id);
+    if (timers.delete(id)) hostCancelTimer(id);
   };
-  g.__mijiaFireTimer = (id, interval) => {
+  defineProtectedHook('__mijiaFireTimer', (id, interval) => {
     const rec = timers.get(id);
     if (!rec) return;
     if (!interval) timers.delete(id);
     rec.fn();
-  };
+  });
 
   // 10. Async RPC resolver + BLE notify & Service Seam routers
   let nextRpcId = 1;
@@ -4412,23 +4633,17 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     return [];
   };
 
-  const makeError = (code, message) => {
-    const err = new Error(message || code || 'Host RPC failed');
-    err.code = code || 'HOST_ERROR';
-    return err;
-  };
-
   const rpcCall = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextRpcId++;
     pendingRpc.set(id, { resolve, reject });
-    const ack = JSON.parse(__hostRpcCall(id, method, JSON.stringify(params)));
+    const ack = JSON.parse(hostRpcCall(id, method, JSON.stringify(params)));
     if (!ack.ok) {
       pendingRpc.delete(id);
       reject(makeError(ack.code, ack.message));
     }
   });
 
-  g.__mijiaResolveRpc = (id, ok, kind, payload) => {
+  defineProtectedHook('__mijiaResolveRpc', (id, ok, kind, payload) => {
     const slot = pendingRpc.get(id);
     if (!slot) return;
     pendingRpc.delete(id);
@@ -4442,14 +4657,14 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     } else {
       slot.resolve(JSON.parse(payload));
     }
-  };
+  });
 
-  g.__mijiaDeliverBleNotify = (subId, uint8) => {
+  defineProtectedHook('__mijiaDeliverBleNotify', (subId, uint8) => {
     const fn = bleNotifyHandlers.get(subId);
     if (fn) fn(uint8);
-  };
+  });
 
-  g.__mijiaDeliverServiceState = (handleId, state, providerPluginId) => {
+  defineProtectedHook('__mijiaDeliverServiceState', (handleId, state, providerPluginId) => {
     const rec = serviceHandles.get(handleId);
     if (!rec) return;
     rec.state = state;
@@ -4457,28 +4672,28 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     for (const fn of [...rec.listeners]) {
       try { fn(state); } catch (_) {}
     }
-  };
+  });
 
-  g.__mijiaDeliverTcpData = (socketId, uint8) => {
+  defineProtectedHook('__mijiaDeliverTcpData', (socketId, uint8) => {
     const set = tcpDataHandlers.get(socketId);
     if (!set) return;
     for (const fn of [...set]) { try { fn(uint8); } catch (_) {} }
-  };
+  });
 
-  g.__mijiaDeliverAeadFrame = (socketId, uint8) => {
+  defineProtectedHook('__mijiaDeliverAeadFrame', (socketId, uint8) => {
     const set = aeadFrameHandlers.get(socketId);
     if (!set) return;
     for (const fn of [...set]) { try { fn(uint8); } catch (_) {} }
-  };
+  });
 
-  g.__mijiaDeliverMqttMessage = (handleId, topic, uint8) => {
+  defineProtectedHook('__mijiaDeliverMqttMessage', (handleId, topic, uint8) => {
     const set = mqttMessageHandlers.get(handleId);
     if (!set) return;
     for (const fn of [...set]) { try { fn(topic, uint8); } catch (_) {} }
-  };
+  });
 
   // 11. Build frozen PluginContext
-  const meta = JSON.parse(__mijiaHostMetaJson);
+  const meta = JSON.parse(rawMetaJson);
   const capSet = new Set(meta.capabilities || []);
   const disposeHooks = [];
 
@@ -4492,16 +4707,16 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     },
     devices: {
       register: (descriptor) => {
-        const res = JSON.parse(__hostDeviceRegister(JSON.stringify(descriptor)));
+        const res = JSON.parse(hostDeviceRegister(JSON.stringify(descriptor)));
         if (!res.ok) throw makeError(res.code, res.message);
         const deviceId = descriptor.deviceId;
-        return { dispose: () => { __hostDeviceRemove(deviceId); } };
+        return { dispose: () => { hostDeviceRemove(deviceId); } };
       },
       publishState: (deviceId, payload) => {
-        const res = JSON.parse(__hostDevicePublishState(String(deviceId), JSON.stringify(payload || {})));
+        const res = JSON.parse(hostDevicePublishState(String(deviceId), JSON.stringify(payload || {})));
         if (!res.ok) throw makeError(res.code, res.message);
       },
-      remove: (deviceId) => { __hostDeviceRemove(String(deviceId)); },
+      remove: (deviceId) => { hostDeviceRemove(String(deviceId)); },
     },
     services: {
       provide: (name, version, methods) => {
@@ -4509,20 +4724,20 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
           throw makeError('INVALID_PARAMS', 'methods 必须为函数映射对象。');
         }
         const names = Object.keys(methods).filter((k) => typeof methods[k] === 'function');
-        const res = JSON.parse(__hostServiceProvide(String(name), String(version), JSON.stringify(names)));
+        const res = JSON.parse(hostServiceProvide(String(name), String(version), JSON.stringify(names)));
         if (!res.ok) throw makeError(res.code, res.message);
         const svcName = String(name);
         providedServices.set(svcName, methods);
         return {
           dispose: () => {
             if (providedServices.delete(svcName)) {
-              __hostServiceUnprovide(svcName);
+              hostServiceUnprovide(svcName);
             }
           },
         };
       },
       use: (name, versionReq) => {
-        const res = JSON.parse(__hostServiceUse(String(name), String(versionReq)));
+        const res = JSON.parse(hostServiceUse(String(name), String(versionReq)));
         if (!res.ok) throw makeError(res.code, res.message);
         const receipt = res.receipt;
         const rec = {
@@ -4558,7 +4773,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
           dispose: () => {
             if (serviceHandles.delete(rec.handleId)) {
               rec.listeners.clear();
-              __hostServiceRelease(rec.handleId);
+              hostServiceRelease(rec.handleId);
             }
           },
         };
@@ -4578,7 +4793,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
               const id = nextRpcId++;
               pendingRpc.set(id, { resolve, reject });
               const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-              const ack = JSON.parse(__hostBleWrite(
+              const ack = JSON.parse(hostBleWrite(
                 id,
                 connId,
                 String(serviceUuid),
@@ -4922,7 +5137,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
         new Promise((resolve, reject) => {
           const id = nextRpcId++;
           pendingRpc.set(id, { resolve, reject });
-          const ack = JSON.parse(__hostFileReadChunk(
+          const ack = JSON.parse(hostFileReadChunk(
             id,
             String(handleId),
             Number(offset),
@@ -4947,10 +5162,10 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       },
     },
     log: {
-      debug: (msg, fields) => __hostLog('debug', String(msg), fields ? JSON.stringify(fields) : null),
-      info: (msg, fields) => __hostLog('info', String(msg), fields ? JSON.stringify(fields) : null),
-      warn: (msg, fields) => __hostLog('warn', String(msg), fields ? JSON.stringify(fields) : null),
-      error: (msg, fields) => __hostLog('error', String(msg), fields ? JSON.stringify(fields) : null),
+      debug: (msg, fields) => hostLog('debug', String(msg), fields ? JSON.stringify(fields) : null),
+      info: (msg, fields) => hostLog('info', String(msg), fields ? JSON.stringify(fields) : null),
+      warn: (msg, fields) => hostLog('warn', String(msg), fields ? JSON.stringify(fields) : null),
+      error: (msg, fields) => hostLog('error', String(msg), fields ? JSON.stringify(fields) : null),
     },
     onDispose: (cleanup) => {
       if (typeof cleanup === 'function') disposeHooks.push(cleanup);
@@ -4963,11 +5178,21 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     },
   };
 
+  let pluginRef = null;
+  let pluginSet = false;
   let bootOutcome = null;
+  let disposeSettled = true;
   const actionOutcomes = [];
 
-  g.__mijiaInvokeSetup = () => {
-    const plugin = g.__mijiaPlugin;
+  defineProtectedHook('__mijiaSetPlugin', (obj) => {
+    if (!pluginSet) {
+      pluginSet = true;
+      pluginRef = obj;
+    }
+  });
+
+  defineProtectedHook('__mijiaInvokeSetup', () => {
+    const plugin = pluginRef;
     if (!plugin || typeof plugin.setup !== 'function') {
       bootOutcome = JSON.stringify({ ok: false, error: 'Plugin entry must export setup(ctx).' });
       return Promise.resolve();
@@ -4981,13 +5206,13 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
           : String(err);
         bootOutcome = JSON.stringify({ ok: false, error: msg });
       });
-  };
+  });
 
-  g.__mijiaTakeBootOutcome = () => {
+  defineProtectedHook('__mijiaTakeBootOutcome', () => {
     const out = bootOutcome;
     bootOutcome = null;
     return out;
-  };
+  });
 
   const trackAction = (id, promise) => {
     Promise.resolve(promise)
@@ -5000,7 +5225,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       }));
   };
 
-  g.__mijiaDispatchServiceInvoke = (id, reqJson) => {
+  defineProtectedHook('__mijiaDispatchServiceInvoke', (id, reqJson) => {
     const req = JSON.parse(reqJson);
     const methods = providedServices.get(req.serviceName);
     const fn = methods && methods[req.method];
@@ -5029,55 +5254,79 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     } finally {
       activeServiceCtx = prevCtx;
     }
-  };
+  });
 
-  g.__mijiaDispatchCardAction = (id, payloadJson) => {
-    const plugin = g.__mijiaPlugin;
+  defineProtectedHook('__mijiaDispatchCardAction', (id, payloadJson) => {
+    const plugin = pluginRef;
     if (!plugin || typeof plugin.onCardAction !== 'function') {
       actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onCardAction.' });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.onCardAction(JSON.parse(payloadJson))));
-  };
+  });
 
-  g.__mijiaDispatchBlockAction = (id, payloadJson) => {
-    const plugin = g.__mijiaPlugin;
+  defineProtectedHook('__mijiaDispatchBlockAction', (id, payloadJson) => {
+    const plugin = pluginRef;
     if (!plugin || typeof plugin.onBlockAction !== 'function') {
       actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onBlockAction.' });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.onBlockAction(JSON.parse(payloadJson))));
-  };
+  });
 
-  g.__mijiaDispatchRenderDetail = (id, deviceId) => {
-    const plugin = g.__mijiaPlugin;
+  defineProtectedHook('__mijiaDispatchRenderDetail', (id, deviceId) => {
+    const plugin = pluginRef;
     if (!plugin || typeof plugin.renderDetail !== 'function') {
       actionOutcomes.push({ id, ok: true, value: [] });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.renderDetail(deviceId)));
-  };
+  });
 
-  g.__mijiaDrainActionOutcomes = () => {
+  defineProtectedHook('__mijiaDrainActionOutcomes', () => {
     if (!actionOutcomes.length) return null;
     return JSON.stringify(actionOutcomes.splice(0, actionOutcomes.length));
-  };
+  });
 
-  g.__mijiaRunDispose = () => {
-    for (const fn of disposeHooks.splice(0, disposeHooks.length).reverse()) {
-      try { fn(); } catch (_) {}
-    }
+  defineProtectedHook('__mijiaRunDispose', (skipHostCancel = false) => {
     for (const id of [...timers.keys()]) {
       timers.delete(id);
-      __hostCancelTimer(id);
+      if (!skipHostCancel) {
+        hostCancelTimer(id);
+      }
     }
-    bleNotifyHandlers.clear();
-    providedServices.clear();
-    serviceHandles.clear();
-    tcpDataHandlers.clear();
-    aeadFrameHandlers.clear();
-    mqttMessageHandlers.clear();
-  };
+    const pendingPromises = [];
+    for (const fn of disposeHooks.splice(0, disposeHooks.length).reverse()) {
+      try {
+        const ret = fn();
+        if (ret && typeof ret.then === 'function') {
+          pendingPromises.push(Promise.resolve(ret).catch(() => {}));
+        }
+      } catch (_) {}
+    }
+    if (pendingPromises.length === 0) {
+      disposeSettled = true;
+      bleNotifyHandlers.clear();
+      providedServices.clear();
+      serviceHandles.clear();
+      tcpDataHandlers.clear();
+      aeadFrameHandlers.clear();
+      mqttMessageHandlers.clear();
+    } else {
+      disposeSettled = false;
+      Promise.allSettled(pendingPromises).finally(() => {
+        disposeSettled = true;
+        bleNotifyHandlers.clear();
+        providedServices.clear();
+        serviceHandles.clear();
+        tcpDataHandlers.clear();
+        aeadFrameHandlers.clear();
+        mqttMessageHandlers.clear();
+      });
+    }
+  });
+
+  defineProtectedHook('__mijiaIsDisposeSettled', () => disposeSettled);
 })();
 "#;
 
@@ -5540,8 +5789,10 @@ mod tests {
         let registry = Arc::new(DeviceStateRegistry::new());
         let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
 
+        let mut files_manifest = test_manifest("demo.files");
+        files_manifest.permissions.files = Some(super::super::manifest::FilesPermission::Enabled(true));
         let handle = spawn_js_plugin(
-            test_manifest("demo.files"),
+            files_manifest,
             dir.path().to_path_buf(),
             host,
             backend.clone(),
@@ -5583,6 +5834,7 @@ mod tests {
                 block_id: "fp".into(),
                 action: "readOwn".into(),
                 value: Some(json!({ "handleId": own_meta.handle_id })),
+                file_handle: Some(own_meta.clone()),
             })
             .await
             .unwrap();
@@ -5597,6 +5849,7 @@ mod tests {
                 block_id: "fp".into(),
                 action: "readForeign".into(),
                 value: Some(json!({ "handleId": foreign_meta.handle_id })),
+                file_handle: Some(foreign_meta.clone()),
             })
             .await
             .unwrap_err();
@@ -7072,5 +7325,152 @@ mod tests {
         .unwrap();
         let bare_err = validate_esm_package(dir.path(), "dist/index.mjs").unwrap_err();
         assert!(bare_err.contains("relative ESM imports"), "{bare_err}");
+    }
+
+    #[tokio::test]
+    async fn sandbox_hardening_ble_name_prefixes_files_cap_timer_cap_and_async_dispose() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                // 1. Raw __host* bridges must be completely removed from globalThis.
+                if ('__hostRpcCall' in globalThis || '__hostScheduleTimer' in globalThis || '__mijiaHostMetaJson' in globalThis) {
+                  throw new Error('raw host bridge leaked onto globalThis');
+                }
+                // 2. Internal __mijia* hooks must be non-writable & non-configurable.
+                const desc = Object.getOwnPropertyDescriptor(globalThis, '__mijiaRunDispose');
+                if (!desc || desc.writable || desc.configurable) {
+                  throw new Error('__mijiaRunDispose must be frozen non-writable/non-configurable');
+                }
+                const desc2 = Object.getOwnPropertyDescriptor(globalThis, '__mijiaResolveRpc');
+                if (!desc2 || desc2.writable || desc2.configurable) {
+                  throw new Error('__mijiaResolveRpc must be frozen non-writable/non-configurable');
+                }
+
+                // 3. BLE namePrefixes must filter scan results & block connect to non-matching devices.
+                const devs = await ctx.ble.scan();
+                if (devs.length !== 1 || devs[0].id !== 'ble-allowed') {
+                  throw new Error('ble.namePrefixes scan filter failed: ' + JSON.stringify(devs));
+                }
+                let blockedBle = false;
+                try {
+                  await ctx.ble.connect('ble-other');
+                } catch (e) {
+                  blockedBle = e && e.code === 'PERMISSION_DENIED';
+                }
+                if (!blockedBle) throw new Error('ble.connect to non-matching namePrefix was not denied');
+
+                // 4. Undeclared permissions.files must deny readChunk and close.
+                let blockedFileRead = false;
+                try {
+                  await ctx.files.readChunk('fh_fake', 0, 4);
+                } catch (e) {
+                  blockedFileRead = e && e.code === 'PERMISSION_DENIED';
+                }
+                let blockedFileClose = false;
+                try {
+                  await ctx.files.close('fh_fake');
+                } catch (e) {
+                  blockedFileClose = e && e.code === 'PERMISSION_DENIED';
+                }
+                if (!blockedFileRead || !blockedFileClose) {
+                  throw new Error('undeclared files permission was not rejected');
+                }
+
+                // 5. Async ctx.onDispose hook must flush storage.set before shutdown completes.
+                ctx.onDispose(async () => {
+                  await ctx.storage.set('disposedAsync', true);
+                });
+
+                // 6. Schedule 30 timers (within control burst) + test rate/timer cap via onCardAction.
+                ctx.devices.register({
+                  deviceId: 'guard',
+                  name: 'Guard',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {},
+                  actions: {},
+                  card: { subtitle: [{ literal: 'ok' }] }
+                });
+              },
+              onCardAction({ action }) {
+                if (action === 'spamTimers') {
+                  for (let i = 0; i < 80; i++) {
+                    setTimeout(() => {}, 60000);
+                  }
+                }
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData {
+            ble_devices: vec![
+                BlePeripheralInfo {
+                    id: "ble-allowed".into(),
+                    name: "FlyDigi BS2PRO".into(),
+                    connected: true,
+                    battery: None,
+                    low_energy: true,
+                    paired: true,
+                },
+                BlePeripheralInfo {
+                    id: "ble-other".into(),
+                    name: "Other Vendor Keyboard".into(),
+                    connected: true,
+                    battery: None,
+                    low_energy: true,
+                    paired: true,
+                },
+            ],
+            ..Default::default()
+        }));
+
+        let mut manifest = test_manifest("demo.hardened");
+        manifest.permissions.ble = Some(BlePermission::Scoped {
+            service_uuids: vec!["fff0".into()],
+            name_prefixes: vec!["FlyDigi".into()],
+        });
+        manifest.permissions.files = None;
+
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let handle = spawn_js_plugin(
+            manifest,
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // Trigger timer flood -> MUST fail (either rate-limited or capped at 64)!
+        let flood_err = handle
+            .dispatch_card_action(CardActionPayload {
+                device_id: "guard".into(),
+                action: "spamTimers".into(),
+                value: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            flood_err.contains("上限") || flood_err.contains("限流"),
+            "unexpected timer flood error: {flood_err}"
+        );
+
+        // Shutdown must flush async onDispose (`storage.set('disposedAsync', true)`) cleanly!
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
+        assert_eq!(
+            backend.storage_get("demo.hardened", "disposedAsync").await.unwrap(),
+            Some(Value::Bool(true))
+        );
     }
 }

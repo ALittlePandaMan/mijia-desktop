@@ -76,28 +76,6 @@ export interface PluginV3MijiaGrant {
   allowScenes: boolean;
 }
 
-export interface PluginV3McpHighRiskTargetItem {
-  operation: 'setProperty' | 'invokeAction';
-  target: string;
-  label: string;
-  riskTier: 'L1' | 'L2' | 'L3';
-}
-
-export interface PluginV3McpHighRiskDeviceTargets {
-  cardId: string;
-  deviceId: string;
-  name: string;
-  riskTier: 'L1' | 'L2' | 'L3';
-  targets: PluginV3McpHighRiskTargetItem[];
-}
-
-export interface PluginV3IssuedMcpConfirmToken {
-  token: string;
-  cardId: string;
-  target: string;
-  expiresInMs: number;
-}
-
 export interface PluginV3StoreRelease {
   version: string;
   minHost: string;
@@ -204,8 +182,20 @@ export const pluginV3 = {
     invoke<void>('plugin_v3_card_action', { cardId, action, value: value ?? null }),
   renderDetail: (cardId: string) =>
     invoke<unknown[]>('plugin_v3_render_detail', { cardId }),
-  blockAction: (cardId: string, blockId: string, action: string, value?: unknown) =>
-    invoke<void>('plugin_v3_block_action', { cardId, blockId, action, value: value ?? null }),
+  blockAction: (
+    cardId: string,
+    blockId: string,
+    action: string,
+    value?: unknown,
+    fileHandle?: PluginV3FileHandle
+  ) =>
+    invoke<void>('plugin_v3_block_action', {
+      cardId,
+      blockId,
+      action,
+      value: value ?? null,
+      fileHandle: fileHandle ?? null,
+    }),
   hardwareServiceStatus: () =>
     invoke<PluginV3HardwareServiceStatus>('plugin_v3_hardware_service_status'),
   installHardwareService: () =>
@@ -221,15 +211,6 @@ export const pluginV3 = {
     invoke<PluginV3MijiaGrant>('plugin_v3_get_mijia_grant', { pluginId }),
   setMijiaGrant: (pluginId: string, grant: PluginV3MijiaGrant) =>
     invoke<PluginV3MijiaGrant>('plugin_v3_set_mijia_grant', { pluginId, grant }),
-  mcpHighRiskTargets: (pluginId: string) =>
-    invoke<PluginV3McpHighRiskDeviceTargets[]>('plugin_v3_mcp_high_risk_targets', {
-      pluginId,
-    }),
-  issueMcpConfirmToken: (cardId: string, target: string) =>
-    invoke<PluginV3IssuedMcpConfirmToken>(
-      'plugin_v3_issue_mcp_confirm_token',
-      { cardId, target }
-    ),
   storeIndex: (registryUrl?: string) =>
     invoke<PluginV3StoreCatalog>('plugin_v3_store_index', {
       registryUrl: registryUrl ?? null,

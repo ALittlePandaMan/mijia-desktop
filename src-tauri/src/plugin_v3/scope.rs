@@ -14,6 +14,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_INFLIGHT_RPCS: usize = 32;
+pub const MAX_TIMERS_PER_PLUGIN: usize = 64;
 pub const MAX_FILE_HANDLES_PER_PLUGIN: usize = 8;
 pub const MAX_FILE_READ_CHUNK_BYTES: usize = 512 * 1024;
 pub const INBOUND_EVENT_CAPACITY: usize = 256;
@@ -136,8 +137,16 @@ impl EffectScope {
         if self.cancel.is_cancelled() {
             return false;
         }
-        self.inner.lock().unwrap().timers.insert(id);
+        let mut inner = self.inner.lock().unwrap();
+        if inner.timers.len() >= MAX_TIMERS_PER_PLUGIN && !inner.timers.contains(&id) {
+            return false;
+        }
+        inner.timers.insert(id);
         true
+    }
+
+    pub fn timer_count(&self) -> usize {
+        self.inner.lock().unwrap().timers.len()
     }
 
     pub fn unregister_timer(&self, id: u64) {
@@ -462,6 +471,7 @@ impl TokenBucket {
 pub struct DualRateLimiter {
     control: TokenBucket,
     binary: TokenBucket,
+    timer: TokenBucket,
 }
 
 impl Default for DualRateLimiter {
@@ -469,6 +479,7 @@ impl Default for DualRateLimiter {
         Self {
             control: TokenBucket::new(60.0, 30.0),
             binary: TokenBucket::new(240.0, 120.0),
+            timer: TokenBucket::new(240.0, 120.0),
         }
     }
 }
@@ -476,6 +487,14 @@ impl Default for DualRateLimiter {
 impl DualRateLimiter {
     pub fn take_control(&mut self) -> Result<(), PluginV3ErrorCode> {
         if self.control.try_take(1.0) {
+            Ok(())
+        } else {
+            Err(PluginV3ErrorCode::RateLimited)
+        }
+    }
+
+    pub fn take_timer(&mut self) -> Result<(), PluginV3ErrorCode> {
+        if self.timer.try_take(1.0) {
             Ok(())
         } else {
             Err(PluginV3ErrorCode::RateLimited)

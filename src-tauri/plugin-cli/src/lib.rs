@@ -104,6 +104,26 @@ fn verify_file_sha256(
     Ok(())
 }
 
+pub const MAX_JS_EXTRACTED_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SIDECAR_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PLUGIN_JSON_BYTES: u64 = 256 * 1024;
+
+fn read_zip_entry_bounded(
+    entry: impl Read,
+    limit: u64,
+    too_large_msg: &str,
+) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    entry
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Read ZIP entry failed: {e}"))?;
+    if (buf.len() as u64) > limit {
+        return Err(too_large_msg.to_owned());
+    }
+    Ok(buf)
+}
+
 pub fn check_zip_file(zip_path: &Path) -> Result<CheckReport, String> {
     let bytes = fs::read(zip_path).map_err(|e| format!("Failed to read zip: {e}"))?;
     if bytes.is_empty() || (bytes.len() as u64) > MAX_SIDECAR_ZIP_BYTES {
@@ -113,19 +133,21 @@ pub fn check_zip_file(zip_path: &Path) -> Result<CheckReport, String> {
         .map_err(|e| format!("Invalid ZIP archive: {e}"))?;
 
     let manifest_text = {
-        let mut mf = archive
+        let mf = archive
             .by_name("plugin.json")
             .map_err(|_| "ZIP archive is missing root plugin.json.".to_owned())?;
-        let mut s = String::new();
-        mf.read_to_string(&mut s)
-            .map_err(|e| format!("Failed to read plugin.json: {e}"))?;
-        s
+        let raw = read_zip_entry_bounded(
+            mf,
+            MAX_PLUGIN_JSON_BYTES,
+            "plugin.json exceeds 256 KiB limit.",
+        )?;
+        String::from_utf8(raw).map_err(|_| "plugin.json is not valid UTF-8.".to_owned())?
     };
     let manifest: PluginManifestV3 =
         parse_manifest_json(&manifest_text).map_err(|e| format!("{}: {}", e.code, e.message))?;
-    let max_zip = match manifest.runtime {
-        RuntimeSpec::Js { .. } => MAX_JS_ZIP_BYTES,
-        RuntimeSpec::Sidecar { .. } => MAX_SIDECAR_ZIP_BYTES,
+    let (max_zip, max_extracted) = match manifest.runtime {
+        RuntimeSpec::Js { .. } => (MAX_JS_ZIP_BYTES, MAX_JS_EXTRACTED_BYTES),
+        RuntimeSpec::Sidecar { .. } => (MAX_SIDECAR_ZIP_BYTES, MAX_SIDECAR_EXTRACTED_BYTES),
     };
     if (bytes.len() as u64) > max_zip {
         return Err(format!(
@@ -135,8 +157,9 @@ pub fn check_zip_file(zip_path: &Path) -> Result<CheckReport, String> {
     }
 
     let tmp = tempfile::tempdir().map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    let mut total_extracted: u64 = 0;
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| format!("Corrupt ZIP entry: {e}"))?;
         if entry.is_dir() {
@@ -149,22 +172,25 @@ pub fn check_zip_file(zip_path: &Path) -> Result<CheckReport, String> {
         if !is_safe_relative_path(&rel) {
             return Err(format!("Unsafe path in ZIP archive: {rel}"));
         }
-        if rel.starts_with("assets/") {
+        let remaining = max_extracted.saturating_sub(total_extracted);
+        let entry_limit = if rel.starts_with("assets/") {
             if !is_allowed_bitmap_asset_path(&rel) {
                 return Err(format!("Forbidden non-bitmap asset in ZIP: {rel}"));
             }
-            if entry.size() > MAX_ASSET_BYTES as u64 {
-                return Err(format!("Asset exceeds 2 MiB limit: {rel}"));
-            }
-        }
+            (MAX_ASSET_BYTES as u64).min(remaining)
+        } else {
+            remaining
+        };
         let dest = tmp.path().join(&rel);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
         }
-        let mut content = Vec::new();
-        entry
-            .read_to_end(&mut content)
-            .map_err(|e| format!("Read ZIP entry failed: {e}"))?;
+        let content = read_zip_entry_bounded(
+            entry,
+            entry_limit,
+            &format!("Decompressed ZIP entry exceeds size limit: {rel}"),
+        )?;
+        total_extracted = total_extracted.saturating_add(content.len() as u64);
         fs::write(&dest, content).map_err(|e| format!("Write temp entry failed: {e}"))?;
     }
     check_directory(tmp.path())
@@ -328,6 +354,7 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
                         block_id: step.block_id.clone().unwrap_or_default(),
                         action: step.action.clone(),
                         value: step.value.clone(),
+                        file_handle: None,
                     })
                     .await;
                 match (expect_err, res) {
@@ -616,8 +643,8 @@ mod tests {
         let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
         assert!(report.ok);
         assert_eq!(report.plugin_id, "mijia.pc-hardware-control");
-        assert_eq!(report.actions_executed, 14);
-        assert_eq!(report.display_writes_recorded, 3);
+        assert_eq!(report.actions_executed, 16);
+        assert_eq!(report.display_writes_recorded, 4);
         assert!(
             report.hardware_writes_recorded >= 6,
             "expected >= 6 L2 hardware writes (power/temp/fan/curve/auto), got {}",

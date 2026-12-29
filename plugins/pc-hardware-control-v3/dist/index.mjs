@@ -539,6 +539,7 @@ export default {
           xMax: 90,
           yMin: state.gpuFanMin,
           yMax: state.gpuFanMax,
+          yStep: 1,
           points: state.gpuFanCurve,
           action: 'setFanCurve',
         });
@@ -600,29 +601,82 @@ export default {
   },
 
   async onCardAction(event) {
-    if (event.deviceId === GPU_DEVICE_ID && event.action === 'setPowerLimit') {
-      const watts = Number(
-        typeof event.value === 'object' && event.value !== null ? event.value.watts : event.value
-      );
-      await this.onBlockAction({
-        deviceId: GPU_DEVICE_ID,
-        blockId: 'gpu-power-slider',
-        action: 'setPowerLimit',
-        value: watts,
-      });
-      return;
+    if (event.deviceId === GPU_DEVICE_ID) {
+      if (event.action === 'setPowerLimit' || event.action === 'powerLimitW') {
+        const watts = Number(
+          typeof event.value === 'object' && event.value !== null ? event.value.watts : event.value
+        );
+        await this.onBlockAction({
+          deviceId: GPU_DEVICE_ID,
+          blockId: 'gpu-power-slider',
+          action: 'setPowerLimit',
+          value: watts,
+        });
+        return;
+      }
+      if (event.action === 'setTempLimit' || event.action === 'tempLimitC') {
+        await this.onBlockAction({
+          deviceId: GPU_DEVICE_ID,
+          blockId: 'gpu-temp-slider',
+          action: 'setTempLimit',
+          value: Number(event.value),
+        });
+        return;
+      }
+      if (event.action === 'setFanMode' || event.action === 'fanMode') {
+        await this.onBlockAction({
+          deviceId: GPU_DEVICE_ID,
+          blockId: 'gpu-fan-mode',
+          action: 'setFanMode',
+          value: String(event.value),
+        });
+        return;
+      }
+      if (event.action === 'setFanPercent' || event.action === 'fanPercent') {
+        await this.onBlockAction({
+          deviceId: GPU_DEVICE_ID,
+          blockId: 'gpu-fan-percent',
+          action: 'setFanPercent',
+          value: Number(event.value),
+        });
+        return;
+      }
+      throw new Error(`Unknown GPU card action: ${event.action}`);
     }
-    if (event.deviceId === DISPLAY_DEVICE_ID && event.action === 'setBrightness') {
-      const value = Number(
-        typeof event.value === 'object' && event.value !== null ? event.value.value : event.value
-      );
-      await this.onBlockAction({
-        deviceId: DISPLAY_DEVICE_ID,
-        blockId: 'display-brightness',
-        action: 'setBrightness',
-        value,
-      });
+    if (event.deviceId === DISPLAY_DEVICE_ID) {
+      if (event.action === 'setBrightness' || event.action === 'brightness') {
+        const value = Number(
+          typeof event.value === 'object' && event.value !== null ? event.value.value : event.value
+        );
+        await this.onBlockAction({
+          deviceId: DISPLAY_DEVICE_ID,
+          blockId: 'display-brightness',
+          action: 'setBrightness',
+          value,
+        });
+        return;
+      }
+      if (event.action === 'setRefreshRate' || event.action === 'refreshRateHz') {
+        await this.onBlockAction({
+          deviceId: DISPLAY_DEVICE_ID,
+          blockId: 'display-refresh',
+          action: 'setRefreshRate',
+          value: Number(event.value),
+        });
+        return;
+      }
+      if (event.action === 'setInputSource' || event.action === 'inputSource') {
+        await this.onBlockAction({
+          deviceId: DISPLAY_DEVICE_ID,
+          blockId: 'display-input',
+          action: 'setInputSource',
+          value: Number(event.value),
+        });
+        return;
+      }
+      throw new Error(`Unknown display card action: ${event.action}`);
     }
+    throw new Error(`Unknown deviceId: ${event.deviceId}`);
   },
 
   async onBlockAction(event) {

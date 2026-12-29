@@ -565,9 +565,19 @@ pub fn verify_client_pid(
             }
             process_session_id(client_pid).ok_or(BrokerErrorCodeV3::SessionNotInteractive)?
         }
-        BrokerMode::Service | BrokerMode::InteractiveWorker => {
+        BrokerMode::Service => {
             is_active_interactive_session(client_pid)
                 .ok_or(BrokerErrorCodeV3::SessionNotInteractive)?
+        }
+        BrokerMode::InteractiveWorker => {
+            // InteractiveWorker runs in the active console session and accepts connections
+            // from its Session 0 parent service (or same interactive session in offline tests).
+            let sid = process_session_id(client_pid)
+                .ok_or(BrokerErrorCodeV3::SessionNotInteractive)?;
+            if sid != 0 && !same_interactive_session(client_pid) {
+                return Err(BrokerErrorCodeV3::SessionNotInteractive);
+            }
+            sid
         }
     };
 

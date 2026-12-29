@@ -30,7 +30,8 @@ use super::{
         JSONRPC_VERSION,
     },
     runtime_js::{
-        resolve_allowed_services, BlockActionPayload, CardActionPayload, DeltaSink, FaultSink,
+        resolve_allowed_services, resolve_mijia_manifest_flags, BlockActionPayload,
+        CardActionPayload, DeltaSink, FaultSink,
     },
     scope::{
         now_ms, CircuitBreaker, DualRateLimiter, EffectScope, LogRing, PluginLogEntry,
@@ -831,6 +832,7 @@ struct SidecarShared {
     active_capabilities: Vec<CapabilityKey>,
     allowed_service_provides: Vec<String>,
     allowed_service_uses: Vec<String>,
+    mijia_flags: (bool, bool, bool),
     scope: EffectScope,
     logs: LogRing,
     status: Mutex<PluginRuntimeStatus>,
@@ -1283,11 +1285,13 @@ pub async fn spawn_sidecar_plugin(
     let (bin_tx, bin_rx) = mpsc::channel::<BinaryStreamPayload>(SIDECAR_BINARY_QUEUE_CAPACITY);
 
     let (allowed_service_provides, allowed_service_uses) = resolve_allowed_services(&manifest);
+    let mijia_flags = resolve_mijia_manifest_flags(&manifest);
     let shared = Arc::new(SidecarShared {
         plugin_id: plugin_id.clone(),
         active_capabilities: report.active_capabilities.clone(),
         allowed_service_provides,
         allowed_service_uses,
+        mijia_flags,
         scope: EffectScope::new(plugin_id.clone()),
         logs: LogRing::default(),
         status: Mutex::new(PluginRuntimeStatus::Running),
@@ -2491,8 +2495,11 @@ async fn dispatch_sidecar_host_rpc(
             Ok(json!({ "ok": true }))
         }
         "mijia.readProperties" => {
-            if !shared.has_cap(CapabilityKey::Mijia) {
-                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            if !shared.has_cap(CapabilityKey::Mijia) || !shared.mijia_flags.0 {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "插件未声明 mijia.read 权限。".into(),
+                ));
             }
             let home_id = params
                 .get("homeId")
@@ -2509,8 +2516,11 @@ async fn dispatch_sidecar_host_rpc(
             serde_json::to_value(rows).map_err(|e| (None, e.to_string()))
         }
         "mijia.setProperty" => {
-            if !shared.has_cap(CapabilityKey::Mijia) {
-                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            if !shared.has_cap(CapabilityKey::Mijia) || !shared.mijia_flags.1 {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "插件未声明 mijia.write 权限。".into(),
+                ));
             }
             let home_id = params
                 .get("homeId")
@@ -2544,8 +2554,11 @@ async fn dispatch_sidecar_host_rpc(
             serde_json::to_value(out).map_err(|e| (None, e.to_string()))
         }
         "mijia.runScene" => {
-            if !shared.has_cap(CapabilityKey::Mijia) {
-                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            if !shared.has_cap(CapabilityKey::Mijia) || !shared.mijia_flags.2 {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "插件未声明 mijia.scenes 权限。".into(),
+                ));
             }
             let home_id = params
                 .get("homeId")
@@ -2911,6 +2924,7 @@ mod tests {
                     block_id: "rgb-mode".into(),
                     action: "setMode".into(),
                     value: Some(json!("screen")),
+                    file_handle: None,
                 })
                 .await
                 .unwrap();
@@ -2921,6 +2935,7 @@ mod tests {
                     block_id: "stream-stats".into(),
                     action: "announceShm".into(),
                     value: None,
+                    file_handle: None,
                 })
                 .await
                 .unwrap();
@@ -2930,6 +2945,7 @@ mod tests {
                     block_id: "stream-stats".into(),
                     action: "announceInvalidShm".into(),
                     value: None,
+                    file_handle: None,
                 })
                 .await
                 .unwrap();
@@ -3264,6 +3280,7 @@ mod tests {
                     block_id: "stream-stats".into(),
                     action: "crashNow".into(),
                     value: None,
+                    file_handle: None,
                 })
                 .await;
 
@@ -3294,6 +3311,84 @@ mod tests {
             assert!(registry.all_cards().is_empty());
 
             let _ = handle.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn sidecar_mijia_granular_flags_block_write_and_scene_for_read_only_sidecar() {
+            let (out_tx, _out_rx) = mpsc::channel(4);
+            let backend: Arc<dyn PluginBackend> =
+                Arc::new(MockPluginBackend::from_fixture(Default::default()));
+            backend.mijia_bridge().sync_account_scope(Some("acct:sc")).await;
+            let shared = Arc::new(SidecarShared {
+                plugin_id: "demo.sc.readonly".into(),
+                active_capabilities: vec![CapabilityKey::Mijia],
+                allowed_service_provides: Vec::new(),
+                allowed_service_uses: Vec::new(),
+                mijia_flags: (true, false, false), // read-only!
+                scope: EffectScope::new("demo.sc.readonly"),
+                logs: LogRing::default(),
+                status: Mutex::new(PluginRuntimeStatus::Running),
+                limiter: Mutex::new(DualRateLimiter::default()),
+                breaker: Mutex::new(CircuitBreaker::default()),
+                next_rpc_id: AtomicI64::new(1),
+                pending_rpcs: Mutex::new(HashMap::new()),
+                binary_stats: Mutex::new(BTreeMap::new()),
+                shm_rings: Mutex::new(Vec::new()),
+                backend,
+                registry: Arc::new(DeviceStateRegistry::new()),
+                delta_sink: Arc::new(|_| {}),
+                fault_sink: Arc::new(|_, _| {}),
+                out_tx,
+                custody: Mutex::new(ProcessCustody {
+                    #[cfg(windows)]
+                    job: None,
+                    #[cfg(windows)]
+                    process: None,
+                    #[cfg(unix)]
+                    child: None,
+                    pid: 0,
+                }),
+            });
+
+            // Read is permitted!
+            let read_res = dispatch_sidecar_host_rpc(
+                &shared,
+                "mijia.readProperties",
+                json!({
+                    "homeId": "home-1",
+                    "requests": [{ "did": "d1", "siid": 2, "piid": 1 }]
+                }),
+            )
+            .await;
+            assert!(read_res.is_ok(), "mijia.readProperties should succeed: {read_res:?}");
+
+            // Write and scene MUST be blocked with PermissionDenied!
+            let write_err = dispatch_sidecar_host_rpc(
+                &shared,
+                "mijia.setProperty",
+                json!({
+                    "homeId": "home-1",
+                    "did": "d1",
+                    "siid": 2,
+                    "piid": 1,
+                    "value": true
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(write_err.0, Some(PluginV3ErrorCode::PermissionDenied));
+
+            let scene_err = dispatch_sidecar_host_rpc(
+                &shared,
+                "mijia.runScene",
+                json!({
+                    "homeId": "home-1",
+                    "sceneId": "scene-1"
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(scene_err.0, Some(PluginV3ErrorCode::PermissionDenied));
         }
     }
 }

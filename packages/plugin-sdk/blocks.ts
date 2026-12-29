@@ -318,6 +318,7 @@ export const blocks = {
     xMax: number;
     yMin: number;
     yMax: number;
+    yStep?: number;
     disabled?: boolean;
     action?: string;
   }): Extract<BlockNode, { type: 'curve' }> {
@@ -332,6 +333,7 @@ export const blocks = {
       xMax: opts.xMax,
       yMin: opts.yMin,
       yMax: opts.yMax,
+      yStep: opts.yStep,
       disabled: opts.disabled ? true : undefined,
       action: opts.action,
     });

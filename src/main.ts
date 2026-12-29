@@ -994,6 +994,7 @@ export class App {
         listenResourceState('main',state=>this.acceptResourceState(state)),
         listen<import('./application-settings').AppUpdateStatus>('desktop-update-state',event=>{this.application.acceptUpdate(event.payload,this.settingsOpen);}),
         listen<PluginV3NotifyPayload>('plugin-v3-notify',event=>{const message=formatPluginNotifyToast(event.payload);if(message)showToast(document.body,message,true);}),
+        listen<{pluginId:string;status:unknown}>('plugin-v3-fault',event=>{void this.pluginV3Cards.sync().catch(()=>{});window.dispatchEvent(new CustomEvent('plugin-v3-fault',{detail:event.payload}));}),
       ]);
       const cleanup=()=>{for(const result of registered)if(result.status==='fulfilled')result.value();};
       if(this.disposed){cleanup();return;}

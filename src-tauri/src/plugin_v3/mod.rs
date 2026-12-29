@@ -281,25 +281,6 @@ impl CoalescedDeltaBuffer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpHighRiskTargetItem {
-    pub operation: &'static str,
-    pub target: String,
-    pub label: String,
-    pub risk_tier: protocol::RiskTier,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpHighRiskDeviceTargets {
-    pub card_id: String,
-    pub device_id: String,
-    pub name: String,
-    pub risk_tier: protocol::RiskTier,
-    pub targets: Vec<McpHighRiskTargetItem>,
-}
-
 /// Plugin API v3 Host Manager.
 pub struct PluginV3Host {
     platform: HostPlatform,
@@ -312,7 +293,6 @@ pub struct PluginV3Host {
     faults: Arc<Mutex<HashMap<String, PluginRuntimeStatus>>>,
     delta_buffer: Arc<Mutex<CoalescedDeltaBuffer>>,
     delta_notify: Arc<tokio::sync::Notify>,
-    confirm_tokens: mcp_contract::ConfirmTokenManager,
     #[cfg(feature = "desktop")]
     app: Option<tauri::AppHandle>,
     #[cfg(feature = "desktop")]
@@ -348,7 +328,6 @@ impl PluginV3Host {
             faults: Arc::new(Mutex::new(HashMap::new())),
             delta_buffer: Arc::new(Mutex::new(CoalescedDeltaBuffer::default())),
             delta_notify: Arc::new(tokio::sync::Notify::new()),
-            confirm_tokens: mcp_contract::ConfirmTokenManager::default(),
             #[cfg(feature = "desktop")]
             app: None,
             #[cfg(feature = "desktop")]
@@ -368,73 +347,6 @@ impl PluginV3Host {
 
     pub fn registry(&self) -> &Arc<DeviceStateRegistry> {
         &self.registry
-    }
-
-    pub fn confirm_tokens(&self) -> &mcp_contract::ConfirmTokenManager {
-        &self.confirm_tokens
-    }
-
-    pub fn mcp_high_risk_targets(&self, plugin_id: &str) -> Vec<McpHighRiskDeviceTargets> {
-        let mut out = Vec::new();
-        for view in self.registry.list_devices(Some(plugin_id)) {
-            let mut targets = Vec::new();
-            for (prop_key, schema) in &view.descriptor.properties {
-                if !schema.writable {
-                    continue;
-                }
-                let tier = schema
-                    .risk_tier
-                    .map(|t| t.max(view.descriptor.risk_tier))
-                    .unwrap_or(view.descriptor.risk_tier);
-                if matches!(tier, protocol::RiskTier::L2 | protocol::RiskTier::L3) {
-                    targets.push(McpHighRiskTargetItem {
-                        operation: "setProperty",
-                        target: prop_key.clone(),
-                        label: schema.label.clone(),
-                        risk_tier: tier,
-                    });
-                }
-            }
-            for (action_key, schema) in &view.descriptor.actions {
-                let tier = schema.risk_tier.max(view.descriptor.risk_tier);
-                if matches!(tier, protocol::RiskTier::L2 | protocol::RiskTier::L3) {
-                    targets.push(McpHighRiskTargetItem {
-                        operation: "invokeAction",
-                        target: action_key.clone(),
-                        label: schema.label.clone(),
-                        risk_tier: tier,
-                    });
-                }
-            }
-            if !targets.is_empty() {
-                out.push(McpHighRiskDeviceTargets {
-                    card_id: view.card_id,
-                    device_id: view.device_id,
-                    name: view.descriptor.name,
-                    risk_tier: view.descriptor.risk_tier,
-                    targets,
-                });
-            }
-        }
-        out
-    }
-
-    pub fn issue_mcp_confirm_token(
-        &self,
-        card_id: &str,
-        target: &str,
-    ) -> crate::error::Result<mcp_contract::IssuedConfirmToken> {
-        if self.registry.device_view(card_id).is_none() {
-            return Err(crate::error::AppError::new(
-                "deviceNotFound",
-                "未找到指定的插件设备。",
-                false,
-            ));
-        }
-        if target.trim().is_empty() || target.len() > 64 {
-            return Err(crate::error::AppError::invalid("无效的目标属性或动作名。"));
-        }
-        Ok(self.confirm_tokens.issue(card_id, target.trim()))
     }
 
     pub fn list_standard_services(&self) -> Vec<service_seam::StandardServiceSummary> {
@@ -1056,6 +968,7 @@ impl PluginV3Host {
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
         self.backend.mijia_bridge().remove_plugin(plugin_id);
+        self.backend.storage_clear_plugin(plugin_id).await;
         self.store
             .lock()
             .unwrap()
@@ -1173,6 +1086,7 @@ impl PluginV3Host {
         block_id: String,
         action: String,
         value: Option<Value>,
+        file_handle: Option<backend::ScopedFileHandleMeta>,
     ) -> crate::error::Result<()> {
         let rest = card_id
             .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
@@ -1180,6 +1094,11 @@ impl PluginV3Host {
         let (plugin_id, device_id) = rest
             .split_once(':')
             .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let resolved_file_handle = file_handle.or_else(|| {
+            value
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<backend::ScopedFileHandleMeta>(v.clone()).ok())
+        });
         let guard = self.running.lock().await;
         let handle = guard
             .get(plugin_id)
@@ -1190,9 +1109,44 @@ impl PluginV3Host {
                 block_id,
                 action,
                 value,
+                file_handle: resolved_file_handle,
             })
             .await
             .map_err(|msg| crate::error::AppError::new("pluginActionFailed", &msg, true))
+    }
+
+    pub fn resolve_clamped_files_request(
+        &self,
+        card_id: &str,
+        accept: &[String],
+        max_bytes: u64,
+    ) -> crate::error::Result<(String, Vec<String>, u64)> {
+        let rest = card_id
+            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
+        let (plugin_id, _device_id) = rest
+            .split_once(':')
+            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let manifest = {
+            let store = self.store.lock().unwrap();
+            let root = store
+                .plugin_root_for(plugin_id)
+                .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件未安装或未挂载。", false))?;
+            store::read_manifest_from_dir(&root)
+                .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?
+        };
+        let policy = manifest::resolve_files_policy(&manifest, backend::MAX_SCOPED_FILE_BYTES)
+            .ok_or_else(|| {
+                crate::error::AppError::new(
+                    "PERMISSION_DENIED",
+                    "插件未声明 permissions.files 权限，禁止打开文件选择器。",
+                    false,
+                )
+            })?;
+        let (clamped_accept, clamped_max) =
+            manifest::clamp_files_request(&policy, accept, max_bytes)
+                .map_err(|msg| crate::error::AppError::new("PERMISSION_DENIED", msg, false))?;
+        Ok((plugin_id.to_owned(), clamped_accept, clamped_max))
     }
 
     pub async fn open_scoped_file(
@@ -1202,22 +1156,18 @@ impl PluginV3Host {
         accept: &[String],
         max_bytes: u64,
     ) -> crate::error::Result<backend::ScopedFileHandleMeta> {
-        let rest = card_id
-            .strip_prefix(crate::widget_layout::PLUGIN_CARD_PREFIX)
-            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID。"))?;
-        let (plugin_id, _device_id) = rest
-            .split_once(':')
-            .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
+        let (plugin_id, clamped_accept, clamped_max) =
+            self.resolve_clamped_files_request(card_id, accept, max_bytes)?;
         let guard = self.running.lock().await;
         let handle = guard
-            .get(plugin_id)
+            .get(&plugin_id)
             .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
         let meta = self
             .backend
-            .file_open_scoped(plugin_id, path, accept, max_bytes)
+            .file_open_scoped(&plugin_id, path, &clamped_accept, clamped_max)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if !handle.register_file_handle(meta.handle_id.clone()) {
-            let _ = self.backend.file_close(plugin_id, &meta.handle_id).await;
+            let _ = self.backend.file_close(&plugin_id, &meta.handle_id).await;
             return Err(crate::error::AppError::new(
                 "TOO_MANY_INFLIGHT",
                 "插件作用域已关闭或打开文件句柄数量已达上限。",
@@ -1229,7 +1179,6 @@ impl PluginV3Host {
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        self.confirm_tokens.revoke_all();
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
 
@@ -1574,29 +1523,6 @@ pub(crate) async fn plugin_v3_set_mijia_grant(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) fn plugin_v3_mcp_high_risk_targets(
-    window: tauri::Window,
-    host: tauri::State<'_, Arc<PluginV3Host>>,
-    plugin_id: String,
-) -> crate::error::Result<Vec<McpHighRiskDeviceTargets>> {
-    ensure_main_window(&window)?;
-    Ok(host.mcp_high_risk_targets(&plugin_id))
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub(crate) fn plugin_v3_issue_mcp_confirm_token(
-    window: tauri::Window,
-    host: tauri::State<'_, Arc<PluginV3Host>>,
-    card_id: String,
-    target: String,
-) -> crate::error::Result<mcp_contract::IssuedConfirmToken> {
-    ensure_main_window(&window)?;
-    host.issue_mcp_confirm_token(&card_id, &target)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
 pub(crate) async fn plugin_v3_store_index(
     window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
@@ -1675,9 +1601,10 @@ pub(crate) async fn plugin_v3_block_action(
     block_id: String,
     action: String,
     value: Option<Value>,
+    file_handle: Option<backend::ScopedFileHandleMeta>,
 ) -> crate::error::Result<()> {
     ensure_main_window(&window)?;
-    host.dispatch_block_action(&card_id, block_id, action, value)
+    host.dispatch_block_action(&card_id, block_id, action, value, file_handle)
         .await
 }
 
@@ -1756,7 +1683,10 @@ pub(crate) async fn plugin_v3_pick_file(
 ) -> crate::error::Result<Option<backend::ScopedFileHandleMeta>> {
     use tauri_plugin_dialog::DialogExt;
     ensure_main_window(&window)?;
-    let exts: Vec<String> = accept
+    // Validate `permissions.files` and clamp `accept`/`max_bytes` BEFORE opening the OS dialog!
+    let (_plugin_id, clamped_accept, clamped_max) =
+        host.resolve_clamped_files_request(&card_id, &accept, max_bytes)?;
+    let exts: Vec<String> = clamped_accept
         .iter()
         .filter_map(|raw| {
             let s = raw.trim().trim_start_matches('*').trim_start_matches('.');
@@ -1780,7 +1710,7 @@ pub(crate) async fn plugin_v3_pick_file(
         .into_path()
         .map_err(|_| crate::error::AppError::invalid("请选择本地文件。"))?;
     let meta = host
-        .open_scoped_file(&card_id, &path, &accept, max_bytes)
+        .open_scoped_file(&card_id, &path, &clamped_accept, clamped_max)
         .await?;
     Ok(Some(meta))
 }
@@ -2218,5 +2148,136 @@ mod golden_fixtures {
             "ok"
         );
         host2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn open_scoped_file_enforces_manifest_files_permission_and_uninstall_wipes_storage() {
+        use super::{
+            backend::{MockFixtureData, MockPluginBackend, PluginBackend},
+            manifest::{HostPlatform, PackageKind, TargetPlatform},
+            PluginV3Host,
+        };
+        use serde_json::json;
+        use std::{fs, sync::Arc};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("plugins-v3");
+        let sample_png = tmp.path().join("ok.png");
+        let sample_big = tmp.path().join("big.png");
+        let sample_txt = tmp.path().join("bad.txt");
+        fs::write(&sample_png, b"12345678").unwrap();
+        fs::write(&sample_big, vec![0u8; 200]).unwrap();
+        fs::write(&sample_txt, b"hello").unwrap();
+
+        // Plugin A: NO permissions.files -> open_scoped_file MUST fail with PERMISSION_DENIED!
+        let dir_a = tmp.path().join("no-files");
+        fs::create_dir_all(dir_a.join("dist")).unwrap();
+        fs::write(
+            dir_a.join("plugin.json"),
+            serde_json::to_string_pretty(&json!({
+                "apiVersion": 3,
+                "id": "demo.nofiles",
+                "name": "No Files",
+                "version": "1.0.0",
+                "minHost": "0.1.10",
+                "platforms": ["windows"],
+                "runtime": { "kind": "js", "entry": "dist/index.mjs" },
+                "permissions": { "storage": true }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir_a.join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                await ctx.storage.set('k', 'v');
+                await ctx.storage.setSecret('sk', 'sv');
+                ctx.devices.register({
+                  deviceId: 'd1', name: 'D1', category: 'other', riskTier: 'L1',
+                  properties: {}, actions: {}, card: { subtitle: [{ literal: 'ok' }] }
+                });
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        // Plugin B: scoped permissions.files (only .png, maxBytes: 64)
+        let dir_b = tmp.path().join("scoped-files");
+        fs::create_dir_all(dir_b.join("dist")).unwrap();
+        fs::write(
+            dir_b.join("plugin.json"),
+            serde_json::to_string_pretty(&json!({
+                "apiVersion": 3,
+                "id": "demo.scopedfiles",
+                "name": "Scoped Files",
+                "version": "1.0.0",
+                "minHost": "0.1.10",
+                "platforms": ["windows"],
+                "runtime": { "kind": "js", "entry": "dist/index.mjs" },
+                "permissions": { "files": { "accept": [".png"], "maxBytes": 64 } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir_b.join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                ctx.devices.register({
+                  deviceId: 'd1', name: 'D1', category: 'other', riskTier: 'L1',
+                  properties: {}, actions: {}, card: { subtitle: [{ literal: 'ok' }] }
+                });
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let platform =
+            HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let host = Arc::new(PluginV3Host::new(platform, data_dir, backend.clone()).unwrap());
+        host.link_directory(dir_a).await.unwrap();
+        host.link_directory(dir_b).await.unwrap();
+
+        // Undeclared plugin rejected
+        let err_a = host
+            .open_scoped_file("@plugin:demo.nofiles:d1", &sample_png, &[".png".into()], 1024)
+            .await
+            .unwrap_err();
+        assert_eq!(err_a.kind, "PERMISSION_DENIED");
+
+        // Scoped plugin: wrong ext rejected, oversized clamped to 64 rejected, valid 8-byte .png accepted!
+        assert!(host
+            .open_scoped_file("@plugin:demo.scopedfiles:d1", &sample_txt, &[".txt".into()], 1024)
+            .await
+            .is_err());
+        assert!(host
+            .open_scoped_file("@plugin:demo.scopedfiles:d1", &sample_big, &[".png".into()], 1024)
+            .await
+            .is_err());
+        let ok = host
+            .open_scoped_file("@plugin:demo.scopedfiles:d1", &sample_png, &[".png".into()], 1024)
+            .await
+            .unwrap();
+        assert_eq!(ok.name, "ok.png");
+
+        // Uninstall wipes KV + secrets for demo.nofiles!
+        assert_eq!(
+            backend.storage_get("demo.nofiles", "k").await.unwrap(),
+            Some(json!("v"))
+        );
+        host.uninstall_plugin("demo.nofiles").await.unwrap();
+        assert_eq!(backend.storage_get("demo.nofiles", "k").await.unwrap(), None);
+        assert_eq!(
+            backend.storage_get_secret("demo.nofiles", "sk").await.unwrap(),
+            None
+        );
+
+        host.shutdown().await;
     }
 }

@@ -46,7 +46,8 @@ import { pluginAssetUrl } from '../plugin-card-snapshot';
 export type PluginBlockActionHandler = (
   blockId: string,
   action: string,
-  value?: unknown
+  value?: unknown,
+  fileHandle?: PluginPickedFileHandle
 ) => void | Promise<void>;
 
 export interface PluginPickedFileHandle {
@@ -740,13 +741,23 @@ function mountStepperBlock(
   };
 }
 
+export function resolveCurveYStep(yMin: number, yMax: number, yStep?: number): number {
+  if (typeof yStep === 'number' && Number.isFinite(yStep) && yStep > 0) {
+    return yStep;
+  }
+  const span = Math.abs(yMax - yMin);
+  if (span <= 200) return 1;
+  if (span <= 1000) return 5;
+  return Math.max(1, Math.round(span / 54 / 50) * 50 || 50);
+}
+
 function mountCurveBlock(
   initial: Extract<BlockNode, { type: 'curve' }>,
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
   let current = initial;
   const toSpec = (node: Extract<BlockNode, { type: 'curve' }>) => {
-    const step = Math.max(1, Math.round((node.yMax - node.yMin) / 54 / 50) * 50 || 50);
+    const step = resolveCurveYStep(node.yMin, node.yMax, node.yStep);
     return {
       id: node.blockId,
       label: node.title,
@@ -776,14 +787,26 @@ function mountCurveBlock(
   let comp = curveCard(toSpec(initial), toState(initial));
   const wrapper = element('div', 'plugin-curve-host', comp.root);
   markSurfaceElement(wrapper);
-  let shapeKey = JSON.stringify([initial.title, initial.points.map((p) => p.x), initial.yMin, initial.yMax]);
+  let shapeKey = JSON.stringify([
+    initial.title,
+    initial.points.map((p) => p.x),
+    initial.yMin,
+    initial.yMax,
+    initial.yStep ?? null,
+  ]);
 
   return {
     root: wrapper,
     update(node) {
       if (node.type !== 'curve') return;
       current = node;
-      const nextShape = JSON.stringify([node.title, node.points.map((p) => p.x), node.yMin, node.yMax]);
+      const nextShape = JSON.stringify([
+        node.title,
+        node.points.map((p) => p.x),
+        node.yMin,
+        node.yMax,
+        node.yStep ?? null,
+      ]);
       if (nextShape !== shapeKey) {
         if (wrapper.querySelector('[data-interacting="true"]')) return;
         shapeKey = nextShape;
@@ -1196,7 +1219,7 @@ function mountBlock(node: BlockNode, ctx: PluginBlockRenderContext): Component<B
             .onPickFile(current.accept, current.maxBytes)
             .then((picked) => {
               if (!picked) return;
-              return ctx.onAction(current.blockId, current.action ?? 'pickFile', picked);
+              return ctx.onAction(current.blockId, current.action ?? 'pickFile', picked, picked);
             })
             .catch(() => {})
             .finally(() => {

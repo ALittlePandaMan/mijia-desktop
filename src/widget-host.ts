@@ -16,7 +16,7 @@ import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetV
 import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
 import {pluginAssetUrl,type PluginCardSnapshot} from './plugin-card-snapshot';
 import {deviceCardFrame} from './ui/device-card-view';
-import {icon} from './icons';
+import {icon,resolveShortcutIconName} from './icons';
 import {CameraCard} from './ui/camera-card';
 import {liveCameraDriver} from './camera-card-source';
 import {monitorEligible} from './monitor';
@@ -312,6 +312,7 @@ class LiveCard {
      return {online,placeholder:'blank'};
     }
     const act=snap.shortcut.action??snap.shortcut.prop!;
+    const iconName=resolveShortcutIconName(snap.shortcut.icon);
     return {
      online,
      kind:snap.shortcut.kind,
@@ -319,11 +320,11 @@ class LiveCard {
      on:snap.shortcut.kind==='power'&&snap.active&&online,
      enabled:online&&this.interactive,
      label:snap.name,
-     graphic:()=>icon('power'),
-     graphicKey:'power',
+     graphic:()=>icon(iconName),
+     graphicKey:iconName,
      press:()=>{
       const cur=this.view?.pluginCard;
-      if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(report);
+      if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(()=>{this.render();});
      },
     };
    };
@@ -359,7 +360,7 @@ class LiveCard {
    updateCardControls(this.card,largePres,(id,value)=>{
     const cur=this.view?.pluginCard;
     if(this.interactive&&!this.gesturing&&!menu&&cur?.connection==='connected'){
-     void desktopWidgets.pluginCardControl(this.id,id,value).catch(report);
+     void desktopWidgets.pluginCardControl(this.id,id,value).catch(()=>{this.render();});
     }
    },this.interactive&&!this.gesturing&&online);
    this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();

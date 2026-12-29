@@ -446,6 +446,8 @@ pub trait PluginBackend: Send + Sync + 'static {
     fn storage_get_secret(&self, plugin_id: &str, key: &str) -> BoxFuture<'_, Result<Option<String>, BackendError>>;
     fn storage_set_secret(&self, plugin_id: &str, key: &str, value: String) -> BoxFuture<'_, Result<(), BackendError>>;
     fn storage_delete_secret(&self, plugin_id: &str, key: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    /// Removes all persisted KV storage and OS keyring secret entries for `plugin_id` on uninstall.
+    fn storage_clear_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
 
     fn file_open_scoped(
         &self,
@@ -826,6 +828,58 @@ impl ScopedKvStore {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    fn secret_keys_path(&self, plugin_id: &str) -> PathBuf {
+        self.root.join("data").join(plugin_id).join("secret-keys.json")
+    }
+
+    pub fn record_secret_key(&self, plugin_id: &str, key: &str) {
+        let _g = self.lock.lock().unwrap();
+        let path = self.secret_keys_path(plugin_id);
+        let mut keys: Vec<String> = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_owned());
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(bytes) = serde_json::to_vec_pretty(&keys) {
+                let _ = fs::write(&path, bytes);
+            }
+        }
+    }
+
+    pub fn remove_secret_key(&self, plugin_id: &str, key: &str) {
+        let _g = self.lock.lock().unwrap();
+        let path = self.secret_keys_path(plugin_id);
+        let Ok(bytes) = fs::read(&path) else { return };
+        let Ok(mut keys) = serde_json::from_slice::<Vec<String>>(&bytes) else {
+            return;
+        };
+        let before = keys.len();
+        keys.retain(|k| k != key);
+        if keys.len() != before {
+            if let Ok(out) = serde_json::to_vec_pretty(&keys) {
+                let _ = fs::write(&path, out);
+            }
+        }
+    }
+
+    pub fn take_secret_keys_and_clear_plugin(&self, plugin_id: &str) -> Vec<String> {
+        let _g = self.lock.lock().unwrap();
+        let path = self.secret_keys_path(plugin_id);
+        let keys: Vec<String> = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let dir = self.root.join("data").join(plugin_id);
+        if dir.exists() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        keys
+    }
 }
 
 pub fn validate_storage_key(key: &str) -> Result<(), BackendError> {
@@ -964,6 +1018,7 @@ pub struct MockFixtureData {
 }
 
 struct MockSubscription {
+    owner_plugin_id: String,
     conn_id: String,
     service_uuid: String,
     characteristic_uuid: String,
@@ -973,7 +1028,7 @@ struct MockSubscription {
 #[derive(Default)]
 struct MockState {
     fixture: MockFixtureData,
-    connections: HashMap<String, String>, // conn_id -> device_id
+    connections: HashMap<String, (String, String)>, // conn_id -> (owner_plugin_id, device_id)
     subscriptions: HashMap<String, MockSubscription>,
     writes: Vec<MockBleWriteRecord>,
     display_writes: Vec<MockDisplayWriteRecord>,
@@ -1170,9 +1225,10 @@ impl PluginBackend for MockPluginBackend {
 
     fn ble_connect(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         device_id: &str,
     ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let plugin_id = plugin_id.to_owned();
         let device_id = device_id.to_owned();
         let state = self.state.clone();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1182,27 +1238,36 @@ impl PluginBackend for MockPluginBackend {
                 return Err(BackendError::new("DEVICE_NOT_FOUND", "未找到目标蓝牙设备。"));
             }
             let conn_id = format!("mock-ble-conn-{id}");
-            guard.connections.insert(conn_id.clone(), device_id);
+            guard
+                .connections
+                .insert(conn_id.clone(), (plugin_id, device_id));
             Ok(conn_id)
         })
     }
 
     fn ble_read(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
     ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
+        let plugin_id = plugin_id.to_owned();
         let conn_id = conn_id.to_owned();
         let state = self.state.clone();
         Box::pin(async move {
             check_ble_target_allowed(&svc, &ch)?;
             let guard = state.lock().unwrap();
-            if !guard.connections.contains_key(&conn_id) {
+            let Some((owner, _)) = guard.connections.get(&conn_id) else {
                 return Err(BackendError::new("BLE_DISCONNECTED", "蓝牙连接已关闭。"));
+            };
+            if owner != &plugin_id {
+                return Err(BackendError::new(
+                    "PERMISSION_DENIED",
+                    "无权读取其他插件的蓝牙连接。",
+                ));
             }
             let key = format!("{svc}|{ch}");
             let Some(hex) = guard.fixture.ble_reads.get(&key) else {
@@ -1214,7 +1279,7 @@ impl PluginBackend for MockPluginBackend {
 
     fn ble_write(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
@@ -1223,6 +1288,7 @@ impl PluginBackend for MockPluginBackend {
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
+        let plugin_id = plugin_id.to_owned();
         let conn_id = conn_id.to_owned();
         let state = self.state.clone();
         Box::pin(async move {
@@ -1230,9 +1296,15 @@ impl PluginBackend for MockPluginBackend {
             let hex = encode_hex(&data);
             let pending_notifies: Vec<(u64, Vec<u8>, Vec<BleNotifyCallback>)> = {
                 let mut guard = state.lock().unwrap();
-                let Some(device_id) = guard.connections.get(&conn_id).cloned() else {
+                let Some((owner, device_id)) = guard.connections.get(&conn_id).cloned() else {
                     return Err(BackendError::new("BLE_DISCONNECTED", "蓝牙连接已关闭。"));
                 };
+                if owner != plugin_id {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权写入其他插件的蓝牙连接。",
+                    ));
+                }
                 guard.writes.push(MockBleWriteRecord {
                     device_id,
                     service_uuid: svc.clone(),
@@ -1281,7 +1353,7 @@ impl PluginBackend for MockPluginBackend {
 
     fn ble_subscribe_notify(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
@@ -1289,6 +1361,7 @@ impl PluginBackend for MockPluginBackend {
     ) -> BoxFuture<'_, Result<String, BackendError>> {
         let svc = normalize_uuid(service_uuid);
         let ch = normalize_uuid(characteristic_uuid);
+        let plugin_id = plugin_id.to_owned();
         let conn_id = conn_id.to_owned();
         let state = self.state.clone();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1296,8 +1369,14 @@ impl PluginBackend for MockPluginBackend {
             check_ble_target_allowed(&svc, &ch)?;
             let (sub_id, initial) = {
                 let mut guard = state.lock().unwrap();
-                if !guard.connections.contains_key(&conn_id) {
+                let Some((owner, _)) = guard.connections.get(&conn_id) else {
                     return Err(BackendError::new("BLE_DISCONNECTED", "蓝牙连接已关闭。"));
+                };
+                if owner != &plugin_id {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权订阅其他插件的蓝牙通知。",
+                    ));
                 }
                 let sub_id = format!("mock-ble-sub-{id}");
                 let initial: Vec<(u64, Vec<u8>)> = guard
@@ -1313,6 +1392,7 @@ impl PluginBackend for MockPluginBackend {
                 guard.subscriptions.insert(
                     sub_id.clone(),
                     MockSubscription {
+                        owner_plugin_id: plugin_id,
                         conn_id,
                         service_uuid: svc,
                         characteristic_uuid: ch,
@@ -1333,19 +1413,40 @@ impl PluginBackend for MockPluginBackend {
 
     fn ble_unsubscribe_notify(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         sub_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
-        self.state.lock().unwrap().subscriptions.remove(sub_id);
+        let mut guard = self.state.lock().unwrap();
+        if let Some(sub) = guard.subscriptions.get(sub_id) {
+            if sub.owner_plugin_id != plugin_id {
+                return Box::pin(async {
+                    Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权取消其他插件的蓝牙通知订阅。",
+                    ))
+                });
+            }
+        }
+        guard.subscriptions.remove(sub_id);
         Box::pin(async { Ok(()) })
     }
 
     fn ble_close(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         let mut guard = self.state.lock().unwrap();
+        if let Some((owner, _)) = guard.connections.get(conn_id) {
+            if owner != plugin_id {
+                return Box::pin(async {
+                    Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权关闭其他插件的蓝牙连接。",
+                    ))
+                });
+            }
+        }
         guard.connections.remove(conn_id);
         guard.subscriptions.retain(|_, sub| sub.conn_id != conn_id);
         Box::pin(async { Ok(()) })
@@ -1486,6 +1587,16 @@ impl PluginBackend for MockPluginBackend {
                 map.remove(&key);
             }
             Ok(())
+        })
+    }
+
+    fn storage_clear_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let plugin_id = plugin_id.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            guard.kv.remove(&plugin_id);
+            guard.secrets.remove(&plugin_id);
         })
     }
 
@@ -3295,13 +3406,15 @@ impl PluginBackend for NativePluginBackend {
         filters: Option<Vec<UsbVidPidFilter>>,
     ) -> BoxFuture<'_, Result<Vec<SerialPortSummary>, BackendError>> {
         Box::pin(async move {
-            let pairs: BTreeSet<(u16, u16)> = filters
-                .as_ref()
-                .map(|list| list.iter().map(|f| (f.vendor_id, f.product_id)).collect())
-                .unwrap_or_default();
-            if pairs.is_empty() {
-                return Ok(Vec::new());
-            }
+            let pairs = match filters {
+                None => None,
+                Some(list) if list.is_empty() => return Ok(Vec::new()),
+                Some(list) => Some(
+                    list.iter()
+                        .map(|f| (f.vendor_id, f.product_id))
+                        .collect::<BTreeSet<(u16, u16)>>(),
+                ),
+            };
             let cancel = tokio_util::sync::CancellationToken::new();
             Ok(crate::plugin_v3::native_io::serial_enumerate(pairs, &cancel).await)
         })
@@ -3336,7 +3449,8 @@ impl PluginBackend for NativePluginBackend {
                 let pairs: BTreeSet<(u16, u16)> =
                     allowed.iter().map(|f| (f.vendor_id, f.product_id)).collect();
                 let cancel = tokio_util::sync::CancellationToken::new();
-                let enumerated = crate::plugin_v3::native_io::serial_enumerate(pairs, &cancel).await;
+                let enumerated =
+                    crate::plugin_v3::native_io::serial_enumerate(Some(pairs), &cancel).await;
                 let matched = enumerated
                     .iter()
                     .find(|p| p.id.eq_ignore_ascii_case(&port_id))
@@ -3616,25 +3730,26 @@ impl PluginBackend for NativePluginBackend {
 
     fn ble_connect(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         device_id: &str,
     ) -> BoxFuture<'_, Result<String, BackendError>> {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let device_id = device_id.to_owned();
-            Box::pin(async move { ble.connect(&device_id).await })
+            Box::pin(async move { ble.connect(&plugin_id, &device_id).await })
         }
         #[cfg(not(windows))]
         {
-            let _ = device_id;
+            let _ = (plugin_id, device_id);
             Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持 BLE GATT。")) })
         }
     }
 
     fn ble_read(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
@@ -3647,19 +3762,20 @@ impl PluginBackend for NativePluginBackend {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let conn_id = conn_id.to_owned();
-            Box::pin(async move { ble.read(&conn_id, &svc, &ch).await })
+            Box::pin(async move { ble.read(&plugin_id, &conn_id, &svc, &ch).await })
         }
         #[cfg(not(windows))]
         {
-            let _ = (conn_id, svc, ch);
+            let _ = (plugin_id, conn_id, svc, ch);
             Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持 BLE GATT。")) })
         }
     }
 
     fn ble_write(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
@@ -3674,19 +3790,23 @@ impl PluginBackend for NativePluginBackend {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let conn_id = conn_id.to_owned();
-            Box::pin(async move { ble.write(&conn_id, &svc, &ch, &data, without_response).await })
+            Box::pin(async move {
+                ble.write(&plugin_id, &conn_id, &svc, &ch, &data, without_response)
+                    .await
+            })
         }
         #[cfg(not(windows))]
         {
-            let _ = (conn_id, svc, ch, data, without_response);
+            let _ = (plugin_id, conn_id, svc, ch, data, without_response);
             Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持 BLE GATT。")) })
         }
     }
 
     fn ble_subscribe_notify(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
         service_uuid: &str,
         characteristic_uuid: &str,
@@ -3700,48 +3820,54 @@ impl PluginBackend for NativePluginBackend {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let conn_id = conn_id.to_owned();
-            Box::pin(async move { ble.subscribe_notify(&conn_id, &svc, &ch, callback).await })
+            Box::pin(async move {
+                ble.subscribe_notify(&plugin_id, &conn_id, &svc, &ch, callback)
+                    .await
+            })
         }
         #[cfg(not(windows))]
         {
-            let _ = (conn_id, svc, ch, callback);
+            let _ = (plugin_id, conn_id, svc, ch, callback);
             Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持 BLE GATT。")) })
         }
     }
 
     fn ble_unsubscribe_notify(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         sub_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let sub_id = sub_id.to_owned();
-            Box::pin(async move { ble.unsubscribe(&sub_id).await })
+            Box::pin(async move { ble.unsubscribe(&plugin_id, &sub_id).await })
         }
         #[cfg(not(windows))]
         {
-            let _ = sub_id;
+            let _ = (plugin_id, sub_id);
             Box::pin(async { Ok(()) })
         }
     }
 
     fn ble_close(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         conn_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
         #[cfg(windows)]
         {
             let ble = self.ble.clone();
+            let plugin_id = plugin_id.to_owned();
             let conn_id = conn_id.to_owned();
-            Box::pin(async move { ble.close(&conn_id).await })
+            Box::pin(async move { ble.close(&plugin_id, &conn_id).await })
         }
         #[cfg(not(windows))]
         {
-            let _ = conn_id;
+            let _ = (plugin_id, conn_id);
             Box::pin(async { Ok(()) })
         }
     }
@@ -3822,13 +3948,16 @@ impl PluginBackend for NativePluginBackend {
         key: &str,
         value: String,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let kv = self.kv.clone();
         let plugin_id = plugin_id.to_owned();
         let key = key.to_owned();
         Box::pin(async move {
             let entry = Self::keyring_entry(&plugin_id, &key)?;
             entry
                 .set_password(&value)
-                .map_err(|_| BackendError::new("STORAGE_ERROR", "无法保存插件密钥。"))
+                .map_err(|_| BackendError::new("STORAGE_ERROR", "无法保存插件密钥。"))?;
+            kv.record_secret_key(&plugin_id, &key);
+            Ok(())
         })
     }
 
@@ -3837,13 +3966,30 @@ impl PluginBackend for NativePluginBackend {
         plugin_id: &str,
         key: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let kv = self.kv.clone();
         let plugin_id = plugin_id.to_owned();
         let key = key.to_owned();
         Box::pin(async move {
             let entry = Self::keyring_entry(&plugin_id, &key)?;
             match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Ok(()) | Err(keyring::Error::NoEntry) => {
+                    kv.remove_secret_key(&plugin_id, &key);
+                    Ok(())
+                }
                 Err(_) => Err(BackendError::new("STORAGE_ERROR", "无法删除插件密钥。")),
+            }
+        })
+    }
+
+    fn storage_clear_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let kv = self.kv.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let keys = kv.take_secret_keys_and_clear_plugin(&plugin_id);
+            for key in keys {
+                if let Ok(entry) = Self::keyring_entry(&plugin_id, &key) {
+                    let _ = entry.delete_credential();
+                }
             }
         })
     }
@@ -4425,6 +4571,7 @@ mod native_ble {
     /// for the entire connection lifetime, preventing Windows BLE drivers from prematurely
     /// reclaiming services and silently dropping notifications.
     struct OpenConn {
+        owner_plugin_id: String,
         device: BluetoothLEDevice,
         session: Option<GattSession>,
         services: HashMap<String, GattDeviceService>,
@@ -4433,6 +4580,7 @@ mod native_ble {
     }
 
     struct NotifySub {
+        owner_plugin_id: String,
         conn_id: String,
         characteristic: GattCharacteristic,
         token: i64,
@@ -4452,7 +4600,11 @@ mod native_ble {
     }
 
     impl WinRtBleManager {
-        pub async fn connect(&self, device_id: &str) -> Result<String, BackendError> {
+        pub async fn connect(
+            &self,
+            plugin_id: &str,
+            device_id: &str,
+        ) -> Result<String, BackendError> {
             let op = BluetoothLEDevice::FromIdAsync(&HSTRING::from(device_id))
                 .map_err(|_| BackendError::new("BLE_CONNECT_FAILED", "无法打开蓝牙设备。"))?;
             let device = tokio::time::timeout(Duration::from_secs(5), op)
@@ -4489,6 +4641,7 @@ mod native_ble {
             self.conns.lock().unwrap().insert(
                 id.clone(),
                 OpenConn {
+                    owner_plugin_id: plugin_id.to_owned(),
                     device,
                     session,
                     services: HashMap::new(),
@@ -4526,6 +4679,7 @@ mod native_ble {
 
         async fn resolve_service(
             &self,
+            plugin_id: &str,
             conn_id: &str,
             svc: &str,
         ) -> Result<GattDeviceService, BackendError> {
@@ -4534,6 +4688,12 @@ mod native_ble {
                 let conn = guard
                     .get(conn_id)
                     .ok_or_else(|| BackendError::new("BLE_DISCONNECTED", "蓝牙连接不存在或已关闭。"))?;
+                if conn.owner_plugin_id != plugin_id {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权操作其他插件的蓝牙连接。",
+                    ));
+                }
                 (
                     conn.services.get(svc).cloned(),
                     conn.device.clone(),
@@ -4584,6 +4744,7 @@ mod native_ble {
 
         async fn resolve_char(
             &self,
+            plugin_id: &str,
             conn_id: &str,
             svc: &str,
             ch: &str,
@@ -4593,6 +4754,12 @@ mod native_ble {
                 let conn = guard
                     .get(conn_id)
                     .ok_or_else(|| BackendError::new("BLE_DISCONNECTED", "蓝牙连接不存在或已关闭。"))?;
+                if conn.owner_plugin_id != plugin_id {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "无权操作其他插件的蓝牙连接。",
+                    ));
+                }
                 (
                     conn.chars.get(&(svc.to_owned(), ch.to_owned())).cloned(),
                     conn.paired,
@@ -4602,7 +4769,7 @@ mod native_ble {
                 return Ok(found);
             }
             let ch_guid = parse_guid(ch)?;
-            let service = self.resolve_service(conn_id, svc).await?;
+            let service = self.resolve_service(plugin_id, conn_id, svc).await?;
             let cache_mode = if paired {
                 BluetoothCacheMode::Cached
             } else {
@@ -4637,11 +4804,12 @@ mod native_ble {
 
         pub async fn read(
             &self,
+            plugin_id: &str,
             conn_id: &str,
             svc: &str,
             ch: &str,
         ) -> Result<Vec<u8>, BackendError> {
-            let characteristic = self.resolve_char(conn_id, svc, ch).await?;
+            let characteristic = self.resolve_char(plugin_id, conn_id, svc, ch).await?;
             let res = tokio::time::timeout(
                 Duration::from_secs(4),
                 characteristic
@@ -4671,13 +4839,14 @@ mod native_ble {
 
         pub async fn write(
             &self,
+            plugin_id: &str,
             conn_id: &str,
             svc: &str,
             ch: &str,
             data: &[u8],
             without_response: bool,
         ) -> Result<(), BackendError> {
-            let characteristic = self.resolve_char(conn_id, svc, ch).await?;
+            let characteristic = self.resolve_char(plugin_id, conn_id, svc, ch).await?;
             let write_op = {
                 let writer = DataWriter::new()
                     .map_err(|_| BackendError::new("BLE_WRITE_FAILED", "无法构建写入缓冲。"))?;
@@ -4709,12 +4878,13 @@ mod native_ble {
 
         pub async fn subscribe_notify(
             &self,
+            plugin_id: &str,
             conn_id: &str,
             svc: &str,
             ch: &str,
             callback: BleNotifyCallback,
         ) -> Result<String, BackendError> {
-            let characteristic = self.resolve_char(conn_id, svc, ch).await?;
+            let characteristic = self.resolve_char(plugin_id, conn_id, svc, ch).await?;
             let (token, cccd_op) = {
                 let handler =
                     TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
@@ -4766,6 +4936,7 @@ mod native_ble {
             self.subs.lock().unwrap().insert(
                 sub_id.clone(),
                 NotifySub {
+                    owner_plugin_id: plugin_id.to_owned(),
                     conn_id: conn_id.to_owned(),
                     characteristic,
                     token,
@@ -4774,8 +4945,23 @@ mod native_ble {
             Ok(sub_id)
         }
 
-        pub async fn unsubscribe(&self, sub_id: &str) -> Result<(), BackendError> {
-            let sub = self.subs.lock().unwrap().remove(sub_id);
+        pub async fn unsubscribe(
+            &self,
+            plugin_id: &str,
+            sub_id: &str,
+        ) -> Result<(), BackendError> {
+            let sub = {
+                let mut map = self.subs.lock().unwrap();
+                if let Some(existing) = map.get(sub_id) {
+                    if existing.owner_plugin_id != plugin_id {
+                        return Err(BackendError::new(
+                            "PERMISSION_DENIED",
+                            "无权取消其他插件的蓝牙通知订阅。",
+                        ));
+                    }
+                }
+                map.remove(sub_id)
+            };
             if let Some(sub) = sub {
                 let _ = sub.characteristic.RemoveValueChanged(sub.token);
                 if let Ok(op) = sub
@@ -4790,17 +4976,28 @@ mod native_ble {
             Ok(())
         }
 
-        pub async fn close(&self, conn_id: &str) -> Result<(), BackendError> {
+        pub async fn close(&self, plugin_id: &str, conn_id: &str) -> Result<(), BackendError> {
+            {
+                let map = self.conns.lock().unwrap();
+                if let Some(conn) = map.get(conn_id) {
+                    if conn.owner_plugin_id != plugin_id {
+                        return Err(BackendError::new(
+                            "PERMISSION_DENIED",
+                            "无权关闭其他插件的蓝牙连接。",
+                        ));
+                    }
+                }
+            }
             let sub_ids: Vec<String> = self
                 .subs
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, s)| s.conn_id == conn_id)
+                .filter(|(_, s)| s.conn_id == conn_id && s.owner_plugin_id == plugin_id)
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in sub_ids {
-                let _ = self.unsubscribe(&id).await;
+                let _ = self.unsubscribe(plugin_id, &id).await;
             }
             if let Some(mut conn) = self.conns.lock().unwrap().remove(conn_id) {
                 conn.chars.clear();
@@ -4905,5 +5102,96 @@ mod tests {
         assert_eq!(store.active_count_for_plugin("plugin.a"), 1);
         assert_eq!(store.close_all_for_plugin("plugin.a"), 1);
         assert_eq!(store.active_count_for_plugin("plugin.a"), 0);
+    }
+
+    #[tokio::test]
+    async fn ble_ownership_isolation_rejects_cross_plugin_operations_and_storage_clear_wipes_data() {
+        let mut ble_reads = BTreeMap::new();
+        ble_reads.insert(
+            format!("{}|{}", normalize_uuid("fff0"), normalize_uuid("fff1")),
+            "deadbeef".into(),
+        );
+        let backend = MockPluginBackend::from_fixture(MockFixtureData {
+            ble_devices: vec![BlePeripheralInfo {
+                id: "ble-1".into(),
+                name: "FlyDigi BS2PRO".into(),
+                connected: true,
+                battery: None,
+                low_energy: true,
+                paired: true,
+            }],
+            ble_reads,
+            ..Default::default()
+        });
+
+        let conn_id = backend.ble_connect("plugin.a", "ble-1").await.unwrap();
+        let sub_id = backend
+            .ble_subscribe_notify("plugin.a", &conn_id, "fff0", "fff1", Arc::new(|_| {}))
+            .await
+            .unwrap();
+
+        // Owner succeeds
+        assert_eq!(
+            backend
+                .ble_read("plugin.a", &conn_id, "fff0", "fff1")
+                .await
+                .unwrap(),
+            vec![0xde, 0xad, 0xbe, 0xef]
+        );
+        // Another plugin MUST be blocked on read / write / subscribe / unsubscribe / close!
+        assert_eq!(
+            backend
+                .ble_read("plugin.b", &conn_id, "fff0", "fff1")
+                .await
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            backend
+                .ble_write("plugin.b", &conn_id, "fff0", "fff2", vec![1], false)
+                .await
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            backend
+                .ble_subscribe_notify("plugin.b", &conn_id, "fff0", "fff1", Arc::new(|_| {}))
+                .await
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            backend
+                .ble_unsubscribe_notify("plugin.b", &sub_id)
+                .await
+                .unwrap_err()
+                .code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(
+            backend.ble_close("plugin.b", &conn_id).await.unwrap_err().code,
+            "PERMISSION_DENIED"
+        );
+        assert_eq!(backend.active_connection_count(), 1);
+        assert_eq!(backend.active_subscription_count(), 1);
+
+        // Storage & secret cleanup wipes plugin data completely
+        backend
+            .storage_set("plugin.a", "cfg", Value::from(42))
+            .await
+            .unwrap();
+        backend
+            .storage_set_secret("plugin.a", "tok", "s3cr3t".into())
+            .await
+            .unwrap();
+        backend.storage_clear_plugin("plugin.a").await;
+        assert_eq!(backend.storage_get("plugin.a", "cfg").await.unwrap(), None);
+        assert_eq!(
+            backend.storage_get_secret("plugin.a", "tok").await.unwrap(),
+            None
+        );
     }
 }

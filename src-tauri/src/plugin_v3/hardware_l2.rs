@@ -1563,21 +1563,42 @@ mod tests {
             assert!(power_res.accepted);
             assert_eq!(power_res.value, Some(Value::from(275)));
 
-            // 2. Write GPU temp limit, motherboard PWM, and WMI over the same authenticated pipe.
+            // 2. Write GPU temp limit; cross-bus misuse of GPU lease on PWM is rejected;
+            //    proper bus-matched leases for motherboard PWM and WMI succeed over the same pipe.
             assert!(backend
                 .hardware_set_gpu_temp_limit("mijia.pc-hardware-control", &lease.lease_id, 82)
                 .await
                 .unwrap()
                 .accepted);
+            let wrong_bus_err = backend
+                .hardware_set_motherboard_pwm(
+                    "mijia.pc-hardware-control",
+                    &lease.lease_id,
+                    "nct6798d",
+                    1,
+                    55,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(wrong_bus_err.code, "INVALID_TARGET");
+
+            let pwm_lease = backend
+                .hardware_acquire_lease("mijia.pc-hardware-control", "motherboard-pwm", "pwm:nct6798d")
+                .await
+                .unwrap();
             assert!(backend
-                .hardware_set_motherboard_pwm("mijia.pc-hardware-control", &lease.lease_id, "nct6798d", 1, 55)
+                .hardware_set_motherboard_pwm("mijia.pc-hardware-control", &pwm_lease.lease_id, "nct6798d", 1, 55)
                 .await
                 .unwrap()
                 .accepted);
+            let wmi_lease = backend
+                .hardware_acquire_lease("mijia.pc-hardware-control", "wmi", "wmi:root/wmi")
+                .await
+                .unwrap();
             assert!(backend
                 .hardware_wmi_write(
                     "mijia.pc-hardware-control",
-                    &lease.lease_id,
+                    &wmi_lease.lease_id,
                     r"root\wmi",
                     "perf-mode",
                     Value::from(2),

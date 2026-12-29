@@ -47,7 +47,7 @@ pub fn hid_enumerate() -> Result<Vec<HidDeviceSummary>> {
 }
 
 pub async fn serial_enumerate(
-    pairs: BTreeSet<(u16, u16)>,
+    pairs: Option<BTreeSet<(u16, u16)>>,
     cancel: &CancellationToken,
 ) -> Vec<SerialPortSummary> {
     serial::enumerate(pairs, cancel).await

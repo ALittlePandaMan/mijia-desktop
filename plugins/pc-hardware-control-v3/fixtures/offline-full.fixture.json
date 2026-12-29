@@ -188,6 +188,22 @@
       "blockId": "display-input",
       "action": "setInputSource",
       "value": 17
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "gpu-main",
+      "action": "tempLimitC",
+      "value": 79
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "display-main",
+      "action": "brightness",
+      "value": 65,
+      "expectCard": {
+        "cardId": "@plugin:mijia.pc-hardware-control:display-main",
+        "subtitle": "亮度 65% | 165 Hz"
+      }
     }
   ]
 }

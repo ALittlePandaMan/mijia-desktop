@@ -72,6 +72,14 @@ const octicons={
  settings:{url:settingsGear,sha256:'f25378e59fd21d6f0bef66fc452828ef73aecc2794c17feb2cb999dc7095dcaa'},
 };
 
+export function hasIcon(name:string):name is IconName{
+ return name==='github'||name==='settings'||name in peripheralPaths||name in ceilingModePaths||name in televisionInputPaths||name in officialIconAssets;
+}
+
+export function resolveShortcutIconName(name:string|undefined):IconName{
+ return name&&hasIcon(name)?name:'power';
+}
+
 export function icon(name:IconName,className=''):SVGSVGElement{
  if(name==='github'||name==='settings'){
   const mark=artworkIcon({...octicons[name],size:[16,16]},name,className);

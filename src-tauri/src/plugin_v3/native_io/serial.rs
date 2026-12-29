@@ -5,15 +5,27 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(not(windows))]
 pub async fn enumerate(
-    _: BTreeSet<(u16, u16)>,
+    _: Option<BTreeSet<(u16, u16)>>,
     _: &CancellationToken,
 ) -> Vec<SerialPortSummary> {
     Vec::new()
 }
 
+pub(crate) fn parse_usb_vid_pid_from_device_id(device_id: &str) -> (u16, u16) {
+    let upper = device_id.to_ascii_uppercase();
+    let parse_hex_after = |tag: &str| -> Option<u16> {
+        let idx = upper.find(tag)?;
+        let hex = upper.get(idx + tag.len()..idx + tag.len() + 4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let vid = parse_hex_after("VID_").unwrap_or(0);
+    let pid = parse_hex_after("PID_").unwrap_or(0);
+    (vid, pid)
+}
+
 #[cfg(windows)]
 pub async fn enumerate(
-    pairs: BTreeSet<(u16, u16)>,
+    pairs: Option<BTreeSet<(u16, u16)>>,
     cancel: &CancellationToken,
 ) -> Vec<SerialPortSummary> {
     use std::{future::Future, time::{Duration, Instant}};
@@ -33,29 +45,59 @@ pub async fn enumerate(
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut ports = Vec::new();
-    for (vendor_id, product_id) in pairs.into_iter().take(64) {
-        if cancel.is_cancelled() || Instant::now() >= deadline || ports.len() >= 64 {
-            break;
-        }
-        if let Some(mut matches) = bounded(cancel, deadline, async {
-            let aqs = SerialDevice::GetDeviceSelectorFromUsbVidPid(vendor_id, product_id).ok()?;
-            let devices = DeviceInformation::FindAllAsyncAqsFilter(&aqs).ok()?.await.ok()?;
-            let count = devices.Size().ok()?.min(64 - ports.len() as u32);
-            let ids = (0..count)
-                .filter_map(|i| {
-                    let device = devices.GetAt(i).ok()?;
-                    Some(SerialPortSummary {
-                        id: device.Id().ok()?.to_string_lossy(),
-                        vendor_id,
-                        product_id,
+    match pairs {
+        None => {
+            // Unrestricted `permissions.serial: true`: enumerate all available serial ports via general selector.
+            if let Some(mut matches) = bounded(cancel, deadline, async {
+                let aqs = SerialDevice::GetDeviceSelector().ok()?;
+                let devices = DeviceInformation::FindAllAsyncAqsFilter(&aqs).ok()?.await.ok()?;
+                let count = devices.Size().ok()?.min(64);
+                let ids = (0..count)
+                    .filter_map(|i| {
+                        let device = devices.GetAt(i).ok()?;
+                        let id = device.Id().ok()?.to_string_lossy();
+                        let (vendor_id, product_id) = parse_usb_vid_pid_from_device_id(&id);
+                        Some(SerialPortSummary {
+                            id,
+                            vendor_id,
+                            product_id,
+                        })
                     })
+                    .collect::<Vec<_>>();
+                Some(ids)
+            })
+            .await
+            {
+                ports.append(&mut matches);
+            }
+        }
+        Some(pairs) => {
+            for (vendor_id, product_id) in pairs.into_iter().take(64) {
+                if cancel.is_cancelled() || Instant::now() >= deadline || ports.len() >= 64 {
+                    break;
+                }
+                if let Some(mut matches) = bounded(cancel, deadline, async {
+                    let aqs =
+                        SerialDevice::GetDeviceSelectorFromUsbVidPid(vendor_id, product_id).ok()?;
+                    let devices = DeviceInformation::FindAllAsyncAqsFilter(&aqs).ok()?.await.ok()?;
+                    let count = devices.Size().ok()?.min(64 - ports.len() as u32);
+                    let ids = (0..count)
+                        .filter_map(|i| {
+                            let device = devices.GetAt(i).ok()?;
+                            Some(SerialPortSummary {
+                                id: device.Id().ok()?.to_string_lossy(),
+                                vendor_id,
+                                product_id,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    Some(ids)
                 })
-                .collect::<Vec<_>>();
-            Some(ids)
-        })
-        .await
-        {
-            ports.append(&mut matches);
+                .await
+                {
+                    ports.append(&mut matches);
+                }
+            }
         }
     }
     ports
@@ -171,5 +213,21 @@ impl NativeSerialPort {
 impl Drop for NativeSerialPort {
     fn drop(&mut self) {
         let _ = self.device.Close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_usb_vid_pid_from_device_id;
+
+    #[test]
+    fn parses_vid_and_pid_from_windows_serial_device_id() {
+        assert_eq!(
+            parse_usb_vid_pid_from_device_id(
+                r"\\?\USB#VID_1A86&PID_7523#5&123456&0&1#{86e0d1e0-8089-11d0-9ce4-08003e301f73}"
+            ),
+            (0x1A86, 0x7523)
+        );
+        assert_eq!(parse_usb_vid_pid_from_device_id(r"\\?\ACPI#PNP0501#1"), (0, 0));
     }
 }

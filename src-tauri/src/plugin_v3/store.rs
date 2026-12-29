@@ -48,6 +48,30 @@ pub const MAX_REGISTRY_V3_BYTES: u64 = 2 * 1024 * 1024;
 const GITHUB_RELEASE_ASSET_NAME: &str = "mijia-plugin.zip";
 #[cfg(feature = "desktop")]
 const MAX_GITHUB_API_BYTES: u64 = 1024 * 1024;
+#[cfg(feature = "desktop")]
+const MAX_PLUGIN_JSON_BYTES: u64 = 256 * 1024;
+#[cfg(feature = "desktop")]
+const MAX_JS_EXTRACTED_BYTES: u64 = 32 * 1024 * 1024;
+#[cfg(feature = "desktop")]
+const MAX_SIDECAR_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(feature = "desktop")]
+fn read_zip_entry_bounded(
+    entry: impl Read,
+    limit: u64,
+    code: &str,
+    too_large_msg: &str,
+) -> Result<Vec<u8>, PluginStoreError> {
+    let mut buf = Vec::new();
+    entry
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| PluginStoreError::new("invalidPackage", "读取 ZIP 文件失败。"))?;
+    if (buf.len() as u64) > limit {
+        return Err(PluginStoreError::new(code, too_large_msg));
+    }
+    Ok(buf)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -376,24 +400,25 @@ impl PluginV3Store {
         }
 
         let manifest_text = {
-            let mut mf = archive.by_name("plugin.json").map_err(|_| {
+            let mf = archive.by_name("plugin.json").map_err(|_| {
                 PluginStoreError::new("invalidManifest", "压缩包根目录缺少 plugin.json。")
             })?;
-            if mf.size() > 256 * 1024 {
-                return Err(PluginStoreError::new("invalidManifest", "plugin.json 过大。"));
-            }
-            let mut text = String::new();
-            mf.read_to_string(&mut text)
-                .map_err(|_| PluginStoreError::new("invalidManifest", "无法读取 plugin.json。"))?;
-            text
+            let raw = read_zip_entry_bounded(
+                mf,
+                MAX_PLUGIN_JSON_BYTES,
+                "invalidManifest",
+                "plugin.json 过大。",
+            )?;
+            String::from_utf8(raw)
+                .map_err(|_| PluginStoreError::new("invalidManifest", "无法读取 plugin.json。"))?
         };
 
         let manifest = parse_manifest_json(&manifest_text)?;
         validate_manifest_structure(&manifest)
             .map_err(|e| PluginStoreError::new(e.code, e.message))?;
-        let zip_limit = match manifest.runtime {
-            RuntimeSpec::Js { .. } => MAX_JS_ZIP_BYTES,
-            RuntimeSpec::Sidecar { .. } => MAX_SIDECAR_ZIP_BYTES,
+        let (zip_limit, max_extracted_bytes) = match manifest.runtime {
+            RuntimeSpec::Js { .. } => (MAX_JS_ZIP_BYTES, MAX_JS_EXTRACTED_BYTES),
+            RuntimeSpec::Sidecar { .. } => (MAX_SIDECAR_ZIP_BYTES, MAX_SIDECAR_EXTRACTED_BYTES),
         };
         if (zip_bytes.len() as u64) > zip_limit {
             return Err(PluginStoreError::new(
@@ -423,8 +448,9 @@ impl PluginV3Store {
         let extract_result = (|| -> Result<(), PluginStoreError> {
             let mut js_count = 0usize;
             let mut js_bytes = 0usize;
+            let mut total_extracted: u64 = 0;
             for i in 0..archive.len() {
-                let mut entry = archive
+                let entry = archive
                     .by_index(i)
                     .map_err(|_| PluginStoreError::new("invalidPackage", "ZIP 条目损坏。"))?;
                 if entry.is_dir() {
@@ -447,6 +473,9 @@ impl PluginV3Store {
                     ));
                 }
                 let lower = raw_name.to_ascii_lowercase();
+                let remaining_total = max_extracted_bytes.saturating_sub(total_extracted);
+                let mut entry_limit = remaining_total;
+                let mut limit_msg = "插件压缩包解压后总体积超过安全上限。".to_owned();
                 if lower.starts_with("assets/") {
                     if !is_allowed_bitmap_asset_path(&raw_name) {
                         return Err(PluginStoreError::new(
@@ -454,32 +483,31 @@ impl PluginV3Store {
                             format!("assets/ 仅允许 PNG/WebP/JPEG 位图（禁 SVG）：{raw_name}"),
                         ));
                     }
-                    if entry.size() > MAX_ASSET_BYTES as u64 {
-                        return Err(PluginStoreError::new(
-                            "invalidPackage",
-                            format!("静态资源超过 2 MiB：{raw_name}"),
-                        ));
-                    }
+                    entry_limit = entry_limit.min(MAX_ASSET_BYTES as u64);
+                    limit_msg = format!("静态资源超过 2 MiB：{raw_name}");
                 }
                 if lower.ends_with(".mjs") || lower.ends_with(".js") {
                     js_count += 1;
-                    js_bytes = js_bytes.saturating_add(entry.size() as usize);
-                    if js_count > MAX_JS_FILES || js_bytes > MAX_JS_BYTES {
+                    if js_count > MAX_JS_FILES {
                         return Err(PluginStoreError::new(
                             "invalidPackage",
                             "插件 JS 文件数或总大小超出上限（16 文件 / 4 MiB）。",
                         ));
                     }
+                    let remaining_js = (MAX_JS_BYTES.saturating_sub(js_bytes)) as u64;
+                    entry_limit = entry_limit.min(remaining_js);
+                    limit_msg = "插件 JS 文件数或总大小超出上限（16 文件 / 4 MiB）。".to_owned();
+                }
+                let bytes = read_zip_entry_bounded(entry, entry_limit, "invalidPackage", &limit_msg)?;
+                total_extracted = total_extracted.saturating_add(bytes.len() as u64);
+                if lower.ends_with(".mjs") || lower.ends_with(".js") {
+                    js_bytes = js_bytes.saturating_add(bytes.len());
                 }
                 let dest = staging.join(&raw_name);
                 if let Some(parent) = dest.parent() {
                     fs::create_dir_all(parent)
                         .map_err(|_| PluginStoreError::new("pluginStorage", "无法创建解压目录。"))?;
                 }
-                let mut bytes = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
-                entry
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| PluginStoreError::new("invalidPackage", "读取 ZIP 文件失败。"))?;
                 fs::write(&dest, bytes)
                     .map_err(|_| PluginStoreError::new("pluginStorage", "写入解压文件失败。"))?;
             }
@@ -488,11 +516,26 @@ impl PluginV3Store {
                     validate_esm_package(&staging, entry)
                         .map_err(|msg| PluginStoreError::new("invalidPackage", msg))?;
                 }
-                RuntimeSpec::Sidecar { .. } => {
+                RuntimeSpec::Sidecar { executable, .. } => {
                     let (bin, _, _) = resolve_sidecar_binary(&manifest, host.target)
                         .map_err(|e| PluginStoreError::new(e.code, e.message))?;
                     verify_sidecar_package_digests(&staging, bin)
                         .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        for sc_bin in executable.values() {
+                            let exe_path = staging.join(&sc_bin.path);
+                            if exe_path.is_file() {
+                                let _ = fs::set_permissions(
+                                    &exe_path,
+                                    fs::Permissions::from_mode(0o755),
+                                );
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    let _ = executable;
                 }
             }
             validate_dir_assets(&staging)?;
@@ -935,16 +978,17 @@ pub fn inspect_zip_for_preview(
         }
     }
     let manifest_text = {
-        let mut mf = archive.by_name("plugin.json").map_err(|_| {
+        let mf = archive.by_name("plugin.json").map_err(|_| {
             PluginStoreError::new("invalidManifest", "压缩包根目录缺少 plugin.json。")
         })?;
-        if mf.size() > 256 * 1024 {
-            return Err(PluginStoreError::new("invalidManifest", "plugin.json 过大。"));
-        }
-        let mut text = String::new();
-        mf.read_to_string(&mut text)
-            .map_err(|_| PluginStoreError::new("invalidManifest", "无法读取 plugin.json。"))?;
-        text
+        let raw = read_zip_entry_bounded(
+            mf,
+            MAX_PLUGIN_JSON_BYTES,
+            "invalidManifest",
+            "plugin.json 过大。",
+        )?;
+        String::from_utf8(raw)
+            .map_err(|_| PluginStoreError::new("invalidManifest", "无法读取 plugin.json。"))?
     };
     let manifest = parse_manifest_json(&manifest_text)?;
     validate_manifest_structure(&manifest)
@@ -1846,5 +1890,55 @@ mod tests {
         }))
         .unwrap();
         assert!(select_github_release_zip_asset(&ambiguous).is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn import_zip_blocks_decompression_zip_bomb_exceeding_cumulative_limit() {
+        use std::io::Write;
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut store = PluginV3Store::open(store_dir.path().to_path_buf()).unwrap();
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("plugin.json", opts).unwrap();
+            zip.write_all(
+                serde_json::to_string(&json!({
+                    "apiVersion": 3,
+                    "id": "demo.zipbomb",
+                    "name": "Zip Bomb Test",
+                    "version": "1.0.0",
+                    "minHost": "0.1.10",
+                    "platforms": ["windows"],
+                    "runtime": { "kind": "js", "entry": "dist/index.mjs" }
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .unwrap();
+            zip.start_file("dist/index.mjs", opts).unwrap();
+            zip.write_all(b"export default { setup() {} };").unwrap();
+            // Add a tiny compressed (~35 KiB) deflated entry that expands to 34 MiB (> 32 MiB JS cap)!
+            zip.start_file("data/bomb.bin", opts).unwrap();
+            let zeros = vec![0u8; 1024 * 1024];
+            for _ in 0..34 {
+                zip.write_all(&zeros).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let zip_bytes = cursor.into_inner();
+        assert!(
+            (zip_bytes.len() as u64) < MAX_JS_ZIP_BYTES,
+            "compressed bomb should be tiny (< 16 MiB), got {} bytes",
+            zip_bytes.len()
+        );
+        let err = store.import_zip(&zip_bytes, &host).unwrap_err();
+        assert_eq!(err.code, "invalidPackage");
+        assert!(!store.installed_dir().join("demo.zipbomb").exists());
     }
 }

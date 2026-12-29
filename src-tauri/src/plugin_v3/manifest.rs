@@ -384,12 +384,12 @@ pub fn platform_supports_capability(host: &HostPlatform, capability: CapabilityK
         | CapabilityKey::Notify
         | CapabilityKey::Storage
         | CapabilityKey::Files
-        | CapabilityKey::Services
-        | CapabilityKey::Telemetry => true,
+        | CapabilityKey::Services => true,
         CapabilityKey::Ble
         | CapabilityKey::Hid
         | CapabilityKey::Serial
         | CapabilityKey::HardwareDisplay
+        | CapabilityKey::Telemetry
         | CapabilityKey::HardwareGpu
         | CapabilityKey::HardwareFans
         | CapabilityKey::HardwareWmi
@@ -440,6 +440,12 @@ pub fn capability_hint(
                 message: "便携版下基础遥测（telemetry）仅提供用户态基础指标，不包含安装版深度硬件遥测服务（telemetry.service）。".into(),
             })
         }
+        CapabilityKey::Telemetry if host.os != HostOs::Windows => Some(CapabilityCompatibilityHint {
+            capability,
+            severity: CapabilityHintSeverity::Error,
+            code: "telemetryWindowsOnly".into(),
+            message: "当前操作系统暂不提供主机遥测能力（telemetry，目前仅支持 Windows）。".into(),
+        }),
         CapabilityKey::TelemetryService
             if host.target == TargetPlatform::WindowsX64
                 && host.package_kind != PackageKind::Installer =>
@@ -464,7 +470,7 @@ pub fn capability_hint(
                 capability,
                 severity: CapabilityHintSeverity::Error,
                 code: "telemetryServiceWindowsOnly".into(),
-                message: "当前操作系统不提供 Windows 深度硬件遥测服务（telemetry.service），基础主机指标请使用 telemetry。".into(),
+                message: "当前操作系统不提供 Windows 深度硬件遥测服务（telemetry.service）。".into(),
             })
         }
         _ => None,
@@ -801,6 +807,132 @@ pub struct PluginManifestV3 {
     pub permissions: PermissionsSpec,
     #[serde(default)]
     pub optional_permissions: PermissionsSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFilesPolicy {
+    /// Empty means unrestricted extension list (`permissions.files: true` or wildcard).
+    pub accept: Vec<String>,
+    pub max_bytes: u64,
+}
+
+fn normalize_file_ext_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "*" || trimmed == "*.*" {
+        return None;
+    }
+    let stripped = trimmed.trim_start_matches('*').trim_start_matches('.');
+    if stripped.is_empty()
+        || !stripped
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+/// Resolves the effective `permissions.files` / `optionalPermissions.files` policy from a manifest.
+/// Returns `None` when the plugin did not declare `files` permission at all.
+pub fn resolve_files_policy(
+    manifest: &PluginManifestV3,
+    hard_ceiling: u64,
+) -> Option<ResolvedFilesPolicy> {
+    let mut granted = false;
+    let mut unrestricted_accept = false;
+    let mut accept: Vec<String> = Vec::new();
+    let mut max_bytes: Option<u64> = None;
+
+    for spec in [
+        manifest.permissions.files.as_ref(),
+        manifest.optional_permissions.files.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            FilesPermission::Enabled(false) => {}
+            FilesPermission::Enabled(true) => {
+                granted = true;
+                unrestricted_accept = true;
+                max_bytes = Some(hard_ceiling);
+            }
+            FilesPermission::Scoped {
+                accept: list,
+                max_bytes: mb,
+            } => {
+                granted = true;
+                let has_wildcard = list.is_empty()
+                    || list
+                        .iter()
+                        .any(|item| matches!(item.trim(), "*" | "*.*"));
+                if has_wildcard {
+                    unrestricted_accept = true;
+                } else {
+                    for item in list {
+                        if let Some(ext) = normalize_file_ext_token(item) {
+                            if !accept.contains(&ext) {
+                                accept.push(ext);
+                            }
+                        }
+                    }
+                }
+                let eff = mb.filter(|&n| n > 0).unwrap_or(hard_ceiling).min(hard_ceiling);
+                max_bytes = Some(match max_bytes {
+                    Some(prev) => prev.max(eff),
+                    None => eff,
+                });
+            }
+        }
+    }
+
+    if !granted {
+        return None;
+    }
+    Some(ResolvedFilesPolicy {
+        accept: if unrestricted_accept {
+            Vec::new()
+        } else {
+            accept
+        },
+        max_bytes: max_bytes.unwrap_or(hard_ceiling).min(hard_ceiling),
+    })
+}
+
+/// Clamps a caller's `(accept, max_bytes)` file-picker request strictly inside the manifest's
+/// `ResolvedFilesPolicy`. Rejects requests whose requested extensions have zero overlap with
+/// the manifest's declared `accept` allowlist.
+pub fn clamp_files_request(
+    policy: &ResolvedFilesPolicy,
+    req_accept: &[String],
+    req_max_bytes: u64,
+) -> Result<(Vec<String>, u64), &'static str> {
+    let effective_max = if req_max_bytes == 0 {
+        policy.max_bytes
+    } else {
+        req_max_bytes.min(policy.max_bytes)
+    };
+    if policy.accept.is_empty() {
+        return Ok((req_accept.to_vec(), effective_max));
+    }
+    let req_is_wildcard = req_accept.is_empty()
+        || req_accept
+            .iter()
+            .any(|item| matches!(item.trim(), "*" | "*.*"));
+    if req_is_wildcard {
+        let exts = policy.accept.iter().map(|e| format!(".{e}")).collect();
+        return Ok((exts, effective_max));
+    }
+    let intersected: Vec<String> = req_accept
+        .iter()
+        .filter_map(|item| normalize_file_ext_token(item))
+        .filter(|ext| policy.accept.iter().any(|allowed| allowed == ext))
+        .map(|ext| format!(".{ext}"))
+        .collect();
+    if intersected.is_empty() {
+        return Err("请求的文件扩展名不在插件 manifest.permissions.files.accept 白名单内。");
+    }
+    Ok((intersected, effective_max))
 }
 
 impl PluginManifestV3 {
@@ -1540,5 +1672,43 @@ mod tests {
         assert_eq!(err.code, "pluginHostTooOld");
         assert!(err.host_too_old);
         assert_eq!(err.min_host.as_deref(), Some("0.1.10"));
+    }
+
+    #[test]
+    fn telemetry_capability_is_windows_only_and_files_policy_clamps_requests() {
+        let mac = HostPlatform::new(TargetPlatform::MacosArm64, PackageKind::App, "0.1.10");
+        let linux = HostPlatform::new(TargetPlatform::LinuxX64, PackageKind::Deb, "0.1.10");
+        let win = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+
+        assert!(platform_supports_capability(&win, CapabilityKey::Telemetry));
+        assert!(!platform_supports_capability(&mac, CapabilityKey::Telemetry));
+        assert!(!platform_supports_capability(&linux, CapabilityKey::Telemetry));
+
+        // Fake cross-platform manifest declaring macOS + required telemetry MUST fail Gate 4!
+        let mut fake = sample_js_manifest();
+        fake.permissions.ble = None;
+        fake.permissions.telemetry = true;
+        fake.platforms = vec![PlatformSelector::Windows, PlatformSelector::Macos];
+        assert_eq!(
+            validate_manifest_cross_platform(&fake).unwrap_err().code,
+            "pluginCrossPlatformConflict"
+        );
+
+        // `resolve_files_policy` returns None when undeclared, and clamps accept/maxBytes when scoped.
+        let mut m = sample_js_manifest();
+        assert!(resolve_files_policy(&m, 64 * 1024 * 1024).is_none());
+        m.permissions.files = Some(FilesPermission::Scoped {
+            accept: vec![".png".into(), ".jpg".into()],
+            max_bytes: Some(2 * 1024 * 1024),
+        });
+        let policy = resolve_files_policy(&m, 64 * 1024 * 1024).unwrap();
+        assert_eq!(policy.max_bytes, 2 * 1024 * 1024);
+
+        let (exts, max_b) =
+            clamp_files_request(&policy, &[".png".into(), ".exe".into()], 10 * 1024 * 1024).unwrap();
+        assert_eq!(exts, vec![".png".to_owned()]);
+        assert_eq!(max_b, 2 * 1024 * 1024);
+
+        assert!(clamp_files_request(&policy, &[".exe".into()], 1024).is_err());
     }
 }

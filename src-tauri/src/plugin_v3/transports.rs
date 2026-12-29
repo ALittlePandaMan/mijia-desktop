@@ -96,7 +96,7 @@ pub trait HidTransport: Send + Sync {
 pub trait SerialTransport: Send + Sync {
     fn enumerate(
         &self,
-        pairs: BTreeSet<(u16, u16)>,
+        pairs: Option<BTreeSet<(u16, u16)>>,
         cancel: &CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<SerialPortSummary>> + Send + '_>>;
 }
@@ -143,7 +143,7 @@ impl HidTransport for NativeTransports {
 impl SerialTransport for NativeTransports {
     fn enumerate(
         &self,
-        pairs: BTreeSet<(u16, u16)>,
+        pairs: Option<BTreeSet<(u16, u16)>>,
         cancel: &CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<SerialPortSummary>> + Send + '_>>
     {
@@ -247,7 +247,7 @@ mod tests {
     impl SerialTransport for MockTransports {
         fn enumerate(
             &self,
-            pairs: BTreeSet<(u16, u16)>,
+            pairs: Option<BTreeSet<(u16, u16)>>,
             cancel: &CancellationToken,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Vec<SerialPortSummary>> + Send + '_>,
@@ -257,7 +257,11 @@ mod tests {
             } else {
                 self.serial_ports
                     .iter()
-                    .filter(|p| pairs.contains(&(p.vendor_id, p.product_id)))
+                    .filter(|p| {
+                        pairs
+                            .as_ref()
+                            .is_none_or(|set| set.contains(&(p.vendor_id, p.product_id)))
+                    })
                     .cloned()
                     .collect()
             };
@@ -362,7 +366,8 @@ mod tests {
 
         let mut pairs = BTreeSet::new();
         pairs.insert((0x1A86, 0x7523));
-        assert_eq!(SerialTransport::enumerate(&mock, pairs, &cancel).await.len(), 1);
+        assert_eq!(SerialTransport::enumerate(&mock, Some(pairs), &cancel).await.len(), 1);
+        assert_eq!(SerialTransport::enumerate(&mock, None, &cancel).await.len(), 1);
 
         assert_eq!(mock.read_refresh_rates().unwrap().current_hz, 60);
         mock.set_refresh_rate(144).unwrap();

@@ -8,7 +8,7 @@ import './peripheral-card.css';
 import './peripheral-room.css';
 import './plugin-controls.css';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
-import { icon } from '../icons';
+import { icon, resolveShortcutIconName } from '../icons';
 import { pluginAssetUrl, type PluginCardSnapshot } from '../plugin-card-snapshot';
 import {
   pluginV3,
@@ -97,6 +97,7 @@ function pluginShortcutState(
     return { online, placeholder: 'blank' };
   }
   const action = snap.shortcut.action ?? snap.shortcut.prop!;
+  const iconName = resolveShortcutIconName(snap.shortcut.icon);
   return {
     online,
     kind: snap.shortcut.kind,
@@ -104,8 +105,8 @@ function pluginShortcutState(
     on: snap.shortcut.kind === 'power' && snap.active && online,
     enabled: online,
     label: snap.name,
-    graphic: () => icon('power'),
-    graphicKey: 'power',
+    graphic: () => icon(iconName),
+    graphicKey: iconName,
     press: () => {
       const card = getCard();
       const latest = (card ? cardSnapshotStore.get(card) : undefined) ?? snap;
@@ -293,9 +294,9 @@ export function createPluginV3DetailStage(
     reloadEpoch: currentReloadEpoch,
     hostOs,
     onPickFile: (accept, maxBytes) => pluginV3.pickFile(cardId, accept, maxBytes),
-    onAction: async (blockId, action, value) => {
+    onAction: async (blockId, action, value, fileHandle) => {
       try {
-        await pluginV3.blockAction(cardId, blockId, action, value);
+        await pluginV3.blockAction(cardId, blockId, action, value, fileHandle);
       } catch {
         // Per AGENTS.md: device control failures roll back silently to confirmed state.
       } finally {

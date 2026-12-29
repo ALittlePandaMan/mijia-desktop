@@ -601,6 +601,7 @@ export type BlockNode =
       xMax: number;
       yMin: number;
       yMax: number;
+      yStep?: number;
       disabled?: boolean;
       action?: string;
     }

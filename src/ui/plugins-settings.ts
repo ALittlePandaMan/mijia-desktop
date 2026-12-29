@@ -1403,6 +1403,15 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     storeSection
   );
 
+  const onPluginFault = () => {
+    if (!page.isConnected) {
+      window.removeEventListener('plugin-v3-fault', onPluginFault);
+      return;
+    }
+    void refresh();
+  };
+  window.addEventListener('plugin-v3-fault', onPluginFault);
+
   page.append(errorBox, listShell, detailShell);
   updateTabBar();
   renderView();

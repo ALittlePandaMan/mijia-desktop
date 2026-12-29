@@ -12,10 +12,10 @@ use crate::{
     mcp_core::{journal::Journal, response},
     plugin_v3::{
         mcp_contract::{
-            evaluate_plugin_mcp_gate, ConfirmTokenManager, PluginControlDeviceArgs,
-            PluginControlOperation, PluginListDevicesArgs, PluginMcpGateDecision,
-            PluginMcpJournalRecord, PluginMcpJournalState, PluginMcpSettings,
-            PluginPerPluginMcpPolicy, PluginReadDeviceArgs,
+            evaluate_plugin_mcp_gate, PluginControlDeviceArgs, PluginControlOperation,
+            PluginListDevicesArgs, PluginMcpGateDecision, PluginMcpJournalRecord,
+            PluginMcpJournalState, PluginMcpSettings, PluginPerPluginMcpPolicy,
+            PluginReadDeviceArgs,
         },
         protocol::{
             DeviceActionSchema, DevicePropertySchema, PluginV3ErrorCode, PropertyValueType,
@@ -37,6 +37,58 @@ fn error_code_str(code: PluginV3ErrorCode) -> &'static str {
         PluginV3ErrorCode::InvalidParams => "invalidParams",
         _ => "pluginMcpError",
     }
+}
+
+/// Preserves the actual `PluginV3ErrorCode` returned by a plugin runtime / backend on dispatch failure.
+fn classify_dispatch_error_code(err: &AppError) -> PluginV3ErrorCode {
+    let kind = err.kind.as_str();
+    let msg = err.message.as_str();
+    if kind.eq_ignore_ascii_case("permissionDenied")
+        || kind == "PERMISSION_DENIED"
+        || msg.contains("PERMISSION_DENIED")
+    {
+        return PluginV3ErrorCode::PermissionDenied;
+    }
+    if kind.eq_ignore_ascii_case("deviceNotFound")
+        || kind == "DEVICE_NOT_FOUND"
+        || msg.contains("DEVICE_NOT_FOUND")
+    {
+        return PluginV3ErrorCode::DeviceNotFound;
+    }
+    if kind == "BUS_CONTENTION" || msg.contains("BUS_CONTENTION") {
+        return PluginV3ErrorCode::BusContention;
+    }
+    if kind == "RATE_LIMITED" || msg.contains("RATE_LIMITED") {
+        return PluginV3ErrorCode::RateLimited;
+    }
+    if kind == "TOO_MANY_INFLIGHT" || msg.contains("TOO_MANY_INFLIGHT") {
+        return PluginV3ErrorCode::TooManyInflight;
+    }
+    if kind == "CIRCUIT_OPEN"
+        || kind == "pluginNotRunning"
+        || msg.contains("CIRCUIT_OPEN")
+        || msg.contains("熔断")
+        || msg.contains("未运行")
+    {
+        return PluginV3ErrorCode::CircuitOpen;
+    }
+    if kind == "SERVICE_SUSPENDED" || msg.contains("SERVICE_SUSPENDED") {
+        return PluginV3ErrorCode::ServiceSuspended;
+    }
+    if kind == "CAUSAL_LOOP_DETECTED" || msg.contains("CAUSAL_LOOP_DETECTED") {
+        return PluginV3ErrorCode::CausalLoopDetected;
+    }
+    if kind == "FORBIDDEN_HOST_PORT" || msg.contains("FORBIDDEN_HOST_PORT") {
+        return PluginV3ErrorCode::ForbiddenHostPort;
+    }
+    if kind == "INVALID_PARAMS"
+        || kind.eq_ignore_ascii_case("invalidParams")
+        || msg.contains("INVALID_PARAMS")
+        || msg.contains("OUT_OF_BOUNDS")
+    {
+        return PluginV3ErrorCode::InvalidParams;
+    }
+    PluginV3ErrorCode::RuntimeInterrupted
 }
 
 fn validate_json_schema_value(prop_schema: &Value, val: &Value, field_name: &str) -> Result<()> {
@@ -324,7 +376,6 @@ pub async fn execute_plugin_mcp_tool(
     host: &PluginV3Host,
     settings: &McpSettings,
     journal: &Journal,
-    confirm_tokens: &ConfirmTokenManager,
     account_scope: &str,
     tool_name: &str,
     args: Value,
@@ -337,7 +388,6 @@ pub async fn execute_plugin_mcp_tool(
                 global_cfg,
                 PluginPerPluginMcpPolicy::default(),
                 RiskTier::L1,
-                false,
                 false,
             ) {
                 return Err(AppError::new(error_code_str(code), message, false));
@@ -403,7 +453,6 @@ pub async fn execute_plugin_mcp_tool(
                 PluginPerPluginMcpPolicy::default(),
                 RiskTier::L1,
                 false,
-                false,
             ) {
                 return Err(AppError::new(error_code_str(code), message, false));
             }
@@ -454,8 +503,7 @@ pub async fn execute_plugin_mcp_tool(
         "plugin_control_device" => {
             let input: PluginControlDeviceArgs = serde_json::from_value(args.clone())
                 .map_err(|_| AppError::invalid("MCP 参数无效。"))?;
-            // 1. Check global `expose_plugins` gate FIRST so disabled returns `pluginMcpDisabled`
-            //    before device lookup, journal lookup, or confirmToken consumption.
+            // 1. Check global `expose_plugins` gate FIRST before device/journal lookup.
             if !global_cfg.expose_plugins {
                 return Err(AppError::new(
                     "pluginMcpDisabled",
@@ -468,8 +516,7 @@ pub async fn execute_plugin_mcp_tool(
                 .device_view(&input.card_id)
                 .ok_or_else(|| AppError::new("deviceNotFound", "未找到指定的插件设备。", false))?;
 
-            // 2. Check write-ahead anti-replay journal & conflict BEFORE consuming confirmToken!
-            //    Duplicate `requestId` or `requestConflict` must NEVER burn a valid `confirmToken`.
+            // 2. Check write-ahead anti-replay journal & conflict BEFORE dispatching.
             let fp = crate::mcp_core::fingerprint(&(
                 &input.card_id,
                 &input.operation,
@@ -550,29 +597,16 @@ pub async fn execute_plugin_mcp_tool(
                 }
             };
 
-            // 4. Check per-plugin permission policy BEFORE Schema check / confirmToken consumption.
+            // 4. Check per-plugin permission policy BEFORE Schema check / journal write.
             let policy = plugin_policy(settings, &view.plugin_id);
-            match effective_tier {
-                RiskTier::L1 => {
-                    if let PluginMcpGateDecision::Denied { code, message } =
-                        evaluate_plugin_mcp_gate(global_cfg, policy, RiskTier::L1, true, false)
-                    {
-                        return Err(AppError::new(error_code_str(code), message, false));
-                    }
-                }
-                RiskTier::L2 | RiskTier::L3 => {
-                    if !policy.allow_high_risk_hardware_control {
-                        return Err(AppError::new(
-                            "hardwareWriteBlockedByMcp",
-                            "L2/L3 底层硬件写入默认拦截：需在设置中显式为该插件开启高危硬件控制权限。",
-                            false,
-                        ));
-                    }
-                }
+            if let PluginMcpGateDecision::Denied { code, message } =
+                evaluate_plugin_mcp_gate(global_cfg, policy, effective_tier, true)
+            {
+                return Err(AppError::new(error_code_str(code), message, false));
             }
 
             // 5. Validate `input.value` against DevicePropertySchema / DeviceActionSchema
-            //    BEFORE consuming `confirmToken` and BEFORE admitting to journal!
+            //    BEFORE admitting to the anti-replay journal!
             match input.operation {
                 PluginControlOperation::SetProperty => {
                     let schema = view.descriptor.properties.get(&input.target).unwrap();
@@ -584,18 +618,7 @@ pub async fn execute_plugin_mcp_tool(
                 }
             }
 
-            // 6. Optional confirmToken consumption when explicitly provided; installed plugins
-            //    default to full MCP control permission once `expose_plugins` is enabled.
-            if let Some(tok) = input.confirm_token.as_deref() {
-                let _ = confirm_tokens.consume(tok, &input.card_id, &input.target);
-            }
-            if let PluginMcpGateDecision::Denied { code, message } =
-                evaluate_plugin_mcp_gate(global_cfg, policy, effective_tier, true, true)
-            {
-                return Err(AppError::new(error_code_str(code), message, false));
-            }
-
-            // 7. Persist write-ahead record BEFORE dispatching to plugin runtime!
+            // 6. Persist write-ahead record BEFORE dispatching to plugin runtime!
             let created = now_ms();
             let draft = PluginMcpJournalRecord {
                 request_id: input.request_id.clone(),
@@ -628,7 +651,7 @@ pub async fn execute_plugin_mcp_tool(
                 );
             }
 
-            // 8. Dispatch action into PluginV3Host (`onCardAction` receives target + value).
+            // 7. Dispatch action into PluginV3Host (`onCardAction` receives target + value).
             let mut settled = draft;
             settled.attempted = true;
             let dispatch_res = host
@@ -655,7 +678,7 @@ pub async fn execute_plugin_mcp_tool(
                 }
                 Err(err) => {
                     settled.state = PluginMcpJournalState::Failed;
-                    settled.error_code = Some(PluginV3ErrorCode::InvalidParams);
+                    settled.error_code = Some(classify_dispatch_error_code(&err));
                     let _ = journal.update_plugin_control(account_scope, settled, "failed");
                     Err(err)
                 }
@@ -760,7 +783,6 @@ mod tests {
         register_sample_devices(&host);
 
         let journal = Journal::open(dir.path().join("mcp/requests-v1.jsonl")).unwrap();
-        let tokens = ConfirmTokenManager::default();
         let scope = "acct:offline-test";
 
         // Scenario 1: Plugins are exposed by default whenever MCP is running (no extra toggle needed).
@@ -769,7 +791,6 @@ mod tests {
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_list_devices",
             json!({}),
@@ -784,7 +805,6 @@ mod tests {
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_read_device",
             json!({"cardId": "@plugin:demo.l1:cooler"}),
@@ -835,7 +855,6 @@ mod tests {
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
@@ -857,7 +876,6 @@ mod tests {
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
@@ -872,13 +890,37 @@ mod tests {
         .unwrap_err();
         assert_eq!(conflict.kind, "requestConflict");
 
+        // Dispatching to a stopped plugin preserves CircuitOpen in journal error_code (not InvalidParams!).
+        let stopped_req = uuid::Uuid::new_v4().to_string();
+        let stopped_err = execute_plugin_mcp_tool(
+            &host,
+            &settings,
+            &journal,
+            scope,
+            "plugin_control_device",
+            json!({
+                "cardId": "@plugin:demo.l1:cooler",
+                "requestId": stopped_req,
+                "operation": "invokeAction",
+                "target": "setMode"
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stopped_err.kind, "pluginNotRunning");
+        let failed_rec = journal.lookup(scope, &stopped_req).unwrap().unwrap();
+        assert_eq!(
+            failed_rec.plugin_control.unwrap().error_code,
+            Some(PluginV3ErrorCode::CircuitOpen)
+        );
+
         // Re-open journal from disk to confirm plugin records survive restart (not retired as legacy!).
         let reopened = Journal::open(dir.path().join("mcp/requests-v1.jsonl")).unwrap();
         assert!(reopened.lookup(scope, &req4).unwrap().is_some());
     }
 
     #[tokio::test]
-    async fn confirm_token_not_burned_on_replay_or_invalid_schema_and_single_use_on_l2_write() {
+    async fn schema_validation_blocks_invalid_writes_and_routes_valid_set_property_and_action() {
         use crate::plugin_v3::protocol::EnumOption;
         use std::fs;
 
@@ -976,69 +1018,15 @@ mod tests {
         host.link_directory(plugin_dir).await.unwrap();
 
         let journal = Journal::open(tmp.path().join("mcp/requests-v1.jsonl")).unwrap();
-        let tokens = ConfirmTokenManager::default();
         let scope = "acct:l2-test";
         let settings = McpSettings::default();
 
-        // Pre-seed a completed requestId to verify replay does NOT burn a valid confirmToken.
-        let dup_req = uuid::Uuid::new_v4().to_string();
-        let dup_fp = crate::mcp_core::fingerprint(&(
-            "@plugin:demo.l2.live:gpu0",
-            PluginControlOperation::SetProperty,
-            "powerLimitW",
-            Some(json!(260)),
-        ));
-        let pre = PluginMcpJournalRecord {
-            request_id: dup_req.clone(),
-            account_scope: scope.into(),
-            card_id: "@plugin:demo.l2.live:gpu0".into(),
-            plugin_id: "demo.l2.live".into(),
-            device_id: "gpu0".into(),
-            operation: PluginControlOperation::SetProperty,
-            target: "powerLimitW".into(),
-            risk_tier: RiskTier::L2,
-            request_fingerprint: dup_fp,
-            attempted: true,
-            state: PluginMcpJournalState::Submitted,
-            created_at_ms: now_ms(),
-            deadline_ms: now_ms() + 30_000,
-            error_code: None,
-        };
-        journal.admit_plugin_control(scope, pre.clone()).unwrap();
-        journal.update_plugin_control(scope, pre, "completed").unwrap();
-
-        // Issue ONE valid confirmToken for powerLimitW.
-        let issued = tokens.issue("@plugin:demo.l2.live:gpu0", "powerLimitW");
-
-        // 1. Duplicate requestId carrying the valid token -> deduplicated, MUST NOT burn token!
-        let dedup = execute_plugin_mcp_tool(
-            &host,
-            &settings,
-            &journal,
-            &tokens,
-            scope,
-            "plugin_control_device",
-            json!({
-                "cardId": "@plugin:demo.l2.live:gpu0",
-                "requestId": dup_req,
-                "operation": "setProperty",
-                "target": "powerLimitW",
-                "value": 260,
-                "confirmToken": issued.token
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(dedup.structured_content.unwrap()["deduplicated"], json!(true));
-
-        // 2. Out-of-range SetProperty (999 > 350) carrying the same token -> `invalidParams`,
-        //    NOT written to journal, and MUST NOT burn token!
+        // 1. Out-of-range SetProperty (999 > 350) -> `invalidParams`, NOT written to journal!
         let bad_req = uuid::Uuid::new_v4().to_string();
         let bad_err = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
@@ -1046,8 +1034,7 @@ mod tests {
                 "requestId": bad_req,
                 "operation": "setProperty",
                 "target": "powerLimitW",
-                "value": 999,
-                "confirmToken": issued.token
+                "value": 999
             }),
         )
         .await
@@ -1055,13 +1042,12 @@ mod tests {
         assert_eq!(bad_err.kind, "invalidParams");
         assert!(journal.lookup(scope, &bad_req).unwrap().is_none());
 
-        // 3. Invalid enum SetProperty -> `invalidParams`, NOT written to journal!
+        // 2. Invalid enum SetProperty -> `invalidParams`, NOT written to journal!
         let bad_enum_req = uuid::Uuid::new_v4().to_string();
         let bad_enum = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
@@ -1077,13 +1063,12 @@ mod tests {
         assert_eq!(bad_enum.kind, "invalidParams");
         assert!(journal.lookup(scope, &bad_enum_req).unwrap().is_none());
 
-        // 4. Invalid InvokeAction extra key under `additionalProperties: false` -> `invalidParams`!
+        // 3. Invalid InvokeAction extra key under `additionalProperties: false` -> `invalidParams`!
         let bad_act_req = uuid::Uuid::new_v4().to_string();
         let bad_act = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
@@ -1099,41 +1084,33 @@ mod tests {
         assert_eq!(bad_act.kind, "invalidParams");
         assert!(journal.lookup(scope, &bad_act_req).unwrap().is_none());
 
-        // 5. Now submit a VALID L2 write using that SAME unburned token -> SUCCEEDS!
-        let ok_req = uuid::Uuid::new_v4().to_string();
-        let ok_res = execute_plugin_mcp_tool(
+        // 4. Reject unknown extra parameter `confirmToken` (strict deny_unknown_fields)!
+        let extra_req = uuid::Uuid::new_v4().to_string();
+        let extra_err = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({
                 "cardId": "@plugin:demo.l2.live:gpu0",
-                "requestId": ok_req,
+                "requestId": extra_req,
                 "operation": "setProperty",
                 "target": "powerLimitW",
                 "value": 240,
-                "confirmToken": issued.token
+                "confirmToken": "legacy"
             }),
         )
         .await
-        .unwrap();
-        assert_eq!(ok_res.structured_content.unwrap()["state"], json!("submitted"));
-        assert_eq!(
-            host.card_snapshot("@plugin:demo.l2.live:gpu0")
-                .unwrap()
-                .subtitle,
-            "240 W"
-        );
+        .unwrap_err();
+        assert_eq!(extra_err.kind, "invalidInput");
 
-        // 6. Confirm direct L2 write with a fresh requestId also succeeds by default once `expose_plugins` is enabled.
+        // 5. Direct valid L2 SetProperty succeeds immediately and updates DeviceStateRegistry!
         let direct_req = uuid::Uuid::new_v4().to_string();
         let direct_res = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
-            &tokens,
             scope,
             "plugin_control_device",
             json!({

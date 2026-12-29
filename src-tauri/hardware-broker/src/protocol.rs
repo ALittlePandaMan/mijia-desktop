@@ -212,9 +212,7 @@ pub mod v3 {
             if self.protocol_version != PROTOCOL_VERSION_V3 || self.client_pid == 0 {
                 return Err(BrokerErrorCodeV3::InvalidTarget);
             }
-            if matches!(self.mode, BrokerMode::Service | BrokerMode::InteractiveWorker)
-                && self.client_session_id == 0
-            {
+            if self.mode == BrokerMode::Service && self.client_session_id == 0 {
                 return Err(BrokerErrorCodeV3::SessionNotInteractive);
             }
             let valid_sha = self.client_sha256.len() == 64

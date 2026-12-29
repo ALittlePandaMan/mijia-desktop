@@ -1,85 +1,13 @@
-//! Frozen Plugin API v3 MCP contract schemas, risk-tier gates, confirm-token manager, and journal mapping.
+//! Frozen Plugin API v3 MCP contract schemas, risk-tier gates, and write-ahead journal mapping.
 use super::protocol::{PluginV3ErrorCode, RiskTier};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
 
 pub const PLUGIN_MCP_TOOL_NAMES: [&str; 3] = [
     "plugin_list_devices",
     "plugin_read_device",
     "plugin_control_device",
 ];
-
-pub const HIGH_RISK_CONFIRM_TOKEN_TTL_MS: u64 = 5 * 60 * 1000;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IssuedConfirmToken {
-    pub token: String,
-    pub card_id: String,
-    pub target: String,
-    pub expires_in_ms: u64,
-}
-
-struct StoredConfirmToken {
-    card_id: String,
-    target: String,
-    expires_at: Instant,
-}
-
-/// Main-window-issued, single-use, 5-minute TTL confirmToken registry for MCP L2/L3 hardware writes.
-#[derive(Default)]
-pub struct ConfirmTokenManager {
-    tokens: Mutex<HashMap<String, StoredConfirmToken>>,
-}
-
-impl ConfirmTokenManager {
-    pub fn issue(&self, card_id: &str, target: &str) -> IssuedConfirmToken {
-        let mut map = self.tokens.lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, v| v.expires_at > now);
-        let token = format!(
-            "mcphw_{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
-        map.insert(
-            token.clone(),
-            StoredConfirmToken {
-                card_id: card_id.to_owned(),
-                target: target.to_owned(),
-                expires_at: now + Duration::from_millis(HIGH_RISK_CONFIRM_TOKEN_TTL_MS),
-            },
-        );
-        IssuedConfirmToken {
-            token,
-            card_id: card_id.to_owned(),
-            target: target.to_owned(),
-            expires_in_ms: HIGH_RISK_CONFIRM_TOKEN_TTL_MS,
-        }
-    }
-
-    pub fn consume(&self, token: &str, card_id: &str, target: &str) -> bool {
-        let mut map = self.tokens.lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, v| v.expires_at > now);
-        let matches = map
-            .get(token)
-            .is_some_and(|v| v.card_id == card_id && v.target == target && v.expires_at > now);
-        if matches {
-            map.remove(token);
-        }
-        matches
-    }
-
-    pub fn revoke_all(&self) {
-        self.tokens.lock().unwrap().clear();
-    }
-}
 
 fn default_true() -> bool {
     true
@@ -166,8 +94,6 @@ pub struct PluginControlDeviceArgs {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirm_token: Option<String>,
 }
 
 pub fn plugin_mcp_tool_definitions() -> Vec<PluginMcpToolDefinition> {
@@ -280,7 +206,6 @@ pub fn evaluate_plugin_mcp_gate(
     plugin_policy: PluginPerPluginMcpPolicy,
     risk_tier: RiskTier,
     is_write: bool,
-    _has_valid_confirm_token: bool,
 ) -> PluginMcpGateDecision {
     if !settings.expose_plugins {
         return PluginMcpGateDecision::Denied {
@@ -368,19 +293,19 @@ mod tests {
         assert!(default_policy.allow_high_risk_hardware_control);
 
         assert_eq!(
-            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, false, false),
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, false),
             PluginMcpGateDecision::Allowed
         );
         assert_eq!(
-            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, true, false),
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, true),
             PluginMcpGateDecision::Allowed
         );
         assert_eq!(
-            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L2, true, false),
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L2, true),
             PluginMcpGateDecision::Allowed
         );
         assert_eq!(
-            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L3, true, false),
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L3, true),
             PluginMcpGateDecision::Allowed
         );
 
@@ -388,7 +313,7 @@ mod tests {
             expose_plugins: false,
         };
         assert!(matches!(
-            evaluate_plugin_mcp_gate(off, default_policy, RiskTier::L1, false, false),
+            evaluate_plugin_mcp_gate(off, default_policy, RiskTier::L1, false),
             PluginMcpGateDecision::Denied {
                 code: PluginV3ErrorCode::PluginMcpDisabled,
                 ..

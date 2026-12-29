@@ -1064,6 +1064,8 @@ pub enum BlockNode {
         y_min: f64,
         #[serde(rename = "yMax")]
         y_max: f64,
+        #[serde(default, rename = "yStep", skip_serializing_if = "Option::is_none")]
+        y_step: Option<f64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
