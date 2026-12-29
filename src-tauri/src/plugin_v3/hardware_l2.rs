@@ -12,11 +12,13 @@
 use super::manifest::{HostPlatform, PackageKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(all(feature = "desktop", windows))]
+use std::sync::{Arc, OnceLock};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Mutex,
     },
     time::{Duration, Instant},
 };

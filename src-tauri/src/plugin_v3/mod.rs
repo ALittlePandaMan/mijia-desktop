@@ -1129,8 +1129,12 @@ impl PluginV3Host {
                                         m,
                                         startup_host.platform.target,
                                     );
-                                    expected.is_some()
-                                        && e.record.approved_sidecar_sha256 == expected
+                                    expected.as_deref().is_some_and(|exp| {
+                                        e.record
+                                            .approved_sidecar_sha256
+                                            .as_deref()
+                                            .is_some_and(|saved| saved.eq_ignore_ascii_case(exp))
+                                    })
                                 }
                             })
                     })

@@ -48,8 +48,10 @@ use std::{
         Arc, Mutex,
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(any(not(windows), test))]
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 pub const SIDECAR_INIT_TIMEOUT_MS: u64 = 5_000;
@@ -851,7 +853,7 @@ impl SidecarShared {
         }
     }
 
-    fn trip_circuit(&self, code: PluginV3ErrorCode, reason: impl Into<String>) {
+    async fn trip_circuit(self: &Arc<Self>, code: PluginV3ErrorCode, reason: impl Into<String>) {
         let reason = reason.into();
         let should_emit = {
             let mut st = self.status.lock().unwrap();
@@ -871,7 +873,15 @@ impl SidecarShared {
                 .push("error", &format!("Sidecar 触发熔断（{code:?}）：{reason}"), None);
             let _ = self.scope.dispose();
             self.fail_pending_all(&reason);
-            self.custody.lock().unwrap().terminate_tree();
+            let shared_for_kill = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                shared_for_kill.custody.lock().unwrap().terminate_tree();
+            })
+            .await;
+            self.backend.file_close_all_for_plugin(&self.plugin_id).await;
+            self.backend
+                .hardware_release_all_for_plugin(&self.plugin_id)
+                .await;
             if let Some(delta) = self.registry.remove_plugin(&self.plugin_id) {
                 (self.delta_sink)(delta);
             }
@@ -1485,10 +1495,12 @@ async fn run_control_loop(shared: Arc<SidecarShared>, mut rx: mpsc::Receiver<Inc
                         .await;
                     }
                     if tripped {
-                        shared.trip_circuit(
-                            PluginV3ErrorCode::CircuitOpen,
-                            "10 秒内触发限流超过 20 次，Sidecar 已自动熔断。",
-                        );
+                        shared
+                            .trip_circuit(
+                                PluginV3ErrorCode::CircuitOpen,
+                                "10 秒内触发限流超过 20 次，Sidecar 已自动熔断。",
+                            )
+                            .await;
                         break;
                     }
                     continue;
@@ -1567,7 +1579,9 @@ async fn run_control_loop(shared: Arc<SidecarShared>, mut rx: mpsc::Receiver<Inc
                 );
                 if !already_stopped {
                     let reason = err_msg.unwrap_or_else(|| "Sidecar 进程意外退出。".into());
-                    shared.trip_circuit(PluginV3ErrorCode::CircuitOpen, reason);
+                    shared
+                        .trip_circuit(PluginV3ErrorCode::CircuitOpen, reason)
+                        .await;
                 }
                 break;
             }
@@ -1754,6 +1768,55 @@ async fn dispatch_sidecar_host_rpc(
                 .map_err(map_backend_err)?;
             Ok(json!({ "ok": true }))
         }
+        "storage.getSecret" => {
+            if !shared.has_cap(CapabilityKey::Storage) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 storage 权限。".into()));
+            }
+            let key = params
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 key".into()))?;
+            let val = shared
+                .backend
+                .storage_get_secret(pid, key)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(val.map(Value::String).unwrap_or(Value::Null))
+        }
+        "storage.setSecret" => {
+            if !shared.has_cap(CapabilityKey::Storage) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 storage 权限。".into()));
+            }
+            let key = params
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 key".into()))?;
+            let value = params
+                .get("value")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少字符串 value".into()))?;
+            shared
+                .backend
+                .storage_set_secret(pid, key, value.to_owned())
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "storage.deleteSecret" => {
+            if !shared.has_cap(CapabilityKey::Storage) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 storage 权限。".into()));
+            }
+            let key = params
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 key".into()))?;
+            shared
+                .backend
+                .storage_delete_secret(pid, key)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
         "telemetry.read" => {
             if !shared.has_cap(CapabilityKey::Telemetry) {
                 return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 telemetry 权限。".into()));
@@ -1817,6 +1880,313 @@ async fn dispatch_sidecar_host_rpc(
                 .await
                 .map_err(map_backend_err)?;
             serde_json::to_value(mons).map_err(|e| (None, e.to_string()))
+        }
+        "display.setRefreshRate" => {
+            if !shared.has_cap(CapabilityKey::HardwareDisplay) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.display 权限。".into(),
+                ));
+            }
+            let hz = params
+                .get("hz")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 hz".into()))?;
+            shared
+                .backend
+                .display_set_refresh_rate(pid, hz)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "display.getBrightness" => {
+            if !shared.has_cap(CapabilityKey::HardwareDisplay) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.display 权限。".into(),
+                ));
+            }
+            let monitor_id = params
+                .get("monitorId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 monitorId".into()))?;
+            let info = shared
+                .backend
+                .display_get_brightness(pid, monitor_id)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(info).map_err(|e| (None, e.to_string()))
+        }
+        "display.setBrightness" => {
+            if !shared.has_cap(CapabilityKey::HardwareDisplay) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.display 权限。".into(),
+                ));
+            }
+            let monitor_id = params
+                .get("monitorId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 monitorId".into()))?;
+            let value = params
+                .get("value")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效亮度 value".into()))?;
+            shared
+                .backend
+                .display_set_brightness(pid, monitor_id, value)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "display.getInputSource" => {
+            if !shared.has_cap(CapabilityKey::HardwareDisplay) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.display 权限。".into(),
+                ));
+            }
+            let monitor_id = params
+                .get("monitorId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 monitorId".into()))?;
+            let info = shared
+                .backend
+                .display_get_input_source(pid, monitor_id)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(info).map_err(|e| (None, e.to_string()))
+        }
+        "display.setInputSource" => {
+            if !shared.has_cap(CapabilityKey::HardwareDisplay) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.display 权限。".into(),
+                ));
+            }
+            let monitor_id = params
+                .get("monitorId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 monitorId".into()))?;
+            let code = params
+                .get("code")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效输入源 code".into()))?;
+            shared
+                .backend
+                .display_set_input_source(pid, monitor_id, code)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "hardware.status" => {
+            if !(shared.has_cap(CapabilityKey::HardwareGpu)
+                || shared.has_cap(CapabilityKey::HardwareFans)
+                || shared.has_cap(CapabilityKey::HardwareWmi))
+            {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 L2 硬件控制权限。".into(),
+                ));
+            }
+            let status = shared
+                .backend
+                .hardware_status(pid)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(status).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.listGpus" => {
+            if !shared.has_cap(CapabilityKey::HardwareGpu) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 hardware.gpu 权限。".into(),
+                ));
+            }
+            let gpus = shared
+                .backend
+                .hardware_list_gpus(pid)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(gpus).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.acquireLease" => {
+            let bus = params
+                .get("bus")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 bus".into()))?;
+            let physical_id = params
+                .get("physicalId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 physicalId".into()))?;
+            let required = match bus {
+                "gpu" => CapabilityKey::HardwareGpu,
+                "motherboard-pwm" | "fans" => CapabilityKey::HardwareFans,
+                "wmi" | "ec" | "smbus" => CapabilityKey::HardwareWmi,
+                _ => return Err((Some(PluginV3ErrorCode::InvalidParams), "不支持的 bus".into())),
+            };
+            if !shared.has_cap(required) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    format!("未声明 {bus} 对应硬件权限。"),
+                ));
+            }
+            let receipt = shared
+                .backend
+                .hardware_acquire_lease(pid, bus, physical_id)
+                .await
+                .map_err(map_backend_err)?;
+            shared.scope.register_hardware_lease(receipt.lease_id.clone());
+            serde_json::to_value(receipt).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.heartbeatLease" => {
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let epoch = shared
+                .backend
+                .hardware_heartbeat_lease(pid, lease_id)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "powerEpoch": epoch }))
+        }
+        "hardware.releaseLease" => {
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            shared.scope.unregister_hardware_lease(lease_id);
+            shared
+                .backend
+                .hardware_release_lease(pid, lease_id)
+                .await
+                .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "hardware.setGpuPower" => {
+            if !shared.has_cap(CapabilityKey::HardwareGpu) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 hardware.gpu 权限。".into()));
+            }
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let watts = params
+                .get("watts")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 watts".into()))?;
+            let out = shared
+                .backend
+                .hardware_set_gpu_power(pid, lease_id, watts)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.setGpuTempLimit" => {
+            if !shared.has_cap(CapabilityKey::HardwareGpu) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 hardware.gpu 权限。".into()));
+            }
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let celsius = params
+                .get("celsius")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 celsius".into()))?;
+            let out = shared
+                .backend
+                .hardware_set_gpu_temp_limit(pid, lease_id, celsius)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.setGpuFan" => {
+            if !shared.has_cap(CapabilityKey::HardwareGpu) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 hardware.gpu 权限。".into()));
+            }
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let fan = params
+                .get("fan")
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+            let mode = params
+                .get("mode")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 mode".into()))?;
+            let percent = params
+                .get("percent")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok());
+            let out = shared
+                .backend
+                .hardware_set_gpu_fan(pid, lease_id, fan, mode, percent)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.setMotherboardPwm" => {
+            if !shared.has_cap(CapabilityKey::HardwareFans) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 hardware.fans 权限。".into()));
+            }
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let chip_id = params
+                .get("chipId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 chipId".into()))?;
+            let channel = params
+                .get("channel")
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 channel".into()))?;
+            let percent = params
+                .get("percent")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 percent".into()))?;
+            let out = shared
+                .backend
+                .hardware_set_motherboard_pwm(pid, lease_id, chip_id, channel, percent)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
+        "hardware.wmiWrite" => {
+            if !shared.has_cap(CapabilityKey::HardwareWmi) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 hardware.wmi 权限。".into()));
+            }
+            let lease_id = params
+                .get("leaseId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 leaseId".into()))?;
+            let namespace = params
+                .get("namespace")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 namespace".into()))?;
+            let channel = params
+                .get("channel")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 channel".into()))?;
+            let value = params.get("value").cloned().unwrap_or(Value::Null);
+            let out = shared
+                .backend
+                .hardware_wmi_write(pid, lease_id, namespace, channel, value)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
         }
         "files.readChunk" => {
             if !shared.has_cap(CapabilityKey::Files) {
@@ -2029,12 +2399,62 @@ mod tests {
         };
         use std::sync::atomic::AtomicUsize;
 
-        fn benchmark_sidecar_dir() -> PathBuf {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        fn ensure_compiled_sidecar_exe() -> &'static PathBuf {
+            static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+            BUILT.get_or_init(|| {
+                let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .join("plugins")
+                    .join("sidecar-rgb-screen-v3");
+                let status = std::process::Command::new("cargo")
+                    .args(["build", "--release", "--offline"])
+                    .current_dir(&crate_dir)
+                    .status()
+                    .expect("cargo build benchmark sidecar");
+                assert!(status.success(), "building benchmark sidecar failed");
+                let exe = crate_dir
+                    .join("target")
+                    .join("release")
+                    .join("mijia-sidecar-rgb-screen.exe");
+                assert!(exe.is_file(), "compiled sidecar binary missing");
+                exe
+            })
+        }
+
+        /// Stages a clean temporary plugin directory containing the freshly built benchmark
+        /// sidecar executable and pinned SHA-256 (zero compiled `.exe` committed to Git).
+        fn stage_benchmark_sidecar_plugin() -> tempfile::TempDir {
+            let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
                 .join("plugins")
-                .join("sidecar-rgb-screen-v3")
+                .join("sidecar-rgb-screen-v3");
+            let built_exe = ensure_compiled_sidecar_exe();
+            let tmp = tempfile::tempdir().unwrap();
+            fs::create_dir_all(tmp.path().join("bin")).unwrap();
+            fs::create_dir_all(tmp.path().join("assets")).unwrap();
+            let dst_exe = tmp
+                .path()
+                .join("bin")
+                .join("mijia-sidecar-rgb-screen-windows-x64.exe");
+            fs::copy(built_exe, &dst_exe).unwrap();
+            fs::copy(
+                src_dir.join("assets").join("rgb-screen.png"),
+                tmp.path().join("assets").join("rgb-screen.png"),
+            )
+            .unwrap();
+            let sha = format!("{:x}", Sha256::digest(fs::read(&dst_exe).unwrap()));
+            let mut manifest_val: Value =
+                serde_json::from_str(&fs::read_to_string(src_dir.join("plugin.json")).unwrap())
+                    .unwrap();
+            manifest_val["runtime"]["executable"]["windows-x64"]["sha256"] = Value::String(sha);
+            fs::write(
+                tmp.path().join("plugin.json"),
+                serde_json::to_string_pretty(&manifest_val).unwrap(),
+            )
+            .unwrap();
+            tmp
         }
 
         fn is_windows_process_alive(pid: u32) -> bool {
@@ -2092,7 +2512,8 @@ mod tests {
 
         #[tokio::test]
         async fn sidecar_60hz_binary_stream_zero_loss_nonblocking_control_and_shm_validation() {
-            let plugin_dir = benchmark_sidecar_dir();
+            let staged_plugin = stage_benchmark_sidecar_plugin();
+            let plugin_dir = staged_plugin.path().to_path_buf();
             let manifest = read_manifest_from_dir(&plugin_dir).unwrap();
             let data_dir = tempfile::tempdir().unwrap();
             let host_platform =
@@ -2258,20 +2679,9 @@ mod tests {
             assert!(!orphan_dir.exists());
 
             // Copy benchmark sidecar into a mutable temp linked folder.
-            let src_dir = tempfile::tempdir().unwrap();
-            let orig = benchmark_sidecar_dir();
-            fs::create_dir_all(src_dir.path().join("bin")).unwrap();
-            fs::create_dir_all(src_dir.path().join("assets")).unwrap();
+            let src_dir = stage_benchmark_sidecar_plugin();
             let exe_rel = "bin/mijia-sidecar-rgb-screen-windows-x64.exe";
-            let orig_exe = orig.join(exe_rel);
             let dst_exe = src_dir.path().join(exe_rel);
-            fs::copy(&orig_exe, &dst_exe).unwrap();
-            fs::copy(
-                orig.join("assets/rgb-screen.png"),
-                src_dir.path().join("assets/rgb-screen.png"),
-            )
-            .unwrap();
-            fs::copy(orig.join("plugin.json"), src_dir.path().join("plugin.json")).unwrap();
 
             let v1_sha = format!("{:x}", Sha256::digest(fs::read(&dst_exe).unwrap()));
             let plugin_id = "mijia.sidecar-rgb-screen";
@@ -2360,7 +2770,8 @@ mod tests {
 
         #[tokio::test]
         async fn job_object_kills_grandchild_tree_and_enforces_2s_before_stop_timeout() {
-            let plugin_dir = benchmark_sidecar_dir();
+            let staged_plugin = stage_benchmark_sidecar_plugin();
+            let plugin_dir = staged_plugin.path().to_path_buf();
             let manifest = read_manifest_from_dir(&plugin_dir).unwrap();
             let data_dir = tempfile::tempdir().unwrap();
             let host_platform =
@@ -2469,6 +2880,96 @@ mod tests {
             assert!(!is_windows_process_alive(hang_pid));
             assert!(!is_windows_process_alive(hang_child));
             assert!(!shadow_path.exists());
+        }
+
+        #[tokio::test]
+        async fn sidecar_unexpected_crash_trips_circuit_and_releases_file_handles_and_hardware_leases() {
+            let staged_plugin = stage_benchmark_sidecar_plugin();
+            let plugin_dir = staged_plugin.path().to_path_buf();
+            let manifest = read_manifest_from_dir(&plugin_dir).unwrap();
+            let plugin_id = manifest.id.clone();
+            let data_dir = tempfile::tempdir().unwrap();
+            let host_platform =
+                HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+            let backend = Arc::new(MockPluginBackend::from_fixture(Default::default()));
+            let registry = Arc::new(DeviceStateRegistry::new());
+            let faulted_seen = Arc::new(Mutex::new(false));
+            let fs_clone = faulted_seen.clone();
+
+            let handle = spawn_sidecar_plugin(
+                manifest,
+                plugin_dir,
+                host_platform,
+                backend.clone(),
+                registry.clone(),
+                Arc::new(|_| {}),
+                Arc::new(move |_, status| {
+                    if matches!(status, PluginRuntimeStatus::Faulted { .. }) {
+                        *fs_clone.lock().unwrap() = true;
+                    }
+                }),
+                SidecarSpawnOptions {
+                    use_shadow_copy: true,
+                    data_dir: data_dir.path().to_path_buf(),
+                    extra_env: Vec::new(),
+                    binary_sink: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            // Pre-allocate BOTH a scoped file handle AND an L2 hardware lease owned by this Sidecar.
+            let sample_file = data_dir.path().join("wallpaper.png");
+            fs::write(&sample_file, b"\x89PNG\r\n\x1a\n1234").unwrap();
+            let fh = backend
+                .file_open_scoped(&plugin_id, &sample_file, &[".png".into()], 1024)
+                .unwrap();
+            assert!(handle.register_file_handle(fh.handle_id));
+            let lease = backend
+                .hardware_acquire_lease(&plugin_id, "gpu", "pci:0000:01:00.0:GPU-CRASH-TEST")
+                .await
+                .unwrap();
+            assert!(handle.shared.scope.register_hardware_lease(lease.lease_id));
+            assert_eq!(backend.active_file_handle_count(&plugin_id), 1);
+            assert_eq!(backend.active_hardware_lease_count_for_plugin(&plugin_id), 1);
+
+            // Trigger unexpected process crash!
+            let _ = handle
+                .dispatch_block_action(BlockActionPayload {
+                    device_id: "rgb-screen-main".into(),
+                    block_id: "stream-stats".into(),
+                    action: "crashNow".into(),
+                    value: None,
+                })
+                .await;
+
+            // Async `trip_circuit` MUST transition status to Faulted AND zero out backend handles/leases!
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if *faulted_seen.lock().unwrap()
+                    && backend.active_file_handle_count(&plugin_id) == 0
+                    && backend.active_hardware_lease_count_for_plugin(&plugin_id) == 0
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(*faulted_seen.lock().unwrap(), "crash must trip circuit");
+            assert!(matches!(handle.status(), PluginRuntimeStatus::Faulted { .. }));
+            assert_eq!(
+                backend.active_file_handle_count(&plugin_id),
+                0,
+                "trip_circuit must close all backend file handles"
+            );
+            assert_eq!(
+                backend.active_hardware_lease_count_for_plugin(&plugin_id),
+                0,
+                "trip_circuit must release all backend hardware leases"
+            );
+            assert!(handle.scope_snapshot().is_zero_leaks());
+            assert!(registry.all_cards().is_empty());
+
+            let _ = handle.shutdown().await;
         }
     }
 }

@@ -619,12 +619,45 @@ mod tests {
 
     #[test]
     fn cli_check_verifies_sidecar_rgb_screen_v3_manifest_and_sha256() {
-        let plugin_dir = repo_root().join("plugins").join("sidecar-rgb-screen-v3");
-        let check = check_path(&plugin_dir).unwrap();
+        let src_dir = repo_root().join("plugins").join("sidecar-rgb-screen-v3");
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("bin")).unwrap();
+        fs::create_dir_all(tmp.path().join("assets")).unwrap();
+        fs::copy(
+            src_dir.join("assets").join("rgb-screen.png"),
+            tmp.path().join("assets").join("rgb-screen.png"),
+        )
+        .unwrap();
+
+        // Synthesize deterministic test executable bytes and pin its live SHA-256 into manifest
+        // so cross-platform offline `cargo test` passes with zero compiled `.exe` committed to Git.
+        let synthetic_bin = b"MZ-offline-synthetic-sidecar-rgb-screen-test-payload";
+        let rel_exe = "bin/mijia-sidecar-rgb-screen-windows-x64.exe";
+        fs::write(tmp.path().join(rel_exe), synthetic_bin).unwrap();
+        let sha = format!("{:x}", Sha256::digest(synthetic_bin));
+
+        let mut manifest_val: Value =
+            serde_json::from_str(&fs::read_to_string(src_dir.join("plugin.json")).unwrap())
+                .unwrap();
+        manifest_val["runtime"]["executable"]["windows-x64"]["sha256"] = Value::String(sha);
+        fs::write(
+            tmp.path().join("plugin.json"),
+            serde_json::to_string_pretty(&manifest_val).unwrap(),
+        )
+        .unwrap();
+
+        let check = check_path(tmp.path()).unwrap();
         assert!(check.ok);
         assert_eq!(check.plugin_id, "mijia.sidecar-rgb-screen");
         assert_eq!(check.runtime_kind, "sidecar");
         assert_eq!(check.expanded_targets, vec!["windows-x64"]);
         assert_eq!(check.js_files, 0);
+
+        // Tamper 1 byte -> Gate 4 check MUST reject with SHA-256 mismatch!
+        let mut tampered = synthetic_bin.to_vec();
+        tampered[0] ^= 0xFF;
+        fs::write(tmp.path().join(rel_exe), tampered).unwrap();
+        let err = check_path(tmp.path()).unwrap_err();
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
     }
 }

@@ -385,6 +385,9 @@ fn main() {
                         );
                         let _ = send_shm_frame(&out, &bad);
                     }
+                    "crashNow" => {
+                        std::process::exit(99);
+                    }
                     _ => {}
                 }
                 if let Some(req_id) = id {
