@@ -1,3 +1,4 @@
 # Prevent `tauri dev` from watching nested sub-crate Cargo target directories.
 hardware-broker/target/
 plugin-cli/target/
+../plugins/sidecar-rgb-screen-v3/target/

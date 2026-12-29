@@ -616,4 +616,15 @@ mod tests {
         assert_eq!(report.active_hardware_leases_after_shutdown, 0);
         assert_eq!(report.remaining_cards_after_shutdown, 0);
     }
+
+    #[test]
+    fn cli_check_verifies_sidecar_rgb_screen_v3_manifest_and_sha256() {
+        let plugin_dir = repo_root().join("plugins").join("sidecar-rgb-screen-v3");
+        let check = check_path(&plugin_dir).unwrap();
+        assert!(check.ok);
+        assert_eq!(check.plugin_id, "mijia.sidecar-rgb-screen");
+        assert_eq!(check.runtime_kind, "sidecar");
+        assert_eq!(check.expanded_targets, vec!["windows-x64"]);
+        assert_eq!(check.js_files, 0);
+    }
 }

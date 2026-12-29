@@ -32,6 +32,7 @@ app-settings-v1.json
 /src-tauri/hardware-sidecar/
 /src-tauri/hardware-broker/target/
 /src-tauri/plugin-cli/target/
+/plugins/sidecar-rgb-screen-v3/target/
 
 /src-tauri/telemetry-service/bin/
 /src-tauri/telemetry-service/obj/
