@@ -11,8 +11,12 @@ import { pluginAssetUrl } from '../plugin-card-snapshot';
 import {
   pluginV3,
   type PluginV3HardwareServiceStatus,
+  type PluginV3MijiaGrant,
   type PluginV3SidecarInfo,
   type PluginV3StandardServiceSummary,
+  type PluginV3StoreCatalog,
+  type PluginV3StoreEntry,
+  type PluginV3StoreUrlPreview,
   type PluginV3Summary,
 } from '../plugin-v3';
 import type { Room } from '../types';
@@ -61,6 +65,11 @@ export interface PluginSettingsApi {
     serviceName: string,
     providerPluginId: string
   ) => Promise<PluginV3StandardServiceSummary[]>;
+  getMijiaGrant?: (pluginId: string) => Promise<PluginV3MijiaGrant>;
+  setMijiaGrant?: (pluginId: string, grant: PluginV3MijiaGrant) => Promise<PluginV3MijiaGrant>;
+  storeIndex?: (registryUrl?: string) => Promise<PluginV3StoreCatalog>;
+  storePreviewUrl?: (url: string) => Promise<PluginV3StoreUrlPreview>;
+  storeInstallUrl?: (downloadUrl: string, expectedSha256?: string) => Promise<PluginV3Summary>;
 }
 
 export interface PluginsSettingsOptions {
@@ -68,6 +77,7 @@ export interface PluginsSettingsOptions {
   onChanged?: () => void;
   api?: PluginSettingsApi;
   openLogs?: (pluginId: string, name: string) => void;
+  initialTab?: 'installed' | 'store';
 }
 
 export function formatPluginActionError(error: unknown, fallback: string): string {
@@ -289,6 +299,110 @@ export function openSidecarApprovalModal(
   mountModal({ dialog, close, dismissible: () => true, initial: () => input });
 }
 
+function hasMijiaPermissions(item: PluginV3Summary): boolean {
+  const m = item.manifest;
+  if (!m) return false;
+  for (const field of ['permissions', 'optionalPermissions'] as const) {
+    const perm = m[field] as { mijia?: boolean | { read?: boolean; write?: boolean; scenes?: boolean } } | undefined;
+    if (perm?.mijia === true) return true;
+    if (perm?.mijia && typeof perm.mijia === 'object') {
+      if (perm.mijia.read || perm.mijia.write || perm.mijia.scenes) return true;
+    }
+  }
+  return false;
+}
+
+export function openMijiaGrantModal(
+  pluginId: string,
+  name: string,
+  initial: PluginV3MijiaGrant,
+  onSave: (next: PluginV3MijiaGrant) => void
+): void {
+  let close = () => {};
+  const dismiss = iconAction('关闭', 'mijia-grant-close', icon('close'), () => close());
+  const cancel = command('取消', 'mijia-grant-cancel', () => close());
+  const draft: PluginV3MijiaGrant = {
+    allowedHomes: [...initial.allowedHomes],
+    allowRead: initial.allowRead,
+    allowWrite: initial.allowWrite,
+    allowScenes: initial.allowScenes,
+  };
+
+  const homesInput = element('input', 'plugin-install-input');
+  homesInput.type = 'text';
+  homesInput.placeholder = '输入授权家庭 ID（多个用逗号分隔，留空表示不授权）';
+  homesInput.value = draft.allowedHomes.join(', ');
+  homesInput.setAttribute('aria-label', '授权的家庭 ID');
+
+  const switchesBox = element(
+    'div',
+    'plugin-mijia-switches',
+    element(
+      'div',
+      'plugin-mijia-switch-row',
+      settingsCopy('允许读取设备状态', '单插件上限 20 次/分钟；云端限流时自动快速失败。'),
+      settingsSwitch('允许读取设备状态', draft.allowRead, (v) => {
+        draft.allowRead = v;
+      })
+    ),
+    element(
+      'div',
+      'plugin-mijia-switch-row',
+      settingsCopy('允许控制米家设备', '单插件上限 10 次/分钟，全局合计 30 次/分钟。'),
+      settingsSwitch('允许控制米家设备', draft.allowWrite, (v) => {
+        draft.allowWrite = v;
+      })
+    ),
+    element(
+      'div',
+      'plugin-mijia-switch-row',
+      settingsCopy('允许触发米家场景', '受 3 跳因果环路防死循环守卫保护。'),
+      settingsSwitch('允许触发米家场景', draft.allowScenes, (v) => {
+        draft.allowScenes = v;
+      })
+    )
+  );
+
+  const confirm = command(
+    '保存授权',
+    'mijia-grant-save',
+    () => {
+      draft.allowedHomes = homesInput.value
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      close();
+      onSave(draft);
+    },
+    false,
+    true
+  );
+
+  const title = element('h2', 'plugin-dialog-title', `米家生态联动授权 · ${name}`);
+  title.id = `plugin-mijia-grant-${pluginId}`;
+  const homesLabel = element(
+    'label',
+    'plugin-install-label',
+    element('span', '', '允许访问的家庭 ID（默认全关）'),
+    homesInput
+  );
+
+  const dialog = element(
+    'dialog',
+    'plugin-dialog',
+    element('header', 'plugin-dialog-header', title, dismiss),
+    element('div', 'plugin-dialog-body', homesLabel, switchesBox),
+    element('footer', 'plugin-dialog-footer', cancel, confirm)
+  );
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.dataset.mijiaGrantDialog = pluginId;
+  document.body.append(dialog);
+  close = () => {
+    dialog.remove();
+  };
+  mountModal({ dialog, close, dismissible: () => true, initial: () => homesInput });
+}
+
 function hasL2HardwarePermissions(item: PluginV3Summary): boolean {
   const m = item.manifest;
   if (!m) return false;
@@ -321,6 +435,11 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   const standardServicesCard = element('div', 'settings-card plugin-standard-services');
   standardServicesCard.hidden = true;
   const listCard = element('div', 'settings-card plugin-list');
+  const storeSection = element('div', 'settings-groups plugin-store');
+  const storeControlsCard = element('div', 'settings-card plugin-store-controls-card');
+  const storePreviewCard = element('div', 'settings-card plugin-store-preview');
+  storePreviewCard.hidden = true;
+  const storeListCard = element('div', 'settings-card plugin-list plugin-store-list');
   const search = element('input');
   search.type = 'search';
   search.className = 'plugin-search-input';
@@ -330,11 +449,85 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   search.maxLength = 256;
   const searchBox = element('label', 'plugin-search', icon('search'), search);
 
+  let activeTab: 'installed' | 'store' = options.initialTab ?? 'installed';
   let busy = false;
   let items: PluginV3Summary[] = [];
   let hwStatus: PluginV3HardwareServiceStatus | null = null;
   let standardServices: PluginV3StandardServiceSummary[] = [];
   let loaded = false;
+  let storeCatalog: PluginV3StoreCatalog | null = null;
+  let storeLoading = false;
+  let storeError = '';
+  let showAllPlatforms = false;
+  let urlPreview: PluginV3StoreUrlPreview | null = null;
+  let previewLoading = false;
+
+  const installedTabBtn = button('已安装', 'plugin-tab', () => switchTab('installed'));
+  installedTabBtn.dataset.focusKey = 'plugins-tab-installed';
+  installedTabBtn.dataset.pluginTab = 'installed';
+  const storeTabBtn = button('插件商店', 'plugin-tab', () => switchTab('store'));
+  storeTabBtn.dataset.focusKey = 'plugins-tab-store';
+  storeTabBtn.dataset.pluginTab = 'store';
+  const tabsBar = element('div', 'plugin-tabs', installedTabBtn, storeTabBtn);
+  tabsBar.setAttribute('role', 'tablist');
+
+  const releaseUrlInput = element('input', 'plugin-install-input');
+  releaseUrlInput.type = 'url';
+  releaseUrlInput.placeholder = '粘贴 GitHub Release 插件包链接 (https://.../*.zip)';
+  releaseUrlInput.setAttribute('aria-label', 'GitHub Release 插件包链接');
+  releaseUrlInput.dataset.focusKey = 'plugins-release-url';
+
+  const checkUrlBtn = command('检查链接', 'plugins-check-url', () => {
+    void previewReleaseUrl();
+  });
+  const refreshStoreBtn = command('刷新商店', 'plugins-refresh-store', () => {
+    void loadStore(true);
+  });
+  const allPlatformsSwitch = settingsSwitch('显示全部平台插件', showAllPlatforms, (next) => {
+    showAllPlatforms = next;
+    renderStore();
+  });
+  allPlatformsSwitch.dataset.focusKey = 'plugins-show-all-platforms';
+
+  storeControlsCard.append(
+    element(
+      'div',
+      'settings-row plugin-row plugin-store-controls',
+      element(
+        'div',
+        'plugin-store-filter-toggle',
+        element('span', '', '显示全部平台插件'),
+        allPlatformsSwitch
+      ),
+      element('div', 'plugin-url-bar', releaseUrlInput, checkUrlBtn, refreshStoreBtn)
+    )
+  );
+  storeSection.append(storeControlsCard, storePreviewCard, storeListCard);
+
+  function switchTab(next: 'installed' | 'store'): void {
+    activeTab = next;
+    installedTabBtn.classList.toggle('is-active', activeTab === 'installed');
+    installedTabBtn.setAttribute('aria-selected', String(activeTab === 'installed'));
+    storeTabBtn.classList.toggle('is-active', activeTab === 'store');
+    storeTabBtn.setAttribute('aria-selected', String(activeTab === 'store'));
+    hwBannerCard.hidden = activeTab !== 'installed' || !hwBannerCard.childElementCount;
+    securityBannerCard.hidden = activeTab !== 'installed' || !securityBannerCard.childElementCount;
+    standardServicesCard.hidden =
+      activeTab !== 'installed' || !standardServicesCard.childElementCount;
+    listCard.hidden = activeTab !== 'installed';
+    storeSection.hidden = activeTab !== 'store';
+    if (activeTab === 'store' && !storeCatalog && !storeLoading) {
+      void loadStore(false);
+    }
+    if (activeTab === 'store') {
+      renderStore();
+    } else {
+      renderHardwareBanner();
+      renderSecurityBlockedBanner();
+      renderStandardServices();
+      renderRows();
+    }
+  }
 
   const setError = (msg?: string) => {
     errorBox.textContent = msg ?? '';
@@ -438,10 +631,262 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     busy = next;
     importZipBtn.disabled = next;
     linkDirBtn.disabled = next;
+    checkUrlBtn.disabled = next || previewLoading;
+    refreshStoreBtn.disabled = next || storeLoading;
     renderHardwareBanner();
     renderSecurityBlockedBanner();
     renderStandardServices();
     renderRows();
+    renderStore();
+  }
+
+  async function loadStore(force: boolean): Promise<void> {
+    if (!api.storeIndex) {
+      storeError = '当前环境未配置插件商店源。';
+      renderStore();
+      return;
+    }
+    if (storeLoading && !force) return;
+    storeLoading = true;
+    storeError = '';
+    refreshStoreBtn.disabled = true;
+    renderStore();
+    try {
+      storeCatalog = await api.storeIndex();
+    } catch (err) {
+      storeError = formatPluginActionError(err, '无法加载插件商店索引');
+    } finally {
+      storeLoading = false;
+      refreshStoreBtn.disabled = busy;
+      renderStore();
+    }
+  }
+
+  async function previewReleaseUrl(): Promise<void> {
+    const url = releaseUrlInput.value.trim();
+    if (!url || !api.storePreviewUrl || previewLoading || busy) return;
+    previewLoading = true;
+    checkUrlBtn.disabled = true;
+    setError();
+    try {
+      urlPreview = await api.storePreviewUrl(url);
+      renderStore();
+    } catch (err) {
+      urlPreview = null;
+      const msg = formatPluginActionError(err, '检查插件链接失败');
+      setError(msg);
+      showToast(document.body, msg, false);
+      renderStore();
+    } finally {
+      previewLoading = false;
+      checkUrlBtn.disabled = busy;
+    }
+  }
+
+  function installFromStore(downloadUrl: string, expectedSha256: string | undefined, name: string): void {
+    if (!api.storeInstallUrl || busy) return;
+    setBusy(true);
+    setError();
+    void api
+      .storeInstallUrl(downloadUrl, expectedSha256)
+      .then(async (installed) => {
+        if (installed.sidecar && !installed.sidecar.approved) {
+          showToast(document.body, `已安装 L3 原生插件 ${name}，请切回「已安装」完成高危确认后启用`, true);
+        } else {
+          showToast(document.body, `已安装插件 ${name}`, true);
+        }
+        urlPreview = null;
+        onChanged?.();
+        await refresh();
+        if (api.storeIndex) {
+          await loadStore(true);
+        }
+      })
+      .catch((err) => {
+        const msg = formatPluginActionError(err, '安装插件失败');
+        setError(msg);
+        showToast(document.body, msg, false);
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  }
+
+  function renderStorePreview(): void {
+    if (!urlPreview) {
+      storePreviewCard.hidden = true;
+      storePreviewCard.replaceChildren();
+      return;
+    }
+    const preview = urlPreview;
+    const m = preview.manifest;
+    const name = typeof m.name === 'string' ? m.name : String(m.id ?? '未知插件');
+    const version = typeof m.version === 'string' ? m.version : '';
+    const desc = typeof m.description === 'string' ? m.description : '';
+    const installLabel = preview.installedVersion
+      ? preview.updateBlocked
+        ? '无法更新'
+        : '更新'
+      : '安装';
+    const installBtn = command(
+      installLabel,
+      'store-preview-install',
+      () => installFromStore(preview.url, preview.sha256, name),
+      busy || !preview.compatible,
+      preview.compatible
+    );
+    installBtn.dataset.storeInstallButton = String(m.id ?? 'preview');
+    const inlineReason =
+      !preview.compatible && preview.incompatibleReason
+        ? element('span', 'plugin-inline-reason', preview.incompatibleReason)
+        : null;
+    if (inlineReason) inlineReason.dataset.inlineIncompatReason = 'preview';
+    const dismissBtn = command('关闭预览', 'store-preview-dismiss', () => {
+      urlPreview = null;
+      renderStorePreview();
+    });
+    const meta = element(
+      'div',
+      'plugin-catalog-meta',
+      element('span', 'plugin-category', preview.platformsLabel),
+      preview.installedVersion
+        ? element('span', 'plugin-version', `已安装 v${preview.installedVersion}`)
+        : null
+    );
+    const copy = element(
+      'div',
+      'plugin-row-copy',
+      element(
+        'div',
+        'plugin-title',
+        element('strong', 'plugin-name', name),
+        version ? element('span', 'plugin-version', `v${version}`) : null
+      ),
+      desc ? element('p', 'plugin-dialog-secondary plugin-catalog-description', desc) : null,
+      meta
+    );
+    const actions = element('div', 'plugin-row-actions', inlineReason, installBtn, dismissBtn);
+    storePreviewCard.hidden = false;
+    storePreviewCard.replaceChildren(
+      element('div', 'settings-row plugin-list-row plugin-catalog-row', copy, actions)
+    );
+  }
+
+  function renderStoreRow(entry: PluginV3StoreEntry): HTMLElement {
+    const isInstalledCurrent =
+      Boolean(entry.installedVersion) && !entry.updateAvailable && !entry.updateBlockedReason;
+    let actionControl: HTMLElement;
+    let inlineReason: HTMLElement | null = null;
+
+    if (entry.updateBlockedReason) {
+      const btn = command('无法更新', `store-install-${entry.id}`, () => {}, true, false);
+      btn.dataset.storeInstallButton = entry.id;
+      actionControl = btn;
+      inlineReason = element('span', 'plugin-inline-reason', entry.updateBlockedReason);
+      inlineReason.dataset.inlineIncompatReason = entry.id;
+    } else if (!entry.compatible) {
+      const btn = command('安装', `store-install-${entry.id}`, () => {}, true, false);
+      btn.dataset.storeInstallButton = entry.id;
+      actionControl = btn;
+      if (entry.incompatibleReason) {
+        inlineReason = element('span', 'plugin-inline-reason', entry.incompatibleReason);
+        inlineReason.dataset.inlineIncompatReason = entry.id;
+      }
+    } else if (isInstalledCurrent) {
+      actionControl = element('span', 'plugin-catalog-pill plugin-installed-pill', '已安装');
+    } else {
+      const release = entry.installRelease;
+      const btn = command(
+        entry.updateAvailable ? '更新' : '安装',
+        `store-install-${entry.id}`,
+        () => {
+          if (release) {
+            installFromStore(release.downloadUrl, release.sha256, entry.name);
+          }
+        },
+        busy || !release,
+        true
+      );
+      btn.dataset.storeInstallButton = entry.id;
+      actionControl = btn;
+    }
+
+    const meta = element(
+      'div',
+      'plugin-catalog-meta',
+      element('span', 'plugin-category', entry.platformsLabel),
+      entry.runtimeKind === 'sidecar' ? element('span', 'plugin-category', 'L3 原生') : null,
+      element('span', 'plugin-version', entry.author),
+      entry.installedVersion
+        ? element('span', 'plugin-version', `已安装 v${entry.installedVersion}`)
+        : null
+    );
+    const copy = element(
+      'div',
+      'plugin-row-copy',
+      element(
+        'div',
+        'plugin-title',
+        element('strong', 'plugin-name', entry.name),
+        element('span', 'plugin-version', `v${entry.latestVersion}`)
+      ),
+      entry.description
+        ? element('p', 'plugin-dialog-secondary plugin-catalog-description', entry.description)
+        : null,
+      meta
+    );
+    const row = element(
+      'div',
+      `settings-row plugin-list-row plugin-catalog-row${!entry.compatible ? ' plugin-row-incompatible' : ''}`,
+      copy,
+      element('div', 'plugin-row-actions', inlineReason, actionControl)
+    );
+    row.dataset.storePluginId = entry.id;
+    return row;
+  }
+
+  function renderStore(): void {
+    renderStorePreview();
+    if (storeLoading && !storeCatalog) {
+      storeListCard.replaceChildren(
+        element('p', 'settings-empty plugin-message', '正在加载插件商店…')
+      );
+      return;
+    }
+    if (storeError && !storeCatalog) {
+      storeListCard.replaceChildren(element('p', 'settings-empty plugin-message', storeError));
+      return;
+    }
+    const plugins = storeCatalog?.plugins ?? [];
+    const query = search.value.trim().toLocaleLowerCase();
+    const visible = plugins.filter((entry) => {
+      const matchesQuery =
+        !query ||
+        [entry.name, entry.id, entry.description, entry.author, entry.platformsLabel]
+          .join(' ')
+          .toLocaleLowerCase()
+          .includes(query);
+      if (!matchesQuery) return false;
+      // Gate 1: default filtered to compatible plugins (+ update-blocked installed warnings);
+      // searching explicitly or toggling "显示全部平台插件" reveals incompatible plugins with disabled button + inline reason.
+      if (!showAllPlatforms && !query && !entry.compatible && !entry.updateBlockedReason) {
+        return false;
+      }
+      return true;
+    });
+    if (!visible.length) {
+      storeListCard.replaceChildren(
+        element(
+          'p',
+          'settings-empty plugin-message',
+          plugins.length
+            ? '当前平台暂无匹配的兼容插件，可开启「显示全部平台插件」查看完整目录。'
+            : '插件商店暂未收录插件。'
+        )
+      );
+      return;
+    }
+    storeListCard.replaceChildren(...visible.map(renderStoreRow));
   }
 
   function renderStandardServices(): void {
@@ -500,7 +945,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
         select
       );
     });
-    standardServicesCard.hidden = false;
+    standardServicesCard.hidden = activeTab !== 'installed';
     standardServicesCard.replaceChildren(...rows);
   }
 
@@ -532,7 +977,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
         )
       );
     });
-    securityBannerCard.hidden = false;
+    securityBannerCard.hidden = activeTab !== 'installed';
     securityBannerCard.replaceChildren(...rows);
   }
 
@@ -724,20 +1169,62 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       toggle.dataset.focusKey = `${item.id}-enable`;
       toggle.disabled = busy || incompatible;
 
-      const rowActions = element(
-        'div',
-        'plugin-row-actions',
-        roomSelect,
-        approveBtn,
-        reloadBtn,
-        logsBtn,
-        removeBtn,
-        toggle
-      );
+      const mijiaGrantBtn =
+        !incompatible && hasMijiaPermissions(item) && api.getMijiaGrant && api.setMijiaGrant
+          ? command(
+              '米家授权',
+              `${item.id}-mijia-grant`,
+              () => {
+                if (busy) return;
+                void api
+                  .getMijiaGrant!(item.id)
+                  .then((current) => {
+                    openMijiaGrantModal(item.id, name, current, (nextGrant) => {
+                      setBusy(true);
+                      setError();
+                      void api
+                        .setMijiaGrant!(item.id, nextGrant)
+                        .then(() => {
+                          showToast(document.body, `已更新 ${name} 的米家联动授权`, true);
+                        })
+                        .catch((err) => {
+                          const msg = formatPluginActionError(err, '保存米家联动授权失败');
+                          setError(msg);
+                          showToast(document.body, msg, false);
+                        })
+                        .finally(() => {
+                          setBusy(false);
+                        });
+                    });
+                  })
+                  .catch((err) => {
+                    const msg = formatPluginActionError(err, '读取米家联动授权失败');
+                    setError(msg);
+                    showToast(document.body, msg, false);
+                  });
+              },
+              busy
+            )
+          : null;
+
+      // Gate 3: IncompatiblePlatform plugins are dimmed and only expose Uninstall.
+      const rowActions = incompatible
+        ? element('div', 'plugin-row-actions', removeBtn)
+        : element(
+            'div',
+            'plugin-row-actions',
+            roomSelect,
+            mijiaGrantBtn,
+            approveBtn,
+            reloadBtn,
+            logsBtn,
+            removeBtn,
+            toggle
+          );
 
       const rowNode = element(
         'div',
-        'settings-row plugin-list-row plugin-installed-row',
+        `settings-row plugin-list-row plugin-installed-row${incompatible ? ' plugin-row-incompatible' : ''}`,
         pluginBadge(item),
         copy,
         rowActions
@@ -809,7 +1296,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       );
       row.append(installBtn);
     }
-    hwBannerCard.hidden = false;
+    hwBannerCard.hidden = activeTab !== 'installed';
     hwBannerCard.replaceChildren(row);
   }
 
@@ -844,11 +1331,15 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     }
   }
 
-  search.addEventListener('input', () => renderRows());
+  search.addEventListener('input', () => {
+    renderRows();
+    renderStore();
+  });
 
   const toolbar = element(
     'div',
     'plugin-toolbar',
+    tabsBar,
     searchBox,
     element('div', 'plugin-actions', importZipBtn, linkDirBtn)
   );
@@ -859,9 +1350,10 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     hwBannerCard,
     securityBannerCard,
     standardServicesCard,
-    listCard
+    listCard,
+    storeSection
   );
-  renderRows();
+  switchTab(activeTab);
   void refresh();
   return page;
 }

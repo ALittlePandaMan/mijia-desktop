@@ -76,6 +76,60 @@ export interface PluginV3MijiaGrant {
   allowScenes: boolean;
 }
 
+export interface PluginV3StoreRelease {
+  version: string;
+  minHost: string;
+  runtimeKind: 'js' | 'sidecar';
+  platforms: string[];
+  requiredCapabilities: string[];
+  optionalCapabilities: string[];
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes: number;
+  releaseNotes?: string;
+  sidecarTargets?: string[];
+}
+
+export interface PluginV3StoreEntry {
+  id: string;
+  name: string;
+  description: string;
+  author: string;
+  homepage?: string;
+  iconUrl?: string;
+  runtimeKind: 'js' | 'sidecar';
+  categories: string[];
+  latestVersion: string;
+  platforms: string[];
+  platformsLabel: string;
+  requiredCapabilities: string[];
+  compatible: boolean;
+  incompatibleReason?: string;
+  installRelease?: PluginV3StoreRelease;
+  installedVersion?: string;
+  updateAvailable: boolean;
+  updateBlockedReason?: string;
+}
+
+export interface PluginV3StoreCatalog {
+  hostPlatform: string;
+  hostVersion: string;
+  generatedAt: string;
+  plugins: PluginV3StoreEntry[];
+}
+
+export interface PluginV3StoreUrlPreview {
+  url: string;
+  sha256: string;
+  sizeBytes: number;
+  manifest: Record<string, unknown>;
+  platformsLabel: string;
+  compatible: boolean;
+  incompatibleReason?: string;
+  installedVersion?: string;
+  updateBlocked: boolean;
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -150,6 +204,17 @@ export const pluginV3 = {
       'plugin_v3_issue_mcp_confirm_token',
       { cardId, target }
     ),
+  storeIndex: (registryUrl?: string) =>
+    invoke<PluginV3StoreCatalog>('plugin_v3_store_index', {
+      registryUrl: registryUrl ?? null,
+    }),
+  storePreviewUrl: (url: string) =>
+    invoke<PluginV3StoreUrlPreview>('plugin_v3_store_preview_url', { url }),
+  storeInstallUrl: (downloadUrl: string, expectedSha256?: string) =>
+    invoke<PluginV3Summary>('plugin_v3_store_install_url', {
+      downloadUrl,
+      expectedSha256: expectedSha256 ?? null,
+    }),
 };
 
 export interface CardsSyncTransport {

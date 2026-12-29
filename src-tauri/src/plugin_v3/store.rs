@@ -2,9 +2,12 @@
 //! (Gates 2 & 3), and 80ms debounced hot-reload support.
 use super::{
     manifest::{
-        check_platform_compatibility, is_allowed_bitmap_asset_path, validate_manifest_structure,
-        HostPlatform, PlatformCompatibilityError, PluginManifestV3, RuntimeSpec, MAX_ASSET_BYTES,
+        check_platform_compatibility, compare_semver, format_platforms_zh,
+        is_allowed_bitmap_asset_path, validate_manifest_structure, CapabilityKey, HostPlatform,
+        PlatformCompatibilityError, PlatformSelector, PluginManifestV3, RuntimeSpec,
+        TargetPlatform, MAX_ASSET_BYTES,
     },
+    registry_schema::{RegistryV3Index, RegistryV3Release, RuntimeKind},
     runtime_js::validate_esm_package,
     runtime_sidecar::{
         compute_sidecar_approval_digest, resolve_sidecar_binary, verify_sidecar_package_digests,
@@ -18,12 +21,29 @@ use super::manifest::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(feature = "desktop")]
+use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop")]
 use std::io::Read;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
+
+#[cfg(feature = "desktop")]
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub const DEFAULT_REGISTRY_V3_URL: &str =
+    "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugins/main/registry-v3.json";
+pub const MAX_REGISTRY_V3_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -77,21 +97,7 @@ impl PluginStoreError {
     }
 
     pub fn from_compat(err: PlatformCompatibilityError) -> Self {
-        let message = if err.host_too_old {
-            format!(
-                "当前客户端版本过低，该插件要求宿主版本 >= {}。",
-                err.min_host.as_deref().unwrap_or("未知")
-            )
-        } else if let Some(hint) = err.hints.iter().find(|h| {
-            h.severity == super::manifest::CapabilityHintSeverity::Error
-        }) {
-            hint.message.clone()
-        } else {
-            format!(
-                "当前平台（{}）暂不支持该插件所需能力。",
-                err.current_platform.as_str()
-            )
-        };
+        let message = err.explain_zh();
         Self {
             code: err.code.clone(),
             message,
@@ -254,7 +260,16 @@ impl PluginV3Store {
         let manifest = read_manifest_from_dir(dir)?;
         validate_manifest_structure(&manifest)
             .map_err(|e| PluginStoreError::new(e.code, e.message))?;
-        check_platform_compatibility(&manifest, host).map_err(PluginStoreError::from_compat)?;
+        check_platform_compatibility(&manifest, host).map_err(|compat_err| {
+            let mut err = PluginStoreError::from_compat(compat_err);
+            if self.state.plugins.contains_key(&manifest.id) {
+                err.message = format!(
+                    "新版本 v{} 与当前系统不兼容（{}），已阻止更新并保留原有版本。",
+                    manifest.version, err.message
+                );
+            }
+            err
+        })?;
         match &manifest.runtime {
             RuntimeSpec::Js { entry } => {
                 validate_esm_package(dir, entry)
@@ -360,7 +375,16 @@ impl PluginV3Store {
                 "插件压缩包超过对应运行时体积上限。",
             ));
         }
-        check_platform_compatibility(&manifest, host).map_err(PluginStoreError::from_compat)?;
+        check_platform_compatibility(&manifest, host).map_err(|compat_err| {
+            let mut err = PluginStoreError::from_compat(compat_err);
+            if self.state.plugins.contains_key(&manifest.id) {
+                err.message = format!(
+                    "新版本 v{} 与当前系统不兼容（{}），已阻止更新并保留原有版本。",
+                    manifest.version, err.message
+                );
+            }
+            err
+        })?;
 
         // Stage into an isolated sibling temp directory, validate all members & ESM syntax, then swap atomically.
         let staging = self
@@ -506,6 +530,30 @@ impl PluginV3Store {
         self.state.plugins.insert(manifest.id.clone(), record.clone());
         self.save()?;
         Ok((record, manifest))
+    }
+
+    /// Gate 2 verified ZIP install (optional SHA-256 verification before delegating to `import_zip`).
+    #[cfg(feature = "desktop")]
+    pub fn import_zip_verified(
+        &mut self,
+        zip_bytes: &[u8],
+        host: &HostPlatform,
+        expected_sha256: Option<&str>,
+    ) -> Result<(StoredPluginRecord, PluginManifestV3), PluginStoreError> {
+        if let Some(expected) = expected_sha256 {
+            let actual = sha256_hex(zip_bytes);
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(PluginStoreError::new(
+                    "DIGEST_MISMATCH",
+                    format!(
+                        "插件安装包 SHA-256 校验失败（期望 {}，实际 {}）。",
+                        expected.trim(),
+                        actual
+                    ),
+                ));
+            }
+        }
+        self.import_zip(zip_bytes, host)
     }
 
     pub fn bump_reload_epoch(&mut self, plugin_id: &str) -> Result<u64, PluginStoreError> {
@@ -673,6 +721,366 @@ fn validate_assets_recursive(plugin_root: &Path, dir: &Path) -> Result<(), Plugi
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorePluginEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    pub runtime_kind: RuntimeKind,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    pub latest_version: String,
+    pub platforms: Vec<PlatformSelector>,
+    pub platforms_label: String,
+    pub required_capabilities: Vec<CapabilityKey>,
+    pub compatible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incompatible_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_release: Option<RegistryV3Release>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub update_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_blocked_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreCatalogView {
+    pub host_platform: TargetPlatform,
+    pub host_version: String,
+    pub generated_at: String,
+    pub plugins: Vec<StorePluginEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreUrlPreview {
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub manifest: PluginManifestV3,
+    pub platforms_label: String,
+    pub compatible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incompatible_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub update_blocked: bool,
+}
+
+/// Evaluates a validated `registry-v3.json` index against `host` and currently installed versions
+/// (Gate 1 filtering + inline incompatibility messages + version-update downgrade protection).
+pub fn evaluate_registry_v3(
+    index: &RegistryV3Index,
+    host: &HostPlatform,
+    installed_versions: &BTreeMap<String, String>,
+) -> StoreCatalogView {
+    let mut plugins = Vec::with_capacity(index.plugins.len());
+    for plugin in &index.plugins {
+        let latest = plugin
+            .releases
+            .iter()
+            .find(|r| r.version == plugin.latest)
+            .or_else(|| plugin.releases.first());
+        let Some(latest) = latest else {
+            continue;
+        };
+        let installed_version = installed_versions.get(&plugin.id).cloned();
+        let latest_reason = latest.explain_incompatibility(host);
+        let latest_is_newer = installed_version.as_deref().is_some_and(|inst| {
+            compare_semver(&latest.version, inst) == Some(std::cmp::Ordering::Greater)
+        });
+
+        let (compatible, incompatible_reason, install_release, update_available, update_blocked_reason) =
+            match (installed_version.as_deref(), latest_reason) {
+                (Some(inst), Some(reason)) if latest_is_newer => {
+                    let blocked = format!(
+                        "新版本 v{} 与当前系统不兼容（{}），已阻止更新并保留当前 v{}。",
+                        latest.version, reason, inst
+                    );
+                    (false, Some(reason), None, false, Some(blocked))
+                }
+                (_, None) => {
+                    let can_update = installed_version.is_none() || latest_is_newer;
+                    (
+                        true,
+                        None,
+                        Some(latest.clone()),
+                        installed_version.is_some() && latest_is_newer,
+                        None,
+                    )
+                    .pipe_when_installed_latest(can_update)
+                }
+                (_, Some(reason)) => (false, Some(reason), None, false, None),
+            };
+
+        plugins.push(StorePluginEntry {
+            id: plugin.id.clone(),
+            name: plugin.name.clone(),
+            description: plugin.description.clone(),
+            author: plugin.author.clone(),
+            homepage: plugin.homepage.clone(),
+            icon_url: plugin.icon_url.clone(),
+            runtime_kind: plugin.runtime_kind,
+            categories: plugin.categories.clone(),
+            latest_version: latest.version.clone(),
+            platforms: latest.platforms.clone(),
+            platforms_label: format_platforms_zh(&latest.platforms),
+            required_capabilities: latest.required_capabilities.clone(),
+            compatible,
+            incompatible_reason,
+            install_release,
+            installed_version,
+            update_available,
+            update_blocked_reason,
+        });
+    }
+    StoreCatalogView {
+        host_platform: host.target,
+        host_version: host.host_version.clone(),
+        generated_at: index.generated_at.clone(),
+        plugins,
+    }
+}
+
+trait TupleHelper {
+    fn pipe_when_installed_latest(self, _keep_release: bool) -> Self;
+}
+
+impl TupleHelper
+    for (
+        bool,
+        Option<String>,
+        Option<RegistryV3Release>,
+        bool,
+        Option<String>,
+    )
+{
+    fn pipe_when_installed_latest(self, keep_release: bool) -> Self {
+        if keep_release {
+            self
+        } else {
+            (self.0, self.1, None, self.3, self.4)
+        }
+    }
+}
+
+/// Gate 1 URL preview: inspects a downloaded plugin ZIP in memory without touching `plugins-v3/`.
+#[cfg(feature = "desktop")]
+pub fn inspect_zip_for_preview(
+    zip_bytes: &[u8],
+    host: &HostPlatform,
+    installed_versions: &BTreeMap<String, String>,
+    url: String,
+) -> Result<StoreUrlPreview, PluginStoreError> {
+    if zip_bytes.is_empty() || (zip_bytes.len() as u64) > MAX_SIDECAR_ZIP_BYTES {
+        return Err(PluginStoreError::new(
+            "invalidPackage",
+            "插件压缩包大小超出允许范围。",
+        ));
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes))
+        .map_err(|_| PluginStoreError::new("invalidPackage", "无法解析插件 ZIP 压缩包。"))?;
+    if let Ok(legacy) = archive.by_name("manifest.json") {
+        let mut buf = String::new();
+        let _ = legacy.take(64 * 1024).read_to_string(&mut buf);
+        if let Ok(val) = serde_json::from_str::<Value>(&buf) {
+            if matches!(val.get("pluginApi").and_then(Value::as_u64), Some(1 | 2)) {
+                return Err(PluginStoreError::new(
+                    "pluginLegacyApi",
+                    "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。",
+                ));
+            }
+        }
+    }
+    let manifest_text = {
+        let mut mf = archive.by_name("plugin.json").map_err(|_| {
+            PluginStoreError::new("invalidManifest", "压缩包根目录缺少 plugin.json。")
+        })?;
+        if mf.size() > 256 * 1024 {
+            return Err(PluginStoreError::new("invalidManifest", "plugin.json 过大。"));
+        }
+        let mut text = String::new();
+        mf.read_to_string(&mut text)
+            .map_err(|_| PluginStoreError::new("invalidManifest", "无法读取 plugin.json。"))?;
+        text
+    };
+    let manifest = parse_manifest_json(&manifest_text)?;
+    validate_manifest_structure(&manifest)
+        .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+    let zip_limit = match manifest.runtime {
+        RuntimeSpec::Js { .. } => MAX_JS_ZIP_BYTES,
+        RuntimeSpec::Sidecar { .. } => MAX_SIDECAR_ZIP_BYTES,
+    };
+    if (zip_bytes.len() as u64) > zip_limit {
+        return Err(PluginStoreError::new(
+            "invalidPackage",
+            "插件压缩包超过对应运行时体积上限。",
+        ));
+    }
+
+    let sha256 = sha256_hex(zip_bytes);
+    let installed_version = installed_versions.get(&manifest.id).cloned();
+    let (compatible, incompatible_reason, update_blocked) =
+        match check_platform_compatibility(&manifest, host) {
+            Ok(_) => (true, None, false),
+            Err(err) => {
+                let reason = err.explain_zh();
+                let is_update = installed_version.is_some();
+                let msg = if let Some(inst) = &installed_version {
+                    format!(
+                        "新版本 v{} 与当前系统不兼容（{}），已阻止更新并保留当前 v{}。",
+                        manifest.version, reason, inst
+                    )
+                } else {
+                    reason
+                };
+                (false, Some(msg), is_update)
+            }
+        };
+    Ok(StoreUrlPreview {
+        url,
+        sha256,
+        size_bytes: zip_bytes.len() as u64,
+        platforms_label: format_platforms_zh(&manifest.platforms),
+        manifest,
+        compatible,
+        incompatible_reason,
+        installed_version,
+        update_blocked,
+    })
+}
+
+/// Downloads HTTPS store metadata or ZIP artifacts with strict public-IP anti-SSRF validation,
+/// zero cookies, and streaming byte limits.
+#[cfg(feature = "desktop")]
+pub async fn fetch_https_bounded_bytes(
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, PluginStoreError> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| PluginStoreError::new("invalidUrl", "无效的插件下载地址。"))?;
+    if parsed.scheme() != "https" {
+        return Err(PluginStoreError::new(
+            "invalidUrl",
+            "插件商店与安装包下载地址必须使用 https://。",
+        ));
+    }
+
+    let mut current_url = parsed;
+    let client_builder = || {
+        reqwest::Client::builder()
+            .cookie_store(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent(concat!("mijia-desktop/", env!("CARGO_PKG_VERSION")))
+    };
+
+    for _hop in 0..=5 {
+        if current_url.scheme() != "https" {
+            return Err(PluginStoreError::new(
+                "invalidUrl",
+                "下载跳转目标必须保持 https://。",
+            ));
+        }
+        let host_str = current_url
+            .host_str()
+            .ok_or_else(|| PluginStoreError::new("invalidUrl", "下载地址缺少主机名。"))?
+            .to_owned();
+        let port = current_url.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_str.as_str(), port))
+            .await
+            .map_err(|_| PluginStoreError::new("storeNetwork", "无法解析下载地址域名。"))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(PluginStoreError::new("storeNetwork", "域名未返回可用地址。"));
+        }
+        for addr in &addrs {
+            if !super::net_security::is_public_routable_ip(addr.ip()) {
+                return Err(PluginStoreError::new(
+                    "FORBIDDEN_NET_TARGET",
+                    "下载地址解析到本机或私网地址，已拒绝访问。",
+                ));
+            }
+        }
+        let client = client_builder()
+            .resolve_to_addrs(&host_str, &addrs)
+            .build()
+            .map_err(|_| PluginStoreError::new("storeNetwork", "无法初始化安全下载客户端。"))?;
+        let mut resp = client
+            .get(current_url.clone())
+            .send()
+            .await
+            .map_err(|e| PluginStoreError::new("storeNetwork", format!("下载失败：{e}")))?;
+
+        if resp.status().is_redirection() {
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| PluginStoreError::new("storeNetwork", "下载重定向缺少目标地址。"))?;
+            current_url = current_url
+                .join(loc)
+                .map_err(|_| PluginStoreError::new("invalidUrl", "无效的重定向地址。"))?;
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(PluginStoreError::new(
+                "storeNetwork",
+                format!("远程返回 HTTP {}", resp.status().as_u16()),
+            ));
+        }
+        if let Some(cl) = resp.content_length() {
+            if cl > max_bytes {
+                return Err(PluginStoreError::new(
+                    "invalidPackage",
+                    "远程文件体积超出安全上限。",
+                ));
+            }
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| PluginStoreError::new("storeNetwork", format!("读取响应流失败：{e}")))?
+        {
+            if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+                return Err(PluginStoreError::new(
+                    "invalidPackage",
+                    "远程文件体积超出安全上限。",
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        return Ok(buf);
+    }
+    Err(PluginStoreError::new("storeNetwork", "下载重定向次数过多。"))
+}
+
+#[cfg(feature = "desktop")]
+pub async fn fetch_registry_v3_catalog(
+    url: &str,
+    host: &HostPlatform,
+    installed_versions: &BTreeMap<String, String>,
+) -> Result<StoreCatalogView, PluginStoreError> {
+    let bytes = fetch_https_bounded_bytes(url, MAX_REGISTRY_V3_BYTES).await?;
+    let index: RegistryV3Index = serde_json::from_slice(&bytes)
+        .map_err(|e| PluginStoreError::new("invalidRegistry", format!("商店索引解析失败：{e}")))?;
+    index
+        .validate()
+        .map_err(|e| PluginStoreError::new("invalidRegistry", format!("商店索引校验失败：{e}")))?;
+    Ok(evaluate_registry_v3(&index, host, installed_versions))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,5 +1220,297 @@ mod tests {
             dir_err.message,
             "该插件基于已停用的旧版插件协议，请使用 Plugin API v3 版本。"
         );
+    }
+
+    #[cfg(feature = "desktop")]
+    fn build_zip_from_dir(dir: &Path) -> Vec<u8> {
+        use std::io::Write;
+        fn walk(base: &Path, cur: &Path, zip: &mut zip::ZipWriter<&mut std::io::Cursor<Vec<u8>>>) {
+            let opts = zip::write::SimpleFileOptions::default();
+            for entry in fs::read_dir(cur).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, zip);
+                } else {
+                    let rel = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    zip.start_file(rel, opts).unwrap();
+                    zip.write_all(&fs::read(&path).unwrap()).unwrap();
+                }
+            }
+        }
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            walk(dir, dir, &mut zip);
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn store_registry_evaluation_filters_platforms_and_blocks_update_downgrade() {
+        use crate::plugin_v3::registry_schema::{RegistryV3Index, RegistryV3Plugin, RegistryV3Release, RuntimeKind};
+        let index = RegistryV3Index {
+            schema_version: 3,
+            api_version: 3,
+            generated_at: "2026-12-29T00:00:00Z".into(),
+            plugins: vec![
+                RegistryV3Plugin {
+                    id: "flydigi.bs2-pro".into(),
+                    name: "飞智 BS2 Pro".into(),
+                    description: "BLE 散热器".into(),
+                    author: "community".into(),
+                    homepage: None,
+                    icon_url: None,
+                    runtime_kind: RuntimeKind::Js,
+                    categories: vec!["cooler".into()],
+                    latest: "3.0.0".into(),
+                    releases: vec![RegistryV3Release {
+                        version: "3.0.0".into(),
+                        min_host: "0.1.10".into(),
+                        runtime_kind: RuntimeKind::Js,
+                        platforms: vec![PlatformSelector::Windows],
+                        required_capabilities: vec![CapabilityKey::Ble, CapabilityKey::Telemetry],
+                        optional_capabilities: vec![CapabilityKey::TelemetryService],
+                        download_url: "https://example.invalid/flydigi-3.0.0.zip".into(),
+                        sha256: "a".repeat(64),
+                        size_bytes: 64_000,
+                        release_notes: None,
+                        sidecar_targets: Vec::new(),
+                    }],
+                },
+                RegistryV3Plugin {
+                    id: "cross.downgrade".into(),
+                    name: "跨平台演进插件".into(),
+                    description: "v2 移除了 macOS".into(),
+                    author: "community".into(),
+                    homepage: None,
+                    icon_url: None,
+                    runtime_kind: RuntimeKind::Js,
+                    categories: vec!["other".into()],
+                    latest: "2.0.0".into(),
+                    releases: vec![RegistryV3Release {
+                        version: "2.0.0".into(),
+                        min_host: "0.1.10".into(),
+                        runtime_kind: RuntimeKind::Js,
+                        platforms: vec![PlatformSelector::Windows],
+                        required_capabilities: vec![CapabilityKey::NetLan],
+                        optional_capabilities: Vec::new(),
+                        download_url: "https://example.invalid/cross-2.0.0.zip".into(),
+                        sha256: "b".repeat(64),
+                        size_bytes: 32_000,
+                        release_notes: None,
+                        sidecar_targets: Vec::new(),
+                    }],
+                },
+            ],
+        };
+        index.validate().unwrap();
+
+        let mac_arm = HostPlatform::new(TargetPlatform::MacosArm64, PackageKind::App, "0.1.10");
+        let mut installed = BTreeMap::new();
+        installed.insert("cross.downgrade".to_owned(), "1.0.0".to_owned());
+        let catalog = evaluate_registry_v3(&index, &mac_arm, &installed);
+        assert_eq!(catalog.plugins.len(), 2);
+
+        let flydigi = catalog.plugins.iter().find(|p| p.id == "flydigi.bs2-pro").unwrap();
+        assert!(!flydigi.compatible);
+        assert!(flydigi.install_release.is_none());
+        assert!(
+            flydigi.incompatible_reason.as_deref().unwrap().contains("Windows")
+                || flydigi.incompatible_reason.as_deref().unwrap().contains("蓝牙 BLE"),
+            "unexpected reason: {:?}",
+            flydigi.incompatible_reason
+        );
+
+        let downgrade = catalog.plugins.iter().find(|p| p.id == "cross.downgrade").unwrap();
+        assert!(!downgrade.compatible);
+        assert!(!downgrade.update_available);
+        assert!(downgrade.install_release.is_none());
+        let blocked = downgrade.update_blocked_reason.as_deref().unwrap();
+        assert!(blocked.contains("v2.0.0") && blocked.contains("v1.0.0") && blocked.contains("阻止更新"));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn import_zip_update_platform_downgrade_preserves_existing_installed_version() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let mac_arm = HostPlatform::new(TargetPlatform::MacosArm64, PackageKind::App, "0.1.10");
+        let mut store = PluginV3Store::open(store_dir.path().to_path_buf()).unwrap();
+
+        let v1_dir = tempfile::tempdir().unwrap();
+        write_sample_plugin(
+            v1_dir.path(),
+            json!({
+                "apiVersion": 3,
+                "id": "demo.upgradable",
+                "name": "跨平台测试",
+                "version": "1.0.0",
+                "minHost": "0.1.10",
+                "icon": "assets/icon.png",
+                "platforms": ["windows", "macos", "linux"],
+                "runtime": { "kind": "js", "entry": "dist/index.mjs" },
+                "permissions": { "net": { "lan": true } }
+            }),
+            "export default { setup() {} }; // v1-sentinel",
+        );
+        let v1_zip = build_zip_from_dir(v1_dir.path());
+        let (_, m1) = store.import_zip(&v1_zip, &mac_arm).unwrap();
+        assert_eq!(m1.version, "1.0.0");
+
+        // v2 removes macOS and adds Windows-only BLE permission.
+        let v2_dir = tempfile::tempdir().unwrap();
+        write_sample_plugin(
+            v2_dir.path(),
+            json!({
+                "apiVersion": 3,
+                "id": "demo.upgradable",
+                "name": "跨平台测试",
+                "version": "2.0.0",
+                "minHost": "0.1.10",
+                "icon": "assets/icon.png",
+                "platforms": ["windows"],
+                "runtime": { "kind": "js", "entry": "dist/index.mjs" },
+                "permissions": { "ble": true }
+            }),
+            "export default { setup() {} }; // v2-should-never-land",
+        );
+        let v2_zip = build_zip_from_dir(v2_dir.path());
+        let err = store.import_zip(&v2_zip, &mac_arm).unwrap_err();
+        assert_eq!(err.code, "pluginUnsupportedPlatform");
+        assert!(err.message.contains("已阻止更新并保留原有版本"));
+
+        // Verify v1.0.0 on disk is 100% intact.
+        let installed_root = store.plugin_root_for("demo.upgradable").unwrap();
+        let disk_manifest = read_manifest_from_dir(&installed_root).unwrap();
+        assert_eq!(disk_manifest.version, "1.0.0");
+        let disk_js = fs::read_to_string(installed_root.join("dist/index.mjs")).unwrap();
+        assert!(disk_js.contains("v1-sentinel"));
+
+        // Previewing v2 ZIP also flags update_blocked without touching disk.
+        let mut versions = BTreeMap::new();
+        versions.insert("demo.upgradable".into(), "1.0.0".into());
+        let preview = inspect_zip_for_preview(
+            &v2_zip,
+            &mac_arm,
+            &versions,
+            "https://github.com/example/demo/releases/download/v2.0.0/demo.zip".into(),
+        )
+        .unwrap();
+        assert!(!preview.compatible);
+        assert!(preview.update_blocked);
+        assert!(preview.incompatible_reason.as_deref().unwrap().contains("阻止更新"));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn red_team_macos_and_linux_block_real_windows_only_plugins_across_all_gates() {
+        use crate::plugin_v3::registry_schema::{RegistryV3Index, RegistryV3Plugin, RegistryV3Release, RuntimeKind};
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let real_plugins = [
+            repo_root.join("plugins/flydigi-bs2-pro-v3"),
+            repo_root.join("plugins/pc-hardware-control-v3"),
+        ];
+        let win_host =
+            HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10");
+        let targets = [
+            HostPlatform::new(TargetPlatform::MacosArm64, PackageKind::App, "0.1.10"),
+            HostPlatform::new(TargetPlatform::LinuxX64, PackageKind::Deb, "0.1.10"),
+        ];
+
+        for plugin_dir in &real_plugins {
+            let manifest = read_manifest_from_dir(plugin_dir).unwrap();
+            let zip_bytes = build_zip_from_dir(plugin_dir);
+            let zip_sha = sha256_hex(&zip_bytes);
+
+            let index = RegistryV3Index {
+                schema_version: 3,
+                api_version: 3,
+                generated_at: "2026-12-29T00:00:00Z".into(),
+                plugins: vec![RegistryV3Plugin {
+                    id: manifest.id.clone(),
+                    name: manifest.name.clone(),
+                    description: manifest.description.clone().unwrap_or_default(),
+                    author: manifest.author.clone().unwrap_or_else(|| "test".into()),
+                    homepage: None,
+                    icon_url: None,
+                    runtime_kind: RuntimeKind::Js,
+                    categories: vec!["hardware".into()],
+                    latest: manifest.version.clone(),
+                    releases: vec![RegistryV3Release {
+                        version: manifest.version.clone(),
+                        min_host: manifest.min_host.clone(),
+                        runtime_kind: RuntimeKind::Js,
+                        platforms: manifest.platforms.clone(),
+                        required_capabilities: manifest.required_capabilities(),
+                        optional_capabilities: manifest.optional_capabilities(),
+                        download_url: format!("https://example.invalid/{}.zip", manifest.id),
+                        sha256: zip_sha,
+                        size_bytes: zip_bytes.len() as u64,
+                        release_notes: None,
+                        sidecar_targets: Vec::new(),
+                    }],
+                }],
+            };
+
+            for host in &targets {
+                // Gate 1 (Store index filter & URL preview)
+                let cat = evaluate_registry_v3(&index, host, &BTreeMap::new());
+                assert_eq!(cat.plugins.len(), 1);
+                assert!(!cat.plugins[0].compatible);
+                assert!(cat.plugins[0].incompatible_reason.is_some());
+
+                let preview = inspect_zip_for_preview(
+                    &zip_bytes,
+                    host,
+                    &BTreeMap::new(),
+                    format!("https://github.com/example/releases/{}.zip", manifest.id),
+                )
+                .unwrap();
+                assert!(!preview.compatible);
+                assert!(preview.incompatible_reason.is_some());
+
+                // Gate 2 (ZIP import & Link dir) — zero files written to plugins-v3/
+                let empty_store_dir = tempfile::tempdir().unwrap();
+                let mut store =
+                    PluginV3Store::open(empty_store_dir.path().to_path_buf()).unwrap();
+                let zip_err = store.import_zip(&zip_bytes, host).unwrap_err();
+                assert_eq!(zip_err.code, "pluginUnsupportedPlatform");
+                assert!(!store.installed_dir().join(&manifest.id).exists());
+                assert!(store.records().next().is_none());
+
+                let link_err = store.link_directory(plugin_dir, host).unwrap_err();
+                assert_eq!(link_err.code, "pluginUnsupportedPlatform");
+                assert!(store.records().next().is_none());
+            }
+
+            // Gate 3 (Cross-machine migration from Windows -> macOS/Linux)
+            let migrated_dir = tempfile::tempdir().unwrap();
+            let mut win_store =
+                PluginV3Store::open(migrated_dir.path().to_path_buf()).unwrap();
+            win_store.import_zip(&zip_bytes, &win_host).unwrap();
+            for host in &targets {
+                let entries = win_store.scan(host);
+                assert_eq!(entries.len(), 1);
+                assert!(matches!(
+                    entries[0].status,
+                    PluginRuntimeStatus::IncompatiblePlatform { .. }
+                ));
+                assert_eq!(
+                    entries[0]
+                        .compatibility_error
+                        .as_ref()
+                        .unwrap()
+                        .code,
+                    "pluginUnsupportedPlatform"
+                );
+            }
+        }
     }
 }

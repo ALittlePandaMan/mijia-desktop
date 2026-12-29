@@ -314,6 +314,32 @@ impl CapabilityKey {
         Self::DesktopWidgets,
     ];
 
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::RuntimeJs => "QuickJS 运行时",
+            Self::RuntimeSidecar => "原生 Sidecar 运行时",
+            Self::NetPublic => "公网访问",
+            Self::NetLan => "局域网访问",
+            Self::NetLoopback => "本机回环通信",
+            Self::Crypto => "加密原语",
+            Self::Mijia => "米家生态联动",
+            Self::Notify => "系统通知",
+            Self::Storage => "本地存储",
+            Self::Files => "作用域文件读取",
+            Self::Services => "跨插件服务",
+            Self::Ble => "蓝牙 BLE",
+            Self::Hid => "USB HID",
+            Self::Serial => "串口设备",
+            Self::HardwareDisplay => "显示器 DDC/CI",
+            Self::Telemetry => "基础主机遥测",
+            Self::TelemetryService => "深度硬件遥测服务 (telemetry.service)",
+            Self::HardwareGpu => "GPU 硬件控制",
+            Self::HardwareFans => "主板风扇控制",
+            Self::HardwareWmi => "WMI 硬件控制",
+            Self::DesktopWidgets => "桌面卡片",
+        }
+    }
+
     /// Contract domain ownership. `hardware.display` is permanently assigned to L1 main-process
     /// user-mode (never L2 hardware-broker / Session 0).
     pub const fn domain(self) -> CapabilityDomain {
@@ -833,6 +859,91 @@ pub struct PlatformCompatibilityError {
     pub min_host: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<CapabilityCompatibilityHint>,
+}
+
+/// Formats a list of platform selectors into natural Chinese text for Gate 1–3 prompts,
+/// e.g. `"Windows (x64 / ARM64)"` or `"macOS (Intel / Apple Silicon)"`.
+pub fn format_platforms_zh(platforms: &[PlatformSelector]) -> String {
+    let mut targets = BTreeSet::new();
+    for selector in platforms {
+        for target in selector.expand_targets() {
+            targets.insert(*target);
+        }
+    }
+    let mut groups = Vec::new();
+    let win_x64 = targets.contains(&TargetPlatform::WindowsX64);
+    let win_arm = targets.contains(&TargetPlatform::WindowsArm64);
+    match (win_x64, win_arm) {
+        (true, true) => groups.push("Windows (x64 / ARM64)"),
+        (true, false) => groups.push("Windows (x64)"),
+        (false, true) => groups.push("Windows (ARM64)"),
+        (false, false) => {}
+    }
+    let mac_x64 = targets.contains(&TargetPlatform::MacosX64);
+    let mac_arm = targets.contains(&TargetPlatform::MacosArm64);
+    match (mac_x64, mac_arm) {
+        (true, true) => groups.push("macOS (Intel / Apple Silicon)"),
+        (true, false) => groups.push("macOS (Intel)"),
+        (false, true) => groups.push("macOS (Apple Silicon)"),
+        (false, false) => {}
+    }
+    let lin_x64 = targets.contains(&TargetPlatform::LinuxX64);
+    let lin_arm = targets.contains(&TargetPlatform::LinuxArm64);
+    match (lin_x64, lin_arm) {
+        (true, true) => groups.push("Linux (x64 / ARM64)"),
+        (true, false) => groups.push("Linux (x64)"),
+        (false, true) => groups.push("Linux (ARM64)"),
+        (false, false) => {}
+    }
+    if groups.is_empty() {
+        "未声明兼容平台".into()
+    } else {
+        groups.join(" / ")
+    }
+}
+
+impl PlatformCompatibilityError {
+    /// Human-readable Chinese reason shared by Store (Gate 1), Import/Update (Gate 2), and Migration (Gate 3).
+    pub fn explain_zh(&self) -> String {
+        if let Some(hint) = self
+            .hints
+            .iter()
+            .find(|h| h.severity == CapabilityHintSeverity::Error)
+        {
+            return hint.message.clone();
+        }
+        let platform_hit = self
+            .supported_platforms
+            .iter()
+            .any(|p| p.matches(self.current_platform));
+        if !platform_hit {
+            return format!("仅支持 {}", format_platforms_zh(&self.supported_platforms));
+        }
+        if !self.missing_capabilities.is_empty() {
+            let names: Vec<&'static str> = self
+                .missing_capabilities
+                .iter()
+                .map(|cap| cap.label_zh())
+                .collect();
+            return format!("当前系统暂不支持该插件必需的能力：{}", names.join("、"));
+        }
+        if self.missing_sidecar_target {
+            return format!(
+                "当前平台（{}）缺少对应的原生可执行程序",
+                self.current_platform.as_str()
+            );
+        }
+        if self.host_too_old {
+            return format!(
+                "当前客户端版本过低，该插件要求宿主版本 >= {}",
+                self.min_host.as_deref().unwrap_or("未知")
+            );
+        }
+        format!(
+            "当前平台（{}）暂不支持该插件",
+            self.current_platform.as_str()
+        )
+    }
 }
 
 pub fn is_valid_plugin_id(id: &str) -> bool {

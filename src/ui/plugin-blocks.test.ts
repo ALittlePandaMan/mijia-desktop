@@ -272,12 +272,20 @@ class MiniNode extends EventTarget {
     const parts = sel.trim().split(/\s+/);
     const tail = parts[parts.length - 1];
     if (tail === '[title]') return this.attributes.has('title');
-    if (tail === '[role="dialog"]') return this.attributes.get('role') === 'dialog';
-    if (tail === '[role="alert"]') return this.attributes.get('role') === 'alert';
-    const focusMatch = tail.match(/^\[data-focus-key="([^"]+)"\]$/);
-    if (focusMatch) return this.dataset.focusKey === focusMatch[1];
-    const blockMatch = tail.match(/^\[data-block-id="([^"]+)"\]$/);
-    if (blockMatch) return this.dataset.blockId === blockMatch[1];
+    const attrEq = tail.match(/^([a-z0-9-]*)?\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i);
+    if (attrEq) {
+      const [, tag, attr, val] = attrEq;
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      if (attr.startsWith('data-')) {
+        const camel = attr
+          .slice(5)
+          .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+        const actual = this.dataset[camel];
+        return val === undefined ? actual !== undefined : actual === val;
+      }
+      const actual = this.attributes.get(attr);
+      return val === undefined ? actual !== undefined : actual === val;
+    }
     if (tail.startsWith('.')) {
       return tail
         .slice(1)
@@ -1108,7 +1116,11 @@ describe('PluginBlockTreeController', () => {
 
     expect(rows[2].textContent).toContain('平台不兼容');
     expect(rows[2].textContent).toContain('当前系统不支持 BLE GATT');
-    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-enable"]')?.disabled).toBe(true);
+    expect(rows[2].classList.contains('plugin-row-incompatible')).toBe(true);
+    // Gate 3: IncompatiblePlatform installed rows only expose Uninstall (no enable/reload/room).
+    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-uninstall"]')).not.toBeNull();
+    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-enable"]')).toBeNull();
+    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-reload"]')).toBeNull();
     expect(rows[2].querySelector('.plugin-room-select')).toBeNull();
 
     // Logs & reload
@@ -1316,5 +1328,166 @@ describe('PluginBlockTreeController', () => {
       'mijia.sidecar-rgb-screen',
       sha
     );
+  });
+
+  it('Store Gate 1 filters platforms, disables incompatible/update-blocked installs with inline reason, previews Release URL, and saves ctx.mijia grants', async () => {
+    const installed: PluginV3Summary[] = [
+      {
+        id: 'homeassistant.bridge',
+        source: { kind: 'installed' },
+        enabled: true,
+        reloadEpoch: 1,
+        manifest: {
+          id: 'homeassistant.bridge',
+          name: 'Home Assistant',
+          version: '1.0.0',
+          permissions: { mijia: { read: true, write: true, scenes: true } },
+        },
+        status: { state: 'running' },
+      },
+    ];
+    const setMijiaGrant = vi.fn(async (_id, grant) => grant);
+    const api: PluginSettingsApi = {
+      list: vi.fn(async () => installed),
+      pickAndImportZip: vi.fn(async () => null),
+      pickDir: vi.fn(async () => null),
+      linkDir: vi.fn(),
+      reload: vi.fn(async () => 2),
+      setEnabled: vi.fn(async () => {}),
+      uninstall: vi.fn(async () => {}),
+      getMijiaGrant: vi.fn(async () => ({
+        allowedHomes: [],
+        allowRead: false,
+        allowWrite: false,
+        allowScenes: false,
+      })),
+      setMijiaGrant,
+      storeIndex: vi.fn(async () => ({
+        hostPlatform: 'macos-arm64',
+        hostVersion: '0.1.10',
+        generatedAt: '2026-12-29T00:00:00Z',
+        plugins: [
+          {
+            id: 'homeassistant.bridge',
+            name: 'Home Assistant',
+            description: '跨平台局域网桥接',
+            author: 'community',
+            runtimeKind: 'js' as const,
+            categories: ['bridge'],
+            latestVersion: '1.0.0',
+            platforms: ['windows', 'macos', 'linux'],
+            platformsLabel: 'Windows / macOS / Linux',
+            requiredCapabilities: ['net.lan'],
+            compatible: true,
+            installedVersion: '1.0.0',
+            updateAvailable: false,
+          },
+          {
+            id: 'flydigi.bs2-pro',
+            name: '飞智 BS2 Pro',
+            description: '仅 Windows BLE 散热器',
+            author: 'community',
+            runtimeKind: 'js' as const,
+            categories: ['cooler'],
+            latestVersion: '3.0.0',
+            platforms: ['windows'],
+            platformsLabel: 'Windows (x64 / ARM64)',
+            requiredCapabilities: ['ble'],
+            compatible: false,
+            incompatibleReason: '仅支持 Windows (x64 / ARM64)',
+            updateAvailable: false,
+          },
+          {
+            id: 'cross.downgrade',
+            name: '版本倒退测试插件',
+            description: 'v2 移除了 macOS',
+            author: 'community',
+            runtimeKind: 'js' as const,
+            categories: ['other'],
+            latestVersion: '2.0.0',
+            platforms: ['windows'],
+            platformsLabel: 'Windows (x64 / ARM64)',
+            requiredCapabilities: ['ble'],
+            compatible: false,
+            incompatibleReason: '仅支持 Windows (x64 / ARM64)',
+            installedVersion: '1.0.0',
+            updateAvailable: false,
+            updateBlockedReason:
+              '新版本 v2.0.0 与当前系统不兼容（仅支持 Windows (x64 / ARM64)），已阻止更新并保留当前 v1.0.0。',
+          },
+        ],
+      })),
+      storePreviewUrl: vi.fn(async () => ({
+        url: 'https://github.com/example/flydigi/releases/download/v3.0.0/flydigi.zip',
+        sha256: 'b'.repeat(64),
+        sizeBytes: 50_000,
+        manifest: {
+          id: 'flydigi.bs2-pro',
+          name: '飞智 BS2 Pro',
+          version: '3.0.0',
+          description: '仅支持 Windows',
+        },
+        platformsLabel: 'Windows (x64 / ARM64)',
+        compatible: false,
+        incompatibleReason: '当前系统暂不支持该插件必需的能力：蓝牙 BLE',
+        updateBlocked: false,
+      })),
+      storeInstallUrl: vi.fn(),
+    };
+
+    const panel = pluginsSettings({ api, initialTab: 'store' }) as unknown as MiniNode;
+    (document.body as unknown as MiniNode).append(panel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Default filter hides incompatible uninstalled plugin while showing compatible + update-blocked warning.
+    expect(panel.querySelector('[data-store-plugin-id="homeassistant.bridge"]')).not.toBeNull();
+    expect(panel.querySelector('[data-store-plugin-id="flydigi.bs2-pro"]')).toBeNull();
+
+    const blockedRow = panel.querySelector('[data-store-plugin-id="cross.downgrade"]')!;
+    expect(blockedRow.querySelector('[data-store-install-button]')?.disabled).toBe(true);
+    expect(blockedRow.querySelector('[data-inline-incompat-reason]')?.textContent).toContain(
+      '已阻止更新并保留当前 v1.0.0'
+    );
+
+    // Toggle "显示全部平台插件" ON -> incompatible plugin appears with disabled install button + inline reason.
+    panel.querySelector('[data-focus-key="plugins-show-all-platforms"]')?.click();
+    const incompatRow = panel.querySelector('[data-store-plugin-id="flydigi.bs2-pro"]')!;
+    expect(incompatRow).not.toBeNull();
+    expect(incompatRow.querySelector('[data-store-install-button]')?.disabled).toBe(true);
+    expect(incompatRow.querySelector('[data-inline-incompat-reason]')?.textContent).toContain(
+      '仅支持 Windows (x64 / ARM64)'
+    );
+
+    // Paste GitHub Release URL and click "检查链接" -> preview card disables install button + inline reason.
+    const urlInput = panel.querySelector('[data-focus-key="plugins-release-url"]')!;
+    urlInput.value = 'https://github.com/example/flydigi/releases/download/v3.0.0/flydigi.zip';
+    panel.querySelector('[data-focus-key="plugins-check-url"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(panel.querySelector('[data-focus-key="store-preview-install"]')?.disabled).toBe(true);
+    expect(panel.querySelector('[data-inline-incompat-reason="preview"]')?.textContent).toContain(
+      '蓝牙 BLE'
+    );
+
+    // Switch back to Installed tab and save ctx.mijia grant via modal.
+    panel.querySelector('[data-focus-key="plugins-tab-installed"]')?.click();
+    panel.querySelector('[data-focus-key="homeassistant.bridge-mijia-grant"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const dialog = (document.body as unknown as MiniNode).querySelector(
+      'dialog[data-mijia-grant-dialog="homeassistant.bridge"]'
+    )!;
+    expect(dialog).not.toBeNull();
+    dialog.querySelector('input.plugin-install-input')!.value = 'home-001, home-002';
+    const switches = dialog.querySelectorAll('button[role="switch"]');
+    switches[0]?.click();
+    dialog.querySelector('[data-focus-key="mijia-grant-save"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(setMijiaGrant).toHaveBeenCalledWith('homeassistant.bridge', {
+      allowedHomes: ['home-001', 'home-002'],
+      allowRead: true,
+      allowWrite: false,
+      allowScenes: false,
+    });
   });
 });

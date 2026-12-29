@@ -1,8 +1,9 @@
 //! Frozen `registry-v3.json` store index schema, isolated from legacy `registry-v1.json`.
 use super::manifest::{
-    host_satisfies_min_version, is_valid_plugin_id, is_valid_semver, is_valid_sha256_hex,
-    platform_supports_capability, CapabilityKey, HostPlatform, PlatformSelector, TargetPlatform,
-    MAX_JS_ZIP_BYTES, MAX_SIDECAR_ZIP_BYTES, PLUGIN_API_VERSION,
+    capability_hint, format_platforms_zh, host_satisfies_min_version, is_valid_plugin_id,
+    is_valid_semver, is_valid_sha256_hex, platform_supports_capability, CapabilityHintSeverity,
+    CapabilityKey, HostPlatform, PlatformSelector, TargetPlatform, MAX_JS_ZIP_BYTES,
+    MAX_SIDECAR_ZIP_BYTES, PLUGIN_API_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,17 +38,47 @@ pub struct RegistryV3Release {
 
 impl RegistryV3Release {
     pub fn is_compatible_with(&self, host: &HostPlatform) -> bool {
+        self.explain_incompatibility(host).is_none()
+    }
+
+    /// Gate 1 exact incompatibility explanation shown inline beside the disabled install button.
+    pub fn explain_incompatibility(&self, host: &HostPlatform) -> Option<String> {
+        let mut missing_caps = Vec::new();
+        for &cap in &self.required_capabilities {
+            if !platform_supports_capability(host, cap) {
+                if let Some(hint) = capability_hint(host, cap) {
+                    if hint.severity == CapabilityHintSeverity::Error {
+                        return Some(hint.message);
+                    }
+                }
+                missing_caps.push(cap);
+            }
+        }
         let platform_hit = self.platforms.iter().any(|p| p.matches(host.target));
-        if !platform_hit || !host_satisfies_min_version(&host.host_version, &self.min_host) {
-            return false;
+        if !platform_hit {
+            return Some(format!("仅支持 {}", format_platforms_zh(&self.platforms)));
+        }
+        if !missing_caps.is_empty() {
+            let names: Vec<&'static str> = missing_caps.iter().map(|c| c.label_zh()).collect();
+            return Some(format!(
+                "当前系统暂不支持该插件必需的能力：{}",
+                names.join("、")
+            ));
         }
         if self.runtime_kind == RuntimeKind::Sidecar && !self.sidecar_targets.contains(&host.target)
         {
-            return false;
+            return Some(format!(
+                "当前平台（{}）缺少对应的原生可执行程序",
+                host.target.as_str()
+            ));
         }
-        self.required_capabilities
-            .iter()
-            .all(|cap| platform_supports_capability(host, *cap))
+        if !host_satisfies_min_version(&host.host_version, &self.min_host) {
+            return Some(format!(
+                "需要客户端版本 >= {}（当前 {}）",
+                self.min_host, host.host_version
+            ));
+        }
+        None
     }
 
     pub fn validate(&self) -> Result<(), String> {

@@ -703,11 +703,20 @@ impl PluginV3Host {
         self: &Arc<Self>,
         bytes: &[u8],
     ) -> crate::error::Result<PluginV3Summary> {
+        self.import_zip_verified(bytes, None).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn import_zip_verified(
+        self: &Arc<Self>,
+        bytes: &[u8],
+        expected_sha256: Option<&str>,
+    ) -> crate::error::Result<PluginV3Summary> {
         let (record, manifest) = self
             .store
             .lock()
             .unwrap()
-            .import_zip(bytes, &self.platform)
+            .import_zip_verified(bytes, &self.platform, expected_sha256)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if record.enabled {
             self.start_plugin(&record.id).await?;
@@ -734,6 +743,61 @@ impl PluginV3Host {
             compatibility_error: None,
             sidecar,
         })
+    }
+
+    pub fn installed_versions(&self) -> BTreeMap<String, String> {
+        let store = self.store.lock().unwrap();
+        let mut versions = BTreeMap::new();
+        for entry in store.scan(&self.platform) {
+            if let Some(m) = entry.manifest {
+                versions.insert(entry.record.id, m.version);
+            }
+        }
+        versions
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn store_index(
+        &self,
+        registry_url: Option<String>,
+    ) -> crate::error::Result<store::StoreCatalogView> {
+        let url = registry_url
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("MIJIA_PLUGIN_V3_REGISTRY_URL").ok())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| store::DEFAULT_REGISTRY_V3_URL.to_owned());
+        let installed = self.installed_versions();
+        store::fetch_registry_v3_catalog(&url, &self.platform, &installed)
+            .await
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn store_preview_url(
+        &self,
+        url: String,
+    ) -> crate::error::Result<store::StoreUrlPreview> {
+        let bytes =
+            store::fetch_https_bounded_bytes(&url, manifest::MAX_SIDECAR_ZIP_BYTES)
+                .await
+                .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        let installed = self.installed_versions();
+        store::inspect_zip_for_preview(&bytes, &self.platform, &installed, url)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn store_install_url(
+        self: &Arc<Self>,
+        download_url: String,
+        expected_sha256: Option<String>,
+    ) -> crate::error::Result<PluginV3Summary> {
+        let bytes =
+            store::fetch_https_bounded_bytes(&download_url, manifest::MAX_SIDECAR_ZIP_BYTES)
+                .await
+                .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        self.import_zip_verified(&bytes, expected_sha256.as_deref())
+            .await
     }
 
     /// Explicit high-risk double confirmation for L3 Native Sidecar plugins (Section 4.5).
@@ -1411,6 +1475,42 @@ pub(crate) fn plugin_v3_issue_mcp_confirm_token(
 ) -> crate::error::Result<mcp_contract::IssuedConfirmToken> {
     ensure_main_window(&window)?;
     host.issue_mcp_confirm_token(&card_id, &target)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_store_index(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    registry_url: Option<String>,
+) -> crate::error::Result<store::StoreCatalogView> {
+    ensure_main_window(&window)?;
+    host.inner().store_index(registry_url).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_store_preview_url(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    url: String,
+) -> crate::error::Result<store::StoreUrlPreview> {
+    ensure_main_window(&window)?;
+    host.inner().store_preview_url(url).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_store_install_url(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    download_url: String,
+    expected_sha256: Option<String>,
+) -> crate::error::Result<PluginV3Summary> {
+    ensure_main_window(&window)?;
+    host.inner()
+        .store_install_url(download_url, expected_sha256)
+        .await
 }
 
 #[cfg(feature = "desktop")]
