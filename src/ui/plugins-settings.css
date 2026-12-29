@@ -370,6 +370,74 @@
  justify-content:space-between;
  gap:12px;
 }
+.mcp-plugin-hw-actions {
+ display:flex;
+ flex:none;
+ align-items:center;
+ gap:10px;
+}
+dialog.plugin-dialog {
+ box-sizing:border-box;
+ width:min(460px,calc(100% - 32px));
+ max-height:calc(100% - 40px);
+ margin:auto;
+ padding:0;
+ overflow:auto;
+ border:1px solid var(--settings-border);
+ border-radius:var(--settings-card-radius);
+ background:var(--settings-card-bg);
+ color:var(--settings-text);
+ font:inherit;
+ box-shadow:0 14px 48px #0003;
+}
+dialog.plugin-dialog::backdrop {background:rgb(0 0 0 / .34)}
+dialog.plugin-dialog .plugin-dialog-header,
+dialog.plugin-dialog .plugin-dialog-footer {
+ display:flex;
+ align-items:center;
+ gap:10px;
+ padding:12px 20px;
+}
+dialog.plugin-dialog .plugin-dialog-header {
+ justify-content:space-between;
+ border-bottom:1px solid var(--settings-border);
+}
+dialog.plugin-dialog .plugin-dialog-title {margin:0;font-size:18px;line-height:25px;font-weight:600}
+dialog.plugin-dialog .plugin-dialog-body {display:grid;gap:12px;padding:18px 20px 8px}
+dialog.plugin-dialog .plugin-dialog-footer {justify-content:flex-end;padding-bottom:18px}
+dialog.plugin-dialog .plugin-dialog-secondary {font-size:13px;color:var(--settings-secondary)}
+dialog.plugin-dialog .plugin-danger-action {background:#b42318;border-color:#b42318;color:white}
+dialog.plugin-dialog .plugin-install-warning {
+ display:flex;
+ align-items:center;
+ gap:9px;
+ padding:10px 12px;
+ border-radius:8px;
+ background:color-mix(in srgb,#dc9a22 17%,var(--settings-card-bg));
+ font-size:14px;
+}
+dialog.plugin-dialog .plugin-install-label {display:grid;gap:8px;font-size:14px;overflow-wrap:anywhere}
+dialog.plugin-dialog .plugin-sha-box {display:grid;gap:4px}
+dialog.plugin-dialog .plugin-sha-code {
+ display:block;
+ padding:6px 8px;
+ border-radius:6px;
+ background:var(--settings-subtle);
+ color:var(--settings-text);
+ font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:11px;
+ line-height:1.45;
+ word-break:break-all;
+}
+.mcp-confirm-dialog .mcp-confirm-targets {
+ display:grid;
+ gap:8px;
+}
+.mcp-confirm-dialog .mcp-confirm-result-actions {
+ display:flex;
+ justify-content:flex-end;
+ margin-top:6px;
+}
 @container (max-width:510px) {
  .plugins-panel :is(.plugin-catalog-row,.plugin-installed-row) {
   display:grid;

@@ -73,9 +73,14 @@ struct StoreStateFile {
     /// Persisted user preference for `standard.*` Service Seam default providers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     standard_service_providers: BTreeMap<String, String>,
-    /// Persisted default-closed per-plugin `ctx.mijia` home/read/write/scene grants.
+    /// Legacy unscoped per-plugin `ctx.mijia` grants (retained read-only for backward-compatible
+    /// deserialization; never applied to a signed-in account scope).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     mijia_grants: BTreeMap<String, super::mijia_bridge::MijiaPluginGrant>,
+    /// Persisted default-closed per-plugin `ctx.mijia` grants strictly isolated by `account_scope`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mijia_grants_by_account:
+        BTreeMap<String, BTreeMap<String, super::mijia_bridge::MijiaPluginGrant>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,16 +184,33 @@ impl PluginV3Store {
         self.save()
     }
 
-    pub fn mijia_grants(&self) -> BTreeMap<String, super::mijia_bridge::MijiaPluginGrant> {
-        self.state.mijia_grants.clone()
+    pub fn mijia_grants_by_account(
+        &self,
+    ) -> BTreeMap<String, BTreeMap<String, super::mijia_bridge::MijiaPluginGrant>> {
+        let mut all = self.state.mijia_grants_by_account.clone();
+        if !self.state.mijia_grants.is_empty() {
+            let entry = all.entry(String::new()).or_default();
+            for (pid, grant) in &self.state.mijia_grants {
+                entry.entry(pid.clone()).or_insert_with(|| grant.clone());
+            }
+        }
+        all
     }
 
-    pub fn set_mijia_grant(
+    pub fn set_mijia_grant_for_scope(
         &mut self,
+        scope: &str,
         plugin_id: &str,
         grant: super::mijia_bridge::MijiaPluginGrant,
     ) -> Result<(), PluginStoreError> {
-        self.state.mijia_grants.insert(plugin_id.to_owned(), grant);
+        self.state
+            .mijia_grants_by_account
+            .entry(scope.to_owned())
+            .or_default()
+            .insert(plugin_id.to_owned(), grant);
+        if scope.is_empty() {
+            self.state.mijia_grants.remove(plugin_id);
+        }
         self.save()
     }
 
@@ -598,6 +620,13 @@ impl PluginV3Store {
 
     pub fn remove(&mut self, plugin_id: &str) -> Result<(), PluginStoreError> {
         let removed = self.state.plugins.remove(plugin_id);
+        self.state.mijia_grants.remove(plugin_id);
+        for grants in self.state.mijia_grants_by_account.values_mut() {
+            grants.remove(plugin_id);
+        }
+        self.state
+            .mijia_grants_by_account
+            .retain(|_, grants| !grants.is_empty());
         if let Some(rec) = removed {
             if matches!(rec.source, PluginSource::Installed) {
                 let dir = self.installed_dir().join(plugin_id);

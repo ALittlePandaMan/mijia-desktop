@@ -76,6 +76,28 @@ export interface PluginV3MijiaGrant {
   allowScenes: boolean;
 }
 
+export interface PluginV3McpHighRiskTargetItem {
+  operation: 'setProperty' | 'invokeAction';
+  target: string;
+  label: string;
+  riskTier: 'L1' | 'L2' | 'L3';
+}
+
+export interface PluginV3McpHighRiskDeviceTargets {
+  cardId: string;
+  deviceId: string;
+  name: string;
+  riskTier: 'L1' | 'L2' | 'L3';
+  targets: PluginV3McpHighRiskTargetItem[];
+}
+
+export interface PluginV3IssuedMcpConfirmToken {
+  token: string;
+  cardId: string;
+  target: string;
+  expiresInMs: number;
+}
+
 export interface PluginV3StoreRelease {
   version: string;
   minHost: string;
@@ -199,8 +221,12 @@ export const pluginV3 = {
     invoke<PluginV3MijiaGrant>('plugin_v3_get_mijia_grant', { pluginId }),
   setMijiaGrant: (pluginId: string, grant: PluginV3MijiaGrant) =>
     invoke<PluginV3MijiaGrant>('plugin_v3_set_mijia_grant', { pluginId, grant }),
+  mcpHighRiskTargets: (pluginId: string) =>
+    invoke<PluginV3McpHighRiskDeviceTargets[]>('plugin_v3_mcp_high_risk_targets', {
+      pluginId,
+    }),
   issueMcpConfirmToken: (cardId: string, target: string) =>
-    invoke<{ token: string; cardId: string; target: string; expiresInMs: number }>(
+    invoke<PluginV3IssuedMcpConfirmToken>(
       'plugin_v3_issue_mcp_confirm_token',
       { cardId, target }
     ),

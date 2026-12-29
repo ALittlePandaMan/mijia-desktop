@@ -281,6 +281,25 @@ impl CoalescedDeltaBuffer {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHighRiskTargetItem {
+    pub operation: &'static str,
+    pub target: String,
+    pub label: String,
+    pub risk_tier: protocol::RiskTier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHighRiskDeviceTargets {
+    pub card_id: String,
+    pub device_id: String,
+    pub name: String,
+    pub risk_tier: protocol::RiskTier,
+    pub targets: Vec<McpHighRiskTargetItem>,
+}
+
 /// Plugin API v3 Host Manager.
 pub struct PluginV3Host {
     platform: HostPlatform,
@@ -315,7 +334,9 @@ impl PluginV3Host {
         backend
             .service_seam()
             .load_preferred_standard_providers(store.standard_service_providers());
-        backend.mijia_bridge().load_grants(store.mijia_grants());
+        backend
+            .mijia_bridge()
+            .load_scoped_grants(store.mijia_grants_by_account());
         Ok(Self {
             platform,
             data_dir,
@@ -351,6 +372,51 @@ impl PluginV3Host {
 
     pub fn confirm_tokens(&self) -> &mcp_contract::ConfirmTokenManager {
         &self.confirm_tokens
+    }
+
+    pub fn mcp_high_risk_targets(&self, plugin_id: &str) -> Vec<McpHighRiskDeviceTargets> {
+        let mut out = Vec::new();
+        for view in self.registry.list_devices(Some(plugin_id)) {
+            let mut targets = Vec::new();
+            for (prop_key, schema) in &view.descriptor.properties {
+                if !schema.writable {
+                    continue;
+                }
+                let tier = schema
+                    .risk_tier
+                    .map(|t| t.max(view.descriptor.risk_tier))
+                    .unwrap_or(view.descriptor.risk_tier);
+                if matches!(tier, protocol::RiskTier::L2 | protocol::RiskTier::L3) {
+                    targets.push(McpHighRiskTargetItem {
+                        operation: "setProperty",
+                        target: prop_key.clone(),
+                        label: schema.label.clone(),
+                        risk_tier: tier,
+                    });
+                }
+            }
+            for (action_key, schema) in &view.descriptor.actions {
+                let tier = schema.risk_tier.max(view.descriptor.risk_tier);
+                if matches!(tier, protocol::RiskTier::L2 | protocol::RiskTier::L3) {
+                    targets.push(McpHighRiskTargetItem {
+                        operation: "invokeAction",
+                        target: action_key.clone(),
+                        label: schema.label.clone(),
+                        risk_tier: tier,
+                    });
+                }
+            }
+            if !targets.is_empty() {
+                out.push(McpHighRiskDeviceTargets {
+                    card_id: view.card_id,
+                    device_id: view.device_id,
+                    name: view.descriptor.name,
+                    risk_tier: view.descriptor.risk_tier,
+                    targets,
+                });
+            }
+        }
+        out
     }
 
     pub fn issue_mcp_confirm_token(
@@ -392,25 +458,36 @@ impl PluginV3Host {
         Ok(self.backend.service_seam().list_standard_services())
     }
 
-    pub fn mijia_grant(&self, plugin_id: &str) -> mijia_bridge::MijiaPluginGrant {
-        self.backend.mijia_bridge().grant_for(plugin_id)
+    pub fn mijia_grant_for_scope(
+        &self,
+        scope: Option<&str>,
+        plugin_id: &str,
+    ) -> mijia_bridge::MijiaPluginGrant {
+        self.backend
+            .mijia_bridge()
+            .grant_for_scope(scope, plugin_id)
     }
 
-    pub fn set_mijia_grant(
+    pub fn set_mijia_grant_for_scope(
         &self,
+        scope: Option<&str>,
         plugin_id: &str,
         grant: mijia_bridge::MijiaPluginGrant,
     ) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
-        self.backend
+        let normalized = self
+            .backend
             .mijia_bridge()
-            .set_grant(plugin_id, grant);
-        let normalized = self.backend.mijia_bridge().grant_for(plugin_id);
+            .set_grant_for_scope(scope, plugin_id, grant);
         self.store
             .lock()
             .unwrap()
-            .set_mijia_grant(plugin_id, normalized.clone())
+            .set_mijia_grant_for_scope(scope.unwrap_or(""), plugin_id, normalized.clone())
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
         Ok(normalized)
+    }
+
+    pub async fn sync_mijia_account_scope(&self, scope: Option<&str>) {
+        self.backend.mijia_bridge().sync_account_scope(scope).await;
     }
 
     /// Resolves a plugin's root directory across both linked local dev folders and installed plugins.
@@ -537,9 +614,10 @@ impl PluginV3Host {
             .ok_or_else(|| crate::error::AppError::invalid("插件清单无效。"))?;
 
         // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks + shadow cleanup).
+        // NEVER wipe `mijia_bridge` grants here — grants persist across reload/restart and are
+        // cleared only in `uninstall_plugin()` or isolated automatically by `account_scope`.
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
-        self.backend.mijia_bridge().remove_plugin(plugin_id);
         self.registry
             .set_plugin_reload_epoch(plugin_id, entry.record.reload_epoch);
 
@@ -1444,25 +1522,51 @@ pub(crate) fn plugin_v3_set_standard_service_provider(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) fn plugin_v3_get_mijia_grant(
+pub(crate) async fn plugin_v3_get_mijia_grant(
     window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
+    state: tauri::State<'_, crate::state::AppState>,
     plugin_id: String,
 ) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
     ensure_main_window(&window)?;
-    Ok(host.mijia_grant(&plugin_id))
+    let scope = state.account_scope().await.ok();
+    host.sync_mijia_account_scope(scope.as_deref()).await;
+    match scope.as_deref() {
+        Some(acct) => Ok(host.mijia_grant_for_scope(Some(acct), &plugin_id)),
+        None => Ok(mijia_bridge::MijiaPluginGrant::default()),
+    }
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub(crate) fn plugin_v3_set_mijia_grant(
+pub(crate) async fn plugin_v3_set_mijia_grant(
     window: tauri::Window,
     host: tauri::State<'_, Arc<PluginV3Host>>,
+    state: tauri::State<'_, crate::state::AppState>,
     plugin_id: String,
     grant: mijia_bridge::MijiaPluginGrant,
 ) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
     ensure_main_window(&window)?;
-    host.set_mijia_grant(&plugin_id, grant)
+    let scope = state.account_scope().await.map_err(|_| {
+        crate::error::AppError::new(
+            "permissionDenied",
+            "请先登录米家账号后再配置该插件的米家联动授权。",
+            false,
+        )
+    })?;
+    host.sync_mijia_account_scope(Some(&scope)).await;
+    host.set_mijia_grant_for_scope(Some(&scope), &plugin_id, grant)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_mcp_high_risk_targets(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+) -> crate::error::Result<Vec<McpHighRiskDeviceTargets>> {
+    ensure_main_window(&window)?;
+    Ok(host.mcp_high_risk_targets(&plugin_id))
 }
 
 #[cfg(feature = "desktop")]
@@ -1944,5 +2048,145 @@ mod golden_fixtures {
         }
         assert!(batch.ops.iter().any(|op| matches!(op, CardOp::Upsert { card } if card.card_id == "@plugin:plugin.b:dev2")));
         assert!(buf.drain().is_none());
+    }
+
+    #[tokio::test]
+    async fn mijia_grant_persists_across_reload_and_restart_and_isolates_accounts() {
+        use super::{
+            backend::{MockFixtureData, MockPluginBackend},
+            manifest::{HostPlatform, PackageKind, TargetPlatform},
+            mijia_bridge::MijiaPluginGrant,
+            PluginV3Host,
+        };
+        use serde_json::json;
+        use std::{fs, sync::Arc};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("plugins-v3");
+        let plugin_dir = tmp.path().join("mijia-grant-plugin");
+        fs::create_dir_all(plugin_dir.join("dist")).unwrap();
+        fs::write(
+            plugin_dir.join("plugin.json"),
+            serde_json::to_string_pretty(&json!({
+                "apiVersion": 3,
+                "id": "demo.mijia.persist",
+                "name": "Mijia Persist Demo",
+                "version": "1.0.0",
+                "minHost": "0.1.10",
+                "platforms": ["windows"],
+                "runtime": { "kind": "js", "entry": "dist/index.mjs" },
+                "permissions": { "mijia": { "read": true, "write": true, "scenes": true } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            plugin_dir.join("dist/index.mjs"),
+            r#"
+            let ctxRef = null;
+            export default {
+              setup(ctx) {
+                ctxRef = ctx;
+                ctx.devices.register({
+                  deviceId: 'bridge',
+                  name: 'Bridge',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    status: { label: '状态', valueType: 'string', readable: true, writable: false }
+                  },
+                  actions: {
+                    ping: {
+                      label: '测试写入',
+                      description: '写入米家属性',
+                      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                      riskTier: 'L1',
+                      idempotent: true
+                    }
+                  },
+                  card: { subtitle: [{ prop: 'status' }] }
+                });
+                ctx.devices.publishState('bridge', { connection: 'connected', properties: { status: 'ready' } });
+              },
+              async onCardAction({ action }) {
+                if (action === 'ping') {
+                  await ctxRef.mijia.setProperty('home-A', 'did-1', 2, 1, true);
+                  ctxRef.devices.publishState('bridge', { properties: { status: 'ok' } });
+                }
+              }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let platform =
+            HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+
+        // Session 1: grant under acct-A, reload plugin, verify grant survives reload_plugin()!
+        let backend1 = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let host1 = Arc::new(PluginV3Host::new(platform.clone(), data_dir.clone(), backend1).unwrap());
+        host1.sync_mijia_account_scope(Some("acct-A")).await;
+        host1.link_directory(plugin_dir.clone()).await.unwrap();
+        host1
+            .set_mijia_grant_for_scope(
+                Some("acct-A"),
+                "demo.mijia.persist",
+                MijiaPluginGrant {
+                    allowed_homes: vec!["home-A".into()],
+                    allow_read: true,
+                    allow_write: true,
+                    allow_scenes: true,
+                },
+            )
+            .unwrap();
+
+        host1.reload_plugin("demo.mijia.persist").await.unwrap();
+        assert!(host1
+            .mijia_grant_for_scope(Some("acct-A"), "demo.mijia.persist")
+            .allow_write);
+        host1
+            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            host1
+                .card_snapshot("@plugin:demo.mijia.persist:bridge")
+                .unwrap()
+                .subtitle,
+            "ok"
+        );
+        host1.shutdown().await;
+
+        // Session 2: cold restart (`PluginV3Host::new` + `start_plugin`) -> grant under acct-A STILL works!
+        let backend2 = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let host2 = Arc::new(PluginV3Host::new(platform, data_dir, backend2).unwrap());
+        host2.sync_mijia_account_scope(Some("acct-A")).await;
+        host2.start_plugin("demo.mijia.persist").await.unwrap();
+        host2
+            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            host2
+                .card_snapshot("@plugin:demo.mijia.persist:bridge")
+                .unwrap()
+                .subtitle,
+            "ok"
+        );
+
+        // Switch to acct-B -> acct-A's grant MUST NOT leak to acct-B!
+        host2.sync_mijia_account_scope(Some("acct-B")).await;
+        assert!(!host2
+            .mijia_grant_for_scope(Some("acct-B"), "demo.mijia.persist")
+            .allow_write);
+        let denied = host2
+            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            denied.message.contains("未") || denied.message.contains("PERMISSION_DENIED"),
+            "switching to acct-B must isolate acct-A grant, got: {denied:?}"
+        );
+        host2.shutdown().await;
     }
 }

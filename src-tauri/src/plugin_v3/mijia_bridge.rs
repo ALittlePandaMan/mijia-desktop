@@ -192,10 +192,12 @@ pub(crate) fn check_backoff_non_manual(gate: &cloud_backoff::Gate) -> Result<(),
     }
 }
 
-/// Per-plugin grant table + sliding-window quota coordinator shared by Mock & Native backends.
+/// Per-plugin grant table (strictly isolated by `account_scope`) + sliding-window quota coordinator
+/// shared by Mock & Native backends.
 #[derive(Default)]
 pub struct MijiaBridgeGuard {
-    grants: Mutex<BTreeMap<String, MijiaPluginGrant>>,
+    /// Keyed by `account_scope` (`""` for unscoped offline mock mode; real Xiaomi account scope when signed in).
+    grants_by_scope: Mutex<BTreeMap<String, BTreeMap<String, MijiaPluginGrant>>>,
     quotas: Mutex<QuotaState>,
     active_account_scope: Mutex<Option<String>>,
     /// Tracks forked `AppState` home contexts bound to `account_scope` (invalidated on logout/switch).
@@ -204,24 +206,27 @@ pub struct MijiaBridgeGuard {
 }
 
 impl MijiaBridgeGuard {
+    pub fn load_scoped_grants(
+        &self,
+        grants: BTreeMap<String, BTreeMap<String, MijiaPluginGrant>>,
+    ) {
+        *self.grants_by_scope.lock().unwrap() = grants;
+    }
+
     pub fn load_grants(&self, grants: BTreeMap<String, MijiaPluginGrant>) {
-        *self.grants.lock().unwrap() = grants;
+        let mut by_scope = self.grants_by_scope.lock().unwrap();
+        by_scope.insert(String::new(), grants);
     }
 
-    pub fn all_grants(&self) -> BTreeMap<String, MijiaPluginGrant> {
-        self.grants.lock().unwrap().clone()
+    pub fn all_scoped_grants(&self) -> BTreeMap<String, BTreeMap<String, MijiaPluginGrant>> {
+        self.grants_by_scope.lock().unwrap().clone()
     }
 
-    pub fn grant_for(&self, plugin_id: &str) -> MijiaPluginGrant {
-        self.grants
-            .lock()
-            .unwrap()
-            .get(plugin_id)
-            .cloned()
-            .unwrap_or_default()
+    pub fn active_scope(&self) -> Option<String> {
+        self.active_account_scope.lock().unwrap().clone()
     }
 
-    pub fn set_grant(&self, plugin_id: &str, mut grant: MijiaPluginGrant) {
+    fn normalize_grant(mut grant: MijiaPluginGrant) -> MijiaPluginGrant {
         let dedup: BTreeSet<String> = grant
             .allowed_homes
             .into_iter()
@@ -229,11 +234,53 @@ impl MijiaBridgeGuard {
             .filter(|h| !h.is_empty() && h.len() <= 256)
             .collect();
         grant.allowed_homes = dedup.into_iter().collect();
-        self.grants.lock().unwrap().insert(plugin_id.to_owned(), grant);
+        grant
+    }
+
+    pub fn grant_for_scope(&self, scope: Option<&str>, plugin_id: &str) -> MijiaPluginGrant {
+        let key = scope.unwrap_or("");
+        self.grants_by_scope
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|m| m.get(plugin_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn grant_for(&self, plugin_id: &str) -> MijiaPluginGrant {
+        let scope = self.active_account_scope.lock().unwrap().clone();
+        self.grant_for_scope(scope.as_deref(), plugin_id)
+    }
+
+    pub fn set_grant_for_scope(
+        &self,
+        scope: Option<&str>,
+        plugin_id: &str,
+        grant: MijiaPluginGrant,
+    ) -> MijiaPluginGrant {
+        let normalized = Self::normalize_grant(grant);
+        let key = scope.unwrap_or("").to_owned();
+        self.grants_by_scope
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_default()
+            .insert(plugin_id.to_owned(), normalized.clone());
+        normalized
+    }
+
+    pub fn set_grant(&self, plugin_id: &str, grant: MijiaPluginGrant) {
+        let scope = self.active_account_scope.lock().unwrap().clone();
+        let _ = self.set_grant_for_scope(scope.as_deref(), plugin_id, grant);
     }
 
     pub fn remove_plugin(&self, plugin_id: &str) {
-        self.grants.lock().unwrap().remove(plugin_id);
+        let mut by_scope = self.grants_by_scope.lock().unwrap();
+        for map in by_scope.values_mut() {
+            map.remove(plugin_id);
+        }
+        by_scope.retain(|_, map| !map.is_empty());
     }
 
     /// Detects account changes/logout and immediately revokes all cached forked home handles.
@@ -254,15 +301,45 @@ impl MijiaBridgeGuard {
         }
     }
 
-    pub fn authorize_read(&self, plugin_id: &str, home_id: &str) -> Result<(), BackendError> {
-        let grant = self.grant_for(plugin_id);
+    pub fn authorize_read_for_scope(
+        &self,
+        scope: Option<&str>,
+        plugin_id: &str,
+        home_id: &str,
+    ) -> Result<(), BackendError> {
+        let grant = self.grant_for_scope(scope, plugin_id);
         if !grant.allow_read || !grant.home_allowed(home_id) {
             return Err(BackendError::new(
                 "PERMISSION_DENIED",
-                "该插件未被用户在设置中授权读取此家庭的米家设备。",
+                "该插件未被当前登录账号在设置中授权读取此家庭的米家设备。",
             ));
         }
         self.quotas.lock().unwrap().check_and_record_read(plugin_id)
+    }
+
+    pub fn authorize_read(&self, plugin_id: &str, home_id: &str) -> Result<(), BackendError> {
+        let scope = self.active_account_scope.lock().unwrap().clone();
+        self.authorize_read_for_scope(scope.as_deref(), plugin_id, home_id)
+    }
+
+    pub fn authorize_write_for_scope(
+        &self,
+        scope: Option<&str>,
+        plugin_id: &str,
+        home_id: &str,
+        target_node: &str,
+        causal: Option<CausalContext>,
+    ) -> Result<CausalContext, BackendError> {
+        let grant = self.grant_for_scope(scope, plugin_id);
+        if !grant.allow_write || !grant.home_allowed(home_id) {
+            return Err(BackendError::new(
+                "PERMISSION_DENIED",
+                "该插件未被当前登录账号在设置中授权写入此家庭的米家设备。",
+            ));
+        }
+        let next_causal = advance_mijia_causal(plugin_id, target_node, causal)?;
+        self.quotas.lock().unwrap().check_and_record_write(plugin_id)?;
+        Ok(next_causal)
     }
 
     pub fn authorize_write(
@@ -272,14 +349,27 @@ impl MijiaBridgeGuard {
         target_node: &str,
         causal: Option<CausalContext>,
     ) -> Result<CausalContext, BackendError> {
-        let grant = self.grant_for(plugin_id);
-        if !grant.allow_write || !grant.home_allowed(home_id) {
+        let scope = self.active_account_scope.lock().unwrap().clone();
+        self.authorize_write_for_scope(scope.as_deref(), plugin_id, home_id, target_node, causal)
+    }
+
+    pub fn authorize_scene_for_scope(
+        &self,
+        scope: Option<&str>,
+        plugin_id: &str,
+        home_id: &str,
+        scene_id: &str,
+        causal: Option<CausalContext>,
+    ) -> Result<CausalContext, BackendError> {
+        let grant = self.grant_for_scope(scope, plugin_id);
+        if !grant.allow_scenes || !grant.home_allowed(home_id) {
             return Err(BackendError::new(
                 "PERMISSION_DENIED",
-                "该插件未被用户在设置中授权写入此家庭的米家设备。",
+                "该插件未被当前登录账号在设置中授权执行此家庭的米家场景。",
             ));
         }
-        let next_causal = advance_mijia_causal(plugin_id, target_node, causal)?;
+        let next_causal =
+            advance_mijia_causal(plugin_id, &format!("mijia:scene:{home_id}:{scene_id}"), causal)?;
         self.quotas.lock().unwrap().check_and_record_write(plugin_id)?;
         Ok(next_causal)
     }
@@ -291,17 +381,8 @@ impl MijiaBridgeGuard {
         scene_id: &str,
         causal: Option<CausalContext>,
     ) -> Result<CausalContext, BackendError> {
-        let grant = self.grant_for(plugin_id);
-        if !grant.allow_scenes || !grant.home_allowed(home_id) {
-            return Err(BackendError::new(
-                "PERMISSION_DENIED",
-                "该插件未被用户在设置中授权执行此家庭的米家场景。",
-            ));
-        }
-        let next_causal =
-            advance_mijia_causal(plugin_id, &format!("mijia:scene:{home_id}:{scene_id}"), causal)?;
-        self.quotas.lock().unwrap().check_and_record_write(plugin_id)?;
-        Ok(next_causal)
+        let scope = self.active_account_scope.lock().unwrap().clone();
+        self.authorize_scene_for_scope(scope.as_deref(), plugin_id, home_id, scene_id, causal)
     }
 
     #[cfg(feature = "desktop")]
@@ -366,7 +447,12 @@ impl MijiaBridgeGuard {
                 format!("单次读取属性数量必须在 1–{MIJIA_MAX_READ_BATCH} 之间。"),
             ));
         }
-        self.authorize_read(plugin_id, home_id)?;
+        let scope = state
+            .account_scope()
+            .await
+            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        self.sync_account_scope(Some(&scope)).await;
+        self.authorize_read_for_scope(Some(&scope), plugin_id, home_id)?;
 
         // Fast-fail BEFORE touching the network if Cloud.backoff is cooling down (`manual = false`)!
         let cloud = state
@@ -428,7 +514,13 @@ impl MijiaBridgeGuard {
         causal: Option<CausalContext>,
     ) -> Result<MijiaWriteOutcome, BackendError> {
         let target_node = format!("mijia:prop:{home_id}:{did}:{siid}.{piid}");
-        let next_causal = self.authorize_write(plugin_id, home_id, &target_node, causal)?;
+        let scope = state
+            .account_scope()
+            .await
+            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        self.sync_account_scope(Some(&scope)).await;
+        let next_causal =
+            self.authorize_write_for_scope(Some(&scope), plugin_id, home_id, &target_node, causal)?;
 
         let cloud = state
             .cloud()
@@ -485,7 +577,13 @@ impl MijiaBridgeGuard {
         scene_id: &str,
         causal: Option<CausalContext>,
     ) -> Result<MijiaWriteOutcome, BackendError> {
-        let next_causal = self.authorize_scene(plugin_id, home_id, scene_id, causal)?;
+        let scope = state
+            .account_scope()
+            .await
+            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        self.sync_account_scope(Some(&scope)).await;
+        let next_causal =
+            self.authorize_scene_for_scope(Some(&scope), plugin_id, home_id, scene_id, causal)?;
 
         let cloud = state
             .cloud()

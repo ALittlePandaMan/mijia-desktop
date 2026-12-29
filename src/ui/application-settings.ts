@@ -1,10 +1,16 @@
 import {checkbox,statusBadge} from '../ui-kit/controls/form';
+import {mountModal} from '../ui-kit/overlays/modal';
 import {dropdownSelect} from './dropdown';
 import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
 import type {ApplicationSettingsView,AppUpdateStatus,DesktopOptions} from '../application-settings';
 import {mcpHomeSelected,mcpPluginAllowed,selectMcpHome,setMcpPluginAllowed} from '../application-settings';
-import {pluginV3,type PluginV3Summary} from '../plugin-v3';
+import {
+ pluginV3,
+ type PluginV3IssuedMcpConfirmToken,
+ type PluginV3McpHighRiskDeviceTargets,
+ type PluginV3Summary,
+} from '../plugin-v3';
 import {SHARED_DEVICES_HOME_ID,type Home} from '../types';
 import type {SettingsPanelState} from './settings-page';
 import {button,element} from './dom';
@@ -12,6 +18,7 @@ import {icon} from '../icons';
 import {settingsContentIcon,settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import appIconUrl from '../assets/brand/app-icon-blue.svg?url';
 import './settings-mcp.css';
+import './plugins-settings.css';
 import {showToast} from './toast';
 import {updateCheckMessage} from '../update-feedback';
 import {AssistantAuthorizationController} from '../assistant-authorization';
@@ -19,6 +26,171 @@ import {assistantAuthorization} from './assistant-authorization';
 
 const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const STAR_DISMISSAL_KEY = 'mijia.about.star-dismissed.';
+
+export interface McpConfirmTokenModalOptions {
+ listTargets?: (pluginId: string) => Promise<PluginV3McpHighRiskDeviceTargets[]>;
+ issueToken?: (cardId: string, target: string) => Promise<PluginV3IssuedMcpConfirmToken>;
+ copyText?: (text: string) => Promise<void>;
+}
+
+/**
+ * Explicit high-risk secondary confirmation dialog for issuing a 5-minute single-use
+ * MCP `confirmToken` bound to a specific L2/L3 plugin device cardId and writable target.
+ */
+export function openMcpConfirmTokenModal(
+ pluginId: string,
+ pluginName: string,
+ options: McpConfirmTokenModalOptions = {}
+): void {
+ const listTargets = options.listTargets ?? ((id: string) => pluginV3.mcpHighRiskTargets(id));
+ const issueToken =
+  options.issueToken ?? ((cardId: string, target: string) => pluginV3.issueMcpConfirmToken(cardId, target));
+ const copyText = options.copyText ?? ((text: string) => navigator.clipboard.writeText(text));
+
+ let close = () => {};
+ const dismiss = button('', 'settings-action plugin-icon-action', () => close());
+ dismiss.setAttribute('aria-label', '关闭');
+ dismiss.dataset.focusKey = 'mcp-confirm-close';
+ dismiss.append(icon('close'));
+
+ const cancel = button('取消', 'settings-action', () => close());
+ cancel.dataset.focusKey = 'mcp-confirm-cancel';
+
+ const issueBtn = button('确认并签发令牌', 'settings-action settings-update-primary ui-panel-primary plugin-danger-action', () => {
+  void doIssue();
+ });
+ issueBtn.dataset.focusKey = 'mcp-confirm-issue';
+ issueBtn.disabled = true;
+
+ const title = element('h2', 'plugin-dialog-title', `签发 MCP 高危硬件确认令牌 · ${pluginName}`);
+ title.id = `mcp-confirm-title-${pluginId}`;
+
+ const warning = element(
+  'div',
+  'plugin-install-warning',
+  element(
+   'span',
+   '',
+   '该令牌仅授权单次 L2/L3 底层硬件写入并绑定所选设备与目标参数，有效期 5 分钟，使用后立即失效。'
+  )
+ );
+
+ const body = element('div', 'plugin-dialog-body', warning);
+ const selectionHost = element('div', 'mcp-confirm-targets', element('p', 'plugin-dialog-secondary', '正在读取该插件已注册的 L2/L3 硬件目标…'));
+ const resultBox = element('div', 'plugin-dialog-secondary plugin-sha-box');
+ resultBox.hidden = true;
+ const errorText = element('p', 'settings-caption');
+ errorText.hidden = true;
+ body.append(selectionHost, resultBox, errorText);
+
+ const dialog = element(
+  'dialog',
+  'plugin-dialog mcp-confirm-dialog',
+  element('header', 'plugin-dialog-header', title, dismiss),
+  body,
+  element('footer', 'plugin-dialog-footer', cancel, issueBtn)
+ );
+ dialog.setAttribute('aria-labelledby', title.id);
+ dialog.dataset.mcpConfirmDialog = pluginId;
+ document.body.append(dialog);
+ close = () => {
+  dialog.remove();
+ };
+ mountModal({ dialog, close, dismissible: () => true, initial: () => cancel });
+
+ interface FlatTarget {
+  key: string;
+  cardId: string;
+  target: string;
+  label: string;
+ }
+ let flatTargets: FlatTarget[] = [];
+ let selectedKey = '';
+ let issuing = false;
+
+ const syncIssueButton = () => {
+  issueBtn.disabled = issuing || !selectedKey;
+ };
+
+ async function doIssue(): Promise<void> {
+  const chosen = flatTargets.find((t) => t.key === selectedKey);
+  if (!chosen || issuing) return;
+  issuing = true;
+  errorText.hidden = true;
+  syncIssueButton();
+  try {
+   const issued = await issueToken(chosen.cardId, chosen.target);
+   const mins = Math.max(1, Math.round(issued.expiresInMs / 60000));
+   const codeEl = element('code', 'plugin-sha-code', issued.token);
+   codeEl.dataset.mcpIssuedToken = issued.token;
+   const copyBtn = button('复制令牌', 'settings-action', () => {
+    void copyText(issued.token)
+     .then(() => showToast(document.body, '已复制一次性确认令牌', true))
+     .catch(() => showToast(document.body, '复制令牌失败，请手动复制', false));
+   });
+   copyBtn.dataset.focusKey = 'mcp-confirm-copy';
+   resultBox.hidden = false;
+   resultBox.replaceChildren(
+    element('strong', '', `一次性 confirmToken（有效期 ${mins} 分钟，绑定 ${chosen.label}）：`),
+    codeEl,
+    element('div', 'mcp-confirm-result-actions', copyBtn)
+   );
+  } catch (err) {
+   errorText.textContent =
+    err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : '签发确认令牌失败，请重试。';
+   errorText.hidden = false;
+  } finally {
+   issuing = false;
+   syncIssueButton();
+  }
+ }
+
+ void listTargets(pluginId)
+  .then((devices) => {
+   flatTargets = [];
+   for (const dev of devices) {
+    for (const item of dev.targets) {
+     const opLabel = item.operation === 'setProperty' ? '属性' : '动作';
+     flatTargets.push({
+      key: `${dev.cardId}|${item.target}`,
+      cardId: dev.cardId,
+      target: item.target,
+      label: `${dev.name} · ${item.label}（${opLabel}: ${item.target} · ${item.riskTier}）`,
+     });
+    }
+   }
+   if (!flatTargets.length) {
+    selectionHost.replaceChildren(
+     element('p', 'plugin-dialog-secondary', '该插件当前未注册任何运行中的 L2/L3 可写硬件目标，请先启用并连接设备。')
+    );
+    selectedKey = '';
+    syncIssueButton();
+    return;
+   }
+   selectedKey = flatTargets[0].key;
+   const select = dropdownSelect({
+    label: '选择授权的硬件设备与目标',
+    className: 'settings-select plugin-release-select',
+    options: flatTargets.map((t) => ({ value: t.key, label: t.label })),
+    value: selectedKey,
+    change: (next) => {
+     selectedKey = next;
+     resultBox.hidden = true;
+     syncIssueButton();
+    },
+   });
+   select.dataset.focusKey = 'mcp-confirm-target-select';
+   selectionHost.replaceChildren(
+    element('label', 'plugin-install-label', element('span', '', '目标 L2/L3 设备与可写属性 / 动作：'), select)
+   );
+   syncIssueButton();
+  })
+  .catch(() => {
+   selectionHost.replaceChildren(element('p', 'settings-caption', '读取插件硬件目标列表失败。'));
+   selectedKey = '';
+   syncIssueButton();
+  });
+}
 
 export class ApplicationSettingsController{
  data?:ApplicationSettingsView;private plugins:PluginV3Summary[]=[];private queue=Promise.resolve();private version=0;private pending=0;private error='';
@@ -265,10 +437,19 @@ export class ApplicationSettingsController{
     l1Row.querySelector<HTMLButtonElement>('button')!.disabled=settings.mcp.exposePlugins!==true;
     pluginAccess.append(l1Row);
     if(hasHighRisk){
-     const hwRow=this.toggle(`mcp-plugin-hw-${plugin.id}`,`${name} · L2/L3 硬件写入`,mcpPluginAllowed(settings.mcp.pluginHwAllowed,plugin.id),
-      value=>this.save(d=>{d.settings.mcp.pluginHwAllowed=setMcpPluginAllowed(d.settings.mcp.pluginHwAllowed,plugin.id,value);}),
-      '高危选项：开启后仍须配合 5 分钟有效二次确认令牌（confirmToken）才允许硬件写入');
-     hwRow.querySelector<HTMLButtonElement>('button')!.disabled=settings.mcp.exposePlugins!==true;
+     const hwEnabled=mcpPluginAllowed(settings.mcp.pluginHwAllowed,plugin.id);
+     const hwControl=settingsSwitch(`${name} · L2/L3 硬件写入`,hwEnabled,
+      value=>this.save(d=>{d.settings.mcp.pluginHwAllowed=setMcpPluginAllowed(d.settings.mcp.pluginHwAllowed,plugin.id,value);}));
+     hwControl.dataset.focusKey=`mcp-plugin-hw-${plugin.id}`;
+     hwControl.disabled=settings.mcp.exposePlugins!==true;
+     const hwActions=element('div','mcp-plugin-hw-actions');
+     if(settings.mcp.exposePlugins===true&&hwEnabled){
+      const issueTokenBtn=button('签发确认令牌','settings-action',()=>{openMcpConfirmTokenModal(plugin.id,name);});
+      issueTokenBtn.dataset.focusKey=`mcp-plugin-hw-token-${plugin.id}`;
+      hwActions.append(issueTokenBtn);
+     }
+     hwActions.append(hwControl);
+     const hwRow=this.row(`${name} · L2/L3 硬件写入`,hwActions,'高危选项：开启后仍须配合 5 分钟有效二次确认令牌（confirmToken）才允许硬件写入');
      pluginAccess.append(hwRow);
     }
    }

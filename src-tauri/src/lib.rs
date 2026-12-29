@@ -1464,6 +1464,7 @@ mod desktop {
                 crate::plugin_v3::plugin_v3_set_standard_service_provider,
                 crate::plugin_v3::plugin_v3_get_mijia_grant,
                 crate::plugin_v3::plugin_v3_set_mijia_grant,
+                crate::plugin_v3::plugin_v3_mcp_high_risk_targets,
                 crate::plugin_v3::plugin_v3_issue_mcp_confirm_token,
                 crate::plugin_v3::plugin_v3_store_index,
                 crate::plugin_v3::plugin_v3_store_preview_url,
