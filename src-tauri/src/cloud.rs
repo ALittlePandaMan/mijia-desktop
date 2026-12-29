@@ -54,6 +54,38 @@ async fn bounded_bytes(mut response: reqwest::Response, limit: usize) -> Result<
     }
     Ok(bytes)
 }
+fn format_timezone_cookie(offset_secs: i32, std_offset_secs: i32) -> String {
+    let sign = if offset_secs >= 0 { "%2B" } else { "-" };
+    let abs = offset_secs.unsigned_abs();
+    let hours = abs / 3600;
+    let minutes = (abs % 3600) / 60;
+    let dst_secs = offset_secs.saturating_sub(std_offset_secs).max(0);
+    let is_daylight = u8::from(dst_secs > 0);
+    let dst_offset_ms = i64::from(dst_secs) * 1000;
+    format!(
+        "timezone=GMT{sign}{hours:02}%3A{minutes:02}; is_daylight={is_daylight}; dst_offset={dst_offset_ms}"
+    )
+}
+
+fn local_timezone_cookie() -> String {
+    use chrono::{Datelike, Local, NaiveDate, TimeZone};
+    let now = Local::now();
+    let offset_secs = now.offset().local_minus_utc();
+    let year = now.year();
+    let sample = |month| {
+        NaiveDate::from_ymd_opt(year, month, 1)
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+            .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+            .map(|dt| dt.offset().local_minus_utc())
+    };
+    let std_offset_secs = match (sample(1), sample(7)) {
+        (Some(jan), Some(jul)) => jan.min(jul),
+        (Some(v), None) | (None, Some(v)) => v,
+        (None, None) => offset_secs,
+    };
+    format_timezone_cookie(offset_secs, std_offset_secs)
+}
+
 enum DeviceRpc {
     Read,
     Write,
@@ -197,8 +229,9 @@ impl Cloud {
     // Only call this for the first-party API, never for arbitrary media URLs.
     fn authenticated_request(&self, request: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
         let c = &self.credentials;
+        let tz = local_timezone_cookie();
         let mut cookie = format!(
-            "userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}; locale=zh_CN; timezone=GMT%2B08%3A00; is_daylight=0; dst_offset=0; channel=MI_APP_STORE; deviceId={}",
+            "userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}; locale=zh_CN; {tz}; channel=MI_APP_STORE; deviceId={}",
             c.user_id, c.c_user_id, c.service_token, c.service_token, c.device_id
         );
         if c.service_id == "mijia" {
@@ -211,6 +244,27 @@ impl Cloud {
         Ok(request
             .header(reqwest::header::USER_AGENT, client_identity::user_agent(&c.device_id))
             .header(reqwest::header::COOKIE, header))
+    }
+
+    fn continuous_rc4(&self) -> bool {
+        self.credentials.service_id == "mijia"
+    }
+
+    fn camera_cloud_file_fields(
+        &self,
+        path: &str,
+        data: &Value,
+        nonce: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let (fields, _) = crypto::encrypt_request_method_profile(
+            "GET",
+            path,
+            &data.to_string(),
+            &self.credentials.security,
+            nonce,
+            self.continuous_rc4(),
+        )?;
+        Ok(fields)
     }
 
     pub fn new(credentials: Credentials) -> Result<Self> {
@@ -386,14 +440,7 @@ impl Cloud {
             )
         };
         let nonce = crypto::random_nonce();
-        let (fields, _) = crypto::encrypt_request_method_profile(
-            "GET",
-            path,
-            &data.to_string(),
-            &self.credentials.security,
-            &nonce,
-            true,
-        )?;
+        let fields = self.camera_cloud_file_fields(path, &data, &nonce)?;
         let cookie = format!(
             "userId={}; cUserId={}; serviceToken={}; yetAnotherServiceToken={}",
             self.credentials.user_id,
@@ -569,7 +616,7 @@ impl Cloud {
             serialized.as_deref(),
             &self.credentials.security,
             &nonce,
-            self.credentials.service_id == "mijia",
+            self.continuous_rc4(),
         )?;
         let request = self.http()?.request(
             method.clone(),
@@ -1068,11 +1115,17 @@ impl Cloud {
         let mut seen_cursors = HashSet::new();
         let mut cursor = String::new();
         for _ in 0..100 {
-            let mut data = json!({"home_owner":home.owner_id.parse::<u64>().map_err(|_| AppError::protocol())?, "home_id":home.id.parse::<u64>().map_err(|_| AppError::protocol())?, "limit":300, "get_split_device":true,"support_smart_home":true});
+            let mut data = json!({
+                "home_owner": home.owner_id.parse::<u64>().map_err(|_| AppError::protocol())?,
+                "home_id": home.id.parse::<u64>().map_err(|_| AppError::protocol())?,
+                "limit": 300,
+                "get_split_device": true,
+                "get_third_device": true,
+                "support_smart_home": true
+            });
             if self.credentials.service_id == "mijia" {
                 data["limit"] = json!(200);
                 data["get_cariot_device"] = json!(true);
-                data["get_third_device"] = json!(true);
             }
             if !cursor.is_empty() {
                 data["start_did"] = json!(cursor);
@@ -2808,7 +2861,115 @@ mod tests {
         let mut children = devices[1..3].to_vec();
         assign_control_groups(&mut children);
         assert_eq!(children[0].control_group, children[1].control_group);
-        assert!(children[0].control_group_name.is_none());
+        assert_eq!(children[0].control_group_name.as_deref(), None);
         assert_eq!(children[0].control_group.as_deref(), Some(group.as_str()));
+    }
+
+    #[test]
+    fn camera_cloud_file_follows_service_id_rc4_profile() {
+        let data = json!({"did":"12345","fileId":"clip-1","isAlarm":true});
+        let nonce = "AAECAwQFBgcBAgME";
+        let security = "AAECAwQFBgcICQoLDA0ODw==";
+        let mijia_cloud = Cloud::new(Credentials {
+            user_id: "1".into(),
+            security: security.into(),
+            service_token: "mock-only".into(),
+            region: "cn".into(),
+            device_id: "fixture-instance".into(),
+            service_id: "mijia".into(),
+            c_user_id: "fixture".into(),
+        })
+        .unwrap();
+        let overseas_cloud = Cloud::new(Credentials {
+            user_id: "1".into(),
+            security: security.into(),
+            service_token: "mock-only".into(),
+            region: "de".into(),
+            device_id: "fixture-instance".into(),
+            service_id: "xiaomiio".into(),
+            c_user_id: "fixture".into(),
+        })
+        .unwrap();
+        let mijia_fields = mijia_cloud
+            .camera_cloud_file_fields("/common/app/m3u8", &data, nonce)
+            .unwrap();
+        let (expected_mijia, _) = crypto::encrypt_request_method_profile(
+            "GET",
+            "/common/app/m3u8",
+            &data.to_string(),
+            security,
+            nonce,
+            true,
+        )
+        .unwrap();
+        assert_eq!(mijia_fields, expected_mijia);
+
+        let overseas_fields = overseas_cloud
+            .camera_cloud_file_fields("/common/app/m3u8", &data, nonce)
+            .unwrap();
+        let (expected_overseas, _) = crypto::encrypt_request_method_profile(
+            "GET",
+            "/common/app/m3u8",
+            &data.to_string(),
+            security,
+            nonce,
+            false,
+        )
+        .unwrap();
+        assert_eq!(overseas_fields, expected_overseas);
+        assert_ne!(mijia_fields["rc4_hash__"], overseas_fields["rc4_hash__"]);
+    }
+
+    #[test]
+    fn timezone_cookie_formats_positive_negative_half_hour_and_dst_offsets() {
+        assert_eq!(
+            format_timezone_cookie(8 * 3600, 8 * 3600),
+            "timezone=GMT%2B08%3A00; is_daylight=0; dst_offset=0"
+        );
+        assert_eq!(
+            format_timezone_cookie(-5 * 3600, -5 * 3600),
+            "timezone=GMT-05%3A00; is_daylight=0; dst_offset=0"
+        );
+        assert_eq!(
+            format_timezone_cookie(-4 * 3600, -5 * 3600),
+            "timezone=GMT-04%3A00; is_daylight=1; dst_offset=3600000"
+        );
+        assert_eq!(
+            format_timezone_cookie(5 * 3600 + 30 * 60, 5 * 3600 + 30 * 60),
+            "timezone=GMT%2B05%3A30; is_daylight=0; dst_offset=0"
+        );
+        assert_eq!(
+            format_timezone_cookie(0, 0),
+            "timezone=GMT%2B00%3A00; is_daylight=0; dst_offset=0"
+        );
+    }
+
+    #[tokio::test]
+    async fn overseas_home_device_list_requests_third_party_devices() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+        let capture = seen.clone();
+        let cloud = Cloud::new(Credentials {
+            user_id: "1".into(),
+            security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+            service_token: "mock-only".into(),
+            region: "de".into(),
+            device_id: "fixture".into(),
+            service_id: "xiaomiio".into(),
+            c_user_id: "fixture".into(),
+        })
+        .unwrap()
+        .with_test_request(move |path, request| {
+            assert_eq!(path, "/v2/home/home_device_list");
+            *capture.lock().unwrap() = request;
+            Ok(json!({"device_info":[],"has_more":false}))
+        });
+        let home = parse_homes(&json!({"homelist":[{"id":10,"uid":1,"dids":[],"roomlist":[]}]}), "1")
+            .unwrap()
+            .remove(0);
+        assert!(cloud.real_device_inventory(&home).await.unwrap().devices.is_empty());
+        let body = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(body["get_third_device"], json!(true));
+        assert_eq!(body["get_split_device"], json!(true));
+        assert_eq!(body["limit"], json!(300));
     }
 }

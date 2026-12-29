@@ -277,6 +277,9 @@ impl Mqtt {
         self.socket.is_some() && self.pending.is_empty()
     }
     pub async fn login(&mut self, io: Wire, c: &Credentials) -> Result<()> {
+        if c.c_user_id.is_empty() || c.service_token.is_empty() {
+            return Err(Fault::Denied);
+        }
         let mut socket = Socket {
             io,
             buf: BytesMut::new(),
@@ -526,4 +529,21 @@ async fn cancelled_ping_discards_the_partial_frame() {
     assert!(!mqtt.ready());
     assert!(mqtt.command(Packet::Disconnect).await.is_err());
     assert!(peer.read_u8().await.is_err());
+}
+
+#[tokio::test]
+async fn empty_c_user_id_is_rejected_gracefully_before_connecting() {
+    let mut mqtt = Mqtt::default();
+    let creds = Credentials {
+        user_id: "1".into(),
+        security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+        service_token: "mock-token".into(),
+        region: "de".into(),
+        device_id: "dev".into(),
+        service_id: "xiaomiio".into(),
+        c_user_id: String::new(),
+    };
+    assert_eq!(mqtt.open(&creds).await, Err(Fault::Denied));
+    let (io, _peer) = tokio::io::duplex(64);
+    assert_eq!(mqtt.login(Box::new(io), &creds).await, Err(Fault::Denied));
 }

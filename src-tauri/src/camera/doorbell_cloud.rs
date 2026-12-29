@@ -183,7 +183,7 @@ pub(crate) async fn read_records(cloud: &Cloud, device: &Device, date: &str) -> 
     let seed = hmac::sign(&account_key, cloud.credentials.user_id.as_bytes());
     let key = hmac::Key::new(hmac::HMAC_SHA256, seed.as_ref());
     let start_ms = start * 1000;
-    let mut cursor = end * 1000 - u64::from(end == start + 86400);
+    let mut cursor = end * 1000 - u64::from(end > start && (end < now || end == start + 86400));
     let mut records = Vec::new();
     let mut complete = false;
     for _ in 0..MAX_PAGES {

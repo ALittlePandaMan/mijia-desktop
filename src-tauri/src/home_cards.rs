@@ -162,8 +162,8 @@ impl HomeCardRepository {
     }
     fn client(&self) -> Result<reqwest::Client> {
         self.client.get(|builder| builder
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(4))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(AppError::network))

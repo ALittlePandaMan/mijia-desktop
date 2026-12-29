@@ -168,8 +168,12 @@ function loading(label: string): HTMLElement {
 
 const regions: [string, string][] = [
   ['cn', '中国大陆'], ['de', '欧洲'], ['us', '美国'], ['ru', '俄罗斯'],
-  ['tw', '中国台湾'], ['sg', '新加坡'], ['in', '印度'], ['i2', '印度（i2）'],
+  ['tw', '中国台湾'], ['sg', '新加坡'], ['i2', '印度（i2，新服）'], ['in', '印度（in，旧服）'],
 ];
+function regionLabel(region?: string): string {
+  if (!region) return '中国大陆';
+  return regions.find(([code]) => code === region)?.[1] ?? region;
+}
 const LOGIN_REGION_KEY = 'mijia.loginRegion';
 function readRememberedRegion(): string {
   try {
@@ -2617,7 +2621,20 @@ export class App {
     content.append(...this.homeFeedback());
     if (this.homeContentLoading || (!this.snapshot&&(this.homesLoading||this.homeBusy)) || this.preferencesLoading) content.append(loading(this.homesLoading?'正在获取家庭…':this.homeContentLoading?'正在加载家庭…':this.preferencesLoading?'正在读取本地设置…':'正在获取设备…'));
     else if (!this.homes.length && !this.homeError) {
-      const empty = emptyState('暂无可访问的家庭', '请确认米家 App 中同一账号的家庭和共享权限。', 'home'); empty.append(button('重新获取', 'button button-secondary', () => { void this.loadHomes(undefined,true); }, 'refresh')); content.append(empty);
+      const currentRegion = regionLabel(this.session?.region);
+      const empty = emptyState(
+        '暂无可访问的家庭',
+        `当前为「${currentRegion}」区，请确认米家 App 中同一账号的家庭和共享权限；若未看到设备，请退出并切换正确地区。`,
+        'home',
+      );
+      const actions = element(
+        'div',
+        'empty-state-actions',
+        button('重新获取', 'button button-secondary', () => { void this.loadHomes(undefined, true); }, 'refresh'),
+        button('退出并切换地区', 'button button-secondary', () => { void this.logout(); }, 'logout'),
+      );
+      empty.append(actions);
+      content.append(empty);
     } else if (!this.snapshot && this.homeError) {
       content.append(element('div','empty-state',button('重试','button button-secondary',()=>this.retryInventory(),'refresh')));
     } else if (!this.preferences.view && this.snapshot) {
@@ -2668,7 +2685,7 @@ export class App {
     close.dataset.focusKey='account-close';
     const logout = button(this.logoutBusy ? '正在退出…' : '退出登录', 'button button-primary', () => { this.accountOpen = false; void this.logout(); }, 'logout'); logout.disabled = this.logoutBusy;
     logout.dataset.focusKey='account-logout';
-    box.append(element('div', 'account-heading', element('h2', '', '小米账号'), close), this.accountAvatar('account-avatar'), element('p','account-display-name',this.accountProfile?.displayName??'小米用户'),element('p', '', this.session?.userId ? `ID ${this.session.userId}` : '已登录'), element('p', 'field-help', `地区：${regions.find(([value]) => value === this.session?.region)?.[1] ?? this.session?.region}`), logout);
+    box.append(element('div', 'account-heading', element('h2', '', '小米账号'), close), this.accountAvatar('account-avatar'), element('p','account-display-name',this.accountProfile?.displayName??'小米用户'),element('p', '', this.session?.userId ? `ID ${this.session.userId}` : '已登录'), element('p', 'field-help', `当前地区：${regionLabel(this.session?.region)}`), logout);
     const backdrop=element('div','modal-backdrop',box);dismissOnBackdrop(backdrop,()=>{if(!this.logoutBusy){this.accountOpen=false;this.render();this.root.querySelector<HTMLButtonElement>('.home-account')?.focus({preventScroll:true});}});
     return backdrop;
   }

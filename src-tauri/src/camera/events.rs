@@ -220,20 +220,32 @@ pub(crate) async fn cache_records(
     }
 }
 pub fn range(date: &str) -> Result<(u64, u64)> {
-    use chrono::{FixedOffset, NaiveDate, TimeZone};
+    range_in_zone(date, &chrono::Local, models::epoch_secs())
+}
+
+fn range_in_zone<Tz: chrono::TimeZone>(date: &str, tz: &Tz, now: u64) -> Result<(u64, u64)> {
+    use chrono::NaiveDate;
     let day =
         NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| AppError::invalid("日期无效。"))?;
-    let start = FixedOffset::east_opt(8 * 3600)
-        .unwrap()
-        .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
-        .single()
+    let midnight = day
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| AppError::invalid("日期无效。"))?;
+    let start = tz
+        .from_local_datetime(&midnight)
+        .earliest()
         .ok_or_else(|| AppError::invalid("日期无效。"))?
         .timestamp();
-    let now = models::epoch_secs();
+    let next_start = day
+        .succ_opt()
+        .and_then(|next| next.and_hms_opt(0, 0, 0))
+        .and_then(|dt| tz.from_local_datetime(&dt).earliest())
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| start.saturating_add(86400));
     if start < 0 || start as u64 > now || now.saturating_sub(start as u64) > 31 * 86400 {
         return Err(AppError::invalid("请选择最近31天内的日期。"));
     }
-    Ok((start as u64, (start as u64 + 86400).min(now)))
+    let day_end = next_start.max(start).min(start.saturating_add(86400)) as u64;
+    Ok((start as u64, day_end.min(now)))
 }
 fn label(kind: &str) -> &'static str {
     if kind.contains("BabyCry") {
@@ -369,5 +381,40 @@ mod tests {
     fn date_is_closed_and_recent() {
         assert!(range("2020-01-01").is_err());
         assert!(range("2026-99-99").is_err());
+    }
+    #[test]
+    fn range_follows_provided_local_timezone_for_overseas_boundaries() {
+        use chrono::FixedOffset;
+        // 2026-11-06T03:00:00Z is:
+        // - 2026-11-05 22:00 in UTC-5 (New York standard time)
+        // - 2026-11-06 11:00 in UTC+8 (Beijing)
+        // - 2026-11-06 15:00 in UTC+12 (Auckland)
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-06T03:00:00Z")
+            .unwrap()
+            .timestamp() as u64;
+        let utc_minus_5 = FixedOffset::west_opt(5 * 3600).unwrap();
+        let (start, end) = range_in_zone("2026-11-05", &utc_minus_5, now).unwrap();
+        assert_eq!(
+            start,
+            chrono::DateTime::parse_from_rfc3339("2026-11-05T05:00:00Z")
+                .unwrap()
+                .timestamp() as u64
+        );
+        assert_eq!(end, now);
+        assert!(range_in_zone("2026-11-06", &utc_minus_5, now).is_err());
+
+        // 2026-11-05T13:30:00Z is already 2026-11-06 01:30 in UTC+12, while UTC+8 is still 2026-11-05.
+        let early = chrono::DateTime::parse_from_rfc3339("2026-11-05T13:30:00Z")
+            .unwrap()
+            .timestamp() as u64;
+        let utc_plus_12 = FixedOffset::east_opt(12 * 3600).unwrap();
+        let (start_nz, end_nz) = range_in_zone("2026-11-06", &utc_plus_12, early).unwrap();
+        assert_eq!(
+            start_nz,
+            chrono::DateTime::parse_from_rfc3339("2026-11-05T12:00:00Z")
+                .unwrap()
+                .timestamp() as u64
+        );
+        assert_eq!(end_nz, early);
     }
 }

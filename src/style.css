@@ -56,6 +56,8 @@ h1, h2, h3, p { margin: 0; }
 .empty-state h3 { font-size: 15px; font-weight: 600; }
 .empty-state p { color:var(--text-secondary,#8d9c92); margin-top: 9px; font-size: 12px; line-height: 1.9; max-width: 340px; }
 .empty-state .button { margin-top: 21px; }
+.empty-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 21px; }
+.empty-state-actions .button { margin-top: 0; }
 .field-help { color:var(--text-secondary,#95a198); font-size: 10px; line-height: 1.8; margin-top: 7px; }
 .control-field { width: 100%; padding: 9px 10px; border:1px solid var(--border-subtle,#e0e8e2); border-radius:7px; background:var(--surface-input,#fff); min-height: 36px; font-size: var(--device-aux-size); }
 

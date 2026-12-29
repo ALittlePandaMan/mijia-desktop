@@ -6,7 +6,7 @@ const report=(date:string):DoorbellCloudReport=>({date,complete:true,retentionDa
 function deferred<T>(){let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};}
 describe('doorbell cloud state',()=>{
  it('retains the storage boundary during date requests and resets it between households',async()=>{
-  const pending=deferred<DoorbellCloudReport>();let calls=0;const state=new DoorbellState(async()=>++calls===1?{...report('2026-01-03'),availableFrom:new Date('2026-01-03T00:00:00+08:00').getTime()/1000}:pending.promise,()=>{},()=>{});
+  const pending=deferred<DoorbellCloudReport>();let calls=0;const state=new DoorbellState(async()=>++calls===1?{...report('2026-01-03'),availableFrom:new Date(2026,0,3,0,0,0,0).getTime()/1000}:pending.promise,()=>{},()=>{});
   state.bind(context,'a');await state.read('2026-01-03');expect(state.oldestDate).toBe('2026-01-03');const read=state.read('2026-01-04');expect(state.report).toBeUndefined();expect(state.oldestDate).toBe('2026-01-03');pending.resolve({...report('2026-01-04'),availableFrom:null});await read;expect(state.oldestDate).toBe('2026-01-03');state.bind({...context,homeId:'other'},'a');expect(state.oldestDate).not.toBe('2026-01-03');
  });
  it('opens only an event that belongs to the current readable report',async()=>{

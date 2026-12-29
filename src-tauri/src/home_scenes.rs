@@ -94,7 +94,10 @@ pub fn parse(value: &Value, home: &Home) -> Result<Vec<Scene>> {
                         && u.password().is_none()
                         && u.port().is_none()
                         && u.host_str().is_some_and(|h| {
-                            h == "fds.api.xiaomi.com" || h.ends_with(".fds.api.xiaomi.com")
+                            h == "fds.api.xiaomi.com"
+                                || h.ends_with(".fds.api.xiaomi.com")
+                                || h == "fds.api.mi-img.com"
+                                || h.ends_with(".fds.api.mi-img.com")
                         })
                 })
             })
@@ -204,5 +207,22 @@ mod tests {
         assert!(take_request(&mut q, id).is_ok());
         assert!(take_request(&mut q, id).is_err());
         assert!(take_request(&mut q, "arbitrary").is_err());
+    }
+    #[test]
+    fn allows_xiaomi_and_overseas_mi_img_scene_icons_only() {
+        for (url, expected) in [
+            ("https://cdn.fds.api.xiaomi.com/icon.png", true),
+            ("https://fds.api.xiaomi.com/icon.png", true),
+            ("https://cdn.awsde0.fds.api.mi-img.com/icon.png", true),
+            ("https://fds.api.mi-img.com/icon.png", true),
+            ("http://cdn.awsde0.fds.api.mi-img.com/icon.png", false),
+            ("https://evil.mi-img.com/icon.png", false),
+            ("https://example.com/icon.png", false),
+        ] {
+            let mut row = manual();
+            row["icon_url"] = json!(url);
+            let rows = parse(&json!({"scene_info_list": [row]}), &home()).unwrap();
+            assert_eq!(rows[0].icon.is_some(), expected, "url={url}");
+        }
     }
 }

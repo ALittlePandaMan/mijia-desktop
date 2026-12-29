@@ -33,9 +33,9 @@ export function doorbellPage(p:{device:Device;state:DoorbellState;battery?:numbe
  const events=filteredDoorbellEvents(r,s.filter);
  if(!events.length)list.append(element('div','doorbell-empty',officialIcon('doorbell:empty'),element('p','',s.filter==='Default'?'这一天很安静，没有事件':'没有对应事件记录')));
  for(const e of events){
-  const type=e.type.split(':'),role=type.includes('Bell')?'bell':type.includes('Stay')?'stay':type.includes('Pass')?'pass':'detect',row=button('','doorbell-event ui-card',()=>s.play(e.id));row.disabled=!r?.playbackAvailable||e.playbackAvailable===false;row.setAttribute('aria-label',`${e.kind}，${new Date(e.time*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}`);if(row.disabled)row.setAttribute('aria-description',r?.reason??'');
+  const type=e.type.split(':'),role=type.includes('Bell')?'bell':type.includes('Stay')?'stay':type.includes('Pass')?'pass':'detect',row=button('','doorbell-event ui-card',()=>s.play(e.id));row.disabled=!r?.playbackAvailable||e.playbackAvailable===false;row.setAttribute('aria-label',`${e.kind}，${new Date(e.time*1000).toLocaleTimeString('zh-CN',{hour12:false})}`);if(row.disabled)row.setAttribute('aria-description',r?.reason??'');
   const preview=element('span','doorbell-event-preview'),image=element('img');image.alt='';image.decoding='async';preview.append(image);void s.thumbnail(e.id).then(src=>{if(src&&image.isConnected)image.src=src;});
-  row.append(officialIcon('doorbell:'+role),element('div','doorbell-event-copy',element('strong','',e.kind),element('span','',new Date(e.time*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}))),preview);list.append(row);
+  row.append(officialIcon('doorbell:'+role),element('div','doorbell-event-copy',element('strong','',e.kind),element('span','',new Date(e.time*1000).toLocaleTimeString('zh-CN',{hour12:false}))),preview);list.append(row);
  }
  return stage;
 }

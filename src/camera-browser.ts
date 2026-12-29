@@ -91,8 +91,8 @@ export class CameraBrowser{
  }
  private paint():void{
   this.ruler.replaceChildren();this.tracks.replaceChildren();const left=this.cursor-3600,right=this.cursor+3600;
-  for(let time=Math.ceil(left/1800)*1800;time<right;time+=1800){const tick=element('span','camera-time-tick',new Date(time*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}));tick.style.left=`${(time-left)/72}%`;this.ruler.append(tick);}
+  for(let time=Math.ceil(left/1800)*1800;time<right;time+=1800){const tick=element('span','camera-time-tick',new Date(time*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}));tick.style.left=`${(time-left)/72}%`;this.ruler.append(tick);}
   for(const c of this.clips){if(c.start+c.duration<=left||c.start>=right)continue;const segment=element('span',`camera-recorded-segment${c.event?' event':''}`);segment.style.left=`${Math.max(0,(c.start-left)/72)}%`;segment.style.width=`${(Math.min(right,c.start+c.duration)-Math.max(left,c.start))/72}%`;this.tracks.append(segment);}
-  this.timeline.setAttribute('aria-valuetext',new Date(this.cursor*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}));
+  this.timeline.setAttribute('aria-valuetext',new Date(this.cursor*1000).toLocaleString('zh-CN',{hour12:false}));
  }
 }

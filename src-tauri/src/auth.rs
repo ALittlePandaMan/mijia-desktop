@@ -392,6 +392,53 @@ fn extract_service_token(service_id: &str, response: &reqwest::Response) -> Opti
     primary.or(fallback).filter(|s| cookie_value(s))
 }
 
+fn extract_c_user_id_from_cookie_header(raw: &str) -> Option<String> {
+    raw.split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| name.trim() == "cUserId")
+        .map(|(_, value)| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && cookie_value(value))
+}
+
+fn extract_c_user_id(response: &reqwest::Response, jar: &Jar, url: &Url) -> Option<String> {
+    use reqwest::cookie::CookieStore;
+    if let Some(value) = response
+        .cookies()
+        .find(|c| c.name() == "cUserId" && !c.value().is_empty())
+        .map(|c| c.value().to_owned())
+        .filter(|value| cookie_value(value))
+    {
+        return Some(value);
+    }
+    jar.cookies(url)
+        .and_then(|header| header.to_str().ok().map(str::to_owned))
+        .and_then(|raw| extract_c_user_id_from_cookie_header(&raw))
+}
+
+fn login_query_params(service_id: &str, device_id: &str, now_ms: u64) -> Vec<(&'static str, String)> {
+    let mut query = vec![("sid", service_id.to_owned())];
+    if service_id == "oauth2.0" {
+        query.extend([
+            ("_json", "true".into()),
+            ("_hasLogo", "true".into()),
+            ("_locale", "zh_CN".into()),
+            ("deviceId", device_id.to_owned()),
+        ]);
+    }
+    if service_id == "xiaomiio" {
+        query.extend([
+            ("_qrsize", "480".to_owned()),
+            ("qs", "?sid=xiaomiio&_json=true".to_owned()),
+            ("callback", "https://sts.api.io.mi.com/sts".to_owned()),
+            ("_hasLogo", "false".to_owned()),
+            ("serviceParam", String::new()),
+            ("_locale", "zh_CN".to_owned()),
+            ("_dc", now_ms.to_string()),
+        ]);
+    }
+    query
+}
+
 impl LoginAttempt {
     pub async fn start(region: &str) -> Result<(Self, QrView)> {
         let permit = cloud_backoff::LOGIN.enter(true)?;
@@ -428,20 +475,8 @@ impl LoginAttempt {
             }))
             .build()
             .map_err(AppError::network)?;
-        let mut query = vec![("sid", service_id.to_owned())];
-        if service_id=="oauth2.0" {query.extend([("_json","true".into()),("_hasLogo","true".into()),("_locale","zh_CN".into()),("deviceId",device_id.clone())]);}
-        if service_id == "xiaomiio" {
-            query.extend([
-                ("_qrsize", "480".to_owned()),
-                ("qs", "%3Fsid%3Dxiaomiio%26_json%3Dtrue".to_owned()),
-                ("callback", "https://sts.api.io.mi.com/sts".to_owned()),
-                ("_hasLogo", "false".to_owned()),
-                ("serviceParam", String::new()),
-                ("_locale", "zh_CN".to_owned()),
-                ("_dc", (epoch_secs() * 1000).to_string()),
-            ]);
-        }
         let issued_at = epoch_secs();
+        let query = login_query_params(service_id, &device_id, issued_at * 1000);
         let response = client
             .get("https://account.xiaomi.com/longPolling/loginUrl")
             .query(&query)
@@ -645,7 +680,13 @@ impl LoginAttempt {
                 ));
             }
             if let Some(token) = extract_service_token(&self.service_id, &response) {
-                return Ok((user_id, security, token, id(&data["cUserId"])));
+                let mut c_user_id = id(&data["cUserId"]);
+                if c_user_id.is_empty() {
+                    if let Some(from_cookie) = extract_c_user_id(&response, &self.jar, &location) {
+                        c_user_id = from_cookie;
+                    }
+                }
+                return Ok((user_id, security, token, c_user_id));
             }
             if hop + 1 < max_hops {
                 if let Some(next) = next_sts_redirect(&location, &response) {
@@ -867,5 +908,28 @@ mod tests {
         credentials.service_id = "mijia".into();
         credentials.region = "evil.example".into();
         assert!(credentials.validate().is_err());
+    }
+    #[test]
+    fn xiaomiio_login_query_avoids_double_encoding_qs_param() {
+        let params = login_query_params("xiaomiio", "dev123", 1700000000000);
+        let client = Client::builder().no_proxy().build().unwrap();
+        let req = client
+            .get("https://account.xiaomi.com/longPolling/loginUrl")
+            .query(&params)
+            .build()
+            .unwrap();
+        let query = req.url().query().unwrap();
+        assert!(query.contains("qs=%3Fsid%3Dxiaomiio%26_json%3Dtrue"), "unexpected query: {query}");
+        assert!(!query.contains("%253F"), "qs must not be double-encoded: {query}");
+    }
+    #[test]
+    fn extracts_c_user_id_fallback_from_cookie_header() {
+        assert_eq!(
+            extract_c_user_id_from_cookie_header("serviceToken=abc; cUserId=enc-user-42; path=/"),
+            Some("enc-user-42".into())
+        );
+        assert_eq!(extract_c_user_id_from_cookie_header("serviceToken=abc"), None);
+        assert_eq!(extract_c_user_id_from_cookie_header("cUserId="), None);
+        assert_eq!(extract_c_user_id_from_cookie_header("cUserId=bad value"), None);
     }
 }

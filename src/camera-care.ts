@@ -58,7 +58,7 @@ export class CameraCare {
    const badge=element('span','camera-care-playing','播放中');badge.hidden=true;
    const thumbnail=element('span','camera-care-thumbnail',image,badge);
    if(event.thumbnailAvailable){if(this.images.has(event.id)){image.src=this.images.get(event.id)!;}else if(this.observer)this.observer.observe(image);else this.enqueue(event,image);}
-   const time=new Date(event.time*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
+   const time=new Date(event.time*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
    const row=button('','camera-care-event',()=>{if(event.playbackAvailable)this.play(event);});row.dataset.careEvent=event.id;row.setAttribute('aria-label',`${event.kind} ${time}`);row.disabled=!event.playbackAvailable;
    row.append(mark,element('span','camera-care-event-text',element('strong','',event.kind),element('span','',time)),thumbnail);this.list.append(row);
   }
