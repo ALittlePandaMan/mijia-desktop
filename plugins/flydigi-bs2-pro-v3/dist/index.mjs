@@ -940,22 +940,27 @@ function buildDetailBlocks() {
       action: 'setThermalMode',
     });
 
-    if (state.thermalMode === 2) {
-      nodes.push({
-        type: 'curve',
-        blockId: 'bs2-thermal-curve',
-        title: '8 点温控曲线',
-        points: activeCurvePoints(),
-        xLabel: '°C',
-        yLabel: 'rpm',
-        xMin: 30,
-        xMax: 100,
-        yMin: 1300,
-        yMax: cap,
-        disabled: !writable,
-        action: 'setThermalCurve',
-      });
-    }
+    const isCustomCurve = state.thermalMode === 2;
+    const curveTitle =
+      state.thermalMode === 0
+        ? '静音温控曲线'
+        : state.thermalMode === 1
+          ? '性能温控曲线'
+          : '8 点温控曲线';
+    nodes.push({
+      type: 'curve',
+      blockId: 'bs2-thermal-curve',
+      title: curveTitle,
+      points: activeCurvePoints(),
+      xLabel: '°C',
+      yLabel: 'rpm',
+      xMin: 30,
+      xMax: 100,
+      yMin: 1300,
+      yMax: cap,
+      disabled: !isCustomCurve || !writable,
+      action: isCustomCurve ? 'setThermalCurve' : undefined,
+    });
   }
 
   // 2. Section: RGB 灯光 (embedded headerSwitch + 6-choice 3x2 grid + dynamic controls)
@@ -1436,6 +1441,7 @@ export default {
       return;
     }
     if (action === 'setThermalCurve') {
+      if (state.thermalMode !== 2) return;
       const points = Array.isArray(value) ? value : [];
       if (points.length === 8) {
         const nextCurve = points.map((pt, i) => {
@@ -1443,9 +1449,7 @@ export default {
           return Number.isFinite(y) ? clampRpm(y, 4000) : state.thermalCurve[i];
         });
         state.thermalCurve = nextCurve;
-        state.thermalMode = 2;
         if (hostCtx) {
-          await hostCtx.storage.set('thermalMode', 2);
           await hostCtx.storage.set('thermalCurve', nextCurve);
         }
         await applyThermalAutoTick();

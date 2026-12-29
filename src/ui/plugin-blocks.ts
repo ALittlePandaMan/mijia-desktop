@@ -776,14 +776,14 @@ function mountCurveBlock(
   let comp = curveCard(toSpec(initial), toState(initial));
   const wrapper = element('div', 'plugin-curve-host', comp.root);
   markSurfaceElement(wrapper);
-  let shapeKey = JSON.stringify([initial.points.map((p) => p.x), initial.yMin, initial.yMax]);
+  let shapeKey = JSON.stringify([initial.title, initial.points.map((p) => p.x), initial.yMin, initial.yMax]);
 
   return {
     root: wrapper,
     update(node) {
       if (node.type !== 'curve') return;
       current = node;
-      const nextShape = JSON.stringify([node.points.map((p) => p.x), node.yMin, node.yMax]);
+      const nextShape = JSON.stringify([node.title, node.points.map((p) => p.x), node.yMin, node.yMax]);
       if (nextShape !== shapeKey) {
         if (wrapper.querySelector('[data-interacting="true"]')) return;
         shapeKey = nextShape;
