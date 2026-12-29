@@ -16,9 +16,10 @@ use super::{
     crypto_ops,
     manifest::{
         check_platform_compatibility, is_safe_relative_path, BlePermission, HidDeviceFilter,
-        HidPermission, HostPlatform, NetPermissions, PluginManifestV3, SerialPermission,
-        UsbVidPidFilter, MAX_JS_BYTES, MAX_JS_FILES,
+        HidPermission, HostPlatform, MijiaPermission, NetPermissions, PluginManifestV3,
+        SerialPermission, UsbVidPidFilter, MAX_JS_BYTES, MAX_JS_FILES,
     },
+    mijia_bridge::MijiaPropertyReadRequest,
     net_security::{
         merge_net_permissions, AeadUpgradeOptions, NetFetchRequest,
     },
@@ -278,6 +279,32 @@ fn resolve_serial_filters(manifest: &PluginManifestV3) -> Option<Vec<UsbVidPidFi
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+fn resolve_mijia_manifest_flags(manifest: &PluginManifestV3) -> (bool, bool, bool) {
+    let (mut r, mut w, mut s) = (false, false, false);
+    for spec in [
+        manifest.permissions.mijia.as_ref(),
+        manifest.optional_permissions.mijia.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            MijiaPermission::Enabled(true) => return (true, true, true),
+            MijiaPermission::Enabled(false) => {}
+            MijiaPermission::Scoped {
+                read,
+                write,
+                scenes,
+            } => {
+                r |= *read;
+                w |= *write;
+                s |= *scenes;
+            }
+        }
+    }
+    (r, w, s)
 }
 
 // ============================================================================
@@ -721,6 +748,26 @@ enum RpcRequest {
         title: String,
         body: String,
     },
+    MijiaReadProperties {
+        call_id: u64,
+        home_id: String,
+        requests: Vec<MijiaPropertyReadRequest>,
+    },
+    MijiaSetProperty {
+        call_id: u64,
+        home_id: String,
+        did: String,
+        siid: u32,
+        piid: u32,
+        value: Value,
+        causal: Option<CausalContext>,
+    },
+    MijiaRunScene {
+        call_id: u64,
+        home_id: String,
+        scene_id: String,
+        causal: Option<CausalContext>,
+    },
     ScheduleTimer {
         timer_id: u64,
         delay_ms: u64,
@@ -1005,6 +1052,7 @@ async fn run_plugin_worker(
     ));
     let hid_filters = Arc::new(resolve_hid_filters(&manifest));
     let serial_filters = Arc::new(resolve_serial_filters(&manifest));
+    let mijia_flags = resolve_mijia_manifest_flags(&manifest);
     let entry_path = match validate_plugin_file_no_symlink(&plugin_root, Path::new(&entry_rel)) {
         Ok(p) => p,
         Err(e) => {
@@ -1221,6 +1269,7 @@ async fn run_plugin_worker(
                 &allowed_ble_services,
                 &allowed_service_provides,
                 &allowed_service_uses,
+                mijia_flags,
                 &hints,
                 &backend,
                 &scope,
@@ -1569,7 +1618,10 @@ fn rpc_call_id(req: &RpcRequest) -> u64 {
         | RpcRequest::SerialRead { call_id, .. }
         | RpcRequest::SerialWrite { call_id, .. }
         | RpcRequest::SerialClose { call_id, .. }
-        | RpcRequest::NotifySend { call_id, .. } => *call_id,
+        | RpcRequest::NotifySend { call_id, .. }
+        | RpcRequest::MijiaReadProperties { call_id, .. }
+        | RpcRequest::MijiaSetProperty { call_id, .. }
+        | RpcRequest::MijiaRunScene { call_id, .. } => *call_id,
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
     }
 }
@@ -2226,6 +2278,42 @@ async fn execute_rpc(
                 Err(e) => RpcReplyPayload::Error(e),
             }
         }
+        RpcRequest::MijiaReadProperties {
+            home_id, requests, ..
+        } => match backend
+            .mijia_read_properties(plugin_id, &home_id, requests)
+            .await
+        {
+            Ok(rows) => RpcReplyPayload::Json(serde_json::to_value(rows).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::MijiaSetProperty {
+            home_id,
+            did,
+            siid,
+            piid,
+            value,
+            causal,
+            ..
+        } => match backend
+            .mijia_set_property(plugin_id, &home_id, &did, siid, piid, value, causal)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::MijiaRunScene {
+            home_id,
+            scene_id,
+            causal,
+            ..
+        } => match backend
+            .mijia_run_scene(plugin_id, &home_id, &scene_id, causal)
+            .await
+        {
+            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
             RpcReplyPayload::Json(Value::Null)
         }
@@ -2460,6 +2548,7 @@ fn install_host_bridge<'js>(
     allowed_ble_services: &Option<Vec<String>>,
     allowed_service_provides: &[String],
     allowed_service_uses: &[String],
+    mijia_flags: (bool, bool, bool),
     hints: &[super::manifest::CapabilityCompatibilityHint],
     backend: &Arc<dyn PluginBackend>,
     scope: &EffectScope,
@@ -2612,7 +2701,7 @@ fn install_host_bridge<'js>(
                 }
                 let id = call_id.max(0.0) as u64;
                 let params: Value = serde_json::from_str(&params_json).unwrap_or(Value::Null);
-                let req = match build_json_rpc(id, &method, params, &caps, &ble_allow) {
+                let req = match build_json_rpc(id, &method, params, &caps, &ble_allow, mijia_flags) {
                     Ok(r) => r,
                     Err((code, msg)) => return err_json(code, msg),
                 };
@@ -2865,6 +2954,7 @@ fn build_json_rpc(
     params: Value,
     caps: &[super::manifest::CapabilityKey],
     allowed_ble_services: &Option<Vec<String>>,
+    mijia_flags: (bool, bool, bool),
 ) -> Result<RpcRequest, (PluginV3ErrorCode, &'static str)> {
     use super::manifest::CapabilityKey;
     let need = |cap: CapabilityKey| {
@@ -3470,6 +3560,64 @@ fn build_json_rpc(
                 call_id,
                 title: str_param("title")?,
                 body: str_param("body")?,
+            })
+        }
+        "mijia.readProperties" => {
+            need(CapabilityKey::Mijia)?;
+            if !mijia_flags.0 {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明 mijia.read 权限。"));
+            }
+            let requests: Vec<MijiaPropertyReadRequest> =
+                serde_json::from_value(params["requests"].clone()).map_err(|_| {
+                    (PluginV3ErrorCode::InvalidParams, "requests 参数格式无效。")
+                })?;
+            Ok(RpcRequest::MijiaReadProperties {
+                call_id,
+                home_id: str_param("homeId")?,
+                requests,
+            })
+        }
+        "mijia.setProperty" => {
+            need(CapabilityKey::Mijia)?;
+            if !mijia_flags.1 {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明 mijia.write 权限。"));
+            }
+            let siid = params["siid"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "siid 必须为正整数。"))?;
+            let piid = params["piid"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "piid 必须为正整数。"))?;
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            Ok(RpcRequest::MijiaSetProperty {
+                call_id,
+                home_id: str_param("homeId")?,
+                did: str_param("did")?,
+                siid,
+                piid,
+                value: params["value"].clone(),
+                causal,
+            })
+        }
+        "mijia.runScene" => {
+            need(CapabilityKey::Mijia)?;
+            if !mijia_flags.2 {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明 mijia.scenes 权限。"));
+            }
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            Ok(RpcRequest::MijiaRunScene {
+                call_id,
+                home_id: str_param("homeId")?,
+                scene_id: str_param("sceneId")?,
+                causal,
             })
         }
         _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
@@ -4312,6 +4460,28 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
         rpcCall('notify.send', {
           title: String((opts && opts.title) || ''),
           body: String((opts && opts.body) || ''),
+        }),
+    },
+    mijia: {
+      readProperties: (homeId, requests) =>
+        rpcCall('mijia.readProperties', {
+          homeId: String(homeId),
+          requests: Array.isArray(requests) ? requests : [],
+        }),
+      setProperty: (homeId, did, siid, piid, value, causal) =>
+        rpcCall('mijia.setProperty', {
+          homeId: String(homeId),
+          did: String(did),
+          siid: Number(siid),
+          piid: Number(piid),
+          value,
+          causal: causal || (activeServiceCtx ? activeServiceCtx.causal : null),
+        }),
+      runScene: (homeId, sceneId, causal) =>
+        rpcCall('mijia.runScene', {
+          homeId: String(homeId),
+          sceneId: String(sceneId),
+          causal: causal || (activeServiceCtx ? activeServiceCtx.causal : null),
         }),
     },
     display: {

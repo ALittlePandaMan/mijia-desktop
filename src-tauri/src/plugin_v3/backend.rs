@@ -13,6 +13,9 @@ use super::{
     manifest::{
         HidDeviceFilter, HostPlatform, NetPermissions, PackageKind, TargetPlatform, UsbVidPidFilter,
     },
+    mijia_bridge::{
+        MijiaBridgeGuard, MijiaPropertyReadRequest, MijiaPropertyReadResult, MijiaWriteOutcome,
+    },
     net_security::{
         self, AeadUpgradeOptions, DnsResolver, HostPortBlacklist, MdnsServiceRecord,
         MqttMessageCallback, NetDataCallback, NetFetchRequest, NetFetchResponse, NetSocketManager,
@@ -708,6 +711,32 @@ pub trait PluginBackend: Send + Sync + 'static {
         body: String,
     ) -> BoxFuture<'_, Result<(), BackendError>>;
 
+    // Controlled Xiaomi Ecosystem Bridge (`ctx.mijia`, Section 5.2)
+    fn mijia_bridge(&self) -> &Arc<MijiaBridgeGuard>;
+    fn mijia_read_properties(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        requests: Vec<MijiaPropertyReadRequest>,
+    ) -> BoxFuture<'_, Result<Vec<MijiaPropertyReadResult>, BackendError>>;
+    fn mijia_set_property(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        did: &str,
+        siid: u32,
+        piid: u32,
+        value: Value,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>>;
+    fn mijia_run_scene(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        scene_id: &str,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>>;
+
     /// Gracefully shuts down persistent backend resources (e.g. L2 hardware broker session).
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -928,6 +957,8 @@ pub struct MockFixtureData {
     pub serial_ports: Vec<SerialPortSummary>,
     #[serde(default)]
     pub serial_reads: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mijia_properties: BTreeMap<String, Value>,
 }
 
 struct MockSubscription {
@@ -951,6 +982,9 @@ struct MockState {
     serial_handles: HashMap<String, (String, String)>, // handle_id -> (plugin_id, port_id)
     serial_writes: Vec<(String, String)>,
     notifications: Vec<MockNotificationRecord>,
+    mijia_network_calls: usize,
+    mijia_writes: Vec<(String, String, u32, u32, Value)>,
+    mijia_scenes: Vec<(String, String)>,
     kv: BTreeMap<String, BTreeMap<String, Value>>,
     secrets: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -966,6 +1000,8 @@ pub struct MockPluginBackend {
     dns_resolver: Arc<dyn DnsResolver>,
     srp: Arc<SrpSessionStore>,
     notify_limiter: Arc<NotifyRateLimiter>,
+    mijia_guard: Arc<MijiaBridgeGuard>,
+    mijia_backoff: Arc<crate::cloud_backoff::Gate>,
 }
 
 impl MockPluginBackend {
@@ -997,7 +1033,17 @@ impl MockPluginBackend {
             dns_resolver,
             srp: Arc::new(SrpSessionStore::default()),
             notify_limiter: Arc::new(NotifyRateLimiter::default()),
+            mijia_guard: Arc::new(MijiaBridgeGuard::default()),
+            mijia_backoff: Arc::new(crate::cloud_backoff::Gate::default()),
         }
+    }
+
+    pub(crate) fn mijia_backoff_gate(&self) -> &Arc<crate::cloud_backoff::Gate> {
+        &self.mijia_backoff
+    }
+
+    pub fn mijia_network_call_count(&self) -> usize {
+        self.state.lock().unwrap().mijia_network_calls
     }
 
     pub fn recorded_notifications(&self) -> Vec<MockNotificationRecord> {
@@ -2567,6 +2613,109 @@ impl PluginBackend for MockPluginBackend {
             Ok(())
         })
     }
+
+    fn mijia_bridge(&self) -> &Arc<MijiaBridgeGuard> {
+        &self.mijia_guard
+    }
+
+    fn mijia_read_properties(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        requests: Vec<MijiaPropertyReadRequest>,
+    ) -> BoxFuture<'_, Result<Vec<MijiaPropertyReadResult>, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let backoff = self.mijia_backoff.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        Box::pin(async move {
+            guard.authorize_read(&plugin_id, &home_id)?;
+            super::mijia_bridge::check_backoff_non_manual(&backoff)?;
+            let mut st = state.lock().unwrap();
+            st.mijia_network_calls += 1;
+            let mut results = Vec::with_capacity(requests.len());
+            for req in requests {
+                let key = format!("{}:{}.{}", req.did, req.siid, req.piid);
+                let val = st
+                    .fixture
+                    .mijia_properties
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                results.push(MijiaPropertyReadResult {
+                    did: req.did,
+                    siid: req.siid,
+                    piid: req.piid,
+                    value: val,
+                    code: 0,
+                });
+            }
+            Ok(results)
+        })
+    }
+
+    fn mijia_set_property(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        did: &str,
+        siid: u32,
+        piid: u32,
+        value: Value,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let backoff = self.mijia_backoff.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        let did = did.to_owned();
+        Box::pin(async move {
+            let target = format!("mijia:prop:{home_id}:{did}:{siid}.{piid}");
+            let next_causal = guard.authorize_write(&plugin_id, &home_id, &target, causal)?;
+            super::mijia_bridge::check_backoff_non_manual(&backoff)?;
+            let mut st = state.lock().unwrap();
+            st.mijia_network_calls += 1;
+            st.mijia_writes
+                .push((home_id, did.clone(), siid, piid, value.clone()));
+            st.fixture
+                .mijia_properties
+                .insert(format!("{did}:{siid}.{piid}"), value);
+            Ok(MijiaWriteOutcome {
+                accepted: true,
+                retry_after_seconds: None,
+                causal: Some(next_causal),
+            })
+        })
+    }
+
+    fn mijia_run_scene(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        scene_id: &str,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let backoff = self.mijia_backoff.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        let scene_id = scene_id.to_owned();
+        Box::pin(async move {
+            let next_causal = guard.authorize_scene(&plugin_id, &home_id, &scene_id, causal)?;
+            super::mijia_bridge::check_backoff_non_manual(&backoff)?;
+            let mut st = state.lock().unwrap();
+            st.mijia_network_calls += 1;
+            st.mijia_scenes.push((home_id, scene_id));
+            Ok(MijiaWriteOutcome {
+                accepted: true,
+                retry_after_seconds: None,
+                causal: Some(next_causal),
+            })
+        })
+    }
 }
 
 // ============================================================================
@@ -2584,6 +2733,7 @@ pub struct NativePluginBackend {
     dns_resolver: Arc<dyn DnsResolver>,
     srp: Arc<SrpSessionStore>,
     notify_limiter: Arc<NotifyRateLimiter>,
+    mijia_guard: Arc<MijiaBridgeGuard>,
     app: Option<tauri::AppHandle>,
     #[cfg(windows)]
     hid_handles: Arc<Mutex<HashMap<String, (String, Arc<Mutex<hidapi::HidDevice>>)>>>,
@@ -2618,6 +2768,7 @@ impl NativePluginBackend {
             dns_resolver: Arc::new(SystemDnsResolver),
             srp: Arc::new(SrpSessionStore::default()),
             notify_limiter: Arc::new(NotifyRateLimiter::default()),
+            mijia_guard: Arc::new(MijiaBridgeGuard::default()),
             app,
             hid_handles: Arc::new(Mutex::new(HashMap::new())),
             next_io_id: AtomicU64::new(1),
@@ -2645,6 +2796,7 @@ impl NativePluginBackend {
             dns_resolver: Arc::new(SystemDnsResolver),
             srp: Arc::new(SrpSessionStore::default()),
             notify_limiter: Arc::new(NotifyRateLimiter::default()),
+            mijia_guard: Arc::new(MijiaBridgeGuard::default()),
             app: None,
             hid_handles: Arc::new(Mutex::new(HashMap::new())),
             next_io_id: AtomicU64::new(1),
@@ -3219,6 +3371,83 @@ impl PluginBackend for NativePluginBackend {
                 );
             }
             Ok(())
+        })
+    }
+
+    fn mijia_bridge(&self) -> &Arc<MijiaBridgeGuard> {
+        &self.mijia_guard
+    }
+
+    fn mijia_read_properties(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        requests: Vec<MijiaPropertyReadRequest>,
+    ) -> BoxFuture<'_, Result<Vec<MijiaPropertyReadResult>, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let app = self.app.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        Box::pin(async move {
+            use tauri::Manager;
+            let Some(app) = app else {
+                return Err(BackendError::new("PERMISSION_DENIED", "米家账号上下文未就绪。"));
+            };
+            let state = app.state::<crate::state::AppState>();
+            guard
+                .native_read_properties(&state, &plugin_id, &home_id, requests)
+                .await
+        })
+    }
+
+    fn mijia_set_property(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        did: &str,
+        siid: u32,
+        piid: u32,
+        value: Value,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let app = self.app.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        let did = did.to_owned();
+        Box::pin(async move {
+            use tauri::Manager;
+            let Some(app) = app else {
+                return Err(BackendError::new("PERMISSION_DENIED", "米家账号上下文未就绪。"));
+            };
+            let state = app.state::<crate::state::AppState>();
+            guard
+                .native_set_property(&state, &plugin_id, &home_id, &did, siid, piid, value, causal)
+                .await
+        })
+    }
+
+    fn mijia_run_scene(
+        &self,
+        plugin_id: &str,
+        home_id: &str,
+        scene_id: &str,
+        causal: Option<super::protocol::CausalContext>,
+    ) -> BoxFuture<'_, Result<MijiaWriteOutcome, BackendError>> {
+        let guard = self.mijia_guard.clone();
+        let app = self.app.clone();
+        let plugin_id = plugin_id.to_owned();
+        let home_id = home_id.to_owned();
+        let scene_id = scene_id.to_owned();
+        Box::pin(async move {
+            use tauri::Manager;
+            let Some(app) = app else {
+                return Err(BackendError::new("PERMISSION_DENIED", "米家账号上下文未就绪。"));
+            };
+            let state = app.state::<crate::state::AppState>();
+            guard
+                .native_run_scene(&state, &plugin_id, &home_id, &scene_id, causal)
+                .await
         })
     }
 

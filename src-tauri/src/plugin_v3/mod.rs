@@ -6,6 +6,7 @@ pub mod crypto_ops;
 pub mod hardware_l2;
 pub mod manifest;
 pub mod mcp_contract;
+pub mod mijia_bridge;
 #[cfg(feature = "desktop")]
 pub(crate) mod native_io;
 pub mod net_security;
@@ -313,6 +314,7 @@ impl PluginV3Host {
         backend
             .service_seam()
             .load_preferred_standard_providers(store.standard_service_providers());
+        backend.mijia_bridge().load_grants(store.mijia_grants());
         Ok(Self {
             platform,
             data_dir,
@@ -364,6 +366,27 @@ impl PluginV3Host {
             .set_standard_service_provider(service_name, provider_plugin_id)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
         Ok(self.backend.service_seam().list_standard_services())
+    }
+
+    pub fn mijia_grant(&self, plugin_id: &str) -> mijia_bridge::MijiaPluginGrant {
+        self.backend.mijia_bridge().grant_for(plugin_id)
+    }
+
+    pub fn set_mijia_grant(
+        &self,
+        plugin_id: &str,
+        grant: mijia_bridge::MijiaPluginGrant,
+    ) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
+        self.backend
+            .mijia_bridge()
+            .set_grant(plugin_id, grant);
+        let normalized = self.backend.mijia_bridge().grant_for(plugin_id);
+        self.store
+            .lock()
+            .unwrap()
+            .set_mijia_grant(plugin_id, normalized.clone())
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        Ok(normalized)
     }
 
     /// Resolves a plugin's root directory across both linked local dev folders and installed plugins.
@@ -492,6 +515,7 @@ impl PluginV3Host {
         // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks + shadow cleanup).
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
+        self.backend.mijia_bridge().remove_plugin(plugin_id);
         self.registry
             .set_plugin_reload_epoch(plugin_id, entry.record.reload_epoch);
 
@@ -851,6 +875,7 @@ impl PluginV3Host {
     pub async fn uninstall_plugin(&self, plugin_id: &str) -> crate::error::Result<()> {
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
+        self.backend.mijia_bridge().remove_plugin(plugin_id);
         self.store
             .lock()
             .unwrap()
@@ -1326,6 +1351,29 @@ pub(crate) fn plugin_v3_set_standard_service_provider(
 ) -> crate::error::Result<Vec<service_seam::StandardServiceSummary>> {
     ensure_main_window(&window)?;
     host.set_standard_service_provider(&service_name, &provider_plugin_id)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_get_mijia_grant(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
+    ensure_main_window(&window)?;
+    Ok(host.mijia_grant(&plugin_id))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_set_mijia_grant(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+    grant: mijia_bridge::MijiaPluginGrant,
+) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
+    ensure_main_window(&window)?;
+    host.set_mijia_grant(&plugin_id, grant)
 }
 
 #[cfg(feature = "desktop")]

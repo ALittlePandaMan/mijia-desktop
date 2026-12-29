@@ -53,6 +53,9 @@ struct StoreStateFile {
     /// Persisted user preference for `standard.*` Service Seam default providers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     standard_service_providers: BTreeMap<String, String>,
+    /// Persisted default-closed per-plugin `ctx.mijia` home/read/write/scene grants.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mijia_grants: BTreeMap<String, super::mijia_bridge::MijiaPluginGrant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +170,19 @@ impl PluginV3Store {
         self.state
             .standard_service_providers
             .insert(service_name.to_owned(), provider_plugin_id.to_owned());
+        self.save()
+    }
+
+    pub fn mijia_grants(&self) -> BTreeMap<String, super::mijia_bridge::MijiaPluginGrant> {
+        self.state.mijia_grants.clone()
+    }
+
+    pub fn set_mijia_grant(
+        &mut self,
+        plugin_id: &str,
+        grant: super::mijia_bridge::MijiaPluginGrant,
+    ) -> Result<(), PluginStoreError> {
+        self.state.mijia_grants.insert(plugin_id.to_owned(), grant);
         self.save()
     }
 

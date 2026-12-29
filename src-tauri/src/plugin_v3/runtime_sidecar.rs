@@ -2490,6 +2490,81 @@ async fn dispatch_sidecar_host_rpc(
                 .map_err(map_backend_err)?;
             Ok(json!({ "ok": true }))
         }
+        "mijia.readProperties" => {
+            if !shared.has_cap(CapabilityKey::Mijia) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            }
+            let home_id = params
+                .get("homeId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 homeId".into()))?;
+            let requests: Vec<super::mijia_bridge::MijiaPropertyReadRequest> =
+                serde_json::from_value(params.get("requests").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| (Some(PluginV3ErrorCode::InvalidParams), "requests 格式无效".into()))?;
+            let rows = shared
+                .backend
+                .mijia_read_properties(pid, home_id, requests)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(rows).map_err(|e| (None, e.to_string()))
+        }
+        "mijia.setProperty" => {
+            if !shared.has_cap(CapabilityKey::Mijia) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            }
+            let home_id = params
+                .get("homeId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 homeId".into()))?;
+            let did = params
+                .get("did")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 did".into()))?;
+            let siid = params
+                .get("siid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 siid".into()))?;
+            let piid = params
+                .get("piid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少有效 piid".into()))?;
+            let value = params.get("value").cloned().unwrap_or(Value::Null);
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            let out = shared
+                .backend
+                .mijia_set_property(pid, home_id, did, siid, piid, value, causal)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
+        "mijia.runScene" => {
+            if !shared.has_cap(CapabilityKey::Mijia) {
+                return Err((Some(PluginV3ErrorCode::PermissionDenied), "未声明 mijia 权限。".into()));
+            }
+            let home_id = params
+                .get("homeId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 homeId".into()))?;
+            let scene_id = params
+                .get("sceneId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 sceneId".into()))?;
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            let out = shared
+                .backend
+                .mijia_run_scene(pid, home_id, scene_id, causal)
+                .await
+                .map_err(map_backend_err)?;
+            serde_json::to_value(out).map_err(|e| (None, e.to_string()))
+        }
         _ => Err((
             Some(PluginV3ErrorCode::InvalidParams),
             format!("不支持的宿主方法：{method}"),

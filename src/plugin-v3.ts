@@ -69,6 +69,13 @@ export interface PluginV3StandardServiceSummary {
   candidates: PluginV3StandardServiceCandidate[];
 }
 
+export interface PluginV3MijiaGrant {
+  allowedHomes: string[];
+  allowRead: boolean;
+  allowWrite: boolean;
+  allowScenes: boolean;
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -134,6 +141,10 @@ export const pluginV3 = {
       serviceName,
       providerPluginId,
     }),
+  getMijiaGrant: (pluginId: string) =>
+    invoke<PluginV3MijiaGrant>('plugin_v3_get_mijia_grant', { pluginId }),
+  setMijiaGrant: (pluginId: string, grant: PluginV3MijiaGrant) =>
+    invoke<PluginV3MijiaGrant>('plugin_v3_set_mijia_grant', { pluginId, grant }),
 };
 
 export interface CardsSyncTransport {
