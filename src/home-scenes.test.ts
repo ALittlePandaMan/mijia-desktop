@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {HomeScenesState,sceneRooms,sceneShortcutGroups,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
+import {HomeScenesState,environmentCandidate,sceneRooms,sceneShortcutGroups,selectRoomEnvironmentReadings,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
 import type {Device,HomeCardEntry,DevicePanel,SensorHistory} from './types';
 const device=(did:string,category:string,extra:Partial<Device>={}):Device=>({did,name:did,model:'test.model',online:true,roomId:'r',roomName:'客厅',specType:`urn:miot-spec-v2:device:${category}:0000:test:1`,...extra});
 const card=(did:string,extra:Partial<HomeCardEntry>={}):HomeCardEntry=>({did,kind:'power',selected:false,enabled:true,reason:null,visible:true,highlight:false,binding:{siid:2,piid:1},action:'on',cardType:1,...extra});
@@ -279,4 +279,138 @@ it('carries each environment channel only forward through the requested final ho
  const source={start,end:start+4*3600+1200,channels:[{name:'temperature',unit:'℃',points:[{time:start+3600,low:0,high:0},{time:start+3*3600,low:22,high:24},{time:start+5*3600,low:99,high:99}]},{name:'humidity',unit:'%',points:[{time:start+2*3600,low:40,high:40}]}]} as SensorHistory;
  expect(environmentSeries(source,'temperature')).toEqual([[start*1000+3600000,0],[start*1000+7200000,0],[start*1000+10800000,23],[start*1000+14400000,23]]);
  expect(environmentSeries(source,'humidity')).toEqual([[start*1000+7200000,40],[start*1000+10800000,40],[start*1000+14400000,40]]);
+});
+
+describe('environment sensor filtering and per-room first-device selection',()=>{
+ afterEach(()=>{vi.useRealTimers();vi.clearAllMocks();});
+
+ it('auto-hides offline, zero-battery, and stale (>24h) devices without polling offline sensors',async()=>{
+  const nowSec=Math.floor(Date.now()/1000);
+  const offlineSensor=device('offline-ht','temperature-humidity-sensor',{online:false,roomId:'r1',roomName:'卧室'});
+  const deadPanelSensor=device('dead-bat','temperature-humidity-sensor',{online:true,roomId:'r2',roomName:'书房'});
+  const deadSupplySensor=device('dead-supply','temperature-humidity-sensor',{online:true,roomId:'r3',roomName:'次卧'});
+  const staleSensor=device('stale-ble','temperature-humidity-sensor',{online:true,roomId:'r4',roomName:'阳台'});
+  const healthySensor=device('healthy','temperature-humidity-sensor',{online:true,roomId:'r5',roomName:'客厅'});
+
+  const makeHistory=(did:string,recent:boolean):SensorHistory=>({
+   did,model:'test.model',fetchedAt:nowSec,start:nowSec-30*3600,end:nowSec,warnings:[],
+   channels:[{
+    name:'temperature',unit:'℃',complete:true,retryable:false,error:null,completeness:'complete',
+    points:[{time:recent?nowSec-1800:nowSec-28*3600,low:22,high:22,gateway:false}],
+   },{
+    name:'humidity',unit:'%',complete:true,retryable:false,error:null,completeness:'complete',
+    points:[{time:recent?nowSec-1800:nowSec-28*3600,low:45,high:45,gateway:false}],
+   }],
+  });
+
+  const panel=vi.fn(async({did}:{did:string}):Promise<DevicePanel>=>{
+   const base=did==='offline-ht'?offlineSensor:did==='dead-bat'?deadPanelSensor:did==='dead-supply'?deadSupplySensor:did==='stale-ble'?staleSensor:healthySensor;
+   if(did==='dead-bat'){
+    return {...base,services:[
+     {siid:2,name:'temperature-humidity-sensor',properties:[
+      {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:24,code:0},
+      {siid:2,piid:2,unit:'percentage',format:'float',name:'relative-humidity',access:['read'],value:50,code:0},
+     ]},
+     {siid:3,name:'battery',properties:[
+      {siid:3,piid:1,unit:'percentage',format:'uint8',name:'battery-level',access:['read'],value:0,code:0},
+     ]},
+    ]} as unknown as DevicePanel;
+   }
+   if(did==='stale-ble'){
+    return {...base,services:[
+     {siid:2,name:'temperature-humidity-sensor',properties:[
+      {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:null,code:-704010000,lastReported:{value:21.5,updatedAt:nowSec-48*3600,retrievedAt:nowSec}},
+      {siid:2,piid:2,unit:'percentage',format:'float',name:'relative-humidity',access:['read'],value:null,code:-704010000,lastReported:{value:40,updatedAt:nowSec-48*3600,retrievedAt:nowSec}},
+     ]},
+    ]} as unknown as DevicePanel;
+   }
+   return {...base,services:[
+    {siid:2,name:'temperature-humidity-sensor',properties:[
+     {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:25.2,code:0},
+     {siid:2,piid:2,unit:'percentage',format:'float',name:'relative-humidity',access:['read'],value:48,code:0},
+    ]},
+   ]} as unknown as DevicePanel;
+  });
+
+  const history=vi.fn(async({did}:{did:string})=>makeHistory(did,did!=='stale-ble'));
+  const {s}=state({panel,history});
+  const devices=[offlineSensor,deadPanelSensor,deadSupplySensor,staleSensor,healthySensor];
+  const rooms=[{id:'r1',name:'卧室'},{id:'r2',name:'书房'},{id:'r3',name:'次卧'},{id:'r4',name:'阳台'},{id:'r5',name:'客厅'}];
+  await s.loadEnvironment(devices);
+
+  // Offline sensor MUST NOT be polled at all.
+  expect(panel.mock.calls.map(([c])=>c.did)).not.toContain('offline-ht');
+  expect(history.mock.calls.map(([c])=>c.did)).not.toContain('offline-ht');
+
+  const consumables={
+   homeId:'h',generation:1,incomplete:false,
+   items:[{did:'dead-supply',kind:'battery' as const,label:'电池',reading:{value:0,unit:'percent' as const,status:'empty' as const,source:'reported' as const,updatedAt:nowSec}}],
+  };
+  const tempSelected=selectRoomEnvironmentReadings(devices,rooms,s.environment,consumables,'temperature');
+  const humSelected=selectRoomEnvironmentReadings(devices,rooms,s.environment,consumables,'humidity');
+  expect(tempSelected.map(r=>r.device.did)).toEqual(['healthy']);
+  expect(humSelected.map(r=>r.device.did)).toEqual(['healthy']);
+  s.reset();
+ });
+
+ it('defaults to the first capable online device per room (e.g. fan + thermometer in living room) and skips fans without sensors',async()=>{
+  const nowSec=Math.floor(Date.now()/1000);
+  const plainFan=device('plain-fan','fan',{online:true,roomId:'r1',roomName:'客厅'});
+  const sensorFan=device('sensor-fan','fan',{online:true,roomId:'r1',roomName:'客厅'});
+  const livingHt=device('living-ht','temperature-humidity-sensor',{online:true,roomId:'r1',roomName:'客厅'});
+  const bedDeadHt=device('bed-dead','temperature-humidity-sensor',{online:false,roomId:'r2',roomName:'卧室'});
+  const bedLiveHt=device('bed-live','temperature-humidity-sensor',{online:true,roomId:'r2',roomName:'卧室'});
+
+  expect(environmentCandidate(sensorFan)).toBe(true);
+  expect(environmentCandidate(bedDeadHt)).toBe(false);
+
+  const panel=vi.fn(async({did}:{did:string}):Promise<DevicePanel>=>{
+   if(did==='plain-fan'){
+    return {...plainFan,services:[{siid:2,name:'fan',properties:[{siid:2,piid:1,format:'bool',name:'on',access:['read','write'],value:true,code:0}]}]} as unknown as DevicePanel;
+   }
+   if(did==='sensor-fan'){
+    return {...sensorFan,services:[
+     {siid:2,name:'fan',properties:[{siid:2,piid:1,format:'bool',name:'on',access:['read','write'],value:true,code:0}]},
+     {siid:4,name:'environment',properties:[
+      {siid:4,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:26.1,code:0},
+      {siid:4,piid:2,unit:'percentage',format:'uint8',name:'relative-humidity',access:['read'],value:52,code:0},
+     ]},
+    ]} as unknown as DevicePanel;
+   }
+   const base=did==='living-ht'?livingHt:bedLiveHt;
+   return {...base,services:[
+    {siid:2,name:'temperature-humidity-sensor',properties:[
+     {siid:2,piid:1,unit:'celsius',format:'float',name:'temperature',access:['read'],value:did==='living-ht'?24.5:21.0,code:0},
+     {siid:2,piid:2,unit:'percentage',format:'float',name:'relative-humidity',access:['read'],value:did==='living-ht'?49:60,code:0},
+    ]},
+   ]} as unknown as DevicePanel;
+  });
+
+  const history=vi.fn(async({did}:{did:string}):Promise<SensorHistory>=>({
+   did,model:'test.model',fetchedAt:nowSec,start:nowSec-30*3600,end:nowSec,warnings:[],
+   channels:[
+    {name:'temperature',unit:'℃',complete:true,retryable:false,error:null,completeness:'complete',points:[{time:nowSec-1200,low:25,high:25,gateway:false}]},
+    {name:'humidity',unit:'%',complete:true,retryable:false,error:null,completeness:'complete',points:[{time:nowSec-1200,low:50,high:50,gateway:false}]},
+   ],
+  }));
+
+  const {s}=state({panel,history});
+  const devices=[plainFan,sensorFan,livingHt,bedDeadHt,bedLiveHt];
+  const rooms=[{id:'r1',name:'客厅'},{id:'r2',name:'卧室'}];
+  await s.loadEnvironment(devices);
+
+  // Plain fan without environment service MUST NOT trigger a wasted cloud history query!
+  expect(history.mock.calls.map(([c])=>c.did)).not.toContain('plain-fan');
+  expect(history.mock.calls.map(([c])=>c.did)).toContain('sensor-fan');
+
+  // Living room picks the FIRST capable online device (sensor-fan), NOT duplicate living room entries!
+  // Bedroom skips the offline thermometer and picks the online one.
+  const tempSelected=selectRoomEnvironmentReadings(devices,rooms,s.environment,undefined,'temperature');
+  const humSelected=selectRoomEnvironmentReadings(devices,rooms,s.environment,undefined,'humidity');
+  expect(tempSelected.map(r=>[r.device.roomId,r.device.did])).toEqual([['r1','sensor-fan'],['r2','bed-live']]);
+  expect(humSelected.map(r=>[r.device.roomId,r.device.did])).toEqual([['r1','sensor-fan'],['r2','bed-live']]);
+  expect(environmentLegend(tempSelected[0],'temperature')?.value).toBe(26.1);
+  expect(environmentLegend(humSelected[0],'humidity')?.value).toBe(52);
+  s.reset();
+ });
 });
