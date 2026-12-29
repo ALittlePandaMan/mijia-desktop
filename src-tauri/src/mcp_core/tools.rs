@@ -15,7 +15,7 @@ pub fn definitions() -> Vec<Tool> {
  let id=json!({"type":"string","format":"uuid"});
  let home=json!({"type":"string","minLength":1,"maxLength":256,"description":"已选家庭真实ID。simple 不明确时省略，complex 多家庭选一个。"});
  let cursor=json!({"type":"string","maxLength":200});
- vec![
+    let mut defs: Vec<Tool> = vec![
  ("skills_manage","仅按需读指南。省略 skillId 只列索引，指定时附家庭上下文。",json!({"action":{"type":"string","enum":["readIndex"]},"skillId":{"type":"string","enum":["device-collaboration"]}}),vec!["action"],true),
  ("tools_search","仅缺少工具定义时搜索，支持关键词或 select:工具名。",json!({"query":{"type":"string","minLength":1,"maxLength":2000}}),vec!["query"],true),
  ("get_status","仅排查 MCP 登录和授权，家庭数无缓存时为 null。",json!({}),vec![],true),
@@ -31,7 +31,24 @@ pub fn definitions() -> Vec<Tool> {
     "details":{"type":"boolean","description":"仅必要答案被截断时开启。"},"cursor":cursor
  }),vec!["requestId"],true),
  ("cancel_assistant_task","按原 UUID 停止等待，尽力取消云端会话，已执行动作不撤销。",json!({"requestId":id}),vec!["requestId"],false),
- ].into_iter().map(|(name,description,properties,required,read)|serde_json::from_value(json!({"name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required},"annotations":{"readOnlyHint":read,"destructiveHint":name=="miot_ask_assistant","openWorldHint":true,"idempotentHint":name!="miot_ask_assistant"}})).expect("fixed tools" )).collect()
+ ].into_iter().map(|(name,description,properties,required,read)|serde_json::from_value(json!({"name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required},"annotations":{"readOnlyHint":read,"destructiveHint":name=="miot_ask_assistant","openWorldHint":true,"idempotentHint":name!="miot_ask_assistant"}})).expect("fixed tools" )).collect();
+    for pdef in crate::plugin_v3::mcp_contract::plugin_mcp_tool_definitions() {
+        defs.push(
+            serde_json::from_value(json!({
+                "name": pdef.name,
+                "description": pdef.description,
+                "inputSchema": pdef.input_schema,
+                "annotations": {
+                    "readOnlyHint": pdef.read_only_hint,
+                    "destructiveHint": pdef.destructive_hint,
+                    "openWorldHint": true,
+                    "idempotentHint": pdef.idempotent_hint
+                }
+            }))
+            .expect("fixed plugin MCP tool"),
+        );
+    }
+    defs
  }).clone()
 }
 
@@ -88,6 +105,21 @@ pub fn validate_arguments(name: &str, args: &Value) -> crate::error::Result<()> 
             if schema["format"] == "uuid" && uuid::Uuid::parse_str(text).is_err() {
                 return Err(fail("需要有效 UUID"));
             }
+            if schema["pattern"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("^@plugin:"))
+            {
+                let valid_card = text
+                    .strip_prefix("@plugin:")
+                    .and_then(|rest| rest.split_once(':'))
+                    .is_some_and(|(pid, did)| {
+                        crate::plugin_v3::manifest::is_valid_plugin_id(pid)
+                            && crate::plugin_v3::protocol::is_valid_device_id(did)
+                    });
+                if !valid_card {
+                    return Err(fail("需要有效的 @plugin:<pluginId>:<deviceId> 卡片 ID"));
+                }
+            }
         }
         if let Some(number) = value.as_f64() {
             if schema["minimum"].as_f64().is_some_and(|n| number < n)
@@ -137,6 +169,9 @@ pub fn search(query:&str)->Value {
         ("miot_ask_assistant", &["开灯","关灯","空调","亮度","温度","控制","场景","自动化","故障","摄像头","能耗","固件","assistant","control","automation","scene","camera","troubleshoot"][..]),
         ("get_assistant_task", &["任务结果","任务进度","查询任务","poll","task result"][..]),
         ("cancel_assistant_task", &["取消","停止任务","cancel","stop task"][..]),
+        ("plugin_list_devices", &["插件","插件设备","外设","散热器","显卡","plugin","peripheral","list"][..]),
+        ("plugin_read_device", &["插件状态","读取插件","读数","plugin","read","state"][..]),
+        ("plugin_control_device", &["控制插件","插件控制","调速","灯效","plugin","control","action"][..]),
     ];
     let mut matches=definitions().into_iter().filter_map(|tool|{
         let name=tool.name.as_ref();let exact_match=name==exact;

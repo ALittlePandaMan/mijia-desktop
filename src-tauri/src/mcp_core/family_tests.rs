@@ -58,7 +58,10 @@ fn tool_surface_has_no_hidden_legacy_routes_or_transport_fields() {
             "miot_list_devices",
             "miot_ask_assistant",
             "get_assistant_task",
-            "cancel_assistant_task"
+            "cancel_assistant_task",
+            "plugin_list_devices",
+            "plugin_read_device",
+            "plugin_control_device"
         ]
     );
     for name in [

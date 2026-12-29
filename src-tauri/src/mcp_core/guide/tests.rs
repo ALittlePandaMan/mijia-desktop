@@ -15,7 +15,7 @@ use super::*;
 #[test]fn resource_pages_and_schema_stay_bounded_and_versioned(){
  assert!(instructions().len()<640);assert!(assistant_skill().len()<2048);
  let size=serde_json::to_vec(&tools::definitions()).unwrap().len();
- assert!(size<4000);
+ assert!(size<6500);
  for resource in resources(){let result=resource_result(&resource.uri).unwrap();assert!(!result.contents.is_empty());}
  for topic in topics(){let mut args=json!({"topic":topic});loop{let r=query(&args).unwrap();assert!(serde_json::to_vec(&r).unwrap().len()<=4096);let v=r.structured_content.unwrap();if let Some(c)=v["cursor"].as_str(){args["cursor"]=json!(c);}else{break}}}
  assert!(!instructions().contains("get_usage_guide"));

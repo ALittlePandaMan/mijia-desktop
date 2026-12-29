@@ -111,6 +111,7 @@ impl Engine {
         };
         let receipt = Record {
             assistant: Some(task),
+            plugin_control: None,
             scope: scope.clone(),
             home: home.clone(),
             request_id: request.request_id.clone(),

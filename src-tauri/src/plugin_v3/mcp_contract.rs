@@ -1,10 +1,12 @@
-//! Frozen Plugin API v3 MCP contract schemas, risk-tier gates, and journal mapping.
-//!
-//! Phase 0 ONLY freezes these contract structs, schemas, and unit tests.
-//! Existing 7 tools in `mcp_core/tools.rs` and `AGENTS.md` remain untouched until Phase 4.
+//! Frozen Plugin API v3 MCP contract schemas, risk-tier gates, confirm-token manager, and journal mapping.
 use super::protocol::{PluginV3ErrorCode, RiskTier};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 pub const PLUGIN_MCP_TOOL_NAMES: [&str; 3] = [
     "plugin_list_devices",
@@ -13,6 +15,71 @@ pub const PLUGIN_MCP_TOOL_NAMES: [&str; 3] = [
 ];
 
 pub const HIGH_RISK_CONFIRM_TOKEN_TTL_MS: u64 = 5 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedConfirmToken {
+    pub token: String,
+    pub card_id: String,
+    pub target: String,
+    pub expires_in_ms: u64,
+}
+
+struct StoredConfirmToken {
+    card_id: String,
+    target: String,
+    expires_at: Instant,
+}
+
+/// Main-window-issued, single-use, 5-minute TTL confirmToken registry for MCP L2/L3 hardware writes.
+#[derive(Default)]
+pub struct ConfirmTokenManager {
+    tokens: Mutex<HashMap<String, StoredConfirmToken>>,
+}
+
+impl ConfirmTokenManager {
+    pub fn issue(&self, card_id: &str, target: &str) -> IssuedConfirmToken {
+        let mut map = self.tokens.lock().unwrap();
+        let now = Instant::now();
+        map.retain(|_, v| v.expires_at > now);
+        let token = format!(
+            "mcphw_{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        map.insert(
+            token.clone(),
+            StoredConfirmToken {
+                card_id: card_id.to_owned(),
+                target: target.to_owned(),
+                expires_at: now + Duration::from_millis(HIGH_RISK_CONFIRM_TOKEN_TTL_MS),
+            },
+        );
+        IssuedConfirmToken {
+            token,
+            card_id: card_id.to_owned(),
+            target: target.to_owned(),
+            expires_in_ms: HIGH_RISK_CONFIRM_TOKEN_TTL_MS,
+        }
+    }
+
+    pub fn consume(&self, token: &str, card_id: &str, target: &str) -> bool {
+        let mut map = self.tokens.lock().unwrap();
+        let now = Instant::now();
+        map.retain(|_, v| v.expires_at > now);
+        let matches = map
+            .get(token)
+            .is_some_and(|v| v.card_id == card_id && v.target == target && v.expires_at > now);
+        if matches {
+            map.remove(token);
+        }
+        matches
+    }
+
+    pub fn revoke_all(&self) {
+        self.tokens.lock().unwrap().clear();
+    }
+}
 
 /// Global MCP exposure switch (persisted in `app_settings` in Phase 4; defaults to `false`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

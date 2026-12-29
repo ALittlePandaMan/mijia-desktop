@@ -30,8 +30,10 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "desktop")]
+use std::collections::BTreeSet;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs,
     future::Future,
     io::{Read, Seek, SeekFrom},

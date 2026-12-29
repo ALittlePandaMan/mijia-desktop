@@ -293,6 +293,7 @@ pub struct PluginV3Host {
     faults: Arc<Mutex<HashMap<String, PluginRuntimeStatus>>>,
     delta_buffer: Arc<Mutex<CoalescedDeltaBuffer>>,
     delta_notify: Arc<tokio::sync::Notify>,
+    confirm_tokens: mcp_contract::ConfirmTokenManager,
     #[cfg(feature = "desktop")]
     app: Option<tauri::AppHandle>,
     #[cfg(feature = "desktop")]
@@ -326,6 +327,7 @@ impl PluginV3Host {
             faults: Arc::new(Mutex::new(HashMap::new())),
             delta_buffer: Arc::new(Mutex::new(CoalescedDeltaBuffer::default())),
             delta_notify: Arc::new(tokio::sync::Notify::new()),
+            confirm_tokens: mcp_contract::ConfirmTokenManager::default(),
             #[cfg(feature = "desktop")]
             app: None,
             #[cfg(feature = "desktop")]
@@ -345,6 +347,28 @@ impl PluginV3Host {
 
     pub fn registry(&self) -> &Arc<DeviceStateRegistry> {
         &self.registry
+    }
+
+    pub fn confirm_tokens(&self) -> &mcp_contract::ConfirmTokenManager {
+        &self.confirm_tokens
+    }
+
+    pub fn issue_mcp_confirm_token(
+        &self,
+        card_id: &str,
+        target: &str,
+    ) -> crate::error::Result<mcp_contract::IssuedConfirmToken> {
+        if self.registry.device_view(card_id).is_none() {
+            return Err(crate::error::AppError::new(
+                "deviceNotFound",
+                "未找到指定的插件设备。",
+                false,
+            ));
+        }
+        if target.trim().is_empty() || target.len() > 64 {
+            return Err(crate::error::AppError::invalid("无效的目标属性或动作名。"));
+        }
+        Ok(self.confirm_tokens.issue(card_id, target.trim()))
     }
 
     pub fn list_standard_services(&self) -> Vec<service_seam::StandardServiceSummary> {
@@ -1049,6 +1073,7 @@ impl PluginV3Host {
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.confirm_tokens.revoke_all();
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
 
@@ -1374,6 +1399,18 @@ pub(crate) fn plugin_v3_set_mijia_grant(
 ) -> crate::error::Result<mijia_bridge::MijiaPluginGrant> {
     ensure_main_window(&window)?;
     host.set_mijia_grant(&plugin_id, grant)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_issue_mcp_confirm_token(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    card_id: String,
+    target: String,
+) -> crate::error::Result<mcp_contract::IssuedConfirmToken> {
+    ensure_main_window(&window)?;
+    host.issue_mcp_confirm_token(&card_id, &target)
 }
 
 #[cfg(feature = "desktop")]

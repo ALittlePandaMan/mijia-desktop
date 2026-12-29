@@ -145,6 +145,11 @@ export const pluginV3 = {
     invoke<PluginV3MijiaGrant>('plugin_v3_get_mijia_grant', { pluginId }),
   setMijiaGrant: (pluginId: string, grant: PluginV3MijiaGrant) =>
     invoke<PluginV3MijiaGrant>('plugin_v3_set_mijia_grant', { pluginId, grant }),
+  issueMcpConfirmToken: (cardId: string, target: string) =>
+    invoke<{ token: string; cardId: string; target: string; expiresInMs: number }>(
+      'plugin_v3_issue_mcp_confirm_token',
+      { cardId, target }
+    ),
 };
 
 export interface CardsSyncTransport {

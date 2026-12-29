@@ -8,7 +8,9 @@
 
 普通指令直接交给 miot_ask_assistant。无需预查工具、Skill、状态或设备，也不按匹配设备数量拆单。
 
-七工具始终可用。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。
+十个固定工具始终可用（7 个米家工具 + 3 个通用插件工具）。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。
+
+插件设备通过 plugin_list_devices / plugin_read_device / plugin_control_device 统一访问；默认关闭（exposePlugins=false 返回 pluginMcpDisabled），L2/L3 高危硬件写操作默认拦截（hardwareWriteBlockedByMcp）。
 
 答案足够就停止。只有未完成的任务或必要答案被截断时才查询原任务。
 
@@ -101,7 +103,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 仅缺少工具定义时搜索，支持关键词或 select:工具名。
 
-按需查七个已注册工具的参数，不重复搜索已可用工具。
+按需查十个已注册工具的参数，不重复搜索已可用工具。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -307,5 +309,172 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
   "format": "uuid",
   "type": "string"
 }
+```
+
+## `plugin_list_devices`
+
+只读列出已注册的插件设备摘要、在线状态与能力清单。
+
+只读列出已注册的插件设备摘要、在线状态与能力清单；需先开启 MCP 插件暴露开关。
+
+示例（占位设备与请求 ID 不可原样执行）：
+
+```json
+{}
+```
+
+- `category`（可选；条件要求见工具说明）：可选。按插件设备品类过滤。
+
+```json
+{
+  "enum": [
+    "cooler",
+    "light",
+    "ac",
+    "curtain",
+    "switch",
+    "sensor",
+    "pc-hardware",
+    "peripheral",
+    "other"
+  ],
+  "type": "string"
+}
+```
+
+- `cursor`（可选；条件要求见工具说明）：上一页返回的账号和版本绑定游标。
+
+```json
+{
+  "maxLength": 200,
+  "type": "string"
+}
+```
+
+- `pluginId`（可选；条件要求见工具说明）：可选。按插件 ID 过滤插件设备。
+
+```json
+{
+  "maxLength": 64,
+  "minLength": 2,
+  "type": "string"
+}
+```
+
+## `plugin_read_device`
+
+只读获取指定插件设备统一状态真源中的最新已确认属性。
+
+直接读取插件统一状态真源中的最新已确认属性；需先开启 MCP 插件暴露开关。
+
+示例（占位设备与请求 ID 不可原样执行）：
+
+```json
+{
+  "cardId": "@plugin:flydigi.bs2-pro:main"
+}
+```
+
+- `cardId`（必填）：插件卡片唯一标识，格式为 @plugin:<pluginId>:<deviceId>。
+
+```json
+{
+  "maxLength": 160,
+  "minLength": 10,
+  "pattern": "^@plugin:[a-z0-9][a-z0-9._-]{1,63}:[a-z0-9][a-z0-9._-]{0,63}$",
+  "type": "string"
+}
+```
+
+- `properties`（可选；条件要求见工具说明）：可选。需要读取的插件属性名白名单数组。
+
+```json
+{
+  "items": {
+    "maxLength": 64,
+    "minLength": 1,
+    "type": "string"
+  },
+  "maxItems": 64,
+  "minItems": 1,
+  "type": "array",
+  "uniqueItems": true
+}
+```
+
+## `plugin_control_device`
+
+执行受控插件设备写属性或调用动作；必须携带 UUID requestId 防重放，L2/L3 高危硬件控制默认拦截并需二次确认。
+
+通过固定工具控制已授权插件设备；必须携带 UUID requestId 写入防重放日志，L2/L3 底层硬件写入默认拦截并需单插件高危开关与 5 分钟 confirmToken。
+
+示例（占位设备与请求 ID 不可原样执行）：
+
+```json
+{
+  "cardId": "@plugin:flydigi.bs2-pro:main",
+  "operation": "invokeAction",
+  "requestId": "00000000-0000-4000-8000-000000000002",
+  "target": "setMode",
+  "value": "quiet"
+}
+```
+
+- `cardId`（必填）：插件卡片唯一标识，格式为 @plugin:<pluginId>:<deviceId>。
+
+```json
+{
+  "maxLength": 160,
+  "minLength": 10,
+  "pattern": "^@plugin:[a-z0-9][a-z0-9._-]{1,63}:[a-z0-9][a-z0-9._-]{0,63}$",
+  "type": "string"
+}
+```
+
+- `confirmToken`（可选；条件要求见工具说明）：仅 L2/L3 高危硬件写入必填，由主窗口二次确认签发（5 分钟过期、单次有效）。
+
+```json
+{
+  "maxLength": 128,
+  "minLength": 16,
+  "type": "string"
+}
+```
+
+- `operation`（必填）：插件控制类型：setProperty（写属性）或 invokeAction（调用动作）。
+
+```json
+{
+  "enum": [
+    "setProperty",
+    "invokeAction"
+  ],
+  "type": "string"
+}
+```
+
+- `requestId`（必填）：每个新任务独立UUID；并行子任务不能共用。原ID用于查询、取消和去重，不改参数、不重放。
+
+```json
+{
+  "format": "uuid",
+  "type": "string"
+}
+```
+
+- `target`（必填）：待写入的属性名或待执行的动作名。
+
+```json
+{
+  "maxLength": 64,
+  "minLength": 1,
+  "type": "string"
+}
+```
+
+- `value`（可选；条件要求见工具说明）：可选。写入属性值或动作入参。
+
+```json
+{}
 ```
 

@@ -4,7 +4,7 @@
 
 在“设置 → MCP”开启服务并选择家庭。现有与新家庭默认勾选，明确排除按账号保留；全部取消时不提交助手请求。地址、端口和 Bearer 密钥沿用原设置。
 
-## 七个工具
+## 十个固定工具
 
 本机访问密钥采用预配置 Bearer 请求头，401 附认证挑战；不提供标准 OAuth 自动发现。接入宿主需支持配置 Authorization 请求头。未知工具和无效分页游标返回 JSON-RPC 参数错误；已知工具的业务错误使用 isError。
 
@@ -17,8 +17,11 @@
 | miot_ask_assistant | query、complexity、UUID requestId 和可选 home_id |
 | get_assistant_task | 原 UUID 查询、版本等待和明细分页 |
 | cancel_assistant_task | 立即停止本地工作，尽力取消复杂会话 |
+| plugin_list_devices | 只读列出已注册插件设备摘要、在线状态与能力清单（需先开启 MCP 插件暴露开关） |
+| plugin_read_device | 只读获取指定插件设备统一状态真源中的最新已确认属性 |
+| plugin_control_device | 受控插件写属性或调用动作；强制 UUID requestId 防重放，L2/L3 底层硬件写入默认拦截并需 5 分钟 confirmToken |
 
-七工具始终注册，搜索不激活权限。已可用工具直接调用，不重复搜索。家庭上下文由 Skill 和 mijia://context/v1/selected-homes 资源提供。初始化、Skill、Schema 和生成参考同源版本化。
+十个固定工具始终注册（不会按单个设备动态污染 `tools/list`），搜索不激活权限。已可用工具直接调用，不重复搜索。家庭上下文由 Skill 和 mijia://context/v1/selected-homes 资源提供。初始化、Skill、Schema 和生成参考同源版本化。在「设置 → MCP」中可按需开启「向 MCP 暴露插件设备」（默认关闭）。
 
 ## 路由与目录
 
