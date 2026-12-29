@@ -44,6 +44,17 @@ export interface PluginV3HardwareServiceStatus {
   contentionBanner?: string;
 }
 
+export interface PluginV3SidecarInfo {
+  executablePath: string;
+  executableSha256: string;
+  libraryCount: number;
+  approvalDigest: string;
+  approved: boolean;
+  needsReapproval: boolean;
+  elevation: 'user' | 'admin';
+  hardwareRecoveryHook: boolean;
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -56,6 +67,7 @@ export interface PluginV3Summary {
     | { state: 'faulted'; code: string; reason: string; atMs: number }
     | { state: 'incompatiblePlatform'; reason: string };
   compatibilityError?: Record<string, unknown>;
+  sidecar?: PluginV3SidecarInfo;
 }
 
 export const pluginV3 = {
@@ -79,6 +91,13 @@ export const pluginV3 = {
   reload: (pluginId: string) => invoke<number>('plugin_v3_reload', { pluginId }),
   setEnabled: (pluginId: string, enabled: boolean) =>
     invoke<void>('plugin_v3_set_enabled', { pluginId, enabled }),
+  /** L3 原生 Sidecar 高危二次确认并启用（需在后端精确复核完整 pluginId 与 SHA-256） */
+  approveSidecar: (pluginId: string, confirmedPluginId: string, sha256: string) =>
+    invoke<PluginV3Summary>('plugin_v3_approve_sidecar', {
+      pluginId,
+      confirmedPluginId,
+      sha256,
+    }),
   uninstall: (pluginId: string) => invoke<void>('plugin_v3_uninstall', { pluginId }),
   /** 插件日志 */
   logs: (pluginId: string) => invoke<PluginV3LogEntry[]>('plugin_v3_logs', { pluginId }),

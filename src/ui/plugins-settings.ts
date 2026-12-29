@@ -11,6 +11,7 @@ import { pluginAssetUrl } from '../plugin-card-snapshot';
 import {
   pluginV3,
   type PluginV3HardwareServiceStatus,
+  type PluginV3SidecarInfo,
   type PluginV3Summary,
 } from '../plugin-v3';
 import type { Room } from '../types';
@@ -46,6 +47,11 @@ export interface PluginSettingsApi {
   linkDir: (path: string) => Promise<PluginV3Summary>;
   reload: (pluginId: string) => Promise<number>;
   setEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
+  approveSidecar?: (
+    pluginId: string,
+    confirmedPluginId: string,
+    sha256: string
+  ) => Promise<PluginV3Summary>;
   uninstall: (pluginId: string) => Promise<void>;
   hardwareServiceStatus?: () => Promise<PluginV3HardwareServiceStatus>;
   installHardwareService?: () => Promise<PluginV3HardwareServiceStatus>;
@@ -180,6 +186,103 @@ function openUninstallModal(name: string, onConfirm: () => void): void {
   mountModal({ dialog, close, dismissible: () => true, initial: () => cancel });
 }
 
+export function openSidecarApprovalModal(
+  item: PluginV3Summary,
+  name: string,
+  sidecar: PluginV3SidecarInfo,
+  onConfirm: (confirmedPluginId: string, approvalDigest: string) => void
+): void {
+  let close = () => {};
+  const dismiss = iconAction('关闭', 'sidecar-dialog-close', icon('close'), () => close());
+  const cancel = command('取消', 'sidecar-cancel', () => close());
+
+  const input = element('input', 'plugin-install-input');
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = item.id;
+  input.setAttribute('aria-label', `输入完整插件 ID（${item.id}）以确认启用`);
+
+  const confirm = command(
+    '确认启用',
+    'sidecar-confirm',
+    () => {
+      if (input.value.trim() !== item.id) return;
+      const typed = input.value.trim();
+      close();
+      onConfirm(typed, sidecar.approvalDigest);
+    },
+    true,
+    true
+  );
+  confirm.classList.add('plugin-danger-action');
+
+  input.addEventListener('input', () => {
+    confirm.disabled = input.value.trim() !== item.id;
+  });
+
+  const title = element(
+    'h2',
+    'plugin-dialog-title',
+    sidecar.needsReapproval ? '重新确认 L3 原生插件授权' : '高危确认：启用 L3 原生插件'
+  );
+  title.id = `plugin-v3-sidecar-approve-${item.id}`;
+
+  const warningText = sidecar.needsReapproval
+    ? `检测到 ${name} 的可执行文件或伴随库 SHA-256 已变化，旧授权已自动吊销，请重新核验后再启用。`
+    : `启用 ${name}（L3 原生 Sidecar）等同于以当前操作系统用户身份运行本地可执行程序。`;
+  const warning = element('div', 'plugin-install-warning', element('span', '', warningText));
+
+  const recoveryNotice = sidecar.hardwareRecoveryHook
+    ? '硬件恢复钩子：已声明 hardwareRecoveryHook（停用/退出前限时 2 秒通知插件自恢复），但默认仍不享有 L2 防烧卡看门狗兜底。'
+    : '硬件恢复钩子：未声明 hardwareRecoveryHook，且不享有 L2 防烧卡看门狗兜底。';
+
+  const risks = element(
+    'ul',
+    'plugin-install-risks',
+    element(
+      'li',
+      '',
+      '安全边界：L3 原生进程可自行发起系统网络与文件调用，不受 QuickJS 沙箱的 ctx.net 回环与域名白名单约束。'
+    ),
+    element('li', '', recoveryNotice),
+    element(
+      'li',
+      '',
+      `可执行文件：${sidecar.executablePath}${sidecar.libraryCount > 0 ? `（含 ${sidecar.libraryCount} 个伴随依赖库）` : ''}`
+    )
+  );
+
+  const shaBlock = element(
+    'div',
+    'plugin-dialog-secondary plugin-sha-box',
+    element('strong', '', '可执行文件 SHA-256：'),
+    element('code', 'plugin-sha-code', sidecar.executableSha256)
+  );
+
+  const label = element(
+    'label',
+    'plugin-install-label',
+    element('span', '', `请输入完整插件 ID「${item.id}」以解锁启用：`),
+    input
+  );
+
+  const dialog = element(
+    'dialog',
+    'plugin-dialog',
+    element('header', 'plugin-dialog-header', title, dismiss),
+    element('div', 'plugin-dialog-body', warning, risks, shaBlock, label),
+    element('footer', 'plugin-dialog-footer', cancel, confirm)
+  );
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.dataset.sidecarApprovalDialog = item.id;
+  document.body.append(dialog);
+  close = () => {
+    dialog.remove();
+  };
+  mountModal({ dialog, close, dismissible: () => true, initial: () => input });
+}
+
 function hasL2HardwarePermissions(item: PluginV3Summary): boolean {
   const m = item.manifest;
   if (!m) return false;
@@ -207,6 +310,8 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
   const hwBannerCard = element('div', 'settings-card plugin-hw-banner');
   hwBannerCard.hidden = true;
+  const securityBannerCard = element('div', 'settings-card plugin-security-banner');
+  securityBannerCard.hidden = true;
   const listCard = element('div', 'settings-card plugin-list');
   const search = element('input');
   search.type = 'search';
@@ -227,6 +332,32 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     errorBox.hidden = !msg;
   };
 
+  const approveL3 = (item: PluginV3Summary, name: string) => {
+    const sidecar = item.sidecar;
+    if (!sidecar || !api.approveSidecar) return;
+    openSidecarApprovalModal(item, name, sidecar, (confirmedId, digest) => {
+      if (busy) return;
+      setBusy(true);
+      setError();
+      void api
+        .approveSidecar!(item.id, confirmedId, digest)
+        .then(async () => {
+          showToast(document.body, `已高危确认并启用 ${name}`, true);
+          onChanged?.();
+          await refresh();
+        })
+        .catch(async (err) => {
+          const msg = formatPluginActionError(err, 'L3 原生插件授权启动失败');
+          setError(msg);
+          showToast(document.body, msg, false);
+          await refresh();
+        })
+        .finally(() => {
+          setBusy(false);
+        });
+    });
+  };
+
   const importZipBtn = command(
     '导入插件包 (.zip)',
     'plugins-import-zip',
@@ -242,7 +373,11 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
             (imported.manifest && typeof imported.manifest.name === 'string'
               ? imported.manifest.name
               : null) ?? imported.id;
-          showToast(document.body, `已导入插件 ${name}`, true);
+          if (imported.sidecar && !imported.sidecar.approved) {
+            showToast(document.body, `已导入 L3 原生插件 ${name}，请完成高危确认后启用`, true);
+          } else {
+            showToast(document.body, `已导入插件 ${name}`, true);
+          }
           onChanged?.();
           await refresh();
         })
@@ -272,7 +407,11 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
           (linked.manifest && typeof linked.manifest.name === 'string'
             ? linked.manifest.name
             : null) ?? linked.id;
-        showToast(document.body, `已加载本地插件 ${name}`, true);
+        if (linked.sidecar && !linked.sidecar.approved) {
+          showToast(document.body, `已加载本地 L3 插件 ${name}，请完成高危确认后启用`, true);
+        } else {
+          showToast(document.body, `已加载本地插件 ${name}`, true);
+        }
         onChanged?.();
         await refresh();
       })
@@ -291,7 +430,40 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     importZipBtn.disabled = next;
     linkDirBtn.disabled = next;
     renderHardwareBanner();
+    renderSecurityBlockedBanner();
     renderRows();
+  }
+
+  function renderSecurityBlockedBanner(): void {
+    const blocked = items.filter(
+      (item) =>
+        item.status.state === 'faulted' &&
+        item.status.code === 'sidecarBlockedBySecuritySoftware'
+    );
+    if (!blocked.length) {
+      securityBannerCard.hidden = true;
+      securityBannerCard.replaceChildren();
+      return;
+    }
+    const rows = blocked.map((item) => {
+      const name =
+        (item.manifest && typeof item.manifest.name === 'string' ? item.manifest.name : null) ??
+        item.id;
+      const reason =
+        item.status.state === 'faulted' ? item.status.reason : '安全软件拦截了该原生插件。';
+      return element(
+        'div',
+        'settings-row plugin-row',
+        element(
+          'div',
+          'plugin-row-copy',
+          element('strong', 'plugin-name plugin-destructive', `安全软件已拦截：${name}`),
+          element('p', 'plugin-dialog-secondary plugin-detail', reason)
+        )
+      );
+    });
+    securityBannerCard.hidden = false;
+    securityBannerCard.replaceChildren(...rows);
   }
 
   function renderRows(): void {
@@ -333,12 +505,19 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       if (query && !haystack.includes(query)) continue;
 
       const incompatible = item.status.state === 'incompatiblePlatform';
+      const unapprovedSidecar = Boolean(item.sidecar && !item.sidecar.approved);
+      const statusText = unapprovedSidecar
+        ? item.sidecar?.needsReapproval
+          ? '需重新确认'
+          : '待高危确认'
+        : st.text;
       const meta = element(
         'div',
         'plugin-installed-meta',
-        statusBadge(st.text, `plugin-status${st.active ? ' is-enabled' : ''}`),
+        statusBadge(statusText, `plugin-status${st.active ? ' is-enabled' : ''}`),
         element('span', 'plugin-meta-separator', '·'),
-        element('span', 'plugin-category', sourceText)
+        element('span', 'plugin-category', sourceText),
+        item.sidecar ? element('span', 'plugin-category', 'L3 原生') : null
       );
       if (detailText) {
         meta.append(
@@ -435,8 +614,25 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
         busy
       );
 
+      const approveBtn =
+        unapprovedSidecar && !incompatible && api.approveSidecar
+          ? command(
+              item.sidecar?.needsReapproval ? '重新确认' : '高危确认并启用',
+              `${item.id}-approve-sidecar`,
+              () => approveL3(item, name),
+              busy,
+              true
+            )
+          : null;
+
       const toggle = settingsSwitch(`启用 ${name}`, item.enabled, (next) => {
         if (busy) return;
+        if (next && item.sidecar && !item.sidecar.approved) {
+          // Reset checkbox visually until explicit high-risk confirmation completes.
+          renderRows();
+          approveL3(item, name);
+          return;
+        }
         setBusy(true);
         setError();
         void api
@@ -462,6 +658,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
         'div',
         'plugin-row-actions',
         roomSelect,
+        approveBtn,
         reloadBtn,
         logsBtn,
         removeBtn,
@@ -556,6 +753,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       }
       loaded = true;
       renderHardwareBanner();
+      renderSecurityBlockedBanner();
       renderRows();
     } catch (err) {
       loaded = true;
@@ -563,6 +761,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       hwStatus = null;
       setError(formatPluginActionError(err, '无法读取已安装插件列表'));
       renderHardwareBanner();
+      renderSecurityBlockedBanner();
       renderRows();
     }
   }
@@ -576,7 +775,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     element('div', 'plugin-actions', importZipBtn, linkDirBtn)
   );
 
-  page.append(toolbar, errorBox, hwBannerCard, listCard);
+  page.append(toolbar, errorBox, hwBannerCard, securityBannerCard, listCard);
   renderRows();
   void refresh();
   return page;

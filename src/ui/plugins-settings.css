@@ -285,6 +285,18 @@
  font:inherit;
 }
 .plugins-panel .plugin-install-input:focus-visible {outline:2px solid var(--settings-focus);outline-offset:2px}
+.plugins-panel .plugin-sha-box {display:grid;gap:4px}
+.plugins-panel .plugin-sha-code {
+ display:block;
+ padding:6px 8px;
+ border-radius:6px;
+ background:var(--settings-subtle);
+ color:var(--settings-text);
+ font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:11px;
+ line-height:1.45;
+ word-break:break-all;
+}
 @container (max-width:510px) {
  .plugins-panel :is(.plugin-catalog-row,.plugin-installed-row) {
   display:grid;

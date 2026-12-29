@@ -1457,6 +1457,7 @@ mod desktop {
                 crate::plugin_v3::plugin_v3_pick_and_import_zip,
                 crate::plugin_v3::plugin_v3_reload,
                 crate::plugin_v3::plugin_v3_set_enabled,
+                crate::plugin_v3::plugin_v3_approve_sidecar,
                 crate::plugin_v3::plugin_v3_uninstall,
                 crate::plugin_v3::plugin_v3_logs,
                 crate::plugin_v3::plugin_v3_cards_sync,

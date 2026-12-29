@@ -10,6 +10,7 @@ pub(crate) mod native_io;
 pub mod protocol;
 pub mod registry_schema;
 pub mod runtime_js;
+pub mod runtime_sidecar;
 pub mod scope;
 pub mod state_registry;
 pub mod store;
@@ -24,7 +25,12 @@ use protocol::{
 use runtime_js::{
     spawn_js_plugin, BlockActionPayload, CardActionPayload, DeltaSink, FaultSink, JsPluginHandle,
 };
-use scope::{PluginLogEntry, PluginRuntimeStatus};
+use runtime_sidecar::{
+    build_sidecar_security_info, cleanup_orphan_shadow_dirs, compute_sidecar_approval_digest,
+    resolve_sidecar_binary, spawn_sidecar_plugin, verify_sidecar_package_digests,
+    SidecarPluginHandle, SidecarSecurityInfo, SidecarSpawnOptions,
+};
+use scope::{now_ms, PluginLogEntry, PluginRuntimeStatus};
 use serde::Serialize;
 use serde_json::Value;
 use state_registry::{CardSyncResponse, DeviceStateRegistry};
@@ -33,7 +39,10 @@ use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use store::{LoadedPluginEntry, PluginSource, PluginV3Store};
 
@@ -73,6 +82,71 @@ pub struct PluginV3Summary {
     pub status: PluginRuntimeStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility_error: Option<manifest::PlatformCompatibilityError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<SidecarSecurityInfo>,
+}
+
+enum RunningPlugin {
+    Js(JsPluginHandle),
+    Sidecar(SidecarPluginHandle),
+}
+
+impl RunningPlugin {
+    fn plugin_id(&self) -> &str {
+        match self {
+            Self::Js(h) => h.plugin_id(),
+            Self::Sidecar(h) => h.plugin_id(),
+        }
+    }
+
+    fn status(&self) -> PluginRuntimeStatus {
+        match self {
+            Self::Js(h) => h.status(),
+            Self::Sidecar(h) => h.status(),
+        }
+    }
+
+    fn logs(&self) -> Vec<PluginLogEntry> {
+        match self {
+            Self::Js(h) => h.logs(),
+            Self::Sidecar(h) => h.logs(),
+        }
+    }
+
+    fn register_file_handle(&self, handle_id: String) -> bool {
+        match self {
+            Self::Js(h) => h.register_file_handle(handle_id),
+            Self::Sidecar(h) => h.register_file_handle(handle_id),
+        }
+    }
+
+    async fn dispatch_card_action(&self, payload: CardActionPayload) -> Result<(), String> {
+        match self {
+            Self::Js(h) => h.dispatch_card_action(payload).await,
+            Self::Sidecar(h) => h.dispatch_card_action(payload).await,
+        }
+    }
+
+    async fn render_detail(&self, device_id: String) -> Result<Value, String> {
+        match self {
+            Self::Js(h) => h.render_detail(device_id).await,
+            Self::Sidecar(h) => h.render_detail(device_id).await,
+        }
+    }
+
+    async fn dispatch_block_action(&self, payload: BlockActionPayload) -> Result<(), String> {
+        match self {
+            Self::Js(h) => h.dispatch_block_action(payload).await,
+            Self::Sidecar(h) => h.dispatch_block_action(payload).await,
+        }
+    }
+
+    async fn shutdown(self) -> scope::ScopeSnapshot {
+        match self {
+            Self::Js(h) => h.shutdown().await,
+            Self::Sidecar(h) => h.shutdown().await,
+        }
+    }
 }
 
 /// 10Hz (100ms trailing-edge) UI card delta coalescer across all plugins (Architecture Plan Section 3.3).
@@ -210,7 +284,8 @@ pub struct PluginV3Host {
     store: Mutex<PluginV3Store>,
     registry: Arc<DeviceStateRegistry>,
     backend: Arc<dyn PluginBackend>,
-    running: tokio::sync::Mutex<HashMap<String, JsPluginHandle>>,
+    running: tokio::sync::Mutex<HashMap<String, RunningPlugin>>,
+    shutting_down: AtomicBool,
     faults: Arc<Mutex<HashMap<String, PluginRuntimeStatus>>>,
     delta_buffer: Arc<Mutex<CoalescedDeltaBuffer>>,
     delta_notify: Arc<tokio::sync::Notify>,
@@ -228,6 +303,8 @@ impl PluginV3Host {
         data_dir: PathBuf,
         backend: Arc<dyn PluginBackend>,
     ) -> crate::error::Result<Self> {
+        // Automatically sweep orphan `.shadow/` run directories left by previous abnormal exits.
+        let _ = cleanup_orphan_shadow_dirs(&data_dir);
         let store = PluginV3Store::open(data_dir.clone())
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
         Ok(Self {
@@ -237,6 +314,7 @@ impl PluginV3Host {
             registry: Arc::new(DeviceStateRegistry::new()),
             backend,
             running: tokio::sync::Mutex::new(HashMap::new()),
+            shutting_down: AtomicBool::new(false),
             faults: Arc::new(Mutex::new(HashMap::new())),
             delta_buffer: Arc::new(Mutex::new(CoalescedDeltaBuffer::default())),
             delta_notify: Arc::new(tokio::sync::Notify::new()),
@@ -313,6 +391,13 @@ impl PluginV3Host {
                 } else {
                     PluginRuntimeStatus::Stopped
                 };
+                let sidecar = entry.manifest.as_ref().and_then(|m| {
+                    build_sidecar_security_info(
+                        m,
+                        self.platform.target,
+                        entry.record.approved_sidecar_sha256.as_deref(),
+                    )
+                });
                 PluginV3Summary {
                     id,
                     source: entry.record.source,
@@ -321,6 +406,7 @@ impl PluginV3Host {
                     manifest: entry.manifest,
                     status,
                     compatibility_error: entry.compatibility_error,
+                    sidecar,
                 }
             })
             .collect()
@@ -353,6 +439,13 @@ impl PluginV3Host {
     }
 
     pub async fn start_plugin(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<()> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(crate::error::AppError::new(
+                "pluginHostShuttingDown",
+                "插件宿主正在关闭。",
+                false,
+            ));
+        }
         let entry = {
             let store = self.store.lock().unwrap();
             store
@@ -368,39 +461,110 @@ impl PluginV3Host {
         let manifest = entry
             .manifest
             .ok_or_else(|| crate::error::AppError::invalid("插件清单无效。"))?;
-        if !matches!(manifest.runtime, manifest::RuntimeSpec::Js { .. }) {
-            return Err(crate::error::AppError::new(
-                "pluginUnsupportedRuntime",
-                "当前版本仅支持 QuickJS-NG 插件运行时（Sidecar 将在后续阶段开放）。",
-                false,
-            ));
-        }
 
-        // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks).
+        // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks + shadow cleanup).
         self.stop_plugin(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
         self.registry
             .set_plugin_reload_epoch(plugin_id, entry.record.reload_epoch);
 
-        let handle = spawn_js_plugin(
-            manifest,
-            entry.root.clone(),
-            self.platform.clone(),
-            self.backend.clone(),
-            self.registry.clone(),
-            self.make_delta_sink(),
-            self.make_fault_sink(),
-        )
-        .await
-        .map_err(|msg| crate::error::AppError::new("pluginStartFailed", &msg, true))?;
+        let running_handle = match &manifest.runtime {
+            manifest::RuntimeSpec::Js { .. } => {
+                let handle = spawn_js_plugin(
+                    manifest,
+                    entry.root.clone(),
+                    self.platform.clone(),
+                    self.backend.clone(),
+                    self.registry.clone(),
+                    self.make_delta_sink(),
+                    self.make_fault_sink(),
+                )
+                .await
+                .map_err(|msg| crate::error::AppError::new("pluginStartFailed", &msg, true))?;
+                RunningPlugin::Js(handle)
+            }
+            manifest::RuntimeSpec::Sidecar { .. } => {
+                // Hard L3 high-risk approval gate (ADR-03 / Section 4.5):
+                // Must match user-confirmed SHA-256 digest before spawning any native executable.
+                let expected_digest =
+                    compute_sidecar_approval_digest(&manifest, self.platform.target);
+                let approved = expected_digest.is_some()
+                    && entry
+                        .record
+                        .approved_sidecar_sha256
+                        .as_deref()
+                        .is_some_and(|saved| {
+                            saved.eq_ignore_ascii_case(expected_digest.as_deref().unwrap_or(""))
+                        });
+                if !approved {
+                    if entry.record.approved_sidecar_sha256.is_some() || entry.record.enabled {
+                        let _ = self
+                            .store
+                            .lock()
+                            .unwrap()
+                            .revoke_sidecar_approval(plugin_id);
+                    }
+                    return Err(crate::error::AppError::new(
+                        "PERMISSION_DENIED",
+                        "L3 原生插件尚未完成高危授权确认，或可执行文件 SHA-256 已变更，请在「设置 → 插件」输入完整插件 ID 重新确认启用。",
+                        false,
+                    ));
+                }
 
-        self.running
-            .lock()
-            .await
-            .insert(plugin_id.to_owned(), handle);
+                let use_shadow = matches!(entry.record.source, PluginSource::Linked { .. });
+                let res = spawn_sidecar_plugin(
+                    manifest,
+                    entry.root.clone(),
+                    self.platform.clone(),
+                    self.backend.clone(),
+                    self.registry.clone(),
+                    self.make_delta_sink(),
+                    self.make_fault_sink(),
+                    SidecarSpawnOptions {
+                        use_shadow_copy: use_shadow,
+                        data_dir: self.data_dir.clone(),
+                        extra_env: Vec::new(),
+                        binary_sink: None,
+                    },
+                )
+                .await;
+                match res {
+                    Ok(handle) => RunningPlugin::Sidecar(handle),
+                    Err(err) => {
+                        if err.code == "sidecarBlockedBySecuritySoftware" {
+                            let fault_status = PluginRuntimeStatus::Faulted {
+                                code: protocol::PluginV3ErrorCode::SidecarBlockedBySecuritySoftware,
+                                reason: err.message.clone(),
+                                at_ms: now_ms(),
+                            };
+                            (self.make_fault_sink())(plugin_id.to_owned(), fault_status);
+                        }
+                        return Err(crate::error::AppError::new(&err.code, &err.message, false));
+                    }
+                }
+            }
+        };
+
+        let rejected_handle = {
+            let mut running = self.running.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                Some(running_handle)
+            } else {
+                running.insert(plugin_id.to_owned(), running_handle);
+                None
+            }
+        };
+        if let Some(handle) = rejected_handle {
+            let _ = handle.shutdown().await;
+            return Err(crate::error::AppError::new(
+                "pluginHostShuttingDown",
+                "插件宿主正在关闭。",
+                false,
+            ));
+        }
 
         #[cfg(feature = "desktop")]
-        if matches!(entry.record.source, PluginSource::Linked { .. }) {
+        if self.app.is_some() && matches!(entry.record.source, PluginSource::Linked { .. }) {
             self.watch_linked_plugin(plugin_id.to_owned(), entry.root);
         }
 
@@ -431,14 +595,21 @@ impl PluginV3Host {
             .unwrap()
             .link_directory(&dir, &self.platform)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
-        self.start_plugin(&record.id).await?;
+        if record.enabled {
+            self.start_plugin(&record.id).await?;
+        }
         let status = self
             .running
             .lock()
             .await
             .get(&record.id)
-            .map(JsPluginHandle::status)
+            .map(RunningPlugin::status)
             .unwrap_or(PluginRuntimeStatus::Stopped);
+        let sidecar = build_sidecar_security_info(
+            &manifest,
+            self.platform.target,
+            record.approved_sidecar_sha256.as_deref(),
+        );
         Ok(PluginV3Summary {
             id: record.id,
             source: record.source,
@@ -447,6 +618,7 @@ impl PluginV3Host {
             manifest: Some(manifest),
             status,
             compatibility_error: None,
+            sidecar,
         })
     }
 
@@ -461,14 +633,21 @@ impl PluginV3Host {
             .unwrap()
             .import_zip(bytes, &self.platform)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
-        self.start_plugin(&record.id).await?;
+        if record.enabled {
+            self.start_plugin(&record.id).await?;
+        }
         let status = self
             .running
             .lock()
             .await
             .get(&record.id)
-            .map(JsPluginHandle::status)
+            .map(RunningPlugin::status)
             .unwrap_or(PluginRuntimeStatus::Stopped);
+        let sidecar = build_sidecar_security_info(
+            &manifest,
+            self.platform.target,
+            record.approved_sidecar_sha256.as_deref(),
+        );
         Ok(PluginV3Summary {
             id: record.id,
             source: record.source,
@@ -477,6 +656,97 @@ impl PluginV3Host {
             manifest: Some(manifest),
             status,
             compatibility_error: None,
+            sidecar,
+        })
+    }
+
+    /// Explicit high-risk double confirmation for L3 Native Sidecar plugins (Section 4.5).
+    /// Requires the caller to pass the exact `<pluginId>` and matching current approval digest,
+    /// verifies on-disk executable + companion library SHA-256 digests, persists approval, and starts.
+    pub async fn approve_sidecar(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        confirmed_plugin_id: &str,
+        expected_sha256: &str,
+    ) -> crate::error::Result<PluginV3Summary> {
+        if confirmed_plugin_id.trim() != plugin_id {
+            return Err(crate::error::AppError::new(
+                "PERMISSION_DENIED",
+                "请输入完整的插件 ID 以完成 L3 原生插件高危确认。",
+                false,
+            ));
+        }
+        let entry = {
+            let store = self.store.lock().unwrap();
+            store
+                .scan(&self.platform)
+                .into_iter()
+                .find(|e| e.record.id == plugin_id)
+                .ok_or_else(|| crate::error::AppError::invalid("插件未安装或未挂载。"))?
+        };
+        if let Some(err) = entry.compatibility_error {
+            let se = store::PluginStoreError::from_compat(err);
+            return Err(crate::error::AppError::new(&se.code, &se.message, false));
+        }
+        let manifest = entry
+            .manifest
+            .ok_or_else(|| crate::error::AppError::invalid("插件清单无效。"))?;
+        let (bin, _, _) = resolve_sidecar_binary(&manifest, self.platform.target)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        let current_digest = compute_sidecar_approval_digest(&manifest, self.platform.target)
+            .ok_or_else(|| crate::error::AppError::invalid("无法计算 L3 插件摘要。"))?;
+        if !expected_sha256.trim().eq_ignore_ascii_case(&current_digest) {
+            return Err(crate::error::AppError::new(
+                "DIGEST_MISMATCH",
+                "待确认的 L3 插件 SHA-256 摘要已过期或不一致，请刷新插件列表后重新确认。",
+                false,
+            ));
+        }
+        // Verify on-disk executable & all companion libraries before persisting approval.
+        verify_sidecar_package_digests(&entry.root, bin)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+
+        self.store
+            .lock()
+            .unwrap()
+            .approve_sidecar(plugin_id, current_digest.clone())
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+
+        if let Err(err) = self.start_plugin(plugin_id).await {
+            // Keep approval persisted only when spawn didn't fail digest validation;
+            // disable running flag so UI reflects actual stopped/faulted state.
+            let _ = self.store.lock().unwrap().set_enabled(plugin_id, false);
+            return Err(err);
+        }
+
+        let record = self
+            .store
+            .lock()
+            .unwrap()
+            .get_record(plugin_id)
+            .cloned()
+            .ok_or_else(|| crate::error::AppError::invalid("插件记录不存在。"))?;
+        let status = self
+            .running
+            .lock()
+            .await
+            .get(plugin_id)
+            .map(RunningPlugin::status)
+            .unwrap_or(PluginRuntimeStatus::Stopped);
+        let sidecar = build_sidecar_security_info(
+            &manifest,
+            self.platform.target,
+            record.approved_sidecar_sha256.as_deref(),
+        );
+        Ok(PluginV3Summary {
+            id: record.id,
+            source: record.source,
+            enabled: record.enabled,
+            reload_epoch: record.reload_epoch,
+            manifest: Some(manifest),
+            status,
+            compatibility_error: None,
+            sidecar,
         })
     }
 
@@ -496,13 +766,54 @@ impl PluginV3Host {
         plugin_id: &str,
         enabled: bool,
     ) -> crate::error::Result<()> {
+        if enabled {
+            // Check L3 sidecar approval BEFORE marking enabled in store.
+            let entry = {
+                let store = self.store.lock().unwrap();
+                store
+                    .scan(&self.platform)
+                    .into_iter()
+                    .find(|e| e.record.id == plugin_id)
+                    .ok_or_else(|| crate::error::AppError::invalid("插件未安装或未挂载。"))?
+            };
+            if let Some(manifest) = &entry.manifest {
+                if matches!(manifest.runtime, manifest::RuntimeSpec::Sidecar { .. }) {
+                    let expected = compute_sidecar_approval_digest(manifest, self.platform.target);
+                    let ok = expected.is_some()
+                        && entry
+                            .record
+                            .approved_sidecar_sha256
+                            .as_deref()
+                            .is_some_and(|saved| {
+                                saved.eq_ignore_ascii_case(expected.as_deref().unwrap_or(""))
+                            });
+                    if !ok {
+                        if entry.record.approved_sidecar_sha256.is_some() {
+                            let _ = self
+                                .store
+                                .lock()
+                                .unwrap()
+                                .revoke_sidecar_approval(plugin_id);
+                        }
+                        return Err(crate::error::AppError::new(
+                            "PERMISSION_DENIED",
+                            "L3 原生插件尚未完成高危授权确认，或可执行文件 SHA-256 已变更，请在「设置 → 插件」输入完整插件 ID 重新确认启用。",
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
         self.store
             .lock()
             .unwrap()
             .set_enabled(plugin_id, enabled)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if enabled {
-            self.start_plugin(plugin_id).await?;
+            if let Err(err) = self.start_plugin(plugin_id).await {
+                let _ = self.store.lock().unwrap().set_enabled(plugin_id, false);
+                return Err(err);
+            }
         } else {
             self.stop_plugin(plugin_id).await;
         }
@@ -524,7 +835,7 @@ impl PluginV3Host {
             .lock()
             .await
             .get(plugin_id)
-            .map(JsPluginHandle::logs)
+            .map(RunningPlugin::logs)
             .unwrap_or_default()
     }
 
@@ -684,10 +995,11 @@ impl PluginV3Host {
     }
 
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
 
-        let handles: Vec<JsPluginHandle> = self
+        let handles: Vec<RunningPlugin> = self
             .running
             .lock()
             .await
@@ -699,6 +1011,7 @@ impl PluginV3Host {
             let _ = handle.shutdown().await;
             let _ = self.registry.remove_plugin(&pid);
         }
+        let _ = cleanup_orphan_shadow_dirs(&self.data_dir);
         self.backend.shutdown().await;
     }
 
@@ -710,7 +1023,18 @@ impl PluginV3Host {
             move |res: notify::Result<Event>| {
                 if let Ok(ev) = res {
                     if !matches!(ev.kind, notify::EventKind::Access(_)) {
-                        let _ = tx.try_send(());
+                        let ignore = !ev.paths.is_empty()
+                            && ev.paths.iter().all(|p| {
+                                p.components().any(|c| {
+                                    matches!(
+                                        c.as_os_str().to_str(),
+                                        Some("target" | ".shadow" | ".git")
+                                    )
+                                })
+                            });
+                        if !ignore {
+                            let _ = tx.try_send(());
+                        }
                     }
                 }
             },
@@ -786,7 +1110,8 @@ impl PluginV3Host {
             }
         });
 
-        // Boot enabled compatible plugins on startup (Gate 3 skips incompatible plugins safely).
+        // Boot enabled compatible plugins on startup (Gate 3 skips incompatible plugins safely;
+        // L3 Sidecars additionally require persisted SHA-256 approval matching current manifest).
         let startup_host = host.clone();
         tauri::async_runtime::spawn(async move {
             let candidates: Vec<String> = {
@@ -797,9 +1122,17 @@ impl PluginV3Host {
                     .filter(|e| {
                         e.record.enabled
                             && e.compatibility_error.is_none()
-                            && e.manifest
-                                .as_ref()
-                                .is_some_and(|m| matches!(m.runtime, manifest::RuntimeSpec::Js { .. }))
+                            && e.manifest.as_ref().is_some_and(|m| match &m.runtime {
+                                manifest::RuntimeSpec::Js { .. } => true,
+                                manifest::RuntimeSpec::Sidecar { .. } => {
+                                    let expected = compute_sidecar_approval_digest(
+                                        m,
+                                        startup_host.platform.target,
+                                    );
+                                    expected.is_some()
+                                        && e.record.approved_sidecar_sha256 == expected
+                                }
+                            })
                     })
                     .map(|e| e.record.id)
                     .collect()
@@ -889,6 +1222,21 @@ pub(crate) async fn plugin_v3_set_enabled(
 ) -> crate::error::Result<()> {
     ensure_main_window(&window)?;
     host.inner().set_enabled(&plugin_id, enabled).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) async fn plugin_v3_approve_sidecar(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    plugin_id: String,
+    confirmed_plugin_id: String,
+    sha256: String,
+) -> crate::error::Result<PluginV3Summary> {
+    ensure_main_window(&window)?;
+    host.inner()
+        .approve_sidecar(&plugin_id, &confirmed_plugin_id, &sha256)
+        .await
 }
 
 #[cfg(feature = "desktop")]

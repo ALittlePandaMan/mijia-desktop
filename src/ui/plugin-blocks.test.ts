@@ -1210,4 +1210,111 @@ describe('PluginBlockTreeController', () => {
     expect(installHardwareService).toHaveBeenCalledTimes(1);
     expect(panel.querySelector('.plugin-hw-banner')?.hidden).toBe(true);
   });
+
+  it('requires typing exact pluginId to unlock L3 Sidecar high-risk modal and displays security-blocked banner', async () => {
+    const sha = 'a'.repeat(64);
+    const blockedSha = 'b'.repeat(64);
+    const sidecarPlugin: PluginV3Summary = {
+      id: 'mijia.sidecar-rgb-screen',
+      source: { kind: 'linked', path: 'plugins/sidecar-rgb-screen-v3' },
+      enabled: false,
+      reloadEpoch: 1,
+      manifest: {
+        name: '水冷副屏与灯效 (L3 Sidecar)',
+        version: '1.0.0',
+        description: 'L3 native sidecar benchmark',
+      },
+      status: { state: 'stopped' },
+      sidecar: {
+        executablePath: 'bin/mijia-sidecar-rgb-screen-windows-x64.exe',
+        executableSha256: sha,
+        libraryCount: 0,
+        approvalDigest: sha,
+        approved: false,
+        needsReapproval: false,
+        elevation: 'user',
+        hardwareRecoveryHook: true,
+      },
+    };
+    const blockedPlugin: PluginV3Summary = {
+      id: 'vendor.blocked-sidecar',
+      source: { kind: 'installed' },
+      enabled: false,
+      reloadEpoch: 1,
+      manifest: { name: '受拦截原生插件', version: '1.0.0' },
+      status: {
+        state: 'faulted',
+        code: 'sidecarBlockedBySecuritySoftware',
+        reason: `安全软件或系统策略拦截了 L3 原生插件进程启动（路径：bin/helper.exe，SHA-256：${blockedSha}）。`,
+        atMs: Date.now(),
+      },
+    };
+
+    const approveSidecar = vi.fn(async () => ({
+      ...sidecarPlugin,
+      enabled: true,
+      status: { state: 'running' as const },
+      sidecar: { ...sidecarPlugin.sidecar!, approved: true },
+    }));
+
+    const api: PluginSettingsApi = {
+      list: vi.fn(async () => [sidecarPlugin, blockedPlugin]),
+      pickAndImportZip: vi.fn(async () => null),
+      pickDir: vi.fn(async () => null),
+      linkDir: vi.fn(async () => sidecarPlugin),
+      reload: vi.fn(async () => 2),
+      setEnabled: vi.fn(async () => {}),
+      approveSidecar,
+      uninstall: vi.fn(async () => {}),
+    };
+
+    const panel = pluginsSettings({ api }) as unknown as MiniNode;
+    (document.body as unknown as MiniNode).append(panel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Security-software-blocked banner is rendered prominently with path & SHA-256.
+    const secBanner = panel.querySelector('.plugin-security-banner');
+    expect(secBanner?.hidden).toBe(false);
+    expect(secBanner?.textContent).toContain('安全软件已拦截');
+    expect(secBanner?.textContent).toContain('bin/helper.exe');
+    expect(secBanner?.textContent).toContain(blockedSha);
+
+    // Unapproved L3 row displays "待高危确认" and "高危确认并启用" button.
+    expect(panel.textContent).toContain('待高危确认');
+    const approveBtn = panel.querySelector(
+      '[data-focus-key="mijia.sidecar-rgb-screen-approve-sidecar"]'
+    );
+    expect(approveBtn).not.toBeNull();
+    approveBtn?.click();
+
+    const dialog = (document.body as unknown as MiniNode).querySelector('dialog.plugin-dialog');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('ctx.net');
+    expect(dialog?.textContent).toContain('hardwareRecoveryHook');
+    expect(dialog?.textContent).toContain('不享有 L2 防烧卡看门狗兜底');
+    expect(dialog?.textContent).toContain(sha);
+
+    const input = dialog?.querySelector('input.plugin-install-input')!;
+    const confirmBtn = dialog?.querySelector('[data-focus-key="sidecar-confirm"]')!;
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Partial/wrong ID keeps confirm button locked.
+    input.value = 'mijia.sidecar-rgb';
+    input.dispatchEvent(new Event('input'));
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Exact pluginId unlocks confirm button and submits approval with approvalDigest.
+    input.value = 'mijia.sidecar-rgb-screen';
+    input.dispatchEvent(new Event('input'));
+    expect(confirmBtn.disabled).toBe(false);
+
+    confirmBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(approveSidecar).toHaveBeenCalledTimes(1);
+    expect(approveSidecar).toHaveBeenCalledWith(
+      'mijia.sidecar-rgb-screen',
+      'mijia.sidecar-rgb-screen',
+      sha
+    );
+  });
 });

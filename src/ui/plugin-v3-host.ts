@@ -401,9 +401,24 @@ export function createPluginV3DetailStage(
       })
       .catch((err) => {
         if (disposed) return;
-        const message = (err as { message?: string })?.message ?? '无法读取插件详情';
-        statusHint.textContent = message;
-        statusHint.hidden = false;
+        const record = err as { kind?: string; code?: string; message?: string } | null;
+        const code = record?.kind ?? record?.code ?? '';
+        const message = record?.message ?? '无法读取插件详情';
+        if (code === 'sidecarBlockedBySecuritySoftware' || message.includes('sidecarBlockedBySecuritySoftware')) {
+          statusHint.hidden = true;
+          tree.update([
+            {
+              type: 'banner',
+              blockId: 'sidecar-blocked-banner',
+              tone: 'error',
+              title: '安全软件已拦截 L3 原生插件',
+              message,
+            },
+          ]);
+        } else {
+          statusHint.textContent = message;
+          statusHint.hidden = false;
+        }
       })
       .finally(() => {
         pendingFetch = false;
@@ -449,6 +464,9 @@ export function formatStatusLabel(status: PluginV3Summary['status']): { text: st
     case 'stopped':
       return { text: '已停用', active: false };
     case 'faulted':
+      if (status.code === 'sidecarBlockedBySecuritySoftware') {
+        return { text: '安全软件已拦截', active: false, detail: status.reason };
+      }
       return { text: '已熔断', active: false, detail: `${status.code}: ${status.reason}` };
     case 'incompatiblePlatform':
       return { text: '平台不兼容', active: false, detail: status.reason };

@@ -6,6 +6,9 @@ use super::{
         HostPlatform, PlatformCompatibilityError, PluginManifestV3, RuntimeSpec, MAX_ASSET_BYTES,
     },
     runtime_js::validate_esm_package,
+    runtime_sidecar::{
+        compute_sidecar_approval_digest, resolve_sidecar_binary, verify_sidecar_package_digests,
+    },
     scope::PluginRuntimeStatus,
 };
 #[cfg(feature = "desktop")]
@@ -37,6 +40,9 @@ pub struct StoredPluginRecord {
     pub enabled: bool,
     #[serde(default)]
     pub reload_epoch: u64,
+    /// SHA-256 digest explicitly approved by the user via the L3 high-risk confirmation dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_sidecar_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -215,26 +221,48 @@ impl PluginV3Store {
         validate_manifest_structure(&manifest)
             .map_err(|e| PluginStoreError::new(e.code, e.message))?;
         check_platform_compatibility(&manifest, host).map_err(PluginStoreError::from_compat)?;
-        if let RuntimeSpec::Js { entry } = &manifest.runtime {
-            validate_esm_package(dir, entry)
-                .map_err(|msg| PluginStoreError::new("invalidPackage", msg))?;
+        match &manifest.runtime {
+            RuntimeSpec::Js { entry } => {
+                validate_esm_package(dir, entry)
+                    .map_err(|msg| PluginStoreError::new("invalidPackage", msg))?;
+            }
+            RuntimeSpec::Sidecar { .. } => {
+                let (bin, _, _) = resolve_sidecar_binary(&manifest, host.target)
+                    .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+                verify_sidecar_package_digests(dir, bin)
+                    .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+            }
         }
         validate_dir_assets(dir)?;
 
         let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let prev_epoch = self
-            .state
-            .plugins
-            .get(&manifest.id)
-            .map(|r| r.reload_epoch)
-            .unwrap_or(0);
+        let existing = self.state.plugins.get(&manifest.id);
+        let prev_epoch = existing.map(|r| r.reload_epoch).unwrap_or(0);
+        let (enabled, approved_sidecar_sha256) = match &manifest.runtime {
+            RuntimeSpec::Js { .. } => (true, None),
+            RuntimeSpec::Sidecar { .. } => {
+                let current_digest = compute_sidecar_approval_digest(&manifest, host.target);
+                let still_approved = existing.is_some_and(|prev| {
+                    prev.enabled
+                        && prev.approved_sidecar_sha256.is_some()
+                        && prev.approved_sidecar_sha256 == current_digest
+                });
+                if still_approved {
+                    (true, current_digest)
+                } else {
+                    // New L3 sidecar or changed SHA-256: disabled by default until double-confirmed!
+                    (false, None)
+                }
+            }
+        };
         let record = StoredPluginRecord {
             id: manifest.id.clone(),
             source: PluginSource::Linked {
                 path: canonical.to_string_lossy().into_owned(),
             },
-            enabled: true,
+            enabled,
             reload_epoch: prev_epoch + 1,
+            approved_sidecar_sha256,
         };
         self.state.plugins.insert(manifest.id.clone(), record.clone());
         self.save()?;
@@ -371,9 +399,17 @@ impl PluginV3Store {
                 fs::write(&dest, bytes)
                     .map_err(|_| PluginStoreError::new("pluginStorage", "写入解压文件失败。"))?;
             }
-            if let RuntimeSpec::Js { entry } = &manifest.runtime {
-                validate_esm_package(&staging, entry)
-                    .map_err(|msg| PluginStoreError::new("invalidPackage", msg))?;
+            match &manifest.runtime {
+                RuntimeSpec::Js { entry } => {
+                    validate_esm_package(&staging, entry)
+                        .map_err(|msg| PluginStoreError::new("invalidPackage", msg))?;
+                }
+                RuntimeSpec::Sidecar { .. } => {
+                    let (bin, _, _) = resolve_sidecar_binary(&manifest, host.target)
+                        .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+                    verify_sidecar_package_digests(&staging, bin)
+                        .map_err(|e| PluginStoreError::new(e.code, e.message))?;
+                }
             }
             validate_dir_assets(&staging)?;
             Ok(())
@@ -408,17 +444,30 @@ impl PluginV3Store {
             let _ = fs::remove_dir_all(&backup);
         }
 
-        let prev_epoch = self
-            .state
-            .plugins
-            .get(&manifest.id)
-            .map(|r| r.reload_epoch)
-            .unwrap_or(0);
+        let existing = self.state.plugins.get(&manifest.id);
+        let prev_epoch = existing.map(|r| r.reload_epoch).unwrap_or(0);
+        let (enabled, approved_sidecar_sha256) = match &manifest.runtime {
+            RuntimeSpec::Js { .. } => (true, None),
+            RuntimeSpec::Sidecar { .. } => {
+                let current_digest = compute_sidecar_approval_digest(&manifest, host.target);
+                let still_approved = existing.is_some_and(|prev| {
+                    prev.enabled
+                        && prev.approved_sidecar_sha256.is_some()
+                        && prev.approved_sidecar_sha256 == current_digest
+                });
+                if still_approved {
+                    (true, current_digest)
+                } else {
+                    (false, None)
+                }
+            }
+        };
         let record = StoredPluginRecord {
             id: manifest.id.clone(),
             source: PluginSource::Installed,
-            enabled: true,
+            enabled,
             reload_epoch: prev_epoch + 1,
+            approved_sidecar_sha256,
         };
         self.state.plugins.insert(manifest.id.clone(), record.clone());
         self.save()?;
@@ -440,6 +489,28 @@ impl PluginV3Store {
             return Err(PluginStoreError::new("DEVICE_NOT_FOUND", "插件未安装或未挂载。"));
         };
         rec.enabled = enabled;
+        self.save()
+    }
+
+    pub fn approve_sidecar(
+        &mut self,
+        plugin_id: &str,
+        approval_digest: String,
+    ) -> Result<(), PluginStoreError> {
+        let Some(rec) = self.state.plugins.get_mut(plugin_id) else {
+            return Err(PluginStoreError::new("DEVICE_NOT_FOUND", "插件未安装或未挂载。"));
+        };
+        rec.approved_sidecar_sha256 = Some(approval_digest);
+        rec.enabled = true;
+        self.save()
+    }
+
+    pub fn revoke_sidecar_approval(&mut self, plugin_id: &str) -> Result<(), PluginStoreError> {
+        let Some(rec) = self.state.plugins.get_mut(plugin_id) else {
+            return Err(PluginStoreError::new("DEVICE_NOT_FOUND", "插件未安装或未挂载。"));
+        };
+        rec.approved_sidecar_sha256 = None;
+        rec.enabled = false;
         self.save()
     }
 
