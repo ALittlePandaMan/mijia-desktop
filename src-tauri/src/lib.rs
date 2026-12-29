@@ -77,6 +77,8 @@ pub mod monitor_catalog;
 mod monitor_window;
 #[cfg(feature = "desktop")]
 mod touch_window;
+#[cfg(feature = "desktop")]
+mod window_state;
 pub mod order;
 mod platform_paths;
 pub mod plugin_v3;
@@ -1442,10 +1444,11 @@ mod desktop {
                     // WebView2 options conflicting with an already running app.
                     crate::inspection_webview(tauri::WebviewWindowBuilder::from_config(app, &inspect_window)?).build()?;
                 }
-                if let (Some(window), Some(icon)) =
-                    (app.get_webview_window("main"), app.default_window_icon())
-                {
-                    window.set_icon(icon.clone())?;
+                if let Some(window) = app.get_webview_window("main") {
+                    crate::window_state::restore_main(&window);
+                    if let Some(icon) = app.default_window_icon() {
+                        window.set_icon(icon.clone())?;
+                    }
                 }
                 Ok(())
             })

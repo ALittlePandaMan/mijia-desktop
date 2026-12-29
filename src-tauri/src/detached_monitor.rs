@@ -212,17 +212,28 @@ impl DetachedMonitor {
             if cancelled() || !viewer.alive.load(Ordering::Acquire) {
                 return Err(AppError::stale());
             }
-            let (width, minimum_width) = initial_widths(app);
-            let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("monitor.html".into()))
+            let target_monitor = target_monitor(app);
+            let (width, minimum_width) = initial_widths_for(target_monitor.as_ref());
+            let height = crate::monitor_window::logical_height(width);
+            let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("monitor.html".into()))
                 .title("米家监控")
-                .inner_size(width, crate::monitor_window::logical_height(width))
+                .inner_size(width, height)
                 .min_inner_size(minimum_width, crate::monitor_window::logical_height(minimum_width))
-                .center()
                 .decorations(false)
                 .visible(false);
+            if target_monitor.is_none() {
+                builder = builder.center();
+            }
             #[cfg(all(feature = "ui-inspect", debug_assertions))]
             let builder = crate::inspection_webview(builder);
             let window = builder.build().map_err(|_| unavailable())?;
+            if let Some(monitor) = target_monitor.as_ref() {
+                let rect = crate::window_state::MonitorRect::from_tauri(monitor, false);
+                let (x, y, phys_w, phys_h) = crate::window_state::center_on_monitor(width, height, &rect);
+                let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
+                let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+            }
             if let Some(icon) = app.default_window_icon() {
                 let _ = window.set_icon(icon.clone());
             }
@@ -293,10 +304,16 @@ fn unavailable() -> AppError {
     AppError::new("windowUnavailable", "无法打开监控窗口，请重试。", true)
 }
 
-fn initial_widths(app: &AppHandle) -> (f64, f64) {
+fn target_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
+    app.get_webview_window("main")
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| app.available_monitors().ok().and_then(|list| list.into_iter().next()))
+}
+
+fn initial_widths_for(monitor: Option<&tauri::Monitor>) -> (f64, f64) {
     use crate::monitor_window::{maximum_logical_width, DETACHED_MIN_WIDTH as MIN_WIDTH};
-    let monitor = app.primary_monitor().ok().flatten();
-    monitor.as_ref().map_or((1120.0, MIN_WIDTH), |monitor| {
+    monitor.map_or((1120.0, MIN_WIDTH), |monitor| {
         let work = monitor.work_area().size;
         let scale = monitor.scale_factor();
         let maximum = maximum_logical_width(f64::from(work.width) / scale, f64::from(work.height) / scale);

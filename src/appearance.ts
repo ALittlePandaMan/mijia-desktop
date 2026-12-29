@@ -29,7 +29,11 @@ system.addEventListener('change', changed);
 window.addEventListener('pagehide', () => system.removeEventListener('change', changed), {once:true});
 apply();
 
-export async function showThemedWindow(): Promise<void> {
+export async function showThemedWindow(maximize = false): Promise<void> {
   if (!isTauri()) return;
-  try { await nativeQueue; } finally { await getCurrentWindow().show(); }
+  try { await nativeQueue; } finally {
+    const native = getCurrentWindow();
+    await native.show();
+    if (maximize) await native.maximize();
+  }
 }

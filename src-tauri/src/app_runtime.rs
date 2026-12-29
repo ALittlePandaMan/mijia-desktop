@@ -205,6 +205,9 @@ impl Runtime {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.unminimize();
             let _ = w.show();
+            if crate::window_state::take_pending_maximize() {
+                let _ = w.maximize();
+            }
             let _ = w.set_focus();
         }
         let _ = app.emit("desktop-action", action);
@@ -269,6 +272,7 @@ impl Runtime {
                 }
             }
             *rt.power.lock().unwrap() = None;
+            crate::window_state::save_now(&app);
             if let Some(v3) = app.try_state::<Arc<crate::plugin_v3::PluginV3Host>>() {
                 v3.shutdown().await;
             }
@@ -328,8 +332,12 @@ impl Runtime {
             return;
         }
         match event {
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                crate::window_state::schedule_save(app);
+            }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                crate::window_state::save_now(app);
                 rt.cancel_startup_monitor();
                 if rt.exiting.load(Ordering::Acquire) {
                     return;
@@ -372,7 +380,10 @@ fn silent_startup(options: crate::app_settings::DesktopOptions, args: impl IntoI
 #[tauri::command]
 pub fn desktop_bootstrap(window: tauri::WebviewWindow) -> Result<Value> {
     let runtime = main_runtime(&window)?;
-    let start = runtime.startup_monitor.lock().unwrap().bootstrap(runtime.silent_startup);
+    let mut start = runtime.startup_monitor.lock().unwrap().bootstrap(runtime.silent_startup);
+    if start["reveal"] == true && crate::window_state::take_pending_maximize() {
+        start["maximize"] = json!(true);
+    }
     Ok(start)
 }
 

@@ -107,8 +107,16 @@ export function mountDesktopFrame(native:DesktopWindow,title='米家'):HTMLEleme
   bar.append(drag,monitorActions,actions);document.body.prepend(bar);return bar;
 }
 
-export function setupDesktopFrame(title?:string,silentStartup=Promise.resolve(false)):void {
+export interface WindowRevealOptions {
+  silent: boolean;
+  maximize?: boolean;
+}
+
+export function setupDesktopFrame(title?:string,silentStartup:Promise<boolean|WindowRevealOptions>=Promise.resolve(false)):void {
   if(!isTauri())return;
   mountDesktopFrame(getCurrentWindow(),title);
-  void silentStartup.then(silent=>silent?undefined:showThemedWindow()).catch(error=>console.warn('Window show failed',error));
+  void silentStartup.then(value=>{
+    const options=typeof value==='boolean'?{silent:value,maximize:false}:value;
+    return options.silent?undefined:showThemedWindow(!!options.maximize);
+  }).catch(error=>console.warn('Window show failed',error));
 }
