@@ -13,9 +13,14 @@
 use super::{
     assets::is_reparse_or_symlink,
     backend::{normalize_uuid, BackendError, PluginBackend},
+    crypto_ops,
     manifest::{
-        check_platform_compatibility, is_safe_relative_path, BlePermission, HostPlatform,
-        PluginManifestV3, MAX_JS_BYTES, MAX_JS_FILES,
+        check_platform_compatibility, is_safe_relative_path, BlePermission, HidDeviceFilter,
+        HidPermission, HostPlatform, NetPermissions, PluginManifestV3, SerialPermission,
+        UsbVidPidFilter, MAX_JS_BYTES, MAX_JS_FILES,
+    },
+    net_security::{
+        merge_net_permissions, AeadUpgradeOptions, NetFetchRequest,
     },
     protocol::{
         CausalContext, DeviceCapabilityDescriptor, PluginCardDelta, PluginV3ErrorCode,
@@ -239,6 +244,42 @@ pub(crate) fn resolve_allowed_services(manifest: &PluginManifestV3) -> (Vec<Stri
     (provide, consume)
 }
 
+fn resolve_hid_filters(manifest: &PluginManifestV3) -> Option<Vec<HidDeviceFilter>> {
+    let mut out = Vec::new();
+    for spec in [
+        manifest.permissions.hid.as_ref(),
+        manifest.optional_permissions.hid.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            HidPermission::Enabled(true) => return None,
+            HidPermission::Enabled(false) => {}
+            HidPermission::Scoped { devices } => out.extend(devices.iter().cloned()),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn resolve_serial_filters(manifest: &PluginManifestV3) -> Option<Vec<UsbVidPidFilter>> {
+    let mut out = Vec::new();
+    for spec in [
+        manifest.permissions.serial.as_ref(),
+        manifest.optional_permissions.serial.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match spec {
+            SerialPermission::Enabled(true) => return None,
+            SerialPermission::Enabled(false) => {}
+            SerialPermission::Scoped { devices } => out.extend(devices.iter().cloned()),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 // ============================================================================
 // Sandboxed Pure ESM Resolver & Loader (confined strictly to plugin_root)
 // ============================================================================
@@ -377,6 +418,19 @@ enum InboundEvent {
         handle_id: String,
         state: ServiceHandleState,
         provider_plugin_id: Option<String>,
+    },
+    NetTcpData {
+        socket_id: String,
+        data: Vec<u8>,
+    },
+    NetAeadFrame {
+        socket_id: String,
+        data: Vec<u8>,
+    },
+    NetMqttMessage {
+        handle_id: String,
+        topic: String,
+        payload: Vec<u8>,
     },
 }
 
@@ -547,6 +601,125 @@ enum RpcRequest {
         timeout_ms: Option<u64>,
         call_stack: Option<Vec<String>>,
         causal: Option<CausalContext>,
+    },
+    NetFetch {
+        call_id: u64,
+        req: NetFetchRequest,
+    },
+    NetConnectTcp {
+        call_id: u64,
+        host: String,
+        port: u16,
+        timeout_ms: u64,
+    },
+    NetSendTcp {
+        call_id: u64,
+        socket_id: String,
+        data: Vec<u8>,
+    },
+    NetUpgradeAead {
+        call_id: u64,
+        socket_id: String,
+        opts: AeadUpgradeOptions,
+    },
+    NetCloseTcp {
+        call_id: u64,
+        socket_id: String,
+    },
+    NetMdnsBrowse {
+        call_id: u64,
+        service_type: String,
+        timeout_ms: u64,
+    },
+    NetMqttConnect {
+        call_id: u64,
+        host: String,
+        port: u16,
+        client_id: String,
+        username: Option<String>,
+        password: Option<String>,
+    },
+    NetMqttSubscribe {
+        call_id: u64,
+        handle_id: String,
+        topic: String,
+    },
+    NetMqttPublish {
+        call_id: u64,
+        handle_id: String,
+        topic: String,
+        payload: Vec<u8>,
+        retain: bool,
+    },
+    NetMqttClose {
+        call_id: u64,
+        handle_id: String,
+    },
+    CryptoOp {
+        call_id: u64,
+        op: String,
+        params: Value,
+    },
+    HidEnumerate {
+        call_id: u64,
+    },
+    HidOpen {
+        call_id: u64,
+        path: String,
+        writable: bool,
+    },
+    HidRead {
+        call_id: u64,
+        handle_id: String,
+        timeout_ms: u64,
+    },
+    HidWrite {
+        call_id: u64,
+        handle_id: String,
+        report: Vec<u8>,
+    },
+    HidGetFeatureReport {
+        call_id: u64,
+        handle_id: String,
+        report_id: u8,
+        length: usize,
+    },
+    HidSendFeatureReport {
+        call_id: u64,
+        handle_id: String,
+        report: Vec<u8>,
+    },
+    HidClose {
+        call_id: u64,
+        handle_id: String,
+    },
+    SerialEnumerate {
+        call_id: u64,
+    },
+    SerialOpen {
+        call_id: u64,
+        port_id: String,
+        baud_rate: u32,
+    },
+    SerialRead {
+        call_id: u64,
+        handle_id: String,
+        length: usize,
+        timeout_ms: u64,
+    },
+    SerialWrite {
+        call_id: u64,
+        handle_id: String,
+        data: Vec<u8>,
+    },
+    SerialClose {
+        call_id: u64,
+        handle_id: String,
+    },
+    NotifySend {
+        call_id: u64,
+        title: String,
+        body: String,
     },
     ScheduleTimer {
         timer_id: u64,
@@ -744,7 +917,7 @@ pub async fn spawn_js_plugin(
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_time()
+                .enable_all()
                 .build()
             {
                 Ok(rt) => rt,
@@ -826,6 +999,12 @@ async fn run_plugin_worker(
     let plugin_id = manifest.id.clone();
     let allowed_ble_services = resolve_allowed_ble_services(&manifest);
     let (allowed_service_provides, allowed_service_uses) = resolve_allowed_services(&manifest);
+    let net_perms = Arc::new(merge_net_permissions(
+        manifest.permissions.net.as_ref(),
+        manifest.optional_permissions.net.as_ref(),
+    ));
+    let hid_filters = Arc::new(resolve_hid_filters(&manifest));
+    let serial_filters = Arc::new(resolve_serial_filters(&manifest));
     let entry_path = match validate_plugin_file_no_symlink(&plugin_root, Path::new(&entry_rel)) {
         Ok(p) => p,
         Err(e) => {
@@ -911,6 +1090,9 @@ async fn run_plugin_worker(
         let event_queue = event_queue.clone();
         let reply_tx = rpc_reply_tx.clone();
         let timers = timer_handles.clone();
+        let net_perms = net_perms.clone();
+        let hid_filters = hid_filters.clone();
+        let serial_filters = serial_filters.clone();
         tokio::spawn(async move {
             while let Some(req) = rpc_rx.recv().await {
                 if scope.is_cancelled() {
@@ -999,10 +1181,22 @@ async fn run_plugin_worker(
                         let plugin_id = plugin_id.clone();
                         let event_queue = event_queue.clone();
                         let reply_tx = reply_tx.clone();
+                        let net_perms = net_perms.clone();
+                        let hid_filters = hid_filters.clone();
+                        let serial_filters = serial_filters.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            let payload =
-                                execute_rpc(&plugin_id, other, &backend, &scope, &event_queue).await;
+                            let payload = execute_rpc(
+                                &plugin_id,
+                                other,
+                                &backend,
+                                &scope,
+                                &event_queue,
+                                &net_perms,
+                                &hid_filters,
+                                &serial_filters,
+                            )
+                            .await;
                             let _ = reply_tx.send(RpcReply { call_id, payload }).await;
                         });
                     }
@@ -1288,6 +1482,9 @@ async fn cleanup_plugin_resources(
     }
     backend.file_close_all_for_plugin(plugin_id).await;
     backend.hardware_release_all_for_plugin(plugin_id).await;
+    backend.net_close_all_for_plugin(plugin_id).await;
+    backend.hid_close_all_for_plugin(plugin_id).await;
+    backend.serial_close_all_for_plugin(plugin_id).await;
     backend.service_seam().unregister_plugin(plugin_id);
     if let Some(delta) = registry.remove_plugin(plugin_id) {
         delta_sink(delta);
@@ -1348,17 +1545,45 @@ fn rpc_call_id(req: &RpcRequest) -> u64 {
         | RpcRequest::HardwareSetGpuFan { call_id, .. }
         | RpcRequest::HardwareSetMotherboardPwm { call_id, .. }
         | RpcRequest::HardwareWmiWrite { call_id, .. }
-        | RpcRequest::ServiceCall { call_id, .. } => *call_id,
+        | RpcRequest::ServiceCall { call_id, .. }
+        | RpcRequest::NetFetch { call_id, .. }
+        | RpcRequest::NetConnectTcp { call_id, .. }
+        | RpcRequest::NetSendTcp { call_id, .. }
+        | RpcRequest::NetUpgradeAead { call_id, .. }
+        | RpcRequest::NetCloseTcp { call_id, .. }
+        | RpcRequest::NetMdnsBrowse { call_id, .. }
+        | RpcRequest::NetMqttConnect { call_id, .. }
+        | RpcRequest::NetMqttSubscribe { call_id, .. }
+        | RpcRequest::NetMqttPublish { call_id, .. }
+        | RpcRequest::NetMqttClose { call_id, .. }
+        | RpcRequest::CryptoOp { call_id, .. }
+        | RpcRequest::HidEnumerate { call_id }
+        | RpcRequest::HidOpen { call_id, .. }
+        | RpcRequest::HidRead { call_id, .. }
+        | RpcRequest::HidWrite { call_id, .. }
+        | RpcRequest::HidGetFeatureReport { call_id, .. }
+        | RpcRequest::HidSendFeatureReport { call_id, .. }
+        | RpcRequest::HidClose { call_id, .. }
+        | RpcRequest::SerialEnumerate { call_id }
+        | RpcRequest::SerialOpen { call_id, .. }
+        | RpcRequest::SerialRead { call_id, .. }
+        | RpcRequest::SerialWrite { call_id, .. }
+        | RpcRequest::SerialClose { call_id, .. }
+        | RpcRequest::NotifySend { call_id, .. } => *call_id,
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_rpc(
     plugin_id: &str,
     req: RpcRequest,
     backend: &Arc<dyn PluginBackend>,
     scope: &EffectScope,
     event_queue: &BoundedEventQueue,
+    net_perms: &NetPermissions,
+    hid_filters: &Option<Vec<HidDeviceFilter>>,
+    serial_filters: &Option<Vec<UsbVidPidFilter>>,
 ) -> RpcReplyPayload {
     match req {
         RpcRequest::BleScan {
@@ -1713,6 +1938,294 @@ async fn execute_rpc(
             Ok(val) => RpcReplyPayload::Json(val),
             Err(e) => RpcReplyPayload::Error(e),
         },
+        RpcRequest::NetFetch { req, .. } => {
+            match backend.net_fetch(plugin_id, net_perms, req).await {
+                Ok(resp) => RpcReplyPayload::Json(json!({
+                    "status": resp.status,
+                    "headers": resp.headers,
+                    "body": resp.body,
+                })),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NetConnectTcp {
+            host,
+            port,
+            timeout_ms,
+            ..
+        } => {
+            let eq = event_queue.clone();
+            let sock_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let sock_slot_cb = sock_slot.clone();
+            let cb = Arc::new(move |data: Vec<u8>| {
+                if let Some(id) = sock_slot_cb.lock().unwrap().clone() {
+                    eq.push(InboundEvent::NetTcpData {
+                        socket_id: id,
+                        data,
+                    });
+                }
+            });
+            match backend
+                .net_connect_tcp(plugin_id, net_perms, &host, port, timeout_ms, cb)
+                .await
+            {
+                Ok(socket_id) => {
+                    *sock_slot.lock().unwrap() = Some(socket_id.clone());
+                    if !scope.register_net_handle(socket_id.clone()) {
+                        let _ = backend.net_close_tcp(plugin_id, &socket_id).await;
+                        return RpcReplyPayload::Error(BackendError::new(
+                            "CIRCUIT_OPEN",
+                            "插件作用域已释放。",
+                        ));
+                    }
+                    RpcReplyPayload::Json(Value::String(socket_id))
+                }
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NetSendTcp {
+            socket_id, data, ..
+        } => match backend.net_send_tcp(plugin_id, &socket_id, data).await {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::NetUpgradeAead {
+            socket_id, opts, ..
+        } => {
+            let eq = event_queue.clone();
+            let sid = socket_id.clone();
+            let cb = Arc::new(move |data: Vec<u8>| {
+                eq.push(InboundEvent::NetAeadFrame {
+                    socket_id: sid.clone(),
+                    data,
+                });
+            });
+            match backend
+                .net_upgrade_aead(plugin_id, &socket_id, opts, cb)
+                .await
+            {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NetCloseTcp { socket_id, .. } => {
+            scope.unregister_net_handle(&socket_id);
+            match backend.net_close_tcp(plugin_id, &socket_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NetMdnsBrowse {
+            service_type,
+            timeout_ms,
+            ..
+        } => match backend
+            .net_mdns_browse(plugin_id, net_perms, &service_type, timeout_ms)
+            .await
+        {
+            Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::NetMqttConnect {
+            host,
+            port,
+            client_id,
+            username,
+            password,
+            ..
+        } => {
+            let eq = event_queue.clone();
+            let slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let slot_cb = slot.clone();
+            let cb = Arc::new(move |topic: String, payload: Vec<u8>| {
+                if let Some(hid) = slot_cb.lock().unwrap().clone() {
+                    eq.push(InboundEvent::NetMqttMessage {
+                        handle_id: hid,
+                        topic,
+                        payload,
+                    });
+                }
+            });
+            match backend
+                .net_mqtt_connect(
+                    plugin_id,
+                    net_perms,
+                    &host,
+                    port,
+                    &client_id,
+                    username,
+                    password,
+                    cb,
+                )
+                .await
+            {
+                Ok(hid) => {
+                    *slot.lock().unwrap() = Some(hid.clone());
+                    if !scope.register_net_handle(hid.clone()) {
+                        let _ = backend.net_mqtt_close(plugin_id, &hid).await;
+                        return RpcReplyPayload::Error(BackendError::new(
+                            "CIRCUIT_OPEN",
+                            "插件作用域已释放。",
+                        ));
+                    }
+                    RpcReplyPayload::Json(Value::String(hid))
+                }
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NetMqttSubscribe {
+            handle_id, topic, ..
+        } => match backend.net_mqtt_subscribe(plugin_id, &handle_id, &topic).await {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::NetMqttPublish {
+            handle_id,
+            topic,
+            payload,
+            retain,
+            ..
+        } => match backend
+            .net_mqtt_publish(plugin_id, &handle_id, &topic, payload, retain)
+            .await
+        {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::NetMqttClose { handle_id, .. } => {
+            scope.unregister_net_handle(&handle_id);
+            match backend.net_mqtt_close(plugin_id, &handle_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::CryptoOp { op, params, .. } => {
+            execute_crypto_op(plugin_id, &op, params, backend.srp_store())
+        }
+        RpcRequest::HidEnumerate { .. } => {
+            match backend.hid_enumerate(plugin_id, hid_filters.clone()).await {
+                Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::HidOpen { path, writable, .. } => {
+            match backend
+                .hid_open(plugin_id, &path, writable, hid_filters.clone())
+                .await
+            {
+                Ok(hid) => {
+                    if !scope.register_hid_handle(hid.clone()) {
+                        let _ = backend.hid_close(plugin_id, &hid).await;
+                        return RpcReplyPayload::Error(BackendError::new(
+                            "CIRCUIT_OPEN",
+                            "插件作用域已释放。",
+                        ));
+                    }
+                    RpcReplyPayload::Json(Value::String(hid))
+                }
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::HidRead {
+            handle_id,
+            timeout_ms,
+            ..
+        } => match backend.hid_read(plugin_id, &handle_id, timeout_ms).await {
+            Ok(bytes) => RpcReplyPayload::Bytes(bytes),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HidWrite {
+            handle_id, report, ..
+        } => match backend.hid_write(plugin_id, &handle_id, report).await {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HidGetFeatureReport {
+            handle_id,
+            report_id,
+            length,
+            ..
+        } => match backend
+            .hid_get_feature_report(plugin_id, &handle_id, report_id, length)
+            .await
+        {
+            Ok(bytes) => RpcReplyPayload::Bytes(bytes),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HidSendFeatureReport {
+            handle_id, report, ..
+        } => match backend
+            .hid_send_feature_report(plugin_id, &handle_id, report)
+            .await
+        {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::HidClose { handle_id, .. } => {
+            scope.unregister_hid_handle(&handle_id);
+            match backend.hid_close(plugin_id, &handle_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::SerialEnumerate { .. } => {
+            match backend
+                .serial_enumerate(plugin_id, serial_filters.clone())
+                .await
+            {
+                Ok(list) => RpcReplyPayload::Json(serde_json::to_value(list).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::SerialOpen {
+            port_id, baud_rate, ..
+        } => match backend
+            .serial_open(plugin_id, &port_id, baud_rate, serial_filters.clone())
+            .await
+        {
+            Ok(hid) => {
+                if !scope.register_serial_handle(hid.clone()) {
+                    let _ = backend.serial_close(plugin_id, &hid).await;
+                    return RpcReplyPayload::Error(BackendError::new(
+                        "CIRCUIT_OPEN",
+                        "插件作用域已释放。",
+                    ));
+                }
+                RpcReplyPayload::Json(Value::String(hid))
+            }
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::SerialRead {
+            handle_id,
+            length,
+            timeout_ms,
+            ..
+        } => match backend
+            .serial_read(plugin_id, &handle_id, length, timeout_ms)
+            .await
+        {
+            Ok(bytes) => RpcReplyPayload::Bytes(bytes),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::SerialWrite {
+            handle_id, data, ..
+        } => match backend.serial_write(plugin_id, &handle_id, data).await {
+            Ok(()) => RpcReplyPayload::Json(Value::Null),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        RpcRequest::SerialClose { handle_id, .. } => {
+            scope.unregister_serial_handle(&handle_id);
+            match backend.serial_close(plugin_id, &handle_id).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        RpcRequest::NotifySend { title, body, .. } => {
+            match backend.notify_send(plugin_id, title, body).await {
+                Ok(()) => RpcReplyPayload::Json(Value::Null),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
             RpcReplyPayload::Json(Value::Null)
         }
@@ -1829,6 +2342,25 @@ fn deliver_inbound_event<'js>(ctx: &Ctx<'js>, ev: InboundEvent) -> rquickjs::Res
                 ServiceHandleState::Suspended => "suspended",
             };
             handler.call::<_, ()>((handle_id, state_str, provider_plugin_id))?;
+        }
+        InboundEvent::NetTcpData { socket_id, data } => {
+            let handler: Function = ctx.globals().get("__mijiaDeliverTcpData")?;
+            let ta = TypedArray::<u8>::new(ctx.clone(), data)?;
+            handler.call::<_, ()>((socket_id, ta))?;
+        }
+        InboundEvent::NetAeadFrame { socket_id, data } => {
+            let handler: Function = ctx.globals().get("__mijiaDeliverAeadFrame")?;
+            let ta = TypedArray::<u8>::new(ctx.clone(), data)?;
+            handler.call::<_, ()>((socket_id, ta))?;
+        }
+        InboundEvent::NetMqttMessage {
+            handle_id,
+            topic,
+            payload,
+        } => {
+            let handler: Function = ctx.globals().get("__mijiaDeliverMqttMessage")?;
+            let ta = TypedArray::<u8>::new(ctx.clone(), payload)?;
+            handler.call::<_, ()>((handle_id, topic, ta))?;
         }
     }
     Ok(())
@@ -2687,7 +3219,409 @@ fn build_json_rpc(
                 causal,
             })
         }
+        "net.fetch" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::NetPublic
+                        | CapabilityKey::NetLan
+                        | CapabilityKey::NetLoopback
+                )
+            }) {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明任何网络权限。"));
+            }
+            let url = str_param("url")?;
+            let method = params["method"].as_str().map(str::to_owned);
+            let mut headers = std::collections::BTreeMap::new();
+            if let Some(obj) = params["headers"].as_object() {
+                for (k, v) in obj {
+                    if let Some(s) = v.as_str() {
+                        headers.insert(k.clone(), s.to_owned());
+                    }
+                }
+            }
+            let body = if let Some(arr) = params["bodyBytes"].as_array() {
+                Some(
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+                        .collect(),
+                )
+            } else {
+                params["bodyText"].as_str().map(|s| s.as_bytes().to_vec())
+            };
+            Ok(RpcRequest::NetFetch {
+                call_id,
+                req: NetFetchRequest {
+                    url,
+                    method,
+                    headers,
+                    body,
+                    timeout_ms: params["timeoutMs"].as_u64(),
+                },
+            })
+        }
+        "net.connectTcp" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::NetPublic
+                        | CapabilityKey::NetLan
+                        | CapabilityKey::NetLoopback
+                )
+            }) {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明任何网络权限。"));
+            }
+            let port = params["port"]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "port 必须为有效端口号。"))?;
+            Ok(RpcRequest::NetConnectTcp {
+                call_id,
+                host: str_param("host")?,
+                port,
+                timeout_ms: params["timeoutMs"].as_u64().unwrap_or(5_000),
+            })
+        }
+        "net.sendTcp" => Ok(RpcRequest::NetSendTcp {
+            call_id,
+            socket_id: str_param("socketId")?,
+            data: json_bytes_param(&params["data"])?,
+        }),
+        "net.upgradeAead" => {
+            need(CapabilityKey::Crypto)?;
+            Ok(RpcRequest::NetUpgradeAead {
+                call_id,
+                socket_id: str_param("socketId")?,
+                opts: AeadUpgradeOptions {
+                    cipher: str_param("cipher")?,
+                    tx_key: json_bytes_param(&params["txKey"])?,
+                    rx_key: json_bytes_param(&params["rxKey"])?,
+                    framing: str_param("framing")?,
+                },
+            })
+        }
+        "net.closeTcp" => Ok(RpcRequest::NetCloseTcp {
+            call_id,
+            socket_id: str_param("socketId")?,
+        }),
+        "net.mdnsBrowse" => {
+            need(CapabilityKey::NetLan)?;
+            Ok(RpcRequest::NetMdnsBrowse {
+                call_id,
+                service_type: str_param("serviceType")?,
+                timeout_ms: params["timeoutMs"].as_u64().unwrap_or(1_500),
+            })
+        }
+        "net.mqttConnect" => {
+            if !caps.iter().any(|c| {
+                matches!(
+                    c,
+                    CapabilityKey::NetPublic
+                        | CapabilityKey::NetLan
+                        | CapabilityKey::NetLoopback
+                )
+            }) {
+                return Err((PluginV3ErrorCode::PermissionDenied, "插件未声明网络权限。"));
+            }
+            let port = params["port"]
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "port 必须为有效端口号。"))?;
+            Ok(RpcRequest::NetMqttConnect {
+                call_id,
+                host: str_param("host")?,
+                port,
+                client_id: params["clientId"].as_str().unwrap_or("").to_owned(),
+                username: params["username"].as_str().map(str::to_owned),
+                password: params["password"].as_str().map(str::to_owned),
+            })
+        }
+        "net.mqttSubscribe" => Ok(RpcRequest::NetMqttSubscribe {
+            call_id,
+            handle_id: str_param("handleId")?,
+            topic: str_param("topic")?,
+        }),
+        "net.mqttPublish" => Ok(RpcRequest::NetMqttPublish {
+            call_id,
+            handle_id: str_param("handleId")?,
+            topic: str_param("topic")?,
+            payload: json_bytes_param(&params["payload"])?,
+            retain: params["retain"].as_bool().unwrap_or(false),
+        }),
+        "net.mqttClose" => Ok(RpcRequest::NetMqttClose {
+            call_id,
+            handle_id: str_param("handleId")?,
+        }),
+        m if m.starts_with("crypto.") => {
+            need(CapabilityKey::Crypto)?;
+            Ok(RpcRequest::CryptoOp {
+                call_id,
+                op: m.to_owned(),
+                params,
+            })
+        }
+        "hid.enumerate" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidEnumerate { call_id })
+        }
+        "hid.open" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidOpen {
+                call_id,
+                path: str_param("path")?,
+                writable: params["writable"].as_bool().unwrap_or(false),
+            })
+        }
+        "hid.read" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidRead {
+                call_id,
+                handle_id: str_param("handleId")?,
+                timeout_ms: params["timeoutMs"].as_u64().unwrap_or(1_000),
+            })
+        }
+        "hid.write" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidWrite {
+                call_id,
+                handle_id: str_param("handleId")?,
+                report: json_bytes_param(&params["report"])?,
+            })
+        }
+        "hid.getFeatureReport" => {
+            need(CapabilityKey::Hid)?;
+            let report_id = params["reportId"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "reportId 必须为 0..255。"))?;
+            let length = params["length"]
+                .as_u64()
+                .map(|v| v as usize)
+                .unwrap_or(64);
+            Ok(RpcRequest::HidGetFeatureReport {
+                call_id,
+                handle_id: str_param("handleId")?,
+                report_id,
+                length,
+            })
+        }
+        "hid.sendFeatureReport" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidSendFeatureReport {
+                call_id,
+                handle_id: str_param("handleId")?,
+                report: json_bytes_param(&params["report"])?,
+            })
+        }
+        "hid.close" => {
+            need(CapabilityKey::Hid)?;
+            Ok(RpcRequest::HidClose {
+                call_id,
+                handle_id: str_param("handleId")?,
+            })
+        }
+        "serial.enumerate" => {
+            need(CapabilityKey::Serial)?;
+            Ok(RpcRequest::SerialEnumerate { call_id })
+        }
+        "serial.open" => {
+            need(CapabilityKey::Serial)?;
+            let baud_rate = params["baudRate"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((PluginV3ErrorCode::InvalidParams, "baudRate 必须为正整数。"))?;
+            Ok(RpcRequest::SerialOpen {
+                call_id,
+                port_id: str_param("id")?,
+                baud_rate,
+            })
+        }
+        "serial.read" => {
+            need(CapabilityKey::Serial)?;
+            let length = params["length"]
+                .as_u64()
+                .map(|v| v as usize)
+                .unwrap_or(256);
+            Ok(RpcRequest::SerialRead {
+                call_id,
+                handle_id: str_param("handleId")?,
+                length,
+                timeout_ms: params["timeoutMs"].as_u64().unwrap_or(1_000),
+            })
+        }
+        "serial.write" => {
+            need(CapabilityKey::Serial)?;
+            Ok(RpcRequest::SerialWrite {
+                call_id,
+                handle_id: str_param("handleId")?,
+                data: json_bytes_param(&params["data"])?,
+            })
+        }
+        "serial.close" => {
+            need(CapabilityKey::Serial)?;
+            Ok(RpcRequest::SerialClose {
+                call_id,
+                handle_id: str_param("handleId")?,
+            })
+        }
+        "notify.send" => {
+            need(CapabilityKey::Notify)?;
+            Ok(RpcRequest::NotifySend {
+                call_id,
+                title: str_param("title")?,
+                body: str_param("body")?,
+            })
+        }
         _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
+    }
+}
+
+fn json_bytes_param(v: &Value) -> Result<Vec<u8>, (PluginV3ErrorCode, &'static str)> {
+    let arr = v
+        .as_array()
+        .ok_or((PluginV3ErrorCode::InvalidParams, "需要字节数组参数。"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let b = item
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or((PluginV3ErrorCode::InvalidParams, "字节值必须在 0..=255 之间。"))?;
+        out.push(b);
+    }
+    Ok(out)
+}
+
+fn execute_crypto_op(
+    plugin_id: &str,
+    op: &str,
+    params: Value,
+    srp: &Arc<crypto_ops::SrpSessionStore>,
+) -> RpcReplyPayload {
+    let bytes_of = |key: &str| -> Result<Vec<u8>, BackendError> {
+        json_bytes_param(&params[key])
+            .map_err(|(_, msg)| BackendError::new("INVALID_PARAMS", msg))
+    };
+    match op {
+        "crypto.sha256" => match bytes_of("data") {
+            Ok(d) => RpcReplyPayload::Bytes(crypto_ops::sha256(&d)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        "crypto.sha512" => match bytes_of("data") {
+            Ok(d) => RpcReplyPayload::Bytes(crypto_ops::sha512(&d)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        "crypto.hmacSha256" => match (bytes_of("key"), bytes_of("data")) {
+            (Ok(k), Ok(d)) => RpcReplyPayload::Bytes(crypto_ops::hmac_sha256(&k, &d)),
+            (Err(e), _) | (_, Err(e)) => RpcReplyPayload::Error(e),
+        },
+        "crypto.randomBytes" => {
+            let len = params["length"].as_u64().unwrap_or(0) as usize;
+            match crypto_ops::random_bytes(len) {
+                Ok(b) => RpcReplyPayload::Bytes(b),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.ed25519Keypair" => match crypto_ops::ed25519_generate_keypair() {
+            Ok(kp) => RpcReplyPayload::Json(serde_json::to_value(kp).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        "crypto.ed25519Sign" => match (bytes_of("privateKey"), bytes_of("message")) {
+            (Ok(sk), Ok(msg)) => match crypto_ops::ed25519_sign(&sk, &msg) {
+                Ok(sig) => RpcReplyPayload::Bytes(sig),
+                Err(e) => RpcReplyPayload::Error(e),
+            },
+            (Err(e), _) | (_, Err(e)) => RpcReplyPayload::Error(e),
+        },
+        "crypto.ed25519Verify" => {
+            match (
+                bytes_of("publicKey"),
+                bytes_of("message"),
+                bytes_of("signature"),
+            ) {
+                (Ok(pk), Ok(msg), Ok(sig)) => {
+                    RpcReplyPayload::Json(Value::Bool(crypto_ops::ed25519_verify(&pk, &msg, &sig)))
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.x25519Keypair" => match crypto_ops::x25519_generate_keypair() {
+            Ok(kp) => RpcReplyPayload::Json(serde_json::to_value(kp).unwrap_or(Value::Null)),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
+        "crypto.x25519Dh" => match (bytes_of("privateKey"), bytes_of("peerPublicKey")) {
+            (Ok(sk), Ok(pk)) => match crypto_ops::x25519_diffie_hellman(&sk, &pk) {
+                Ok(sh) => RpcReplyPayload::Bytes(sh),
+                Err(e) => RpcReplyPayload::Error(e),
+            },
+            (Err(e), _) | (_, Err(e)) => RpcReplyPayload::Error(e),
+        },
+        "crypto.aeadSeal" => {
+            let cipher = params["cipher"].as_str().unwrap_or("");
+            match (
+                bytes_of("key"),
+                bytes_of("nonce"),
+                bytes_of("aad"),
+                bytes_of("plaintext"),
+            ) {
+                (Ok(k), Ok(n), Ok(a), Ok(p)) => match crypto_ops::aead_seal(cipher, &k, &n, &a, &p)
+                {
+                    Ok(ct) => RpcReplyPayload::Bytes(ct),
+                    Err(e) => RpcReplyPayload::Error(e),
+                },
+                (Err(e), _, _, _)
+                | (_, Err(e), _, _)
+                | (_, _, Err(e), _)
+                | (_, _, _, Err(e)) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.aeadOpen" => {
+            let cipher = params["cipher"].as_str().unwrap_or("");
+            match (
+                bytes_of("key"),
+                bytes_of("nonce"),
+                bytes_of("aad"),
+                bytes_of("ciphertext"),
+            ) {
+                (Ok(k), Ok(n), Ok(a), Ok(c)) => match crypto_ops::aead_open(cipher, &k, &n, &a, &c)
+                {
+                    Ok(pt) => RpcReplyPayload::Bytes(pt),
+                    Err(e) => RpcReplyPayload::Error(e),
+                },
+                (Err(e), _, _, _)
+                | (_, Err(e), _, _)
+                | (_, _, Err(e), _)
+                | (_, _, _, Err(e)) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.srp6aStart" => {
+            let u = params["username"].as_str().unwrap_or("");
+            let p = params["password"].as_str().unwrap_or("");
+            match srp.client_start(plugin_id, u, p) {
+                Ok(r) => RpcReplyPayload::Json(serde_json::to_value(r).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.srp6aComputeProof" => {
+            let sid = params["sessionId"].as_str().unwrap_or("");
+            match (bytes_of("salt"), bytes_of("serverPublicB")) {
+                (Ok(salt), Ok(b)) => match srp.client_compute_proof(plugin_id, sid, &salt, &b) {
+                    Ok(r) => RpcReplyPayload::Json(serde_json::to_value(r).unwrap_or(Value::Null)),
+                    Err(e) => RpcReplyPayload::Error(e),
+                },
+                (Err(e), _) | (_, Err(e)) => RpcReplyPayload::Error(e),
+            }
+        }
+        "crypto.srp6aVerifyServerProof" => {
+            let sid = params["sessionId"].as_str().unwrap_or("");
+            match bytes_of("serverProof") {
+                Ok(sp) => match srp.client_verify_server_proof(plugin_id, sid, &sp) {
+                    Ok(ok) => RpcReplyPayload::Json(Value::Bool(ok)),
+                    Err(e) => RpcReplyPayload::Error(e),
+                },
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
+        _ => RpcReplyPayload::Error(BackendError::new("INVALID_PARAMS", "未知密码操作。")),
     }
 }
 
@@ -2947,7 +3881,18 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   const bleNotifyHandlers = new Map();
   const providedServices = new Map();
   const serviceHandles = new Map();
+  const tcpDataHandlers = new Map();
+  const aeadFrameHandlers = new Map();
+  const mqttMessageHandlers = new Map();
   let activeServiceCtx = null;
+
+  const toByteArray = (input) => {
+    if (input instanceof Uint8Array) return Array.from(input);
+    if (ArrayBuffer.isView(input)) return Array.from(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+    if (input instanceof ArrayBuffer) return Array.from(new Uint8Array(input));
+    if (Array.isArray(input)) return input;
+    return [];
+  };
 
   const makeError = (code, message) => {
     const err = new Error(message || code || 'Host RPC failed');
@@ -2994,6 +3939,24 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     for (const fn of [...rec.listeners]) {
       try { fn(state); } catch (_) {}
     }
+  };
+
+  g.__mijiaDeliverTcpData = (socketId, uint8) => {
+    const set = tcpDataHandlers.get(socketId);
+    if (!set) return;
+    for (const fn of [...set]) { try { fn(uint8); } catch (_) {} }
+  };
+
+  g.__mijiaDeliverAeadFrame = (socketId, uint8) => {
+    const set = aeadFrameHandlers.get(socketId);
+    if (!set) return;
+    for (const fn of [...set]) { try { fn(uint8); } catch (_) {} }
+  };
+
+  g.__mijiaDeliverMqttMessage = (handleId, topic, uint8) => {
+    const set = mqttMessageHandlers.get(handleId);
+    if (!set) return;
+    for (const fn of [...set]) { try { fn(topic, uint8); } catch (_) {} }
   };
 
   // 11. Build frozen PluginContext
@@ -3134,6 +4097,222 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     telemetry: {
       read: (metrics) => rpcCall('telemetry.read', { metrics: Array.isArray(metrics) ? metrics : [] }),
       hostInfo: (key) => rpcCall('telemetry.hostInfo', { key: String(key) }),
+    },
+    net: {
+      fetch: async (url, init = {}) => {
+        const params = {
+          url: String(url),
+          method: init && init.method ? String(init.method) : 'GET',
+          headers: (init && init.headers && typeof init.headers === 'object') ? init.headers : {},
+          timeoutMs: init && init.timeoutMs !== undefined ? Number(init.timeoutMs) : undefined,
+        };
+        if (init && init.body !== undefined && init.body !== null) {
+          if (typeof init.body === 'string') {
+            params.bodyText = init.body;
+          } else {
+            params.bodyBytes = toByteArray(init.body);
+          }
+        }
+        const res = await rpcCall('net.fetch', params);
+        return {
+          status: res.status,
+          headers: res.headers || {},
+          body: new Uint8Array(res.body || []),
+        };
+      },
+      connectTcp: async (host, port, opts = {}) => {
+        const socketId = await rpcCall('net.connectTcp', {
+          host: String(host),
+          port: Number(port),
+          timeoutMs: opts && opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : 5000,
+        });
+        const dataListeners = new Set();
+        tcpDataHandlers.set(socketId, dataListeners);
+        return {
+          send: (data) => rpcCall('net.sendTcp', { socketId, data: toByteArray(data) }),
+          onData: (listener) => {
+            if (typeof listener === 'function') dataListeners.add(listener);
+            return { dispose: () => { dataListeners.delete(listener); } };
+          },
+          upgradeAead: async (aeadOpts) => {
+            const frameListeners = new Set();
+            aeadFrameHandlers.set(socketId, frameListeners);
+            await rpcCall('net.upgradeAead', {
+              socketId,
+              cipher: String(aeadOpts.cipher || 'chacha20-poly1305'),
+              txKey: toByteArray(aeadOpts.txKey),
+              rxKey: toByteArray(aeadOpts.rxKey),
+              framing: String(aeadOpts.framing || 'hap-1024'),
+            });
+            return {
+              send: (plaintext) => rpcCall('net.sendTcp', { socketId, data: toByteArray(plaintext) }),
+              onFrame: (listener) => {
+                if (typeof listener === 'function') frameListeners.add(listener);
+                return { dispose: () => { frameListeners.delete(listener); } };
+              },
+              close: async () => {
+                tcpDataHandlers.delete(socketId);
+                aeadFrameHandlers.delete(socketId);
+                await rpcCall('net.closeTcp', { socketId });
+              },
+            };
+          },
+          close: async () => {
+            tcpDataHandlers.delete(socketId);
+            aeadFrameHandlers.delete(socketId);
+            await rpcCall('net.closeTcp', { socketId });
+          },
+        };
+      },
+      mdnsBrowse: (serviceType, opts = {}) =>
+        rpcCall('net.mdnsBrowse', {
+          serviceType: String(serviceType),
+          timeoutMs: opts && opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : 1500,
+        }),
+      connectMqtt: async (opts) => {
+        const handleId = await rpcCall('net.mqttConnect', {
+          host: String(opts.host),
+          port: Number(opts.port || 1883),
+          clientId: opts.clientId ? String(opts.clientId) : '',
+          username: opts.username !== undefined ? String(opts.username) : undefined,
+          password: opts.password !== undefined ? String(opts.password) : undefined,
+        });
+        const listeners = new Set();
+        mqttMessageHandlers.set(handleId, listeners);
+        return {
+          subscribe: (topic) => rpcCall('net.mqttSubscribe', { handleId, topic: String(topic) }),
+          publish: (topic, payload, pubOpts = {}) =>
+            rpcCall('net.mqttPublish', {
+              handleId,
+              topic: String(topic),
+              payload: typeof payload === 'string'
+                ? Array.from(new g.TextEncoder().encode(payload))
+                : toByteArray(payload),
+              retain: !!(pubOpts && pubOpts.retain),
+            }),
+          onMessage: (listener) => {
+            if (typeof listener === 'function') listeners.add(listener);
+            return { dispose: () => { listeners.delete(listener); } };
+          },
+          close: async () => {
+            mqttMessageHandlers.delete(handleId);
+            await rpcCall('net.mqttClose', { handleId });
+          },
+        };
+      },
+    },
+    crypto: {
+      sha256: (data) => rpcCall('crypto.sha256', { data: toByteArray(data) }),
+      sha512: (data) => rpcCall('crypto.sha512', { data: toByteArray(data) }),
+      hmacSha256: (key, data) =>
+        rpcCall('crypto.hmacSha256', { key: toByteArray(key), data: toByteArray(data) }),
+      randomBytes: (length) => rpcCall('crypto.randomBytes', { length: Number(length) }),
+      ed25519: {
+        generateKeypair: async () => {
+          const r = await rpcCall('crypto.ed25519Keypair', {});
+          return { publicKey: new Uint8Array(r.publicKey), privateKey: new Uint8Array(r.privateKey) };
+        },
+        sign: (privateKey, message) =>
+          rpcCall('crypto.ed25519Sign', { privateKey: toByteArray(privateKey), message: toByteArray(message) }),
+        verify: (publicKey, message, signature) =>
+          rpcCall('crypto.ed25519Verify', {
+            publicKey: toByteArray(publicKey),
+            message: toByteArray(message),
+            signature: toByteArray(signature),
+          }),
+      },
+      x25519: {
+        generateKeypair: async () => {
+          const r = await rpcCall('crypto.x25519Keypair', {});
+          return { publicKey: new Uint8Array(r.publicKey), privateKey: new Uint8Array(r.privateKey) };
+        },
+        diffieHellman: (privateKey, peerPublicKey) =>
+          rpcCall('crypto.x25519Dh', {
+            privateKey: toByteArray(privateKey),
+            peerPublicKey: toByteArray(peerPublicKey),
+          }),
+      },
+      aead: {
+        seal: (cipher, key, nonce, aad, plaintext) =>
+          rpcCall('crypto.aeadSeal', {
+            cipher: String(cipher),
+            key: toByteArray(key),
+            nonce: toByteArray(nonce),
+            aad: toByteArray(aad),
+            plaintext: toByteArray(plaintext),
+          }),
+        open: (cipher, key, nonce, aad, ciphertext) =>
+          rpcCall('crypto.aeadOpen', {
+            cipher: String(cipher),
+            key: toByteArray(key),
+            nonce: toByteArray(nonce),
+            aad: toByteArray(aad),
+            ciphertext: toByteArray(ciphertext),
+          }),
+      },
+      srp6a: {
+        start: async (username, password) => {
+          const r = await rpcCall('crypto.srp6aStart', {
+            username: String(username),
+            password: String(password),
+          });
+          return { sessionId: r.sessionId, publicA: new Uint8Array(r.publicA) };
+        },
+        computeProof: async (sessionId, salt, serverPublicB) => {
+          const r = await rpcCall('crypto.srp6aComputeProof', {
+            sessionId: String(sessionId),
+            salt: toByteArray(salt),
+            serverPublicB: toByteArray(serverPublicB),
+          });
+          return {
+            sessionKey: new Uint8Array(r.sessionKey),
+            clientProof: new Uint8Array(r.clientProof),
+            expectedServerProof: new Uint8Array(r.expectedServerProof),
+          };
+        },
+        verifyServerProof: (sessionId, serverProof) =>
+          rpcCall('crypto.srp6aVerifyServerProof', {
+            sessionId: String(sessionId),
+            serverProof: toByteArray(serverProof),
+          }),
+      },
+    },
+    hid: {
+      enumerate: () => rpcCall('hid.enumerate', {}),
+      open: async (path, opts = {}) => {
+        const handleId = await rpcCall('hid.open', { path: String(path), writable: !!(opts && opts.writable) });
+        return {
+          read: (timeoutMs = 1000) => rpcCall('hid.read', { handleId, timeoutMs: Number(timeoutMs) }),
+          write: (report) => rpcCall('hid.write', { handleId, report: toByteArray(report) }),
+          getFeatureReport: (reportId, length) =>
+            rpcCall('hid.getFeatureReport', { handleId, reportId: Number(reportId), length: Number(length) }),
+          sendFeatureReport: (report) =>
+            rpcCall('hid.sendFeatureReport', { handleId, report: toByteArray(report) }),
+          close: () => rpcCall('hid.close', { handleId }),
+        };
+      },
+    },
+    serial: {
+      enumerate: () => rpcCall('serial.enumerate', {}),
+      open: async (id, opts) => {
+        const handleId = await rpcCall('serial.open', {
+          id: String(id),
+          baudRate: Number((opts && opts.baudRate) || 115200),
+        });
+        return {
+          read: (length, timeoutMs = 1000) =>
+            rpcCall('serial.read', { handleId, length: Number(length), timeoutMs: Number(timeoutMs) }),
+          write: (data) => rpcCall('serial.write', { handleId, data: toByteArray(data) }),
+          close: () => rpcCall('serial.close', { handleId }),
+        };
+      },
+    },
+    notify: {
+      send: (opts) =>
+        rpcCall('notify.send', {
+          title: String((opts && opts.title) || ''),
+          body: String((opts && opts.body) || ''),
+        }),
     },
     display: {
       getRefreshRates: () => rpcCall('display.getRefreshRates', {}),
@@ -3355,6 +4534,9 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     bleNotifyHandlers.clear();
     providedServices.clear();
     serviceHandles.clear();
+    tcpDataHandlers.clear();
+    aeadFrameHandlers.clear();
+    mqttMessageHandlers.clear();
   };
 })();
 "#;

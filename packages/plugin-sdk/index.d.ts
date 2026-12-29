@@ -984,6 +984,22 @@ export interface TcpSocketHandle {
   close(): Promise<void>;
 }
 
+export interface MdnsServiceRecord {
+  serviceType: string;
+  instanceName: string;
+  host: string;
+  port: number;
+  addresses: string[];
+  txt: Record<string, string>;
+}
+
+export interface MqttClientHandle {
+  subscribe(topic: string): Promise<void>;
+  publish(topic: string, payload: string | Uint8Array, opts?: { retain?: boolean }): Promise<void>;
+  onMessage(listener: (topic: string, payload: Uint8Array) => void): Disposable;
+  close(): Promise<void>;
+}
+
 export interface NetApi {
   fetch(
     url: string,
@@ -995,11 +1011,59 @@ export interface NetApi {
     }
   ): Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }>;
   connectTcp(host: string, port: number, opts?: { timeoutMs?: number }): Promise<TcpSocketHandle>;
+  mdnsBrowse(serviceType: string, opts?: { timeoutMs?: number }): Promise<MdnsServiceRecord[]>;
+  connectMqtt(opts: {
+    host: string;
+    port?: number;
+    clientId?: string;
+    username?: string;
+    password?: string;
+  }): Promise<MqttClientHandle>;
 }
 
 export interface CryptoApi {
   sha256(data: Uint8Array): Promise<Uint8Array>;
+  sha512(data: Uint8Array): Promise<Uint8Array>;
+  hmacSha256(key: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
   randomBytes(length: number): Promise<Uint8Array>;
+  ed25519: {
+    generateKeypair(): Promise<{ publicKey: Uint8Array; privateKey: Uint8Array }>;
+    sign(privateKey: Uint8Array, message: Uint8Array): Promise<Uint8Array>;
+    verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean>;
+  };
+  x25519: {
+    generateKeypair(): Promise<{ publicKey: Uint8Array; privateKey: Uint8Array }>;
+    diffieHellman(privateKey: Uint8Array, peerPublicKey: Uint8Array): Promise<Uint8Array>;
+  };
+  aead: {
+    seal(
+      cipher: 'chacha20-poly1305' | 'aes-256-gcm',
+      key: Uint8Array,
+      nonce: Uint8Array,
+      aad: Uint8Array,
+      plaintext: Uint8Array
+    ): Promise<Uint8Array>;
+    open(
+      cipher: 'chacha20-poly1305' | 'aes-256-gcm',
+      key: Uint8Array,
+      nonce: Uint8Array,
+      aad: Uint8Array,
+      ciphertext: Uint8Array
+    ): Promise<Uint8Array>;
+  };
+  srp6a: {
+    start(username: string, password: string): Promise<{ sessionId: string; publicA: Uint8Array }>;
+    computeProof(
+      sessionId: string,
+      salt: Uint8Array,
+      serverPublicB: Uint8Array
+    ): Promise<{
+      sessionKey: Uint8Array;
+      clientProof: Uint8Array;
+      expectedServerProof: Uint8Array;
+    }>;
+    verifyServerProof(sessionId: string, serverProof: Uint8Array): Promise<boolean>;
+  };
 }
 
 export interface StorageApi {

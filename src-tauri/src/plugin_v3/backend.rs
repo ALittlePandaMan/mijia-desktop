@@ -5,22 +5,30 @@
 //! - Offline tests & `mijia-plugin-cli test` (`MockPluginBackend`, zero real hardware touches!)
 use super::{
     assets::is_reparse_or_symlink,
+    crypto_ops::SrpSessionStore,
     hardware_l2::{
         HardwareGpuInfo, HardwareLeaseReceipt, HardwareServiceStatus, HardwareWriteOutcome,
         L2HardwareManager,
     },
-    manifest::{HostPlatform, PackageKind, TargetPlatform},
+    manifest::{
+        HidDeviceFilter, HostPlatform, NetPermissions, PackageKind, TargetPlatform, UsbVidPidFilter,
+    },
+    net_security::{
+        self, AeadUpgradeOptions, DnsResolver, HostPortBlacklist, MdnsServiceRecord,
+        MqttMessageCallback, NetDataCallback, NetFetchRequest, NetFetchResponse, NetSocketManager,
+        SystemDnsResolver,
+    },
     scope::{MAX_FILE_HANDLES_PER_PLUGIN, MAX_FILE_READ_CHUNK_BYTES},
     service_seam::ServiceSeamRegistry,
     transports::{
         BlePeripheralInfo, DisplayBrightnessInfo, DisplayInputSourceInfo, DisplayMonitorInfo,
-        DisplayRefreshSnapshot, TelemetryReading,
+        DisplayRefreshSnapshot, HidDeviceSummary, SerialPortSummary, TelemetryReading,
     },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     future::Future,
     io::{Read, Seek, SeekFrom},
@@ -30,7 +38,68 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
+
+pub const NOTIFY_MAX_PER_MINUTE: usize = 10;
+
+/// Per-plugin sliding-window rate limiter for `ctx.notify.send`.
+#[derive(Default)]
+pub struct NotifyRateLimiter {
+    history: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl NotifyRateLimiter {
+    pub fn check_and_record(&self, plugin_id: &str) -> Result<(), BackendError> {
+        let now = Instant::now();
+        let cutoff = now - Duration::from_secs(60);
+        let mut map = self.history.lock().unwrap();
+        let q = map.entry(plugin_id.to_owned()).or_default();
+        while q.front().is_some_and(|&t| t < cutoff) {
+            q.pop_front();
+        }
+        if q.len() >= NOTIFY_MAX_PER_MINUTE {
+            return Err(BackendError::new(
+                "RATE_LIMITED",
+                "系统通知频率超过上限（单插件每分钟最多 10 条）。",
+            ));
+        }
+        q.push_back(now);
+        Ok(())
+    }
+}
+
+/// Standard HID keyboard/mouse collections blocked universally (both Mock and Native).
+pub fn is_forbidden_hid_usage(usage_page: u16, usage: u16) -> bool {
+    usage_page == 0x07 || (usage_page == 0x01 && matches!(usage, 0x02 | 0x06 | 0x07))
+}
+
+pub fn hid_matches_filters(dev: &HidDeviceSummary, filters: Option<&[HidDeviceFilter]>) -> bool {
+    if is_forbidden_hid_usage(dev.usage_page, dev.usage) {
+        return false;
+    }
+    let Some(filters) = filters else {
+        return true;
+    };
+    filters.iter().any(|f| {
+        f.vendor_id == dev.vendor_id
+            && f.product_id.is_none_or(|p| p == dev.product_id)
+            && f.usage_page.is_none_or(|up| up == dev.usage_page)
+            && f.usage.is_none_or(|u| u == dev.usage)
+    })
+}
+
+pub fn serial_matches_filters(
+    port: &SerialPortSummary,
+    filters: Option<&[UsbVidPidFilter]>,
+) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    filters
+        .iter()
+        .any(|f| f.vendor_id == port.vendor_id && f.product_id == port.product_id)
+}
 
 pub const MAX_SCOPED_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB hard ceiling
 
@@ -493,6 +562,152 @@ pub trait PluginBackend: Send + Sync + 'static {
     /// Host-wide Cross-Plugin Service Seam registry (`ctx.services`, ADR-07).
     fn service_seam(&self) -> &Arc<ServiceSeamRegistry>;
 
+    // 3-Tier Network (`ctx.net`, mDNS, MQTT, HAP AEAD stream) & Crypto/SRP-6a
+    fn net_fetch(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        req: NetFetchRequest,
+    ) -> BoxFuture<'_, Result<NetFetchResponse, BackendError>>;
+    fn net_connect_tcp(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        timeout_ms: u64,
+        on_data: NetDataCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>>;
+    fn net_send_tcp(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_upgrade_aead(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        opts: AeadUpgradeOptions,
+        on_frame: NetDataCallback,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_close_tcp(&self, plugin_id: &str, socket_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_mdns_browse(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        service_type: &str,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<MdnsServiceRecord>, BackendError>>;
+    #[allow(clippy::too_many_arguments)]
+    fn net_mqtt_connect(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        client_id: &str,
+        username: Option<String>,
+        password: Option<String>,
+        on_message: MqttMessageCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>>;
+    fn net_mqtt_subscribe(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_mqtt_publish(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+        payload: Vec<u8>,
+        retain: bool,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_mqtt_close(&self, plugin_id: &str, handle_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn net_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
+
+    fn srp_store(&self) -> &Arc<SrpSessionStore>;
+
+    // L1 HID (`ctx.hid`, standard keyboard/mouse usage pages unconditionally blocked)
+    fn hid_enumerate(
+        &self,
+        plugin_id: &str,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<HidDeviceSummary>, BackendError>>;
+    fn hid_open(
+        &self,
+        plugin_id: &str,
+        path: &str,
+        writable: bool,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>>;
+    fn hid_read(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>>;
+    fn hid_write(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn hid_get_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report_id: u8,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>>;
+    fn hid_send_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn hid_close(&self, plugin_id: &str, handle_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn hid_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
+
+    // L1 Serial (`ctx.serial`)
+    fn serial_enumerate(
+        &self,
+        plugin_id: &str,
+        filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<SerialPortSummary>, BackendError>>;
+    fn serial_open(
+        &self,
+        plugin_id: &str,
+        port_id: &str,
+        baud_rate: u32,
+        filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>>;
+    fn serial_read(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        length: usize,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>>;
+    fn serial_write(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn serial_close(&self, plugin_id: &str, handle_id: &str) -> BoxFuture<'_, Result<(), BackendError>>;
+    fn serial_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
+
+    // Rate-limited system notifications (`ctx.notify`)
+    fn notify_send(
+        &self,
+        plugin_id: &str,
+        title: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<(), BackendError>>;
+
     /// Gracefully shuts down persistent backend resources (e.g. L2 hardware broker session).
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -651,6 +866,29 @@ pub struct MockHardwareWriteRecord {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MockHttpRule {
+    pub url_prefix: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    pub status: u16,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_text: Option<String>,
+    #[serde(default)]
+    pub body_json: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MockNotificationRecord {
+    pub plugin_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MockFixtureData {
     #[serde(default)]
     pub ble_devices: Vec<BlePeripheralInfo>,
@@ -678,6 +916,18 @@ pub struct MockFixtureData {
     pub hardware_bus_contention_channels: Vec<String>,
     #[serde(default)]
     pub hardware_elevation_banner: Option<String>,
+    #[serde(default)]
+    pub http_rules: Vec<MockHttpRule>,
+    #[serde(default)]
+    pub mdns_records: Vec<MdnsServiceRecord>,
+    #[serde(default)]
+    pub hid_devices: Vec<HidDeviceSummary>,
+    #[serde(default)]
+    pub hid_reads: BTreeMap<String, String>,
+    #[serde(default)]
+    pub serial_ports: Vec<SerialPortSummary>,
+    #[serde(default)]
+    pub serial_reads: BTreeMap<String, String>,
 }
 
 struct MockSubscription {
@@ -695,6 +945,12 @@ struct MockState {
     writes: Vec<MockBleWriteRecord>,
     display_writes: Vec<MockDisplayWriteRecord>,
     hardware_writes: Vec<MockHardwareWriteRecord>,
+    http_requests: Vec<(String, String)>,
+    hid_handles: HashMap<String, (String, String)>, // handle_id -> (plugin_id, path)
+    hid_writes: Vec<(String, String)>,
+    serial_handles: HashMap<String, (String, String)>, // handle_id -> (plugin_id, port_id)
+    serial_writes: Vec<(String, String)>,
+    notifications: Vec<MockNotificationRecord>,
     kv: BTreeMap<String, BTreeMap<String, Value>>,
     secrets: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -705,10 +961,27 @@ pub struct MockPluginBackend {
     files: Arc<ScopedFileStore>,
     l2: Arc<L2HardwareManager>,
     service_seam: Arc<ServiceSeamRegistry>,
+    net_sockets: Arc<NetSocketManager>,
+    port_blacklist: HostPortBlacklist,
+    dns_resolver: Arc<dyn DnsResolver>,
+    srp: Arc<SrpSessionStore>,
+    notify_limiter: Arc<NotifyRateLimiter>,
 }
 
 impl MockPluginBackend {
     pub fn from_fixture(fixture: MockFixtureData) -> Self {
+        Self::from_fixture_with_net(
+            fixture,
+            HostPortBlacklist::default(),
+            Arc::new(SystemDnsResolver),
+        )
+    }
+
+    pub fn from_fixture_with_net(
+        fixture: MockFixtureData,
+        port_blacklist: HostPortBlacklist,
+        dns_resolver: Arc<dyn DnsResolver>,
+    ) -> Self {
         let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
         Self {
             next_id: AtomicU64::new(1),
@@ -719,7 +992,40 @@ impl MockPluginBackend {
             files: Arc::new(ScopedFileStore::default()),
             l2: Arc::new(L2HardwareManager::with_debug_flag(host, false)),
             service_seam: Arc::new(ServiceSeamRegistry::new()),
+            net_sockets: Arc::new(NetSocketManager::default()),
+            port_blacklist,
+            dns_resolver,
+            srp: Arc::new(SrpSessionStore::default()),
+            notify_limiter: Arc::new(NotifyRateLimiter::default()),
         }
+    }
+
+    pub fn recorded_notifications(&self) -> Vec<MockNotificationRecord> {
+        self.state.lock().unwrap().notifications.clone()
+    }
+
+    pub fn active_net_handle_count(&self, plugin_id: &str) -> usize {
+        self.net_sockets.active_count_for_plugin(plugin_id)
+    }
+
+    pub fn active_hid_handle_count(&self, plugin_id: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .hid_handles
+            .values()
+            .filter(|(p, _)| p == plugin_id)
+            .count()
+    }
+
+    pub fn active_serial_handle_count(&self, plugin_id: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .serial_handles
+            .values()
+            .filter(|(p, _)| p == plugin_id)
+            .count()
     }
 
     pub fn active_file_handle_count(&self, plugin_id: &str) -> usize {
@@ -1688,6 +1994,579 @@ impl PluginBackend for MockPluginBackend {
     fn service_seam(&self) -> &Arc<ServiceSeamRegistry> {
         &self.service_seam
     }
+
+    fn srp_store(&self) -> &Arc<SrpSessionStore> {
+        &self.srp
+    }
+
+    fn net_fetch(
+        &self,
+        _plugin_id: &str,
+        perms: &NetPermissions,
+        req: NetFetchRequest,
+    ) -> BoxFuture<'_, Result<NetFetchResponse, BackendError>> {
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        let state = self.state.clone();
+        Box::pin(async move {
+            // Always run the exact same 3-tier anti-SSRF / anti-DNS-Rebinding / host-port gate!
+            let (_url, _validated) =
+                net_security::validate_http_url(&perms, &blacklist, resolver.as_ref(), &req.url)
+                    .await?;
+            let method = req.method.clone().unwrap_or_else(|| "GET".into()).to_ascii_uppercase();
+            let matched = {
+                let mut guard = state.lock().unwrap();
+                guard.http_requests.push((method.clone(), req.url.clone()));
+                guard
+                    .fixture
+                    .http_rules
+                    .iter()
+                    .find(|rule| {
+                        req.url.starts_with(&rule.url_prefix)
+                            && rule
+                                .method
+                                .as_deref()
+                                .is_none_or(|m| m.eq_ignore_ascii_case(&method))
+                    })
+                    .cloned()
+            };
+            if let Some(rule) = matched {
+                let body = if let Some(json_v) = rule.body_json {
+                    serde_json::to_vec(&json_v).unwrap_or_default()
+                } else if let Some(txt) = rule.body_text {
+                    txt.into_bytes()
+                } else {
+                    Vec::new()
+                };
+                return Ok(NetFetchResponse {
+                    status: rule.status,
+                    headers: rule.headers,
+                    body,
+                });
+            }
+            // No mock rule matched: allow real loopback mock server (e.g., offline redirect/API tests)
+            net_security::execute_sandboxed_fetch(&perms, &blacklist, resolver.as_ref(), req).await
+        })
+    }
+
+    fn net_connect_tcp(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        timeout_ms: u64,
+        on_data: NetDataCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        let plugin_id = plugin_id.to_owned();
+        let host = host.to_owned();
+        Box::pin(async move {
+            mgr.connect_tcp(
+                &plugin_id,
+                &perms,
+                &blacklist,
+                resolver.as_ref(),
+                &host,
+                port,
+                timeout_ms,
+                on_data,
+            )
+            .await
+        })
+    }
+
+    fn net_send_tcp(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.send_tcp(&plugin_id, &socket_id, data).await })
+    }
+
+    fn net_upgrade_aead(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        opts: AeadUpgradeOptions,
+        on_frame: NetDataCallback,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.upgrade_aead(&plugin_id, &socket_id, opts, on_frame).await })
+    }
+
+    fn net_close_tcp(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.close_tcp(&plugin_id, &socket_id).await })
+    }
+
+    fn net_mdns_browse(
+        &self,
+        _plugin_id: &str,
+        perms: &NetPermissions,
+        service_type: &str,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<MdnsServiceRecord>, BackendError>> {
+        let perms = perms.clone();
+        let service_type = service_type.to_owned();
+        let state = self.state.clone();
+        Box::pin(async move {
+            if perms.lan.is_none() {
+                return Err(BackendError::new("PERMISSION_DENIED", "mDNS 发现需要 net.lan 权限。"));
+            }
+            let guard = state.lock().unwrap();
+            let list = guard
+                .fixture
+                .mdns_records
+                .iter()
+                .filter(|r| service_type.is_empty() || r.service_type == service_type)
+                .cloned()
+                .collect();
+            Ok(list)
+        })
+    }
+
+    fn net_mqtt_connect(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        client_id: &str,
+        username: Option<String>,
+        password: Option<String>,
+        on_message: MqttMessageCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        let plugin_id = plugin_id.to_owned();
+        let host = host.to_owned();
+        let client_id = client_id.to_owned();
+        Box::pin(async move {
+            mgr.mqtt_connect(
+                &plugin_id,
+                &perms,
+                &blacklist,
+                resolver.as_ref(),
+                &host,
+                port,
+                &client_id,
+                username.as_deref(),
+                password.as_deref(),
+                on_message,
+            )
+            .await
+        })
+    }
+
+    fn net_mqtt_subscribe(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        let topic = topic.to_owned();
+        Box::pin(async move { mgr.mqtt_subscribe(&plugin_id, &handle_id, &topic).await })
+    }
+
+    fn net_mqtt_publish(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+        payload: Vec<u8>,
+        retain: bool,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        let topic = topic.to_owned();
+        Box::pin(async move {
+            mgr.mqtt_publish(&plugin_id, &handle_id, &topic, payload, retain)
+                .await
+        })
+    }
+
+    fn net_mqtt_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { mgr.mqtt_close(&plugin_id, &handle_id).await })
+    }
+
+    fn net_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let mgr = self.net_sockets.clone();
+        let srp = self.srp.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let _ = mgr.close_all_for_plugin(&plugin_id).await;
+            srp.clear_plugin(&plugin_id);
+        })
+    }
+
+    fn hid_enumerate(
+        &self,
+        _plugin_id: &str,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<HidDeviceSummary>, BackendError>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            Ok(guard
+                .fixture
+                .hid_devices
+                .iter()
+                .filter(|d| hid_matches_filters(d, filters.as_deref()))
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn hid_open(
+        &self,
+        plugin_id: &str,
+        path: &str,
+        _writable: bool,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let path = path.to_owned();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let dev = guard
+                .fixture
+                .hid_devices
+                .iter()
+                .find(|d| d.path == path)
+                .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到目标 HID 设备。"))?
+                .clone();
+            if is_forbidden_hid_usage(dev.usage_page, dev.usage) {
+                return Err(BackendError::new(
+                    "PERMISSION_DENIED",
+                    "禁止打开标准键鼠 HID 集合（防键盘记录）。",
+                ));
+            }
+            if !hid_matches_filters(&dev, filters.as_deref()) {
+                return Err(BackendError::new(
+                    "PERMISSION_DENIED",
+                    "目标 HID 设备不在 manifest 声明的过滤范围内。",
+                ));
+            }
+            let handle_id = format!("hid_{id}");
+            guard.hid_handles.insert(handle_id.clone(), (plugin_id, path));
+            Ok(handle_id)
+        })
+    }
+
+    fn hid_read(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            let (owner, path) = guard
+                .hid_handles
+                .get(&handle_id)
+                .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+            if owner != &plugin_id {
+                return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+            }
+            let hex = guard.fixture.hid_reads.get(path).cloned().unwrap_or_default();
+            if hex.is_empty() {
+                Ok(Vec::new())
+            } else {
+                decode_hex(&hex)
+            }
+        })
+    }
+
+    fn hid_write(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let (owner, path) = guard
+                .hid_handles
+                .get(&handle_id)
+                .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?
+                .clone();
+            if owner != plugin_id {
+                return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+            }
+            guard.hid_writes.push((path, encode_hex(&report)));
+            Ok(())
+        })
+    }
+
+    fn hid_get_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report_id: u8,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            let (owner, _) = guard
+                .hid_handles
+                .get(&handle_id)
+                .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+            if owner != &plugin_id {
+                return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+            }
+            let mut out = vec![0u8; length.min(1024).max(1)];
+            out[0] = report_id;
+            Ok(out)
+        })
+    }
+
+    fn hid_send_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        self.hid_write(plugin_id, handle_id, report)
+    }
+
+    fn hid_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            if let Some((owner, _)) = guard.hid_handles.get(&handle_id) {
+                if owner != &plugin_id {
+                    return Err(BackendError::new("PERMISSION_DENIED", "无权关闭其他插件的 HID 句柄。"));
+                }
+            }
+            guard.hid_handles.remove(&handle_id);
+            Ok(())
+        })
+    }
+
+    fn hid_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            state
+                .lock()
+                .unwrap()
+                .hid_handles
+                .retain(|_, (owner, _)| owner != &plugin_id);
+        })
+    }
+
+    fn serial_enumerate(
+        &self,
+        _plugin_id: &str,
+        filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<SerialPortSummary>, BackendError>> {
+        let state = self.state.clone();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            Ok(guard
+                .fixture
+                .serial_ports
+                .iter()
+                .filter(|p| serial_matches_filters(p, filters.as_deref()))
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn serial_open(
+        &self,
+        plugin_id: &str,
+        port_id: &str,
+        _baud_rate: u32,
+        filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let port_id = port_id.to_owned();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let port = guard
+                .fixture
+                .serial_ports
+                .iter()
+                .find(|p| p.id == port_id)
+                .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到目标串口设备。"))?
+                .clone();
+            if !serial_matches_filters(&port, filters.as_deref()) {
+                return Err(BackendError::new(
+                    "PERMISSION_DENIED",
+                    "目标串口不在 manifest 声明的 USB VID/PID 过滤范围内。",
+                ));
+            }
+            let handle_id = format!("ser_{id}");
+            guard
+                .serial_handles
+                .insert(handle_id.clone(), (plugin_id, port_id));
+            Ok(handle_id)
+        })
+    }
+
+    fn serial_read(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        length: usize,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let guard = state.lock().unwrap();
+            let (owner, port_id) = guard
+                .serial_handles
+                .get(&handle_id)
+                .ok_or_else(|| BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))?;
+            if owner != &plugin_id {
+                return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的串口句柄。"));
+            }
+            let hex = guard
+                .fixture
+                .serial_reads
+                .get(port_id)
+                .cloned()
+                .unwrap_or_default();
+            let mut bytes = if hex.is_empty() {
+                Vec::new()
+            } else {
+                decode_hex(&hex)?
+            };
+            bytes.truncate(length);
+            Ok(bytes)
+        })
+    }
+
+    fn serial_write(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            let (owner, port_id) = guard
+                .serial_handles
+                .get(&handle_id)
+                .ok_or_else(|| BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))?
+                .clone();
+            if owner != plugin_id {
+                return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的串口句柄。"));
+            }
+            guard.serial_writes.push((port_id, encode_hex(&data)));
+            Ok(())
+        })
+    }
+
+    fn serial_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            let mut guard = state.lock().unwrap();
+            if let Some((owner, _)) = guard.serial_handles.get(&handle_id) {
+                if owner != &plugin_id {
+                    return Err(BackendError::new("PERMISSION_DENIED", "无权关闭其他插件的串口句柄。"));
+                }
+            }
+            guard.serial_handles.remove(&handle_id);
+            Ok(())
+        })
+    }
+
+    fn serial_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            state
+                .lock()
+                .unwrap()
+                .serial_handles
+                .retain(|_, (owner, _)| owner != &plugin_id);
+        })
+    }
+
+    fn notify_send(
+        &self,
+        plugin_id: &str,
+        title: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let limiter = self.notify_limiter.clone();
+        let state = self.state.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            if title.trim().is_empty() || title.len() > 120 || body.len() > 512 {
+                return Err(BackendError::new("INVALID_PARAMS", "通知标题或正文超出允许范围。"));
+            }
+            limiter.check_and_record(&plugin_id)?;
+            state.lock().unwrap().notifications.push(MockNotificationRecord {
+                plugin_id,
+                title,
+                body,
+            });
+            Ok(())
+        })
+    }
 }
 
 // ============================================================================
@@ -1700,6 +2579,17 @@ pub struct NativePluginBackend {
     files: Arc<ScopedFileStore>,
     l2: Arc<L2HardwareManager>,
     service_seam: Arc<ServiceSeamRegistry>,
+    net_sockets: Arc<NetSocketManager>,
+    port_blacklist: HostPortBlacklist,
+    dns_resolver: Arc<dyn DnsResolver>,
+    srp: Arc<SrpSessionStore>,
+    notify_limiter: Arc<NotifyRateLimiter>,
+    app: Option<tauri::AppHandle>,
+    #[cfg(windows)]
+    hid_handles: Arc<Mutex<HashMap<String, (String, Arc<Mutex<hidapi::HidDevice>>)>>>,
+    #[cfg(not(windows))]
+    hid_handles: Arc<Mutex<HashMap<String, String>>>,
+    next_io_id: AtomicU64,
     #[cfg(windows)]
     broker: Arc<super::hardware_l2::BrokerV3Client>,
     #[cfg(windows)]
@@ -1709,11 +2599,28 @@ pub struct NativePluginBackend {
 #[cfg(feature = "desktop")]
 impl NativePluginBackend {
     pub fn new(data_dir: PathBuf, platform: HostPlatform) -> Self {
+        Self::new_with_app(data_dir, platform, HostPortBlacklist::default(), None)
+    }
+
+    pub fn new_with_app(
+        data_dir: PathBuf,
+        platform: HostPlatform,
+        port_blacklist: HostPortBlacklist,
+        app: Option<tauri::AppHandle>,
+    ) -> Self {
         let l2 = Arc::new(L2HardwareManager::new(platform));
         Self {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
             files: Arc::new(ScopedFileStore::default()),
             service_seam: Arc::new(ServiceSeamRegistry::new()),
+            net_sockets: Arc::new(NetSocketManager::default()),
+            port_blacklist,
+            dns_resolver: Arc::new(SystemDnsResolver),
+            srp: Arc::new(SrpSessionStore::default()),
+            notify_limiter: Arc::new(NotifyRateLimiter::default()),
+            app,
+            hid_handles: Arc::new(Mutex::new(HashMap::new())),
+            next_io_id: AtomicU64::new(1),
             #[cfg(windows)]
             broker: Arc::new(super::hardware_l2::BrokerV3Client::new(l2.clone())),
             l2,
@@ -1733,6 +2640,14 @@ impl NativePluginBackend {
             files: Arc::new(ScopedFileStore::default()),
             l2,
             service_seam: Arc::new(ServiceSeamRegistry::new()),
+            net_sockets: Arc::new(NetSocketManager::default()),
+            port_blacklist: HostPortBlacklist::default(),
+            dns_resolver: Arc::new(SystemDnsResolver),
+            srp: Arc::new(SrpSessionStore::default()),
+            notify_limiter: Arc::new(NotifyRateLimiter::default()),
+            app: None,
+            hid_handles: Arc::new(Mutex::new(HashMap::new())),
+            next_io_id: AtomicU64::new(1),
             broker,
             ble: Arc::new(native_ble::WinRtBleManager::default()),
         }
@@ -1754,6 +2669,557 @@ impl NativePluginBackend {
 impl PluginBackend for NativePluginBackend {
     fn service_seam(&self) -> &Arc<ServiceSeamRegistry> {
         &self.service_seam
+    }
+
+    fn srp_store(&self) -> &Arc<SrpSessionStore> {
+        &self.srp
+    }
+
+    fn net_fetch(
+        &self,
+        _plugin_id: &str,
+        perms: &NetPermissions,
+        req: NetFetchRequest,
+    ) -> BoxFuture<'_, Result<NetFetchResponse, BackendError>> {
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        Box::pin(async move {
+            net_security::execute_sandboxed_fetch(&perms, &blacklist, resolver.as_ref(), req).await
+        })
+    }
+
+    fn net_connect_tcp(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        timeout_ms: u64,
+        on_data: NetDataCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        let plugin_id = plugin_id.to_owned();
+        let host = host.to_owned();
+        Box::pin(async move {
+            mgr.connect_tcp(
+                &plugin_id,
+                &perms,
+                &blacklist,
+                resolver.as_ref(),
+                &host,
+                port,
+                timeout_ms,
+                on_data,
+            )
+            .await
+        })
+    }
+
+    fn net_send_tcp(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.send_tcp(&plugin_id, &socket_id, data).await })
+    }
+
+    fn net_upgrade_aead(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+        opts: AeadUpgradeOptions,
+        on_frame: NetDataCallback,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.upgrade_aead(&plugin_id, &socket_id, opts, on_frame).await })
+    }
+
+    fn net_close_tcp(
+        &self,
+        plugin_id: &str,
+        socket_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let socket_id = socket_id.to_owned();
+        Box::pin(async move { mgr.close_tcp(&plugin_id, &socket_id).await })
+    }
+
+    fn net_mdns_browse(
+        &self,
+        _plugin_id: &str,
+        perms: &NetPermissions,
+        service_type: &str,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<MdnsServiceRecord>, BackendError>> {
+        let perms = perms.clone();
+        let service_type = service_type.to_owned();
+        Box::pin(async move { net_security::browse_mdns_lan(&perms, &service_type, timeout_ms).await })
+    }
+
+    fn net_mqtt_connect(
+        &self,
+        plugin_id: &str,
+        perms: &NetPermissions,
+        host: &str,
+        port: u16,
+        client_id: &str,
+        username: Option<String>,
+        password: Option<String>,
+        on_message: MqttMessageCallback,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let perms = perms.clone();
+        let blacklist = self.port_blacklist.clone();
+        let resolver = self.dns_resolver.clone();
+        let plugin_id = plugin_id.to_owned();
+        let host = host.to_owned();
+        let client_id = client_id.to_owned();
+        Box::pin(async move {
+            mgr.mqtt_connect(
+                &plugin_id,
+                &perms,
+                &blacklist,
+                resolver.as_ref(),
+                &host,
+                port,
+                &client_id,
+                username.as_deref(),
+                password.as_deref(),
+                on_message,
+            )
+            .await
+        })
+    }
+
+    fn net_mqtt_subscribe(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        let topic = topic.to_owned();
+        Box::pin(async move { mgr.mqtt_subscribe(&plugin_id, &handle_id, &topic).await })
+    }
+
+    fn net_mqtt_publish(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        topic: &str,
+        payload: Vec<u8>,
+        retain: bool,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        let topic = topic.to_owned();
+        Box::pin(async move {
+            mgr.mqtt_publish(&plugin_id, &handle_id, &topic, payload, retain)
+                .await
+        })
+    }
+
+    fn net_mqtt_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let mgr = self.net_sockets.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move { mgr.mqtt_close(&plugin_id, &handle_id).await })
+    }
+
+    fn net_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let mgr = self.net_sockets.clone();
+        let srp = self.srp.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            let _ = mgr.close_all_for_plugin(&plugin_id).await;
+            srp.clear_plugin(&plugin_id);
+        })
+    }
+
+    fn hid_enumerate(
+        &self,
+        _plugin_id: &str,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<HidDeviceSummary>, BackendError>> {
+        Box::pin(async move {
+            let all = tokio::task::spawn_blocking(crate::plugin_v3::native_io::hid_enumerate)
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 枚举任务中断。"))?
+                .map_err(|e| BackendError::new(e.kind, e.message))?;
+            Ok(all
+                .into_iter()
+                .filter(|d| hid_matches_filters(d, filters.as_deref()))
+                .collect())
+        })
+    }
+
+    fn hid_open(
+        &self,
+        plugin_id: &str,
+        path: &str,
+        _writable: bool,
+        filters: Option<Vec<HidDeviceFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        #[cfg(windows)]
+        {
+            let handles = self.hid_handles.clone();
+            let plugin_id = plugin_id.to_owned();
+            let path = path.to_owned();
+            let id = self.next_io_id.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move {
+                let dev = tokio::task::spawn_blocking(move || -> Result<hidapi::HidDevice, BackendError> {
+                    let all = crate::plugin_v3::native_io::hid_enumerate()
+                        .map_err(|e| BackendError::new(e.kind, e.message))?;
+                    let matched = all
+                        .iter()
+                        .find(|d| d.path == path)
+                        .ok_or_else(|| BackendError::new("DEVICE_NOT_FOUND", "未找到允许访问的 HID 设备。"))?;
+                    if is_forbidden_hid_usage(matched.usage_page, matched.usage)
+                        || !hid_matches_filters(matched, filters.as_deref())
+                    {
+                        return Err(BackendError::new("PERMISSION_DENIED", "目标 HID 设备未通过安全与权限过滤。"));
+                    }
+                    let api = hidapi::HidApi::new()
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("初始化 HID 接口失败：{e}")))?;
+                    let c_path = std::ffi::CString::new(path)
+                        .map_err(|_| BackendError::new("INVALID_PARAMS", "HID 路径包含非法字符。"))?;
+                    api.open_path(&c_path)
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("打开 HID 设备失败：{e}")))
+                })
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 打开任务中断。"))??;
+                let handle_id = format!("hid_{id}");
+                handles
+                    .lock()
+                    .unwrap()
+                    .insert(handle_id.clone(), (plugin_id, Arc::new(Mutex::new(dev))));
+                Ok(handle_id)
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, path, _writable, filters);
+            Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持原生 HID。")) })
+        }
+    }
+
+    fn hid_read(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        #[cfg(windows)]
+        {
+            let handles = self.hid_handles.clone();
+            let plugin_id = plugin_id.to_owned();
+            let handle_id = handle_id.to_owned();
+            Box::pin(async move {
+                let dev = {
+                    let map = handles.lock().unwrap();
+                    let (owner, dev) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+                    }
+                    dev.clone()
+                };
+                tokio::task::spawn_blocking(move || {
+                    let mut buf = [0u8; 512];
+                    let n = dev
+                        .lock()
+                        .unwrap()
+                        .read_timeout(&mut buf, timeout_ms.min(10_000) as i32)
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("HID 读取失败：{e}")))?;
+                    Ok(buf[..n].to_vec())
+                })
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 读取任务中断。"))?
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, handle_id, timeout_ms);
+            Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持原生 HID。")) })
+        }
+    }
+
+    fn hid_write(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        #[cfg(windows)]
+        {
+            let handles = self.hid_handles.clone();
+            let plugin_id = plugin_id.to_owned();
+            let handle_id = handle_id.to_owned();
+            Box::pin(async move {
+                let dev = {
+                    let map = handles.lock().unwrap();
+                    let (owner, dev) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+                    }
+                    dev.clone()
+                };
+                tokio::task::spawn_blocking(move || {
+                    dev.lock()
+                        .unwrap()
+                        .write(&report)
+                        .map(|_| ())
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("HID 写入失败：{e}")))
+                })
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 写入任务中断。"))?
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, handle_id, report);
+            Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持原生 HID。")) })
+        }
+    }
+
+    fn hid_get_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report_id: u8,
+        length: usize,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        #[cfg(windows)]
+        {
+            let handles = self.hid_handles.clone();
+            let plugin_id = plugin_id.to_owned();
+            let handle_id = handle_id.to_owned();
+            Box::pin(async move {
+                let dev = {
+                    let map = handles.lock().unwrap();
+                    let (owner, dev) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+                    }
+                    dev.clone()
+                };
+                tokio::task::spawn_blocking(move || {
+                    let mut buf = vec![0u8; length.clamp(1, 1024)];
+                    buf[0] = report_id;
+                    let n = dev
+                        .lock()
+                        .unwrap()
+                        .get_feature_report(&mut buf)
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("HID 读取 Feature Report 失败：{e}")))?;
+                    buf.truncate(n);
+                    Ok(buf)
+                })
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 任务中断。"))?
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, handle_id, report_id, length);
+            Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持原生 HID。")) })
+        }
+    }
+
+    fn hid_send_feature_report(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+        report: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        #[cfg(windows)]
+        {
+            let handles = self.hid_handles.clone();
+            let plugin_id = plugin_id.to_owned();
+            let handle_id = handle_id.to_owned();
+            Box::pin(async move {
+                let dev = {
+                    let map = handles.lock().unwrap();
+                    let (owner, dev) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "HID 句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new("PERMISSION_DENIED", "无权操作其他插件的 HID 句柄。"));
+                    }
+                    dev.clone()
+                };
+                tokio::task::spawn_blocking(move || {
+                    dev.lock()
+                        .unwrap()
+                        .send_feature_report(&report)
+                        .map_err(|e| BackendError::new("IO_ERROR", format!("HID 发送 Feature Report 失败：{e}")))
+                })
+                .await
+                .map_err(|_| BackendError::new("IO_ERROR", "HID 任务中断。"))?
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin_id, handle_id, report);
+            Box::pin(async { Err(BackendError::new("UNSUPPORTED", "当前平台暂不支持原生 HID。")) })
+        }
+    }
+
+    fn hid_close(
+        &self,
+        plugin_id: &str,
+        handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let handles = self.hid_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let mut map = handles.lock().unwrap();
+                if let Some((owner, _)) = map.get(&handle_id) {
+                    if owner != &plugin_id {
+                        return Err(BackendError::new("PERMISSION_DENIED", "无权关闭其他插件的 HID 句柄。"));
+                    }
+                }
+                map.remove(&handle_id);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (handles, plugin_id, handle_id);
+            }
+            Ok(())
+        })
+    }
+
+    fn hid_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let handles = self.hid_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            handles
+                .lock()
+                .unwrap()
+                .retain(|_, (owner, _)| owner != &plugin_id);
+            #[cfg(not(windows))]
+            let _ = (handles, plugin_id);
+        })
+    }
+
+    fn serial_enumerate(
+        &self,
+        _plugin_id: &str,
+        filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<Vec<SerialPortSummary>, BackendError>> {
+        Box::pin(async move {
+            let pairs: BTreeSet<(u16, u16)> = filters
+                .as_ref()
+                .map(|list| list.iter().map(|f| (f.vendor_id, f.product_id)).collect())
+                .unwrap_or_default();
+            if pairs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let cancel = tokio_util::sync::CancellationToken::new();
+            Ok(crate::plugin_v3::native_io::serial_enumerate(pairs, &cancel).await)
+        })
+    }
+
+    fn serial_open(
+        &self,
+        _plugin_id: &str,
+        _port_id: &str,
+        _baud_rate: u32,
+        _filters: Option<Vec<UsbVidPidFilter>>,
+    ) -> BoxFuture<'_, Result<String, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                "UNSUPPORTED",
+                "原生串口读写通道需要安装对应设备驱动后使用。",
+            ))
+        })
+    }
+
+    fn serial_read(
+        &self,
+        _plugin_id: &str,
+        _handle_id: &str,
+        _length: usize,
+        _timeout_ms: u64,
+    ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
+        Box::pin(async { Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。")) })
+    }
+
+    fn serial_write(
+        &self,
+        _plugin_id: &str,
+        _handle_id: &str,
+        _data: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async { Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。")) })
+    }
+
+    fn serial_close(
+        &self,
+        _plugin_id: &str,
+        _handle_id: &str,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn serial_close_all_for_plugin(&self, _plugin_id: &str) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn notify_send(
+        &self,
+        plugin_id: &str,
+        title: String,
+        body: String,
+    ) -> BoxFuture<'_, Result<(), BackendError>> {
+        let limiter = self.notify_limiter.clone();
+        let app = self.app.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            if title.trim().is_empty() || title.len() > 120 || body.len() > 512 {
+                return Err(BackendError::new("INVALID_PARAMS", "通知标题或正文超出允许范围。"));
+            }
+            limiter.check_and_record(&plugin_id)?;
+            if let Some(app) = app {
+                use tauri::Emitter;
+                let _ = app.emit_to(
+                    "main",
+                    "plugin-v3-notify",
+                    serde_json::json!({
+                        "pluginId": plugin_id,
+                        "title": title,
+                        "body": body,
+                    }),
+                );
+            }
+            Ok(())
+        })
     }
 
     fn ble_scan(

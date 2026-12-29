@@ -2,11 +2,13 @@
 //! atomic single-source-of-truth state registry, store, and host manager.
 pub mod assets;
 pub mod backend;
+pub mod crypto_ops;
 pub mod hardware_l2;
 pub mod manifest;
 pub mod mcp_contract;
 #[cfg(feature = "desktop")]
 pub(crate) mod native_io;
+pub mod net_security;
 pub mod protocol;
 pub mod registry_schema;
 pub mod runtime_js;
@@ -1105,8 +1107,21 @@ impl PluginV3Host {
             .map(|dir| dir.join("plugins-v3"))
             .unwrap_or_else(|_| default_data_dir());
         let platform = HostPlatform::current();
-        let backend: Arc<dyn PluginBackend> =
-            Arc::new(backend::NativePluginBackend::new(data_dir.clone(), platform.clone()));
+        let app_for_port = app.clone();
+        let port_blacklist = net_security::HostPortBlacklist::new(Arc::new(move || {
+            app_for_port
+                .try_state::<crate::app_runtime::Runtime>()
+                .map(|rt| rt.settings.get().mcp.local_port)
+                .unwrap_or(net_security::DEFAULT_MCP_PORT)
+        }));
+        let backend: Arc<dyn PluginBackend> = Arc::new(
+            backend::NativePluginBackend::new_with_app(
+                data_dir.clone(),
+                platform.clone(),
+                port_blacklist,
+                Some(app.clone()),
+            ),
+        );
         let mut host = Self::new(platform, data_dir, backend)?;
         host.app = Some(app.clone());
         #[cfg(windows)]

@@ -948,6 +948,11 @@ impl SidecarShared {
             self.backend
                 .hardware_release_all_for_plugin(&self.plugin_id)
                 .await;
+            self.backend.net_close_all_for_plugin(&self.plugin_id).await;
+            self.backend.hid_close_all_for_plugin(&self.plugin_id).await;
+            self.backend
+                .serial_close_all_for_plugin(&self.plugin_id)
+                .await;
             self.backend.service_seam().unregister_plugin(&self.plugin_id);
             if let Some(delta) = self.registry.remove_plugin(&self.plugin_id) {
                 (self.delta_sink)(delta);
@@ -1147,6 +1152,21 @@ impl SidecarPluginHandle {
             .shared
             .backend
             .hardware_release_all_for_plugin(&self.plugin_id)
+            .await;
+        let _ = self
+            .shared
+            .backend
+            .net_close_all_for_plugin(&self.plugin_id)
+            .await;
+        let _ = self
+            .shared
+            .backend
+            .hid_close_all_for_plugin(&self.plugin_id)
+            .await;
+        let _ = self
+            .shared
+            .backend
+            .serial_close_all_for_plugin(&self.plugin_id)
             .await;
         self.shared
             .backend
@@ -2446,6 +2466,28 @@ async fn dispatch_sidecar_host_rpc(
                 .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 handleId".into()))?;
             shared.scope.unregister_service_use(handle_id);
             shared.backend.service_seam().release_handle(pid, handle_id);
+            Ok(json!({ "ok": true }))
+        }
+        "notify.send" => {
+            if !shared.has_cap(CapabilityKey::Notify) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 notify 权限。".into(),
+                ));
+            }
+            let title = params
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 title".into()))?;
+            let body = params
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            shared
+                .backend
+                .notify_send(pid, title.to_owned(), body.to_owned())
+                .await
+                .map_err(map_backend_err)?;
             Ok(json!({ "ok": true }))
         }
         _ => Err((
