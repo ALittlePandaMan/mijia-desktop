@@ -101,9 +101,24 @@ function systemMark(mac: boolean): SVGSVGElement {
 export function resolvePluginIcon(
   name: string | undefined,
   product = false
-): SVGSVGElement | undefined {
+): Node | undefined {
   if (!name) return undefined;
   if (name === 'windows' || name === 'macos') return systemMark(name === 'macos');
+  if (name === 'plus' || name === 'minus') {
+    return element('span', 'peripheral-stage-number', icon(name));
+  }
+  if (/^digit:\d+$/.test(name)) {
+    return element('span', 'peripheral-stage-number', name.slice('digit:'.length));
+  }
+  if (/^rate-bars:[1-4]$/.test(name)) {
+    const strength = Number(name.slice('rate-bars:'.length));
+    const bars = element('span', 'peripheral-rate-bars');
+    bars.setAttribute('aria-hidden', 'true');
+    for (let index = 0; index < 4; index++) {
+      bars.append(element('i', index < strength ? 'active' : ''));
+    }
+    return bars;
+  }
   if (!allowedOptionIcons.has(name)) return undefined;
   const glyph = name as IconName;
   return product ? productIcon(glyph) : icon(glyph);
@@ -589,11 +604,16 @@ function mountStepperBlock(
   ctx: PluginBlockRenderContext
 ): Component<BlockNode> {
   let current = initial;
-  const { heading, root } = rangeCardShell('plugin-stepper-card', initial.title, { tag: 'h3' });
-  const slider = rangeInput('air-temperature-slider', initial.title, `plugin-stepper-${initial.blockId}`);
+  const { heading, root } = rangeCardShell(
+    'air-temperature-card peripheral-dpi plugin-stepper-card',
+    initial.title,
+    { tag: 'h3', className: 'air-temperature-heading' }
+  );
+  const slider = rangeInput('', initial.title, `plugin-stepper-${initial.blockId}`);
+  const output = element('span');
   const surface = temperatureSurface(
     slider,
-    null,
+    output,
     (dir) => {
       if (current.disabled || current.value === null) return;
       const step = current.step > 0 ? current.step : 1;
@@ -605,6 +625,7 @@ function mountStepperBlock(
     },
     [`降低 ${initial.title}`, `提高 ${initial.title}`]
   );
+  const outputTrack = output.parentElement;
   root.append(surface.root);
 
   const paint = (el: HTMLInputElement, preview: boolean) => {
@@ -616,6 +637,12 @@ function mountStepperBlock(
     surface.setFill(pct);
     const text = formatNumeric(val, current.unit, current.decimals);
     heading.setValue(text);
+    if (val !== null && Number.isFinite(val)) {
+      if (!output.parentElement && outputTrack) outputTrack.append(output);
+      output.textContent = text;
+    } else {
+      output.remove();
+    }
     setRangeReadout(el, val === null ? undefined : text);
     const blocked = !!current.disabled || current.value === null;
     surface.buttons[0].disabled = blocked || (current.value !== null && current.value <= current.min);

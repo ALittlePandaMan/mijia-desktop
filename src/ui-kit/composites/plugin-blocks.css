@@ -34,6 +34,19 @@
   padding: 19px 15px 15px;
 }
 
+.plugin-dropdown-card > .dropdown-select {
+  margin-top: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--device-secondary-size, 14px);
+}
+
 .plugin-switches-card.plugin-switches-titled {
   padding-top: 19px;
 }

@@ -202,6 +202,27 @@ function isHeroHeaderBlock(node: BlockNode | undefined): node is HeaderBlockNode
   );
 }
 
+function isProductPanelHeader(node: HeaderBlockNode): boolean {
+  return Boolean(
+    (node.metrics && node.metrics.length > 0) ||
+      node.connection?.transport ||
+      (node.status && node.status.some((s) => s.icon !== 'battery'))
+  );
+}
+
+function peripheralBatteryBadge(value: string): HTMLElement {
+  const pctMatch = /^\s*(\d+(?:\.\d+)?)\s*%/.exec(value);
+  const pct = pctMatch ? `${Math.max(0, Math.min(100, Number(pctMatch[1])))}%` : undefined;
+  const glyph = element('i', 'peripheral-battery-icon');
+  glyph.setAttribute('aria-hidden', 'true');
+  if (pct !== undefined) glyph.style.setProperty('--battery-fill', pct);
+  const label = value || '—';
+  const battery = element('span', 'peripheral-battery', glyph, element('span', '', label));
+  battery.setAttribute('role', 'img');
+  battery.setAttribute('aria-label', `电量 ${label}`);
+  return battery;
+}
+
 /**
  * Mounts a full Plugin API v3 detail drawer inside the native `detailPage` +
  * `product-panel` + `deviceSurfaces` visual shell, driven by `PluginBlockTreeController`.
@@ -238,7 +259,16 @@ export function createPluginV3DetailStage(
   const heroLeftStats = element('div', 'product-stats');
   const heroRightStats = element('div', 'product-stats');
   const heroStatusBar = element('div', 'product-status-bar', heroLeftStats, heroRightStats);
-  const hero = element('div', 'peripheral-product-hero', heroArtwork, heroMetrics, heroStatusBar);
+  const heroSummary = element('div', 'peripheral-summary');
+  heroSummary.hidden = true;
+  const hero = element(
+    'div',
+    'peripheral-product-hero',
+    heroArtwork,
+    heroMetrics,
+    heroStatusBar,
+    heroSummary
+  );
   hero.hidden = true;
 
   const statusHint = element('p', 'settings-error');
@@ -303,11 +333,13 @@ export function createPluginV3DetailStage(
   const applyHeroHeader = (heroNode: HeaderBlockNode | null) => {
     lastHeroNode = heroNode;
     const active = heroNode !== null;
-    page.classList.toggle('product-panel', active);
-    tree.setProductPanel(active);
+    const productPanel = active && isProductPanelHeader(heroNode);
+    page.classList.toggle('product-panel', productPanel);
+    tree.setProductPanel(productPanel);
     hero.hidden = !active;
 
     if (!active) {
+      delete page.dataset.peripheralType;
       if (header.parentElement !== page) {
         page.prepend(header);
       }
@@ -318,11 +350,46 @@ export function createPluginV3DetailStage(
       headerTitle.textContent = heroNode.title;
     }
     page.setAttribute('aria-label', heroNode.title);
-    if (header.parentElement !== hero) {
-      hero.prepend(header);
+    if (heroNode.badge === '键盘') {
+      page.dataset.peripheralType = 'keyboard';
+    } else {
+      delete page.dataset.peripheralType;
     }
 
     syncHeroArtwork(heroNode.artwork);
+
+    if (!productPanel) {
+      // Standard declared-peripheral-detail hero: header above hero, centered artwork + `.peripheral-summary` bar.
+      if (header.parentElement !== page) {
+        page.prepend(header);
+      }
+      heroMetrics.hidden = true;
+      heroMetrics.replaceChildren();
+      heroStatusBar.hidden = true;
+      heroLeftStats.replaceChildren();
+      heroRightStats.replaceChildren();
+
+      const summaryNodes: HTMLElement[] = [];
+      if (heroNode.connection) {
+        const link = element('span', 'peripheral-link-status', heroNode.connection.label);
+        link.dataset.online = String(heroNode.connection.online);
+        summaryNodes.push(link);
+      }
+      const batteryItem = heroNode.status?.find((s) => s.icon === 'battery');
+      if (batteryItem) {
+        summaryNodes.push(peripheralBatteryBadge(batteryItem.value));
+      }
+      heroSummary.replaceChildren(...summaryNodes);
+      heroSummary.hidden = summaryNodes.length === 0;
+      return;
+    }
+
+    // Product-panel hero (e.g. Flydigi BS2 Pro): header inside hero + metrics + status bar.
+    heroSummary.hidden = true;
+    heroSummary.replaceChildren();
+    if (header.parentElement !== hero) {
+      hero.prepend(header);
+    }
 
     if (heroNode.metrics && heroNode.metrics.length > 0) {
       heroMetrics.hidden = false;

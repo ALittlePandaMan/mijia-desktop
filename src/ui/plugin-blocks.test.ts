@@ -1113,30 +1113,32 @@ describe('PluginBlockTreeController', () => {
     expect(rows.length).toBe(3);
     expect(rows[0].textContent).toContain('飞智 BS2 Pro');
     expect(rows[0].textContent).toContain('运行中');
-    expect(rows[0].textContent).toContain('本地目录');
-    expect(rows[0].querySelector('.plugin-room-select')).not.toBeNull();
+    expect(rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-settings"]')).not.toBeNull();
 
     expect(rows[1].textContent).toContain('已熔断');
-    expect(rows[1].textContent).toContain('已安装');
     expect(rows[1].textContent).toContain('内存超过上限');
 
     expect(rows[2].textContent).toContain('平台不兼容');
     expect(rows[2].textContent).toContain('当前系统不支持 BLE GATT');
     expect(rows[2].classList.contains('plugin-row-incompatible')).toBe(true);
-    // Gate 3: IncompatiblePlatform installed rows only expose Uninstall (no enable/reload/room).
+    // Gate 3: IncompatiblePlatform installed rows only expose Uninstall (no enable/settings/reload/room).
     expect(rows[2].querySelector('[data-focus-key="mac.unsupported-uninstall"]')).not.toBeNull();
     expect(rows[2].querySelector('[data-focus-key="mac.unsupported-enable"]')).toBeNull();
-    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-reload"]')).toBeNull();
-    expect(rows[2].querySelector('.plugin-room-select')).toBeNull();
+    expect(rows[2].querySelector('[data-focus-key="mac.unsupported-settings"]')).toBeNull();
 
-    // Logs & reload
-    rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-logs"]')?.click();
+    // Open plugin detail sub-page via settings gear for room placement, source, logs & reload
+    rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-settings"]')?.click();
+    expect(panel.querySelector('.plugin-room-select')).not.toBeNull();
+    expect(panel.textContent).toContain('本地目录');
+    panel.querySelector('[data-focus-key="flydigi.bs2-pro-logs"]')?.click();
     expect(openLogs).toHaveBeenCalledWith('flydigi.bs2-pro', '飞智 BS2 Pro');
-    rows[0].querySelector('[data-focus-key="flydigi.bs2-pro-reload"]')?.click();
+    panel.querySelector('[data-focus-key="flydigi.bs2-pro-reload"]')?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(api.reload).toHaveBeenCalledWith('flydigi.bs2-pro');
+    panel.querySelector('[data-focus-key="plugins-detail-back"]')?.click();
 
-    // Legacy ZIP import shows exact pluginLegacyApi message
+    // Switch to Store tab for local ZIP import & local directory linking
+    panel.querySelector('[data-focus-key="plugins-tab-store"]')?.click();
     panel.querySelector('[data-focus-key="plugins-import-zip"]')?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const alert = panel.querySelector('[role="alert"]');
@@ -1152,7 +1154,8 @@ describe('PluginBlockTreeController', () => {
     expect(api.linkDir).toHaveBeenCalledWith('/mock/local-dir');
     expect(onChanged).toHaveBeenCalled();
 
-    // Confirmed uninstall modal
+    // Return to Installed tab for confirmed uninstall modal & search
+    panel.querySelector('[data-focus-key="plugins-tab-installed"]')?.click();
     panel.querySelector('[data-focus-key="flydigi.bs2-pro-uninstall"]')?.click();
     const dialog = (document.body as unknown as MiniNode).querySelector('dialog.plugin-dialog');
     expect(dialog).not.toBeNull();
@@ -1464,9 +1467,10 @@ describe('PluginBlockTreeController', () => {
       '仅支持 Windows (x64 / ARM64)'
     );
 
-    // Paste GitHub Release URL and click "检查链接" -> preview card disables install button + inline reason.
-    const urlInput = panel.querySelector('[data-focus-key="plugins-release-url"]')!;
+    // Paste GitHub Release URL into Store search bar and click "查看插件" -> preview card disables install button + inline reason.
+    const urlInput = panel.querySelector('[data-focus-key="plugins-search"]')!;
     urlInput.value = 'https://github.com/example/flydigi/releases/download/v3.0.0/flydigi.zip';
+    urlInput.dispatchEvent(new Event('input'));
     panel.querySelector('[data-focus-key="plugins-check-url"]')?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(panel.querySelector('[data-focus-key="store-preview-install"]')?.disabled).toBe(true);
@@ -1474,8 +1478,9 @@ describe('PluginBlockTreeController', () => {
       '蓝牙 BLE'
     );
 
-    // Switch back to Installed tab and save ctx.mijia grant via modal.
+    // Switch back to Installed tab, open plugin detail sub-page, and save ctx.mijia grant via modal.
     panel.querySelector('[data-focus-key="plugins-tab-installed"]')?.click();
+    panel.querySelector('[data-focus-key="homeassistant.bridge-settings"]')?.click();
     panel.querySelector('[data-focus-key="homeassistant.bridge-mijia-grant"]')?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
