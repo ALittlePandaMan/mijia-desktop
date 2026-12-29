@@ -1721,7 +1721,7 @@ impl AppState {
                 Ok(result) => match self.handle(cloud, result).await {
                     Ok(order) => (Some(order), None),
                     Err(error) if error.kind == "authExpired" => return Err(error),
-                    Err(error) if crate::cloud_backoff::limited(&error) => (None, None),
+                    Err(error) if error.kind == "unsupported" || crate::cloud_backoff::limited(&error) => (None, None),
                     Err(_) => (
                         None,
                         Some("设备已加载，暂无法同步米家中的排列顺序。".into()),

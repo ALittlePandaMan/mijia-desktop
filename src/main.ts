@@ -170,6 +170,18 @@ const regions: [string, string][] = [
   ['cn', '中国大陆'], ['de', '欧洲'], ['us', '美国'], ['ru', '俄罗斯'],
   ['tw', '中国台湾'], ['sg', '新加坡'], ['in', '印度'], ['i2', '印度（i2）'],
 ];
+const LOGIN_REGION_KEY = 'mijia.loginRegion';
+function readRememberedRegion(): string {
+  try {
+    const saved = localStorage.getItem(LOGIN_REGION_KEY);
+    if (saved && regions.some(([code]) => code === saved)) return saved;
+  } catch { /* ignore storage restrictions */ }
+  return 'cn';
+}
+function rememberRegion(region: string): void {
+  if (!regions.some(([code]) => code === region)) return;
+  try { localStorage.setItem(LOGIN_REGION_KEY, region); } catch { /* ignore storage restrictions */ }
+}
 
 const compilePanelDocument=(options:Parameters<typeof compileFullPanelDocument>[0])=>compileFullPanelDocument({...options,panel:dailyPanel(options.panel)});
 
@@ -568,7 +580,7 @@ export class App {
   private accountProfile:AccountProfile|undefined;
   private profileError=false;
   private starting = true;
-  private region = 'cn';
+  private region = readRememberedRegion();
   private loginState: LoginState = 'idle';
   private loginRetryAt = 0;
   private qr: QrView | undefined;
@@ -1056,7 +1068,10 @@ export class App {
     try {
       if('error' in sessionResult)throw sessionResult.error;
       this.session = sessionResult.session;
-      this.region = this.session.region;
+      if (this.session.loggedIn) {
+        this.region = this.session.region;
+        rememberRegion(this.region);
+      }
     } catch (error) { showToast(document.body,normalizeError(error).message,false); }
     const bootSession=this.session;
     const notice=isTauri()?await notificationApi.take().catch(()=>null):null;
@@ -1622,8 +1637,32 @@ export class App {
   }
 
   private renderLogin(): HTMLElement {
-    return loginPage({qrState:this.loginState,qr:this.qr,
-      startQr:()=>{void this.startLogin();},cancelQr:()=>{void this.cancelLogin();}});
+    return loginPage({
+      qrState: this.loginState,
+      qr: this.qr,
+      region: this.region,
+      regions,
+      changeRegion: region => { void this.changeLoginRegion(region); },
+      startQr: () => { void this.startLogin(); },
+      cancelQr: () => { void this.cancelLogin(); },
+    });
+  }
+
+  private async changeLoginRegion(region: string): Promise<void> {
+    if (!regions.some(([code]) => code === region) || region === this.region) return;
+    const attemptId = this.qr?.attemptId;
+    if (this.loginState === 'ready' || this.loginState === 'loading') {
+      ++this.loginEpoch;
+      if (this.loginTimer) clearTimeout(this.loginTimer);
+    }
+    this.region = region;
+    rememberRegion(region);
+    this.qr = undefined;
+    this.loginState = 'idle';
+    this.render();
+    if (attemptId) {
+      void this.transport.cancelLogin(attemptId).catch(() => undefined);
+    }
   }
 
   private loginFailed(error?: unknown): void {
@@ -1676,7 +1715,7 @@ export class App {
         const session = result.session ?? await this.transport.session();
         if (epoch !== this.loginEpoch) return;
         if (!session.loggedIn) throw new Error('登录确认尚未完成，请重新获取二维码。');
-        this.session = session; this.qr = undefined; this.loginState = 'idle';
+        this.session = session; this.region = session.region; rememberRegion(session.region); this.qr = undefined; this.loginState = 'idle';
         this.accountProfile=undefined;this.profileError=false;void this.loadAccountProfile();
         ++this.loginEpoch; this.render(); await this.application.load(); await this.loadHomes();
       } else if (result.status === 'expired') { this.loginFailed(); }

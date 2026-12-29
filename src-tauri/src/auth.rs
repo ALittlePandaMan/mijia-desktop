@@ -328,6 +328,70 @@ fn match_oauth_user(expected:&str,received:&str)->Result<()> {if expected.is_emp
 fn login_pass_token(data:&Value,supported:bool)->Option<Zeroizing<String>>{
     supported.then(||data["passToken"].as_str()).flatten().filter(|v|!v.is_empty()&&v.len()<=32768&&cookie_value(v)).map(|v|Zeroizing::new(v.to_owned()))
 }
+fn sts_exchange_url(
+    service_id: &str,
+    raw_location: &str,
+    security: &str,
+    nonce: Option<i64>,
+) -> Result<Url> {
+    let mut location = auth_url(raw_location)?;
+    let has_client_sign = location.query_pairs().any(|(k, _)| k == "clientSign");
+    if matches!(service_id, "mijia" | "oauth2.0") {
+        let nonce = nonce.ok_or_else(AppError::protocol)?;
+        if !has_client_sign {
+            location
+                .query_pairs_mut()
+                .append_pair("clientSign", &crate::crypto::sts_signature(nonce, security));
+        }
+        if service_id == "mijia"
+            && !location
+                .query_pairs()
+                .any(|(k, _)| k == "_userIdNeedEncrypt")
+        {
+            location
+                .query_pairs_mut()
+                .append_pair("_userIdNeedEncrypt", "true");
+        }
+    } else if service_id == "xiaomiio" && !has_client_sign {
+        if let Some(nonce) = nonce {
+            location
+                .query_pairs_mut()
+                .append_pair("clientSign", &crate::crypto::sts_signature(nonce, security));
+        }
+    }
+    Ok(location)
+}
+
+fn next_sts_redirect(base: &Url, response: &reqwest::Response) -> Option<Url> {
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let raw = response
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
+    let next = base.join(raw).ok()?;
+    allowed_auth_url(&next).then_some(next)
+}
+
+fn extract_service_token(service_id: &str, response: &reqwest::Response) -> Option<String> {
+    let mut primary = None;
+    let mut fallback = None;
+    for cookie in response.cookies() {
+        if cookie.value().is_empty() {
+            continue;
+        }
+        if cookie.name() == format!("{service_id}_serviceToken") {
+            primary = Some(cookie.value().to_owned());
+        }
+        if cookie.name() == "serviceToken" {
+            fallback = Some(cookie.value().to_owned());
+        }
+    }
+    primary.or(fallback).filter(|s| cookie_value(s))
+}
+
 impl LoginAttempt {
     pub async fn start(region: &str) -> Result<(Self, QrView)> {
         let permit = cloud_backoff::LOGIN.enter(true)?;
@@ -540,7 +604,7 @@ impl LoginAttempt {
         attempt.finish_parts(&data).await
     }
     async fn finish_parts(&self, data: &Value) -> Result<(String, Zeroizing<String>, String, String)> {
-        let mut location = auth_url(data["location"].as_str().ok_or_else(AppError::protocol)?)?;
+        let raw_location = data["location"].as_str().ok_or_else(AppError::protocol)?;
         let security = Zeroizing::new(
             data["ssecurity"]
                 .as_str()
@@ -548,20 +612,13 @@ impl LoginAttempt {
                 .to_owned(),
         );
         let user_id = id(&data["userId"]);
-        if matches!(self.service_id.as_str(),"mijia"|"oauth2.0") {
-            let nonce = data["nonce"]
-                .as_i64()
-                .or_else(|| data["nonce"].as_str().and_then(|s| s.parse().ok()))
-                .ok_or_else(AppError::protocol)?;
-            location
-                .query_pairs_mut()
-                .append_pair(
-                    "clientSign",
-                    &crate::crypto::sts_signature(nonce, &security),
-                );
-            if self.service_id=="mijia"{location.query_pairs_mut().append_pair("_userIdNeedEncrypt", "true");}
-        }
-        // APK STS exchange accepts 200/302 and reads this response's cookies without following redirects.
+        let nonce = data["nonce"]
+            .as_i64()
+            .or_else(|| data["nonce"].as_str().and_then(|s| s.parse().ok()));
+        let mut location = sts_exchange_url(&self.service_id, raw_location, &security, nonce)?;
+        // APK STS exchange accepts 200/302 and reads this response's cookies directly.
+        // Overseas xiaomiio STS may bounce once to a regional Xiaomi STS host before
+        // issuing serviceToken; follow at most 2 validated Xiaomi HTTPS hops if needed.
         let sts_client = self.route.configure(Client::builder())?
             .user_agent(user_agent(&self.service_id, &self.device_id))
             .retry(reqwest::retry::never())
@@ -570,42 +627,47 @@ impl LoginAttempt {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(AppError::network)?;
-        let response = sts_client
-            .get(location)
-            .send()
-            .await
-            .map_err(AppError::network)?;
-        let response = cloud_backoff::check_response(response).await?;
-        if response.status().as_u16() != 200 && response.status().as_u16() != 302 {
-            return Err(AppError::new(
-                "sessionExchange",
-                format!("登录会话交换失败（HTTP {}），请检查网络和代理。", response.status().as_u16()),
-                true,
-            ));
+        let max_hops = if self.service_id == "xiaomiio" { 3 } else { 1 };
+        let mut last_response = None;
+        for hop in 0..max_hops {
+            let response = sts_client
+                .get(location.clone())
+                .send()
+                .await
+                .map_err(AppError::network)?;
+            let response = cloud_backoff::check_response(response).await?;
+            let status = response.status().as_u16();
+            if status != 200 && status != 302 {
+                return Err(AppError::new(
+                    "sessionExchange",
+                    format!("登录会话交换失败（HTTP {status}），请检查网络和代理。"),
+                    true,
+                ));
+            }
+            if let Some(token) = extract_service_token(&self.service_id, &response) {
+                return Ok((user_id, security, token, id(&data["cUserId"])));
+            }
+            if hop + 1 < max_hops {
+                if let Some(next) = next_sts_redirect(&location, &response) {
+                    location = next;
+                    continue;
+                }
+            }
+            last_response = Some(response);
+            break;
         }
-        let mut primary = None;
-        let mut fallback = None;
-        for cookie in response.cookies() {
-            if cookie.value().is_empty() {
-                continue;
-            }
-            if cookie.name() == format!("{}_serviceToken",self.service_id) {
-                primary = Some(cookie.value().to_owned());
-            }
-            if cookie.name() == "serviceToken" {
-                fallback = Some(cookie.value().to_owned());
-            }
-        }
-        let token = primary.or(fallback);
-        let Some(token) = token.filter(|s| cookie_value(s)) else {
+        if let Some(response) = last_response {
             // STS can reject the client in a 200 JSON envelope without issuing
             // a cookie. Missing cookies alone do not prove session expiry.
             if response.status().is_success() {
                 cloud_backoff::check_envelope(response).await?;
             }
-            return Err(AppError::new("sessionExchange", "登录服务未返回有效会话，请检查地区和代理后重试。", true));
-        };
-        Ok((user_id,security,token,id(&data["cUserId"])))
+        }
+        Err(AppError::new(
+            "sessionExchange",
+            "登录服务未返回有效会话，请检查地区和代理后重试。",
+            true,
+        ))
     }
 }
 
@@ -639,6 +701,52 @@ mod tests {
     }
     #[test]
     fn oauth_qr_requires_the_existing_account_before_any_sts_exchange(){assert!(match_oauth_user("1","1").is_ok());assert_eq!(match_oauth_user("1","2").unwrap_err().kind,"assistantAccountMismatch");assert!(match_oauth_user("","").is_err());}
+    #[test]
+    fn sts_exchange_url_signs_missing_client_sign_without_duplicating_overseas_param() {
+        let sec = B64.encode([7u8; 16]);
+        let already = sts_exchange_url(
+            "xiaomiio",
+            "https://sts.api.io.mi.com/sts?ticket=abc&clientSign=existing",
+            &sec,
+            Some(42),
+        )
+        .unwrap();
+        let signs: Vec<_> = already
+            .query_pairs()
+            .filter(|(k, _)| k == "clientSign")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(signs, vec!["existing"]);
+
+        let signed = sts_exchange_url(
+            "xiaomiio",
+            "https://sts.api.io.mi.com/sts?ticket=abc",
+            &sec,
+            Some(42),
+        )
+        .unwrap();
+        let expected = crate::crypto::sts_signature(42, &sec);
+        assert!(signed
+            .query_pairs()
+            .any(|(k, v)| k == "clientSign" && v == expected));
+        assert!(!signed.query_pairs().any(|(k, _)| k == "_userIdNeedEncrypt"));
+
+        let mijia = sts_exchange_url(
+            "mijia",
+            "https://sts.api.mijia.tech/sts?ticket=abc",
+            &sec,
+            Some(42),
+        )
+        .unwrap();
+        assert!(mijia
+            .query_pairs()
+            .any(|(k, v)| k == "clientSign" && v == expected));
+        assert!(mijia
+            .query_pairs()
+            .any(|(k, v)| k == "_userIdNeedEncrypt" && v == "true"));
+        assert!(sts_exchange_url("mijia", "https://sts.api.mijia.tech/sts", &sec, None).is_err());
+        assert!(sts_exchange_url("xiaomiio", "https://evil.example/sts", &sec, Some(1)).is_err());
+    }
     #[test]
     fn login_destinations_cannot_escape_xiaomi_tls_hosts() {
         for raw in [
