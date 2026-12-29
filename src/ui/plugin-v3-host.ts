@@ -22,7 +22,7 @@ import { mountModal } from '../ui-kit/overlays/modal';
 import type { CardSize } from '../card-size';
 import { pluginLargeCardPresentation, updateCardControls } from './card-controls';
 import { deviceCardFrame, updateDeviceCaption } from './device-card-view';
-import { deviceDetailHeader } from './device-loading';
+import { deviceDetailHeader, deviceLoading } from './device-loading';
 import { deviceSurfaces } from './device-surfaces';
 import { button, element } from './dom';
 import { PluginBlockTreeController, resolvePluginIcon } from './plugin-blocks';
@@ -67,6 +67,19 @@ function createPluginArtwork(snap: PluginCardSnapshot): HTMLElement {
 }
 
 const cardSnapshotStore = new WeakMap<HTMLElement, PluginCardSnapshot>();
+const detailTreeCache = new WeakMap<
+  PluginV3CardsStore,
+  Map<string, { reloadEpoch: number; nodes: BlockNode[] }>
+>();
+
+function getDetailCache(store: PluginV3CardsStore): Map<string, { reloadEpoch: number; nodes: BlockNode[] }> {
+  let map = detailTreeCache.get(store);
+  if (!map) {
+    map = new Map();
+    detailTreeCache.set(store, map);
+  }
+  return map;
+}
 
 function rollbackPluginV3Card(card: HTMLElement): void {
   const latest = cardSnapshotStore.get(card);
@@ -273,6 +286,7 @@ export function createPluginV3DetailStage(
 
   const statusHint = element('p', 'settings-error');
   statusHint.hidden = true;
+  const loadingIndicator = deviceLoading(initialSnap?.name ?? '插件设备');
 
   const tree = new PluginBlockTreeController({
     pluginId,
@@ -290,7 +304,7 @@ export function createPluginV3DetailStage(
     },
   });
 
-  const controls = controlRegion(statusHint, tree.root);
+  const controls = controlRegion(statusHint, loadingIndicator, tree.root);
   const page = detailPage(
     'peripheral-page declared-peripheral-detail-layout declared-peripheral-detail plugin-v3-detail-page',
     header,
@@ -429,6 +443,23 @@ export function createPluginV3DetailStage(
     heroStatusBar.hidden = leftNodes.length === 0 && rightNodes.length === 0;
   };
 
+  const applyBlockNodes = (allNodes: BlockNode[]) => {
+    loadingIndicator.hidden = true;
+    if (isHeroHeaderBlock(allNodes[0])) {
+      applyHeroHeader(allNodes[0]);
+      tree.update(allNodes.slice(1));
+    } else {
+      applyHeroHeader(null);
+      tree.update(allNodes);
+    }
+  };
+
+  const storeCache = getDetailCache(cardsStore);
+  const cached = storeCache.get(cardId);
+  if (cached && cached.reloadEpoch === currentReloadEpoch && cached.nodes.length > 0) {
+    applyBlockNodes(cached.nodes);
+  }
+
   const scheduleFetch = (force = false) => {
     if (disposed) return;
     const snap = cardsStore.get(cardId);
@@ -457,17 +488,15 @@ export function createPluginV3DetailStage(
         }
         if (Array.isArray(raw)) {
           const allNodes = raw as BlockNode[];
-          if (isHeroHeaderBlock(allNodes[0])) {
-            applyHeroHeader(allNodes[0]);
-            tree.update(allNodes.slice(1));
-          } else {
-            applyHeroHeader(null);
-            tree.update(allNodes);
-          }
+          storeCache.set(cardId, { reloadEpoch: currentReloadEpoch, nodes: allNodes });
+          applyBlockNodes(allNodes);
+        } else {
+          loadingIndicator.hidden = true;
         }
       })
       .catch((err) => {
         if (disposed) return;
+        loadingIndicator.hidden = true;
         const record = err as { kind?: string; code?: string; message?: string } | null;
         const code = record?.kind ?? record?.code ?? '';
         const message = record?.message ?? '无法读取插件详情';
