@@ -18,7 +18,8 @@ use super::{
         PluginManifestV3, MAX_JS_BYTES, MAX_JS_FILES,
     },
     protocol::{
-        DeviceCapabilityDescriptor, PluginCardDelta, PluginV3ErrorCode, PublishStatePayload,
+        CausalContext, DeviceCapabilityDescriptor, PluginCardDelta, PluginV3ErrorCode,
+        PublishStatePayload, ServiceHandleState,
     },
     scope::{
         now_ms, CircuitBreaker, DualRateLimiter, EffectScope, LogRing, PluginLogEntry,
@@ -26,6 +27,7 @@ use super::{
         JS_MAX_STACK_BYTES, JS_MEMORY_LIMIT_BYTES, JS_TURN_TIMEOUT_MS, MIN_TIMER_INTERVAL_MS,
         OUTBOUND_RPC_CAPACITY,
     },
+    service_seam::ServiceInvokeRequest,
     state_registry::DeviceStateRegistry,
 };
 use rquickjs::{
@@ -213,6 +215,30 @@ fn is_ble_service_permitted(allowed: &Option<Vec<String>>, service_uuid: &str) -
     }
 }
 
+pub(crate) fn resolve_allowed_services(manifest: &PluginManifestV3) -> (Vec<String>, Vec<String>) {
+    let mut provide = Vec::new();
+    let mut consume = Vec::new();
+    for spec in [
+        manifest.permissions.services.as_ref(),
+        manifest.optional_permissions.services.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for name in &spec.provide {
+            if !provide.contains(name) {
+                provide.push(name.clone());
+            }
+        }
+        for name in &spec.consume {
+            if !consume.contains(name) {
+                consume.push(name.clone());
+            }
+        }
+    }
+    (provide, consume)
+}
+
 // ============================================================================
 // Sandboxed Pure ESM Resolver & Loader (confined strictly to plugin_root)
 // ============================================================================
@@ -328,6 +354,10 @@ enum WorkerCommand {
         device_id: String,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    ServiceInvoke {
+        request: ServiceInvokeRequest,
+        reply: oneshot::Sender<Result<Value, BackendError>>,
+    },
     Shutdown {
         reply: oneshot::Sender<ScopeSnapshot>,
     },
@@ -335,8 +365,19 @@ enum WorkerCommand {
 
 #[derive(Clone)]
 enum InboundEvent {
-    BleNotify { sub_id: String, data: Vec<u8> },
-    TimerFired { timer_id: u64, interval: bool },
+    BleNotify {
+        sub_id: String,
+        data: Vec<u8>,
+    },
+    TimerFired {
+        timer_id: u64,
+        interval: bool,
+    },
+    ServiceStateChanged {
+        handle_id: String,
+        state: ServiceHandleState,
+        provider_plugin_id: Option<String>,
+    },
 }
 
 enum RpcRequest {
@@ -497,6 +538,15 @@ enum RpcRequest {
         namespace: String,
         channel: String,
         value: Value,
+    },
+    ServiceCall {
+        call_id: u64,
+        handle_id: String,
+        method: String,
+        params: Value,
+        timeout_ms: Option<u64>,
+        call_stack: Option<Vec<String>>,
+        causal: Option<CausalContext>,
     },
     ScheduleTimer {
         timer_id: u64,
@@ -687,6 +737,7 @@ pub async fn spawn_js_plugin(
     let worker_logs = logs.clone();
     let worker_status = status.clone();
     let worker_id = plugin_id.clone();
+    let worker_cmd_tx = cmd_tx.clone();
 
     let handle = std::thread::Builder::new()
         .name(thread_name)
@@ -716,6 +767,7 @@ pub async fn spawn_js_plugin(
                 worker_status,
                 delta_sink,
                 fault_sink,
+                worker_cmd_tx,
                 cmd_rx,
                 boot_tx,
             ));
@@ -767,11 +819,13 @@ async fn run_plugin_worker(
     status: Arc<Mutex<PluginRuntimeStatus>>,
     delta_sink: DeltaSink,
     fault_sink: FaultSink,
+    cmd_tx: mpsc::Sender<WorkerCommand>,
     mut cmd_rx: mpsc::Receiver<WorkerCommand>,
     boot_tx: oneshot::Sender<Result<(), String>>,
 ) {
     let plugin_id = manifest.id.clone();
     let allowed_ble_services = resolve_allowed_ble_services(&manifest);
+    let (allowed_service_provides, allowed_service_uses) = resolve_allowed_services(&manifest);
     let entry_path = match validate_plugin_file_no_symlink(&plugin_root, Path::new(&entry_rel)) {
         Ok(p) => p,
         Err(e) => {
@@ -971,11 +1025,16 @@ async fn run_plugin_worker(
                 &host_platform,
                 &active_capabilities,
                 &allowed_ble_services,
+                &allowed_service_provides,
+                &allowed_service_uses,
                 &hints,
+                &backend,
                 &scope,
                 &logs,
                 &registry,
                 &delta_sink,
+                &event_queue,
+                &cmd_tx,
                 &rpc_tx,
                 &rate_limiter,
                 &breaker,
@@ -1029,6 +1088,8 @@ async fn run_plugin_worker(
     // Track pending async action/setup/detail callbacks keyed by request id.
     let mut boot_tx = Some(boot_tx);
     let mut pending_actions: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+    let mut pending_service_invokes: HashMap<u64, oneshot::Sender<Result<Value, BackendError>>> =
+        HashMap::new();
     let mut next_action_id: u64 = 1;
 
     // Pump initial setup microtasks (and check if setup already resolved/rejected synchronously).
@@ -1053,6 +1114,9 @@ async fn run_plugin_worker(
             for (_, tx) in pending_actions.drain() {
                 let _ = tx.send(Err("插件已触发熔断。".into()));
             }
+            for (_, tx) in pending_service_invokes.drain() {
+                let _ = tx.send(Err(BackendError::new("SERVICE_SUSPENDED", "插件已触发熔断。")));
+            }
             break;
         }
 
@@ -1069,7 +1133,7 @@ async fn run_plugin_worker(
                 if let Err(err) = turn_res {
                     logs.push("error", &format!("RPC callback error: {err}"), None);
                 }
-                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions) {
+                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes) {
                     boot_failed = true;
                 }
             }
@@ -1088,7 +1152,7 @@ async fn run_plugin_worker(
                         }
                     }
                 }
-                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions) {
+                if drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes) {
                     boot_failed = true;
                 }
             }
@@ -1113,7 +1177,7 @@ async fn run_plugin_worker(
                             f.call::<_, ()>((action_id as f64, payload_json))?;
                             Ok(())
                         });
-                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes);
                     }
                     WorkerCommand::BlockAction { payload, reply } => {
                         let action_id = next_action_id;
@@ -1134,7 +1198,7 @@ async fn run_plugin_worker(
                             f.call::<_, ()>((action_id as f64, payload_json))?;
                             Ok(())
                         });
-                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes);
                     }
                     WorkerCommand::RenderDetail { device_id, reply } => {
                         let action_id = next_action_id;
@@ -1145,7 +1209,27 @@ async fn run_plugin_worker(
                             f.call::<_, ()>((action_id as f64, device_id))?;
                             Ok(())
                         });
-                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions);
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes);
+                    }
+                    WorkerCommand::ServiceInvoke { request, reply } => {
+                        let invoke_id = next_action_id;
+                        next_action_id += 1;
+                        pending_service_invokes.insert(invoke_id, reply);
+                        let req_json = json!({
+                            "serviceName": request.service_name,
+                            "method": request.method,
+                            "params": request.params,
+                            "callerPluginId": request.caller_plugin_id,
+                            "causal": request.causal,
+                            "callStack": request.call_stack,
+                        })
+                        .to_string();
+                        let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
+                            let f: Function = ctx.globals().get("__mijiaDispatchServiceInvoke")?;
+                            f.call::<_, ()>((invoke_id as f64, req_json))?;
+                            Ok(())
+                        });
+                        drain_settled_js_promises(&qjs_ctx, &mut boot_tx, &mut pending_actions, &mut pending_service_invokes);
                     }
                     WorkerCommand::Shutdown { reply } => {
                         let _ = run_turn(&qjs_ctx, &started_epoch, &turn_deadline_ms, &turn_interrupted, &breaker, |ctx| {
@@ -1204,6 +1288,7 @@ async fn cleanup_plugin_resources(
     }
     backend.file_close_all_for_plugin(plugin_id).await;
     backend.hardware_release_all_for_plugin(plugin_id).await;
+    backend.service_seam().unregister_plugin(plugin_id);
     if let Some(delta) = registry.remove_plugin(plugin_id) {
         delta_sink(delta);
     }
@@ -1262,7 +1347,8 @@ fn rpc_call_id(req: &RpcRequest) -> u64 {
         | RpcRequest::HardwareSetGpuTempLimit { call_id, .. }
         | RpcRequest::HardwareSetGpuFan { call_id, .. }
         | RpcRequest::HardwareSetMotherboardPwm { call_id, .. }
-        | RpcRequest::HardwareWmiWrite { call_id, .. } => *call_id,
+        | RpcRequest::HardwareWmiWrite { call_id, .. }
+        | RpcRequest::ServiceCall { call_id, .. } => *call_id,
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => 0,
     }
 }
@@ -1603,6 +1689,30 @@ async fn execute_rpc(
             Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
             Err(e) => RpcReplyPayload::Error(e),
         },
+        RpcRequest::ServiceCall {
+            handle_id,
+            method,
+            params,
+            timeout_ms,
+            call_stack,
+            causal,
+            ..
+        } => match backend
+            .service_seam()
+            .call(
+                plugin_id,
+                &handle_id,
+                &method,
+                params,
+                timeout_ms,
+                call_stack,
+                causal,
+            )
+            .await
+        {
+            Ok(val) => RpcReplyPayload::Json(val),
+            Err(e) => RpcReplyPayload::Error(e),
+        },
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
             RpcReplyPayload::Json(Value::Null)
         }
@@ -1708,6 +1818,18 @@ fn deliver_inbound_event<'js>(ctx: &Ctx<'js>, ev: InboundEvent) -> rquickjs::Res
             let handler: Function = ctx.globals().get("__mijiaFireTimer")?;
             handler.call::<_, ()>((timer_id as f64, interval))?;
         }
+        InboundEvent::ServiceStateChanged {
+            handle_id,
+            state,
+            provider_plugin_id,
+        } => {
+            let handler: Function = ctx.globals().get("__mijiaDeliverServiceState")?;
+            let state_str = match state {
+                ServiceHandleState::Available => "available",
+                ServiceHandleState::Suspended => "suspended",
+            };
+            handler.call::<_, ()>((handle_id, state_str, provider_plugin_id))?;
+        }
     }
     Ok(())
 }
@@ -1751,6 +1873,7 @@ fn drain_settled_js_promises(
     qjs_ctx: &Context,
     boot_tx: &mut Option<oneshot::Sender<Result<(), String>>>,
     pending_actions: &mut HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+    pending_service_invokes: &mut HashMap<u64, oneshot::Sender<Result<Value, BackendError>>>,
 ) -> bool {
     let boot_failed = check_boot_settled(qjs_ctx, boot_tx) == Some(false);
     let results_json: Option<String> = qjs_ctx.with(|ctx| {
@@ -1764,16 +1887,31 @@ fn drain_settled_js_promises(
         if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
             for item in items {
                 let Some(id) = item["id"].as_u64() else { continue };
-                let Some(tx) = pending_actions.remove(&id) else { continue };
-                if item["ok"].as_bool() == Some(true) {
-                    let _ = tx.send(Ok(item["value"].clone()));
-                } else {
-                    let _ = tx.send(Err(
-                        item["error"]
+                if let Some(tx) = pending_actions.remove(&id) {
+                    if item["ok"].as_bool() == Some(true) {
+                        let _ = tx.send(Ok(item["value"].clone()));
+                    } else {
+                        let _ = tx.send(Err(
+                            item["error"]
+                                .as_str()
+                                .unwrap_or("Plugin action failed")
+                                .to_owned(),
+                        ));
+                    }
+                } else if let Some(tx) = pending_service_invokes.remove(&id) {
+                    if item["ok"].as_bool() == Some(true) {
+                        let _ = tx.send(Ok(item["value"].clone()));
+                    } else {
+                        let code = item["code"]
                             .as_str()
-                            .unwrap_or("Plugin action failed")
-                            .to_owned(),
-                    ));
+                            .unwrap_or("SERVICE_ERROR")
+                            .to_owned();
+                        let msg = item["error"]
+                            .as_str()
+                            .unwrap_or("Service method failed")
+                            .to_owned();
+                        let _ = tx.send(Err(BackendError::new(code, msg)));
+                    }
                 }
             }
         }
@@ -1788,11 +1926,16 @@ fn install_host_bridge<'js>(
     host_platform: &HostPlatform,
     active_capabilities: &[super::manifest::CapabilityKey],
     allowed_ble_services: &Option<Vec<String>>,
+    allowed_service_provides: &[String],
+    allowed_service_uses: &[String],
     hints: &[super::manifest::CapabilityCompatibilityHint],
+    backend: &Arc<dyn PluginBackend>,
     scope: &EffectScope,
     logs: &LogRing,
     registry: &Arc<DeviceStateRegistry>,
     delta_sink: &DeltaSink,
+    event_queue: &BoundedEventQueue,
+    cmd_tx: &mpsc::Sender<WorkerCommand>,
     rpc_tx: &mpsc::Sender<RpcRequest>,
     rate_limiter: &Arc<Mutex<DualRateLimiter>>,
     breaker: &Arc<Mutex<CircuitBreaker>>,
@@ -2038,6 +2181,121 @@ fn install_host_bridge<'js>(
             start.elapsed().as_secs_f64() * 1000.0
         })?;
         globals.set("__hostPerfNow", f)?;
+    }
+
+    // Cross-Plugin Service Seam (`ctx.services`, Section 2.1 & ADR-07)
+    {
+        let pid = plugin_id.to_owned();
+        let seam = backend.service_seam().clone();
+        let sc = scope.clone();
+        let allowed = allowed_service_provides.to_vec();
+        let has_cap = active_capabilities.contains(&super::manifest::CapabilityKey::Services);
+        let cmd_tx_provide = cmd_tx.clone();
+        let f = Function::new(
+            ctx.clone(),
+            move |name: String, version: String, methods_json: String| -> String {
+                if !has_cap || !allowed.iter().any(|s| s == &name) {
+                    return err_json(
+                        PluginV3ErrorCode::PermissionDenied,
+                        "插件未在 manifest.permissions.services.provide 中声明该服务。",
+                    );
+                }
+                let methods: Vec<String> = serde_json::from_str(&methods_json).unwrap_or_default();
+                let tx_invoker = cmd_tx_provide.clone();
+                let invoker = Arc::new(move |req: ServiceInvokeRequest| {
+                    let tx = tx_invoker.clone();
+                    Box::pin(async move {
+                        let (rtx, rrx) = oneshot::channel();
+                        if tx
+                            .send(WorkerCommand::ServiceInvoke {
+                                request: req,
+                                reply: rtx,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            return Err(BackendError::new(
+                                "SERVICE_SUSPENDED",
+                                "服务提供方运行线程已退出。",
+                            ));
+                        }
+                        rrx.await.map_err(|_| {
+                            BackendError::new("SERVICE_SUSPENDED", "服务提供方未返回响应。")
+                        })?
+                    }) as super::backend::BoxFuture<'static, Result<Value, BackendError>>
+                });
+                match seam.provide(&pid, &name, &version, methods, invoker) {
+                    Ok(()) => {
+                        sc.register_service_provide(name);
+                        json!({ "ok": true }).to_string()
+                    }
+                    Err(err) => json!({ "ok": false, "code": err.code, "message": err.message })
+                        .to_string(),
+                }
+            },
+        )?;
+        globals.set("__hostServiceProvide", f)?;
+    }
+    {
+        let pid = plugin_id.to_owned();
+        let seam = backend.service_seam().clone();
+        let sc = scope.clone();
+        let f = Function::new(ctx.clone(), move |name: String| {
+            sc.unregister_service_provide(&name);
+            seam.unprovide(&pid, &name);
+        })?;
+        globals.set("__hostServiceUnprovide", f)?;
+    }
+    {
+        let pid = plugin_id.to_owned();
+        let seam = backend.service_seam().clone();
+        let sc = scope.clone();
+        let eq = event_queue.clone();
+        let allowed = allowed_service_uses.to_vec();
+        let has_cap = active_capabilities.contains(&super::manifest::CapabilityKey::Services);
+        let f = Function::new(
+            ctx.clone(),
+            move |name: String, version_req: String| -> String {
+                if !has_cap || !allowed.iter().any(|s| s == &name) {
+                    return err_json(
+                        PluginV3ErrorCode::PermissionDenied,
+                        "插件未在 manifest.permissions.services.use 中声明该服务。",
+                    );
+                }
+                let eq_cb = eq.clone();
+                let listener = Arc::new(
+                    move |handle_id: &str, state: ServiceHandleState, provider: Option<String>| {
+                        eq_cb.push(InboundEvent::ServiceStateChanged {
+                            handle_id: handle_id.to_owned(),
+                            state,
+                            provider_plugin_id: provider,
+                        });
+                    },
+                );
+                match seam.use_service(&pid, &name, &version_req, listener) {
+                    Ok(receipt) => {
+                        if !sc.register_service_use(receipt.handle_id.clone()) {
+                            seam.release_handle(&pid, &receipt.handle_id);
+                            return err_json(PluginV3ErrorCode::CircuitOpen, "插件作用域已关闭。");
+                        }
+                        json!({ "ok": true, "receipt": receipt }).to_string()
+                    }
+                    Err(err) => json!({ "ok": false, "code": err.code, "message": err.message })
+                        .to_string(),
+                }
+            },
+        )?;
+        globals.set("__hostServiceUse", f)?;
+    }
+    {
+        let pid = plugin_id.to_owned();
+        let seam = backend.service_seam().clone();
+        let sc = scope.clone();
+        let f = Function::new(ctx.clone(), move |handle_id: String| {
+            sc.unregister_service_use(&handle_id);
+            seam.release_handle(&pid, &handle_id);
+        })?;
+        globals.set("__hostServiceRelease", f)?;
     }
 
     Ok(())
@@ -2408,6 +2666,27 @@ fn build_json_rpc(
                 value: params["value"].clone(),
             })
         }
+        "services.call" => {
+            need(CapabilityKey::Services)?;
+            let call_stack = params["callStack"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            });
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            Ok(RpcRequest::ServiceCall {
+                call_id,
+                handle_id: str_param("handleId")?,
+                method: str_param("method")?,
+                params: params.get("params").cloned().unwrap_or(Value::Null),
+                timeout_ms: params["timeoutMs"].as_u64(),
+                call_stack,
+                causal,
+            })
+        }
         _ => Err((PluginV3ErrorCode::InvalidParams, "未知宿主 RPC 方法。")),
     }
 }
@@ -2662,10 +2941,13 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     rec.fn();
   };
 
-  // 10. Async RPC resolver + BLE notify router
+  // 10. Async RPC resolver + BLE notify & Service Seam routers
   let nextRpcId = 1;
   const pendingRpc = new Map();
   const bleNotifyHandlers = new Map();
+  const providedServices = new Map();
+  const serviceHandles = new Map();
+  let activeServiceCtx = null;
 
   const makeError = (code, message) => {
     const err = new Error(message || code || 'Host RPC failed');
@@ -2704,6 +2986,16 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     if (fn) fn(uint8);
   };
 
+  g.__mijiaDeliverServiceState = (handleId, state, providerPluginId) => {
+    const rec = serviceHandles.get(handleId);
+    if (!rec) return;
+    rec.state = state;
+    rec.providerPluginId = providerPluginId || null;
+    for (const fn of [...rec.listeners]) {
+      try { fn(state); } catch (_) {}
+    }
+  };
+
   // 11. Build frozen PluginContext
   const meta = JSON.parse(__mijiaHostMetaJson);
   const capSet = new Set(meta.capabilities || []);
@@ -2729,6 +3021,67 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
         if (!res.ok) throw makeError(res.code, res.message);
       },
       remove: (deviceId) => { __hostDeviceRemove(String(deviceId)); },
+    },
+    services: {
+      provide: (name, version, methods) => {
+        if (!methods || typeof methods !== 'object') {
+          throw makeError('INVALID_PARAMS', 'methods 必须为函数映射对象。');
+        }
+        const names = Object.keys(methods).filter((k) => typeof methods[k] === 'function');
+        const res = JSON.parse(__hostServiceProvide(String(name), String(version), JSON.stringify(names)));
+        if (!res.ok) throw makeError(res.code, res.message);
+        const svcName = String(name);
+        providedServices.set(svcName, methods);
+        return {
+          dispose: () => {
+            if (providedServices.delete(svcName)) {
+              __hostServiceUnprovide(svcName);
+            }
+          },
+        };
+      },
+      use: (name, versionReq) => {
+        const res = JSON.parse(__hostServiceUse(String(name), String(versionReq)));
+        if (!res.ok) throw makeError(res.code, res.message);
+        const receipt = res.receipt;
+        const rec = {
+          handleId: receipt.handleId,
+          name: receipt.name,
+          providerPluginId: receipt.providerPluginId || null,
+          state: receipt.state || 'suspended',
+          listeners: new Set(),
+        };
+        serviceHandles.set(rec.handleId, rec);
+        return {
+          get name() { return rec.name; },
+          get providerPluginId() { return rec.providerPluginId; },
+          get state() { return rec.state; },
+          call: (method, params = null, opts = {}) => {
+            const callStack = (opts && opts.callStack) || (activeServiceCtx ? activeServiceCtx.callStack : null);
+            const causal = (opts && opts.causal) || (activeServiceCtx ? activeServiceCtx.causal : null);
+            return rpcCall('services.call', {
+              handleId: rec.handleId,
+              method: String(method),
+              params: params === undefined ? null : params,
+              timeoutMs: opts && opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : null,
+              callStack,
+              causal,
+            });
+          },
+          onStateChange: (listener) => {
+            if (typeof listener === 'function') rec.listeners.add(listener);
+            return {
+              dispose: () => { rec.listeners.delete(listener); },
+            };
+          },
+          dispose: () => {
+            if (serviceHandles.delete(rec.handleId)) {
+              rec.listeners.clear();
+              __hostServiceRelease(rec.handleId);
+            }
+          },
+        };
+      },
     },
     ble: {
       scan: (opts = {}) => rpcCall('ble.scan', { includeUnpaired: !!opts.includeUnpaired }),
@@ -2920,7 +3273,43 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   const trackAction = (id, promise) => {
     Promise.resolve(promise)
       .then((value) => actionOutcomes.push({ id, ok: true, value: value === undefined ? null : value }))
-      .catch((err) => actionOutcomes.push({ id, ok: false, error: (err && err.message) || String(err) }));
+      .catch((err) => actionOutcomes.push({
+        id,
+        ok: false,
+        code: (err && err.code) || 'PLUGIN_ERROR',
+        error: (err && err.message) || String(err),
+      }));
+  };
+
+  g.__mijiaDispatchServiceInvoke = (id, reqJson) => {
+    const req = JSON.parse(reqJson);
+    const methods = providedServices.get(req.serviceName);
+    const fn = methods && methods[req.method];
+    if (typeof fn !== 'function') {
+      actionOutcomes.push({
+        id,
+        ok: false,
+        code: 'INVALID_PARAMS',
+        error: `Service '${req.serviceName}' does not expose method '${req.method}'.`,
+      });
+      return;
+    }
+    const prevCtx = activeServiceCtx;
+    activeServiceCtx = { callStack: req.callStack || [], causal: req.causal || null };
+    try {
+      const meta = { callerPluginId: req.callerPluginId, causal: req.causal };
+      const out = fn(req.params, meta);
+      trackAction(id, out);
+    } catch (err) {
+      actionOutcomes.push({
+        id,
+        ok: false,
+        code: (err && err.code) || 'SERVICE_ERROR',
+        error: (err && err.message) || String(err),
+      });
+    } finally {
+      activeServiceCtx = prevCtx;
+    }
   };
 
   g.__mijiaDispatchCardAction = (id, payloadJson) => {
@@ -2964,6 +3353,8 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       __hostCancelTimer(id);
     }
     bleNotifyHandlers.clear();
+    providedServices.clear();
+    serviceHandles.clear();
   };
 })();
 "#;
@@ -3710,5 +4101,158 @@ mod tests {
         assert_eq!(snap_b.hardware_leases, 0);
         assert!(snap_b.is_zero_leaks());
         assert_eq!(backend.active_hardware_lease_count_for_plugin("demo.hw.b"), 0);
+    }
+
+    #[tokio::test]
+    async fn js_cross_plugin_service_seam_rpc_suspension_and_cycle_detection() {
+        use crate::plugin_v3::manifest::ServicesPermission;
+
+        let dir_prov = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_prov.path().join("dist")).unwrap();
+        fs::write(
+            dir_prov.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const back = ctx.services.use('demo.consumer.cb', '^1.0.0');
+                ctx.services.provide('standard.lighting', '1.2.0', {
+                  async setColor(params, meta) {
+                    return { applied: params.hex, caller: meta.callerPluginId, hop: meta.causal.hop };
+                  },
+                  async pingBack(params) {
+                    return await back.call('loop', params);
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+
+        let dir_cons = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_cons.path().join("dist")).unwrap();
+        fs::write(
+            dir_cons.path().join("dist/index.mjs"),
+            r#"
+            let light = null;
+            const states = [];
+            export default {
+              async setup(ctx) {
+                ctx.services.provide('demo.consumer.cb', '1.0.0', {
+                  async loop() { return { unreachable: true }; },
+                });
+                ctx.devices.register({
+                  deviceId: 'sync',
+                  name: 'Sync',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    status: { label: '状态', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'status' }] },
+                });
+                light = ctx.services.use('standard.lighting', '^1.0.0');
+                light.onStateChange((st) => {
+                  states.push(st);
+                  ctx.devices.publishState('sync', { properties: { status: `state:${st}:${states.length}` } });
+                });
+                const res = await light.call('setColor', { hex: '#3366ff' });
+                let cycleCode = 'none';
+                try {
+                  await light.call('pingBack', {});
+                } catch (err) {
+                  cycleCode = err.code || err.message;
+                }
+                ctx.devices.publishState('sync', {
+                  connection: 'connected',
+                  properties: { status: `${res.applied}|${res.caller}|${cycleCode}` },
+                });
+              },
+              async onCardAction() {
+                await light.call('setColor', { hex: '#000000' });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut manifest_prov = test_manifest("demo.provider");
+        manifest_prov.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["standard.lighting".into()],
+                consume: vec!["demo.consumer.cb".into()],
+            }),
+            ..Default::default()
+        };
+        let mut manifest_cons = test_manifest("demo.consumer");
+        manifest_cons.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["demo.consumer.cb".into()],
+                consume: vec!["standard.lighting".into()],
+            }),
+            ..Default::default()
+        };
+
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        let registry = Arc::new(DeviceStateRegistry::new());
+
+        let h_prov = spawn_js_plugin(
+            manifest_prov,
+            dir_prov.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let h_cons = spawn_js_plugin(
+            manifest_cons,
+            dir_cons.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            registry.card_snapshot("@plugin:demo.consumer:sync").unwrap().subtitle,
+            "#3366ff|demo.consumer|SERVICE_CYCLE_DETECTED"
+        );
+
+        // Shut down provider -> consumer must transition to Suspended (onStateChange fired), NOT crash!
+        let snap_prov = h_prov.shutdown().await;
+        assert!(snap_prov.is_zero_leaks());
+        assert_eq!(backend.service_seam().active_counts_for_plugin("demo.provider"), (0, 0));
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            registry.card_snapshot("@plugin:demo.consumer:sync").unwrap().subtitle,
+            "state:suspended:1"
+        );
+        assert!(matches!(h_cons.status(), PluginRuntimeStatus::Running));
+        let suspended_err = h_cons
+            .dispatch_card_action(CardActionPayload {
+                device_id: "sync".into(),
+                action: "trigger".into(),
+                value: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            suspended_err.contains("挂起") || suspended_err.contains("SERVICE_SUSPENDED"),
+            "expected SERVICE_SUSPENDED error, got: {suspended_err}"
+        );
+
+        let snap_cons = h_cons.shutdown().await;
+        assert!(snap_cons.is_zero_leaks());
+        assert_eq!(backend.service_seam().active_counts_for_plugin("demo.consumer"), (0, 0));
     }
 }

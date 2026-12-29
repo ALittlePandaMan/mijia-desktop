@@ -23,16 +23,20 @@ use super::{
         PluginManifestV3, RuntimeSpec, SidecarBinary, SidecarElevation, TargetPlatform,
     },
     protocol::{
-        decode_frame_header, encode_frame, BinaryStreamPayload, DeviceCapabilityDescriptor,
-        FrameError, FrameHeader, FrameType, JsonRpcError, JsonRpcId, JsonRpcNotification,
-        JsonRpcRequest, JsonRpcResponse, PluginV3ErrorCode, PublishStatePayload, ShmRingDescriptor,
-        BINARY_FRAME_HEADER_LEN, JSONRPC_VERSION,
+        decode_frame_header, encode_frame, BinaryStreamPayload, CausalContext,
+        DeviceCapabilityDescriptor, FrameError, FrameHeader, FrameType, JsonRpcError, JsonRpcId,
+        JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, PluginV3ErrorCode,
+        PublishStatePayload, ServiceHandleState, ShmRingDescriptor, BINARY_FRAME_HEADER_LEN,
+        JSONRPC_VERSION,
     },
-    runtime_js::{BlockActionPayload, CardActionPayload, DeltaSink, FaultSink},
+    runtime_js::{
+        resolve_allowed_services, BlockActionPayload, CardActionPayload, DeltaSink, FaultSink,
+    },
     scope::{
         now_ms, CircuitBreaker, DualRateLimiter, EffectScope, LogRing, PluginLogEntry,
         PluginRuntimeStatus, ScopeSnapshot, INBOUND_EVENT_CAPACITY,
     },
+    service_seam::ServiceInvokeRequest,
     state_registry::DeviceStateRegistry,
 };
 use serde::{Deserialize, Serialize};
@@ -825,11 +829,14 @@ struct OutboundFrame {
 struct SidecarShared {
     plugin_id: String,
     active_capabilities: Vec<CapabilityKey>,
+    allowed_service_provides: Vec<String>,
+    allowed_service_uses: Vec<String>,
     scope: EffectScope,
     logs: LogRing,
     status: Mutex<PluginRuntimeStatus>,
     limiter: Mutex<DualRateLimiter>,
     breaker: Mutex<CircuitBreaker>,
+    next_rpc_id: AtomicI64,
     pending_rpcs: Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>,
     binary_stats: Mutex<BTreeMap<u32, BinaryStreamChannelStats>>,
     shm_rings: Mutex<Vec<ShmRingDescriptor>>,
@@ -844,6 +851,65 @@ struct SidecarShared {
 impl SidecarShared {
     fn has_cap(&self, cap: CapabilityKey) -> bool {
         self.active_capabilities.contains(&cap)
+    }
+
+    async fn call_sidecar_rpc(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        if self.scope.is_cancelled() {
+            return Err("Sidecar 运行时已停止或熔断。".into());
+        }
+        let id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
+        let req = JsonRpcRequest {
+            jsonrpc: JSONRPC_VERSION.into(),
+            id: JsonRpcId::Number(id),
+            method: method.into(),
+            params: Some(params),
+        };
+        let payload = serde_json::to_vec(&req).map_err(|e| format!("JSON-RPC 编码失败：{e}"))?;
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().unwrap().insert(id, tx);
+
+        if self
+            .out_tx
+            .send(OutboundFrame {
+                frame_type: FrameType::ControlJson,
+                flags: 0,
+                payload,
+            })
+            .await
+            .is_err()
+        {
+            self.pending_rpcs.lock().unwrap().remove(&id);
+            return Err("Sidecar 管道已关闭。".into());
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("Sidecar 进程在响应前退出。".into()),
+            Err(_) => {
+                self.pending_rpcs.lock().unwrap().remove(&id);
+                Err(format!("Sidecar 调用 '{method}' 超时。"))
+            }
+        }
+    }
+
+    fn send_notification_nonblocking(&self, method: &str, params: Value) {
+        let notif = JsonRpcNotification {
+            jsonrpc: JSONRPC_VERSION.into(),
+            method: method.into(),
+            params: Some(params),
+        };
+        if let Ok(payload) = serde_json::to_vec(&notif) {
+            let _ = self.out_tx.try_send(OutboundFrame {
+                frame_type: FrameType::ControlJson,
+                flags: 0,
+                payload,
+            });
+        }
     }
 
     fn fail_pending_all(&self, reason: &str) {
@@ -882,6 +948,7 @@ impl SidecarShared {
             self.backend
                 .hardware_release_all_for_plugin(&self.plugin_id)
                 .await;
+            self.backend.service_seam().unregister_plugin(&self.plugin_id);
             if let Some(delta) = self.registry.remove_plugin(&self.plugin_id) {
                 (self.delta_sink)(delta);
             }
@@ -896,7 +963,6 @@ pub struct SidecarPluginHandle {
     pid: u32,
     hardware_recovery_hook: bool,
     shadow_dir: Option<PathBuf>,
-    next_rpc_id: AtomicI64,
     shared: Arc<SidecarShared>,
     control_task: Option<tokio::task::JoinHandle<()>>,
     binary_task: Option<tokio::task::JoinHandle<()>>,
@@ -971,43 +1037,7 @@ impl SidecarPluginHandle {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        if self.shared.scope.is_cancelled() {
-            return Err("Sidecar 运行时已停止或熔断。".into());
-        }
-        let id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
-        let req = JsonRpcRequest {
-            jsonrpc: JSONRPC_VERSION.into(),
-            id: JsonRpcId::Number(id),
-            method: method.into(),
-            params: Some(params),
-        };
-        let payload = serde_json::to_vec(&req).map_err(|e| format!("JSON-RPC 编码失败：{e}"))?;
-        let (tx, rx) = oneshot::channel();
-        self.shared.pending_rpcs.lock().unwrap().insert(id, tx);
-
-        if self
-            .shared
-            .out_tx
-            .send(OutboundFrame {
-                frame_type: FrameType::ControlJson,
-                flags: 0,
-                payload,
-            })
-            .await
-            .is_err()
-        {
-            self.shared.pending_rpcs.lock().unwrap().remove(&id);
-            return Err("Sidecar 管道已关闭。".into());
-        }
-
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("Sidecar 进程在响应前退出。".into()),
-            Err(_) => {
-                self.shared.pending_rpcs.lock().unwrap().remove(&id);
-                Err(format!("Sidecar 调用 '{method}' 超时。"))
-            }
-        }
+        self.shared.call_sidecar_rpc(method, params, timeout).await
     }
 
     pub async fn dispatch_card_action(&self, payload: CardActionPayload) -> Result<(), String> {
@@ -1118,6 +1148,10 @@ impl SidecarPluginHandle {
             .backend
             .hardware_release_all_for_plugin(&self.plugin_id)
             .await;
+        self.shared
+            .backend
+            .service_seam()
+            .unregister_plugin(&self.plugin_id);
         if let Some(delta) = self.shared.registry.remove_plugin(&self.plugin_id) {
             (self.shared.delta_sink)(delta);
         }
@@ -1228,14 +1262,18 @@ pub async fn spawn_sidecar_plugin(
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<IncomingFrame>(INBOUND_EVENT_CAPACITY);
     let (bin_tx, bin_rx) = mpsc::channel::<BinaryStreamPayload>(SIDECAR_BINARY_QUEUE_CAPACITY);
 
+    let (allowed_service_provides, allowed_service_uses) = resolve_allowed_services(&manifest);
     let shared = Arc::new(SidecarShared {
         plugin_id: plugin_id.clone(),
         active_capabilities: report.active_capabilities.clone(),
+        allowed_service_provides,
+        allowed_service_uses,
         scope: EffectScope::new(plugin_id.clone()),
         logs: LogRing::default(),
         status: Mutex::new(PluginRuntimeStatus::Running),
         limiter: Mutex::new(DualRateLimiter::default()),
         breaker: Mutex::new(CircuitBreaker::default()),
+        next_rpc_id: AtomicI64::new(1),
         pending_rpcs: Mutex::new(HashMap::new()),
         binary_stats: Mutex::new(BTreeMap::new()),
         shm_rings: Mutex::new(Vec::new()),
@@ -1412,7 +1450,6 @@ pub async fn spawn_sidecar_plugin(
         pid,
         hardware_recovery_hook,
         shadow_dir,
-        next_rpc_id: AtomicI64::new(1),
         shared,
         control_task: Some(control_task),
         binary_task: Some(binary_task),
@@ -1644,6 +1681,12 @@ fn map_backend_err(err: BackendError) -> (Option<PluginV3ErrorCode>, String) {
         "RATE_LIMITED" => Some(PluginV3ErrorCode::RateLimited),
         "TOO_MANY_INFLIGHT" => Some(PluginV3ErrorCode::TooManyInflight),
         "BUS_CONTENTION" => Some(PluginV3ErrorCode::BusContention),
+        "INVALID_SERVICE_NAMESPACE" => Some(PluginV3ErrorCode::InvalidServiceNamespace),
+        "SERVICE_ALREADY_PROVIDED" => Some(PluginV3ErrorCode::ServiceAlreadyProvided),
+        "SERVICE_SUSPENDED" => Some(PluginV3ErrorCode::ServiceSuspended),
+        "SERVICE_CYCLE_DETECTED" => Some(PluginV3ErrorCode::ServiceCycleDetected),
+        "CAUSAL_LOOP_DETECTED" => Some(PluginV3ErrorCode::CausalLoopDetected),
+        "FORBIDDEN_HOST_PORT" => Some(PluginV3ErrorCode::ForbiddenHostPort),
         _ => None,
     };
     (code, format!("{}: {}", err.code, err.message))
@@ -2241,6 +2284,168 @@ async fn dispatch_sidecar_host_rpc(
                 .file_close(pid, handle_id)
                 .await
                 .map_err(map_backend_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        "services.provide" => {
+            if !shared.has_cap(CapabilityKey::Services) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 services 权限。".into(),
+                ));
+            }
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 name".into()))?;
+            if !shared.allowed_service_provides.iter().any(|s| s == name) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "manifest.permissions.services.provide 未声明该服务。".into(),
+                ));
+            }
+            let version = params
+                .get("version")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 version".into()))?;
+            let methods: Vec<String> = params
+                .get("methods")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let weak_shared = Arc::downgrade(shared);
+            let invoker = Arc::new(move |req: ServiceInvokeRequest| {
+                let weak = weak_shared.clone();
+                Box::pin(async move {
+                    let Some(sh) = weak.upgrade() else {
+                        return Err(BackendError::new("SERVICE_SUSPENDED", "Sidecar 服务提供方已停止。"));
+                    };
+                    sh.call_sidecar_rpc(
+                        "services.invoke",
+                        json!({
+                            "serviceName": req.service_name,
+                            "method": req.method,
+                            "params": req.params,
+                            "callerPluginId": req.caller_plugin_id,
+                            "causal": req.causal,
+                            "callStack": req.call_stack,
+                        }),
+                        Duration::from_millis(req.timeout_ms),
+                    )
+                    .await
+                    .map_err(|e| BackendError::new("SERVICE_ERROR", e))
+                }) as super::backend::BoxFuture<'static, Result<Value, BackendError>>
+            });
+            shared
+                .backend
+                .service_seam()
+                .provide(pid, name, version, methods, invoker)
+                .map_err(map_backend_err)?;
+            shared.scope.register_service_provide(name.to_owned());
+            Ok(json!({ "ok": true }))
+        }
+        "services.unprovide" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 name".into()))?;
+            shared.scope.unregister_service_provide(name);
+            shared.backend.service_seam().unprovide(pid, name);
+            Ok(json!({ "ok": true }))
+        }
+        "services.use" => {
+            if !shared.has_cap(CapabilityKey::Services) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 services 权限。".into(),
+                ));
+            }
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 name".into()))?;
+            if !shared.allowed_service_uses.iter().any(|s| s == name) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "manifest.permissions.services.use 未声明该服务。".into(),
+                ));
+            }
+            let version_req = params
+                .get("versionReq")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 versionReq".into()))?;
+            let weak_shared = Arc::downgrade(shared);
+            let listener = Arc::new(
+                move |handle_id: &str, state: ServiceHandleState, provider: Option<String>| {
+                    if let Some(sh) = weak_shared.upgrade() {
+                        let st = match state {
+                            ServiceHandleState::Available => "available",
+                            ServiceHandleState::Suspended => "suspended",
+                        };
+                        sh.send_notification_nonblocking(
+                            "services.stateChanged",
+                            json!({
+                                "handleId": handle_id,
+                                "state": st,
+                                "providerPluginId": provider,
+                            }),
+                        );
+                    }
+                },
+            );
+            let receipt = shared
+                .backend
+                .service_seam()
+                .use_service(pid, name, version_req, listener)
+                .map_err(map_backend_err)?;
+            shared.scope.register_service_use(receipt.handle_id.clone());
+            serde_json::to_value(receipt).map_err(|e| (None, e.to_string()))
+        }
+        "services.call" => {
+            if !shared.has_cap(CapabilityKey::Services) {
+                return Err((
+                    Some(PluginV3ErrorCode::PermissionDenied),
+                    "未声明 services 权限。".into(),
+                ));
+            }
+            let handle_id = params
+                .get("handleId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 handleId".into()))?;
+            let method = params
+                .get("method")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 method".into()))?;
+            let call_params = params.get("params").cloned().unwrap_or(Value::Null);
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64);
+            let call_stack = params.get("callStack").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+            let causal = params
+                .get("causal")
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            shared
+                .backend
+                .service_seam()
+                .call(pid, handle_id, method, call_params, timeout_ms, call_stack, causal)
+                .await
+                .map_err(map_backend_err)
+        }
+        "services.release" => {
+            let handle_id = params
+                .get("handleId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (Some(PluginV3ErrorCode::InvalidParams), "缺少 handleId".into()))?;
+            shared.scope.unregister_service_use(handle_id);
+            shared.backend.service_seam().release_handle(pid, handle_id);
             Ok(json!({ "ok": true }))
         }
         _ => Err((

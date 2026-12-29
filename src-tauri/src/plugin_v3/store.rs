@@ -50,6 +50,9 @@ pub struct StoredPluginRecord {
 struct StoreStateFile {
     #[serde(default)]
     plugins: BTreeMap<String, StoredPluginRecord>,
+    /// Persisted user preference for `standard.*` Service Seam default providers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    standard_service_providers: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +153,21 @@ impl PluginV3Store {
 
     pub fn get_record(&self, plugin_id: &str) -> Option<&StoredPluginRecord> {
         self.state.plugins.get(plugin_id)
+    }
+
+    pub fn standard_service_providers(&self) -> BTreeMap<String, String> {
+        self.state.standard_service_providers.clone()
+    }
+
+    pub fn set_standard_service_provider(
+        &mut self,
+        service_name: &str,
+        provider_plugin_id: &str,
+    ) -> Result<(), PluginStoreError> {
+        self.state
+            .standard_service_providers
+            .insert(service_name.to_owned(), provider_plugin_id.to_owned());
+        self.save()
     }
 
     fn save(&self) -> Result<(), PluginStoreError> {

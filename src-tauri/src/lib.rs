@@ -1460,6 +1460,8 @@ mod desktop {
                 crate::plugin_v3::plugin_v3_approve_sidecar,
                 crate::plugin_v3::plugin_v3_uninstall,
                 crate::plugin_v3::plugin_v3_logs,
+                crate::plugin_v3::plugin_v3_standard_services,
+                crate::plugin_v3::plugin_v3_set_standard_service_provider,
                 crate::plugin_v3::plugin_v3_cards_sync,
                 crate::plugin_v3::plugin_v3_card_action,
                 crate::plugin_v3::plugin_v3_render_detail,

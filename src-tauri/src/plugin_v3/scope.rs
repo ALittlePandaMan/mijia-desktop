@@ -44,6 +44,16 @@ pub struct ScopeSnapshot {
     pub ble_notifications: usize,
     pub file_handles: usize,
     pub hardware_leases: usize,
+    #[serde(default)]
+    pub service_provides: usize,
+    #[serde(default)]
+    pub service_uses: usize,
+    #[serde(default)]
+    pub net_handles: usize,
+    #[serde(default)]
+    pub hid_handles: usize,
+    #[serde(default)]
+    pub serial_handles: usize,
     pub inflight_rpcs: usize,
     pub devices: usize,
     pub dropped_events: u64,
@@ -57,6 +67,11 @@ impl ScopeSnapshot {
             && self.ble_notifications == 0
             && self.file_handles == 0
             && self.hardware_leases == 0
+            && self.service_provides == 0
+            && self.service_uses == 0
+            && self.net_handles == 0
+            && self.hid_handles == 0
+            && self.serial_handles == 0
             && self.inflight_rpcs == 0
             && self.devices == 0
     }
@@ -71,6 +86,11 @@ struct ScopeInner {
     ble_notifications: BTreeSet<String>,
     file_handles: BTreeSet<String>,
     hardware_leases: BTreeSet<String>,
+    service_provides: BTreeSet<String>,
+    service_uses: BTreeSet<String>,
+    net_handles: BTreeSet<String>,
+    hid_handles: BTreeSet<String>,
+    serial_handles: BTreeSet<String>,
     devices: BTreeSet<String>,
     inflight_rpcs: usize,
     cleanups: Vec<CleanupHook>,
@@ -186,6 +206,104 @@ impl EffectScope {
         self.inner.lock().unwrap().hardware_leases.remove(lease_id);
     }
 
+    pub fn register_service_provide(&self, service_name: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner
+            .lock()
+            .unwrap()
+            .service_provides
+            .insert(service_name);
+        true
+    }
+
+    pub fn unregister_service_provide(&self, service_name: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .service_provides
+            .remove(service_name);
+    }
+
+    pub fn register_service_use(&self, handle_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner.lock().unwrap().service_uses.insert(handle_id);
+        true
+    }
+
+    pub fn unregister_service_use(&self, handle_id: &str) {
+        self.inner.lock().unwrap().service_uses.remove(handle_id);
+    }
+
+    pub fn register_net_handle(&self, handle_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner.lock().unwrap().net_handles.insert(handle_id);
+        true
+    }
+
+    pub fn unregister_net_handle(&self, handle_id: &str) {
+        self.inner.lock().unwrap().net_handles.remove(handle_id);
+    }
+
+    pub fn active_net_handles(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .net_handles
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn register_hid_handle(&self, handle_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner.lock().unwrap().hid_handles.insert(handle_id);
+        true
+    }
+
+    pub fn unregister_hid_handle(&self, handle_id: &str) {
+        self.inner.lock().unwrap().hid_handles.remove(handle_id);
+    }
+
+    pub fn active_hid_handles(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .hid_handles
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub fn register_serial_handle(&self, handle_id: String) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        self.inner.lock().unwrap().serial_handles.insert(handle_id);
+        true
+    }
+
+    pub fn unregister_serial_handle(&self, handle_id: &str) {
+        self.inner.lock().unwrap().serial_handles.remove(handle_id);
+    }
+
+    pub fn active_serial_handles(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .serial_handles
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn active_hardware_leases(&self) -> Vec<String> {
         self.inner
             .lock()
@@ -259,6 +377,11 @@ impl EffectScope {
             inner.ble_notifications.clear();
             inner.file_handles.clear();
             inner.hardware_leases.clear();
+            inner.service_provides.clear();
+            inner.service_uses.clear();
+            inner.net_handles.clear();
+            inner.hid_handles.clear();
+            inner.serial_handles.clear();
             inner.devices.clear();
             std::mem::take(&mut inner.cleanups)
         };
@@ -276,6 +399,11 @@ impl EffectScope {
             ble_notifications: inner.ble_notifications.len(),
             file_handles: inner.file_handles.len(),
             hardware_leases: inner.hardware_leases.len(),
+            service_provides: inner.service_provides.len(),
+            service_uses: inner.service_uses.len(),
+            net_handles: inner.net_handles.len(),
+            hid_handles: inner.hid_handles.len(),
+            serial_handles: inner.serial_handles.len(),
             inflight_rpcs: inner.inflight_rpcs,
             devices: inner.devices.len(),
             dropped_events: self.dropped_events.load(Ordering::Relaxed),

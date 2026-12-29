@@ -12,6 +12,7 @@ import {
   pluginV3,
   type PluginV3HardwareServiceStatus,
   type PluginV3SidecarInfo,
+  type PluginV3StandardServiceSummary,
   type PluginV3Summary,
 } from '../plugin-v3';
 import type { Room } from '../types';
@@ -55,6 +56,11 @@ export interface PluginSettingsApi {
   uninstall: (pluginId: string) => Promise<void>;
   hardwareServiceStatus?: () => Promise<PluginV3HardwareServiceStatus>;
   installHardwareService?: () => Promise<PluginV3HardwareServiceStatus>;
+  standardServices?: () => Promise<PluginV3StandardServiceSummary[]>;
+  setStandardServiceProvider?: (
+    serviceName: string,
+    providerPluginId: string
+  ) => Promise<PluginV3StandardServiceSummary[]>;
 }
 
 export interface PluginsSettingsOptions {
@@ -312,6 +318,8 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   hwBannerCard.hidden = true;
   const securityBannerCard = element('div', 'settings-card plugin-security-banner');
   securityBannerCard.hidden = true;
+  const standardServicesCard = element('div', 'settings-card plugin-standard-services');
+  standardServicesCard.hidden = true;
   const listCard = element('div', 'settings-card plugin-list');
   const search = element('input');
   search.type = 'search';
@@ -325,6 +333,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   let busy = false;
   let items: PluginV3Summary[] = [];
   let hwStatus: PluginV3HardwareServiceStatus | null = null;
+  let standardServices: PluginV3StandardServiceSummary[] = [];
   let loaded = false;
 
   const setError = (msg?: string) => {
@@ -431,7 +440,68 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     linkDirBtn.disabled = next;
     renderHardwareBanner();
     renderSecurityBlockedBanner();
+    renderStandardServices();
     renderRows();
+  }
+
+  function renderStandardServices(): void {
+    const multi = standardServices.filter((svc) => svc.candidates.length >= 2);
+    if (!multi.length) {
+      standardServicesCard.hidden = true;
+      standardServicesCard.replaceChildren();
+      return;
+    }
+    const nameOf = (pluginId: string): string => {
+      const found = items.find((i) => i.id === pluginId);
+      const manifestName =
+        found?.manifest && typeof found.manifest.name === 'string' ? found.manifest.name : null;
+      return manifestName ? `${manifestName} (${pluginId})` : pluginId;
+    };
+    const rows = multi.map((svc) => {
+      const select = dropdownSelect({
+        label: `${svc.serviceName} 默认提供方`,
+        className: 'settings-select plugin-service-provider-select',
+        options: svc.candidates.map((cand) => ({
+          value: cand.pluginId,
+          label: `${nameOf(cand.pluginId)} v${cand.version}`,
+        })),
+        value: svc.activeProviderId ?? svc.preferredProviderId ?? svc.candidates[0].pluginId,
+        change: (nextProvider) => {
+          if (busy || !api.setStandardServiceProvider) return;
+          setBusy(true);
+          setError();
+          void api
+            .setStandardServiceProvider(svc.serviceName, nextProvider)
+            .then((updated) => {
+              standardServices = updated;
+              showToast(document.body, `已切换 ${svc.serviceName} 默认提供方`, true);
+              renderStandardServices();
+            })
+            .catch((err) => {
+              const msg = formatPluginActionError(err, '切换标准服务提供方失败');
+              setError(msg);
+              showToast(document.body, msg, false);
+              renderStandardServices();
+            })
+            .finally(() => {
+              setBusy(false);
+            });
+        },
+      });
+      select.dataset.focusKey = `standard-service-${svc.serviceName}`;
+      select.disabled = busy;
+      return element(
+        'div',
+        'settings-row plugin-row',
+        settingsCopy(
+          `标准服务：${svc.serviceName}`,
+          '检测到多个候选提供方；切换将原子解绑旧提供方并绑定新提供方。'
+        ),
+        select
+      );
+    });
+    standardServicesCard.hidden = false;
+    standardServicesCard.replaceChildren(...rows);
   }
 
   function renderSecurityBlockedBanner(): void {
@@ -751,17 +821,25 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       } else {
         hwStatus = null;
       }
+      if (api.standardServices) {
+        standardServices = await api.standardServices().catch(() => []);
+      } else {
+        standardServices = [];
+      }
       loaded = true;
       renderHardwareBanner();
       renderSecurityBlockedBanner();
+      renderStandardServices();
       renderRows();
     } catch (err) {
       loaded = true;
       items = [];
       hwStatus = null;
+      standardServices = [];
       setError(formatPluginActionError(err, '无法读取已安装插件列表'));
       renderHardwareBanner();
       renderSecurityBlockedBanner();
+      renderStandardServices();
       renderRows();
     }
   }
@@ -775,7 +853,14 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     element('div', 'plugin-actions', importZipBtn, linkDirBtn)
   );
 
-  page.append(toolbar, errorBox, hwBannerCard, securityBannerCard, listCard);
+  page.append(
+    toolbar,
+    errorBox,
+    hwBannerCard,
+    securityBannerCard,
+    standardServicesCard,
+    listCard
+  );
   renderRows();
   void refresh();
   return page;

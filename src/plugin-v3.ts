@@ -55,6 +55,20 @@ export interface PluginV3SidecarInfo {
   hardwareRecoveryHook: boolean;
 }
 
+export interface PluginV3StandardServiceCandidate {
+  pluginId: string;
+  version: string;
+  methods: string[];
+  active: boolean;
+}
+
+export interface PluginV3StandardServiceSummary {
+  serviceName: string;
+  activeProviderId?: string;
+  preferredProviderId?: string;
+  candidates: PluginV3StandardServiceCandidate[];
+}
+
 export interface PluginV3Summary {
   id: string;
   source: { kind: 'installed' } | { kind: 'linked'; path: string };
@@ -113,6 +127,13 @@ export const pluginV3 = {
     invoke<PluginV3HardwareServiceStatus>('plugin_v3_hardware_service_status'),
   installHardwareService: () =>
     invoke<PluginV3HardwareServiceStatus>('plugin_v3_install_hardware_service'),
+  standardServices: () =>
+    invoke<PluginV3StandardServiceSummary[]>('plugin_v3_standard_services'),
+  setStandardServiceProvider: (serviceName: string, providerPluginId: string) =>
+    invoke<PluginV3StandardServiceSummary[]>('plugin_v3_set_standard_service_provider', {
+      serviceName,
+      providerPluginId,
+    }),
 };
 
 export interface CardsSyncTransport {

@@ -11,6 +11,7 @@ use super::{
     },
     manifest::{HostPlatform, PackageKind, TargetPlatform},
     scope::{MAX_FILE_HANDLES_PER_PLUGIN, MAX_FILE_READ_CHUNK_BYTES},
+    service_seam::ServiceSeamRegistry,
     transports::{
         BlePeripheralInfo, DisplayBrightnessInfo, DisplayInputSourceInfo, DisplayMonitorInfo,
         DisplayRefreshSnapshot, TelemetryReading,
@@ -489,6 +490,9 @@ pub trait PluginBackend: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<HardwareWriteOutcome, BackendError>>;
     fn hardware_release_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()>;
 
+    /// Host-wide Cross-Plugin Service Seam registry (`ctx.services`, ADR-07).
+    fn service_seam(&self) -> &Arc<ServiceSeamRegistry>;
+
     /// Gracefully shuts down persistent backend resources (e.g. L2 hardware broker session).
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -700,6 +704,7 @@ pub struct MockPluginBackend {
     state: Arc<Mutex<MockState>>,
     files: Arc<ScopedFileStore>,
     l2: Arc<L2HardwareManager>,
+    service_seam: Arc<ServiceSeamRegistry>,
 }
 
 impl MockPluginBackend {
@@ -713,6 +718,7 @@ impl MockPluginBackend {
             })),
             files: Arc::new(ScopedFileStore::default()),
             l2: Arc::new(L2HardwareManager::with_debug_flag(host, false)),
+            service_seam: Arc::new(ServiceSeamRegistry::new()),
         }
     }
 
@@ -1678,6 +1684,10 @@ impl PluginBackend for MockPluginBackend {
             }
         })
     }
+
+    fn service_seam(&self) -> &Arc<ServiceSeamRegistry> {
+        &self.service_seam
+    }
 }
 
 // ============================================================================
@@ -1689,6 +1699,7 @@ pub struct NativePluginBackend {
     kv: Arc<ScopedKvStore>,
     files: Arc<ScopedFileStore>,
     l2: Arc<L2HardwareManager>,
+    service_seam: Arc<ServiceSeamRegistry>,
     #[cfg(windows)]
     broker: Arc<super::hardware_l2::BrokerV3Client>,
     #[cfg(windows)]
@@ -1702,6 +1713,7 @@ impl NativePluginBackend {
         Self {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
             files: Arc::new(ScopedFileStore::default()),
+            service_seam: Arc::new(ServiceSeamRegistry::new()),
             #[cfg(windows)]
             broker: Arc::new(super::hardware_l2::BrokerV3Client::new(l2.clone())),
             l2,
@@ -1720,6 +1732,7 @@ impl NativePluginBackend {
             kv: Arc::new(ScopedKvStore::new(data_dir)),
             files: Arc::new(ScopedFileStore::default()),
             l2,
+            service_seam: Arc::new(ServiceSeamRegistry::new()),
             broker,
             ble: Arc::new(native_ble::WinRtBleManager::default()),
         }
@@ -1739,6 +1752,10 @@ impl NativePluginBackend {
 
 #[cfg(feature = "desktop")]
 impl PluginBackend for NativePluginBackend {
+    fn service_seam(&self) -> &Arc<ServiceSeamRegistry> {
+        &self.service_seam
+    }
+
     fn ble_scan(
         &self,
         _plugin_id: &str,

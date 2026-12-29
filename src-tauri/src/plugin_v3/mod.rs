@@ -12,6 +12,7 @@ pub mod registry_schema;
 pub mod runtime_js;
 pub mod runtime_sidecar;
 pub mod scope;
+pub mod service_seam;
 pub mod state_registry;
 pub mod store;
 pub mod transports;
@@ -307,6 +308,9 @@ impl PluginV3Host {
         let _ = cleanup_orphan_shadow_dirs(&data_dir);
         let store = PluginV3Store::open(data_dir.clone())
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        backend
+            .service_seam()
+            .load_preferred_standard_providers(store.standard_service_providers());
         Ok(Self {
             platform,
             data_dir,
@@ -337,6 +341,27 @@ impl PluginV3Host {
 
     pub fn registry(&self) -> &Arc<DeviceStateRegistry> {
         &self.registry
+    }
+
+    pub fn list_standard_services(&self) -> Vec<service_seam::StandardServiceSummary> {
+        self.backend.service_seam().list_standard_services()
+    }
+
+    pub fn set_standard_service_provider(
+        &self,
+        service_name: &str,
+        provider_plugin_id: &str,
+    ) -> crate::error::Result<Vec<service_seam::StandardServiceSummary>> {
+        self.backend
+            .service_seam()
+            .set_standard_provider(service_name, provider_plugin_id)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        self.store
+            .lock()
+            .unwrap()
+            .set_standard_service_provider(service_name, provider_plugin_id)
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
+        Ok(self.backend.service_seam().list_standard_services())
     }
 
     /// Resolves a plugin's root directory across both linked local dev folders and installed plugins.
@@ -579,6 +604,7 @@ impl PluginV3Host {
         if let Some(handle) = handle {
             let _ = handle.shutdown().await;
         }
+        self.backend.service_seam().unregister_plugin(plugin_id);
         if let Some(delta) = self.registry.remove_plugin(plugin_id) {
             self.delta_buffer.lock().unwrap().push(delta);
             self.delta_notify.notify_one();
@@ -1263,6 +1289,28 @@ pub(crate) async fn plugin_v3_logs(
 ) -> crate::error::Result<Vec<PluginLogEntry>> {
     ensure_main_window(&window)?;
     Ok(host.logs_for(&plugin_id).await)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_standard_services(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+) -> crate::error::Result<Vec<service_seam::StandardServiceSummary>> {
+    ensure_main_window(&window)?;
+    Ok(host.list_standard_services())
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub(crate) fn plugin_v3_set_standard_service_provider(
+    window: tauri::Window,
+    host: tauri::State<'_, Arc<PluginV3Host>>,
+    service_name: String,
+    provider_plugin_id: String,
+) -> crate::error::Result<Vec<service_seam::StandardServiceSummary>> {
+    ensure_main_window(&window)?;
+    host.set_standard_service_provider(&service_name, &provider_plugin_id)
 }
 
 #[cfg(feature = "desktop")]
