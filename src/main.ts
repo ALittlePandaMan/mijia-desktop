@@ -84,9 +84,11 @@ import {isPluginV3CardId,parsePluginCardId} from './plugin-card-snapshot';
 import {PluginV3CardsStore} from './plugin-v3';
 import {
   createPluginV3DetailStage,
+  formatPluginNotifyToast,
   renderPluginV3Card,
   updatePluginV3Card,
   type PluginV3DetailStageHandle,
+  type PluginV3NotifyPayload,
 } from './ui/plugin-v3-host';
 import {canHideRoomTab,deviceTabId,deviceTabName,roomTabOrderKey,RoomTabOrder,sceneTabId} from './room-tab-order';
 import type {MonitorWall} from './ui/monitor-wall';
@@ -975,6 +977,7 @@ export class App {
         listen<MonitorOrderUpdate>('desktop-monitor-order-changed',({payload})=>this.monitorOrdering.receive(payload)),
         listenResourceState('main',state=>this.acceptResourceState(state)),
         listen<import('./application-settings').AppUpdateStatus>('desktop-update-state',event=>{this.application.acceptUpdate(event.payload,this.settingsOpen);}),
+        listen<PluginV3NotifyPayload>('plugin-v3-notify',event=>{const message=formatPluginNotifyToast(event.payload);if(message)showToast(document.body,message,true);}),
       ]);
       const cleanup=()=>{for(const result of registered)if(result.status==='fulfilled')result.value();};
       if(this.disposed){cleanup();return;}

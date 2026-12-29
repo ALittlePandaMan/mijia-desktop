@@ -4,7 +4,12 @@ import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
 import type { PluginCardSnapshot } from '../plugin-card-snapshot';
 import { PluginV3CardsStore, pluginV3 } from '../plugin-v3';
 import { PluginBlockTreeController } from './plugin-blocks';
-import { createPluginV3DetailStage, renderPluginV3Card, updatePluginV3Card } from './plugin-v3-host';
+import {
+  createPluginV3DetailStage,
+  formatPluginNotifyToast,
+  renderPluginV3Card,
+  updatePluginV3Card,
+} from './plugin-v3-host';
 import { clearToast } from './toast';
 import {
   LEGACY_PLUGIN_API_MESSAGE,
@@ -12,6 +17,7 @@ import {
   pluginsSettings,
   type PluginSettingsApi,
 } from './plugins-settings';
+import { openMcpConfirmTokenModal } from './application-settings';
 import type { PluginV3Summary } from '../plugin-v3';
 
 class MiniNode extends EventTarget {
@@ -1489,5 +1495,81 @@ describe('PluginBlockTreeController', () => {
       allowWrite: false,
       allowScenes: false,
     });
+  });
+
+  it('openMcpConfirmTokenModal lists L2/L3 device targets, issues a 5-min confirmToken, and copies it without tooltips', async () => {
+    const listTargets = vi.fn(async () => [
+      {
+        cardId: '@plugin:mijia.pc-hardware-control:gpu-main',
+        deviceId: 'gpu-main',
+        name: 'NVIDIA RTX 4080',
+        riskTier: 'L2' as const,
+        targets: [
+          {
+            operation: 'setProperty' as const,
+            target: 'powerLimitW',
+            label: '功耗上限',
+            riskTier: 'L2' as const,
+          },
+          {
+            operation: 'invokeAction' as const,
+            target: 'setGpuFan',
+            label: '风扇转速',
+            riskTier: 'L2' as const,
+          },
+        ],
+      },
+    ]);
+    const issueToken = vi.fn(async (cardId: string, target: string) => ({
+      token: 'tok-once-5min-xyz',
+      cardId,
+      target,
+      expiresInMs: 300_000,
+    }));
+    const copyText = vi.fn(async () => {});
+
+    openMcpConfirmTokenModal('mijia.pc-hardware-control', 'PC 硬件控制', {
+      listTargets,
+      issueToken,
+      copyText,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const dialog = (document.body as unknown as MiniNode).querySelector(
+      'dialog[data-mcp-confirm-dialog="mijia.pc-hardware-control"]'
+    )!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelectorAll('[title]').length).toBe(0);
+    expect(listTargets).toHaveBeenCalledWith('mijia.pc-hardware-control');
+
+    const issueBtn = dialog.querySelector('[data-focus-key="mcp-confirm-issue"]')!;
+    expect(issueBtn.disabled).toBe(false);
+    issueBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(issueToken).toHaveBeenCalledWith(
+      '@plugin:mijia.pc-hardware-control:gpu-main',
+      'powerLimitW'
+    );
+    const tokenCode = dialog.querySelector('[data-mcp-issued-token="tok-once-5min-xyz"]')!;
+    expect(tokenCode).not.toBeNull();
+    expect(dialog.textContent).toContain('有效期 5 分钟');
+
+    dialog.querySelector('[data-focus-key="mcp-confirm-copy"]')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copyText).toHaveBeenCalledWith('tok-once-5min-xyz');
+  });
+
+  it('formatPluginNotifyToast formats plugin-v3-notify payloads cleanly and bounds length', () => {
+    expect(formatPluginNotifyToast(null)).toBeNull();
+    expect(formatPluginNotifyToast({ title: '  ', body: '' })).toBeNull();
+    expect(formatPluginNotifyToast({ title: '温度警告', body: '显卡温度已达 85°C' })).toBe(
+      '温度警告：显卡温度已达 85°C'
+    );
+    expect(formatPluginNotifyToast({ title: '同步完成' })).toBe('同步完成');
+    const longBody = 'x'.repeat(300);
+    const formatted = formatPluginNotifyToast({ title: 'A', body: longBody })!;
+    expect(formatted.length).toBeLessThanOrEqual(220);
+    expect(formatted.endsWith('…')).toBe(true);
   });
 });

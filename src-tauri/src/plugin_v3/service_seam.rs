@@ -148,6 +148,13 @@ struct ConsumerHandle {
     listener: ServiceStateListener,
 }
 
+#[derive(Clone, Debug)]
+struct ActiveInboundCall {
+    token: u64,
+    causal: CausalContext,
+    call_stack: Vec<String>,
+}
+
 #[derive(Default)]
 struct SeamState {
     preferred_standard: BTreeMap<String, String>,
@@ -155,6 +162,27 @@ struct SeamState {
     /// All registered candidates for `standard.*` services, keyed by `service_name -> plugin_id`.
     standard_candidates: BTreeMap<String, BTreeMap<String, ProvidedService>>,
     consumers: HashMap<String, ConsumerHandle>,
+    /// Host-authoritative active inbound service calls per provider plugin, held until each
+    /// inbound call's async Future settles (immune to JS async loss & plugin forgery).
+    active_inbound: HashMap<String, Vec<ActiveInboundCall>>,
+}
+
+struct InboundContextGuard<'a> {
+    inner: &'a Mutex<SeamState>,
+    plugin_id: String,
+    token: u64,
+}
+
+impl Drop for InboundContextGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock().unwrap();
+        if let Some(list) = state.active_inbound.get_mut(&self.plugin_id) {
+            list.retain(|entry| entry.token != self.token);
+            if list.is_empty() {
+                state.active_inbound.remove(&self.plugin_id);
+            }
+        }
+    }
 }
 
 /// Host-wide cross-plugin Service Seam registry.
@@ -423,6 +451,7 @@ impl ServiceSeamRegistry {
             state
                 .consumers
                 .retain(|_, handle| handle.consumer_plugin_id != plugin_id);
+            state.active_inbound.remove(plugin_id);
 
             let mut empty_standard = Vec::new();
             for (svc, cands) in &mut state.standard_candidates {
@@ -555,8 +584,108 @@ impl ServiceSeamRegistry {
             .collect()
     }
 
+    /// Monotonically merges plugin-supplied `call_stack` & `causal` with the host-authoritative
+    /// floor of any unfinished inbound service calls for `plugin_id`.
+    ///
+    /// Security invariant:
+    /// - Survives arbitrary `async`/`await` suspension inside JS or Sidecar handlers.
+    /// - Prevents malicious plugins from resetting `hop` to 0 or truncating `visited` / `call_stack`.
+    pub fn enforce_monotonic_call_context(
+        &self,
+        plugin_id: &str,
+        supplied_stack: Option<Vec<String>>,
+        supplied_causal: Option<CausalContext>,
+    ) -> (Vec<String>, CausalContext) {
+        let active: Vec<ActiveInboundCall> = {
+            let state = self.inner.lock().unwrap();
+            state
+                .active_inbound
+                .get(plugin_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        let mut merged_stack = Vec::new();
+        for ctx in &active {
+            for node in &ctx.call_stack {
+                if !merged_stack.iter().any(|n| n == node) {
+                    merged_stack.push(node.clone());
+                }
+            }
+        }
+        if let Some(supplied) = supplied_stack {
+            for node in supplied {
+                if !node.is_empty() && !merged_stack.iter().any(|n| n == &node) {
+                    merged_stack.push(node);
+                }
+            }
+        }
+        if merged_stack.is_empty() || !merged_stack.iter().any(|n| n == plugin_id) {
+            merged_stack.push(plugin_id.to_owned());
+        }
+
+        let merged_causal = if let Some(deepest) = active.iter().max_by_key(|c| c.causal.hop) {
+            let mut visited = Vec::new();
+            for ctx in &active {
+                for node in &ctx.causal.visited {
+                    if !visited.iter().any(|n| n == node) {
+                        visited.push(node.clone());
+                    }
+                }
+            }
+            let mut max_hop = deepest.causal.hop;
+            if let Some(sup) = supplied_causal {
+                max_hop = max_hop.max(sup.hop);
+                for node in sup.visited {
+                    if !node.is_empty() && !visited.iter().any(|n| n == &node) {
+                        visited.push(node);
+                    }
+                }
+            }
+            if !visited.iter().any(|n| n == plugin_id) {
+                visited.push(plugin_id.to_owned());
+            }
+            CausalContext {
+                trace_id: deepest.causal.trace_id.clone(),
+                origin_plugin_id: deepest.causal.origin_plugin_id.clone(),
+                hop: max_hop,
+                visited,
+            }
+        } else {
+            supplied_causal.unwrap_or_else(|| {
+                CausalContext::root(
+                    format!("tr_{}", uuid::Uuid::new_v4().simple()),
+                    plugin_id,
+                )
+            })
+        };
+
+        (merged_stack, merged_causal)
+    }
+
+    /// Monotonically enforces host-tracked `CausalContext` on outbound `ctx.mijia` writes/scenes.
+    pub fn enforce_monotonic_causal(
+        &self,
+        plugin_id: &str,
+        supplied_causal: Option<CausalContext>,
+    ) -> Option<CausalContext> {
+        let has_active = {
+            let state = self.inner.lock().unwrap();
+            state
+                .active_inbound
+                .get(plugin_id)
+                .is_some_and(|v| !v.is_empty())
+        };
+        if has_active {
+            let (_, merged) = self.enforce_monotonic_call_context(plugin_id, None, supplied_causal);
+            Some(merged)
+        } else {
+            supplied_causal
+        }
+    }
+
     /// Invokes a method through a consumer handle with full cycle/depth detection,
-    /// `CausalContext` propagation, and provider-disconnect cancellation (`SERVICE_SUSPENDED`).
+    /// host-enforced monotonic `CausalContext` propagation, and provider-disconnect cancellation (`SERVICE_SUSPENDED`).
     pub async fn call(
         &self,
         caller_plugin_id: &str,
@@ -608,11 +737,10 @@ impl ServiceSeamRegistry {
             ));
         }
 
-        // Enforce cycle detection & max depth 4 (`SERVICE_CYCLE_DETECTED`).
-        let mut next_stack = incoming_call_stack.unwrap_or_else(|| vec![caller_plugin_id.to_owned()]);
-        if next_stack.is_empty() {
-            next_stack.push(caller_plugin_id.to_owned());
-        }
+        // Enforce host-authoritative monotonic call_stack & CausalContext (immune to async loss & forgery).
+        let (mut next_stack, base_causal) =
+            self.enforce_monotonic_call_context(caller_plugin_id, incoming_call_stack, incoming_causal);
+
         if next_stack.iter().any(|p| p == &provider.provider_plugin_id)
             || next_stack.len() >= MAX_SERVICE_CALL_DEPTH
         {
@@ -628,13 +756,6 @@ impl ServiceSeamRegistry {
         }
         next_stack.push(provider.provider_plugin_id.clone());
 
-        // Propagate unforgeable CausalContext (`traceId`, `originPluginId`, `hop`, `visited`).
-        let base_causal = incoming_causal.unwrap_or_else(|| {
-            CausalContext::root(
-                format!("tr_{}", uuid::Uuid::new_v4().simple()),
-                caller_plugin_id,
-            )
-        });
         let next_causal = match base_causal.advance(&provider.provider_plugin_id) {
             Ok(c) => c,
             Err(PluginV3ErrorCode::CausalLoopDetected) => {
@@ -652,6 +773,26 @@ impl ServiceSeamRegistry {
                 }
             }
             Err(_) => unreachable!(),
+        };
+
+        // Track this active inbound invocation on the Rust host until the Future settles or cancels.
+        let invoke_token = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut state = self.inner.lock().unwrap();
+            state
+                .active_inbound
+                .entry(provider.provider_plugin_id.clone())
+                .or_default()
+                .push(ActiveInboundCall {
+                    token: invoke_token,
+                    causal: next_causal.clone(),
+                    call_stack: next_stack.clone(),
+                });
+        }
+        let _inbound_guard = InboundContextGuard {
+            inner: &self.inner,
+            plugin_id: provider.provider_plugin_id.clone(),
+            token: invoke_token,
         };
 
         let effective_timeout = timeout_ms

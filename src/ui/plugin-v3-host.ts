@@ -532,3 +532,19 @@ export function openPluginLogsModal(pluginId: string, name: string): void {
 export function pluginHostOsName(): 'windows' | 'macos' | 'linux' {
   return hostOsName();
 }
+
+export interface PluginV3NotifyPayload {
+  pluginId?: string;
+  title?: string;
+  body?: string;
+}
+
+/** Formats a bounded, non-intrusive toast line for `plugin-v3-notify` events. */
+export function formatPluginNotifyToast(payload: PluginV3NotifyPayload | null | undefined): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const title = typeof payload.title === 'string' ? payload.title.trim() : '';
+  const body = typeof payload.body === 'string' ? payload.body.trim() : '';
+  if (!title && !body) return null;
+  const joined = title && body ? `${title}：${body}` : title || body;
+  return joined.length > 220 ? `${joined.slice(0, 219)}…` : joined;
+}

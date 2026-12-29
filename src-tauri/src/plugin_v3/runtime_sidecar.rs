@@ -2535,6 +2535,7 @@ async fn dispatch_sidecar_host_rpc(
                 .get("causal")
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            let causal = shared.backend.service_seam().enforce_monotonic_causal(pid, causal);
             let out = shared
                 .backend
                 .mijia_set_property(pid, home_id, did, siid, piid, value, causal)
@@ -2558,6 +2559,7 @@ async fn dispatch_sidecar_host_rpc(
                 .get("causal")
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<CausalContext>(v.clone()).ok());
+            let causal = shared.backend.service_seam().enforce_monotonic_causal(pid, causal);
             let out = shared
                 .backend
                 .mijia_run_scene(pid, home_id, scene_id, causal)

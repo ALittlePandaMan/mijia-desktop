@@ -2295,25 +2295,31 @@ async fn execute_rpc(
             value,
             causal,
             ..
-        } => match backend
-            .mijia_set_property(plugin_id, &home_id, &did, siid, piid, value, causal)
-            .await
-        {
-            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
-            Err(e) => RpcReplyPayload::Error(e),
-        },
+        } => {
+            let causal = backend.service_seam().enforce_monotonic_causal(plugin_id, causal);
+            match backend
+                .mijia_set_property(plugin_id, &home_id, &did, siid, piid, value, causal)
+                .await
+            {
+                Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
         RpcRequest::MijiaRunScene {
             home_id,
             scene_id,
             causal,
             ..
-        } => match backend
-            .mijia_run_scene(plugin_id, &home_id, &scene_id, causal)
-            .await
-        {
-            Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
-            Err(e) => RpcReplyPayload::Error(e),
-        },
+        } => {
+            let causal = backend.service_seam().enforce_monotonic_causal(plugin_id, causal);
+            match backend
+                .mijia_run_scene(plugin_id, &home_id, &scene_id, causal)
+                .await
+            {
+                Ok(out) => RpcReplyPayload::Json(serde_json::to_value(out).unwrap_or(Value::Null)),
+                Err(e) => RpcReplyPayload::Error(e),
+            }
+        }
         RpcRequest::ScheduleTimer { .. } | RpcRequest::CancelTimer { .. } => {
             RpcReplyPayload::Json(Value::Null)
         }
@@ -6413,6 +6419,245 @@ mod tests {
             "3-hop Service Seam -> ctx.mijia chain MUST reject with CAUSAL_LOOP_DETECTED, got: {hop_res}"
         );
         assert_eq!(backend_loop.mijia_network_call_count(), 0);
+
+        assert!(ha.shutdown().await.is_zero_leaks());
+        assert!(hb.shutdown().await.is_zero_leaks());
+        assert!(hc.shutdown().await.is_zero_leaks());
+        assert!(hd.shutdown().await.is_zero_leaks());
+    }
+
+    #[tokio::test]
+    async fn red_team_p1_async_service_await_and_forged_causal_callstack_still_blocked() {
+        use crate::plugin_v3::{
+            manifest::{MijiaPermission, ServicesPermission},
+            mijia_bridge::MijiaPluginGrant,
+        };
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        backend.mijia_bridge().set_grant(
+            "async.d",
+            MijiaPluginGrant {
+                allowed_homes: vec!["home-1".into()],
+                allow_read: true,
+                allow_write: true,
+                allow_scenes: true,
+            },
+        );
+
+        // Plugin D: awaits a storage read + 20ms timer (so JS sync `finally` already popped!)
+        // then calls BOTH:
+        //  (1) `ctx.mijia.setProperty(...)` WITHOUT passing `meta.causal` -> MUST hit CAUSAL_LOOP_DETECTED!
+        //  (2) `ctx.mijia.setProperty(..., FORGED_HOP_0)` -> MUST STILL hit CAUSAL_LOOP_DETECTED!
+        //  (3) `svcA.call('back', {}, { callStack: [], causal: FORGED_HOP_0 })` -> MUST STILL hit SERVICE_CYCLE_DETECTED!
+        let dir_d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_d.path().join("dist")).unwrap();
+        fs::write(
+            dir_d.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const svcA = ctx.services.use('async.a.cb', '^1.0.0');
+                ctx.services.provide('async.d.sink', '1.0.0', {
+                  async fireAfterAwait() {
+                    await ctx.storage.get('nonexistent');
+                    await new Promise((r) => setTimeout(r, 20));
+                    const forged = { traceId: 'forged', originPluginId: 'fake', hop: 0, visited: [] };
+                    let implicitCode = 'ALLOWED';
+                    try {
+                      await ctx.mijia.setProperty('home-1', 'd1', 2, 1, true);
+                    } catch (e) {
+                      implicitCode = e.code || String(e.message || e);
+                    }
+                    let forgedMijiaCode = 'ALLOWED';
+                    try {
+                      await ctx.mijia.setProperty('home-1', 'd1', 2, 1, true, forged);
+                    } catch (e) {
+                      forgedMijiaCode = e.code || String(e.message || e);
+                    }
+                    let forgedCycleCode = 'ALLOWED';
+                    try {
+                      await svcA.call('back', {}, { callStack: [], causal: forged });
+                    } catch (e) {
+                      forgedCycleCode = e.code || String(e.message || e);
+                    }
+                    return { implicitCode, forgedMijiaCode, forgedCycleCode };
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_d = test_manifest("async.d");
+        manifest_d.permissions = PermissionsSpec {
+            storage: true,
+            services: Some(ServicesPermission {
+                provide: vec!["async.d.sink".into()],
+                consume: vec!["async.a.cb".into()],
+            }),
+            mijia: Some(MijiaPermission::Scoped {
+                read: false,
+                write: true,
+                scenes: false,
+            }),
+            ..Default::default()
+        };
+
+        let dir_c = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_c.path().join("dist")).unwrap();
+        fs::write(
+            dir_c.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const svcD = ctx.services.use('async.d.sink', '^1.0.0');
+                ctx.services.provide('async.c.relay', '1.0.0', {
+                  async relay() {
+                    await new Promise((r) => setTimeout(r, 15));
+                    return await svcD.call('fireAfterAwait', {});
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_c = test_manifest("async.c");
+        manifest_c.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["async.c.relay".into()],
+                consume: vec!["async.d.sink".into()],
+            }),
+            ..Default::default()
+        };
+
+        let dir_b = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_b.path().join("dist")).unwrap();
+        fs::write(
+            dir_b.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const svcC = ctx.services.use('async.c.relay', '^1.0.0');
+                ctx.services.provide('async.b.relay', '1.0.0', {
+                  async relay() {
+                    await new Promise((r) => setTimeout(r, 15));
+                    return await svcC.call('relay', {});
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_b = test_manifest("async.b");
+        manifest_b.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["async.b.relay".into()],
+                consume: vec!["async.c.relay".into()],
+            }),
+            ..Default::default()
+        };
+
+        let dir_a = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_a.path().join("dist")).unwrap();
+        fs::write(
+            dir_a.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                ctx.services.provide('async.a.cb', '1.0.0', {
+                  async back() { return { unreachable: true }; },
+                });
+                const svcB = ctx.services.use('async.b.relay', '^1.0.0');
+                const res = await svcB.call('relay', {});
+                ctx.devices.register({
+                  deviceId: 'probe',
+                  name: 'Async Forgery Probe',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    out: { label: '结果', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'out' }] },
+                });
+                ctx.devices.publishState('probe', {
+                  connection: 'connected',
+                  properties: {
+                    out: `${res.implicitCode}|${res.forgedMijiaCode}|${res.forgedCycleCode}`,
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_a = test_manifest("async.a");
+        manifest_a.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["async.a.cb".into()],
+                consume: vec!["async.b.relay".into()],
+            }),
+            ..Default::default()
+        };
+
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let hd = spawn_js_plugin(
+            manifest_d,
+            dir_d.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let hc = spawn_js_plugin(
+            manifest_c,
+            dir_c.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let hb = spawn_js_plugin(
+            manifest_b,
+            dir_b.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let ha = spawn_js_plugin(
+            manifest_a,
+            dir_a.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let report = registry
+            .card_snapshot("@plugin:async.a:probe")
+            .unwrap()
+            .subtitle;
+        assert_eq!(
+            report,
+            "CAUSAL_LOOP_DETECTED|CAUSAL_LOOP_DETECTED|SERVICE_CYCLE_DETECTED"
+        );
+        assert_eq!(backend.mijia_network_call_count(), 0);
 
         assert!(ha.shutdown().await.is_zero_leaks());
         assert!(hb.shutdown().await.is_zero_leaks());

@@ -2741,6 +2741,11 @@ pub struct NativePluginBackend {
     hid_handles: Arc<Mutex<HashMap<String, (String, Arc<Mutex<hidapi::HidDevice>>)>>>,
     #[cfg(not(windows))]
     hid_handles: Arc<Mutex<HashMap<String, String>>>,
+    #[cfg(windows)]
+    serial_handles:
+        Arc<Mutex<HashMap<String, (String, Arc<Mutex<super::native_io::serial::NativeSerialPort>>)>>>,
+    #[cfg(not(windows))]
+    serial_handles: Arc<Mutex<HashMap<String, String>>>,
     next_io_id: AtomicU64,
     #[cfg(windows)]
     broker: Arc<super::hardware_l2::BrokerV3Client>,
@@ -2773,6 +2778,7 @@ impl NativePluginBackend {
             mijia_guard: Arc::new(MijiaBridgeGuard::default()),
             app,
             hid_handles: Arc::new(Mutex::new(HashMap::new())),
+            serial_handles: Arc::new(Mutex::new(HashMap::new())),
             next_io_id: AtomicU64::new(1),
             #[cfg(windows)]
             broker: Arc::new(super::hardware_l2::BrokerV3Client::new(l2.clone())),
@@ -2801,6 +2807,7 @@ impl NativePluginBackend {
             mijia_guard: Arc::new(MijiaBridgeGuard::default()),
             app: None,
             hid_handles: Arc::new(Mutex::new(HashMap::new())),
+            serial_handles: Arc::new(Mutex::new(HashMap::new())),
             next_io_id: AtomicU64::new(1),
             broker,
             ble: Arc::new(native_ble::WinRtBleManager::default()),
@@ -3302,48 +3309,191 @@ impl PluginBackend for NativePluginBackend {
 
     fn serial_open(
         &self,
-        _plugin_id: &str,
-        _port_id: &str,
-        _baud_rate: u32,
-        _filters: Option<Vec<UsbVidPidFilter>>,
+        plugin_id: &str,
+        port_id: &str,
+        baud_rate: u32,
+        filters: Option<Vec<UsbVidPidFilter>>,
     ) -> BoxFuture<'_, Result<String, BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                "UNSUPPORTED",
-                "原生串口读写通道需要安装对应设备驱动后使用。",
-            ))
+        let plugin_id = plugin_id.to_owned();
+        let port_id = port_id.to_owned();
+        let handles = self.serial_handles.clone();
+        let next_id = self.next_io_id.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            if port_id.trim().is_empty() || !(110..=4_000_000).contains(&baud_rate) {
+                return Err(BackendError::new(
+                    "INVALID_PARAMS",
+                    "无效的串口标识或波特率（允许 110–4,000,000）。",
+                ));
+            }
+            // Enforce manifest USB VID/PID whitelist BEFORE opening any physical port!
+            if let Some(ref allowed) = filters {
+                if allowed.is_empty() {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "manifest.permissions.serial.devices 过滤列表为空，拒绝打开串口。",
+                    ));
+                }
+                let pairs: BTreeSet<(u16, u16)> =
+                    allowed.iter().map(|f| (f.vendor_id, f.product_id)).collect();
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let enumerated = crate::plugin_v3::native_io::serial_enumerate(pairs, &cancel).await;
+                let matched = enumerated
+                    .iter()
+                    .find(|p| p.id.eq_ignore_ascii_case(&port_id))
+                    .is_some_and(|p| serial_matches_filters(p, Some(allowed.as_slice())));
+                if !matched {
+                    return Err(BackendError::new(
+                        "PERMISSION_DENIED",
+                        "目标串口不在插件 manifest 声明的 USB VID/PID 白名单内或未连接。",
+                    ));
+                }
+            }
+            #[cfg(windows)]
+            {
+                let open_id = port_id.clone();
+                let port = tokio::task::spawn_blocking(move || {
+                    super::native_io::serial::NativeSerialPort::open_blocking(&open_id, baud_rate)
+                })
+                .await
+                .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "打开串口任务异常中止。"))?
+                .map_err(|msg| BackendError::new("DRIVER_UNAVAILABLE", msg))?;
+                let handle_id = format!("ser-{next_id}");
+                handles
+                    .lock()
+                    .unwrap()
+                    .insert(handle_id.clone(), (plugin_id, Arc::new(Mutex::new(port))));
+                Ok(handle_id)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (plugin_id, handles, next_id);
+                Err(BackendError::new(
+                    "UNSUPPORTED",
+                    "当前操作系统暂不支持原生串口读写通道。",
+                ))
+            }
         })
     }
 
     fn serial_read(
         &self,
-        _plugin_id: &str,
-        _handle_id: &str,
-        _length: usize,
-        _timeout_ms: u64,
+        plugin_id: &str,
+        handle_id: &str,
+        length: usize,
+        timeout_ms: u64,
     ) -> BoxFuture<'_, Result<Vec<u8>, BackendError>> {
-        Box::pin(async { Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。")) })
+        let handles = self.serial_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let port = {
+                    let map = handles.lock().unwrap();
+                    let (owner, port) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new(
+                            "PERMISSION_DENIED",
+                            "无权读取其他插件的串口句柄。",
+                        ));
+                    }
+                    port.clone()
+                };
+                tokio::task::spawn_blocking(move || port.lock().unwrap().read_blocking(length, timeout_ms))
+                    .await
+                    .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "串口读取任务异常中止。"))?
+                    .map_err(|msg| BackendError::new("DRIVER_UNAVAILABLE", msg))
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (handles, plugin_id, handle_id, length, timeout_ms);
+                Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))
+            }
+        })
     }
 
     fn serial_write(
         &self,
-        _plugin_id: &str,
-        _handle_id: &str,
-        _data: Vec<u8>,
+        plugin_id: &str,
+        handle_id: &str,
+        data: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
-        Box::pin(async { Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。")) })
+        let handles = self.serial_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let port = {
+                    let map = handles.lock().unwrap();
+                    let (owner, port) = map
+                        .get(&handle_id)
+                        .ok_or_else(|| BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))?;
+                    if owner != &plugin_id {
+                        return Err(BackendError::new(
+                            "PERMISSION_DENIED",
+                            "无权写入其他插件的串口句柄。",
+                        ));
+                    }
+                    port.clone()
+                };
+                tokio::task::spawn_blocking(move || port.lock().unwrap().write_blocking(&data))
+                    .await
+                    .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "串口写入任务异常中止。"))?
+                    .map_err(|msg| BackendError::new("DRIVER_UNAVAILABLE", msg))
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (handles, plugin_id, handle_id, data);
+                Err(BackendError::new("INVALID_PARAMS", "串口句柄不存在。"))
+            }
+        })
     }
 
     fn serial_close(
         &self,
-        _plugin_id: &str,
-        _handle_id: &str,
+        plugin_id: &str,
+        handle_id: &str,
     ) -> BoxFuture<'_, Result<(), BackendError>> {
-        Box::pin(async { Ok(()) })
+        let handles = self.serial_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        let handle_id = handle_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let mut map = handles.lock().unwrap();
+                if let Some((owner, _)) = map.get(&handle_id) {
+                    if owner != &plugin_id {
+                        return Err(BackendError::new(
+                            "PERMISSION_DENIED",
+                            "无权关闭其他插件的串口句柄。",
+                        ));
+                    }
+                }
+                map.remove(&handle_id);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (handles, plugin_id, handle_id);
+            }
+            Ok(())
+        })
     }
 
-    fn serial_close_all_for_plugin(&self, _plugin_id: &str) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
+    fn serial_close_all_for_plugin(&self, plugin_id: &str) -> BoxFuture<'_, ()> {
+        let handles = self.serial_handles.clone();
+        let plugin_id = plugin_id.to_owned();
+        Box::pin(async move {
+            #[cfg(windows)]
+            handles
+                .lock()
+                .unwrap()
+                .retain(|_, (owner, _)| owner != &plugin_id);
+            #[cfg(not(windows))]
+            let _ = (handles, plugin_id);
+        })
     }
 
     fn notify_send(
@@ -4225,16 +4375,23 @@ impl PluginBackend for NativePluginBackend {
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
+        let serial_handles = self.serial_handles.clone();
+        let hid_handles = self.hid_handles.clone();
         #[cfg(windows)]
         {
             let broker = self.broker.clone();
             Box::pin(async move {
+                serial_handles.lock().unwrap().clear();
+                hid_handles.lock().unwrap().clear();
                 broker.shutdown().await;
             })
         }
         #[cfg(not(windows))]
         {
-            Box::pin(async {})
+            Box::pin(async move {
+                serial_handles.lock().unwrap().clear();
+                hid_handles.lock().unwrap().clear();
+            })
         }
     }
 }

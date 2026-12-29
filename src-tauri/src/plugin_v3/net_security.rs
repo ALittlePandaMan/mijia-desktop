@@ -527,9 +527,14 @@ pub struct NetFetchResponse {
     pub body: Vec<u8>,
 }
 
+fn url_origin_key(url: &Url) -> (&str, Option<&str>, Option<u16>) {
+    (url.scheme(), url.host_str(), url.port_or_known_default())
+}
+
 /// Executes a sandboxed HTTP fetch with:
 /// - Strict 3-tier URL + DNS IP validation on the initial request AND every redirect hop
 /// - Pinned `resolve_to_addrs` so reqwest connects ONLY to the already-verified IP (eliminating TOCTOU DNS Rebinding!)
+/// - Cross-origin redirect header stripping (`Authorization`, `Cookie`, `Proxy-Authorization`)
 /// - `cookie_store(false)` & manual redirect policy (never attaches Xiaomi cookies)
 pub async fn execute_sandboxed_fetch(
     perms: &NetPermissions,
@@ -544,6 +549,7 @@ pub async fn execute_sandboxed_fetch(
 
     let mut current_url = req.url.clone();
     let mut current_method = method;
+    let mut current_headers = req.headers.clone();
     let mut current_body = req.body.clone();
 
     for hop in 0..=MAX_HTTP_REDIRECTS {
@@ -563,8 +569,7 @@ pub async fn execute_sandboxed_fetch(
             .map_err(|e| BackendError::new("NET_ERROR", format!("构建 HTTP 客户端失败：{e}")))?;
 
         let mut rb = client.request(current_method.clone(), parsed_url.clone());
-        for (k, v) in &req.headers {
-            // Strip any Cookie header attempting to spoof Xiaomi credentials.
+        for (k, v) in &current_headers {
             if k.eq_ignore_ascii_case("host") {
                 continue;
             }
@@ -596,6 +601,14 @@ pub async fn execute_sandboxed_fetch(
                 .map_err(|_| BackendError::new("INVALID_PARAMS", "无效的重定向目标 URL。"))?;
             // Re-validate immediately before next hop (rejects redirect to 127.0.0.1 / 192.168 / 169.254!).
             let _ = validate_http_url(perms, blacklist, resolver, next_url.as_str()).await?;
+            // Strip sensitive auth headers whenever crossing origin boundaries (scheme, host, or port change).
+            if url_origin_key(&parsed_url) != url_origin_key(&next_url) {
+                current_headers.retain(|k, _| {
+                    !k.eq_ignore_ascii_case("authorization")
+                        && !k.eq_ignore_ascii_case("cookie")
+                        && !k.eq_ignore_ascii_case("proxy-authorization")
+                });
+            }
             current_url = next_url.into();
             if matches!(status.as_u16(), 301 | 302 | 303) {
                 current_method = reqwest::Method::GET;
@@ -1708,5 +1721,130 @@ mod tests {
         assert_eq!(mgr.active_count_for_plugin("homekit.hap"), 1);
         mgr.close_all_for_plugin("homekit.hap").await;
         assert_eq!(mgr.active_count_for_plugin("homekit.hap"), 0);
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirect_strips_authorization_cookie_and_proxy_authorization_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_port = origin_listener.local_addr().unwrap().port();
+
+        let captured_cross = Arc::new(Mutex::new(String::new()));
+        let cap_cross_srv = captured_cross.clone();
+        let target_srv = tokio::spawn(async move {
+            let (mut sock, _) = target_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            *cap_cross_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await;
+        });
+
+        let captured_same = Arc::new(Mutex::new(String::new()));
+        let cap_same_srv = captured_same.clone();
+        let origin_srv = tokio::spawn(async move {
+            // Connection 1: cross-origin redirect to target_port
+            // Connection 2: same-origin redirect to /final
+            // Connection 3: /final on origin_port
+            for _ in 0..3 {
+                let (mut sock, _) = origin_listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if req_str.starts_with("GET /cross ") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if req_str.starts_with("GET /same ") {
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    *cap_same_srv.lock().unwrap() = req_str;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nSAME")
+                        .await;
+                }
+            }
+        });
+
+        let perms = NetPermissions {
+            public: None,
+            lan: None,
+            loopback: Some(NetLoopbackPermission {
+                ports: vec![origin_port, target_port],
+            }),
+        };
+        let blacklist = HostPortBlacklist::default();
+        let resolver = SystemDnsResolver;
+
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".into(), "Bearer super-secret-token".into());
+        headers.insert("Cookie".into(), "sid=top-secret-cookie".into());
+        headers.insert("Proxy-Authorization".into(), "Basic c2VjcmV0".into());
+        headers.insert("X-Safe-Trace".into(), "keep-across-origin".into());
+
+        // 1. Cross-origin (different port) 302 redirect MUST strip Authorization, Cookie, Proxy-Authorization!
+        let cross_resp = execute_sandboxed_fetch(
+            &perms,
+            &blacklist,
+            &resolver,
+            NetFetchRequest {
+                url: format!("http://127.0.0.1:{origin_port}/cross"),
+                method: Some("GET".into()),
+                headers: headers.clone(),
+                body: None,
+                timeout_ms: Some(3000),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cross_resp.status, 200);
+        target_srv.await.unwrap();
+        let cross_raw = captured_cross.lock().unwrap().to_ascii_lowercase();
+        assert!(
+            cross_raw.contains("x-safe-trace: keep-across-origin"),
+            "safe non-auth header should survive cross-origin redirect: {cross_raw}"
+        );
+        assert!(
+            !cross_raw.contains("super-secret-token") && !cross_raw.contains("authorization:"),
+            "Authorization MUST be stripped on cross-origin redirect: {cross_raw}"
+        );
+        assert!(
+            !cross_raw.contains("top-secret-cookie") && !cross_raw.contains("cookie:"),
+            "Cookie MUST be stripped on cross-origin redirect: {cross_raw}"
+        );
+        assert!(
+            !cross_raw.contains("proxy-authorization:"),
+            "Proxy-Authorization MUST be stripped on cross-origin redirect: {cross_raw}"
+        );
+
+        // 2. Same-origin 302 redirect preserves Authorization cleanly.
+        let same_resp = execute_sandboxed_fetch(
+            &perms,
+            &blacklist,
+            &resolver,
+            NetFetchRequest {
+                url: format!("http://127.0.0.1:{origin_port}/same"),
+                method: Some("GET".into()),
+                headers,
+                body: None,
+                timeout_ms: Some(3000),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(same_resp.status, 200);
+        origin_srv.await.unwrap();
+        let same_raw = captured_same.lock().unwrap().to_ascii_lowercase();
+        assert!(
+            same_raw.contains("authorization: bearer super-secret-token"),
+            "same-origin redirect should preserve Authorization: {same_raw}"
+        );
     }
 }
