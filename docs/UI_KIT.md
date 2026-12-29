@@ -1,6 +1,6 @@
 # 设备卡片 UI Kit
 
-首页设备网格、Windows 固定卡片、内置详情和 Plugin API v3 插件详情积木共用 `src/ui-kit` 的布局、组件和样式。插件开发者通过 [Plugin SDK](../packages/plugin-sdk/blocks.ts) 的声明式积木组合原生控件与预设。下表的 CSS 变量用于宿主页面和预设样式。
+首页设备网格、Windows 固定卡片、内置详情和 Plugin API v3 插件详情积木共用 `src/ui-kit` 的布局、组件和样式。插件开发者通过 [Plugin SDK](../packages/plugin-sdk/blocks.js) 的声明式积木组合原生控件与预设。下表的 CSS 变量用于宿主页面和预设样式。
 
 ## 组件入口
 

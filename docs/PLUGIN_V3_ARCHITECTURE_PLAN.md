@@ -1,5 +1,8 @@
 # 米家 Desktop 下一代插件系统（Plugin API v3）架构设计与实施计划
 
+> [!NOTE]
+> **历史设计归档**：本文档记录了 Plugin API v3 从 Phase 0 到 Phase 4 的原始架构决策与分阶段实施规划。**最新且具权威性的插件开发契约、23 种积木载荷与能力接口请以 [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md)、[PLUGIN_CUSTOM_DETAIL.md](PLUGIN_CUSTOM_DETAIL.md) 及 [packages/plugin-sdk/index.d.ts](../packages/plugin-sdk/index.d.ts) 为准。**
+
 > [!IMPORTANT]
 > **文档状态：Phase 0 冻结基线版本（Frozen Baseline — Ready for Phase 0）**
 > - 本文档已完成源码审计、安全评审与最终拍板，作为 Plugin API v3 分阶段实施的**唯一技术真源**。

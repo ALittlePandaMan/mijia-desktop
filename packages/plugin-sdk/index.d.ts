@@ -740,9 +740,10 @@ export interface ServiceHandle<
   call<K extends keyof T>(
     method: K,
     params: Parameters<T[K]>[0],
-    opts?: { timeoutMs?: number }
+    opts?: { timeoutMs?: number; callStack?: string[]; causal?: CausalContext }
   ): ReturnType<T[K]>;
   onStateChange(listener: (state: ServiceHandleState) => void): Disposable;
+  dispose(): void;
 }
 
 export interface ServicesApi {
@@ -778,6 +779,7 @@ export interface BleDeviceInfo {
   name: string;
   connected: boolean;
   paired: boolean;
+  lowEnergy?: boolean;
   battery?: number | null;
 }
 
@@ -959,15 +961,43 @@ export interface HardwareApi {
   ): Promise<HardwareWriteOutcome>;
 }
 
+export type TelemetryMetricKey =
+  | 'cpuTemperature'
+  | 'cpuUtilization'
+  | 'gpuTemperature'
+  | 'gpuUtilization'
+  | 'memoryUtilization'
+  | 'gpuPower'
+  | 'gpuFanSpeed'
+  | 'cpuPower'
+  | 'cpuFrequency'
+  | 'cpuFanSpeed'
+  | 'systemFanSpeed'
+  | 'gpuHotspotTemperature'
+  | 'gpuFrequency'
+  | 'gpuFanRpm'
+  | 'diskTemperature';
+
+export type TelemetryHostInfoKey =
+  | 'cpuName'
+  | 'cpuSpecs'
+  | 'motherboardName'
+  | 'biosVersion'
+  | 'memorySummary'
+  | 'gpuSummary'
+  | 'storageSummary'
+  | 'osVersion'
+  | 'batterySummary';
+
 export interface TelemetrySample {
-  metric: string;
+  metric: TelemetryMetricKey | (string & {});
   value: number;
   source: string;
 }
 
 export interface TelemetryApi {
-  read(metrics: string[]): Promise<Record<string, TelemetrySample>>;
-  hostInfo(key: string): Promise<string | null>;
+  read(metrics: (TelemetryMetricKey | (string & {}))[]): Promise<Record<string, TelemetrySample>>;
+  hostInfo(key: TelemetryHostInfoKey | (string & {})): Promise<string | null>;
 }
 
 export interface EncryptedStreamHandle {
@@ -1092,6 +1122,12 @@ export interface FilesApi {
   release?(handleId: string): Promise<void>;
 }
 
+export interface MijiaWriteOutcome {
+  accepted: boolean;
+  retryAfterSeconds?: number;
+  causal?: CausalContext;
+}
+
 export interface MijiaApi {
   readProperties(
     homeId: string,
@@ -1104,12 +1140,12 @@ export interface MijiaApi {
     piid: number,
     value: Json,
     causal?: CausalContext
-  ): Promise<{ accepted: boolean; retryAfterSeconds?: number }>;
+  ): Promise<MijiaWriteOutcome>;
   runScene(
     homeId: string,
     sceneId: string,
     causal?: CausalContext
-  ): Promise<{ accepted: boolean; retryAfterSeconds?: number }>;
+  ): Promise<MijiaWriteOutcome>;
 }
 
 export interface NotifyApi {
@@ -1177,7 +1213,7 @@ export interface PluginDefinition {
 // ============================================================================
 
 export interface QuickJsPolyfillGlobals {
-  readonly console: Pick<Console, 'debug' | 'info' | 'warn' | 'error'>;
+  readonly console: Pick<Console, 'debug' | 'info' | 'log' | 'warn' | 'error'>;
   readonly TextEncoder: typeof TextEncoder;
   readonly TextDecoder: typeof TextDecoder;
   readonly URL: typeof URL;
@@ -1195,4 +1231,4 @@ export interface QuickJsPolyfillGlobals {
   readonly clearInterval: (id: number) => void;
 }
 
-export type {};
+export { blocks } from './blocks.js';

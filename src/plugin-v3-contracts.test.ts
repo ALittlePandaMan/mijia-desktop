@@ -17,7 +17,18 @@ import blocksTreeFixture from '../packages/plugin-sdk/fixtures/blocks-tree.json'
 import serviceCausalFixture from '../packages/plugin-sdk/fixtures/service-seam-and-causal.json';
 import registryV3Fixture from '../packages/plugin-sdk/fixtures/registry-v3.json';
 import mcpContractFixture from '../packages/plugin-sdk/fixtures/mcp-contract.json';
+import sdkDtsRaw from '../packages/plugin-sdk/index.d.ts?raw';
+import customDetailDocRaw from '../docs/PLUGIN_CUSTOM_DETAIL.md?raw';
+import pluginDevDocRaw from '../docs/PLUGIN_DEVELOPMENT.md?raw';
+import pluginAgentGuideRaw from '../docs/PLUGIN_AGENT_GUIDE.md?raw';
+import sdkAgentsRaw from '../packages/plugin-sdk/AGENTS.md?raw';
+import sdkReadmeRaw from '../packages/plugin-sdk/README.md?raw';
+import cliReadmeRaw from '../src-tauri/plugin-cli/README.md?raw';
+import skillDocRaw from '../docs/skills/mijia-desktop-plugin-development/SKILL.md?raw';
+import runtimeRefDocRaw from '../docs/skills/mijia-desktop-plugin-development/references/runtime-and-manifest-v3.md?raw';
+import blocksRefDocRaw from '../docs/skills/mijia-desktop-plugin-development/references/blocks-and-capabilities-v3.md?raw';
 import { blocks } from '../packages/plugin-sdk/blocks';
+import { blocks as sdkRootBlocks } from '../packages/plugin-sdk/index.js';
 import type {
   BlockNode,
   CausalContext,
@@ -314,5 +325,74 @@ describe('Plugin API v3 Phase 0 Golden Fixtures', () => {
     expect(registryV3Fixture.apiVersion).toBe(3);
     expect(mcpContractFixture.settings.exposePlugins).toBe(true);
     expect(mcpContractFixture.controlArgs.operation).toBe('setProperty');
+    expect(sdkRootBlocks).toBe(blocks);
+  });
+
+  it('keeps Plugin API v3 documentation 100% aligned with SDK BlockNode & telemetry unions without hallucinated tokens', () => {
+    // Parse every `type: '...'` variant directly from `export type BlockNode = ...;`
+    const blockUnionMatch = sdkDtsRaw.match(/export type BlockNode =([\s\S]*?);\r?\n\r?\n/);
+    expect(blockUnionMatch).not.toBeNull();
+    const blockTypes = [...blockUnionMatch![1].matchAll(/\btype:\s*'([^']+)'/g)].map((m) => m[1]);
+    expect(blockTypes.length).toBe(23);
+    expect(new Set(blockTypes).size).toBe(23);
+
+    // Parse every TelemetryMetricKey (15) and TelemetryHostInfoKey (9) from SDK ground truth.
+    const metricUnion = sdkDtsRaw.match(/export type TelemetryMetricKey =([\s\S]*?);/);
+    const hostInfoUnion = sdkDtsRaw.match(/export type TelemetryHostInfoKey =([\s\S]*?);/);
+    expect(metricUnion).not.toBeNull();
+    expect(hostInfoUnion).not.toBeNull();
+    const telemetryMetrics = [...metricUnion![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const telemetryHostInfos = [...hostInfoUnion![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(telemetryMetrics.length).toBe(15);
+    expect(telemetryHostInfos.length).toBe(9);
+
+    // 100% coverage of all 23 real BlockNode types in both normative docs.
+    for (const blockType of blockTypes) {
+      expect(customDetailDocRaw, `PLUGIN_CUSTOM_DETAIL.md missing block '${blockType}'`).toContain(
+        `\`${blockType}\``
+      );
+      expect(blocksRefDocRaw, `blocks-and-capabilities-v3.md missing block '${blockType}'`).toContain(
+        `\`${blockType}\``
+      );
+    }
+
+    // 100% coverage of all 15 telemetry metric keys + 9 hostInfo keys in blocks-and-capabilities-v3.md.
+    for (const key of [...telemetryMetrics, ...telemetryHostInfos]) {
+      expect(blocksRefDocRaw, `blocks-and-capabilities-v3.md missing telemetry key '${key}'`).toContain(
+        `\`${key}\``
+      );
+    }
+
+    // Zero hallucinated or retired tokens across all Plugin API v3 docs & agent templates.
+    const forbiddenTokens = [
+      'reading-row',
+      'reading-grid',
+      'kv-list',
+      'color-swatch',
+      'button-group',
+      'deviceStatus',
+      'readonly: true',
+      'export default { dispose',
+      'dispose?()',
+      'publishState(deviceId, { connection, properties, active',
+    ];
+    const docsToCheck: Array<[string, string]> = [
+      ['docs/PLUGIN_CUSTOM_DETAIL.md', customDetailDocRaw],
+      ['docs/PLUGIN_DEVELOPMENT.md', pluginDevDocRaw],
+      ['docs/PLUGIN_AGENT_GUIDE.md', pluginAgentGuideRaw],
+      ['packages/plugin-sdk/AGENTS.md', sdkAgentsRaw],
+      ['packages/plugin-sdk/README.md', sdkReadmeRaw],
+      ['src-tauri/plugin-cli/README.md', cliReadmeRaw],
+      ['docs/skills/mijia-desktop-plugin-development/SKILL.md', skillDocRaw],
+      ['docs/skills/mijia-desktop-plugin-development/references/runtime-and-manifest-v3.md', runtimeRefDocRaw],
+      ['docs/skills/mijia-desktop-plugin-development/references/blocks-and-capabilities-v3.md', blocksRefDocRaw],
+    ];
+    for (const [rel, text] of docsToCheck) {
+      for (const token of forbiddenTokens) {
+        expect(text, `${rel} must not contain hallucinated/retired token '${token}'`).not.toContain(
+          token
+        );
+      }
+    }
   });
 });

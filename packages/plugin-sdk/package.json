@@ -3,16 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Zero-dependency Plugin API v3 contracts, JSON Schema, and pure UI block builders for Mijia Desktop.",
+  "description": "Zero-dependency Plugin API v3 contracts, JSON Schema, and pure ESM UI block builders for Mijia Desktop.",
+  "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
     ".": {
-      "types": "./index.d.ts"
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
     },
     "./blocks": {
-      "types": "./blocks.ts",
-      "default": "./blocks.ts"
+      "types": "./blocks.d.ts",
+      "import": "./blocks.js",
+      "default": "./blocks.js"
     },
-    "./schema": "./plugin.schema.json"
+    "./schema": "./plugin.schema.json",
+    "./widget-icons": "./widget-icons.json"
   }
 }
