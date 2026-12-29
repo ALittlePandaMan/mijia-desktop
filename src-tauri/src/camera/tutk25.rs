@@ -43,8 +43,15 @@ pub(super) fn supports_miss18(model: &str, firmware: Option<&str>) -> bool {
     match model {
         "isa.camera.df3" => firmware == Some("5.5.1_1025"),
         "isa.camera.isc5c1" => true,
+        "chuangmi.camera.ipc009" => {
+            super::profiles::firmware_eligibility(model, firmware) == Some(true)
+        }
         _ => false,
     }
+}
+
+pub(super) fn uses_dafang_start(model: &str) -> bool {
+    matches!(model, "isa.camera.df3" | "isa.camera.isc5c1")
 }
 
 const REMOTE_UID_BYTES: usize = 20;
@@ -222,17 +229,16 @@ fn discovery_timeout(network: &CameraNetworkEvidence, sent: bool) -> AppError {
     }
 }
 
-// Hold a short window on the existing worker so interleaved frames do not
-// discard one another. In-order frames leave immediately.
-const REORDER_FRAMES: usize = 12;
+// Hold a short window on the existing worker so interleaved audio/video frames
+// do not discard one another. In-order frames leave immediately.
+const REORDER_FRAMES: usize = 24;
 const REORDER_BYTES: usize = 2 * MAX_FRAME;
 const REORDER_WAIT: Duration = Duration::from_millis(200);
-const MAX_FRAME_DISTANCE: u32 = REORDER_FRAMES as u32;
+const MAX_SEQ_DISTANCE: u16 = 4096;
 
 #[derive(Default)]
 struct Assembly {
     pending: VecDeque<Fragments>,
-    completed: Option<u32>,
     next_sequence: Option<u16>,
     bytes: usize,
     fragments: usize,
@@ -242,8 +248,8 @@ struct Assembly {
 }
 
 struct Fragments {
-    frame: u32,
     origin: u16,
+    is_video: bool,
     count: usize,
     bytes: usize,
     parts: BTreeMap<usize, Vec<u8>>,
@@ -251,11 +257,15 @@ struct Fragments {
     reordered: bool,
 }
 
-fn frame_before(left: u32, right: u32) -> bool {
-    (left.wrapping_sub(right) as i32) < 0
+fn seq_before(left: u16, right: u16) -> bool {
+    (left.wrapping_sub(right) as i16) < 0
 }
 
 impl Assembly {
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn add(&mut self, command: &[u8]) -> Option<(u16, Vec<u8>)> {
         let now = Instant::now();
         self.insert(command, now);
@@ -263,41 +273,75 @@ impl Assembly {
     }
 
     fn insert(&mut self, command: &[u8], now: Instant) {
-        let Some((frame, sequence, count, index, data)) = Self::piece(command) else {
+        let Some((is_video, sequence, count, index, data)) = Self::piece(command) else {
             self.discarded += 1;
             return;
         };
-        if data.len() > MAX_FRAME || self.completed.is_some_and(|done| !frame_before(done, frame)) {
+        let origin = sequence.wrapping_sub(index as u16);
+        if data.len() > MAX_FRAME
+            || self.next_sequence.is_some_and(|next| {
+                seq_before(origin, next) || origin.wrapping_sub(next) > 16384
+            })
+        {
             self.discarded += 1;
             return;
         }
-        let origin = sequence.wrapping_sub(index as u16);
-        let position = self.pending.iter().position(|part| !frame_before(part.frame, frame))
+        let position = self
+            .pending
+            .iter()
+            .position(|part| !seq_before(part.origin, origin))
             .unwrap_or(self.pending.len());
-        // The serial number ordering is meaningful over half its range. A
+        // The 16-bit sequence ordering is meaningful over half its range. A
         // wildly displaced packet cannot be allowed to push out current frames.
         if self.pending.front().is_some_and(|first| {
-            position == 0 && frame_before(frame, first.frame)
-                && first.frame.wrapping_sub(frame) > MAX_FRAME_DISTANCE
+            position == 0
+                && seq_before(origin, first.origin)
+                && first.origin.wrapping_sub(origin) > MAX_SEQ_DISTANCE
         }) {
             self.discarded += 1;
             return;
         }
-        let current = self.pending.get(position).filter(|part| part.frame == frame);
-        if current.is_some_and(|part| part.count != count || part.origin != origin
-            || part.parts.contains_key(&index) || part.bytes + data.len() > MAX_FRAME)
-        {
+        let current = self.pending.get(position).filter(|part| part.origin == origin);
+        if current.is_some_and(|part| {
+            part.count != count
+                || part.parts.contains_key(&index)
+                || part.bytes + data.len() > MAX_FRAME
+        }) {
             self.discarded += 1;
             return;
         }
         let new = current.is_none();
         if new {
+            let new_end = origin.wrapping_add(count as u16);
+            let overlaps_prev = position > 0 && {
+                let prev = &self.pending[position - 1];
+                let prev_end = prev.origin.wrapping_add(prev.count as u16);
+                seq_before(origin, prev_end)
+            };
+            let overlaps_next = position < self.pending.len() && {
+                let next = &self.pending[position];
+                seq_before(next.origin, new_end)
+            };
+            if overlaps_prev || overlaps_next {
+                self.discarded += 1;
+                return;
+            }
             let reordered = position < self.pending.len() || index != 0;
-            self.pending.insert(position, Fragments {
-                frame, origin, count, bytes: 0, parts: BTreeMap::new(), arrived: now, reordered,
-            });
+            self.pending.insert(
+                position,
+                Fragments {
+                    origin,
+                    is_video,
+                    count,
+                    bytes: 0,
+                    parts: BTreeMap::new(),
+                    arrived: now,
+                    reordered,
+                },
+            );
         }
         let part = &mut self.pending[position];
+        part.is_video |= is_video;
         part.reordered |= index != part.parts.len() || position != 0;
         part.bytes += data.len();
         self.bytes += data.len();
@@ -307,7 +351,6 @@ impl Assembly {
 
     fn take_first(&mut self) -> Option<Fragments> {
         let frame = self.pending.pop_front()?;
-        self.completed = Some(frame.frame);
         self.bytes -= frame.bytes;
         self.fragments -= frame.parts.len();
         Some(frame)
@@ -318,11 +361,14 @@ impl Assembly {
             let first = self.pending.front()?;
             let complete = first.parts.len() == first.count;
             let gap = self.next_sequence.is_some_and(|next| next != first.origin);
-            let oldest = self.pending.iter().map(|frame| frame.arrived).min().unwrap_or(now);
+            let oldest = self
+                .pending
+                .iter()
+                .map(|frame| frame.arrived)
+                .min()
+                .unwrap_or(now);
             let expired = now.saturating_duration_since(oldest) >= REORDER_WAIT;
-            let frame_span = self.pending.back().map_or(0, |latest| latest.frame.wrapping_sub(first.frame));
             let full = self.pending.len() > REORDER_FRAMES
-                || frame_span > MAX_FRAME_DISTANCE
                 || self.bytes > REORDER_BYTES
                 || self.fragments > 2 * MAX_FRAGMENTS;
             if complete && (!gap || expired || full) && first.bytes >= FRAME_HEADER + 8 {
@@ -343,13 +389,17 @@ impl Assembly {
                 return None;
             }
             let lost = self.take_first()?;
+            self.next_sequence = Some(lost.origin.wrapping_add(lost.count as u16));
             self.discarded += lost.parts.len() as u64;
-            self.discontinuity = true;
+            if lost.is_video {
+                self.discontinuity = true;
+            }
         }
     }
 
-    fn piece(command: &[u8]) -> Option<(u32, u16, usize, usize, &[u8])> {
-        if !matches!(*command.first()?, 0x03 | 0x05 | 0x07) {
+    fn piece(command: &[u8]) -> Option<(bool, u16, usize, usize, &[u8])> {
+        let kind = *command.first()?;
+        if !matches!(kind, 0x03 | 0x05 | 0x07) {
             return None;
         }
         let flags = *command.get(1)?;
@@ -369,13 +419,12 @@ impl Assembly {
         if index >= count || final_piece != (index + 1 == count) {
             return None;
         }
-        let frame = u32::from_le_bytes(header[16..20].try_into().ok()?);
         let payload = body.get(20..)?;
         if payload.is_empty() {
             return None;
         }
         Some((
-            frame,
+            kind != 0x03,
             LE16(&header[2..4]),
             count,
             index,
@@ -392,10 +441,10 @@ struct LegacyAssembly {
 
 struct LegacyFrame {
     sequence: u16,
-    next: u16,
     total: usize,
     payload_size: usize,
-    buffer: Vec<u8>,
+    bytes: usize,
+    parts: BTreeMap<u16, Vec<u8>>,
 }
 
 impl LegacyAssembly {
@@ -428,42 +477,55 @@ impl LegacyAssembly {
         let index = LE16(&body[12..14]);
         let payload_size = u32::from_le_bytes(body[8..12].try_into().unwrap()) as usize;
         let total = payload_size.checked_add(info_size).ok_or(())?;
-        if !(FRAME_HEADER + 8..=MAX_FRAME).contains(&total) || data.is_empty() {
-            return Err(());
-        }
-        if index == 0 {
-            if self.pending.take().is_some() {
-                self.discarded += 1;
-            }
-            self.pending = Some(LegacyFrame {
-                sequence,
-                next: 0,
-                total,
-                payload_size,
-                buffer: Vec::new(),
-            });
-        }
-        let Some(frame) = &mut self.pending else {
-            return Err(());
-        };
-        if frame.sequence != sequence
-            || frame.next != index
-            || frame.total != total
-            || frame.payload_size != payload_size
+        if !(FRAME_HEADER + 8..=MAX_FRAME).contains(&total)
+            || data.is_empty()
             || usize::from(index) >= MAX_FRAGMENTS
-            || frame.buffer.len() + data.len() > total
         {
             return Err(());
         }
-        frame.buffer.extend_from_slice(data);
-        if frame.buffer.len() < total {
-            frame.next += 1;
+        if self.pending.as_ref().is_some_and(|frame| frame.sequence != sequence) {
+            self.pending = None;
+            self.discarded += 1;
+        }
+        let frame = self.pending.get_or_insert_with(|| LegacyFrame {
+            sequence,
+            total,
+            payload_size,
+            bytes: 0,
+            parts: BTreeMap::new(),
+        });
+        if frame.total != total || frame.payload_size != payload_size {
+            return Err(());
+        }
+        if frame.parts.contains_key(&index) {
+            // Duplicate UDP retransmit: ignore without discarding the frame.
+            return Ok(None);
+        }
+        if frame.bytes + data.len() > total {
+            return Err(());
+        }
+        frame.bytes += data.len();
+        frame.parts.insert(index, data.to_vec());
+        if frame.bytes < total {
             return Ok(None);
         }
         let frame = self.pending.take().ok_or(())?;
+        if !frame
+            .parts
+            .keys()
+            .enumerate()
+            .all(|(expected, &actual)| usize::from(actual) == expected)
+        {
+            self.discarded += 1;
+            return Ok(None);
+        }
+        let mut assembled = Vec::with_capacity(total);
+        for part in frame.parts.into_values() {
+            assembled.extend_from_slice(&part);
+        }
         let mut normalized = Vec::with_capacity(total);
-        normalized.extend_from_slice(&frame.buffer[payload_size..]);
-        normalized.extend_from_slice(&frame.buffer[..payload_size]);
+        normalized.extend_from_slice(&assembled[payload_size..]);
+        normalized.extend_from_slice(&assembled[..payload_size]);
         Ok(Some(normalized))
     }
 }
@@ -526,6 +588,7 @@ pub(super) struct Connection {
     network: CameraNetworkEvidence,
     #[cfg(windows)]
     health_interface: Option<super::lan::Interface>,
+    last_ack: Instant,
     legacy: LegacyAssembly,
     assembly: Assembly,
 }
@@ -570,6 +633,12 @@ impl Connection {
 
         #[cfg(windows)]
         let unique = routes.as_ref().and_then(super::lan::Routes::unique);
+        #[cfg(windows)]
+        let primary_iface = unique.or_else(|| {
+            routes
+                .as_ref()
+                .and_then(|routes| routes.probe_interfaces.first().copied())
+        });
 
         let result = (|| {
             if stop.load(Ordering::Acquire) {
@@ -578,14 +647,25 @@ impl Connection {
             validate_discovery_route(&network)?;
             #[cfg(windows)]
             let probes = {
-                let Some(routes) = routes.as_ref().filter(|routes| !routes.best.is_empty()) else {
+                let Some(routes) = routes
+                    .as_ref()
+                    .filter(|routes| !routes.probe_interfaces.is_empty())
+                else {
                     network.path = CameraNetworkPath::NoOnLink;
                     return Err(connection_error("videoTransportUnavailable"));
                 };
-                let probes: Vec<_> = routes.best.iter().filter_map(|&interface| {
-                    let socket = UdpSocket::bind((interface.source, 0)).ok()?;
-                    Some(DiscoveryProbe { socket, interface: Some(interface) })
-                }).collect();
+                let probes: Vec<_> = routes
+                    .probe_interfaces
+                    .iter()
+                    .filter_map(|&interface| {
+                        let socket = UdpSocket::bind((interface.source, 0)).ok()?;
+                        let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(256 * 1024);
+                        Some(DiscoveryProbe {
+                            socket,
+                            interface: Some(interface),
+                        })
+                    })
+                    .collect();
                 if probes.is_empty() {
                     network.path = CameraNetworkPath::NoOnLink;
                     return Err(connection_error("videoTransportUnavailable"));
@@ -593,18 +673,46 @@ impl Connection {
                 probes
             };
             #[cfg(not(windows))]
-            let probes = vec![DiscoveryProbe {
-                socket: UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-                    .map_err(|_| connection_error("videoNetwork"))?,
-            }];
-            Self::discover_on(probes, (host, 32761).into(), uid, dialect, stop, &mut network, |socket, data| {
-                #[cfg(windows)]
-                if let Some(interface) = unique {
-                    return interface.send_discovery(socket, 32761, data);
-                }
-                let _ = (socket, data);
-                Ok(())
-            })
+            let probes = {
+                let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+                    .map_err(|_| connection_error("videoNetwork"))?;
+                let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(256 * 1024);
+                vec![DiscoveryProbe { socket }]
+            };
+            Self::discover_on(
+                probes,
+                (host, 32761).into(),
+                uid,
+                dialect,
+                stop,
+                &mut network,
+                |probes, data| {
+                    let mut sent_ok = false;
+                    #[cfg(windows)]
+                    for probe in probes {
+                        if let Some(interface) = probe.interface {
+                            sent_ok |= interface
+                                .send_discovery(&probe.socket, 32761, data)
+                                .is_ok();
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    for probe in probes {
+                        if probe.socket.set_broadcast(true).is_ok() {
+                            sent_ok |= probe
+                                .socket
+                                .send_to(data, (Ipv4Addr::BROADCAST, 32761))
+                                .is_ok();
+                            let _ = probe.socket.set_broadcast(false);
+                        }
+                    }
+                    if sent_ok {
+                        Ok(())
+                    } else {
+                        Err(io::Error::new(io::ErrorKind::Other, "broadcast failed"))
+                    }
+                },
+            )
         })();
 
         match result {
@@ -612,16 +720,27 @@ impl Connection {
                 connection.network = network;
                 #[cfg(windows)]
                 {
-                    connection.health_interface = unique;
+                    connection.health_interface = primary_iface;
                 }
                 Ok(connection)
             }
-            Err(error) => {
+            Err(mut error) => {
                 #[cfg(windows)]
-                if error.kind != "staleContext" && host.is_private()
-                    && network.same_subnet != Some(false) && !stop.load(Ordering::Acquire)
+                if error.kind != "staleContext"
+                    && host.is_private()
+                    && network.same_subnet != Some(false)
+                    && !stop.load(Ordering::Acquire)
                 {
-                    network.health = super::network_health::probe(host, unique, stop);
+                    network.health = super::network_health::probe(host, primary_iface, stop);
+                    if error.kind == "videoConnectTimeout"
+                        && network.target_replies == 0
+                        && network.health.arp_reachable == Some(true)
+                        && network.health.firewall_enabled == Some(true)
+                        && network.health.inbound_default_blocked == Some(true)
+                        && network.health.inbound_allow_rule == Some(false)
+                    {
+                        error.message = "局域网摄像机连接超时，Windows 防火墙可能拦截了摄像机回包，请在防火墙中允许「米家Desktop」的局域网访问后重试。".into();
+                    }
                 }
                 Err(super::connect::tutk_failure(error, network))
             }
@@ -678,10 +797,21 @@ impl Connection {
             #[cfg(windows)]
             interface: None,
         }];
-        match Self::discover_on(probes, target, uid, Dialect::Miss { allow_18: dafang }, stop, &mut network, |socket, packet| {
-            broadcast(socket, packet);
-            Ok(())
-        }) {
+        let mut once = Some(broadcast);
+        match Self::discover_on(
+            probes,
+            target,
+            uid,
+            Dialect::Miss { allow_18: dafang },
+            stop,
+            &mut network,
+            |probes, packet| {
+                if let Some(send) = once.take() {
+                    send(&probes[0].socket, packet);
+                }
+                Ok(())
+            },
+        ) {
             Ok(mut connection) => {
                 connection.network = network;
                 Ok(connection)
@@ -697,13 +827,13 @@ impl Connection {
         dialect: Dialect<'_>,
         stop: &AtomicBool,
         network: &mut CameraNetworkEvidence,
-        broadcast: impl FnOnce(&UdpSocket, &[u8]) -> io::Result<()>,
+        mut broadcast: impl FnMut(&[DiscoveryProbe], &[u8]) -> io::Result<()>,
     ) -> Result<Self> {
         network.phase = CameraTransportPhase::Discovery;
         if !valid_uid(uid) {
             return Err(connection_error("videoTransportUnavailable"));
         }
-        let timeout = Duration::from_millis(100 / probes.len() as u64);
+        let timeout = Duration::from_millis((100 / probes.len() as u64).max(20));
         for probe in &probes {
             probe.socket.set_read_timeout(Some(timeout)).map_err(|_| connection_error("videoNetwork"))?;
             probe.socket.set_write_timeout(Some(timeout)).map_err(|_| connection_error("videoNetwork"))?;
@@ -726,7 +856,8 @@ impl Connection {
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut sent = None::<Instant>;
-        let mut broadcast = Some(broadcast);
+        let mut broadcast_attempts = 0u8;
+        let mut last_broadcast = None::<Instant>;
         let discover_packet = discovery(1);
         let mut raw = [0; 1501];
         let mut sent_any = false;
@@ -737,12 +868,18 @@ impl Connection {
             if Instant::now() >= deadline {
                 return Err(discovery_timeout(network, sent_any));
             }
-            if sent.is_none_or(|when| when.elapsed() >= Duration::from_secs(1)) {
+            if sent.is_none_or(|when| when.elapsed() >= Duration::from_millis(400)) {
+                let is_retry = sent.is_some();
                 for probe in &probes {
                     sent_any |= probe.send(target, &discover_packet).is_ok();
                 }
-                if let Some(send) = broadcast.take_if(|_| sent.is_some()) {
-                    sent_any |= send(&probes[0].socket, &discover_packet).is_ok();
+                if is_retry
+                    && broadcast_attempts < 2
+                    && last_broadcast.is_none_or(|when| when.elapsed() >= Duration::from_millis(1400))
+                {
+                    sent_any |= broadcast(&probes, &discover_packet).is_ok();
+                    broadcast_attempts += 1;
+                    last_broadcast = Some(Instant::now());
                 }
                 sent = Some(Instant::now());
             }
@@ -816,6 +953,7 @@ impl Connection {
         session[..2].copy_from_slice(&sid[..2]);
         session[4] = 0x0c;
         session[8..].copy_from_slice(&sid);
+        let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(1024 * 1024);
         let mut connection = Self {
             socket,
             relay,
@@ -844,6 +982,7 @@ impl Connection {
             network: CameraNetworkEvidence::tutk(),
             #[cfg(windows)]
             health_interface: None,
+            last_ack: Instant::now(),
             legacy: LegacyAssembly::default(),
             assembly: Assembly::default(),
         };
@@ -984,6 +1123,7 @@ impl Connection {
         counters[18..20].copy_from_slice(&self.counter_seq.to_le_bytes());
         self.counter_seq = self.counter_seq.wrapping_add(1);
         counters[20..22].copy_from_slice(&(clock_ms() as u16).to_le_bytes());
+        self.last_ack = Instant::now();
         self.send(0, &counters)
     }
 
@@ -1051,7 +1191,14 @@ impl Connection {
             (0, [3 | 5 | 7, _]) => {
                 match self.assembly.add(command) {
                     Some(frame) => self.accept_frame(frame),
-                    None => Ok(None),
+                    None => {
+                        if self.assembly.has_pending()
+                            && self.last_ack.elapsed() >= Duration::from_millis(80)
+                        {
+                            self.acknowledge()?;
+                        }
+                        Ok(None)
+                    }
                 }
             }
             (0, [0, 0x70]) if command.len() >= 32 => {
@@ -1500,6 +1647,122 @@ mod tests {
         assert!(assembly.pending.is_empty());
     }
 
+    #[test]
+    fn interleaved_video_and_audio_with_independent_frame_counters_reassemble_losslessly() {
+        // Reproduces chuangmi.camera.v2 (TUTK/25): video (0x05/0x07) and audio (0x03)
+        // maintain independent per-media frame indices in header[16..20] while sharing
+        // one monotonic channel-0 fragment sequence number in header[2..4].
+        let mut assembly = Assembly::default();
+        let now = Instant::now();
+        let mut seq = u16::MAX - 5;
+        let mut video_frame = 0u32;
+        let mut audio_frame = 0u32;
+        let mut emitted = 0usize;
+
+        let make_piece = |kind: u8, frame: u32, s: u16, count: u16, index: u16, last: bool, payload: &[u8]| {
+            let mut p = fragment(frame, s, count, index, last, payload);
+            p[0] = kind;
+            p
+        };
+
+        // Include a 40-fragment HD keyframe (> 32 fragments, exercising index 32 non-final
+        // vs wire_index 0x20 final) plus interleaved lower-numbered audio frames.
+        for cycle in 0..10u32 {
+            let count = if cycle == 0 { 40usize } else { 3usize };
+            video_frame += 1;
+            let mut chunks = Vec::new();
+            for i in 0..count {
+                let last = i + 1 == count;
+                let wire_idx = if last { 0x20 } else { i as u16 };
+                chunks.push(make_piece(
+                    if cycle == 0 { 0x05 } else { 0x07 },
+                    video_frame,
+                    seq,
+                    count as u16,
+                    wire_idx,
+                    last,
+                    &[0x10 + (cycle as u8); 40],
+                ));
+                seq = seq.wrapping_add(1);
+            }
+            for chunk in &chunks {
+                assembly.insert(chunk, now);
+                while assembly.ready(now).is_some() {
+                    emitted += 1;
+                }
+            }
+            // Send 1 audio frame every 2 video frames so audio_frame lags far behind video_frame.
+            if cycle % 2 == 1 {
+                audio_frame += 1;
+                assert!(audio_frame < video_frame);
+                let audio = make_piece(0x03, audio_frame, seq, 1, 0x20, true, &[0xaa; 44]);
+                seq = seq.wrapping_add(1);
+                assembly.insert(&audio, now);
+                while assembly.ready(now).is_some() {
+                    emitted += 1;
+                }
+            }
+        }
+        assert_eq!(emitted, 15);
+        assert_eq!(assembly.discarded, 0);
+        assert_eq!(assembly.reordered, 0);
+        assert!(!assembly.discontinuity);
+        assert!(assembly.pending.is_empty());
+
+        // Dropping a single incomplete audio (0x03) frame must NOT force a video discontinuity.
+        let lost_audio = make_piece(0x03, audio_frame + 1, seq, 2, 0, false, &[0xaa; 20]);
+        seq = seq.wrapping_add(2);
+        let next_video = make_piece(0x07, video_frame + 1, seq, 1, 0x20, true, &[0x77; 44]);
+        assembly.insert(&lost_audio, now);
+        assembly.insert(&next_video, now);
+        assert!(assembly.ready(now).is_none());
+        let (ack, payload) = assembly.ready(now + REORDER_WAIT).unwrap();
+        assert_eq!(ack, seq);
+        assert_eq!(payload, vec![0x77; 44]);
+        assert!(!assembly.discontinuity);
+        assert_eq!(assembly.discarded, 1);
+    }
+
+    #[test]
+    fn legacy_tutk18_assembly_reorders_and_deduplicates_fragments() {
+        let mut legacy = LegacyAssembly::default();
+        let (encrypted, header, _) = fixture_frame(7, 4, &[0x55; 260]);
+        let payload_size = (encrypted.len() - header.len()) as u32;
+        let parts: Vec<Vec<u8>> = encrypted
+            .chunks(100)
+            .enumerate()
+            .map(|(index, part)| {
+                let mut body = vec![0; 24];
+                body[0] = 1;
+                body[1] = 3;
+                body[4..6].copy_from_slice(&7u16.to_le_bytes());
+                body[8..12].copy_from_slice(&payload_size.to_le_bytes());
+                body[12..14].copy_from_slice(&(index as u16).to_le_bytes());
+                body[14..16].copy_from_slice(&(header.len() as u16).to_le_bytes());
+                body.extend_from_slice(part);
+                body
+            })
+            .collect();
+        assert!(parts.len() >= 3);
+        // Deliver out of order with a duplicate fragment.
+        assert!(legacy.frame(&parts[2]).is_none());
+        assert!(legacy.frame(&parts[2]).is_none());
+        assert!(legacy.frame(&parts[0]).is_none());
+        let remaining = &parts[1..parts.len()];
+        let mut result = None;
+        for (i, part) in remaining.iter().enumerate() {
+            if i == 1 {
+                continue;
+            }
+            if let Some(frame) = legacy.frame(part) {
+                result = Some(frame);
+            }
+        }
+        let frame = result.expect("reordered legacy TUTK/18 frame must assemble");
+        assert_eq!(&frame[..32], &header);
+        assert_eq!(legacy.discarded, 0);
+    }
+
     pub(super) fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut packet = vec![0; HEADER];
         packet[..4].copy_from_slice(&[4, 2, 25, 10]);
@@ -1635,6 +1898,7 @@ mod tests {
         for (model, fw, version) in [
             ("mijia.camera.v3", "4.1.8_0094", 25),
             ("chuangmi.camera.ipc019", "4.3.9_0448", 25),
+            ("chuangmi.camera.ipc009", "4.0.9_0409", 18),
             ("isa.camera.df3", "5.5.1_1025", 18),
             ("isa.camera.isc5c1", "5.6.0", 18),
         ] {
@@ -1706,7 +1970,7 @@ mod tests {
                 reply.extend_from_slice(br#"{"result":"success"}"#);
                 send(&packet(8, &reply));
                 let (ack, _) = receive(&peer);
-                if version == 18 {
+                if version == 18 && uses_dafang_start(model) {
                     assert_eq!(ack[28..30], [0, 0x71]);
                     for (index, expected) in [
                         (0, dafang_command(0xff07d5, &[1])),
@@ -1722,6 +1986,17 @@ mod tests {
                         ack[4..6].copy_from_slice(&body[4..6]);
                         send(&packet(8, &ack));
                     }
+                } else if version == 18 {
+                    assert_eq!(ack[28..30], [0, 0x71]);
+                    let (command, _) = receive(&peer);
+                    let plain =
+                        crate::camera::crypt(&command[64..], &key, &command[56..64]).unwrap();
+                    assert_eq!(&plain[..4], &0x102u32.to_be_bytes());
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&plain[4..]).unwrap()
+                            ["enableaudio"],
+                        1
+                    );
                 } else {
                     assert_eq!(ack[28], 9);
                     let (command, _) = receive(&peer);
@@ -1750,7 +2025,7 @@ mod tests {
             let start = Instant::now();
             authenticate(&mut session, &config, &stop, Duration::from_secs(15)).unwrap();
             session
-                .start_video(&json!({"videoquality":1,"enableaudio":1}), 1, &key, &stop)
+                .start_video(model, &json!({"videoquality":1,"enableaudio":1}), 1, &key, &stop)
                 .unwrap();
             task.join().unwrap();
             let evidence = session.diagnostics(start, 0);

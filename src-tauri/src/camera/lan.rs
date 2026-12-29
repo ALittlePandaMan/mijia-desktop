@@ -55,9 +55,10 @@ impl Interface {
         packet: &[u8],
     ) -> io::Result<()> {
         socket.set_broadcast(true)?;
-        let result = self.send_on_link(socket, self.broadcast(), port, packet);
+        let directed = self.send_on_link(socket, self.broadcast(), port, packet);
+        let limited = self.send_on_link(socket, Ipv4Addr::BROADCAST, port, packet);
         let reset = socket.set_broadcast(false);
-        result.and(reset)
+        directed.or(limited).and(reset)
     }
 
     pub(super) fn send_on_link(
@@ -108,7 +109,19 @@ impl Interface {
             )
         };
         if result != 0 {
-            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+            // Some third-party NDIS/VPN filters fail WSASendMsg+IP_PKTINFO even when
+            // the socket is already bound to `self.source`. Fall back to plain send_to.
+            let wsa_error = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+            return socket
+                .send_to(packet, (destination, port))
+                .map_err(|_| wsa_error)
+                .and_then(|n| {
+                    if n == packet.len() {
+                        Ok(())
+                    } else {
+                        Err(io::ErrorKind::WriteZero.into())
+                    }
+                });
         }
         if sent as usize != packet.len() {
             return Err(io::ErrorKind::WriteZero.into());
@@ -172,6 +185,7 @@ pub(super) struct Routes {
     pub same_subnet: bool,
     pub candidates_count: u8,
     pub best: Vec<Interface>,
+    pub probe_interfaces: Vec<Interface>,
     pub ambiguous: bool,
 }
 
@@ -189,9 +203,22 @@ impl Routes {
         candidates.retain(|entry| seen.insert(entry.index));
         let candidates_count = candidates.len().min(u8::MAX as usize) as u8;
         let rank = candidates.first().map(|entry| entry.rank());
-        let mut tied = candidates.into_iter().take_while(|entry| Some(entry.rank()) == rank);
-        let best: Vec<_> = tied.by_ref().take(2).collect();
-        Self { same_subnet, candidates_count, ambiguous: best.len() > 1, best }
+        let best: Vec<_> = candidates
+            .iter()
+            .copied()
+            .take_while(|entry| Some(entry.rank()) == rank)
+            .take(2)
+            .collect();
+        // Probe all distinct on-link adapters (up to 4) so a lower-metric virtual
+        // NIC on the same subnet cannot shadow the real Wi-Fi/Ethernet interface.
+        let probe_interfaces: Vec<_> = candidates.into_iter().take(4).collect();
+        Self {
+            same_subnet,
+            candidates_count,
+            ambiguous: best.len() > 1,
+            best,
+            probe_interfaces,
+        }
     }
 }
 
@@ -308,6 +335,7 @@ mod tests {
         let rank = |routes: &[Interface]| Routes::from_candidates(true, routes.iter().copied()
             .filter(|entry| entry.reaches(target)).collect());
         assert_eq!(rank(&[vpn, ethernet, wifi]).best, [wifi]);
+        assert_eq!(rank(&[vpn, ethernet, wifi]).probe_interfaces, [wifi, ethernet]);
         assert_eq!(rank(&[vpn, ethernet, wifi]).unique(), Some(wifi));
         assert!(Routes::from_candidates(false, vec![]).unique().is_none());
         assert!(Routes::from_candidates(true, vec![]).unique().is_none());

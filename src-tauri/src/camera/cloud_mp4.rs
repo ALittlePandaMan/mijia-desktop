@@ -188,7 +188,10 @@ fn track_info(trak: Atom<'_>) -> Result<(u32, Track)> {
         return bad();
     }
     for entry in entries {
-        if !matches!(&entry.kind, b"hvc1" | b"hev1" | b"avc1" | b"avc3" | b"mp4a") {
+        if !matches!(
+            &entry.kind,
+            b"hvc1" | b"hev1" | b"avc1" | b"avc3" | b"mp4a" | b"Opus" | b"alaw" | b"ulaw"
+        ) {
             return bad();
         }
         let index = entry.payload.get(6..8).ok_or_else(AppError::protocol)?;
@@ -196,25 +199,20 @@ fn track_info(trak: Atom<'_>) -> Result<(u32, Track)> {
         if index == 0 || index > ref_count {
             return bad();
         }
-        let (header, config) = if &entry.kind == b"mp4a" {
-            (28usize, b"esds")
-        } else if matches!(&entry.kind, b"hvc1" | b"hev1") {
-            (78, b"hvcC")
-        } else {
-            (78, b"avcC")
+        let (header, config): (usize, Option<(&[u8; 4], usize)>) = match &entry.kind {
+            b"mp4a" => (28, Some((b"esds", 8))),
+            b"Opus" => (28, Some((b"dOps", 11))),
+            b"alaw" | b"ulaw" => (28, None),
+            b"hvc1" | b"hev1" => (78, Some((b"hvcC", 23))),
+            _ => (78, Some((b"avcC", 7))),
         };
-        let codec = atoms(
-            entry.payload.get(header..).ok_or_else(AppError::protocol)?,
-            entry.start + entry.header + header,
-        )?;
-        let config = *unique(&codec, config)?;
-        let minimum = match &config.kind {
-            b"hvcC" => 23,
-            b"avcC" => 7,
-            _ => 8,
-        };
-        if config.payload.len() < minimum {
-            return bad();
+        let tail = entry.payload.get(header..).ok_or_else(AppError::protocol)?;
+        if let Some((config_kind, minimum)) = config {
+            let codec = atoms(tail, entry.start + entry.header + header)?;
+            let config = *unique(&codec, config_kind)?;
+            if config.payload.len() < minimum {
+                return bad();
+            }
         }
     }
     Ok((
@@ -525,7 +523,7 @@ fn run(atom: Atom<'_>, header: &Header, base: u64, previous_end: Option<u64>) ->
             } else {
                 header.size
             };
-            if d == 0 || s == 0 {
+            if s == 0 {
                 return bad();
             }
             duration = duration
@@ -588,20 +586,29 @@ fn rewrite(
     let mut seen = BTreeMap::new();
     for traf in contents.iter().filter(|atom| &atom.kind == b"traf") {
         let children = children(*traf)?;
-        if children
-            .iter()
-            .any(|atom| !matches!(&atom.kind, b"tfhd" | b"tfdt" | b"trun"))
-        {
+        // Reject encrypted/opaque sample boxes (e.g. senc/saiz/saio/uuid),
+        // while tolerating standard non-encrypted hint boxes (sdtp/sbgp/sgpd/free/skip).
+        if children.iter().any(|atom| {
+            !matches!(
+                &atom.kind,
+                b"tfhd" | b"tfdt" | b"trun" | b"sdtp" | b"sbgp" | b"sgpd" | b"free" | b"skip"
+            )
+        }) {
             return bad();
         }
         let tfhd = *unique(&children, b"tfhd")?;
-        let tfdt = *unique(&children, b"tfdt")?;
+        let mut tfdts = children.iter().filter(|atom| &atom.kind == b"tfdt");
+        if let Some(tfdt) = tfdts.next() {
+            if tfdts.next().is_some() {
+                return bad();
+            }
+            let (version, flags) = full(*tfdt)?;
+            if flags != 0 || !matches!((version, tfdt.payload.len()), (0, 8) | (1, 12)) {
+                return bad();
+            }
+        }
         let header = fragment_header(tfhd, tracks)?;
         if seen.insert(header.track, ()).is_some() {
-            return bad();
-        }
-        let (version, flags) = full(tfdt)?;
-        if flags != 0 || !matches!((version, tfdt.payload.len()), (0, 8) | (1, 12)) {
             return bad();
         }
         let base = header.base.unwrap_or(if header.default_moof {
@@ -776,7 +783,9 @@ pub fn join_to(segments: Vec<Vec<u8>>, mut write: impl FnMut(&[u8]) -> Result<()
         while at < top.len() {
             let atom = top[at];
             match &atom.kind {
-                b"ftyp" | b"moov" | b"free" | b"skip" | b"styp" | b"sidx" | b"mfra" => at += 1,
+                b"ftyp" | b"moov" | b"free" | b"skip" | b"styp" | b"sidx" | b"mfra" | b"prft" => {
+                    at += 1
+                }
                 b"moof" => {
                     if atom.start <= moov.start {
                         return bad();
@@ -1157,5 +1166,63 @@ mod tests {
             .unwrap();
         encryption[tfdt..tfdt + 4].copy_from_slice(b"senc");
         assert!(join(vec![encryption]).is_err());
+    }
+    #[test]
+    fn supports_opus_and_pcm_audio_tracks_and_harmless_traf_hints() {
+        for (audio_codec, cfg) in [
+            (*b"Opus", Some((*b"dOps", vec![0u8; 11]))),
+            (*b"alaw", None),
+            (*b"ulaw", None),
+        ] {
+            let mut traks = Vec::new();
+            for (id, codec, scale) in [(1u32, *b"hvc1", 90_000u32), (2, audio_codec, 16_000)] {
+                let mut header = vec![0; 84];
+                header[12..16].copy_from_slice(&id.to_be_bytes());
+                let tkhd = atom(b"tkhd", &header);
+                let mut media = vec![0; 24];
+                media[12..16].copy_from_slice(&scale.to_be_bytes());
+                let mdhd = atom(b"mdhd", &media);
+                let dref = atom(b"dref", &cat(&[words(&[0, 1]), atom(b"url ", &words(&[1]))]));
+                let dinf = atom(b"dinf", &dref);
+                let mut sample = vec![0; if id == 1 { 78 } else { 28 }];
+                sample[7] = 1;
+                if id == 1 {
+                    let mut config = vec![0; 23];
+                    config[0] = 1;
+                    sample.extend_from_slice(&atom(b"hvcC", &config));
+                } else if let Some((kind, bytes)) = &cfg {
+                    sample.extend_from_slice(&atom(kind, bytes));
+                }
+                let stsd = atom(b"stsd", &cat(&[words(&[0, 1]), atom(&codec, &sample)]));
+                let minf = atom(b"minf", &cat(&[dinf, atom(b"stbl", &stsd)]));
+                traks.push(atom(b"trak", &cat(&[tkhd, atom(b"mdia", &cat(&[mdhd, minf]))])));
+            }
+            let mvex = atom(
+                b"mvex",
+                &cat(&[
+                    atom(b"trex", &words(&[0, 1, 1, 0, 0, 0])),
+                    atom(b"trex", &words(&[0, 2, 1, 320, 2, 0])),
+                ]),
+            );
+            traks.push(mvex);
+            let initial = cat(&[atom(b"ftyp", b"isom\0\0\0\0iso6"), atom(b"moov", &cat(&traks))]);
+            let tfhd1 = atom(b"tfhd", &words(&[0x020000, 1]));
+            let trun1 = atom(b"trun", &words(&[0x301, 2, 0, 10, 2, 0, 3]));
+            let sdtp = atom(b"sdtp", &[0, 0, 0, 0, 0, 0]);
+            let tfhd2 = atom(b"tfhd", &words(&[0, 2]));
+            let trun2 = atom(b"trun", &words(&[0, 3]));
+            let body = cat(&[
+                atom(b"mfhd", &words(&[0, 1])),
+                atom(b"traf", &cat(&[tfhd1, trun1, sdtp])),
+                atom(b"traf", &cat(&[tfhd2, trun2])),
+            ]);
+            let mut moof = atom(b"moof", &body);
+            let offset = (moof.len() + 8) as u32;
+            let trun_pos = moof.windows(4).position(|b| b == b"trun").unwrap();
+            moof[trun_pos + 12..trun_pos + 16].copy_from_slice(&offset.to_be_bytes());
+            let seg = cat(&[initial, moof, atom(b"mdat", &(1..=11u8).collect::<Vec<_>>())]);
+            let joined = join(vec![seg]).unwrap();
+            assert!(!joined.is_empty());
+        }
     }
 }

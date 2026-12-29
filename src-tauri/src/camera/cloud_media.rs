@@ -98,7 +98,13 @@ impl Playback {
                 let bytes = self.manifest.part(&self.cloud, device, index, key).await?;
                 let remux = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    super::cloud_mp4::join(vec![bytes])
+                    super::cloud_mp4::join(vec![bytes]).map_err(|_| {
+                        AppError::new(
+                            "cloudVideoContainer",
+                            "此云录像的封装格式暂时无法解析，请重试。",
+                            true,
+                        )
+                    })
                 });
                 remux.await.map_err(|_| AppError::protocol())?
             } => result,
@@ -112,7 +118,8 @@ pub(crate) fn asset_url(
     text: &str,
     key: bool,
 ) -> Result<url::Url> {
-    let url = url::Url::parse(text).map_err(|_| AppError::protocol())?;
+    let url_err = || AppError::new("cloudVideoUrl", "云端录像地址校验未通过，请稍后重试。", true);
+    let url = url::Url::parse(text).map_err(|_| url_err())?;
     let host = if service == "mijia" {
         "app.processor.smartcamera.api.mijia.tech".to_owned()
     } else if region == "cn" {
@@ -139,7 +146,7 @@ pub(crate) fn asset_url(
             .as_deref()
             != Some(device.control_did())
     {
-        return Err(AppError::protocol());
+        return Err(url_err());
     }
     Ok(url)
 }
@@ -149,42 +156,98 @@ pub(crate) struct Manifest {
     segments: Vec<String>,
     durations: Vec<f64>,
 }
-fn manifest(bytes: &[u8]) -> Result<Manifest> {
-    let text = std::str::from_utf8(bytes).map_err(|_| AppError::protocol())?;
-    if !text.starts_with("#EXTM3U") || !text.lines().any(|l| l.trim() == "#EXT-X-ENDLIST") {
-        return Err(AppError::protocol());
-    }
-    let mut key = None;
+fn parse_hls_key(rest: &str) -> Option<(String, [u8; 16])> {
+    let mut method_ok = false;
+    let mut uri = None;
     let mut iv = None;
+    let mut cursor = rest.trim();
+    while !cursor.is_empty() {
+        let eq = cursor.find('=')?;
+        let name = cursor[..eq].trim();
+        cursor = &cursor[eq + 1..];
+        let (value, next) = if let Some(after_quote) = cursor.strip_prefix('"') {
+            let end = after_quote.find('"')?;
+            let val = &after_quote[..end];
+            let rem = after_quote[end + 1..].trim_start();
+            (val, rem.strip_prefix(',').unwrap_or(rem).trim_start())
+        } else if let Some(comma) = cursor.find(',') {
+            (cursor[..comma].trim(), cursor[comma + 1..].trim_start())
+        } else {
+            (cursor.trim(), "")
+        };
+        match name {
+            "METHOD" => method_ok = value == "AES-128",
+            "URI" => {
+                if !value.is_empty() {
+                    uri = Some(value.to_owned());
+                }
+            }
+            "IV" => {
+                let hex = value
+                    .strip_prefix("0x")
+                    .or_else(|| value.strip_prefix("0X"))
+                    .filter(|v| v.len() == 32)?;
+                let mut bytes = [0u8; 16];
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+                }
+                iv = Some(bytes);
+            }
+            _ => {}
+        }
+        cursor = next;
+    }
+    if !method_ok {
+        return None;
+    }
+    Some((uri?, iv?))
+}
+
+fn manifest(bytes: &[u8]) -> Result<Manifest> {
+    let manifest_err = || AppError::new("cloudVideoManifest", "云端录像清单格式无法识别，请稍后重试。", true);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| manifest_err())?
+        .trim_start_matches('\u{feff}')
+        .trim_start();
+    if text.starts_with('{') {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+            crate::cloud_backoff::check_code(&json)?;
+        }
+        return Err(AppError::new(
+            "cloudVideoUnavailable",
+            "云录像暂时无法获取播放地址，请稍后重试。",
+            true,
+        ));
+    }
+    if !text.starts_with("#EXTM3U") || !text.lines().any(|l| l.trim() == "#EXT-X-ENDLIST") {
+        return Err(manifest_err());
+    }
+    let mut key: Option<String> = None;
+    let mut iv: Option<[u8; 16]> = None;
     let mut segments = Vec::new();
     let mut duration = 0.;
     let mut durations = Vec::new();
     for line in text.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
-            if key.is_some() || !rest.starts_with("METHOD=AES-128,") {
-                return Err(AppError::protocol());
+            let (parsed_key, parsed_iv) = parse_hls_key(rest).ok_or_else(manifest_err)?;
+            if let (Some(existing_key), Some(existing_iv)) = (&key, &iv) {
+                if existing_key != &parsed_key || existing_iv != &parsed_iv {
+                    return Err(manifest_err());
+                }
+            } else {
+                key = Some(parsed_key);
+                iv = Some(parsed_iv);
             }
-            let key_start = rest.find("URI=\"").ok_or_else(AppError::protocol)? + 5;
-            let end = rest[key_start..].find('"').ok_or_else(AppError::protocol)? + key_start;
-            key = Some(rest[key_start..end].to_owned());
-            let hex = rest
-                .split(',')
-                .find_map(|v| v.strip_prefix("IV=0x"))
-                .filter(|v| v.len() == 32)
-                .ok_or_else(AppError::protocol)?;
-            let mut value = [0; 16];
-            for (i, b) in value.iter_mut().enumerate() {
-                *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
-                    .map_err(|_| AppError::protocol())?;
-            }
-            iv = Some(value);
         } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
             let value = rest
-                .trim_end_matches(',')
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
                 .parse::<f64>()
-                .map_err(|_| AppError::protocol())?;
+                .map_err(|_| manifest_err())?;
             if !value.is_finite() || value <= 0. {
-                return Err(AppError::protocol());
+                return Err(manifest_err());
             }
             duration += value;
             durations.push(value);
@@ -199,11 +262,11 @@ fn manifest(bytes: &[u8]) -> Result<Manifest> {
         || duration <= 0.
         || duration > 600.
     {
-        return Err(AppError::protocol());
+        return Err(manifest_err());
     }
     Ok(Manifest {
-        key: key.ok_or_else(AppError::protocol)?,
-        iv: iv.ok_or_else(AppError::protocol)?,
+        key: key.ok_or_else(manifest_err)?,
+        iv: iv.ok_or_else(manifest_err)?,
         segments,
         durations,
     })
@@ -331,6 +394,31 @@ mod tests {
             .unwrap()
             .replace("#EXTINF:3.0", "#EXTINF:601");
         assert!(manifest(huge.as_bytes()).is_err());
+    }
+    #[test]
+    fn manifest_supports_reordered_key_attributes_repeated_identical_keys_and_extinf_titles() {
+        let playlist = concat!(
+            "\u{feff}#EXTM3U\n",
+            "#EXT-X-KEY:URI=\"https://example.invalid/key?a=1,2\",IV=0X00112233445566778899aabbccddeeff,METHOD=AES-128\n",
+            "#EXTINF:3.5,segment-1\n",
+            "https://example.invalid/seg1\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.invalid/key?a=1,2\",IV=0x00112233445566778899AABBCCDDEEFF\n",
+            "#EXTINF:2.5,\n",
+            "https://example.invalid/seg2\n",
+            "#EXT-X-ENDLIST\n"
+        );
+        let parsed = manifest(playlist.as_bytes()).unwrap();
+        assert_eq!(parsed.key, "https://example.invalid/key?a=1,2");
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.durations, vec![3.5, 2.5]);
+        assert_eq!(manifest(br#"{"code":-1,"message":"not found"}"#).err().unwrap().kind, "cloudVideoUnavailable");
+        // Rotating to a different key mid-playlist remains rejected.
+        let rotated = playlist.replace("seg2", "seg2").replacen(
+            "https://example.invalid/key?a=1,2",
+            "https://example.invalid/other",
+            1,
+        );
+        assert!(manifest(rotated.as_bytes()).is_err());
     }
     #[test]
     fn media_urls_cannot_escape_device_or_processor() {

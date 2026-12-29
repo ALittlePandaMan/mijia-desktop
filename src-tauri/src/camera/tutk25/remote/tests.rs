@@ -623,7 +623,7 @@ async fn live_fixture(relayed: bool) {
         &device.model, device.firmware_version.as_deref(), "sd",
     ).unwrap();
     session
-        .start_video(&json!({"videoquality":sd,"enableaudio":1}), sd, &key, &stop)
+        .start_video(&device.model, &json!({"videoquality":sd,"enableaudio":1}), sd, &key, &stop)
         .unwrap();
     let mut frame = None;
     while frame.is_none() && start.elapsed() < Duration::from_secs(4) {

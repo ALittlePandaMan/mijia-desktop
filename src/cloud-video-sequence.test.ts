@@ -120,4 +120,26 @@ describe('cloud video decoder configuration boundaries',()=>{
   expect(source.read).toHaveBeenCalledTimes(2);
   s.dispose();
  });
+ it('falls back to software decode when native HEVC playback silently drops video (videoWidth === 0)',async()=>{
+  vi.useFakeTimers();
+  const v=Object.assign(new Video(),{videoWidth:0,videoHeight:0});
+  const node=v as unknown as HTMLVideoElement,s=new CloudVideoSequence(node),soft=mockedSoftware(),source=clip(5);
+  try{
+   const loading=s.load(source,true);
+   await vi.advanceTimersByTimeAsync(700);
+   expect(open).toHaveBeenCalledOnce();
+   expect(source.read).toHaveBeenCalledOnce();
+   soft.frame();
+   await loading;
+   expect(mediaView(node)).toMatchObject({readyState:2,paused:false});
+  }finally{s.dispose();vi.useRealTimers();}
+ });
+ it('keeps native playback when video dimensions are present',async()=>{
+  const v=Object.assign(new Video(),{videoWidth:1920,videoHeight:1080});
+  const node=v as unknown as HTMLVideoElement,s=new CloudVideoSequence(node),source=clip(5);
+  await s.load(source,true);
+  expect(open).not.toHaveBeenCalled();
+  expect(v.paused).toBe(false);
+  s.dispose();
+ });
 });

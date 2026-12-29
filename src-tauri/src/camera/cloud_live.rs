@@ -572,8 +572,13 @@ async fn read_media(
         };
         // This is a bounded GET on the same receipt, never a second start.
         // A denial, redirect, rate limit or malformed response is terminal.
-        if opening && attempts < 3 && failure.temporary() && progress.elapsed() < Duration::from_secs(8) {
-            sleep(Duration::from_millis(800 * u64::from(attempts))).await;
+        if opening && attempts < 6 && failure.temporary() && progress.elapsed() < Duration::from_secs(13) {
+            let backoff_ms = match attempts {
+                1 => 800,
+                2 => 1200,
+                _ => 1500,
+            };
+            sleep(Duration::from_millis(backoff_ms)).await;
             continue;
         }
         let mut error = match failure {

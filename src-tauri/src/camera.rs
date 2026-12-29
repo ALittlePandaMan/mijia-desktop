@@ -1586,7 +1586,7 @@ impl Sessions {
                     let mut start_body = profiles::quality_body(lenses, config.quality);
                     // A muted viewer does not receive audio events until it explicitly listens.
                     start_body["enableaudio"] = json!(1);
-                    connection.start_video(&start_body, config.quality, key, &worker_stop)?;
+                    connection.start_video(&config.model, &start_body, config.quality, key, &worker_stop)?;
                 }
                 let mut controls = media_control::Control::for_session(
                     requests, config.model.clone(), config.firmware.clone(), capabilities,

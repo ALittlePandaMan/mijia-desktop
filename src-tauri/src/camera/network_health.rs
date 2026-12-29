@@ -171,14 +171,22 @@ fn read_firewall(deadline: Instant) -> Option<CameraNetworkHealth> {
                 .ok()
                 .map(|action| action == NET_FW_ACTION_BLOCK)
         }));
-        let firewall_block_rule = match firewall_enabled {
-            Some(true) => block_rule(&policy, active, deadline),
-            Some(false) => Some(false),
-            None => None,
+        let inbound_default_blocked = unanimous(active_profiles().map(|profile| {
+            policy
+                .get_DefaultInboundAction(profile)
+                .ok()
+                .map(|action| action == NET_FW_ACTION_BLOCK)
+        }));
+        let (firewall_block_rule, inbound_allow_rule) = match firewall_enabled {
+            Some(true) => inspect_rules(&policy, active, deadline),
+            Some(false) => (Some(false), None),
+            None => (None, None),
         };
         Some(CameraNetworkHealth {
             firewall_enabled,
             outbound_default_blocked,
+            inbound_default_blocked,
+            inbound_allow_rule,
             firewall_block_rule,
             arp_reachable: None,
         })
@@ -193,79 +201,142 @@ impl Drop for RuleValue {
     }
 }
 
-fn block_rule(policy: &INetFwPolicy2, active: i32, deadline: Instant) -> Option<bool> {
-    let exe = std::env::current_exe().ok()?;
-    let exe = exe.to_str()?.trim_start_matches(r"\?");
+fn inspect_rules(
+    policy: &INetFwPolicy2,
+    active: i32,
+    deadline: Instant,
+) -> (Option<bool>, Option<bool>) {
+    let Some(exe) = std::env::current_exe().ok() else {
+        return (None, None);
+    };
+    let Some(exe) = exe.to_str().map(|s| s.trim_start_matches(r"\?")) else {
+        return (None, None);
+    };
     unsafe {
-        let rules = policy
+        let Ok(rules) = policy
             .Rules()
-            .ok()?
-            ._NewEnum()
-            .ok()?
-            .cast::<IEnumVARIANT>()
-            .ok()?;
-        let mut scoped = false;
+            .and_then(|r| r._NewEnum())
+            .and_then(|e| e.cast::<IEnumVARIANT>())
+        else {
+            return (None, None);
+        };
+        let mut scoped_block = false;
+        let mut scoped_allow = false;
+        let mut blocked = false;
+        let mut allowed_inbound = false;
         for _ in 0..2048 {
             if Instant::now() >= deadline {
-                return None;
+                return (
+                    blocked.then_some(true),
+                    allowed_inbound.then_some(true),
+                );
             }
             let mut value = RuleValue(VARIANT::default());
             let mut fetched = 0;
-            rules
+            if rules
                 .Next(std::slice::from_mut(&mut value.0), &mut fetched)
                 .ok()
-                .ok()?;
+                .is_err()
+            {
+                return (None, None);
+            }
             if fetched == 0 {
-                return (!scoped).then_some(false);
+                let block_verdict = if blocked {
+                    Some(true)
+                } else {
+                    (!scoped_block).then_some(false)
+                };
+                let allow_verdict = if allowed_inbound {
+                    Some(true)
+                } else {
+                    (!scoped_allow).then_some(false)
+                };
+                return (block_verdict, allow_verdict);
             }
             let entry = &value.0.Anonymous.Anonymous;
             if entry.vt != VT_DISPATCH {
-                return None;
+                return (None, None);
             }
-            let rule = entry
+            let Some(rule) = entry
                 .Anonymous
                 .pdispVal
-                .as_ref()?
-                .cast::<INetFwRule>()
-                .ok()?;
-            if !rule.Enabled().ok()?.as_bool()
-                || rule.Action().ok()? != NET_FW_ACTION_BLOCK
-                || (rule.Profiles().ok()? & active) == 0
-            {
+                .as_ref()
+                .and_then(|d| d.cast::<INetFwRule>().ok())
+            else {
+                return (None, None);
+            };
+            let Ok(enabled) = rule.Enabled() else { continue };
+            let Ok(action) = rule.Action() else { continue };
+            let Ok(rule_profiles) = rule.Profiles() else { continue };
+            if !enabled.as_bool() || (rule_profiles & active) == 0 {
                 continue;
             }
-            let executable = rule.ApplicationName().ok()?.to_string();
+            let is_block = action == NET_FW_ACTION_BLOCK;
+            let is_allow = action == NET_FW_ACTION_ALLOW;
+            if !is_block && !is_allow {
+                continue;
+            }
+            let Ok(executable) = rule.ApplicationName() else { continue };
+            let executable = executable.to_string();
             let executable = executable
                 .trim()
                 .trim_matches('"')
                 .trim_start_matches(r"\?");
             if !executable.eq_ignore_ascii_case(exe) {
-                // Variables may resolve to this executable; do not claim absence.
-                scoped |= executable.contains('%');
+                if executable.contains('%') {
+                    if is_block {
+                        scoped_block = true;
+                    } else {
+                        scoped_allow = true;
+                    }
+                }
                 continue;
             }
-            let protocol = rule.Protocol().ok()?;
+            let Ok(protocol) = rule.Protocol() else { continue };
             if !matches!(protocol, 17 | 256) {
                 continue;
             }
-            let interfaces = RuleValue(rule.Interfaces().ok()?);
+            let Ok(interfaces_raw) = rule.Interfaces() else { continue };
+            let interfaces = RuleValue(interfaces_raw);
             let all_interfaces = matches!(interfaces.0.Anonymous.Anonymous.vt, VT_EMPTY | VT_NULL);
             let any = |value: windows::core::BSTR| value.is_empty() || value.to_string() == "*";
-            if (rule.Profiles().ok()? & active) == active
+            let (Ok(iface_types), Ok(svc), Ok(local_ports), Ok(remote_ports), Ok(local_addrs), Ok(remote_addrs)) = (
+                rule.InterfaceTypes(),
+                rule.ServiceName(),
+                rule.LocalPorts(),
+                rule.RemotePorts(),
+                rule.LocalAddresses(),
+                rule.RemoteAddresses(),
+            ) else {
+                continue;
+            };
+            let covers_all = (rule_profiles & active) == active
                 && all_interfaces
-                && any(rule.InterfaceTypes().ok()?)
-                && rule.ServiceName().ok()?.is_empty()
-                && any(rule.LocalPorts().ok()?)
-                && any(rule.RemotePorts().ok()?)
-                && any(rule.LocalAddresses().ok()?)
-                && any(rule.RemoteAddresses().ok()?)
-            {
-                return Some(true);
+                && any(iface_types)
+                && svc.is_empty()
+                && any(local_ports)
+                && any(remote_ports)
+                && any(local_addrs)
+                && any(remote_addrs);
+            if is_block {
+                if covers_all {
+                    blocked = true;
+                } else {
+                    scoped_block = true;
+                }
+            } else if is_allow {
+                let Ok(direction) = rule.Direction() else { continue };
+                if direction == NET_FW_RULE_DIR_IN {
+                    if covers_all {
+                        allowed_inbound = true;
+                    } else {
+                        scoped_allow = true;
+                    }
+                }
             }
-            scoped = true;
         }
     }
-    None
+    (None, None)
 }
 
 #[cfg(test)]

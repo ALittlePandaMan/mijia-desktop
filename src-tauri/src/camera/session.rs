@@ -24,13 +24,14 @@ impl Connection {
 
     pub fn start_video(
         &mut self,
+        model: &str,
         body: &Value,
         quality: u8,
         key: &[u8; 32],
         stop: &AtomicBool,
     ) -> Result<()> {
         if let Self::Tutk(c) = self {
-            if c.version() == 18 {
+            if c.version() == 18 && tutk25::uses_dafang_start(model) {
                 return c.start_dafang(quality, key, stop);
             }
         }

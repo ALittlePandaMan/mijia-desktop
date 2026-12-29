@@ -363,14 +363,14 @@ async fn only_temporary_first_playlist_reads_can_repeat() {
 async fn temporary_playlist_failure_is_bounded_and_preserves_the_last_stage() {
     use hls::FetchError::*;
     let url = hls::playlist_url(PLAYLIST).unwrap();
-    let source = ScriptedReads::new(vec![Connect, Http(503), Http(404)]);
+    let source = ScriptedReads::new(vec![Connect, Http(503), Http(404), Http(404), Http(404), Http(404)]);
     let mut stats = evidence();
     let failure = read_media(&source, &url, CameraStage::CloudPlaylist, Instant::now(), &mut stats)
         .await.unwrap_err();
     assert_eq!(failure.camera_diagnostic.unwrap().business_code, Some(404));
-    assert_eq!(source.calls.load(Ordering::Relaxed), 3);
+    assert_eq!(source.calls.load(Ordering::Relaxed), 6);
     let read = stats.cloud_read.unwrap();
-    assert_eq!((read.attempts, read.http_status, read.phase), (3, Some(404), "http"));
+    assert_eq!((read.attempts, read.http_status, read.phase), (6, Some(404), "http"));
     assert_eq!(stats.network_packets, 0);
 }
 

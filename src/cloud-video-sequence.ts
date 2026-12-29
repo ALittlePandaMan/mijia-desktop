@@ -150,6 +150,10 @@ export class CloudVideoSequence{
      signal.throwIfAborted();this.video.muted=state.muted;this.video.playbackRate=state.rate;this.video.currentTime=state.offset;
     }
     if(this.wantsPlay)await this.wait('playing',signal,()=>this.video.play());
+    if(this.hasMissingVideoTrack()){
+     await this.waitForVideoDimensions(signal);
+     if(this.hasMissingVideoTrack())throw new MediaFailure('unsupported');
+    }
     if(!this.wantsPlay&&!this.video.paused)this.video.pause();
    }catch(error){
     signal.throwIfAborted();
@@ -166,6 +170,28 @@ export class CloudVideoSequence{
    signal.throwIfAborted();
   }).catch(error=>{if(job.signal.aborted||this.controller!==job)throw cancelled();throw error;}).finally(()=>{if(this.controller===job)this.task=undefined;});
   this.task=task;return task;
+ }
+ private hasMissingVideoTrack():boolean{
+  return this.source?.container!=='webm'
+   &&typeof this.video.videoWidth==='number'&&typeof this.video.videoHeight==='number'
+   &&(this.video.videoWidth<=0||this.video.videoHeight<=0);
+ }
+ private waitForVideoDimensions(signal:AbortSignal):Promise<void>{
+  return new Promise((resolve,reject)=>{
+   signal.throwIfAborted();
+   if(!this.hasMissingVideoTrack()){resolve();return;}
+   const finish=(error?:unknown)=>{
+    clearTimeout(timer);signal.removeEventListener('abort',abort);
+    this.video.removeEventListener('resize',check);this.video.removeEventListener('loadeddata',check);
+    error===undefined?resolve():reject(error);
+   };
+   const check=()=>{if(!this.hasMissingVideoTrack())finish();};
+   const abort=()=>finish(cancelled());
+   const timer=setTimeout(()=>finish(),600);
+   signal.addEventListener('abort',abort,{once:true});
+   this.video.addEventListener('resize',check);
+   this.video.addEventListener('loadeddata',check);
+  });
  }
  private wait(event:string,signal:AbortSignal,start:()=>void|Promise<void>,settleOnStart=true):Promise<void>{
   return new Promise((resolve,reject)=>{

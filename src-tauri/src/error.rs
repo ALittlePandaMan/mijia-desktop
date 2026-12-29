@@ -54,6 +54,10 @@ pub(crate) struct CameraNetworkHealth {
     pub firewall_block_rule: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outbound_default_blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound_default_blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbound_allow_rule: Option<bool>,
 }
 
 /// Only the last unsuccessful TUTK discovery stage. Never include peer
