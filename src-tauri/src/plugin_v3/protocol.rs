@@ -12,6 +12,7 @@ pub const BINARY_FRAME_HEADER_LEN: usize = 8;
 pub const MAX_CONTROL_FRAME_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const MAX_BINARY_STREAM_FRAME_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 pub const MAX_SHM_DESCRIPTOR_BYTES: usize = 4096;
+pub const MAX_SHM_RING_CAPACITY_BYTES: u32 = 16 * 1024 * 1024; // 16 MiB
 pub const MAX_SERVICE_CALL_DEPTH: usize = 4;
 pub const MAX_CAUSAL_HOPS: u8 = 3;
 pub const MAX_CARD_DELTA_HISTORY: usize = 256;
@@ -180,10 +181,8 @@ pub fn encode_frame(frame_type: FrameType, flags: u16, payload: &[u8]) -> Result
     Ok(out)
 }
 
-pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
-    if bytes.len() < BINARY_FRAME_HEADER_LEN {
-        return Err(FrameError::TooShort);
-    }
+/// Validates and parses an 8-byte fixed mixed-binary frame header before allocating the body.
+pub fn decode_frame_header(bytes: &[u8; BINARY_FRAME_HEADER_LEN]) -> Result<FrameHeader, FrameError> {
     if bytes[0] != BINARY_FRAME_MAGIC {
         return Err(FrameError::InvalidMagic(bytes[0]));
     }
@@ -195,6 +194,22 @@ pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
     if len > max {
         return Err(FrameError::PayloadTooLarge { actual: len, max });
     }
+    Ok(FrameHeader {
+        frame_type,
+        flags,
+        payload_len,
+    })
+}
+
+pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
+    if bytes.len() < BINARY_FRAME_HEADER_LEN {
+        return Err(FrameError::TooShort);
+    }
+    let hdr_bytes: &[u8; BINARY_FRAME_HEADER_LEN] = bytes[..BINARY_FRAME_HEADER_LEN]
+        .try_into()
+        .map_err(|_| FrameError::TooShort)?;
+    let header = decode_frame_header(hdr_bytes)?;
+    let len = header.payload_len as usize;
     let body = &bytes[BINARY_FRAME_HEADER_LEN..];
     if body.len() != len {
         return Err(FrameError::TruncatedPayload {
@@ -202,14 +217,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8]), FrameError> {
             actual: body.len(),
         });
     }
-    Ok((
-        FrameHeader {
-            frame_type,
-            flags,
-            payload_len,
-        },
-        body,
-    ))
+    Ok((header, body))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,6 +256,36 @@ pub struct ShmRingDescriptor {
     pub mapping_name: String,
     pub capacity_bytes: u32,
     pub slot_bytes: u32,
+}
+
+impl ShmRingDescriptor {
+    /// Enforces strict local namespace isolation (`Local\MijiaPluginShm.<pluginId>.<ringId>`)
+    /// and bounded ring sizing (<= 16 MiB, integer slot multiple).
+    pub fn validate(&self, expected_plugin_id: &str) -> Result<(), PluginV3ErrorCode> {
+        if self.plugin_id != expected_plugin_id {
+            return Err(PluginV3ErrorCode::PermissionDenied);
+        }
+        let valid_ring = (1..=32).contains(&self.ring_id.len())
+            && self.ring_id.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            });
+        if !valid_ring {
+            return Err(PluginV3ErrorCode::InvalidParams);
+        }
+        let expected_name = format!(r"Local\MijiaPluginShm.{}.{}", self.plugin_id, self.ring_id);
+        if self.mapping_name != expected_name {
+            return Err(PluginV3ErrorCode::PermissionDenied);
+        }
+        if self.capacity_bytes == 0
+            || self.capacity_bytes > MAX_SHM_RING_CAPACITY_BYTES
+            || self.slot_bytes == 0
+            || self.slot_bytes > self.capacity_bytes
+            || self.capacity_bytes % self.slot_bytes != 0
+        {
+            return Err(PluginV3ErrorCode::InvalidParams);
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -1462,6 +1500,51 @@ mod tests {
         assert_eq!(
             check_service_call_stack(&["a".into(), "b".into(), "c".into(), "d".into()], "e"),
             Err(PluginV3ErrorCode::ServiceCycleDetected)
+        );
+    }
+
+    #[test]
+    fn shm_ring_descriptor_enforces_local_plugin_namespace_and_bounds() {
+        let valid = ShmRingDescriptor {
+            plugin_id: "mijia.sidecar-rgb-screen".into(),
+            ring_id: "framebuf".into(),
+            mapping_name: r"Local\MijiaPluginShm.mijia.sidecar-rgb-screen.framebuf".into(),
+            capacity_bytes: 1024 * 1024,
+            slot_bytes: 64 * 1024,
+        };
+        assert!(valid.validate("mijia.sidecar-rgb-screen").is_ok());
+
+        // Cross-plugin impersonation rejected.
+        assert_eq!(
+            valid.validate("other.plugin"),
+            Err(PluginV3ErrorCode::PermissionDenied)
+        );
+        // Global\ escape rejected.
+        let global = ShmRingDescriptor {
+            mapping_name: r"Global\MijiaPluginShm.mijia.sidecar-rgb-screen.framebuf".into(),
+            ..valid.clone()
+        };
+        assert_eq!(
+            global.validate("mijia.sidecar-rgb-screen"),
+            Err(PluginV3ErrorCode::PermissionDenied)
+        );
+        // Oversized capacity (> 16 MiB) and non-divisible slot_bytes rejected.
+        let oversized = ShmRingDescriptor {
+            capacity_bytes: MAX_SHM_RING_CAPACITY_BYTES + 1024,
+            ..valid.clone()
+        };
+        assert_eq!(
+            oversized.validate("mijia.sidecar-rgb-screen"),
+            Err(PluginV3ErrorCode::InvalidParams)
+        );
+        let misaligned = ShmRingDescriptor {
+            capacity_bytes: 1000,
+            slot_bytes: 300,
+            ..valid
+        };
+        assert_eq!(
+            misaligned.validate("mijia.sidecar-rgb-screen"),
+            Err(PluginV3ErrorCode::InvalidParams)
         );
     }
 }
