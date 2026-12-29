@@ -17,11 +17,11 @@
 | miot_ask_assistant | query、complexity、UUID requestId 和可选 home_id |
 | get_assistant_task | 原 UUID 查询、版本等待和明细分页 |
 | cancel_assistant_task | 立即停止本地工作，尽力取消复杂会话 |
-| plugin_list_devices | 只读列出已注册插件设备摘要、在线状态与能力清单（需先开启 MCP 插件暴露开关） |
+| plugin_list_devices | 只读列出已启用插件注册的设备摘要、在线状态与能力清单 |
 | plugin_read_device | 只读获取指定插件设备统一状态真源中的最新已确认属性 |
-| plugin_control_device | 受控插件写属性或调用动作；强制 UUID requestId 防重放，L2/L3 底层硬件写入默认拦截并需 5 分钟 confirmToken |
+| plugin_control_device | 控制已启用插件设备写属性或调用动作；强制 UUID requestId 防重放并按设备 Schema 校验参数 |
 
-十个固定工具始终注册（不会按单个设备动态污染 `tools/list`），搜索不激活权限。已可用工具直接调用，不重复搜索。家庭上下文由 Skill 和 mijia://context/v1/selected-homes 资源提供。初始化、Skill、Schema 和生成参考同源版本化。在「设置 → MCP」中可按需开启「向 MCP 暴露插件设备」（默认关闭）。
+十个固定工具始终注册（不会按单个设备动态污染 `tools/list`），搜索不激活权限。已可用工具直接调用，不重复搜索。家庭上下文由 Skill 和 mijia://context/v1/selected-homes 资源提供。初始化、Skill、Schema 和生成参考同源版本化。开启本机 MCP 服务后，已启用的插件设备默认向 MCP 暴露并支持读写与动作控制。
 
 ## 路由与目录
 

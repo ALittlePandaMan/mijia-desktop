@@ -10,7 +10,7 @@
 
 十个固定工具始终可用（7 个米家工具 + 3 个通用插件工具）。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。
 
-插件设备通过 plugin_list_devices / plugin_read_device / plugin_control_device 统一访问；默认关闭（exposePlugins=false 返回 pluginMcpDisabled），L2/L3 高危硬件写操作默认拦截（hardwareWriteBlockedByMcp）。
+插件设备通过 plugin_list_devices / plugin_read_device / plugin_control_device 统一访问；开启本机 MCP 服务后默认暴露全部已启用插件设备，写操作强制携带 UUID requestId 防重放。
 
 答案足够就停止。只有未完成的任务或必要答案被截断时才查询原任务。
 
@@ -315,7 +315,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 只读列出已注册的插件设备摘要、在线状态与能力清单。
 
-只读列出已注册的插件设备摘要、在线状态与能力清单；需先开启 MCP 插件暴露开关。
+只读列出已启用插件注册的设备摘要、在线状态与能力清单。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -365,7 +365,7 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 只读获取指定插件设备统一状态真源中的最新已确认属性。
 
-直接读取插件统一状态真源中的最新已确认属性；需先开启 MCP 插件暴露开关。
+直接读取插件统一状态真源中的最新已确认属性。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -404,9 +404,9 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
 
 ## `plugin_control_device`
 
-执行受控插件设备写属性或调用动作；必须携带 UUID requestId 防重放，L2/L3 高危硬件控制默认拦截并需二次确认。
+执行已启用插件设备的写属性或调用动作；必须携带 UUID requestId 防重放。
 
-通过固定工具控制已授权插件设备；必须携带 UUID requestId 写入防重放日志，L2/L3 底层硬件写入默认拦截并需单插件高危开关与 5 分钟 confirmToken。
+通过固定工具控制已启用插件设备；必须携带 UUID requestId 写入防重放日志并按设备 Schema 校验参数。
 
 示例（占位设备与请求 ID 不可原样执行）：
 
@@ -427,16 +427,6 @@ simple家庭不明省略home_id，委托全部已选家庭；complex需要一个
   "maxLength": 160,
   "minLength": 10,
   "pattern": "^@plugin:[a-z0-9][a-z0-9._-]{1,63}:[a-z0-9][a-z0-9._-]{0,63}$",
-  "type": "string"
-}
-```
-
-- `confirmToken`（可选；条件要求见工具说明）：仅 L2/L3 高危硬件写入必填，由主窗口二次确认签发（5 分钟过期、单次有效）。
-
-```json
-{
-  "maxLength": 128,
-  "minLength": 16,
   "type": "string"
 }
 ```

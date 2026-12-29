@@ -181,13 +181,9 @@ export interface PublishStatePayload {
   - 在现有 7 个米家智能家居固定工具基础上，在**同一 `/mcp` 端点**新增 **3 个通用插件固定工具**（总计 **10 个固定工具**；绝不把单个插件设备动态注册进 `tools/list`，绝不恢复已退役的直控 MIoT 路由）：
     1. `plugin_list_devices({ pluginId?, category?, cursor? })`：只读，返回已注册插件设备的元数据、在线状态与属性/动作摘要；
     2. `plugin_read_device({ cardId, properties? })`：只读，直接读取统一 `DeviceRuntimeState` 中的最新已确认属性；
-    3. `plugin_control_device({ cardId, requestId, operation: 'setProperty' | 'invokeAction', target, value?, confirmToken? })`：写操作，强制携带 UUID `requestId` 写入 [journal.rs](../src-tauri/src/mcp_core/journal.rs) 执行持久化防重放（超时/未知结果绝不自动重放）。
-  - **独立总开关与分级安全策略**：
-    - 在应用设置 `McpSettings` 中新增 **`expose_plugins: bool`（UI 标签：「允许 MCP 访问插件设备」，默认 `false`）**；关闭时 3 个插件工具保持固定可发现，但调用立刻返回明确结构化提示 `pluginMcpDisabled`（「尚未在设置中开启允许 MCP 访问插件设备。」）；
-    - 开启 `expose_plugins` 后按三档风险执行：
-      - **只读（`plugin_list_devices` / `plugin_read_device`）**：默认放行（绝不泄露插件私密存储或硬件底层路径）；
-      - **L1 普通控制（`riskTier == 'L1'`）**：遵循按插件粒度的控制开关（默认关闭，用户勾选允许后放行）；
-      - **L2 / L3 底层硬件写入（`riskTier == 'L2' | 'L3'`）**：**默认硬拦截**（返回 `hardwareWriteBlockedByMcp`），仅当用户在设置中对该插件显式开启「允许 MCP 高危硬件控制」**且**通过主程序弹窗完成一次性桌面二次确认（或签发 5 分钟自动过期的 `confirmToken` 租约）后才放行。
+    3. `plugin_control_device({ cardId, requestId, operation: 'setProperty' | 'invokeAction', target, value? })`：写操作，强制携带 UUID `requestId` 写入 [journal.rs](../src-tauri/src/mcp_core/journal.rs) 执行持久化防重放（超时/未知结果绝不自动重放），并严格校验设备 Schema 与可写属性范围。
+  - **默认暴露策略（实施后修订）**：
+    - 不再在设置页单独增加「向 MCP 暴露插件设备」或按插件勾选的二次开关；只要用户在 **设置 → MCP** 开启本机 MCP 服务，所有已启用的插件设备均默认向 MCP 暴露并允许读写与动作控制（仍保留本机 256-bit Bearer 鉴权、固定 10 工具、UUID `requestId` 写前防重放与参数 Schema 校验）。
   - **文档与规范同步**：Phase 4 同步修订根目录 [AGENTS.md](../AGENTS.md) MCP 条款、[tools.rs](../src-tauri/src/mcp_core/tools.rs)、[guide.rs](../src-tauri/src/mcp_core/guide.rs)、[generate-mcp-guide.mjs](../scripts/generate-mcp-guide.mjs) 及 `docs/MCP*.md`，确保 `npm run mcp:docs:check` 与 `protocol_tests.rs` 全绿。
 
 ### 2.3 开发者与 AI 造插件的可验证闭环
@@ -354,7 +350,7 @@ L2 Broker 所有底层寄存器/总线读写强制接入 PC 硬件生态通用�
 
 ### 5.2 `ctx.mijia` 防账号风控与自动化死循环
 
-1. **隔离家庭上下文与账号作用域**：通过 [state.rs](../src-tauri/src/state.rs) `AppState::fork_home(home_id)` 持有独立家庭上下文（不污染主窗口 `generation`），强绑定 `account_scope()`，登出/切换账号立即吊销全部句柄；所有写入 future 按 `AGENTS.md` **boxed** 进入 `AppState::with_control_intent`（Windows worker stack 安全）。权限默认全关，仅开放用户显式勾选的家庭与场景/设备。
+1. **隔离家庭上下文与账号作用域**：通过 [state.rs](../src-tauri/src/state.rs) `AppState::fork_home(home_id)` 持有独立家庭上下文（不污染主窗口 `generation`），强绑定 `account_scope()`，登出/切换账号立即吊销全部句柄；所有写入 future 按 `AGENTS.md` **boxed** 进入 `AppState::with_control_intent`（Windows worker stack 安全）。安装并启用声明了 `permissions.mijia` 的插件后默认允许访问当前登录账号下的全部家庭与设备/场景（无需额外的手动填家庭 ID 弹窗）。
 2. **共享 `cloud_backoff::Gate` 与配额双限**：复用 [cloud.rs](../src-tauri/src/cloud.rs) `Cloud.backoff`（[cloud_backoff.rs](../src-tauri/src/cloud_backoff.rs)），插件调用一律传 **`manual = false`** —— 遇到 `429 rateLimited` 或 `-127 clientWithdrawn` 立刻快速失败并透传 `retryAfterSeconds`，绝不重试、绝不绕过冷却；叠加单插件限额（**20 次读/分钟、10 次写/分钟**）与全局插件合计算额（**30 次云端写/分钟**）。
 3. **防乒乓死循环（`CausalContext` + `MAX_HOPS = 3`）**：所有 `ctx.mijia` 写/场景触发及跨插件 `ctx.services`/`ctx.events` 携带不可伪造的 `CausalContext { trace_id, origin_plugin_id, hop, visited }`；当 `hop >= 3` 或目标节点已在 `visited` 中，宿主立刻终止并返回 `CAUSAL_LOOP_DETECTED`。
 
@@ -390,8 +386,8 @@ L2 Broker 所有底层寄存器/总线读写强制接入 PC 硬件生态通用�
 #### 全链路 4 道跨平台拦截闸口（写死）
 
 1. **闸口 1 — 插件商店浏览与详情**：
-   - 商店列表默认按当前平台 `target` + `requiredCapabilities` 过滤展示兼容插件，并提供可选切换开关「显示全部平台插件」；
-   - 通过搜索、切换开关或粘贴 GitHub Release 链接打开不兼容插件详情时，**禁用安装按钮**并在按钮旁内联展示精确原因（例如：「仅支持 Windows (x64 / ARM64)」或「当前系统暂不支持该插件必需的能力：蓝牙 BLE」）。
+   - 商店列表严格按当前平台 `target` + `requiredCapabilities` 过滤，仅展示适配当前操作系统的插件（已安装但新版本移除当前平台支持的条目保留不可更新提示）；
+   - 通过粘贴 GitHub 仓库/Release 链接或直链 `.zip` 预览不兼容插件时，**禁用安装按钮**并在按钮旁内联展示精确原因（例如：「仅支持 Windows (x64 / ARM64)」或「当前系统暂不支持该插件必需的能力：蓝牙 BLE」）。
 2. **闸口 2 — 安装 / 本地 ZIP 导入 / 本地 Link 挂载 / 版本更新**：
    - 在任何文件落盘 `plugins-v3/` 或加载运行时之前，统一执行共享函数 `check_platform_compatibility(manifest, current_host)`：
      - 校验 `platforms` 是否命中当前 `(os, arch)`；
@@ -528,7 +524,7 @@ L2 Broker 所有底层寄存器/总线读写强制接入 PC 硬件生态通用�
 | **ADR-03** | 硬核底层硬件载体与信任边界 | **统一语义 + 双运行时**（QuickJS 默认 + L3 Native Sidecar 兜底）；诚实界定 L3 等同当前用户运行本地 `.exe`，靠高危审批 + SHA-256 + 开源可复现审计设防 | 放弃纯 QuickJS 兜底（无法加载厂商 DLL/Matter C++ 栈）；不虚构 L3 网络沙箱安全假象 |
 | **ADR-04** | 高频二进制数据面 | **控制面 JSON-RPC + 数据面分层**（QuickJS 原生 `Uint8Array` / Sidecar `0x02` 二进制帧 + `0x03` SHM） | 放弃全量 JSON Base64（扛不住 60Hz RGB 与水冷副屏帧率） |
 | **ADR-05** | 硬件服务分发、Session 0 与显示归属 | **`hardware.display` 归 L1 主进程用户态**；`.NET 4.7.2` `MijiaDesktopTelemetry` 保持纯只读；纯 Rust `MijiaDesktopHardwareControl` 为 **NSIS 可选组件（默认不勾选）+ 首次启用 L2 插件按需 UAC 注册**，开发态走便携 Broker；Phase 3A 先行 Session 0 显卡驱动 Spike，不兼容时退化为 `WTSQueryUserToken` 零 UAC 交互跳板 | 放弃往 `.NET` 遥测服务塞写命令；放弃默认强装 `LocalSystem` 写服务（避免引发 90% 普通用户的杀软误报） |
-| **ADR-06** | 统一设备真源与 10 工具 MCP 契约 | `ctx.devices.publishState` 单一原子状态真源（卡片绑定属性派生，消除双写漂移）；同一 `/mcp` 端点（保留现有 256-bit Bearer Token 鉴权）采用 **7 + 3 = 10 固定工具** + `mcp.expose_plugins` 独立总开关（默认关）+ L2/L3 硬拦截与二次确认 | 放弃 `ctx.devices`/`ctx.cards` 双写分离；放弃动态单设备 MCP 工具与另开端点 |
+| **ADR-06** | 统一设备真源与 10 工具 MCP 契约 | `ctx.devices.publishState` 单一原子状态真源（卡片绑定属性派生，消除双写漂移）；同一 `/mcp` 端点（保留现有 256-bit Bearer Token 鉴权）采用 **7 + 3 = 10 固定工具**，开启本机 MCP 服务后默认暴露已启用插件设备并支持完整控制（保留 UUID `requestId` 防重放与 Schema 校验） | 放弃 `ctx.devices`/`ctx.cards` 双写分离；放弃动态单设备 MCP 工具与冗余二次开关 |
 | **ADR-07** | 跨插件 Service Seam 防抢注 | 自定义服务强制 `<pluginId>.` 前缀；公共 `standard.*` 全局唯一，后注册者返回 `SERVICE_ALREADY_PROVIDED`，仅用户设置中显式切换才移交 | 放弃先到先得或后注册覆盖（防止恶意或冲突插件静默劫持他人服务） |
 | **ADR-08** | 跨平台安装拦截与 BLE/HID 策略 | `plugin.json` 强制必填 `platforms`，权限拆分为 `permissions`（安装期硬拦截）与 `optionalPermissions`（运行期降级），建立商店/导入/迁移/CLI 四道闸口；跨平台 `hidapi`/BLE 延后至 Phase 4 后独立迭代 | 放弃允许 Windows-only JS 插件在 macOS/Linux 上装成空壳 |
 | **ADR-09** | v2 退役、资源协议与网络防绕过 | Phase 0–2 并行、Phase 2.5 退役 v2；`plugin-asset` 自定义协议 + 位图白名单（禁 `.svg`）+ CSP 放行；QuickJS 三档 `ctx.net` + DNS 复检 + 宿主内部端口黑名单；`ctx.mijia` 复用 `fork_home` + `cloud_backoff::Gate(manual=false)` + `CausalContext(MAX_HOPS=3)` | 放弃 Phase 0 删 v2、放弃 IPC Base64 图床、放弃宽泛 `net: true` |
@@ -558,7 +554,7 @@ L2 Broker 所有底层寄存器/总线读写强制接入 PC 硬件生态通用�
 
 | 序号 | 审计发现的冲突 / 暗礁 | 最终拍板与落位 | 状态 |
 | --- | --- | --- | --- |
-| **#1** | `AGENTS.md` 与 `mcp_core/tools.rs` 固定 7 工具约束 vs MCP 接入插件设备 | 拍板为同一 `/mcp` 端点 **7 + 3 = 10 固定工具** + `mcp.expose_plugins` 独立总开关（默认关闭），不动态注入单设备工具、不恢复旧 MIoT 直控；Phase 4 同步修订 `AGENTS.md`、`generate-mcp-guide.mjs` 与 `docs/MCP*.md`（见 2.2 节、ADR-06） | ✅ 已拍板 |
+| **#1** | `AGENTS.md` 与 `mcp_core/tools.rs` 固定 7 工具约束 vs MCP 接入插件设备 | 拍板为同一 `/mcp` 端点 **7 + 3 = 10 固定工具**，开启本机 MCP 服务后默认暴露已启用插件设备（不动态注入单设备工具、不恢复旧 MIoT 直控、保留 UUID 防重放与 Schema 校验）；同步修订 `AGENTS.md`、`generate-mcp-guide.mjs` 与 `docs/MCP*.md`（见 2.2 节、ADR-06） | ✅ 已拍板 |
 | **#2** | `MijiaDesktopTelemetry` 为 `.NET 4.7.2` 只读单向管道且仅限 `windows-x64` | 保持其纯只读不动；由纯 Rust `mijia-hardware-broker.exe --service`（`MijiaDesktopHardwareControl`）承担安装版零 UAC 硬件控制（双架构支持），设为 NSIS 可选组件（默认不勾选）+ 首次启用 L2 插件按需注册，开发态走便携 Broker；Phase 3A 先做 Session 0 显卡驱动 Spike 并具备 `WTSQueryUserToken` 交互跳板兜底（见 4.1 节、ADR-05） | ✅ 已拍板 |
 | **#3** | `scripts/widget-boundary.mjs` 禁止 `src/widget.ts` 间接导入 `echarts` | 物理拆离轻量卡片层 `src/plugin-card-snapshot.ts` 与主窗口详情积木层 `src/ui/plugin-blocks.ts` + `chart-card.ts`，CI 强制守护（见 6.1 节、6.3 节） | ✅ 已解决 |
 | **#4** | `tauri.conf.json` CSP 拦截 `plugin-asset://`、WebView2 域名映射差异与 `desktop_widgets::guard` 白名单 | Phase 0/1 同步更新 CSP `img-src`、封装跨平台 `pluginAssetUrl`、在 `desktop_widgets::guard()` 放行插件卡片操作命令（见 6.1 节、6.2 节） | ✅ 已解决 |

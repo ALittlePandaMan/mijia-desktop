@@ -1,32 +1,25 @@
 ---
 name: mijia-desktop-plugin-development
-description: Develop and validate 米家 Desktop API v2 plugins with settings, actions, or device controls. Use for HID adapters, standalone ZIP packaging, GitHub releases, and store submissions.
+description: Develop, validate, and publish Mijia Desktop Plugin API v3 plugins (QuickJS-NG ESM or L3 Native Sidecar) with declarative UI blocks, hardware/network/MiJia capabilities, offline CLI verification, and registry-v3 store publishing.
 ---
 
-# 米家 Desktop 插件开发
+# 米家 Desktop 插件开发（Plugin API v3）
 
-先确认用户要开发适配器、验证插件包、发布版本，还是提交商店收录。根据任务读取对应文档。若 Skill 单独复制到了 Codex 的技能目录，直接读取随附的 `references/wasm-abi.md`，并从对应的宿主源码版本打开 `docs/PLUGIN_DEVELOPMENT.md` 和 `docs/PLUGIN_PUBLISHING.md`。独立插件仓库已有 SDK、Schema 或打包器时，先核对其版本与目标宿主匹配。
+先确认用户要开发新插件、适配新型号/控件、迁移旧版 v2 WASM 插件、离线验证打包，还是发布 Release 与提交商店收录，再按需读取对应资料。
 
 | 当前任务 | 只读所需资料 | 交付与核对 |
 | --- | --- | --- |
-| 新建插件、适配新型号或修改控件 | [开发指南](../../PLUGIN_DEVELOPMENT.md) · [WebAssembly 接口](references/wasm-abi.md) | 按型号、硬件版本和连接方式核对匹配规则、报文权限与控件，交付适配器、清单和离线结果。 |
-| 打包、发布或升级 | [发布指南](../../PLUGIN_PUBLISHING.md#1-发布公开-github-release) | 用目标客户端版本运行 `mijia-plugin-check`，再核对 ZIP SHA-256、标签、包内版本及安装结果。 |
-| 收录或排查商店搜索 | [商店收录与搜索](../../PLUGIN_PUBLISHING.md#2-提交商店收录-pr) | 检查 Release 和目录锁定值，准备目录 PR 或核对已合并的线上条目。用展示名称、简介、仓库名或分类验证搜索。 |
+| 新建插件、声明权限或接入通信/硬件 | [开发指南](../../PLUGIN_DEVELOPMENT.md) · [运行时与清单参考](references/runtime-and-manifest-v3.md) | 编写 `plugin.json`（`apiVersion: 3` + 必填 `platforms`）与纯 ESM 入口，确保不引入 `node_modules` / `.cjs` / SVG。 |
+| 设计首页卡片、桌面卡片与详情页积木 | [详情页积木规范](../../PLUGIN_CUSTOM_DETAIL.md) · [积木与能力参考](references/blocks-and-capabilities-v3.md) | 使用 `ctx.devices.register` + `ctx.devices.publishState` 单一状态真源，`renderDetail` 返回声明式 `BlockNode[]`，不阻塞 I/O、不加悬停提示。 |
+| 离线校验、模拟测试与打包 | [开发指南 §3](../../PLUGIN_DEVELOPMENT.md#3-离线校验与零泄漏模拟测试) | 运行 `mijia-plugin-cli check` 与 `mijia-plugin-cli test --fixture`，确保全部子模块语法与 `EffectScope` 零泄漏通过。 |
+| 发布 Release 与商店收录 | [发布与商店收录](../../PLUGIN_PUBLISHING.md) | 上传 `mijia-plugin.zip` 到公开 GitHub Release，核对 SHA-256 与字节大小，按需更新 `registry-v3.json`。 |
 
-## 声明式接入
+## 核心开发规范
 
-- 开发设置或工具插件时，从 `plugins/example-tool` 复制示例。按清单声明字段、默认值、操作和最小权限。在应用中使用第三方 ZIP 完成导入、启用、配置、执行、停用和卸载。 [v2 扩展规范](references/extensions-v2.md)
-- 外设插件从 `plugins/example` 起步，声明通用 HID 权限、独立设备 ID 和控件绑定，再按目标客户端版本运行打包器。模型图片与品牌图标随包分发。按控件 ID 声明布局与依赖，在模拟传输上覆盖立即调节、回读失败与撤销。插件商店按具体版本和 ZIP SHA-256 锁定发布包。
+- **纯 ESM + 单一状态真源**：JS 插件使用 `esbuild` 等工具构建为纯 ESM（允许拆分 ≤ 16 个相对路径 `.mjs` 文件，总计 ≤ 4 MiB），严禁依赖 `node_modules` 或 CommonJS。设备状态通过 `ctx.devices.publishState` 原子发布，让首页卡片、桌面卡片、详情页和内置 MCP 共享同一份已确认读数。
+- **跨平台显式声明**：在 `plugin.json` 必填 `platforms`。强依赖（如 Windows 专用的 `ble` / `hid` / `serial` / `hardware.gpu`）写入 `permissions`，由客户端在安装期硬拦截；可选能力写入 `optionalPermissions`，运行期用 `ctx.capabilities.has(...)` 优雅降级。
+- **真实读数与静默回滚**：绝不把未确认写入直接冒充硬件实时读数；写操作需等待设备回包或收敛查询确认，失败时静默回滚到已确认状态，不在界面输出悬停提示或设备操作 Toast。
+- **MCP 与米家联动**：已启用插件的设备在开启本机 MCP 服务后默认通过固定工具 `plugin_list_devices` / `plugin_read_device` / `plugin_control_device` 暴露；声明 `permissions.mijia` 后 `ctx.mijia` 默认可访问当前登录账号下的家庭与场景（受云端退避、滑窗配额与 3 跳因果环路保护）。
+- **离线验证与边界**：所有自动化测试必须使用离线 Mock 传输，绝不向真实外设或米家账号发送写命令。向用户汇报时明确区分「离线夹具通过」与「实机已验证型号」。只有用户明确授权时才执行 `git push`、发布 Release 或提交外部 PR。
 
-## 适配和验证
-
-- 用厂商资料或脱敏协议证据核对设备名称和 HID 指纹。USB 与 2.4G 分别核对。对共用接收器的型号覆盖不同身份、未知身份和换配对。仅在证据覆盖的型号上公开控件，按设备真实能力提供范围或枚举选项。
-- 发送查询再接收数据的流程使用 `read` 权限。写入需要独立读回确认；不完整、过期或无法关联的回包交给宿主按未知结果处理。保持现有插件、型号和控件 ID 稳定。
-- 测试用模拟传输覆盖身份、报文与结果。把通过的离线场景和实际验证的型号分别列出。实机写入需要用户授权。
-
-## 发布和收录
-
-- Release 放在作者的独立仓库，上传打包后的 `mijia-plugin.zip`。GitHub 链接安装可以独立验证。商店关键词来自独立目录仓库 main 分支的 `registry-v1.json`，维护者合并收录或更新条目后才会反映在目录版本和搜索中。
-- 只有用户明确授权发布、推送或提交 PR 时才执行对应外部操作。报告实际完成的验证及当前阶段，区分本地构建、公开 Release、PR 审核以及目录已合并。
-
-插件的规范、示例和 SDK 随 [米家 Desktop 源码](https://github.com/ALittlePandaMan/mijia-desktop) 维护。Plugin API v3 参考实现见 [飞智 BS2 Pro v3](../../../plugins/flydigi-bs2-pro-v3/plugin.json) 与 [Plugin API v3 架构方案](../../PLUGIN_V3_ARCHITECTURE_PLAN.md)。
+参考实现见仓库内 [飞智（BS2 Pro）](../../../plugins/flydigi-bs2-pro-v3/plugin.json)、[Home Assistant](../../../plugins/home-assistant-v3/plugin.json) 与 [Plugin SDK](../../../packages/plugin-sdk/index.d.ts)。

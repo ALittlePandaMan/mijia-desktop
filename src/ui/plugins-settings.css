@@ -2,8 +2,9 @@
 .settings-page .settings-content:has(.plugin-store-empty:not([hidden])) {min-height:100%}
 .settings-page .settings-section:has(.plugin-store-empty:not([hidden])),
 .plugins-panel:has(.plugin-store-empty:not([hidden])),
+.plugins-panel>.settings-groups:has(.plugin-store-empty:not([hidden])),
 .plugins-panel .plugin-store:has(>.plugin-store-empty:not([hidden])) {flex:1}
-.plugins-panel .plugin-store-empty {display:grid;place-items:center;flex:1}
+.plugins-panel .plugin-store-empty:not([hidden]) {display:grid;place-items:center;flex:1}
 .plugins-panel .plugin-toolbar,
 .plugins-panel .plugin-store-heading {
  display:flex;
@@ -187,9 +188,6 @@
  overflow-wrap:anywhere;
 }
 .plugins-panel .plugin-row-incompatible {opacity:.72}
-.plugins-panel .plugin-mijia-switches {display:grid;gap:10px}
-.plugins-panel .plugin-mijia-switch-row {display:flex;align-items:center;justify-content:space-between;gap:12px}
-.mcp-plugin-hw-actions {display:flex;flex:none;align-items:center;gap:10px}
 .plugins-panel .plugin-dialog,
 dialog.plugin-dialog {
  box-sizing:border-box;
@@ -198,13 +196,31 @@ dialog.plugin-dialog {
  margin:auto;
  padding:0;
  overflow:auto;
- border:1px solid var(--settings-border);
- border-radius:var(--settings-card-radius);
- background:var(--settings-card-bg);
- color:var(--settings-text);
+ border:1px solid var(--settings-border,var(--border-subtle,#e5e9ef));
+ border-radius:var(--settings-card-radius,11px);
+ background:var(--settings-card-bg,var(--surface-card,#fff));
+ color:var(--settings-text,var(--text-primary,#202936));
  font:inherit;
  box-shadow:0 14px 48px #0003;
 }
+.plugins-panel .plugin-logs-dialog,
+dialog.plugin-logs-dialog {width:min(560px,calc(100% - 32px))}
+.plugins-panel .plugin-logs-list,
+dialog.plugin-dialog .plugin-logs-list {
+ display:grid;
+ gap:6px;
+ max-height:min(360px,50vh);
+ overflow:auto;
+ padding:10px 12px;
+ border:1px solid var(--settings-border,var(--border-subtle,#e5e9ef));
+ border-radius:8px;
+ background:var(--settings-subtle,var(--surface-subtle,#f0f3f7));
+ font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:12px;
+ line-height:1.5;
+}
+.plugins-panel .plugin-log-entry,
+dialog.plugin-dialog .plugin-log-entry {overflow-wrap:anywhere}
 .plugins-panel .plugin-dialog::backdrop,
 dialog.plugin-dialog::backdrop {background:rgb(0 0 0 / .34)}
 .plugins-panel .plugin-dialog-header,
@@ -333,15 +349,13 @@ dialog.plugin-dialog .plugin-sha-code {
  display:block;
  padding:6px 8px;
  border-radius:6px;
- background:var(--settings-subtle);
- color:var(--settings-text);
+ background:var(--settings-subtle,var(--surface-subtle,#f0f3f7));
+ color:var(--settings-text,var(--text-primary,#202936));
  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
  font-size:11px;
  line-height:1.45;
  word-break:break-all;
 }
-.mcp-confirm-dialog .mcp-confirm-targets {display:grid;gap:8px}
-.mcp-confirm-dialog .mcp-confirm-result-actions {display:flex;justify-content:flex-end;margin-top:6px}
 @container (max-width:510px) {
  .plugins-panel :is(.plugin-catalog-row,.plugin-installed-row) {
   display:grid;

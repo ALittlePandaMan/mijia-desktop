@@ -4,17 +4,11 @@ export function selectMcpHome(settings:ApplicationSettings['mcp'],scope:string,h
  settings.excludedHomes=settings.excludedHomes.filter(h=>h.scope!==scope||h.homeId!==homeId);
  if(!selected)settings.excludedHomes.push({scope,homeId});
 }
-export function mcpPluginAllowed(list:readonly string[]|undefined,pluginId:string):boolean{return !!list?.includes(pluginId);}
-export function setMcpPluginAllowed(list:readonly string[]|undefined,pluginId:string,allowed:boolean):string[]{
- const next=new Set(list??[]);
- if(allowed)next.add(pluginId);else next.delete(pluginId);
- return [...next].sort();
-}
 export type StartupMonitorTarget=HomeTarget|{scope:string;allHomes:true};
 export interface DesktopOptions{autoCheckUpdates:boolean;monitorSeparateWindow:boolean;monitorSplitLenses?:boolean;silentAutostart?:boolean}
 export interface ApplicationSettings{
  version:1;startupMonitor:boolean;startupHome:StartupMonitorTarget|null;closeToTray:boolean;keepAwake:boolean;
- mcp:{enabled:boolean;localPort:number;excludedHomes:HomeTarget[];exposePlugins?:boolean;pluginL1Allowed?:string[];pluginHwAllowed?:string[]};
+ mcp:{enabled:boolean;localPort:number;excludedHomes:HomeTarget[]};
 }
 export interface ApplicationSettingsView{
  settings:ApplicationSettings;desktopOptions:DesktopOptions;autostart:boolean;scope:string|null;

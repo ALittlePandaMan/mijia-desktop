@@ -4,7 +4,7 @@
  * - Pill segmented tabs (`已安装 N` | `商店 M`) + right-aligned search bar
  * - Compact installed rows with `⚙` settings detail sub-page, `🗑` uninstall, and enable switch
  * - Plugin detail sub-page (`← 返回插件列表`) hosting room placement, View Device, hot-reload,
- *   plugin logs, `ctx.mijia` grants, L3 confirmation, and uninstall
+ *   plugin logs, L3 confirmation, and uninstall
  * - Store tab with `收录目录` heading, `本地上传` / `本地目录`, GitHub Release URL preview,
  *   and Gate 1/3 platform compatibility enforcement
  */
@@ -13,7 +13,6 @@ import { pluginAssetUrl } from '../plugin-card-snapshot';
 import {
   pluginV3,
   type PluginV3HardwareServiceStatus,
-  type PluginV3MijiaGrant,
   type PluginV3SidecarInfo,
   type PluginV3StandardServiceSummary,
   type PluginV3StoreCatalog,
@@ -73,8 +72,6 @@ export interface PluginSettingsApi {
     serviceName: string,
     providerPluginId: string
   ) => Promise<PluginV3StandardServiceSummary[]>;
-  getMijiaGrant?: (pluginId: string) => Promise<PluginV3MijiaGrant>;
-  setMijiaGrant?: (pluginId: string, grant: PluginV3MijiaGrant) => Promise<PluginV3MijiaGrant>;
   storeIndex?: (registryUrl?: string) => Promise<PluginV3StoreCatalog>;
   storePreviewUrl?: (url: string) => Promise<PluginV3StoreUrlPreview>;
   storeInstallUrl?: (downloadUrl: string, expectedSha256?: string) => Promise<PluginV3Summary>;
@@ -329,113 +326,6 @@ export function openSidecarApprovalModal(
   mountModal({ dialog, close, dismissible: () => true, initial: () => input });
 }
 
-function hasMijiaPermissions(item: PluginV3Summary): boolean {
-  const m = item.manifest;
-  if (!m) return false;
-  for (const field of ['permissions', 'optionalPermissions'] as const) {
-    const perm = m[field] as
-      | { mijia?: boolean | { read?: boolean; write?: boolean; scenes?: boolean } }
-      | undefined;
-    if (perm?.mijia === true) return true;
-    if (perm?.mijia && typeof perm.mijia === 'object') {
-      if (perm.mijia.read || perm.mijia.write || perm.mijia.scenes) return true;
-    }
-  }
-  return false;
-}
-
-export function openMijiaGrantModal(
-  pluginId: string,
-  name: string,
-  initial: PluginV3MijiaGrant,
-  onSave: (next: PluginV3MijiaGrant) => void,
-  host: HTMLElement = document.body
-): void {
-  let close = () => {};
-  const dismiss = iconAction('关闭', 'mijia-grant-close', icon('close'), () => close());
-  const cancel = command('取消', 'mijia-grant-cancel', () => close());
-  const draft: PluginV3MijiaGrant = {
-    allowedHomes: [...initial.allowedHomes],
-    allowRead: initial.allowRead,
-    allowWrite: initial.allowWrite,
-    allowScenes: initial.allowScenes,
-  };
-
-  const homesInput = element('input', 'plugin-install-input');
-  homesInput.type = 'text';
-  homesInput.placeholder = '输入授权家庭 ID（多个用逗号分隔，留空表示不授权）';
-  homesInput.value = draft.allowedHomes.join(', ');
-  homesInput.setAttribute('aria-label', '授权的家庭 ID');
-
-  const switchesBox = element(
-    'div',
-    'plugin-mijia-switches',
-    element(
-      'div',
-      'plugin-mijia-switch-row',
-      settingsCopy('允许读取设备状态', '单插件上限 20 次/分钟；云端限流时自动快速失败。'),
-      settingsSwitch('允许读取设备状态', draft.allowRead, (v) => {
-        draft.allowRead = v;
-      })
-    ),
-    element(
-      'div',
-      'plugin-mijia-switch-row',
-      settingsCopy('允许控制米家设备', '单插件上限 10 次/分钟，全局合计 30 次/分钟。'),
-      settingsSwitch('允许控制米家设备', draft.allowWrite, (v) => {
-        draft.allowWrite = v;
-      })
-    ),
-    element(
-      'div',
-      'plugin-mijia-switch-row',
-      settingsCopy('允许触发米家场景', '受 3 跳因果环路防死循环守卫保护。'),
-      settingsSwitch('允许触发米家场景', draft.allowScenes, (v) => {
-        draft.allowScenes = v;
-      })
-    )
-  );
-
-  const confirm = command(
-    '保存授权',
-    'mijia-grant-save',
-    () => {
-      draft.allowedHomes = homesInput.value
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      close();
-      onSave(draft);
-    },
-    false,
-    true
-  );
-
-  const title = element('h2', 'plugin-dialog-title', `米家生态联动授权 · ${name}`);
-  title.id = `plugin-mijia-grant-${pluginId}`;
-  const homesLabel = element(
-    'label',
-    'plugin-install-label',
-    element('span', '', '允许访问的家庭 ID（默认全关）'),
-    homesInput
-  );
-
-  const dialog = element(
-    'dialog',
-    'plugin-dialog',
-    element('header', 'plugin-dialog-header', title, dismiss),
-    element('div', 'plugin-dialog-body', homesLabel, switchesBox),
-    element('footer', 'plugin-dialog-footer', cancel, confirm)
-  );
-  dialog.setAttribute('aria-labelledby', title.id);
-  dialog.dataset.mijiaGrantDialog = pluginId;
-  host.append(dialog);
-  close = () => {
-    dialog.remove();
-  };
-  mountModal({ dialog, close, dismissible: () => true, initial: () => homesInput });
-}
-
 function hasL2HardwarePermissions(item: PluginV3Summary): boolean {
   const m = item.manifest;
   if (!m) return false;
@@ -454,7 +344,11 @@ const directPackageLink = /^https:\/\/[^\s]+$/i;
 
 export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLElement {
   const api = options.api ?? pluginV3;
-  const openLogs = options.openLogs ?? openPluginLogsModal;
+  const customOpenLogs = options.openLogs;
+  const openLogs = (pluginId: string, name: string) => {
+    if (customOpenLogs) customOpenLogs(pluginId, name);
+    else openPluginLogsModal(pluginId, name, page);
+  };
   const deviceRooms = options.deviceRooms;
   const onChanged = options.onChanged;
 
@@ -953,7 +847,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
       : plugins.length
         ? '没有匹配的插件'
         : '暂无已收录插件';
-    storeEmptyEl.classList.toggle('plugin-store-empty', !storeLoading && !plugins.length);
+    storeEmptyEl.classList.add('plugin-store-empty');
   }
 
   function renderStandardServices(): void {
@@ -1236,54 +1130,6 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     }
 
     const permissionRows: HTMLElement[] = [];
-    if (!incompatible && hasMijiaPermissions(item) && api.getMijiaGrant && api.setMijiaGrant) {
-      permissionRows.push(
-        detailRow(
-          '米家生态联动',
-          '按家庭与读写范围细粒度授权该插件访问米家设备与场景',
-          command(
-            '米家授权',
-            `${item.id}-mijia-grant`,
-            () => {
-              if (busy) return;
-              void api
-                .getMijiaGrant!(item.id)
-                .then((current) => {
-                  openMijiaGrantModal(
-                    item.id,
-                    name,
-                    current,
-                    (nextGrant) => {
-                      setBusy(true);
-                      setError();
-                      void api
-                        .setMijiaGrant!(item.id, nextGrant)
-                        .then(() => {
-                          showToast(document.body, `已更新 ${name} 的米家联动授权`, true);
-                        })
-                        .catch((err) => {
-                          const msg = formatPluginActionError(err, '保存米家联动授权失败');
-                          setError(msg);
-                          showToast(document.body, msg, false);
-                        })
-                        .finally(() => {
-                          setBusy(false);
-                        });
-                    },
-                    page
-                  );
-                })
-                .catch((err) => {
-                  const msg = formatPluginActionError(err, '读取米家联动授权失败');
-                  setError(msg);
-                  showToast(document.body, msg, false);
-                });
-            },
-            busy
-          )
-        )
-      );
-    }
     if (unapprovedSidecar && !incompatible && api.approveSidecar) {
       permissionRows.push(
         detailRow(
@@ -1306,7 +1152,9 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     }
 
     const sourceDetail =
-      item.source.kind === 'linked' ? `本地目录 · ${item.source.path}` : '已安装包';
+      item.source.kind === 'linked'
+        ? `本地目录 · ${item.source.path.replace(/^\\\\\?\\/, '')}`
+        : '已安装包';
     const reloadBtn = command(
       '热重载',
       `${item.id}-reload`,

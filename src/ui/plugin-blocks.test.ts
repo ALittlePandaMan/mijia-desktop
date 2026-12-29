@@ -17,7 +17,6 @@ import {
   pluginsSettings,
   type PluginSettingsApi,
 } from './plugins-settings';
-import { openMcpConfirmTokenModal } from './application-settings';
 import type { PluginV3Summary } from '../plugin-v3';
 
 class MiniNode extends EventTarget {
@@ -1339,7 +1338,7 @@ describe('PluginBlockTreeController', () => {
     );
   });
 
-  it('Store Gate 1 filters platforms, disables incompatible/update-blocked installs with inline reason, previews Release URL, and saves ctx.mijia grants', async () => {
+  it('Store Gate 1 filters platforms, disables incompatible/update-blocked installs with inline reason, previews Release URL, and keeps detail settings free of manual mijia grant modals', async () => {
     const installed: PluginV3Summary[] = [
       {
         id: 'homeassistant.bridge',
@@ -1355,7 +1354,6 @@ describe('PluginBlockTreeController', () => {
         status: { state: 'running' },
       },
     ];
-    const setMijiaGrant = vi.fn(async (_id, grant) => grant);
     const api: PluginSettingsApi = {
       list: vi.fn(async () => installed),
       pickAndImportZip: vi.fn(async () => null),
@@ -1364,13 +1362,6 @@ describe('PluginBlockTreeController', () => {
       reload: vi.fn(async () => 2),
       setEnabled: vi.fn(async () => {}),
       uninstall: vi.fn(async () => {}),
-      getMijiaGrant: vi.fn(async () => ({
-        allowedHomes: [],
-        allowRead: false,
-        allowWrite: false,
-        allowScenes: false,
-      })),
-      setMijiaGrant,
       storeIndex: vi.fn(async () => ({
         hostPlatform: 'macos-arm64',
         hostVersion: '0.1.10',
@@ -1471,91 +1462,11 @@ describe('PluginBlockTreeController', () => {
       '蓝牙 BLE'
     );
 
-    // Switch back to Installed tab, open plugin detail sub-page, and save ctx.mijia grant via modal.
+    // Switch back to Installed tab and verify detail sub-page does NOT require manual ctx.mijia grant modal.
     panel.querySelector('[data-focus-key="plugins-tab-installed"]')?.click();
     panel.querySelector('[data-focus-key="homeassistant.bridge-settings"]')?.click();
-    panel.querySelector('[data-focus-key="homeassistant.bridge-mijia-grant"]')?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const dialog = (document.body as unknown as MiniNode).querySelector(
-      'dialog[data-mijia-grant-dialog="homeassistant.bridge"]'
-    )!;
-    expect(dialog).not.toBeNull();
-    dialog.querySelector('input.plugin-install-input')!.value = 'home-001, home-002';
-    const switches = dialog.querySelectorAll('button[role="switch"]');
-    switches[0]?.click();
-    dialog.querySelector('[data-focus-key="mijia-grant-save"]')?.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(setMijiaGrant).toHaveBeenCalledWith('homeassistant.bridge', {
-      allowedHomes: ['home-001', 'home-002'],
-      allowRead: true,
-      allowWrite: false,
-      allowScenes: false,
-    });
-  });
-
-  it('openMcpConfirmTokenModal lists L2/L3 device targets, issues a 5-min confirmToken, and copies it without tooltips', async () => {
-    const listTargets = vi.fn(async () => [
-      {
-        cardId: '@plugin:mijia.pc-hardware-control:gpu-main',
-        deviceId: 'gpu-main',
-        name: 'NVIDIA RTX 4080',
-        riskTier: 'L2' as const,
-        targets: [
-          {
-            operation: 'setProperty' as const,
-            target: 'powerLimitW',
-            label: '功耗上限',
-            riskTier: 'L2' as const,
-          },
-          {
-            operation: 'invokeAction' as const,
-            target: 'setGpuFan',
-            label: '风扇转速',
-            riskTier: 'L2' as const,
-          },
-        ],
-      },
-    ]);
-    const issueToken = vi.fn(async (cardId: string, target: string) => ({
-      token: 'tok-once-5min-xyz',
-      cardId,
-      target,
-      expiresInMs: 300_000,
-    }));
-    const copyText = vi.fn(async () => {});
-
-    openMcpConfirmTokenModal('mijia.pc-hardware-control', 'PC 硬件控制', {
-      listTargets,
-      issueToken,
-      copyText,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const dialog = (document.body as unknown as MiniNode).querySelector(
-      'dialog[data-mcp-confirm-dialog="mijia.pc-hardware-control"]'
-    )!;
-    expect(dialog).not.toBeNull();
-    expect(dialog.querySelectorAll('[title]').length).toBe(0);
-    expect(listTargets).toHaveBeenCalledWith('mijia.pc-hardware-control');
-
-    const issueBtn = dialog.querySelector('[data-focus-key="mcp-confirm-issue"]')!;
-    expect(issueBtn.disabled).toBe(false);
-    issueBtn.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(issueToken).toHaveBeenCalledWith(
-      '@plugin:mijia.pc-hardware-control:gpu-main',
-      'powerLimitW'
-    );
-    const tokenCode = dialog.querySelector('[data-mcp-issued-token="tok-once-5min-xyz"]')!;
-    expect(tokenCode).not.toBeNull();
-    expect(dialog.textContent).toContain('有效期 5 分钟');
-
-    dialog.querySelector('[data-focus-key="mcp-confirm-copy"]')?.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(copyText).toHaveBeenCalledWith('tok-once-5min-xyz');
+    expect(panel.querySelector('[data-focus-key="homeassistant.bridge-mijia-grant"]')).toBeNull();
   });
 
   it('formatPluginNotifyToast formats plugin-v3-notify payloads cleanly and bounds length', () => {

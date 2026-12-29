@@ -1,6 +1,6 @@
 {
   "settings": {
-    "exposePlugins": false
+    "exposePlugins": true
   },
   "listArgs": {
     "pluginId": "flydigi.bs2-pro",

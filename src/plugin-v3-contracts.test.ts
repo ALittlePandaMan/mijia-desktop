@@ -312,7 +312,7 @@ describe('Plugin API v3 Phase 0 Golden Fixtures', () => {
 
     expect(registryV3Fixture.schemaVersion).toBe(3);
     expect(registryV3Fixture.apiVersion).toBe(3);
-    expect(mcpContractFixture.settings.exposePlugins).toBe(false);
+    expect(mcpContractFixture.settings.exposePlugins).toBe(true);
     expect(mcpContractFixture.controlArgs.operation).toBe('setProperty');
   });
 });

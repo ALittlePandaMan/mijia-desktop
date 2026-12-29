@@ -855,13 +855,27 @@ impl PluginV3Host {
         &self,
         url: String,
     ) -> crate::error::Result<store::StoreUrlPreview> {
+        let (download_url, expected_sha) = store::resolve_preview_download_url(&url)
+            .await
+            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
         let bytes =
-            store::fetch_https_bounded_bytes(&url, manifest::MAX_SIDECAR_ZIP_BYTES)
+            store::fetch_https_bounded_bytes(&download_url, manifest::MAX_SIDECAR_ZIP_BYTES)
                 .await
                 .map_err(|e| crate::error::AppError::new(&e.code, &e.message, true))?;
         let installed = self.installed_versions();
-        store::inspect_zip_for_preview(&bytes, &self.platform, &installed, url)
-            .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))
+        let preview =
+            store::inspect_zip_for_preview(&bytes, &self.platform, &installed, download_url)
+                .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
+        if let Some(expected) = expected_sha {
+            if preview.sha256 != expected {
+                return Err(crate::error::AppError::new(
+                    "invalidPackage",
+                    "下载的插件包 SHA-256 与 GitHub Release 摘要不一致。",
+                    false,
+                ));
+            }
+        }
+        Ok(preview)
     }
 
     #[cfg(feature = "desktop")]
@@ -1954,7 +1968,7 @@ mod golden_fixtures {
             journal_record: PluginMcpJournalRecord,
         }
         let mcp: McpFixture = serde_json::from_str(FIXTURE_MCP_CONTRACT).unwrap();
-        assert!(!mcp.settings.expose_plugins);
+        assert!(mcp.settings.expose_plugins);
         assert_eq!(mcp.list_args.plugin_id.as_deref(), Some("flydigi.bs2-pro"));
         assert_eq!(mcp.read_args.card_id, "@plugin:flydigi.bs2-pro:bs2-pro-main");
         assert_eq!(mcp.control_args.target, "mode");
@@ -2122,25 +2136,11 @@ mod golden_fixtures {
         let platform =
             HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
 
-        // Session 1: grant under acct-A, reload plugin, verify grant survives reload_plugin()!
+        // Session 1: default-open under acct-A works immediately; explicit restriction persists across reload & restart!
         let backend1 = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
         let host1 = Arc::new(PluginV3Host::new(platform.clone(), data_dir.clone(), backend1).unwrap());
         host1.sync_mijia_account_scope(Some("acct-A")).await;
         host1.link_directory(plugin_dir.clone()).await.unwrap();
-        host1
-            .set_mijia_grant_for_scope(
-                Some("acct-A"),
-                "demo.mijia.persist",
-                MijiaPluginGrant {
-                    allowed_homes: vec!["home-A".into()],
-                    allow_read: true,
-                    allow_write: true,
-                    allow_scenes: true,
-                },
-            )
-            .unwrap();
-
-        host1.reload_plugin("demo.mijia.persist").await.unwrap();
         assert!(host1
             .mijia_grant_for_scope(Some("acct-A"), "demo.mijia.persist")
             .allow_write);
@@ -2155,13 +2155,57 @@ mod golden_fixtures {
                 .subtitle,
             "ok"
         );
+
+        // Explicitly restrict acct-A to read-only -> persists across reload & cold restart, while acct-B stays isolated!
+        host1
+            .set_mijia_grant_for_scope(
+                Some("acct-A"),
+                "demo.mijia.persist",
+                MijiaPluginGrant {
+                    allowed_homes: vec!["home-A".into()],
+                    allow_read: true,
+                    allow_write: false,
+                    allow_scenes: false,
+                },
+            )
+            .unwrap();
+
+        host1.reload_plugin("demo.mijia.persist").await.unwrap();
+        assert!(!host1
+            .mijia_grant_for_scope(Some("acct-A"), "demo.mijia.persist")
+            .allow_write);
+        let denied_reload = host1
+            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            denied_reload.message.contains("未") || denied_reload.message.contains("PERMISSION_DENIED"),
+            "explicit acct-A restriction must survive reload, got: {denied_reload:?}"
+        );
         host1.shutdown().await;
 
-        // Session 2: cold restart (`PluginV3Host::new` + `start_plugin`) -> grant under acct-A STILL works!
+        // Session 2: cold restart (`PluginV3Host::new` + `start_plugin`) -> acct-A restriction STILL persists!
         let backend2 = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
         let host2 = Arc::new(PluginV3Host::new(platform, data_dir, backend2).unwrap());
         host2.sync_mijia_account_scope(Some("acct-A")).await;
         host2.start_plugin("demo.mijia.persist").await.unwrap();
+        assert!(!host2
+            .mijia_grant_for_scope(Some("acct-A"), "demo.mijia.persist")
+            .allow_write);
+        let denied_restart = host2
+            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            denied_restart.message.contains("未") || denied_restart.message.contains("PERMISSION_DENIED"),
+            "explicit acct-A restriction must survive restart, got: {denied_restart:?}"
+        );
+
+        // Switch to acct-B -> acct-A's restriction MUST NOT leak to acct-B (default-open on acct-B)!
+        host2.sync_mijia_account_scope(Some("acct-B")).await;
+        assert!(host2
+            .mijia_grant_for_scope(Some("acct-B"), "demo.mijia.persist")
+            .allow_write);
         host2
             .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
             .await
@@ -2172,20 +2216,6 @@ mod golden_fixtures {
                 .unwrap()
                 .subtitle,
             "ok"
-        );
-
-        // Switch to acct-B -> acct-A's grant MUST NOT leak to acct-B!
-        host2.sync_mijia_account_scope(Some("acct-B")).await;
-        assert!(!host2
-            .mijia_grant_for_scope(Some("acct-B"), "demo.mijia.persist")
-            .allow_write);
-        let denied = host2
-            .dispatch_card_action("@plugin:demo.mijia.persist:bridge", "ping".into(), None)
-            .await
-            .unwrap_err();
-        assert!(
-            denied.message.contains("未") || denied.message.contains("PERMISSION_DENIED"),
-            "switching to acct-B must isolate acct-A grant, got: {denied:?}"
         );
         host2.shutdown().await;
     }

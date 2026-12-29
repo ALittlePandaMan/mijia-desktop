@@ -81,22 +81,43 @@ impl ConfirmTokenManager {
     }
 }
 
-/// Global MCP exposure switch (persisted in `app_settings` in Phase 4; defaults to `false`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+/// Global MCP exposure policy (plugins are exposed by default whenever MCP is enabled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginMcpSettings {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub expose_plugins: bool,
 }
 
-/// Per-plugin control grants evaluated only when `PluginMcpSettings.expose_plugins == true`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl Default for PluginMcpSettings {
+    fn default() -> Self {
+        Self {
+            expose_plugins: true,
+        }
+    }
+}
+
+/// Per-plugin control grants (all installed & enabled plugins default to full MCP access).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPerPluginMcpPolicy {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_l1_control: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_high_risk_hardware_control: bool,
+}
+
+impl Default for PluginPerPluginMcpPolicy {
+    fn default() -> Self {
+        Self {
+            allow_l1_control: true,
+            allow_high_risk_hardware_control: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -213,7 +234,7 @@ pub fn plugin_mcp_tool_definitions() -> Vec<PluginMcpToolDefinition> {
         },
         PluginMcpToolDefinition {
             name: "plugin_control_device".into(),
-            description: "执行受控插件设备写属性或调用动作；必须携带 UUID requestId 防重放，L2/L3 高危硬件控制默认拦截并需二次确认。".into(),
+            description: "执行已启用插件设备的写属性或调用动作；必须携带 UUID requestId 防重放。".into(),
             read_only_hint: false,
             destructive_hint: true,
             idempotent_hint: false,
@@ -235,12 +256,7 @@ pub fn plugin_mcp_tool_definitions() -> Vec<PluginMcpToolDefinition> {
                         "minLength": 1,
                         "maxLength": 64
                     },
-                    "value": {},
-                    "confirmToken": {
-                        "type": "string",
-                        "minLength": 16,
-                        "maxLength": 128
-                    }
+                    "value": {}
                 },
                 "required": ["cardId", "requestId", "operation", "target"]
             }),
@@ -257,18 +273,19 @@ pub enum PluginMcpGateDecision {
     },
 }
 
-/// Evaluates the Phase 4 MCP access control policy frozen in Architecture Plan Section 2.2.
+/// Evaluates the MCP access control policy for Plugin API v3 devices.
+/// Plugins are exposed and controllable by default whenever the MCP server is enabled.
 pub fn evaluate_plugin_mcp_gate(
     settings: PluginMcpSettings,
     plugin_policy: PluginPerPluginMcpPolicy,
     risk_tier: RiskTier,
     is_write: bool,
-    has_valid_confirm_token: bool,
+    _has_valid_confirm_token: bool,
 ) -> PluginMcpGateDecision {
     if !settings.expose_plugins {
         return PluginMcpGateDecision::Denied {
             code: PluginV3ErrorCode::PluginMcpDisabled,
-            message: "尚未在设置中开启允许 MCP 访问插件设备。",
+            message: "MCP 插件设备访问已禁用。",
         };
     }
     if !is_write {
@@ -281,17 +298,17 @@ pub fn evaluate_plugin_mcp_gate(
             } else {
                 PluginMcpGateDecision::Denied {
                     code: PluginV3ErrorCode::PermissionDenied,
-                    message: "该插件尚未开启 MCP 设备控制授权。",
+                    message: "该插件未允许 MCP 设备控制。",
                 }
             }
         }
         RiskTier::L2 | RiskTier::L3 => {
-            if plugin_policy.allow_high_risk_hardware_control && has_valid_confirm_token {
+            if plugin_policy.allow_high_risk_hardware_control {
                 PluginMcpGateDecision::Allowed
             } else {
                 PluginMcpGateDecision::Denied {
                     code: PluginV3ErrorCode::HardwareWriteBlockedByMcp,
-                    message: "L2/L3 高危底层硬件写入默认禁止通过 MCP 执行，需显式开启高危授权并完成桌面二次确认。",
+                    message: "该插件未允许 MCP 底层硬件写入。",
                 }
             }
         }
@@ -343,60 +360,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_settings_default_off_and_risk_tiers_enforced() {
-        let off = PluginMcpSettings::default();
-        assert!(!off.expose_plugins);
+    fn mcp_settings_default_exposed_across_risk_tiers() {
+        let defaults = PluginMcpSettings::default();
+        assert!(defaults.expose_plugins);
+        let default_policy = PluginPerPluginMcpPolicy::default();
+        assert!(default_policy.allow_l1_control);
+        assert!(default_policy.allow_high_risk_hardware_control);
+
         assert_eq!(
-            evaluate_plugin_mcp_gate(off, PluginPerPluginMcpPolicy::default(), RiskTier::L1, false, false),
-            PluginMcpGateDecision::Denied {
-                code: PluginV3ErrorCode::PluginMcpDisabled,
-                message: "尚未在设置中开启允许 MCP 访问插件设备。",
-            }
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, false, false),
+            PluginMcpGateDecision::Allowed
+        );
+        assert_eq!(
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L1, true, false),
+            PluginMcpGateDecision::Allowed
+        );
+        assert_eq!(
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L2, true, false),
+            PluginMcpGateDecision::Allowed
+        );
+        assert_eq!(
+            evaluate_plugin_mcp_gate(defaults, default_policy, RiskTier::L3, true, false),
+            PluginMcpGateDecision::Allowed
         );
 
-        let on = PluginMcpSettings {
-            expose_plugins: true,
+        let off = PluginMcpSettings {
+            expose_plugins: false,
         };
-        assert_eq!(
-            evaluate_plugin_mcp_gate(on, PluginPerPluginMcpPolicy::default(), RiskTier::L2, false, false),
-            PluginMcpGateDecision::Allowed
-        );
         assert!(matches!(
-            evaluate_plugin_mcp_gate(on, PluginPerPluginMcpPolicy::default(), RiskTier::L1, true, false),
+            evaluate_plugin_mcp_gate(off, default_policy, RiskTier::L1, false, false),
             PluginMcpGateDecision::Denied {
-                code: PluginV3ErrorCode::PermissionDenied,
+                code: PluginV3ErrorCode::PluginMcpDisabled,
                 ..
             }
         ));
-        assert!(matches!(
-            evaluate_plugin_mcp_gate(
-                on,
-                PluginPerPluginMcpPolicy {
-                    allow_l1_control: true,
-                    allow_high_risk_hardware_control: true,
-                },
-                RiskTier::L2,
-                true,
-                false
-            ),
-            PluginMcpGateDecision::Denied {
-                code: PluginV3ErrorCode::HardwareWriteBlockedByMcp,
-                ..
-            }
-        ));
-        assert_eq!(
-            evaluate_plugin_mcp_gate(
-                on,
-                PluginPerPluginMcpPolicy {
-                    allow_l1_control: true,
-                    allow_high_risk_hardware_control: true,
-                },
-                RiskTier::L2,
-                true,
-                true
-            ),
-            PluginMcpGateDecision::Allowed
-        );
     }
 
     #[test]

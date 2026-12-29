@@ -36,16 +36,6 @@ pub struct McpSettings {
     pub enabled: bool,
     pub excluded_homes: Vec<HomeTarget>,
     pub local_port: u16,
-    /// Global switch exposing Plugin API v3 devices via fixed MCP tools #8–10 (default: false).
-    #[serde(default)]
-    pub expose_plugins: bool,
-    /// Plugin IDs explicitly granted L1 device control via MCP (default: empty).
-    #[serde(default)]
-    pub plugin_l1_allowed: Vec<String>,
-    /// Plugin IDs explicitly granted L2/L3 high-risk hardware writes via MCP (still requires
-    /// desktop-issued 5-min TTL `confirmToken`, default: empty).
-    #[serde(default)]
-    pub plugin_hw_allowed: Vec<String>,
 }
 impl Default for McpSettings {
     fn default() -> Self {
@@ -53,9 +43,6 @@ impl Default for McpSettings {
             enabled: false,
             excluded_homes: vec![],
             local_port: 8765,
-            expose_plugins: false,
-            plugin_l1_allowed: vec![],
-            plugin_hw_allowed: vec![],
         }
     }
 }
@@ -100,19 +87,6 @@ impl AppSettings {
         }
         if self.startup_home.as_ref().is_some_and(|target| !target.valid()) {
             return Err(AppError::invalid("启动家庭无效。"));
-        }
-        if self.mcp.plugin_l1_allowed.len() > 256 || self.mcp.plugin_hw_allowed.len() > 256 {
-            return Err(AppError::invalid("MCP 插件授权列表过长。"));
-        }
-        for id in self
-            .mcp
-            .plugin_l1_allowed
-            .iter()
-            .chain(self.mcp.plugin_hw_allowed.iter())
-        {
-            if !crate::plugin_v3::manifest::is_valid_plugin_id(id) {
-                return Err(AppError::invalid("MCP 插件授权包含无效插件 ID。"));
-            }
         }
         Ok(())
     }
@@ -237,9 +211,6 @@ impl Store {
         )?;
         if guard.mcp.excluded_homes != value.mcp.excluded_homes
             || guard.mcp.enabled != value.mcp.enabled
-            || guard.mcp.expose_plugins != value.mcp.expose_plugins
-            || guard.mcp.plugin_l1_allowed != value.mcp.plugin_l1_allowed
-            || guard.mcp.plugin_hw_allowed != value.mcp.plugin_hw_allowed
         {
             self.grant_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -289,6 +260,9 @@ fn migrate(bytes: &[u8]) -> Result<(serde_json::Value, bool)> {
             "lanEnabled",
             "lanPort",
             "interface",
+            "exposePlugins",
+            "pluginL1Allowed",
+            "pluginHwAllowed",
         ] {
             changed |= mcp.remove(key).is_some();
         }

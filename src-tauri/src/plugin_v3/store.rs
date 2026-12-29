@@ -42,8 +42,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub const DEFAULT_REGISTRY_V3_URL: &str =
-    "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugins/main/registry-v3.json";
+    "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugin-registry/main/registry-v3.json";
 pub const MAX_REGISTRY_V3_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(feature = "desktop")]
+const GITHUB_RELEASE_ASSET_NAME: &str = "mijia-plugin.zip";
+#[cfg(feature = "desktop")]
+const MAX_GITHUB_API_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -988,12 +992,226 @@ pub fn inspect_zip_for_preview(
     })
 }
 
+#[cfg(feature = "desktop")]
+fn is_github_path_component(text: &str, max: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max
+        && !matches!(text, "." | "..")
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// Detects public GitHub repository or Release tag URLs (`https://github.com/OWNER/REPO`,
+/// `.../releases`, `.../releases/latest`, `.../releases/tag/TAG`) so Store preview can resolve
+/// the release's `mijia-plugin.zip` asset automatically, while leaving direct `.zip` URLs
+/// (including `.../releases/download/.../mijia-plugin.zip`) untouched.
+#[cfg(feature = "desktop")]
+pub fn parse_github_release_link(
+    url: &str,
+) -> Result<Option<(String, Option<String>)>, PluginStoreError> {
+    let trimmed = url.trim();
+    if trimmed.len() > 512 {
+        return Err(PluginStoreError::new("invalidUrl", "插件链接过长。"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("\\")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return Err(PluginStoreError::new(
+            "invalidUrl",
+            "插件链接包含不允许的路径段。",
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| PluginStoreError::new("invalidUrl", "无效的插件下载地址。"))?;
+    if parsed.scheme() != "https" {
+        return Err(PluginStoreError::new(
+            "invalidUrl",
+            "插件商店与安装包下载地址必须使用 https://。",
+        ));
+    }
+    if parsed.host_str() != Some("github.com") {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = parsed
+        .path()
+        .trim_end_matches('/')
+        .split('/')
+        .skip(1)
+        .filter(|s| !s.is_empty())
+        .collect();
+    // Direct release asset download URLs (`.../releases/download/<tag>/<file.zip>`) are fetched directly.
+    if parts.len() >= 5 && parts[2] == "releases" && parts[3] == "download" {
+        return Ok(None);
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(PluginStoreError::new(
+            "invalidUrl",
+            "请输入公开的 GitHub 仓库或 Release 链接。",
+        ));
+    }
+    let (owner, raw_name, tag) = match parts.as_slice() {
+        [owner, name] | [owner, name, "releases"] | [owner, name, "releases", "latest"] => {
+            (*owner, *name, None)
+        }
+        [owner, name, "releases", "tag", tag] if is_github_path_component(tag, 96) => {
+            (*owner, *name, Some((*tag).to_owned()))
+        }
+        _ => {
+            return Err(PluginStoreError::new(
+                "invalidUrl",
+                "请输入公开的 GitHub 仓库链接、Release 标签链接或直接的 .zip 下载地址。",
+            ));
+        }
+    };
+    let name = raw_name.strip_suffix(".git").unwrap_or(raw_name);
+    if !is_github_path_component(owner, 39)
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !is_github_path_component(name, 100)
+    {
+        return Err(PluginStoreError::new("invalidUrl", "GitHub 仓库地址无效。"));
+    }
+    Ok(Some((
+        format!("{}/{}", owner.to_ascii_lowercase(), name.to_ascii_lowercase()),
+        tag,
+    )))
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    #[serde(default)]
+    state: String,
+    size: u64,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Deserialize)]
+struct GitHubReleasePayload {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+/// Pure offline selector extracting the downloadable ZIP URL and optional SHA-256 digest from a
+/// GitHub Releases API JSON response. Prefers `mijia-plugin.zip`; otherwise accepts a single `.zip`.
+#[cfg(feature = "desktop")]
+pub fn select_github_release_zip_asset(
+    json_bytes: &[u8],
+) -> Result<(String, Option<String>), PluginStoreError> {
+    let release: GitHubReleasePayload = serde_json::from_slice(json_bytes).map_err(|_| {
+        PluginStoreError::new("invalidPackage", "无法解析 GitHub Release 元数据。")
+    })?;
+    if release.draft {
+        return Err(PluginStoreError::new(
+            "invalidPackage",
+            "无法安装草稿状态的 GitHub Release。",
+        ));
+    }
+    let has_official = release
+        .assets
+        .iter()
+        .any(|a| a.name == GITHUB_RELEASE_ASSET_NAME);
+    let mut matching = release.assets.iter().filter(|a| {
+        if has_official {
+            a.name == GITHUB_RELEASE_ASSET_NAME
+        } else {
+            a.name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+        }
+    });
+    let asset = matching
+        .next()
+        .filter(|a| {
+            (a.state.is_empty() || a.state == "uploaded")
+                && a.size > 0
+                && a.size <= MAX_SIDECAR_ZIP_BYTES
+                && a.name.len() <= 255
+                && !a
+                    .name
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+                && a.browser_download_url.starts_with("https://")
+        })
+        .ok_or_else(|| {
+            PluginStoreError::new("invalidPackage", "此 Release 没有可安装的 ZIP 附件。")
+        })?;
+    if matching.next().is_some() {
+        return Err(PluginStoreError::new(
+            "invalidPackage",
+            "此 Release 有多个 ZIP 附件，请将插件包命名为 mijia-plugin.zip。",
+        ));
+    }
+    let digest = match asset.digest.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let hex = raw.trim().strip_prefix("sha256:").unwrap_or(raw.trim());
+            if super::manifest::is_valid_sha256_hex(hex) {
+                Some(hex.to_owned())
+            } else {
+                return Err(PluginStoreError::new(
+                    "invalidPackage",
+                    "此 Release 资产的 SHA-256 摘要格式无效。",
+                ));
+            }
+        }
+        _ => None,
+    };
+    Ok((asset.browser_download_url.clone(), digest))
+}
+
+#[cfg(feature = "desktop")]
+pub async fn resolve_preview_download_url(
+    url: &str,
+) -> Result<(String, Option<String>), PluginStoreError> {
+    let trimmed = url.trim();
+    if let Some((repo, tag)) = parse_github_release_link(trimmed)? {
+        let api_url = match tag {
+            Some(tag) => format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"),
+            None => format!("https://api.github.com/repos/{repo}/releases/latest"),
+        };
+        let meta_bytes = fetch_https_bounded_bytes_with_accept(
+            &api_url,
+            MAX_GITHUB_API_BYTES,
+            Some("application/vnd.github+json"),
+        )
+        .await?;
+        return select_github_release_zip_asset(&meta_bytes);
+    }
+    Ok((trimmed.to_owned(), None))
+}
+
 /// Downloads HTTPS store metadata or ZIP artifacts with strict public-IP anti-SSRF validation,
 /// zero cookies, and streaming byte limits.
 #[cfg(feature = "desktop")]
 pub async fn fetch_https_bounded_bytes(
     url: &str,
     max_bytes: u64,
+) -> Result<Vec<u8>, PluginStoreError> {
+    fetch_https_bounded_bytes_with_accept(url, max_bytes, None).await
+}
+
+#[cfg(feature = "desktop")]
+async fn fetch_https_bounded_bytes_with_accept(
+    url: &str,
+    max_bytes: u64,
+    accept: Option<&str>,
 ) -> Result<Vec<u8>, PluginStoreError> {
     let trimmed = url.trim();
     let parsed = reqwest::Url::parse(trimmed)
@@ -1045,8 +1263,11 @@ pub async fn fetch_https_bounded_bytes(
             .resolve_to_addrs(&host_str, &addrs)
             .build()
             .map_err(|_| PluginStoreError::new("storeNetwork", "无法初始化安全下载客户端。"))?;
-        let mut resp = client
-            .get(current_url.clone())
+        let mut req = client.get(current_url.clone());
+        if let Some(accept_header) = accept {
+            req = req.header(reqwest::header::ACCEPT, accept_header);
+        }
+        let mut resp = req
             .send()
             .await
             .map_err(|e| PluginStoreError::new("storeNetwork", format!("下载失败：{e}")))?;
@@ -1541,5 +1762,89 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn github_release_link_parser_and_asset_selector_handle_repo_tag_and_direct_zip() {
+        assert_eq!(
+            DEFAULT_REGISTRY_V3_URL,
+            "https://raw.githubusercontent.com/ALittlePandaMan/mijia-desktop-plugin-registry/main/registry-v3.json"
+        );
+
+        assert_eq!(
+            parse_github_release_link("https://github.com/ALittlePandaMan/mijia-desktop-plugin-MCHOSE-HUB")
+                .unwrap(),
+            Some((
+                "alittlepandaman/mijia-desktop-plugin-mchose-hub".into(),
+                None
+            ))
+        );
+        assert_eq!(
+            parse_github_release_link("https://github.com/Owner/Repo/releases/latest").unwrap(),
+            Some(("owner/repo".into(), None))
+        );
+        assert_eq!(
+            parse_github_release_link("https://github.com/Owner/Repo/releases/tag/v1.2.3").unwrap(),
+            Some(("owner/repo".into(), Some("v1.2.3".into())))
+        );
+        // Direct download URLs pass through unchanged.
+        assert_eq!(
+            parse_github_release_link(
+                "https://github.com/Owner/Repo/releases/download/v1.2.3/mijia-plugin.zip"
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_github_release_link("https://example.com/pkg/mijia-plugin.zip").unwrap(),
+            None
+        );
+        for bad in [
+            "http://github.com/a/b",
+            "https://github.com/a/b/blob/main/plugin.json",
+            "https://github.com/a/b?foo=1",
+            "https://github.com/a/b/releases/tag/..",
+        ] {
+            assert!(parse_github_release_link(bad).is_err(), "expected err for {bad}");
+        }
+
+        let sha = "a".repeat(64);
+        let release_json = serde_json::to_vec(&json!({
+            "draft": false,
+            "assets": [
+                {
+                    "name": "other.zip",
+                    "state": "uploaded",
+                    "size": 1234,
+                    "browser_download_url": "https://github.com/o/r/releases/download/v1/other.zip"
+                },
+                {
+                    "name": "mijia-plugin.zip",
+                    "state": "uploaded",
+                    "size": 4096,
+                    "browser_download_url": "https://github.com/o/r/releases/download/v1/mijia-plugin.zip",
+                    "digest": format!("sha256:{sha}")
+                }
+            ]
+        }))
+        .unwrap();
+        let (dl, digest) = select_github_release_zip_asset(&release_json).unwrap();
+        assert_eq!(
+            dl,
+            "https://github.com/o/r/releases/download/v1/mijia-plugin.zip"
+        );
+        assert_eq!(digest.as_deref(), Some(sha.as_str()));
+
+        // Ambiguous multiple non-standard ZIPs without mijia-plugin.zip are rejected.
+        let ambiguous = serde_json::to_vec(&json!({
+            "draft": false,
+            "assets": [
+                { "name": "a.zip", "state": "uploaded", "size": 100, "browser_download_url": "https://github.com/o/r/releases/download/v1/a.zip" },
+                { "name": "b.zip", "state": "uploaded", "size": 100, "browser_download_url": "https://github.com/o/r/releases/download/v1/b.zip" }
+            ]
+        }))
+        .unwrap();
+        assert!(select_github_release_zip_asset(&ambiguous).is_err());
     }
 }

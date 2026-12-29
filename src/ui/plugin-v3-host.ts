@@ -569,7 +569,11 @@ export function formatStatusLabel(status: PluginV3Summary['status']): { text: st
   }
 }
 
-export function openPluginLogsModal(pluginId: string, name: string): void {
+export function openPluginLogsModal(
+  pluginId: string,
+  name: string,
+  host: HTMLElement = document.body
+): void {
   const pre = element('div', 'plugin-logs-list');
   const load = () => {
     pre.replaceChildren(element('p', 'plugin-dialog-secondary', '正在读取插件日志…'));
@@ -602,22 +606,25 @@ export function openPluginLogsModal(pluginId: string, name: string): void {
   let close = () => {};
   const dismissBtn = button('', 'settings-action plugin-icon-action', () => close());
   dismissBtn.setAttribute('aria-label', '关闭');
+  dismissBtn.dataset.focusKey = 'plugin-logs-close';
   dismissBtn.append(icon('close'));
 
   const refreshBtn = button('刷新', 'settings-action', load);
+  refreshBtn.dataset.focusKey = 'plugin-logs-refresh';
   const doneBtn = button('关闭', 'settings-action settings-update-primary ui-panel-primary', () => close());
+  doneBtn.dataset.focusKey = 'plugin-logs-done';
   const title = element('h2', 'plugin-dialog-title', `${name} · 插件日志`);
   title.id = `plugin-v3-logs-${pluginId}`;
 
   const dialog = element(
     'dialog',
-    'plugin-dialog',
+    'plugin-dialog plugin-logs-dialog',
     element('header', 'plugin-dialog-header', title, dismissBtn),
     element('div', 'plugin-dialog-body', pre),
     element('footer', 'plugin-dialog-footer', refreshBtn, doneBtn)
   );
   dialog.setAttribute('aria-labelledby', title.id);
-  document.body.append(dialog);
+  host.append(dialog);
   close = () => {
     dialog.remove();
   };

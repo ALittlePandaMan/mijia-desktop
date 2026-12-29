@@ -77,8 +77,363 @@ pub struct BlockActionPayload {
     pub value: Option<Value>,
 }
 
-/// Validates ESM module syntax, file count (<= 16), and total byte size (<= 4 MiB)
-/// offline using QuickJS-NG `Module::declare` (no plugin code is executed).
+/// Resolves a relative ESM module specifier strictly inside `root` without following symlinks.
+fn resolve_esm_specifier(root: &Path, base: &str, name: &str) -> Result<String, String> {
+    if !(name.starts_with("./") || name.starts_with("../")) {
+        return Err(format!(
+            "Only relative ESM imports inside the plugin directory are permitted (from '{base}' -> '{name}')"
+        ));
+    }
+    let base_dir = Path::new(base).parent().unwrap_or_else(|| Path::new(""));
+    let joined = base_dir.join(name);
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => normalized.push(seg),
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(format!("ESM import '{name}' from '{base}' escapes plugin root"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "Absolute or prefixed ESM imports are forbidden (from '{base}' -> '{name}')"
+                ));
+            }
+        }
+    }
+    let rel = normalized.to_string_lossy().replace('\\', "/");
+    if !is_safe_relative_path(&rel) || !(rel.ends_with(".mjs") || rel.ends_with(".js")) {
+        return Err(format!(
+            "Resolved module '{rel}' from '{base}' must be a safe relative .mjs or .js file"
+        ));
+    }
+    validate_plugin_file_no_symlink(root, &normalized)?;
+    Ok(rel)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JsScanTok {
+    Ident(String),
+    Str(String),
+    Punct(char),
+}
+
+fn tokenize_top_level_esm(source: &str) -> Vec<(usize, JsScanTok)> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut brace_depth: usize = 0;
+    let mut out = Vec::new();
+    let mut prev_allows_regex = true;
+    let mut template_expr_stack: Vec<usize> = Vec::new();
+
+    let scan_quoted = |bytes: &[u8], start: usize, quote: u8| -> (String, usize) {
+        let mut idx = start + 1;
+        let mut buf = String::new();
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            if b == b'\\' {
+                if idx + 1 < bytes.len() {
+                    let esc = bytes[idx + 1];
+                    match esc {
+                        b'n' => buf.push('\n'),
+                        b'r' => buf.push('\r'),
+                        b't' => buf.push('\t'),
+                        other => buf.push(other as char),
+                    }
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            if b == quote {
+                return (buf, idx + 1);
+            }
+            if let Some(ch) = std::str::from_utf8(&bytes[idx..])
+                .ok()
+                .and_then(|s| s.chars().next())
+            {
+                buf.push(ch);
+                idx += ch.len_utf8();
+            } else {
+                idx += 1;
+            }
+        }
+        (buf, bytes.len())
+    };
+
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // Regex literal
+        if b == b'/' && prev_allows_regex {
+            i += 1;
+            let mut in_class = false;
+            while i < len {
+                let c = bytes[i];
+                if c == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if c == b'[' {
+                    in_class = true;
+                } else if c == b']' {
+                    in_class = false;
+                } else if c == b'/' && !in_class {
+                    i += 1;
+                    while i < len && bytes[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    break;
+                } else if c == b'\n' {
+                    break;
+                }
+                i += 1;
+            }
+            prev_allows_regex = false;
+            continue;
+        }
+        // Quoted string
+        if b == b'\'' || b == b'"' {
+            let (text, next_i) = scan_quoted(bytes, i, b);
+            if brace_depth == 0 {
+                out.push((0, JsScanTok::Str(text)));
+            }
+            i = next_i;
+            prev_allows_regex = false;
+            continue;
+        }
+        // Template literal
+        if b == b'`' {
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if c == b'`' {
+                    i += 1;
+                    break;
+                }
+                if c == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                    template_expr_stack.push(brace_depth);
+                    brace_depth += 1;
+                    i += 2;
+                    prev_allows_regex = true;
+                    break;
+                }
+                i += 1;
+            }
+            if template_expr_stack.last().copied() != Some(brace_depth.saturating_sub(1)) {
+                prev_allows_regex = false;
+            }
+            continue;
+        }
+        // Braces (including template `${...}` continuation)
+        if b == b'{' {
+            if brace_depth == 0 {
+                out.push((0, JsScanTok::Punct('{')));
+            }
+            brace_depth += 1;
+            i += 1;
+            prev_allows_regex = true;
+            continue;
+        }
+        if b == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            if template_expr_stack.last().copied() == Some(brace_depth) {
+                template_expr_stack.pop();
+                // Continue scanning the rest of the template literal
+                i += 1;
+                let mut reentered_expr = false;
+                while i < len {
+                    let c = bytes[i];
+                    if c == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if c == b'`' {
+                        i += 1;
+                        break;
+                    }
+                    if c == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                        template_expr_stack.push(brace_depth);
+                        brace_depth += 1;
+                        i += 2;
+                        reentered_expr = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                prev_allows_regex = reentered_expr;
+                continue;
+            }
+            if brace_depth == 0 {
+                out.push((0, JsScanTok::Punct('}')));
+            }
+            i += 1;
+            prev_allows_regex = false;
+            continue;
+        }
+        // Identifier / keyword
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+                i += 1;
+            }
+            let ident = String::from_utf8_lossy(&bytes[start..i]).into_owned();
+            prev_allows_regex = matches!(
+                ident.as_str(),
+                "return"
+                    | "case"
+                    | "throw"
+                    | "of"
+                    | "in"
+                    | "typeof"
+                    | "void"
+                    | "delete"
+                    | "yield"
+                    | "await"
+                    | "else"
+                    | "do"
+                    | "new"
+            );
+            if brace_depth == 0 {
+                out.push((0, JsScanTok::Ident(ident)));
+            }
+            continue;
+        }
+        // Number literal
+        if b.is_ascii_digit() {
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            prev_allows_regex = false;
+            continue;
+        }
+        // Punctuation
+        let ch = b as char;
+        if brace_depth == 0 {
+            out.push((0, JsScanTok::Punct(ch)));
+        }
+        prev_allows_regex = !matches!(ch, ')' | ']');
+        i += 1;
+    }
+    out
+}
+
+/// Extracts static top-level `import ... from '...'`, `import '...'`, and `export ... from '...'`
+/// module specifiers from already syntax-validated ESM source.
+fn extract_static_esm_specifiers(source: &str) -> Vec<String> {
+    let toks = tokenize_top_level_esm(source);
+    let mut specs = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        let is_member_prop = i > 0 && toks[i - 1].1 == JsScanTok::Punct('.');
+        if !is_member_prop {
+            match &toks[i].1 {
+                JsScanTok::Ident(kw) if kw == "import" => {
+                    if let Some((_, next)) = toks.get(i + 1) {
+                        match next {
+                            JsScanTok::Punct('(') | JsScanTok::Punct('.') => {}
+                            JsScanTok::Str(spec) => {
+                                specs.push(spec.clone());
+                                i += 2;
+                                continue;
+                            }
+                            _ => {
+                                let mut j = i + 1;
+                                while j < toks.len() {
+                                    match &toks[j].1 {
+                                        JsScanTok::Ident(id) if id == "from" => {
+                                            if let Some((_, JsScanTok::Str(spec))) = toks.get(j + 1) {
+                                                specs.push(spec.clone());
+                                                i = j + 2;
+                                                break;
+                                            }
+                                        }
+                                        JsScanTok::Punct(';') => {
+                                            i = j + 1;
+                                            break;
+                                        }
+                                        _ => {}
+                                    }
+                                    j += 1;
+                                }
+                                if j < toks.len() {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                JsScanTok::Ident(kw) if kw == "export" => {
+                    match toks.get(i + 1).map(|(_, t)| t) {
+                        Some(JsScanTok::Punct('*')) => {
+                            let mut j = i + 2;
+                            if matches!(toks.get(j), Some((_, JsScanTok::Ident(id))) if id == "as") {
+                                j += 2;
+                            }
+                            if matches!(toks.get(j), Some((_, JsScanTok::Ident(id))) if id == "from")
+                            {
+                                if let Some((_, JsScanTok::Str(spec))) = toks.get(j + 1) {
+                                    specs.push(spec.clone());
+                                    i = j + 2;
+                                    continue;
+                                }
+                            }
+                        }
+                        Some(JsScanTok::Punct('{')) => {
+                            // Top-level `{` is immediately followed by matching `}` in top-level stream.
+                            if matches!(toks.get(i + 2), Some((_, JsScanTok::Punct('}'))))
+                                && matches!(toks.get(i + 3), Some((_, JsScanTok::Ident(id))) if id == "from")
+                            {
+                                if let Some((_, JsScanTok::Str(spec))) = toks.get(i + 4) {
+                                    specs.push(spec.clone());
+                                    i += 5;
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    specs
+}
+
+/// Validates ESM module syntax, static relative imports, file count (<= 16), and total byte size
+/// (<= 4 MiB) across ALL `.mjs`/`.js` files offline using QuickJS-NG `Module::declare` (no plugin
+/// code is executed).
 pub fn validate_esm_package(plugin_root: &Path, entry_rel: &str) -> Result<usize, String> {
     if !is_safe_relative_path(entry_rel)
         || !(entry_rel.ends_with(".mjs") || entry_rel.ends_with(".js"))
@@ -99,18 +454,46 @@ pub fn validate_esm_package(plugin_root: &Path, entry_rel: &str) -> Result<usize
             "Total JS size {total_bytes} bytes exceeds maximum {MAX_JS_BYTES} bytes"
         ));
     }
-    let entry_path = validate_plugin_file_no_symlink(plugin_root, Path::new(entry_rel))?;
-    let source = fs::read_to_string(&entry_path)
-        .map_err(|e| format!("Failed to read entry {entry_rel}: {e}"))?;
+    let _entry_path = validate_plugin_file_no_symlink(plugin_root, Path::new(entry_rel))?;
+
+    let mut rel_files: Vec<(String, PathBuf)> = Vec::with_capacity(js_files.len());
+    for full in &js_files {
+        let rel = full
+            .strip_prefix(plugin_root)
+            .map_err(|_| "JS module path escaped plugin root".to_owned())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let verified = validate_plugin_file_no_symlink(plugin_root, Path::new(&rel))?;
+        rel_files.push((rel, verified));
+    }
+    rel_files.sort_by(|a, b| a.0.cmp(&b.0));
+
     let rt = Runtime::new().map_err(|e| format!("QuickJS runtime init failed: {e}"))?;
     rt.set_memory_limit(JS_MEMORY_LIMIT_BYTES);
     rt.set_max_stack_size(JS_MAX_STACK_BYTES);
+    rt.set_loader(
+        PluginEsmResolver {
+            root: plugin_root.to_path_buf(),
+        },
+        PluginEsmLoader {
+            root: plugin_root.to_path_buf(),
+            loaded_files: 0,
+            loaded_bytes: 0,
+        },
+    );
     let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context init failed: {e}"))?;
     ctx.with(|ctx| {
-        Module::declare(ctx.clone(), entry_rel, source).map_err(|e| {
-            let detail = format_qjs_error(&ctx, e);
-            format!("ESM syntax error in {entry_rel}: {detail}")
-        })?;
+        for (rel, full) in &rel_files {
+            let source = fs::read_to_string(full)
+                .map_err(|e| format!("Failed to read ESM module {rel}: {e}"))?;
+            Module::declare(ctx.clone(), rel.as_str(), source.as_str()).map_err(|e| {
+                let detail = format_qjs_error(&ctx, e);
+                format!("ESM syntax error in {rel}: {detail}")
+            })?;
+            for spec in extract_static_esm_specifiers(&source) {
+                resolve_esm_specifier(plugin_root, rel, &spec)?;
+            }
+        }
         Ok::<(), String>(())
     })?;
     Ok(js_files.len())
@@ -323,50 +706,8 @@ impl Resolver for PluginEsmResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        if !(name.starts_with("./") || name.starts_with("../")) {
-            return Err(QjsError::new_resolving_message(
-                base,
-                name,
-                "Only relative ESM imports inside the plugin directory are permitted",
-            ));
-        }
-        let base_dir = Path::new(base).parent().unwrap_or_else(|| Path::new(""));
-        let joined = base_dir.join(name);
-        let mut normalized = PathBuf::new();
-        for comp in joined.components() {
-            match comp {
-                Component::CurDir => {}
-                Component::Normal(seg) => normalized.push(seg),
-                Component::ParentDir => {
-                    if !normalized.pop() {
-                        return Err(QjsError::new_resolving_message(
-                            base,
-                            name,
-                            "ESM import escapes plugin root",
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(QjsError::new_resolving_message(
-                        base,
-                        name,
-                        "Absolute or prefixed ESM imports are forbidden",
-                    ));
-                }
-            }
-        }
-        let rel = normalized.to_string_lossy().replace('\\', "/");
-        if !is_safe_relative_path(&rel) || !(rel.ends_with(".mjs") || rel.ends_with(".js")) {
-            return Err(QjsError::new_resolving_message(
-                base,
-                name,
-                "Resolved module must be a safe relative .mjs or .js file",
-            ));
-        }
-        validate_plugin_file_no_symlink(&self.root, &normalized).map_err(|msg| {
-            QjsError::new_resolving_message(base, name, msg)
-        })?;
-        Ok(rel)
+        resolve_esm_specifier(&self.root, base, name)
+            .map_err(|msg| QjsError::new_resolving_message(base, name, msg))
     }
 }
 
@@ -6686,5 +7027,50 @@ mod tests {
         assert!(hb.shutdown().await.is_zero_leaks());
         assert!(hc.shutdown().await.is_zero_leaks());
         assert!(hd.shutdown().await.is_zero_leaks());
+    }
+
+    #[test]
+    fn validate_esm_package_checks_secondary_modules_and_static_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist/sub")).unwrap();
+        fs::write(
+            dir.path().join("dist/sub/leaf.mjs"),
+            "export const leafValue = 42;\nconst fake = \"import x from 'node:fs'\";\nconst re = /import y from 'bad'/;\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("dist/helper.mjs"),
+            "import { leafValue } from './sub/leaf.mjs';\nexport { leafValue as value } from './sub/leaf.mjs';\nexport function double() { return leafValue * 2; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            "import { double, value } from './helper.mjs';\nexport default { setup() { return double() + value; } };\n",
+        )
+        .unwrap();
+
+        assert_eq!(validate_esm_package(dir.path(), "dist/index.mjs").unwrap(), 3);
+
+        // Secondary module syntax error MUST be caught offline.
+        fs::write(dir.path().join("dist/sub/leaf.mjs"), "export const broken = (;\n").unwrap();
+        let syntax_err = validate_esm_package(dir.path(), "dist/index.mjs").unwrap_err();
+        assert!(syntax_err.contains("dist/sub/leaf.mjs"), "{syntax_err}");
+
+        // Restore valid leaf, break secondary module with a missing relative import.
+        fs::write(
+            dir.path().join("dist/sub/leaf.mjs"),
+            "import './nonexistent.mjs';\nexport const leafValue = 42;\n",
+        )
+        .unwrap();
+        assert!(validate_esm_package(dir.path(), "dist/index.mjs").is_err());
+
+        // Bare specifier import (node:fs) MUST also be rejected offline.
+        fs::write(
+            dir.path().join("dist/sub/leaf.mjs"),
+            "import fs from 'node:fs';\nexport const leafValue = fs ? 1 : 0;\n",
+        )
+        .unwrap();
+        let bare_err = validate_esm_package(dir.path(), "dist/index.mjs").unwrap_err();
+        assert!(bare_err.contains("relative ESM imports"), "{bare_err}");
     }
 }

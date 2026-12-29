@@ -1,11 +1,9 @@
 //! Built-in MCP server execution for Plugin API v3 fixed tools #8–10
 //! (`plugin_list_devices`, `plugin_read_device`, `plugin_control_device`).
 //!
-//! Enforces Architecture Plan Section 2.2 & ADR-06:
 //! - Same `/mcp` Streamable HTTP endpoint + 256-bit Bearer token auth.
-//! - Global `mcp.expose_plugins` gate (default `false` -> `pluginMcpDisabled`).
-//! - Per-plugin L1 control toggle (`mcp.plugin_l1_allowed`) and L2/L3 high-risk hardware toggle
-//!   (`mcp.plugin_hw_allowed`) + mandatory main-window-issued 5-min TTL `confirmToken`.
+//! - Enabled plugins are exposed to MCP by default whenever the local MCP service is running,
+//!   with full read and control access across L1/L2/L3 devices.
 //! - Direct reads from `DeviceStateRegistry` single source of truth.
 //! - Write-ahead UUID `requestId` anti-replay persisted in `mcp_core::journal::Journal`.
 use crate::{
@@ -317,11 +315,8 @@ fn validate_action_value(schema: &DeviceActionSchema, value: Option<&Value>) -> 
     }
 }
 
-pub fn plugin_policy(settings: &McpSettings, _plugin_id: &str) -> PluginPerPluginMcpPolicy {
-    PluginPerPluginMcpPolicy {
-        allow_l1_control: settings.expose_plugins,
-        allow_high_risk_hardware_control: settings.expose_plugins,
-    }
+pub fn plugin_policy(_settings: &McpSettings, _plugin_id: &str) -> PluginPerPluginMcpPolicy {
+    PluginPerPluginMcpPolicy::default()
 }
 
 /// Core pure execution function shared by production `mcp::Engine` and offline Red-Team tests.
@@ -334,9 +329,7 @@ pub async fn execute_plugin_mcp_tool(
     tool_name: &str,
     args: Value,
 ) -> Result<CallToolResult> {
-    let global_cfg = PluginMcpSettings {
-        expose_plugins: settings.expose_plugins,
-    };
+    let global_cfg = PluginMcpSettings::default();
 
     match tool_name {
         "plugin_list_devices" => {
@@ -770,45 +763,8 @@ mod tests {
         let tokens = ConfirmTokenManager::default();
         let scope = "acct:offline-test";
 
-        // Scenario 1: `expose_plugins = false` -> MUST return `pluginMcpDisabled`!
-        let mut settings = McpSettings::default();
-        assert!(!settings.expose_plugins);
-        let req1 = uuid::Uuid::new_v4().to_string();
-        let err1 = execute_plugin_mcp_tool(
-            &host,
-            &settings,
-            &journal,
-            &tokens,
-            scope,
-            "plugin_control_device",
-            json!({
-                "cardId": "@plugin:demo.l1:cooler",
-                "requestId": req1,
-                "operation": "invokeAction",
-                "target": "setMode",
-                "value": "quiet"
-            }),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err1.kind, "pluginMcpDisabled");
-
-        // Also `plugin_list_devices` & `plugin_read_device` return `pluginMcpDisabled` when off!
-        let err_list = execute_plugin_mcp_tool(
-            &host,
-            &settings,
-            &journal,
-            &tokens,
-            scope,
-            "plugin_list_devices",
-            json!({}),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err_list.kind, "pluginMcpDisabled");
-
-        // Enable global `expose_plugins = true` -> read tools work immediately!
-        settings.expose_plugins = true;
+        // Scenario 1: Plugins are exposed by default whenever MCP is running (no extra toggle needed).
+        let settings = McpSettings::default();
         let listed = execute_plugin_mcp_tool(
             &host,
             &settings,
@@ -840,8 +796,7 @@ mod tests {
             json!("演示散热器")
         );
 
-        // Scenario 2: Once `expose_plugins` is ON, installed plugins default to full MCP permissions
-        // without requiring per-plugin toggle switches (`plugin_policy` grants L1/L2/L3 control).
+        // Scenario 2: Installed plugins default to full MCP permissions across L1/L2/L3.
         assert!(plugin_policy(&settings, "demo.l1").allow_l1_control);
         assert!(plugin_policy(&settings, "demo.l2").allow_high_risk_hardware_control);
 
@@ -1023,9 +978,7 @@ mod tests {
         let journal = Journal::open(tmp.path().join("mcp/requests-v1.jsonl")).unwrap();
         let tokens = ConfirmTokenManager::default();
         let scope = "acct:l2-test";
-        let mut settings = McpSettings::default();
-        settings.expose_plugins = true;
-        settings.plugin_hw_allowed.push("demo.l2.live".into());
+        let settings = McpSettings::default();
 
         // Pre-seed a completed requestId to verify replay does NOT burn a valid confirmToken.
         let dup_req = uuid::Uuid::new_v4().to_string();

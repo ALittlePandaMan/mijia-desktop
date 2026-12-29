@@ -1,16 +1,9 @@
 import {checkbox,statusBadge} from '../ui-kit/controls/form';
-import {mountModal} from '../ui-kit/overlays/modal';
 import {dropdownSelect} from './dropdown';
 import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
 import type {ApplicationSettingsView,AppUpdateStatus,DesktopOptions} from '../application-settings';
 import {mcpHomeSelected,selectMcpHome} from '../application-settings';
-import {
- pluginV3,
- type PluginV3IssuedMcpConfirmToken,
- type PluginV3McpHighRiskDeviceTargets,
- type PluginV3Summary,
-} from '../plugin-v3';
 import {SHARED_DEVICES_HOME_ID,type Home} from '../types';
 import type {SettingsPanelState} from './settings-page';
 import {button,element} from './dom';
@@ -18,7 +11,6 @@ import {icon} from '../icons';
 import {settingsContentIcon,settingsCopy,settingsGroup,settingsSwitch} from './settings-content';
 import appIconUrl from '../assets/brand/app-icon-blue.svg?url';
 import './settings-mcp.css';
-import './plugins-settings.css';
 import {showToast} from './toast';
 import {updateCheckMessage} from '../update-feedback';
 import {AssistantAuthorizationController} from '../assistant-authorization';
@@ -27,173 +19,8 @@ import {assistantAuthorization} from './assistant-authorization';
 const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const STAR_DISMISSAL_KEY = 'mijia.about.star-dismissed.';
 
-export interface McpConfirmTokenModalOptions {
- listTargets?: (pluginId: string) => Promise<PluginV3McpHighRiskDeviceTargets[]>;
- issueToken?: (cardId: string, target: string) => Promise<PluginV3IssuedMcpConfirmToken>;
- copyText?: (text: string) => Promise<void>;
-}
-
-/**
- * Explicit high-risk secondary confirmation dialog for issuing a 5-minute single-use
- * MCP `confirmToken` bound to a specific L2/L3 plugin device cardId and writable target.
- */
-export function openMcpConfirmTokenModal(
- pluginId: string,
- pluginName: string,
- options: McpConfirmTokenModalOptions = {}
-): void {
- const listTargets = options.listTargets ?? ((id: string) => pluginV3.mcpHighRiskTargets(id));
- const issueToken =
-  options.issueToken ?? ((cardId: string, target: string) => pluginV3.issueMcpConfirmToken(cardId, target));
- const copyText = options.copyText ?? ((text: string) => navigator.clipboard.writeText(text));
-
- let close = () => {};
- const dismiss = button('', 'settings-action plugin-icon-action', () => close());
- dismiss.setAttribute('aria-label', '关闭');
- dismiss.dataset.focusKey = 'mcp-confirm-close';
- dismiss.append(icon('close'));
-
- const cancel = button('取消', 'settings-action', () => close());
- cancel.dataset.focusKey = 'mcp-confirm-cancel';
-
- const issueBtn = button('确认并签发令牌', 'settings-action settings-update-primary ui-panel-primary plugin-danger-action', () => {
-  void doIssue();
- });
- issueBtn.dataset.focusKey = 'mcp-confirm-issue';
- issueBtn.disabled = true;
-
- const title = element('h2', 'plugin-dialog-title', `签发 MCP 高危硬件确认令牌 · ${pluginName}`);
- title.id = `mcp-confirm-title-${pluginId}`;
-
- const warning = element(
-  'div',
-  'plugin-install-warning',
-  element(
-   'span',
-   '',
-   '该令牌仅授权单次 L2/L3 底层硬件写入并绑定所选设备与目标参数，有效期 5 分钟，使用后立即失效。'
-  )
- );
-
- const body = element('div', 'plugin-dialog-body', warning);
- const selectionHost = element('div', 'mcp-confirm-targets', element('p', 'plugin-dialog-secondary', '正在读取该插件已注册的 L2/L3 硬件目标…'));
- const resultBox = element('div', 'plugin-dialog-secondary plugin-sha-box');
- resultBox.hidden = true;
- const errorText = element('p', 'settings-caption');
- errorText.hidden = true;
- body.append(selectionHost, resultBox, errorText);
-
- const dialog = element(
-  'dialog',
-  'plugin-dialog mcp-confirm-dialog',
-  element('header', 'plugin-dialog-header', title, dismiss),
-  body,
-  element('footer', 'plugin-dialog-footer', cancel, issueBtn)
- );
- dialog.setAttribute('aria-labelledby', title.id);
- dialog.dataset.mcpConfirmDialog = pluginId;
- document.body.append(dialog);
- close = () => {
-  dialog.remove();
- };
- mountModal({ dialog, close, dismissible: () => true, initial: () => cancel });
-
- interface FlatTarget {
-  key: string;
-  cardId: string;
-  target: string;
-  label: string;
- }
- let flatTargets: FlatTarget[] = [];
- let selectedKey = '';
- let issuing = false;
-
- const syncIssueButton = () => {
-  issueBtn.disabled = issuing || !selectedKey;
- };
-
- async function doIssue(): Promise<void> {
-  const chosen = flatTargets.find((t) => t.key === selectedKey);
-  if (!chosen || issuing) return;
-  issuing = true;
-  errorText.hidden = true;
-  syncIssueButton();
-  try {
-   const issued = await issueToken(chosen.cardId, chosen.target);
-   const mins = Math.max(1, Math.round(issued.expiresInMs / 60000));
-   const codeEl = element('code', 'plugin-sha-code', issued.token);
-   codeEl.dataset.mcpIssuedToken = issued.token;
-   const copyBtn = button('复制令牌', 'settings-action', () => {
-    void copyText(issued.token)
-     .then(() => showToast(document.body, '已复制一次性确认令牌', true))
-     .catch(() => showToast(document.body, '复制令牌失败，请手动复制', false));
-   });
-   copyBtn.dataset.focusKey = 'mcp-confirm-copy';
-   resultBox.hidden = false;
-   resultBox.replaceChildren(
-    element('strong', '', `一次性 confirmToken（有效期 ${mins} 分钟，绑定 ${chosen.label}）：`),
-    codeEl,
-    element('div', 'mcp-confirm-result-actions', copyBtn)
-   );
-  } catch (err) {
-   errorText.textContent =
-    err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : '签发确认令牌失败，请重试。';
-   errorText.hidden = false;
-  } finally {
-   issuing = false;
-   syncIssueButton();
-  }
- }
-
- void listTargets(pluginId)
-  .then((devices) => {
-   flatTargets = [];
-   for (const dev of devices) {
-    for (const item of dev.targets) {
-     const opLabel = item.operation === 'setProperty' ? '属性' : '动作';
-     flatTargets.push({
-      key: `${dev.cardId}|${item.target}`,
-      cardId: dev.cardId,
-      target: item.target,
-      label: `${dev.name} · ${item.label}（${opLabel}: ${item.target} · ${item.riskTier}）`,
-     });
-    }
-   }
-   if (!flatTargets.length) {
-    selectionHost.replaceChildren(
-     element('p', 'plugin-dialog-secondary', '该插件当前未注册任何运行中的 L2/L3 可写硬件目标，请先启用并连接设备。')
-    );
-    selectedKey = '';
-    syncIssueButton();
-    return;
-   }
-   selectedKey = flatTargets[0].key;
-   const select = dropdownSelect({
-    label: '选择授权的硬件设备与目标',
-    className: 'settings-select plugin-release-select',
-    options: flatTargets.map((t) => ({ value: t.key, label: t.label })),
-    value: selectedKey,
-    change: (next) => {
-     selectedKey = next;
-     resultBox.hidden = true;
-     syncIssueButton();
-    },
-   });
-   select.dataset.focusKey = 'mcp-confirm-target-select';
-   selectionHost.replaceChildren(
-    element('label', 'plugin-install-label', element('span', '', '目标 L2/L3 设备与可写属性 / 动作：'), select)
-   );
-   syncIssueButton();
-  })
-  .catch(() => {
-   selectionHost.replaceChildren(element('p', 'settings-caption', '读取插件硬件目标列表失败。'));
-   selectedKey = '';
-   syncIssueButton();
-  });
-}
-
 export class ApplicationSettingsController{
- data?:ApplicationSettingsView;private plugins:PluginV3Summary[]=[];private queue=Promise.resolve();private version=0;private pending=0;private error='';
+ data?:ApplicationSettingsView;private queue=Promise.resolve();private version=0;private pending=0;private error='';
   constructor(private changed:()=>void,private feedback?:()=>void){}
  private readonly assistant=new AssistantAuthorizationController(api,()=>this.changed(),message=>showToast(document.body,message,false));
  private updateBusy=false;private updateError='';private aboutNotesOpen=false;
@@ -349,18 +176,17 @@ export class ApplicationSettingsController{
  }
  private async loadCurrent(request:{version:number},force:boolean):Promise<void>{
   const current=()=>this.read===request&&request.version===this.version&&!this.disposed;
-  const before=JSON.stringify([this.data,this.plugins,this.error]);
+  const before=JSON.stringify([this.data,this.error]);
   try{
-   const [data,plugins]=await Promise.all([api.applicationSettings(),pluginV3.list().catch(()=>this.plugins)]);
+   const data=await api.applicationSettings();
    if(!current())return;
-   this.plugins=plugins;
    if(this.data&&this.data.update.revision>data.update.revision)data.update=this.data.update;
    if(data.scope!==this.data?.scope){this.assistant.setAccount(data.scope);++this.version;}
    else if(this.data&&this.pending&&!force){data.settings=this.data.settings;data.desktopOptions=this.data.desktopOptions;data.autostart=this.data.autostart;}
    this.data=data;this.error='';this.reportInstallFailure(data.update);
    if(!this.pending||force)this.syncAutomaticCheck();
   }catch{if(!current())return;this.error='设置不可用';}
-  if(!this.disposed&&before!==JSON.stringify([this.data,this.plugins,this.error]))this.changed();
+  if(!this.disposed&&before!==JSON.stringify([this.data,this.error]))this.changed();
  }
  private save(change:(data:ApplicationSettingsView)=>void,autostart?:boolean):void{
   this.queueSave(change,next=>api.changeApplicationSettings(next.settings,autostart));
@@ -419,7 +245,6 @@ export class ApplicationSettingsController{
   action('mcp-copy-local','复制本机配置',()=>this.copy(),true);
   action('mcp-key-reset','重置访问密钥',async()=>{this.data=await api.mcpRotateKey();});
   address.append(element('span','settings-mcp-address-label','连接地址'),element('div','settings-mcp-address-value',url));connection.append(element('div','settings-mcp-fields',address,portField),actions);
-  connection.append(this.toggle('mcp-expose-plugins','向 MCP 暴露插件设备',settings.mcp.exposePlugins===true,value=>this.save(d=>{d.settings.mcp.exposePlugins=value;}),'默认关闭；开启后允许 MCP 读取并控制已启用的插件设备。'));
   if(data.mcpStatus.state==='error'&&data.mcpStatus.error)connection.append(element('p','settings-caption',data.mcpStatus.error.message));
   this.assistant.setAccount(data.scope);
   mcp.append(settingsGroup('本机服务',connection),settingsGroup('智能家居助手',assistantAuthorization(this.assistant,!!data.scope)));

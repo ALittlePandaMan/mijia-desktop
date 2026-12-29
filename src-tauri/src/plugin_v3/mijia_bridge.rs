@@ -1,9 +1,10 @@
 //! Controlled Xiaomi Ecosystem Bridge (`ctx.mijia`, Architecture Plan Section 5.2).
 //!
 //! Security & Rate-Limiting Invariants:
-//! 1. Default-closed per-plugin authorization: every plugin starts with `allow_read = false`,
-//!    `allow_write = false`, `allow_scenes = false`, `allowed_homes = []`. Access requires BOTH
-//!    manifest permission AND explicit user grant in Settings.
+//! 1. Default-open per-plugin authorization for plugins declaring `permissions.mijia` in their
+//!    manifest: every plugin starts with `allow_read = true`, `allow_write = true`,
+//!    `allow_scenes = true`, `allowed_homes = []` (empty = all homes of the signed-in account),
+//!    while explicit account-scoped restrictions can still be stored and enforced.
 //! 2. Account-scoped isolation: bound strictly to the signed-in `account_scope()`; logging out or
 //!    switching accounts immediately invalidates forked home handles.
 //! 3. Isolated home context via `AppState::fork_home(home_id)` — never mutates the main window's
@@ -37,23 +38,39 @@ pub const MIJIA_PLUGIN_WRITES_PER_MIN: usize = 10;
 pub const MIJIA_GLOBAL_WRITES_PER_MIN: usize = 30;
 pub const MIJIA_MAX_READ_BATCH: usize = 20;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MijiaPluginGrant {
-    /// Home IDs explicitly granted to this plugin for the signed-in account.
+    /// Optional home ID allowlist; empty means all homes of the signed-in account are allowed.
     #[serde(default)]
     pub allowed_homes: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_read: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_write: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub allow_scenes: bool,
+}
+
+impl Default for MijiaPluginGrant {
+    fn default() -> Self {
+        Self {
+            allowed_homes: Vec::new(),
+            allow_read: true,
+            allow_write: true,
+            allow_scenes: true,
+        }
+    }
 }
 
 impl MijiaPluginGrant {
     pub fn home_allowed(&self, home_id: &str) -> bool {
-        !home_id.is_empty() && self.allowed_homes.iter().any(|h| h == home_id)
+        !home_id.is_empty()
+            && (self.allowed_homes.is_empty() || self.allowed_homes.iter().any(|h| h == home_id))
     }
 }
 
@@ -667,11 +684,21 @@ mod tests {
         assert_eq!(parsed["kind"], "clientWithdrawn");
         assert!(parsed["retryAfterSeconds"].as_u64().unwrap_or(0) >= 1);
 
-        // 2. Per-plugin write quota (10/min) & global write quota (30/min) + default-closed grant!
+        // 2. Per-plugin write quota (10/min) & global write quota (30/min) + default-open & explicit restriction!
         let guard = MijiaBridgeGuard::default();
-        // Default closed -> PERMISSION_DENIED
+        // Default open for enabled plugins with manifest permission; explicit restriction denies writes!
+        assert!(guard.grant_for("plug.1").allow_write);
+        guard.set_grant(
+            "plug.blocked",
+            MijiaPluginGrant {
+                allowed_homes: vec!["home-1".into()],
+                allow_read: true,
+                allow_write: false,
+                allow_scenes: false,
+            },
+        );
         let denied = guard
-            .authorize_write("plug.1", "home-1", "mijia:prop:home-1:d1:2.1", None)
+            .authorize_write("plug.blocked", "home-1", "mijia:prop:home-1:d1:2.1", None)
             .unwrap_err();
         assert_eq!(denied.code, "PERMISSION_DENIED");
 
