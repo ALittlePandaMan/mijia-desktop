@@ -1,0 +1,36 @@
+{
+  "apiVersion": 3,
+  "id": "mijia.openrgb",
+  "name": "OpenRGB 灯光同步",
+  "version": "0.1.0",
+  "description": "通过本机回环端口 6742 对接 OpenRGB SDK，并对外提供 standard.lighting 跨插件标准灯光服务。",
+  "author": "Mijia Desktop",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/openrgb.png",
+  "platforms": [
+    "windows",
+    "macos",
+    "linux"
+  ],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "net": {
+      "loopback": {
+        "ports": [6742]
+      }
+    },
+    "services": {
+      "provide": [
+        "standard.lighting"
+      ]
+    },
+    "storage": true
+  },
+  "optionalPermissions": {
+    "desktopWidgets": true
+  }
+}

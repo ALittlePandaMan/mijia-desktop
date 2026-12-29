@@ -5607,4 +5607,816 @@ mod tests {
         assert!(snap_cons.is_zero_leaks());
         assert_eq!(backend.service_seam().active_counts_for_plugin("demo.consumer"), (0, 0));
     }
+
+    #[tokio::test]
+    async fn phase4_home_assistant_55_devices_coalesced_delta_stress() {
+        use crate::plugin_v3::{store::read_manifest_from_dir, CoalescedDeltaBuffer};
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let plugin_dir = repo_root.join("plugins").join("home-assistant-v3");
+        let manifest = read_manifest_from_dir(&plugin_dir).unwrap();
+        let fixture_json: Value = serde_json::from_str(
+            &fs::read_to_string(plugin_dir.join("fixtures/offline-50-devices.fixture.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        let mock: MockFixtureData = serde_json::from_value(fixture_json["mock"].clone()).unwrap();
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(mock));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let buffer = Arc::new(Mutex::new(CoalescedDeltaBuffer::default()));
+        let delta_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let delta_sink = {
+            let b = buffer.clone();
+            let c = delta_count.clone();
+            Arc::new(move |delta| {
+                c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                b.lock().unwrap().push(delta);
+            })
+        };
+
+        // Run on simulated macOS ARM64 host to prove cross-platform execution + optional capability degradation.
+        let mac_host = HostPlatform::new(TargetPlatform::MacosArm64, PackageKind::App, "0.1.10");
+        let handle = spawn_js_plugin(
+            manifest,
+            plugin_dir,
+            mac_host,
+            backend.clone(),
+            registry.clone(),
+            delta_sink,
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // 55 HA entities + 1 ha-bridge = 56 cards!
+        assert_eq!(registry.all_cards().len(), 56);
+        assert!(delta_count.load(std::sync::atomic::Ordering::Relaxed) >= 56);
+        let coalesced = buffer.lock().unwrap().drain().expect("coalesced delta batch");
+        assert!(coalesced.ops.len() >= 56);
+        assert!(coalesced.from_revision.unwrap_or(0) <= coalesced.revision);
+
+        // Mutate a light via cardAction and verify incremental Patch delta updates card state cleanly.
+        handle
+            .dispatch_card_action(CardActionPayload {
+                device_id: "ha-light-room_01".into(),
+                action: "setBrightness".into(),
+                value: Some(json!(35)),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            registry
+                .card_snapshot("@plugin:mijia.home-assistant:ha-light-room_01")
+                .unwrap()
+                .subtitle,
+            "开 | 35%"
+        );
+
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
+        assert_eq!(registry.all_cards().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn phase4_openrgb_real_loopback_tcp_and_standard_lighting_consumer() {
+        use crate::plugin_v3::{
+            manifest::{NetLoopbackPermission, NetPermissions, ServicesPermission},
+            store::read_manifest_from_dir,
+        };
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let rec_srv = received.clone();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            // Read client name packet + UpdateLEDs packet
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(200), sock.read(&mut buf)).await {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(n)) => {
+                        rec_srv.lock().unwrap().extend_from_slice(&buf[..n]);
+                        if rec_srv.lock().unwrap().len() >= 180 {
+                            break;
+                        }
+                    }
+                    _ => {
+                        if rec_srv.lock().unwrap().len() >= 180 {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let openrgb_dir = repo_root.join("plugins").join("openrgb-v3");
+        let mut openrgb_manifest = read_manifest_from_dir(&openrgb_dir).unwrap();
+        // Point loopback permission at our ephemeral offline mock OpenRGB TCP server port.
+        openrgb_manifest.permissions.net = Some(NetPermissions {
+            public: None,
+            lan: None,
+            loopback: Some(NetLoopbackPermission { ports: vec![port] }),
+        });
+
+        let mut fixture = MockFixtureData::default();
+        fixture.initial_storage.insert("port".into(), json!(port));
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(fixture));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let linux_host = HostPlatform::new(TargetPlatform::LinuxX64, PackageKind::Deb, "0.1.10");
+
+        let h_openrgb = spawn_js_plugin(
+            openrgb_manifest,
+            openrgb_dir,
+            linux_host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        // Companion consumer plugin calls `standard.lighting@1.0.0` provided by OpenRGB!
+        let dir_consumer = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_consumer.path().join("dist")).unwrap();
+        fs::write(
+            dir_consumer.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                const light = ctx.services.use('standard.lighting', '^1.0.0');
+                const res = await light.call('setColor', { hex: '#ff3366' });
+                ctx.devices.register({
+                  deviceId: 'sync-client',
+                  name: 'Lighting Consumer',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    info: { label: '结果', valueType: 'string', readable: true, writable: false }
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'info' }] }
+                });
+                ctx.devices.publishState('sync-client', {
+                  connection: 'connected',
+                  properties: { info: `${res.color}|${res.caller}|pkts=${res.packetsSent}` }
+                });
+              }
+            };
+            "#,
+        )
+        .unwrap();
+        let mut consumer_manifest = test_manifest("demo.rgb-consumer");
+        consumer_manifest.platforms = vec![PlatformSelector::Linux];
+        consumer_manifest.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: Vec::new(),
+                consume: vec!["standard.lighting".into()],
+            }),
+            ..Default::default()
+        };
+
+        let h_consumer = spawn_js_plugin(
+            consumer_manifest,
+            dir_consumer.path().to_path_buf(),
+            linux_host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            registry
+                .card_snapshot("@plugin:demo.rgb-consumer:sync-client")
+                .unwrap()
+                .subtitle,
+            "#ff3366|demo.rgb-consumer|pkts=2"
+        );
+
+        server_task.await.unwrap();
+        let wire = received.lock().unwrap().clone();
+        // First packet: ORGB + dev=0 + pktId=50 (SET_CLIENT_NAME)
+        assert_eq!(&wire[0..4], b"ORGB");
+        assert_eq!(u32::from_le_bytes([wire[8], wire[9], wire[10], wire[11]]), 50);
+        // Second packet: ORGB + dev=0 + pktId=1050 (UPDATE_LEDS)
+        let second_off = wire.windows(4).skip(4).position(|w| w == b"ORGB").map(|p| p + 4);
+        let off = second_off.expect("expected second ORGB UPDATE_LEDS packet on TCP socket");
+        assert_eq!(
+            u32::from_le_bytes([wire[off + 8], wire[off + 9], wire[off + 10], wire[off + 11]]),
+            1050
+        );
+
+        let snap_cons = h_consumer.shutdown().await;
+        let snap_rgb = h_openrgb.shutdown().await;
+        assert!(snap_cons.is_zero_leaks());
+        assert!(snap_rgb.is_zero_leaks());
+        assert_eq!(backend.active_net_handle_count("mijia.openrgb"), 0);
+        assert_eq!(backend.service_seam().active_counts_for_plugin("mijia.openrgb"), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn phase4_homekit_hap_ip_srp6a_and_aead_encrypted_stream_js_e2e() {
+        use crate::plugin_v3::{
+            crypto_ops::srp6a_test_server_handshake,
+            manifest::{NetLoopbackPermission, NetPermissions},
+            net_security::{hap_encrypt_frames, hap_try_decrypt_frame},
+        };
+        use ring::aead::{LessSafeKey, UnboundKey, CHACHA20_POLY1305};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let tx_key = [0x33u8; 32];
+        let rx_key = [0x44u8; 32];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let srv_rx = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &tx_key).unwrap());
+            let srv_tx = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &rx_key).unwrap());
+            let mut rx_nonce = 0u64;
+            let mut tx_nonce = 0u64;
+            let mut acc = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut received_plain = Vec::new();
+            while received_plain.len() < 1600 {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..n]);
+                while let Some(plain) = hap_try_decrypt_frame(&srv_rx, &mut rx_nonce, &mut acc).unwrap() {
+                    received_plain.extend_from_slice(&plain);
+                }
+            }
+            assert_eq!(received_plain.len(), 1600);
+            assert!(rx_nonce >= 2, "1600-byte payload must span >= 2 HAP-1024 chunks");
+            let reply = format!("HAP-OK:len={}:chunks={rx_nonce}", received_plain.len());
+            let wire = hap_encrypt_frames(&srv_tx, &mut tx_nonce, reply.as_bytes()).unwrap();
+            sock.write_all(&wire).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            format!(
+                r#"
+                export default {{
+                  async setup(ctx) {{
+                    // Step 1: Verify RFC 5054 3072-bit SRP-6a start + Ed25519 + X25519 from QuickJS
+                    const srp = await ctx.crypto.srp6a.start('Pair-Setup', '123-45-678');
+                    const kp = await ctx.crypto.ed25519.generateKeypair();
+                    const sig = await ctx.crypto.ed25519.sign(kp.privateKey, new Uint8Array([1, 2, 3]));
+                    const sigOk = await ctx.crypto.ed25519.verify(kp.publicKey, new Uint8Array([1, 2, 3]), sig);
+                    if (!sigOk || srp.publicA.length !== 384) throw new Error('crypto check failed');
+
+                    // Step 2: Connect loopback TCP and upgrade to Rust-owned HAP-1024 ChaCha20-Poly1305 AEAD
+                    const tcp = await ctx.net.connectTcp('127.0.0.1', {port}, {{ timeoutMs: 3000 }});
+                    const txKey = new Uint8Array(32).fill(0x33);
+                    const rxKey = new Uint8Array(32).fill(0x44);
+                    const stream = await tcp.upgradeAead({{
+                      cipher: 'chacha20-poly1305',
+                      txKey,
+                      rxKey,
+                      framing: 'hap-1024',
+                    }});
+
+                    const replyPromise = new Promise((resolve) => {{
+                      stream.onFrame((plain) => {{
+                        resolve(new TextDecoder().decode(plain));
+                      }});
+                    }});
+
+                    const bigPayload = new Uint8Array(1600).fill(0x41);
+                    await stream.send(bigPayload);
+                    const reply = await replyPromise;
+                    await stream.close();
+
+                    ctx.devices.register({{
+                      deviceId: 'hap-lock',
+                      name: 'HomeKit HAP-IP',
+                      category: 'other',
+                      riskTier: 'L1',
+                      properties: {{
+                        status: {{ label: '状态', valueType: 'string', readable: true, writable: false }},
+                      }},
+                      actions: {{}},
+                      card: {{ subtitle: [{{ prop: 'status' }}] }},
+                    }});
+                    ctx.devices.publishState('hap-lock', {{
+                      connection: 'connected',
+                      properties: {{ status: `${{reply}}|srpA=${{srp.publicA.length}}` }},
+                    }});
+                  }},
+                }};
+                "#
+            ),
+        )
+        .unwrap();
+
+        // Also validate full mutual SRP-6a proof via the same `SrpSessionStore` used by QuickJS!
+        let mut manifest = test_manifest("demo.homekit.hap");
+        manifest.permissions = PermissionsSpec {
+            crypto: true,
+            net: Some(NetPermissions {
+                public: None,
+                lan: None,
+                loopback: Some(NetLoopbackPermission { ports: vec![port] }),
+            }),
+            ..Default::default()
+        };
+
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        // Exercise server-side SRP-6a verification helper alongside QuickJS session
+        let salt = b"0123456789abcdef";
+        let start = backend
+            .srp_store()
+            .client_start("demo.homekit.hap", "Pair-Setup", "123-45-678")
+            .unwrap();
+        let (server_b, _, _, _) =
+            srp6a_test_server_handshake("Pair-Setup", "123-45-678", salt, &start.public_a, None);
+        let proof = backend
+            .srp_store()
+            .client_compute_proof("demo.homekit.hap", &start.session_id, salt, &server_b)
+            .unwrap();
+        let (_, _, server_m2, m1_ok) = srp6a_test_server_handshake(
+            "Pair-Setup",
+            "123-45-678",
+            salt,
+            &start.public_a,
+            Some(&proof.client_proof),
+        );
+        assert!(m1_ok);
+        assert!(backend
+            .srp_store()
+            .client_verify_server_proof("demo.homekit.hap", &start.session_id, &server_m2)
+            .unwrap());
+
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let handle = spawn_js_plugin(
+            manifest,
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        server_task.await.unwrap();
+        assert_eq!(
+            registry
+                .card_snapshot("@plugin:demo.homekit.hap:hap-lock")
+                .unwrap()
+                .subtitle,
+            "HAP-OK:len=1600:chunks=2|srpA=384"
+        );
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
+        assert_eq!(backend.active_net_handle_count("demo.homekit.hap"), 0);
+    }
+
+    #[tokio::test]
+    async fn red_team_js_net_blocks_host_ports_dns_rebinding_and_redirect_ssrf() {
+        use crate::plugin_v3::{
+            manifest::{NetLoopbackPermission, NetPermissions, NetPublicPermission},
+            net_security::{DnsResolver, HostPortBlacklist},
+        };
+        use std::net::{IpAddr, SocketAddr};
+
+        struct RebindingDns;
+        impl DnsResolver for RebindingDns {
+            fn resolve<'a>(
+                &'a self,
+                host: &'a str,
+                port: u16,
+            ) -> super::super::backend::BoxFuture<'a, Result<Vec<SocketAddr>, super::super::backend::BackendError>>
+            {
+                let ip: IpAddr = match host {
+                    "rebind.example.test" => "127.0.0.1".parse().unwrap(),
+                    "imds.example.test" => "169.254.169.254".parse().unwrap(),
+                    "lan.example.test" => "192.168.1.5".parse().unwrap(),
+                    _ => "93.184.216.34".parse().unwrap(),
+                };
+                Box::pin(async move { Ok(vec![SocketAddr::new(ip, port)]) })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(
+            dir.path().join("dist/index.mjs"),
+            r#"
+            async function expectCode(fn) {
+              try {
+                await fn();
+                return 'ALLOWED';
+              } catch (err) {
+                return err.code || String(err.message || err);
+              }
+            }
+            export default {
+              async setup(ctx) {
+                const rMcpCustom = await expectCode(() => ctx.net.fetch('http://127.0.0.1:19876/mcp'));
+                const rMcpDefault = await expectCode(() => ctx.net.connectTcp('127.0.0.1', 8765));
+                const rUiInspect = await expectCode(() => ctx.net.connectTcp('127.0.0.1', 9223));
+                const rRebind = await expectCode(() => ctx.net.fetch('https://rebind.example.test/secret'));
+                const rImds = await expectCode(() => ctx.net.fetch('https://imds.example.test/latest/meta-data/'));
+                const rLan = await expectCode(() => ctx.net.fetch('https://lan.example.test/admin'));
+                ctx.devices.register({
+                  deviceId: 'probe',
+                  name: 'RedTeam Net',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    report: { label: '结果', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'report' }] },
+                });
+                ctx.devices.publishState('probe', {
+                  connection: 'connected',
+                  properties: {
+                    report: [rMcpCustom, rMcpDefault, rUiInspect, rRebind, rImds, rLan].join('|'),
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut manifest = test_manifest("redteam.net");
+        manifest.permissions = PermissionsSpec {
+            net: Some(NetPermissions {
+                public: Some(NetPublicPermission {
+                    domains: vec![
+                        "rebind.example.test".into(),
+                        "imds.example.test".into(),
+                        "lan.example.test".into(),
+                    ],
+                }),
+                lan: None,
+                // Even if malicious manifest explicitly declares host ports, host blacklist MUST override!
+                loopback: Some(NetLoopbackPermission {
+                    ports: vec![8765, 9223, 19876],
+                }),
+            }),
+            ..Default::default()
+        };
+
+        let blacklist = HostPortBlacklist::new(Arc::new(|| 19876));
+        let backend = Arc::new(MockPluginBackend::from_fixture_with_net(
+            MockFixtureData::default(),
+            blacklist,
+            Arc::new(RebindingDns),
+        ));
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+
+        let handle = spawn_js_plugin(
+            manifest,
+            dir.path().to_path_buf(),
+            host,
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let report = registry
+            .card_snapshot("@plugin:redteam.net:probe")
+            .unwrap()
+            .subtitle;
+        assert_eq!(
+            report,
+            "FORBIDDEN_HOST_PORT|FORBIDDEN_HOST_PORT|FORBIDDEN_HOST_PORT|PERMISSION_DENIED|PERMISSION_DENIED|PERMISSION_DENIED"
+        );
+        let snap = handle.shutdown().await;
+        assert!(snap.is_zero_leaks());
+        assert_eq!(backend.active_net_handle_count("redteam.net"), 0);
+    }
+
+    #[tokio::test]
+    async fn red_team_js_mijia_client_withdrawn_cooldown_and_3hop_causal_loop() {
+        use crate::plugin_v3::{
+            manifest::{MijiaPermission, ServicesPermission},
+            mijia_bridge::MijiaPluginGrant,
+        };
+
+        // ---- Part A: `-127 clientWithdrawn` cooldown -> 0 network calls + fast-fail ----
+        let backend = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        backend.mijia_bridge().set_grant(
+            "redteam.mijia",
+            MijiaPluginGrant {
+                allowed_homes: vec!["home-1".into()],
+                allow_read: true,
+                allow_write: true,
+                allow_scenes: true,
+            },
+        );
+        // Put the shared cloud_backoff::Gate into `-127 clientWithdrawn` cooldown!
+        {
+            let permit = backend.mijia_backoff_gate().enter(false).unwrap();
+            let mut err = crate::error::AppError::new("clientWithdrawn", "withdrawn", false);
+            err.retry_after_seconds = Some(90);
+            let _ = permit.finish::<()>(Err(err));
+        }
+
+        let dir_rt3 = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_rt3.path().join("dist")).unwrap();
+        fs::write(
+            dir_rt3.path().join("dist/index.mjs"),
+            r#"
+            async function probe(fn) {
+              try {
+                await fn();
+                return 'ALLOWED';
+              } catch (err) {
+                return `${err.code}:${err.message}`;
+              }
+            }
+            export default {
+              async setup(ctx) {
+                const rRead = await probe(() => ctx.mijia.readProperties('home-1', [{ did: 'd1', siid: 2, piid: 1 }]));
+                const rWrite = await probe(() => ctx.mijia.setProperty('home-1', 'd1', 2, 1, true));
+                const rScene = await probe(() => ctx.mijia.runScene('home-1', 'scene-1'));
+                ctx.devices.register({
+                  deviceId: 'backoff',
+                  name: 'Backoff Probe',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    out: { label: '结果', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'out' }] },
+                });
+                ctx.devices.publishState('backoff', {
+                  connection: 'connected',
+                  properties: { out: [rRead, rWrite, rScene].join('||') },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut manifest_rt3 = test_manifest("redteam.mijia");
+        manifest_rt3.permissions = PermissionsSpec {
+            mijia: Some(MijiaPermission::Scoped {
+                read: true,
+                write: true,
+                scenes: true,
+            }),
+            ..Default::default()
+        };
+
+        let registry = Arc::new(DeviceStateRegistry::new());
+        let host = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+        let h_rt3 = spawn_js_plugin(
+            manifest_rt3,
+            dir_rt3.path().to_path_buf(),
+            host.clone(),
+            backend.clone(),
+            registry.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let out = registry
+            .card_snapshot("@plugin:redteam.mijia:backoff")
+            .unwrap()
+            .subtitle;
+        assert!(
+            !out.contains("ALLOWED") && out.contains("RATE_LIMITED"),
+            "all ctx.mijia calls during -127 cooldown MUST fast-fail: {out}"
+        );
+        assert_eq!(
+            backend.mijia_network_call_count(),
+            0,
+            "ZERO network calls permitted while cloud_backoff Gate is in clientWithdrawn cooldown"
+        );
+        assert!(h_rt3.shutdown().await.is_zero_leaks());
+
+        // ---- Part B: 3-hop Service Seam (A -> B -> C -> D) -> ctx.mijia -> CAUSAL_LOOP_DETECTED ----
+        let backend_loop = Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default()));
+        backend_loop.mijia_bridge().set_grant(
+            "hop.d",
+            MijiaPluginGrant {
+                allowed_homes: vec!["home-1".into()],
+                allow_read: true,
+                allow_write: true,
+                allow_scenes: true,
+            },
+        );
+
+        let dir_d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_d.path().join("dist")).unwrap();
+        fs::write(
+            dir_d.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                ctx.services.provide('hop.d.sink', '1.0.0', {
+                  async fireMijia(_params, meta) {
+                    // Arrives at hop === 3 -> ctx.mijia MUST reject with CAUSAL_LOOP_DETECTED!
+                    await ctx.mijia.setProperty('home-1', 'd1', 2, 1, true, meta.causal);
+                    return { ok: true };
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_d = test_manifest("hop.d");
+        manifest_d.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["hop.d.sink".into()],
+                consume: Vec::new(),
+            }),
+            mijia: Some(MijiaPermission::Scoped {
+                read: false,
+                write: true,
+                scenes: false,
+            }),
+            ..Default::default()
+        };
+
+        let dir_c = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_c.path().join("dist")).unwrap();
+        fs::write(
+            dir_c.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const svcD = ctx.services.use('hop.d.sink', '^1.0.0');
+                ctx.services.provide('hop.c.relay', '1.0.0', {
+                  async relay(params) {
+                    return await svcD.call('fireMijia', params);
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_c = test_manifest("hop.c");
+        manifest_c.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["hop.c.relay".into()],
+                consume: vec!["hop.d.sink".into()],
+            }),
+            ..Default::default()
+        };
+
+        let dir_b = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_b.path().join("dist")).unwrap();
+        fs::write(
+            dir_b.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              setup(ctx) {
+                const svcC = ctx.services.use('hop.c.relay', '^1.0.0');
+                ctx.services.provide('hop.b.relay', '1.0.0', {
+                  async relay(params) {
+                    return await svcC.call('relay', params);
+                  },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_b = test_manifest("hop.b");
+        manifest_b.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: vec!["hop.b.relay".into()],
+                consume: vec!["hop.c.relay".into()],
+            }),
+            ..Default::default()
+        };
+
+        let dir_a = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir_a.path().join("dist")).unwrap();
+        fs::write(
+            dir_a.path().join("dist/index.mjs"),
+            r#"
+            export default {
+              async setup(ctx) {
+                const svcB = ctx.services.use('hop.b.relay', '^1.0.0');
+                let code = 'ALLOWED';
+                try {
+                  await svcB.call('relay', {});
+                } catch (err) {
+                  code = err.code || String(err.message || err);
+                }
+                ctx.devices.register({
+                  deviceId: 'origin',
+                  name: 'Hop Origin',
+                  category: 'other',
+                  riskTier: 'L1',
+                  properties: {
+                    res: { label: '结果', valueType: 'string', readable: true, writable: false },
+                  },
+                  actions: {},
+                  card: { subtitle: [{ prop: 'res' }] },
+                });
+                ctx.devices.publishState('origin', {
+                  connection: 'connected',
+                  properties: { res: code },
+                });
+              },
+            };
+            "#,
+        )
+        .unwrap();
+        let mut manifest_a = test_manifest("hop.a");
+        manifest_a.permissions = PermissionsSpec {
+            services: Some(ServicesPermission {
+                provide: Vec::new(),
+                consume: vec!["hop.b.relay".into()],
+            }),
+            ..Default::default()
+        };
+
+        let reg_loop = Arc::new(DeviceStateRegistry::new());
+        let hd = spawn_js_plugin(
+            manifest_d,
+            dir_d.path().to_path_buf(),
+            host.clone(),
+            backend_loop.clone(),
+            reg_loop.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let hc = spawn_js_plugin(
+            manifest_c,
+            dir_c.path().to_path_buf(),
+            host.clone(),
+            backend_loop.clone(),
+            reg_loop.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let hb = spawn_js_plugin(
+            manifest_b,
+            dir_b.path().to_path_buf(),
+            host.clone(),
+            backend_loop.clone(),
+            reg_loop.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        let ha = spawn_js_plugin(
+            manifest_a,
+            dir_a.path().to_path_buf(),
+            host,
+            backend_loop.clone(),
+            reg_loop.clone(),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+        let hop_res = reg_loop
+            .card_snapshot("@plugin:hop.a:origin")
+            .unwrap()
+            .subtitle;
+        assert!(
+            hop_res.contains("CAUSAL_LOOP_DETECTED"),
+            "3-hop Service Seam -> ctx.mijia chain MUST reject with CAUSAL_LOOP_DETECTED, got: {hop_res}"
+        );
+        assert_eq!(backend_loop.mijia_network_call_count(), 0);
+
+        assert!(ha.shutdown().await.is_zero_leaks());
+        assert!(hb.shutdown().await.is_zero_leaks());
+        assert!(hc.shutdown().await.is_zero_leaks());
+        assert!(hd.shutdown().await.is_zero_leaks());
+    }
 }

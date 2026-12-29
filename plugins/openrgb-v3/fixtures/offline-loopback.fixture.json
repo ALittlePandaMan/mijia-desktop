@@ -1,0 +1,67 @@
+{
+  "hostPlatform": {
+    "os": "linux",
+    "arch": "x64",
+    "target": "linux-x64",
+    "packageKind": "deb",
+    "hostVersion": "0.1.10"
+  },
+  "mock": {
+    "initialStorage": {
+      "offlineMock": true
+    }
+  },
+  "expectInitialCard": {
+    "cardId": "@plugin:mijia.openrgb:openrgb-main",
+    "subtitle": "开 | 静态单色 | 80%",
+    "connection": "connected",
+    "active": true,
+    "hasShortcut": true
+  },
+  "actions": [
+    {
+      "kind": "renderDetail",
+      "deviceId": "openrgb-main",
+      "expectMinBlocks": 5,
+      "expectBlockTypes": ["header", "power-card", "mode-card", "brightness", "color"]
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "openrgb-main",
+      "action": "setBrightness",
+      "value": 60,
+      "expectCard": {
+        "cardId": "@plugin:mijia.openrgb:openrgb-main",
+        "subtitle": "开 | 静态单色 | 60%"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "openrgb-main",
+      "blockId": "openrgb-mode",
+      "action": "setMode",
+      "value": "breathing",
+      "expectCard": {
+        "cardId": "@plugin:mijia.openrgb:openrgb-main",
+        "subtitle": "开 | 呼吸灯 | 60%"
+      }
+    },
+    {
+      "kind": "blockAction",
+      "deviceId": "openrgb-main",
+      "blockId": "openrgb-color",
+      "action": "setColor",
+      "value": "#558eff"
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "openrgb-main",
+      "action": "toggle",
+      "expectCard": {
+        "cardId": "@plugin:mijia.openrgb:openrgb-main",
+        "subtitle": "关 | 呼吸灯 | 60%",
+        "active": false
+      }
+    }
+  ]
+}

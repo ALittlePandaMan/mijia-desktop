@@ -227,6 +227,8 @@ pub struct CliTestFixture {
     #[serde(default)]
     pub mock: MockFixtureData,
     #[serde(default)]
+    pub expect_min_cards: Option<usize>,
+    #[serde(default)]
     pub expect_initial_card: Option<CardExpectation>,
     #[serde(default)]
     pub actions: Vec<ActionStep>,
@@ -239,6 +241,7 @@ pub struct CliTestFixture {
 pub struct TestRunReport {
     pub ok: bool,
     pub plugin_id: String,
+    pub peak_cards_registered: usize,
     pub deltas_emitted: usize,
     pub actions_executed: usize,
     pub ble_writes_recorded: usize,
@@ -284,6 +287,14 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
 
     if let Some(exp) = &fixture.expect_initial_card {
         wait_for_card_expectation(&registry, exp, Duration::from_secs(2)).await?;
+    }
+    let peak_cards_registered = registry.all_cards().len();
+    if let Some(min_cards) = fixture.expect_min_cards {
+        if peak_cards_registered < min_cards {
+            return Err(format!(
+                "Expected at least {min_cards} registered cards, got {peak_cards_registered}"
+            ));
+        }
     }
 
     let mut actions_executed = 0usize;
@@ -407,6 +418,7 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
     Ok(TestRunReport {
         ok: true,
         plugin_id: manifest.id,
+        peak_cards_registered,
         deltas_emitted,
         actions_executed,
         ble_writes_recorded: recorded.len(),
@@ -659,5 +671,51 @@ mod tests {
         fs::write(tmp.path().join(rel_exe), tampered).unwrap();
         let err = check_path(tmp.path()).unwrap_err();
         assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn cli_check_and_test_verify_home_assistant_v3_with_55_entities_on_macos_and_zero_leaks() {
+        let plugin_dir = repo_root().join("plugins").join("home-assistant-v3");
+        let fixture = plugin_dir
+            .join("fixtures")
+            .join("offline-50-devices.fixture.json");
+
+        let check = check_path(&plugin_dir).unwrap();
+        assert!(check.ok);
+        assert_eq!(check.plugin_id, "mijia.home-assistant");
+        assert_eq!(check.runtime_kind, "js");
+        assert_eq!(check.expanded_targets.len(), 6);
+
+        let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
+        assert!(report.ok);
+        assert_eq!(report.plugin_id, "mijia.home-assistant");
+        assert_eq!(report.peak_cards_registered, 56);
+        assert_eq!(report.actions_executed, 5);
+        assert!(report.final_scope.is_zero_leaks());
+        assert_eq!(report.remaining_cards_after_shutdown, 0);
+    }
+
+    #[tokio::test]
+    async fn cli_check_and_test_verify_openrgb_v3_on_linux_with_zero_leaks() {
+        let plugin_dir = repo_root().join("plugins").join("openrgb-v3");
+        let fixture = plugin_dir
+            .join("fixtures")
+            .join("offline-loopback.fixture.json");
+
+        let check = check_path(&plugin_dir).unwrap();
+        assert!(check.ok);
+        assert_eq!(check.plugin_id, "mijia.openrgb");
+        assert_eq!(check.runtime_kind, "js");
+        assert_eq!(check.expanded_targets.len(), 6);
+
+        let report = run_fixture_test(&plugin_dir, &fixture).await.unwrap();
+        assert!(report.ok);
+        assert_eq!(report.plugin_id, "mijia.openrgb");
+        assert_eq!(report.peak_cards_registered, 1);
+        assert_eq!(report.actions_executed, 5);
+        assert!(report.final_scope.is_zero_leaks());
+        assert_eq!(report.final_scope.service_provides, 0);
+        assert_eq!(report.final_scope.net_handles, 0);
+        assert_eq!(report.remaining_cards_after_shutdown, 0);
     }
 }
