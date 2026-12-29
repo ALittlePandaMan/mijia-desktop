@@ -1021,19 +1021,25 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
       const incompatible = item.status.state === 'incompatiblePlatform';
       const unapprovedSidecar = Boolean(item.sidecar && !item.sidecar.approved);
+      const faulted = item.status.state === 'faulted' || incompatible;
       const statusText = unapprovedSidecar
         ? item.sidecar?.needsReapproval
           ? '需重新确认'
           : '待高危确认'
         : st.text;
-      const meta = element(
-        'div',
-        'plugin-installed-meta',
-        statusBadge(statusText, `plugin-status${st.active ? ' is-enabled' : ''}`),
-        element('span', 'plugin-meta-separator', '·'),
-        element('span', 'plugin-category', sourceText),
-        item.sidecar ? element('span', 'plugin-category', 'L3 原生') : null
-      );
+      const statusClass = `plugin-status${
+        unapprovedSidecar
+          ? ' is-pending'
+          : faulted
+            ? ' is-faulted'
+            : st.active
+              ? ' is-enabled'
+              : ''
+      }`;
+      const sourceBadgeClass =
+        item.source.kind === 'linked' ? 'plugin-category plugin-category-linked' : 'plugin-category';
+
+      const meta = element('div', 'plugin-installed-meta', statusBadge(statusText, statusClass));
       if (detailText) {
         meta.append(
           element('span', 'plugin-meta-separator', '·'),
@@ -1048,7 +1054,9 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
           'div',
           'plugin-title',
           element('strong', 'plugin-name', name),
-          version ? element('span', 'plugin-version', `v${version}`) : null
+          version ? element('span', 'plugin-version', `v${version}`) : null,
+          element('span', sourceBadgeClass, sourceText),
+          item.sidecar ? element('span', 'plugin-category plugin-category-l3', 'L3 原生') : null
         ),
         meta
       );
@@ -1208,6 +1216,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
           : null;
 
       // Gate 3: IncompatiblePlatform plugins are dimmed and only expose Uninstall.
+      const toggleGroup = element('div', 'plugin-row-toggle-group', removeBtn, toggle);
       const rowActions = incompatible
         ? element('div', 'plugin-row-actions', removeBtn)
         : element(
@@ -1218,8 +1227,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
             approveBtn,
             reloadBtn,
             logsBtn,
-            removeBtn,
-            toggle
+            toggleGroup
           );
 
       const rowNode = element(
@@ -1339,9 +1347,8 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   const toolbar = element(
     'div',
     'plugin-toolbar',
-    tabsBar,
-    searchBox,
-    element('div', 'plugin-actions', importZipBtn, linkDirBtn)
+    element('div', 'plugin-toolbar-start', tabsBar, searchBox),
+    element('div', 'plugin-actions', linkDirBtn, importZipBtn)
   );
 
   page.append(
