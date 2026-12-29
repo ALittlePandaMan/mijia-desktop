@@ -156,10 +156,19 @@ test('common installer hooks only clean up notifications and x64 opts in to tele
  for(const profile of ['windows','windows-x64']){
   const text=fs.readFileSync('src-tauri/'+hook(profile),'utf8');
   assert.match(text,/notification-macros\.nsh/);
+  assert.match(text,/hardware-control-macros\.nsh/);
   assert.match(text,/!insertmacro RemoveNotificationRegistration/);
+  assert.match(text,/!insertmacro StopHardwareControlService/);
+  assert.match(text,/!insertmacro InstallHardwareControlServiceIfOptedIn/);
+  assert.match(text,/!insertmacro RemoveHardwareControlService/);
   assert.equal(text.includes('payload-files.nsh'),profile==='windows-x64');
   if(profile==='windows')assert.doesNotMatch(text,/telemetry|PawnIO/i);
  }
+ const hwMacros=fs.readFileSync('src-tauri/windows/hardware-control-macros.nsh','utf8');
+ assert.match(hwMacros,/StrCpy \$HardwareControlOptIn "0"/);
+ assert.match(hwMacros,/--stop-service/);
+ assert.match(hwMacros,/--remove-service/);
+ assert.match(hwMacros,/--install-service/);
 });
 
 test('decoder manifest verification validates Windows PE, Linux ELF, and macOS Mach-O binaries',()=>{

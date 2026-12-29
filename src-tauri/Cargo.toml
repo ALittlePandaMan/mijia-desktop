@@ -23,7 +23,7 @@ required-features = ["media-probe"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:embed-resource", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-autostart", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:semver", "dep:minisign-verify", "dep:zip", "dep:tauri-plugin-wallpaper", "dep:webview2-com", "dep:mijia-plugin-contract", "dep:hidapi"]
+desktop = ["dep:embed-resource", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-autostart", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater", "dep:minisign-verify", "dep:zip", "dep:tauri-plugin-wallpaper", "dep:webview2-com", "dep:hidapi", "dep:notify"]
 ui-inspect = ["desktop"]
 media-probe = ["ui-inspect", "tauri/custom-protocol"]
 
@@ -54,10 +54,9 @@ tauri-plugin-dialog = { version = "=2.8.4", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-updater = { version = "=2.14.1", optional = true }
-semver = { version = "1", optional = true }
+semver = "1"
 minisign-verify = { version = "0.3", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
-mijia-plugin-contract = { path = "../plugins/contract", optional = true }
 rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 axum = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -75,6 +74,8 @@ aes = "0.8.4"
 cbc = { version = "0.1.2", features = ["alloc"] }
 md-5 = "0.10"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "loader", "array-buffer", "futures"] }
+notify = { version = "=9.0.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"] }
@@ -96,7 +97,6 @@ windows = { version = "0.62.2", features = ["Win32_System_WinRT", "UI_Notificati
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tempfile = "3"
-wat = "1"
 
 [profile.release]
 lto = "thin"

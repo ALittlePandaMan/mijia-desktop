@@ -1,7 +1,7 @@
 import {localHour} from '../history';
 import {missingReadingText} from '../logic';
 import type {EChartsType} from 'echarts/core';
-import {HomeScenesState,environmentSeries,environmentHours,environmentLegend,sceneControlAvailable,sceneRooms,thermometer,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
+import {HomeScenesState,consumableBatteryDepleted,environmentCandidate,environmentSeries,environmentHours,environmentLegend,sceneControlAvailable,sceneRooms,selectRoomEnvironmentReadings,type SceneRoom,type EnvironmentMetric} from '../home-scenes';
 import type {HomeScene} from '../home-scenes';
 import {visibleSceneShortcuts,type SceneShortcutLayout} from '../scene-shortcut-preferences';
 import {sceneRoomColumns} from '../home-scene-layout';
@@ -65,32 +65,36 @@ export class HomeScenesView {
   this.supplies.update(root,state.usage.consumables,consumableDevices??devices,rooms);
   const empty=root.querySelector<HTMLElement>('.scene-empty');
   if(empty) {
-   empty.hidden=!!root.querySelector('.scene-usage, .scene-supplies');
+   const env=root.querySelector<HTMLElement>('.scene-environment');
+   const hasEnv=!!env&&!env.hidden;
+   empty.hidden=hasEnv||!!root.querySelector('.scene-usage, .scene-supplies, .scene-section:not(.scene-environment-section)');
    root.classList.toggle('is-empty',!empty.hidden);
   }
  }
  private root?:HTMLElement;private input?:ScenePageInput;private structure='';private updates:(()=>void)[]=[];
  private devicesById=new Map<string,Device>();private cardsById=new Map<string,HomeCardEntry>();
- private charts:EnvironmentChart[]=[];private gridObserver?:ResizeObserver;private version=0;private environmentRevision=-1;private environmentLoading=false;
+ private charts:EnvironmentChart[]=[];private environmentHost?:HTMLElement;private gridObserver?:ResizeObserver;private version=0;private environmentRevision=-1;private environmentLoading=false;private environmentKey='';
  private appearance=()=>{for(const entry of this.charts)this.styleChart(entry);};
  dispose(){const state=this.input?.state;
   state?.usage.hide();
   // A synchronous workspace rebuild may immediately mount the same dashboard.
   if(state)queueMicrotask(()=>{if(this.input?.state!==state||!this.root?.isConnected)state.hideEnvironment();});
-  this.usage.dispose();this.supplies.dispose();++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.root=undefined;this.updates=[];this.environmentRevision=-1;this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
+  this.usage.dispose();this.supplies.dispose();++this.version;this.gridObserver?.disconnect();this.gridObserver=undefined;window.removeEventListener('appearance-change',this.appearance);for(const entry of this.charts){entry.observer?.disconnect();if(entry.chart){releaseSvgChartPointer(entry.chart);entry.chart.dispose();}}this.charts=[];this.environmentHost=undefined;this.root=undefined;this.updates=[];this.environmentRevision=-1;this.environmentKey='';this.input=undefined;this.devicesById.clear();this.cardsById.clear();}
  private acceptInput(input:ScenePageInput){this.input=input;this.devicesById.clear();this.cardsById.clear();for(const d of input.devices)if(!this.devicesById.has(d.did))this.devicesById.set(d.did,d);for(const c of input.cards)if(!this.cardsById.has(c.did))this.cardsById.set(c.did,c);}
  render(input:ScenePageInput):HTMLElement {
   const {state,devices,rooms,cards}=input,lighting=sceneRooms(devices,rooms,cards,'light'),curtains=sceneRooms(devices,rooms,cards,'curtain');
-  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(devices.filter(thermometer).map(d=>[d.did,d.roomId,rooms.find(r=>r.id===d.roomId)?.name??d.roomName,d.model,d.specType])));
+  const candidates=devices.filter(environmentCandidate);
+  const structure=JSON.stringify([lighting,curtains].map(groups=>groups.map(g=>[g.id,g.name,g.devices.map(d=>d.did)]))).concat(JSON.stringify(candidates.map(d=>[d.did,d.online,d.roomId,rooms.find(r=>r.id===d.roomId)?.name??d.roomName,d.model,d.specType])));
   if(this.root?.isConnected&&structure===this.structure){this.acceptInput(input);for(const update of this.updates)update();this.updateEnvironment();this.updateReports(this.root,input);return this.root;}
   this.dispose();this.acceptInput(input);this.structure=structure;const root=element('div','scene-dashboard');this.root=root;
   if(lighting.length)root.append(this.controlSection('照明',lighting,'light'));
   if(curtains.length)root.append(this.controlSection('遮阳',curtains,'curtain'));
-  if(devices.some(thermometer))root.append(this.environment());
-  if(!lighting.length&&!curtains.length&&!devices.some(thermometer)){root.classList.add('is-empty');root.append(element('div','scene-empty','暂无相关场景'));}
+  if(candidates.length){this.environmentHost=this.environment();root.append(this.environmentHost);}
+  if(!lighting.length&&!curtains.length){const empty=element('div','scene-empty','暂无相关场景');empty.hidden=candidates.length>0;root.classList.toggle('is-empty',!empty.hidden);root.append(empty);}
+  this.updateEnvironment();
   this.updateReports(root,input);
   if(state.roomMessage){const message=element('p','scene-control-status',state.roomMessage);message.setAttribute('role','status');root.append(message);}
-  for(const update of this.updates)update();this.updateEnvironment();window.addEventListener('appearance-change',this.appearance);
+  for(const update of this.updates)update();window.addEventListener('appearance-change',this.appearance);
   const version=this.version;
   queueMicrotask(()=>{if(version!==this.version||!root.isConnected)return;
    void state.loadEnvironment(devices);
@@ -138,17 +142,31 @@ export class HomeScenesView {
   return container;
  }
  private updateEnvironment():void{
-  const {state}=this.input!;if(this.environmentRevision===state.environmentRevision&&this.environmentLoading===state.environmentLoading)return;
-  this.environmentRevision=state.environmentRevision;this.environmentLoading=state.environmentLoading;
+  const {state,devices}=this.input!;
+  const depletedKey=devices.filter(d=>consumableBatteryDepleted(state.usage.consumables,d.did)).map(d=>d.did).join(',');
+  if(this.environmentRevision===state.environmentRevision&&this.environmentLoading===state.environmentLoading&&this.environmentKey===depletedKey)return;
+  this.environmentRevision=state.environmentRevision;this.environmentLoading=state.environmentLoading;this.environmentKey=depletedKey;
+  if(this.environmentHost){
+   const hasAny=this.readings('temperature').length>0||this.readings('humidity').length>0;
+   this.environmentHost.hidden=!state.environmentLoading&&!hasAny;
+  }
   for(const entry of this.charts){this.updateLegend(entry);if(entry.chart)this.updateChart(entry);else this.initializeChart(entry);}
  }
- private readings(){
-  const {state,devices}=this.input!;
-  return devices.filter(thermometer).flatMap(device=>{
-   const reading=state.environment.get(device.did);
-   if(!reading||reading.device.model!==device.model||reading.device.specType!==device.specType)return [];
-   return [{...reading,device}];
-  });
+ private readings(metric?:EnvironmentMetric){
+  const {state,devices,rooms}=this.input!;
+  return selectRoomEnvironmentReadings(devices,rooms,state.environment,state.usage.consumables,metric);
+ }
+ private roomKey(device:Device){
+  return this.input!.rooms.some(room=>room.id===device.roomId)?device.roomId:'?';
+ }
+ private roomColor(device:Device){
+  const keys:string[]=[];
+  for(const r of [...this.readings('temperature'),...this.readings('humidity')]){
+   const key=this.roomKey(r.device);
+   if(!keys.includes(key))keys.push(key);
+  }
+  const idx=Math.max(0,keys.indexOf(this.roomKey(device)));
+  return this.colors[idx%this.colors.length];
  }
  private roomName(device:Device){
   return this.input!.rooms.find(room=>room.id===device.roomId)?.name||device.roomName||'未分配';
@@ -157,8 +175,8 @@ export class HomeScenesView {
  private updateLegend(entry:EnvironmentChart):void{
   entry.legend.replaceChildren();
   const unitSymbol=entry.metric==='temperature'?'°':'%';
-  this.readings().forEach((r,i)=>{
-   const dot=element('i');dot.style.background=this.colors[i%this.colors.length];
+  this.readings(entry.metric).forEach((r)=>{
+   const dot=element('i');dot.style.background=this.roomColor(r.device);
    const sample=environmentLegend(r,entry.metric);
    const valueNode=element('strong','scene-legend-value');
    if(sample){
@@ -177,7 +195,7 @@ export class HomeScenesView {
  }
  private initializeChart(entry:EnvironmentChart):void{
   if(entry.initializing)return;
-  if(!this.readings().some(r=>environmentSeries(r.history,entry.metric).some(p=>p[1]!==null))){entry.plot.replaceChildren(element('div','scene-chart-empty',this.input!.state.environmentLoading?'正在获取环境数据…':'暂无历史记录'));return;}
+  if(!this.readings(entry.metric).some(r=>environmentSeries(r.history,entry.metric).some(p=>p[1]!==null))){entry.plot.replaceChildren(element('div','scene-chart-empty',this.input!.state.environmentLoading?'正在获取环境数据…':'暂无历史记录'));return;}
   entry.initializing=true;const version=this.version;
   queueMicrotask(()=>{void(async()=>{try{const{initHistoryChart,historyFontReady}=await import('./history-engine');await historyFontReady(entry.plot);if(version!==this.version||!entry.plot.isConnected)return;
    entry.plot.replaceChildren();entry.chart=initHistoryChart(entry.plot);this.updateChart(entry);
@@ -186,11 +204,11 @@ export class HomeScenesView {
  }
  private updateChart(entry:EnvironmentChart):void{
   const chart=entry.chart;if(!chart)return;
-  const readings=this.readings(),metric=entry.metric;
-  const series=readings.flatMap((r,i)=>{
+  const readings=this.readings(entry.metric),metric=entry.metric;
+  const series=readings.flatMap((r)=>{
    const hours=environmentHours(r.history,metric);
    if(!hours.length)return [];
-   const color=this.colors[i%this.colors.length];
+   const color=this.roomColor(r.device);
    return [{
     id:JSON.stringify([r.device.did,0]),name:this.roomName(r.device),type:'line',showSymbol:false,
     connectNulls:false,smooth:.25,
@@ -198,6 +216,12 @@ export class HomeScenesView {
     data:hours.map(h=>[h.time,h.value]),
    }];
   });
+  if(!series.length){
+   entry.observer?.disconnect();entry.observer=undefined;
+   releaseSvgChartPointer(chart);chart.dispose();entry.chart=undefined;entry.drawn=false;
+   entry.plot.replaceChildren(element('div','scene-chart-empty',this.input!.state.environmentLoading?'正在获取环境数据…':'暂无历史记录'));
+   return;
+  }
   const histories=readings.map(r=>r.history).filter(h=>h!==undefined);
   const style=getComputedStyle(entry.plot),color=style.getPropertyValue('--chart-text').trim()||'#798c9c',line=style.getPropertyValue('--chart-grid').trim()||'#e3e9ed',ink=style.getPropertyValue('--text-primary').trim()||'#182431';
   const rightGutter=metric==='temperature'?36:42;

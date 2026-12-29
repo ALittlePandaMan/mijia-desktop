@@ -1,0 +1,18 @@
+{
+  "name": "@mijia-desktop/plugin-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Plugin API v3 contracts, JSON Schema, and pure UI block builders for Mijia Desktop.",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./blocks": {
+      "types": "./blocks.ts",
+      "default": "./blocks.ts"
+    },
+    "./schema": "./plugin.schema.json"
+  }
+}

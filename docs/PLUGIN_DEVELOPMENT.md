@@ -1,64 +1,70 @@
-# 米家 Desktop 插件开发
+# 米家 Desktop 插件开发（Plugin API v3）
 
-API v2 插件由 `manifest.json` 和 `adapter.wasm` 组成。清单描述配置项、操作、设备控件和所需权限。应用读取清单并生成界面，插件可以在独立仓库开发和发布。
+> **Plugin API v3 已全面取代旧版 Plugin API v1/v2（WASM）。** 客户端仅运行 `apiVersion: 3` 插件；导入旧版 `manifest.json (pluginApi: 1 | 2)` 插件包会被自动识别并提示升级至 Plugin API v3。
 
-- [设置与操作示例](../plugins/example-tool)通过配置面板修改称呼，再运行一个本地操作。
-- [模拟外设示例](../plugins/example)用厂商自定义 HID 集合演示读取和设置指示灯。
-- [局域网设备示例](../plugins/wled-example)用两条独立配置的灯带演示局域网设备卡片、调色及后台周期。
-- [BLE 外设示例](../plugins/flydigi-cooler)通过独立适配器读取设备通知，演示通道声明、报文校验和实时读数。
-- [Rust SDK](../plugins/sdk)、[清单 Schema](../plugins/manifest-v2.schema.json)和[插件开发 Skill](skills/mijia-desktop-plugin-development/SKILL.md)随客户端源码维护。
+Plugin API v3 插件由 `plugin.json` 与纯标准 ESM 代码（如 `dist/index.mjs`，可选拆分多个相对路径 `.mjs` 文件）组成，运行在独立线程的 QuickJS-NG 沙箱与 `EffectScope` 生命周期内（重型原生驱动或跨语言栈可选 L3 Native Sidecar）。宿主统一渲染原生首页卡片、桌面固定卡片与积木详情页，并在开启本机 MCP 服务后默认将已启用插件设备暴露给 MCP。
 
-## 1. 创建插件
+## 参考资料与示例
 
-将示例目录、`plugins/sdk`、`plugins/contract`、`plugins/package.py` 和 `plugins/manifest-v2.schema.json` 复制到自己的插件仓库。保留示例与 SDK 的相对位置，示例的 Cargo 配置引用 `../sdk`。将根目录的 `rust-toolchain.toml` 一并复制以选择同一 Rust 工具链。使用 Rust 1.98.1、`wasm32-unknown-unknown` 目标和 Python 3.11 或更高版本。
+- **架构规范**：[Plugin API v3 架构方案](PLUGIN_V3_ARCHITECTURE_PLAN.md)
+- **强类型 SDK**：[index.d.ts](../packages/plugin-sdk/index.d.ts) · [blocks.ts](../packages/plugin-sdk/blocks.ts) · [plugin.schema.json](../packages/plugin-sdk/plugin.schema.json) · [图标目录](../packages/plugin-sdk/widget-icons.json)
+- **详情页与发布**：[详情页积木指南](PLUGIN_CUSTOM_DETAIL.md) · [发布与商店收录](PLUGIN_PUBLISHING.md) · [插件开发 Skill](skills/mijia-desktop-plugin-development/SKILL.md)
+- **仓库内参考插件**：
+  - [飞智（BS2 Pro）](../plugins/flydigi-bs2-pro-v3)（BLE GATT + 主机遥测 + 大卡片动态量程 + 8 点温控曲线 + 多色 RGB）
+  - [Home Assistant](../plugins/home-assistant-v3)（局域网通信 + 多设备同步 + `ctx.mijia` 联动）
+  - [OpenRGB](../plugins/openrgb-v3)（本机回环端口 + 跨插件服务）
+  - [PC 硬件控制](../plugins/pc-hardware-control-v3)（L2 硬件代理 + 租约与看门狗恢复）
+  - [Sidecar 副屏示例](../plugins/sidecar-rgb-screen-v3)（L3 Native Sidecar 多架构二进制）
 
-为插件选择稳定的 `id`，填写 `pluginApi: 2`、名称、说明和 SemVer 版本。用 `host` 声明已核对的客户端版本范围，例如 `>=0.1.4, <0.2.0`。使用横向读数、电池页头、动态范围或扩展系统操作时，将 `host` 的最低版本设为 0.1.6 或更高。已发布的插件升级时沿用 ID。配置或工具插件可以省略 `devices`。各字段和权限见[声明式扩展规范](skills/mijia-desktop-plugin-development/references/extensions-v2.md)。
+## 1. 目录结构与产物边界
 
-## 2. 适配设备和控件
-
-| 字段 | 填写依据 |
-| --- | --- |
-| `devices[].id`、`name`、`deviceType`、`connection` | 保留实际型号名及后缀，分别核对 USB 有线和 2.4G 接收器。 |
-| `interfaces` | 使用设备实际的 VID、PID、Usage Page 和 Usage。共用 HID 集合的型号通过 `probes` 识别。 |
-| `reports` 或 `reportProfile` | 声明报告方向、ID、含 ID 的长度和已确认的命令前缀。读取前发送的查询使用 `read`。 |
-| `bleGatt` | 声明配对要求、精确名称、服务 UUID 和可用的特征通道。BLE 型号可以省略 HID 接口。 |
-| `system` | 按整机、主板、WMI 类或显卡选择设备，声明通道和具体操作。 |
-| `serial` | 通过 USB VID/PID 选择串口，声明波特率、帧长度、读写通道及可选前缀。 |
-| `localHttp` | 引用默认值为空的文本地址配置，为指定的私有 IP 绑定固定 HTTP 路径和请求上限。 |
-| `controls` | 声明 `reading`、`switch`、`enum` 或 `range`，也可以使用 `curve`、`color`、`palette` 和 `action`。使用实际单位、步长和值域。对动态枚举，由读回结果提供可用子集。 |
-| `extensions.views` | 按型号声明控件布局、连接、电量和设备图片。控件 ID 可以自由命名，连接和电量通过字段绑定。 |
-
-测试覆盖型号识别、未知型号、报文序列、超时、写入拒绝与独立读回。以新鲜、可匹配的硬件读数确认写入。记录离线覆盖和实际设备验证范围。运行协议测试时使用模拟传输。 [WebAssembly 接口与运行限制](skills/mijia-desktop-plugin-development/references/wasm-abi.md)
-
-### 主机遥测与硬件概览
-
-在 `extensions.permissions` 中声明 `hostTelemetry`。只读控件可用 `metric` 绑定数值，或用 `hostInfo` 绑定脱敏规格文本。使用 `hostInfo` 的控件省略 `metric`、`unit` 和 `localDefault`。将这些控件放进 `readings` 视图可显示被动列表。
-
-`tick.metrics` 使用同样的指标名称。任务运行时持续采集已声明的指标，即使设备详情页已关闭。宿主传入当前可用的新鲜样本。适配器检查所需样本和 `sampledAt`，并根据可用数据决定回退或暂停调整。安装版优先读取后台服务，便携版在服务缺失时使用 AIDA64 共享内存和 Windows 用户态接口。[遥测字段与风扇映射](skills/mijia-desktop-plugin-development/references/extensions-v2.md#主机遥测)
-
-## 3. 离线校验和打包
-
-在**独立插件仓库**运行打包器。示例位于 `example` 子目录时执行下列命令。如果插件的 `Cargo.toml` 和 `manifest.json` 位于脚本同级，可以省略 `example`。已有锁文件时直接沿用。
-
-```powershell
-rustup target add wasm32-unknown-unknown
-cargo generate-lockfile --manifest-path example/Cargo.toml
-cargo test --locked --manifest-path example/Cargo.toml
-python package.py example --host-version 0.1.4
+```text
+my-plugin/
+├── plugin.json              # 必填：apiVersion: 3 清单（必填 platforms）
+├── dist/
+│   ├── index.mjs            # 必填：纯标准 ESM 入口（esbuild/rollup 打包输出）
+│   └── helper.mjs           # 可选：相对路径 .mjs/.js 子模块（最多 16 个，总计 ≤ 4 MiB）
+├── assets/
+│   └── icon.png             # 可选：仅支持 PNG / WebP / JPEG 位图（单文件 ≤ 2 MiB，禁 SVG）
+└── fixtures/
+    └── offline.fixture.json # 推荐：离线模拟测试夹具
 ```
 
-脚本从随附的 `contract` 编译校验器，先校验清单，再校验生成的 ZIP。打包输出在 `dist/example/mijia-plugin.zip`，同时打印 SHA-256。传入 `--host-version` 校验目标客户端版本。省略该参数时，客户端源码仓库自动读取当前版本，独立仓库校验兼容范围的语法。也可以用 `--validator` 指向已构建的 `mijia-plugin-check`。
+- **产物边界**：插件需自行 Bundle 为纯标准 ESM；宿主不执行 `npm install`、不解析 `node_modules`、不允许 CommonJS（`.cjs` / `require()`）与符号链接。
+- **体积上限**：纯 JS 插件 ZIP ≤ 16 MiB；含多架构二进制的 L3 Sidecar 插件 ZIP ≤ 64 MiB。
+- **跨平台硬规则**：
+  - `plugin.json` 必须显式声明 `platforms`（支持 `windows` / `macos` / `linux` 或具体架构如 `windows-x64` / `windows-arm64` / `macos-arm64`）。
+  - 强依赖能力声明在 `permissions`，安装期由宿主对照平台能力矩阵硬校验（例如 macOS/Linux 上声明必选 `ble` / `hid` / `serial` / `hardware.gpu` 会被安装期直接拦截）。
+  - 可选增强能力声明在 `optionalPermissions`，运行期通过 `ctx.capabilities.has(...)` 检测并优雅降级。
 
-Schema 检查字段结构。共享校验器还会核对字段引用、权限、报告约束、图片和 WASM。实机协议行为通过对应型号的设备验证。
+## 2. 能力分级与核心 API
 
-## 4. 安装和发布
+| 层级 | 能力键 | 说明 |
+| --- | --- | --- |
+| **L1 普通能力** | `ble`、`hid`、`serial`、`hardware.display`、`telemetry`、`net`、`crypto`、`storage`、`files`、`notify`、`mijia`、`services`、`desktopWidgets` | 直接在宿主安全沙箱或主进程用户态执行，支持零 Base64 二进制传输与 5 层资源熔断 |
+| **L2 受控硬件** | `hardware.gpu`、`hardware.fans`、`hardware.wmi`、`telemetry.service` | 经 Windows Hardware Broker + 全局总线锁（PCI/ISA/EC/SMBus）+ 看门狗兜底执行 |
+| **L3 原生进程** | `runtime.kind: "sidecar"` | 独立原生可执行进程（Job Object 托管 + SHA-256 审批锁定 + 混合二进制帧通信） |
 
-在 **设置 → 插件 → 商店 → 本地上传** 选择 ZIP，完成确认后在 **已安装** 中启用。受限 HID 和含 GATT 发送通道的插件可以先本地自测。阅读风险提示并输入完整插件 ID，安装后再启用。点击齿轮打开插件详情。模拟外设示例可验证打包和安装，设备读写通过离线传输测试。
+- **单一状态真源**：调用 `ctx.devices.register(...)` 注册设备元数据、属性、动作和卡片模板，再通过 `ctx.devices.publishState(deviceId, { connection, properties, ... })` 原子发布已确认状态。首页卡片、桌面固定卡片、详情页与内置 MCP 始终消费同一帧状态。
+- **米家联动 (`ctx.mijia`)**：声明 `permissions.mijia` 后，安装并启用的插件默认可读写当前登录账号下全部家庭的米家设备并执行场景；宿主自动附加账号隔离（登出/切号立即吊销）、共享云端退避、滑窗配额与 3 跳因果防死循环保护。
+- **MCP 自动集成**：只要在 **设置 → MCP** 开启了本机 MCP 服务，已启用插件注册的设备即默认通过 `plugin_list_devices`、`plugin_read_device` 与 `plugin_control_device` 向 AI 助手开放读写与控制（强制 UUID `requestId` 防重放与 Schema 参数校验）。
+- **跨插件服务 (`ctx.services`)**：支持 `provide` / `use` 与上下游生命周期联动；自定义服务名必须以 `<pluginId>.` 为前缀，公共标准接口（`standard.*`）同一时刻全局唯一。
 
-验证新接入的 HID 集合或 GATT、复合控件时，`host` 下限应填写首个支持该集合且通过验证的客户端发布版。已有不同来源的同 ID 插件时，可使用独立的测试 ID。
+## 3. 离线校验与零泄漏模拟测试
 
-若看到已安装插件提示使用旧版接口，先卸载旧包，再通过商店或本地 ZIP 安装 API v2 包。核对兼容客户端版本和 ZIP 后，将 `mijia-plugin.zip` 上传至自己的 GitHub Release。 [发布与商店收录](PLUGIN_PUBLISHING.md)
+使用随客户端源码维护的 `mijia-plugin-cli` 在无真实硬件环境下校验清单、全部 `.mjs` 子模块语法与静态导入、跨平台一致性、资源白名单，并验证插件退出后 `EffectScope` 零泄漏（定时器、连接、订阅、文件句柄、设备与租约全归零）：
 
-## 5. 设备详情页
+```powershell
+cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/flydigi-bs2-pro-v3
+cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/flydigi-bs2-pro-v3 --fixture plugins/flydigi-bs2-pro-v3/fixtures/offline-full.fixture.json
+```
 
-在 `extensions.views` 中声明型号的图片、读数、控件分组和显示条件。客户端使用内置组件绘制详情页，统一处理主题、布局、设备写入与读回。优先采用清单中的预设控件。 [详情页声明与旧包兼容](PLUGIN_CUSTOM_DETAIL.md)
+自动化测试必须使用离线 Mock 传输，不得在测试中向真实外设或米家设备发送写指令。
+
+## 4. 本地挂载、安装与热重载
+
+打开客户端 **设置 → 插件**：
+
+1. **本地开发热重载**：切换到 **商店** 页签，点击右上角 **本地目录** 选择插件源码目录。修改并重新打包 `dist/index.mjs` 后，宿主会自动防抖热重载；也可进入 **已安装 → 齿轮图标（设置）** 手动点击 **热重载** 或 **查看日志**。
+2. **安装压缩包**：在 **商店** 页签点击 **本地上传** 导入打包好的 `mijia-plugin.zip`，或在搜索框粘贴公开 GitHub 仓库 / Release 链接 / `.zip` 直链后点击 **查看插件** 进行预览与安装。
+3. **房间归属与查看设备**：在 **已安装** 启用插件后，点击插件右侧齿轮图标可选择 **设备显示房间** 或点击 **查看设备** 直达卡片。

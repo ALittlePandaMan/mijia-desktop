@@ -54,7 +54,6 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 export const api = {
-  pluginAction:<T>(session:string,action:Record<string,unknown>)=>call<T>("plugins_action",{session,action}),
   assistantStatus:(refresh=false)=>call<import('./assistant-authorization').AssistantStatus>('assistant_status',{refresh}),
   startAssistantAuthorization:()=>call<QrView>('start_assistant_authorization'),
   pollAssistantAuthorization:(attemptId:string)=>call<{status:string;authorization:import('./assistant-authorization').AssistantStatus}>('poll_assistant_authorization',{attemptId}),

@@ -40,8 +40,6 @@ fn stage_hardware_broker() {
     println!("cargo:rerun-if-changed=hardware-broker/src");
     println!("cargo:rerun-if-changed=hardware-broker/Cargo.toml");
     println!("cargo:rerun-if-changed=hardware-broker/Cargo.lock");
-    println!("cargo:rerun-if-changed=../plugins/contract/src");
-    println!("cargo:rerun-if-changed=../plugins/contract/data");
     let result = Command::new(env::var_os("CARGO").expect("Cargo executable"))
         .arg("build")
         .arg("--locked")

@@ -777,7 +777,7 @@ impl AppState {
         self.dispenser_selfcheck_completed.lock().await.clear();
         result.and(assistant_result)
     }
-    async fn cloud(&self) -> Result<Arc<Cloud>> {
+    pub(crate) async fn cloud(&self) -> Result<Arc<Cloud>> {
         let inner = self.inner.lock().await;
         if !inner.authenticated() {
             return Err(AppError::auth());

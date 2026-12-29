@@ -1,0 +1,520 @@
+{
+  "hostPlatform": {
+    "os": "macos",
+    "arch": "arm64",
+    "target": "macos-arm64",
+    "packageKind": "app",
+    "hostVersion": "0.1.10"
+  },
+  "mock": {
+    "initialStorage": {
+      "baseUrl": "http://192.168.1.50:8123"
+    },
+    "httpRules": [
+      {
+        "urlPrefix": "http://192.168.1.50:8123/api/states",
+        "method": "GET",
+        "status": 200,
+        "bodyJson": [
+          {
+            "entity_id": "light.room_01",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 1",
+              "brightness": 204
+            }
+          },
+          {
+            "entity_id": "light.room_02",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 2",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_03",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 3",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_04",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 4",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_05",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 5",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_06",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 6",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_07",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 7",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_08",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 8",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_09",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 9",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_10",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 10",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_11",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 11",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_12",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 12",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_13",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 13",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_14",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 14",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_15",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 15",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_16",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 16",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_17",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 17",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_18",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 18",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_19",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 灯光 19",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "light.room_20",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 灯光 20",
+              "brightness": 153
+            }
+          },
+          {
+            "entity_id": "switch.plug_01",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 1"
+            }
+          },
+          {
+            "entity_id": "switch.plug_02",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 2"
+            }
+          },
+          {
+            "entity_id": "switch.plug_03",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 插座 3"
+            }
+          },
+          {
+            "entity_id": "switch.plug_04",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 4"
+            }
+          },
+          {
+            "entity_id": "switch.plug_05",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 5"
+            }
+          },
+          {
+            "entity_id": "switch.plug_06",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 插座 6"
+            }
+          },
+          {
+            "entity_id": "switch.plug_07",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 7"
+            }
+          },
+          {
+            "entity_id": "switch.plug_08",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 8"
+            }
+          },
+          {
+            "entity_id": "switch.plug_09",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 插座 9"
+            }
+          },
+          {
+            "entity_id": "switch.plug_10",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 10"
+            }
+          },
+          {
+            "entity_id": "switch.plug_11",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 11"
+            }
+          },
+          {
+            "entity_id": "switch.plug_12",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 插座 12"
+            }
+          },
+          {
+            "entity_id": "switch.plug_13",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 13"
+            }
+          },
+          {
+            "entity_id": "switch.plug_14",
+            "state": "on",
+            "attributes": {
+              "friendly_name": "HA 插座 14"
+            }
+          },
+          {
+            "entity_id": "switch.plug_15",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 插座 15"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_01",
+            "state": "21.5",
+            "attributes": {
+              "friendly_name": "HA 温度 1",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_02",
+            "state": "22.0",
+            "attributes": {
+              "friendly_name": "HA 温度 2",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_03",
+            "state": "22.5",
+            "attributes": {
+              "friendly_name": "HA 温度 3",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_04",
+            "state": "23.0",
+            "attributes": {
+              "friendly_name": "HA 温度 4",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_05",
+            "state": "23.5",
+            "attributes": {
+              "friendly_name": "HA 温度 5",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_06",
+            "state": "21.0",
+            "attributes": {
+              "friendly_name": "HA 温度 6",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_07",
+            "state": "21.5",
+            "attributes": {
+              "friendly_name": "HA 温度 7",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_08",
+            "state": "22.0",
+            "attributes": {
+              "friendly_name": "HA 温度 8",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_09",
+            "state": "22.5",
+            "attributes": {
+              "friendly_name": "HA 温度 9",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_10",
+            "state": "23.0",
+            "attributes": {
+              "friendly_name": "HA 温度 10",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_11",
+            "state": "23.5",
+            "attributes": {
+              "friendly_name": "HA 温度 11",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_12",
+            "state": "21.0",
+            "attributes": {
+              "friendly_name": "HA 温度 12",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_13",
+            "state": "21.5",
+            "attributes": {
+              "friendly_name": "HA 温度 13",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_14",
+            "state": "22.0",
+            "attributes": {
+              "friendly_name": "HA 温度 14",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "sensor.temp_15",
+            "state": "22.5",
+            "attributes": {
+              "friendly_name": "HA 温度 15",
+              "unit_of_measurement": "°C"
+            }
+          },
+          {
+            "entity_id": "climate.ac_01",
+            "state": "cool",
+            "attributes": {
+              "friendly_name": "HA 空调 1",
+              "temperature": 24,
+              "current_temperature": 26
+            }
+          },
+          {
+            "entity_id": "climate.ac_02",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 空调 2",
+              "temperature": 24,
+              "current_temperature": 26
+            }
+          },
+          {
+            "entity_id": "climate.ac_03",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 空调 3",
+              "temperature": 24,
+              "current_temperature": 26
+            }
+          },
+          {
+            "entity_id": "climate.ac_04",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 空调 4",
+              "temperature": 24,
+              "current_temperature": 26
+            }
+          },
+          {
+            "entity_id": "climate.ac_05",
+            "state": "off",
+            "attributes": {
+              "friendly_name": "HA 空调 5",
+              "temperature": 24,
+              "current_temperature": 26
+            }
+          }
+        ]
+      },
+      {
+        "urlPrefix": "http://192.168.1.50:8123/api/services/",
+        "method": "POST",
+        "status": 200,
+        "bodyJson": []
+      }
+    ]
+  },
+  "expectMinCards": 56,
+  "expectInitialCard": {
+    "cardId": "@plugin:mijia.home-assistant:ha-light-room_01",
+    "subtitle": "开 | 80%",
+    "connection": "connected",
+    "active": true,
+    "hasShortcut": true
+  },
+  "actions": [
+    {
+      "kind": "renderDetail",
+      "deviceId": "ha-bridge",
+      "expectMinBlocks": 4,
+      "expectBlockTypes": [
+        "header",
+        "banner",
+        "readings",
+        "checklist"
+      ]
+    },
+    {
+      "kind": "renderDetail",
+      "deviceId": "ha-light-room_01",
+      "expectMinBlocks": 3,
+      "expectBlockTypes": [
+        "header",
+        "power-card",
+        "brightness"
+      ]
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "ha-light-room_01",
+      "action": "setBrightness",
+      "value": 50,
+      "expectCard": {
+        "cardId": "@plugin:mijia.home-assistant:ha-light-room_01",
+        "subtitle": "开 | 50%"
+      }
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "ha-light-room_01",
+      "action": "toggle",
+      "expectCard": {
+        "cardId": "@plugin:mijia.home-assistant:ha-light-room_01",
+        "subtitle": "关 | 50%",
+        "active": false
+      }
+    },
+    {
+      "kind": "cardAction",
+      "deviceId": "ha-climate-ac_01",
+      "action": "setTargetTemp",
+      "value": 22,
+      "expectCard": {
+        "cardId": "@plugin:mijia.home-assistant:ha-climate-ac_01",
+        "subtitle": "开 | 22°C"
+      }
+    }
+  ]
+}

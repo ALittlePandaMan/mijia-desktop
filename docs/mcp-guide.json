@@ -4,7 +4,8 @@
   "topics": {
     "quickstart": [
       "普通指令直接交给 miot_ask_assistant。无需预查工具、Skill、状态或设备，也不按匹配设备数量拆单。",
-      "七工具始终可用。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。",
+      "十个固定工具始终可用（7 个米家工具 + 3 个通用插件工具）。技能索引在本机读取。仅需家庭信息时可读 mijia://context/v1/selected-homes。",
+      "插件设备通过 plugin_list_devices / plugin_read_device / plugin_control_device 统一访问；开启本机 MCP 服务后默认暴露全部已启用插件设备，写操作强制携带 UUID requestId 防重放。",
       "答案足够就停止。只有未完成的任务或必要答案被截断时才查询原任务。"
     ],
     "routing": [
@@ -46,16 +47,26 @@
     "cursor": "上一页返回的账号和版本绑定游标。",
     "details": "必要答案被截断时读取原任务分页；日常不读诊断详情或进行设备复核。",
     "afterRevision": "可选。需要进度变化时才传，普通查询省略。",
-    "waitMs": "默认等待结果至多5000毫秒，0 立即返回，详情分页不等待。"
+    "waitMs": "默认等待结果至多5000毫秒，0 立即返回，详情分页不等待。",
+    "pluginId": "可选。按插件 ID 过滤插件设备。",
+    "category": "可选。按插件设备品类过滤。",
+    "cardId": "插件卡片唯一标识，格式为 @plugin:<pluginId>:<deviceId>。",
+    "properties": "可选。需要读取的插件属性名白名单数组。",
+    "operation": "插件控制类型：setProperty（写属性）或 invokeAction（调用动作）。",
+    "target": "待写入的属性名或待执行的动作名。",
+    "value": "可选。写入属性值或动作入参。"
   },
   "notes": {
     "skills_manage": "默认只列本地索引，普通指令无需读取。",
-    "tools_search": "按需查七个已注册工具的参数，不重复搜索已可用工具。",
+    "tools_search": "按需查十个已注册工具的参数，不重复搜索已可用工具。",
     "get_status": "按需查看连接状态，家庭数仅用已有缓存，null 不代表未选家庭。",
     "miot_list_devices": "仅清单、数量和在线概览使用，不预读目录来选择或复核控制目标。",
     "miot_ask_assistant": "普通任务直接提交；明确独立动作以不同UUID并行，关联请求保持完整。设备匹配交云端，完成后直接使用或简短总结reply。",
     "get_assistant_task": "只用原 requestId 等待未完成任务，完成后停止。必要答案被截断时按需分页。",
-    "cancel_assistant_task": "按原UUID停止等待，尽力取消复杂会话，不撤销设备动作。"
+    "cancel_assistant_task": "按原UUID停止等待，尽力取消复杂会话，不撤销设备动作。",
+    "plugin_list_devices": "只读列出已启用插件注册的设备摘要、在线状态与能力清单。",
+    "plugin_read_device": "直接读取插件统一状态真源中的最新已确认属性。",
+    "plugin_control_device": "通过固定工具控制已启用插件设备；必须携带 UUID requestId 写入防重放日志并按设备 Schema 校验参数。"
   },
   "examples": {
     "skills_manage": {
@@ -77,6 +88,17 @@
     },
     "cancel_assistant_task": {
       "requestId": "00000000-0000-4000-8000-000000000001"
+    },
+    "plugin_list_devices": {},
+    "plugin_read_device": {
+      "cardId": "@plugin:flydigi.bs2-pro:main"
+    },
+    "plugin_control_device": {
+      "cardId": "@plugin:flydigi.bs2-pro:main",
+      "requestId": "00000000-0000-4000-8000-000000000002",
+      "operation": "invokeAction",
+      "target": "setMode",
+      "value": "quiet"
     }
   }
 }

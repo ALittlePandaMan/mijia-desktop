@@ -69,16 +69,26 @@ fn channels_for<'a>(device: &Device, panel: &'a DevicePanel) -> Option<[Option<B
         device.model.as_str(),
         "miaomiaoce.sensor_ht.t1" | "miaomiaoce.sensor_ht.t2"
     );
-    if !legacy
-        && !panel.spec_type.as_deref().is_some_and(|typ| {
+    let dedicated = legacy
+        || panel.spec_type.as_deref().is_some_and(|typ| {
             typ.starts_with("urn:miot-spec-v2:device:temperature-humidity-sensor:")
+        });
+    if !dedicated
+        && !panel.spec_type.as_deref().is_some_and(|typ| {
+            typ.starts_with("urn:miot-spec-v2:device:")
+                || typ.starts_with("urn:miot-spec-v3:device:")
         })
     {
         return None;
     }
+    let service_names: &[&str] = if dedicated {
+        &["temperature-humidity-sensor", "environment"]
+    } else {
+        &["environment"]
+    };
     let find = |name: &str, unit: &str| {
         let role = |p: &Property| p.name == name || (name == "relative-humidity" && p.name == "humidity");
-        for service_name in ["temperature-humidity-sensor", "environment"] {
+        for &service_name in service_names {
             let candidates = panel
                 .services
                 .iter()
@@ -192,6 +202,15 @@ pub fn supported(device: &Device, panel: &DevicePanel) -> bool {
 }
 
 pub(crate) fn sensor_addresses(device: &Device, panel: &DevicePanel) -> Option<[(u32, u32); 2]> {
+    let dedicated = matches!(
+        device.model.as_str(),
+        "miaomiaoce.sensor_ht.t1" | "miaomiaoce.sensor_ht.t2"
+    ) || panel.spec_type.as_deref().is_some_and(|typ| {
+        typ.starts_with("urn:miot-spec-v2:device:temperature-humidity-sensor:")
+    });
+    if !dedicated {
+        return None;
+    }
     Some(bindings(device, panel)?.map(|binding| (binding.property.siid, binding.property.piid)))
 }
 
@@ -1020,5 +1039,26 @@ mod tests {
         // When temperature-humidity-sensor is empty (tofan-ht01), environment supplies both channels.
         panel.services[0].properties.clear();
         assert_eq!(sensor_addresses(&device, &panel), Some([(3, 1001), (3, 1008)]));
+    }
+
+    #[test]
+    fn fan_with_verified_environment_service_supports_standard_miot_history() {
+        let (mut device, mut panel) = standard_fixture();
+        device.model = "xiaomi.fan.p69".into();
+        device.spec_type = Some("urn:miot-spec-v2:device:fan:0000A005:xiaomi-p69:1".into());
+        panel.model = device.model.clone();
+        panel.spec_type = device.spec_type.clone();
+        panel.services[0].siid = 4;
+        panel.services[0].name = "environment".into();
+        panel.services[0].properties[0].siid = 4;
+        panel.services[0].properties[0].piid = 1;
+        panel.services[0].properties[1].siid = 4;
+        panel.services[0].properties[1].piid = 2;
+
+        assert!(supported(&device, &panel));
+        assert!(sensor_addresses(&device, &panel).is_none());
+        let keys = bindings(&device, &panel).unwrap();
+        assert_eq!(keys[0].key, "4.1");
+        assert_eq!(keys[1].key, "4.2");
     }
 }

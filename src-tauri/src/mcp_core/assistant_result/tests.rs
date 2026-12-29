@@ -9,7 +9,7 @@ pub(crate) fn queued_record(route: &str) -> Record {
         target:json!({"home_ids":["1"]}), on:false, created_at:now, deadline:now+185000,
         targets:vec![], entries:vec![], issues:vec![], target_complete:true, phase:"assistant".into(),
         task_status:"running".into(), revision:1, legacy:false, legacy_result:None,
-        memory_status:None, operation_memory:None,
+        memory_status:None, operation_memory:None, plugin_control:None,
         assistant:Some(Task {
             route_requested:route.into(), route_used:None, intent_hash:"offline-intent".into(),
             scope:TargetScope {home_id:"1".into(), home_ids:vec!["1".into()], owner_uid:"1".into(),

@@ -1,5 +1,6 @@
 //! Household delegation only. No local MCP device-control or learning routes.
 mod assistant;
+pub mod plugin;
 pub mod transport;
 use crate::{
     app_settings::Store,
@@ -227,6 +228,25 @@ impl Engine {
             "miot_ask_assistant" => self.assistant_call(args).await,
             "get_assistant_task" => self.get_assistant_task(args).await,
             "cancel_assistant_task" => self.cancel_assistant(args).await,
+            "plugin_list_devices" | "plugin_read_device" | "plugin_control_device" => {
+                let host = self
+                    .app
+                    .try_state::<Arc<crate::plugin_v3::PluginV3Host>>()
+                    .ok_or_else(|| AppError::new("pluginHostUnavailable", "插件宿主尚未就绪。", true))?;
+                let exec = self.executor()?;
+                let cfg = self.settings.get().mcp;
+                let account = scope.as_deref().unwrap_or("local");
+                plugin::execute_plugin_mcp_tool(
+                    &host,
+                    &cfg,
+                    &exec.journal,
+                    host.confirm_tokens(),
+                    account,
+                    name,
+                    args,
+                )
+                .await
+            }
             _ => Err(invalid()),
         };
         if epoch != self.key_epoch.load(std::sync::atomic::Ordering::Acquire)

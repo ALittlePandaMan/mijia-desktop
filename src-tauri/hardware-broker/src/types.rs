@@ -1,0 +1,909 @@
+//! Self-contained hardware-broker descriptor and guard types.
+//!
+//! Decoupled from legacy Plugin API v2 (`mijia-plugin-contract`) in Phase 2.5.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_ZIP: usize = 5 * 1024 * 1024;
+
+pub fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && !text.starts_with(['.', '-'])
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
+pub fn label(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+}
+
+pub fn symbol(text: &str) -> bool {
+    text.len() <= 80
+        && text
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Operation {
+    Read,
+    Write,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Capability {
+    Wmi,
+    Ioctl,
+    Display,
+    Gpu,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrokerModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<System>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerManifest {
+    #[serde(default)]
+    pub devices: Vec<BrokerModel>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct System {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, rename = "match", skip_serializing_if = "Vec::is_empty")]
+    pub selectors: Vec<Selector>,
+    pub channels: BTreeMap<String, Channel>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operations: BTreeMap<String, InlineRule>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Channel {
+    pub capability: Capability,
+    pub control: String,
+    pub operation: Operation,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preflight: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fallback_on_unavailable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuMetric {
+    Temperature,
+    FanPercent,
+    FanRpm,
+    PowerWatts,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuPowerControl {
+    PowerLimitWatts,
+    PowerOffsetPercent,
+}
+
+impl GpuPowerControl {
+    pub fn vendor(self) -> GpuVendor {
+        match self {
+            Self::PowerLimitWatts => GpuVendor::Nvidia,
+            Self::PowerOffsetPercent => GpuVendor::Amd,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuFanControl {
+    FanMode,
+    FanTargetPercent,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pci {
+    #[serde(default, skip_serializing_if = "zero_domain")]
+    pub domain: u32,
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+}
+
+fn zero_domain(domain: &u32) -> bool {
+    *domain == 0
+}
+
+impl Pci {
+    pub fn valid(self) -> bool {
+        self.device <= 31 && self.function <= 7
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GpuDevice {
+    pub pci: Pci,
+    pub vendor: GpuVendor,
+    pub instance: String,
+}
+
+impl GpuDevice {
+    pub fn valid(&self) -> bool {
+        self.pci.valid()
+            && self.vendor != GpuVendor::Any
+            && (1..=255).contains(&self.instance.len())
+            && self
+                .instance
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+    }
+}
+
+pub fn resolve_gpu<'a>(
+    inventory: &'a [GpuDevice],
+    vendor: GpuVendor,
+    pci: Option<Pci>,
+    gpu_index: Option<u8>,
+) -> Option<&'a GpuDevice> {
+    if vendor == GpuVendor::Any || (pci.is_some() && gpu_index.is_some()) {
+        return None;
+    }
+    let selected = inventory
+        .iter()
+        .filter(|adapter| adapter.valid() && adapter.vendor == vendor);
+    if let Some(pci) = pci {
+        let mut matches = selected.filter(|adapter| adapter.pci == pci);
+        let adapter = matches.next()?;
+        return matches.next().is_none().then_some(adapter);
+    }
+    let mut devices: Vec<_> = selected.collect();
+    devices.sort_unstable();
+    devices.dedup();
+    let adapter = *devices.get(usize::from(gpu_index.unwrap_or_default()))?;
+    (devices
+        .iter()
+        .filter(|candidate| candidate.pci == adapter.pci)
+        .count()
+        == 1)
+        .then_some(adapter)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind",
+    deny_unknown_fields
+)]
+pub enum InlineRule {
+    ReadGpu {
+        vendor: GpuVendor,
+        pci: Option<Pci>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gpu_index: Option<u8>,
+        metric: GpuMetric,
+        #[serde(default)]
+        fan: u8,
+    },
+    GpuPower {
+        control: GpuPowerControl,
+        pci: Option<Pci>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gpu_index: Option<u8>,
+    },
+    GpuFan {
+        vendor: GpuVendor,
+        control: GpuFanControl,
+        pci: Option<Pci>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gpu_index: Option<u8>,
+        #[serde(default)]
+        fan: u8,
+    },
+    ReadDisplayRates,
+    SetDisplayRate {
+        rates: Vec<i32>,
+    },
+    ReadWmiInteger {
+        namespace: Namespace,
+        class: String,
+        property: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filter: Option<WmiIntegerFilter>,
+    },
+    WmiMethod {
+        class: String,
+        method: String,
+        operation: Operation,
+        #[serde(default)]
+        arguments: BTreeMap<String, WmiArgument>,
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        outputs: BTreeMap<String, String>,
+        status: Option<String>,
+        guard: Option<MethodGuard>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        requires_ac: bool,
+        #[serde(default)]
+        ac_required_values: Vec<u32>,
+        supply_guard: Option<MethodGuard>,
+    },
+    DeviceIoctl {
+        device_name: String,
+        operation: Operation,
+        code: u32,
+        #[serde(default)]
+        input: Vec<u8>,
+        #[serde(default)]
+        output_bytes: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        write: Option<IoctlWrite>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        read: Option<IoctlRead>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WmiIntegerFilter {
+    pub property: String,
+    pub equals: u32,
+}
+
+fn default_ioctl_width() -> u8 {
+    4
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IoctlWrite {
+    pub offset: usize,
+    #[serde(default = "default_ioctl_width")]
+    pub width: u8,
+    pub argument: WmiArgument,
+}
+
+impl IoctlWrite {
+    fn valid(&self, buffer_len: usize) -> bool {
+        self.argument.valid()
+            && !matches!(self.argument, WmiArgument::Constant { .. })
+            && match &self.argument {
+                WmiArgument::Bytes { length } => {
+                    self.width == 1 && *length <= buffer_len && self.offset <= buffer_len - *length
+                }
+                _ => {
+                    matches!(self.width, 1 | 4)
+                        && usize::from(self.width) <= buffer_len
+                        && self.offset <= buffer_len - usize::from(self.width)
+                        && (self.width == 4
+                            || match &self.argument {
+                                WmiArgument::Integer { max, .. } => *max <= u32::from(u8::MAX),
+                                WmiArgument::Mapping { values } => {
+                                    values.values().all(|v| *v <= u32::from(u8::MAX))
+                                }
+                                _ => false,
+                            })
+                }
+            }
+    }
+
+    pub fn encode_into(&self, template: &[u8], value: &serde_json::Value) -> Option<Vec<u8>> {
+        if !self.valid(template.len()) {
+            return None;
+        }
+        let mut out = template.to_vec();
+        match self.argument.encode(value)? {
+            WmiValue::Scalar(number) if self.width == 1 => {
+                out[self.offset] = u8::try_from(number).ok()?;
+            }
+            WmiValue::Scalar(number) if self.width == 4 => {
+                out[self.offset..self.offset + 4].copy_from_slice(&number.to_le_bytes());
+            }
+            WmiValue::Bytes(bytes) => {
+                out[self.offset..self.offset + bytes.len()].copy_from_slice(&bytes);
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IoctlRead {
+    pub offset: usize,
+    #[serde(default = "default_ioctl_width")]
+    pub width: u8,
+    #[serde(default)]
+    pub shift: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equals: Option<u32>,
+}
+
+impl IoctlRead {
+    fn valid(&self, output_bytes: usize) -> bool {
+        let bits = self.width.saturating_mul(8);
+        matches!(self.width, 1 | 4)
+            && usize::from(self.width) <= output_bytes
+            && self.offset <= output_bytes - usize::from(self.width)
+            && self.shift < bits
+            && self.mask.is_none_or(|mask| mask != 0)
+    }
+
+    pub fn decode(&self, output: &[u8]) -> Option<serde_json::Value> {
+        if !self.valid(output.len()) {
+            return None;
+        }
+        let raw = if self.width == 1 {
+            u32::from(output[self.offset])
+        } else {
+            let slice: [u8; 4] = output[self.offset..self.offset + 4].try_into().ok()?;
+            u32::from_le_bytes(slice)
+        };
+        let shifted = raw >> self.shift;
+        let masked = self.mask.map_or(shifted, |mask| shifted & mask);
+        Some(match self.equals {
+            Some(expected) => serde_json::Value::Bool(masked == expected),
+            None => serde_json::Value::from(masked),
+        })
+    }
+}
+
+pub fn forbidden_device_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "physicaldrive",
+        "harddisk",
+        "volume",
+        "partition",
+        "mountpoint",
+        "cdrom",
+        "floppy",
+        "tape",
+        "ramdisk",
+        "ntfs",
+        "fat",
+        "tcp",
+        "udp",
+        "rawip",
+        "ip",
+        "afd",
+        "ndis",
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com",
+        "lpt",
+        "pipe",
+        "mailslot",
+        "globalroot",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+pub enum WmiArgument {
+    Constant { value: u32 },
+    Integer { min: u32, max: u32, step: u32 },
+    Mapping { values: BTreeMap<String, u32> },
+    Bytes { length: usize },
+}
+
+#[derive(Clone, Debug)]
+pub enum WmiValue {
+    Scalar(u32),
+    Bytes(Vec<u8>),
+}
+
+impl WmiArgument {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Constant { .. } => true,
+            Self::Integer { min, max, step } => {
+                min <= max && *step > 0 && (max - min).is_multiple_of(*step)
+            }
+            Self::Mapping { values } => {
+                (1..=32).contains(&values.len())
+                    && values.keys().all(|s| {
+                        matches!(s.as_str(), "false" | "true")
+                            || s.parse::<u32>().is_ok_and(|n| n.to_string() == *s)
+                    })
+            }
+            Self::Bytes { length } => (1..=64).contains(length),
+        }
+    }
+
+    pub fn encode(&self, value: &serde_json::Value) -> Option<WmiValue> {
+        let scalar = match self {
+            Self::Constant { value } => *value,
+            Self::Integer { min, max, step } => {
+                let number = u32::try_from(value.as_u64()?).ok()?;
+                if !(*min <= number
+                    && number <= *max
+                    && *step > 0
+                    && (number - min).is_multiple_of(*step))
+                {
+                    return None;
+                }
+                number
+            }
+            Self::Mapping { values } if value.is_boolean() || value.is_u64() => {
+                *values.get(&value.to_string())?
+            }
+            Self::Mapping { .. } => return None,
+            Self::Bytes { length } => {
+                let bytes = value.as_array().filter(|b| b.len() == *length)?;
+                return bytes
+                    .iter()
+                    .map(|byte| u8::try_from(byte.as_u64()?).ok())
+                    .collect::<Option<Vec<_>>>()
+                    .map(WmiValue::Bytes);
+            }
+        };
+        Some(WmiValue::Scalar(scalar))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MethodGuard {
+    pub class: String,
+    pub method: String,
+    pub output: String,
+    pub equals: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arguments: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub target_masks: BTreeMap<String, u32>,
+}
+
+fn valid_method_class(class: &str) -> bool {
+    symbol(class) && !class.eq_ignore_ascii_case("LENOVO_LIGHTING_METHOD")
+}
+
+impl MethodGuard {
+    fn valid(&self) -> bool {
+        valid_method_class(&self.class)
+            && symbol(&self.method)
+            && symbol(&self.output)
+            && self.arguments.len() <= 8
+            && self.arguments.keys().all(|name| symbol(name))
+            && self.equals.is_some() == self.target_masks.is_empty()
+            && self.target_masks.len() <= 32
+            && self.target_masks.iter().all(|(s, mask)| {
+                mask.is_power_of_two() && s.parse::<u32>().is_ok_and(|n| n.to_string() == *s)
+            })
+    }
+
+    pub fn permits(&self, value: &serde_json::Value, target: &serde_json::Value) -> bool {
+        value
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .is_some_and(|actual| {
+                self.equals.map_or_else(
+                    || {
+                        self.target_masks
+                            .get(&target.to_string())
+                            .is_some_and(|mask| actual & mask != 0)
+                    },
+                    |expected| actual == expected,
+                )
+            })
+    }
+}
+
+impl InlineRule {
+    pub fn uses_wmi_broker(&self) -> bool {
+        matches!(
+            self,
+            Self::WmiMethod { .. }
+                | Self::ReadWmiInteger {
+                    namespace: Namespace::Wmi,
+                    filter: Some(_),
+                    ..
+                }
+        )
+    }
+
+    pub fn gpu_device<'a>(&self, inventory: &'a [GpuDevice]) -> Option<&'a GpuDevice> {
+        let (vendor, pci, gpu_index) = match self {
+            Self::ReadGpu {
+                vendor,
+                pci,
+                gpu_index,
+                ..
+            }
+            | Self::GpuFan {
+                vendor,
+                pci,
+                gpu_index,
+                ..
+            } => (*vendor, *pci, *gpu_index),
+            Self::GpuPower {
+                control,
+                pci,
+                gpu_index,
+            } => (control.vendor(), *pci, *gpu_index),
+            _ => return None,
+        };
+        resolve_gpu(inventory, vendor, pci, gpu_index)
+    }
+
+    pub fn matches(&self, channel: &Channel) -> bool {
+        match (self, channel.capability, channel.operation) {
+            (Self::GpuPower { .. } | Self::GpuFan { .. }, Capability::Gpu, _)
+            | (Self::ReadGpu { .. }, Capability::Gpu, Operation::Read) => true,
+            (Self::ReadDisplayRates, Capability::Display, Operation::Read)
+            | (Self::SetDisplayRate { .. }, Capability::Display, Operation::Write)
+            | (Self::ReadWmiInteger { .. }, Capability::Wmi, Operation::Read) => true,
+            (Self::WmiMethod { operation, .. }, Capability::Wmi, phase) => *operation == phase,
+            (Self::DeviceIoctl { operation, .. }, Capability::Ioctl, phase) => *operation == phase,
+            _ => false,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let valid_location = |pci: &Option<Pci>, index: &Option<u8>| {
+            pci.is_none_or(Pci::valid) && (pci.is_none() || index.is_none())
+        };
+        match self {
+            Self::ReadGpu {
+                vendor,
+                pci,
+                gpu_index,
+                fan,
+                metric,
+            } => {
+                *vendor != GpuVendor::Any
+                    && valid_location(pci, gpu_index)
+                    && *fan <= 15
+                    && (*fan == 0 || matches!(metric, GpuMetric::FanPercent | GpuMetric::FanRpm))
+            }
+            Self::GpuPower { pci, gpu_index, .. } => valid_location(pci, gpu_index),
+            Self::GpuFan {
+                vendor,
+                pci,
+                gpu_index,
+                fan,
+                ..
+            } => *vendor != GpuVendor::Any && valid_location(pci, gpu_index) && *fan <= 15,
+            Self::ReadDisplayRates => true,
+            Self::SetDisplayRate { rates } => {
+                (1..=32).contains(&rates.len())
+                    && rates.iter().all(|rate| (24..=1000).contains(rate))
+            }
+            Self::ReadWmiInteger {
+                namespace,
+                class,
+                property,
+                filter,
+            } => {
+                symbol(class)
+                    && symbol(property)
+                    && filter.as_ref().is_none_or(|filter| {
+                        *namespace == Namespace::Wmi && symbol(&filter.property)
+                    })
+                    && (*namespace == Namespace::Wmi
+                        || [
+                            "Win32_Battery",
+                            "Win32_BaseBoard",
+                            "Win32_BIOS",
+                            "Win32_ComputerSystem",
+                            "Win32_PhysicalMemory",
+                            "Win32_Processor",
+                            "Win32_VideoController",
+                        ]
+                        .iter()
+                        .any(|supported| class.eq_ignore_ascii_case(supported)))
+            }
+            Self::WmiMethod {
+                class,
+                method,
+                operation,
+                arguments,
+                output,
+                outputs,
+                status,
+                guard,
+                requires_ac,
+                ac_required_values,
+                supply_guard,
+            } => {
+                valid_method_class(class)
+                    && symbol(method)
+                    && arguments.len() <= 8
+                    && arguments
+                        .iter()
+                        .all(|(name, arg)| symbol(name) && arg.valid())
+                    && output.as_ref().is_none_or(|name| symbol(name))
+                    && outputs.len() <= 8
+                    && outputs
+                        .iter()
+                        .all(|(key, name)| identifier(key) && symbol(name))
+                    && (output.is_none() || outputs.is_empty())
+                    && status.as_ref().is_none_or(|name| symbol(name))
+                    && guard.as_ref().is_none_or(MethodGuard::valid)
+                    && ac_required_values.len() <= 8
+                    && ((!*requires_ac && ac_required_values.is_empty())
+                        || *operation == Operation::Write)
+                    && supply_guard.as_ref().is_none_or(|guard| {
+                        (*requires_ac || !ac_required_values.is_empty()) && guard.valid()
+                    })
+                    && match operation {
+                        Operation::Read => {
+                            (output.is_some() || !outputs.is_empty())
+                                && arguments
+                                    .values()
+                                    .all(|arg| matches!(arg, WmiArgument::Constant { .. }))
+                        }
+                        Operation::Write => {
+                            output.is_none()
+                                && outputs.is_empty()
+                                && arguments
+                                    .values()
+                                    .any(|arg| !matches!(arg, WmiArgument::Constant { .. }))
+                        }
+                    }
+            }
+            Self::DeviceIoctl {
+                device_name,
+                operation,
+                code,
+                input,
+                output_bytes,
+                write,
+                read,
+            } => {
+                symbol(device_name)
+                    && !forbidden_device_name(device_name)
+                    && *code >= 0x8000_0000
+                    && (*code & 3) == 0
+                    && input.len() <= 64
+                    && *output_bytes <= 64
+                    && (!input.is_empty() || *output_bytes > 0)
+                    && match operation {
+                        Operation::Read => {
+                            write.is_none()
+                                && read.as_ref().is_some_and(|spec| spec.valid(*output_bytes))
+                        }
+                        Operation::Write => {
+                            read.is_none()
+                                && write.as_ref().is_some_and(|spec| spec.valid(input.len()))
+                        }
+                    }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Namespace {
+    Wmi,
+    Cimv2,
+}
+
+impl Namespace {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wmi => "ROOT\\WMI",
+            Self::Cimv2 => "ROOT\\CIMV2",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WmiClass {
+    pub namespace: Namespace,
+    pub class: String,
+}
+
+impl WmiClass {
+    pub fn valid(&self) -> bool {
+        symbol(&self.class)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Selector {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_manufacturer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_product_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuVendor>,
+    pub family_prefix: Option<String>,
+    pub version_prefix: Option<String>,
+    pub model_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_wmi_classes: Vec<WmiClass>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Any,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Identity {
+    pub manufacturer: String,
+    pub model: String,
+    pub family: String,
+    pub board_manufacturer: String,
+    pub board_product: String,
+    pub gpu_vendors: BTreeSet<GpuVendor>,
+    pub gpu_devices: Vec<GpuDevice>,
+    pub version: String,
+    pub wmi_classes: BTreeSet<WmiClass>,
+}
+
+impl Selector {
+    pub fn valid(&self) -> bool {
+        let prefixes = [
+            &self.family_prefix,
+            &self.version_prefix,
+            &self.model_prefix,
+            &self.board_manufacturer,
+            &self.board_product_prefix,
+        ];
+        (prefixes.iter().any(|prefix| prefix.is_some())
+            || self.gpu.is_some()
+            || !self.required_wmi_classes.is_empty())
+            && prefixes.into_iter().flatten().all(|prefix| {
+                label(prefix, 80) && prefix.trim() == prefix && prefix.chars().count() >= 2
+            })
+            && self.required_wmi_classes.len() <= 8
+            && self.required_wmi_classes.iter().all(WmiClass::valid)
+            && self
+                .required_wmi_classes
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
+                == self.required_wmi_classes.len()
+    }
+
+    pub fn matches(&self, machine: &Identity) -> bool {
+        let matches = |prefix: &Option<String>, actual: &str, boundary: bool| {
+            prefix.as_ref().is_none_or(|prefix| {
+                let actual = actual.trim();
+                actual
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+                    && (!boundary
+                        || actual[prefix.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(|ch| !ch.is_alphanumeric()))
+            })
+        };
+        self.valid()
+            && matches(&self.family_prefix, &machine.family, true)
+            && matches(&self.version_prefix, &machine.version, true)
+            && matches(&self.model_prefix, &machine.model, false)
+            && matches(&self.board_manufacturer, &machine.board_manufacturer, true)
+            && matches(&self.board_product_prefix, &machine.board_product, false)
+            && self.gpu.is_none_or(|vendor| match vendor {
+                GpuVendor::Any => !machine.gpu_vendors.is_empty(),
+                _ => machine.gpu_vendors.contains(&vendor),
+            })
+            && self
+                .required_wmi_classes
+                .iter()
+                .all(|class| machine.wmi_classes.contains(class))
+    }
+}
+
+impl System {
+    pub fn matches(&self, machine: &Identity) -> bool {
+        self.manufacturer.as_ref().is_none_or(|manufacturer| {
+            manufacturer.eq_ignore_ascii_case(machine.manufacturer.trim())
+        }) && (self
+            .models
+            .iter()
+            .any(|model| model.eq_ignore_ascii_case(machine.model.trim()))
+            || self
+                .selectors
+                .iter()
+                .any(|selector| selector.matches(machine)))
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn gpu(vendor: GpuVendor, domain: u32, bus: u8, instance: &str) -> GpuDevice {
+        GpuDevice {
+            vendor,
+            pci: Pci {
+                domain,
+                bus,
+                device: 0,
+                function: 0,
+            },
+            instance: instance.into(),
+        }
+    }
+
+    #[test]
+    fn gpu_logical_index_resolves_on_different_boards_and_sorts_by_domain() {
+        let rule: InlineRule = serde_json::from_value(json!({
+            "kind":"gpuPower", "control":"powerLimitWatts"
+        }))
+        .unwrap();
+        for bus in [1, 3, 7] {
+            let inventory = [gpu(GpuVendor::Nvidia, 0, bus, "target")];
+            assert_eq!(rule.gpu_device(&inventory), Some(&inventory[0]));
+        }
+        let inventory = [
+            gpu(GpuVendor::Nvidia, 2, 1, "second"),
+            gpu(GpuVendor::Amd, 0, 1, "amd"),
+            gpu(GpuVendor::Nvidia, 0, 7, "first"),
+        ];
+        assert_eq!(rule.gpu_device(&inventory), Some(&inventory[2]));
+        assert_eq!(
+            resolve_gpu(&inventory, GpuVendor::Nvidia, None, Some(1)),
+            Some(&inventory[0])
+        );
+        assert!(resolve_gpu(&inventory, GpuVendor::Nvidia, None, Some(2)).is_none());
+    }
+
+    #[test]
+    fn inline_wmi_rejects_system_management_and_unguarded_lighting() {
+        let read = json!({"kind":"readWmiInteger","namespace":"cimv2","class":"Win32_Process","property":"ProcessId"});
+        assert!(!serde_json::from_value::<InlineRule>(read).unwrap().valid());
+        let lighting = json!({
+            "kind":"wmiMethod", "class":"lenovo_lighting_method", "method":"GetState",
+            "operation":"read", "output":"Value"
+        });
+        assert!(!serde_json::from_value::<InlineRule>(lighting).unwrap().valid());
+    }
+
+    #[test]
+    fn device_ioctl_enforces_buffered_vendor_bounds_and_blocks_storage_names() {
+        for invalid in [
+            json!({"kind":"deviceIoctl","deviceName":"PhysicalDrive0","operation":"read","code":0x8000_2008_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+            json!({"kind":"deviceIoctl","deviceName":"FixtureDrv","operation":"read","code":0x0007_0000_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+            json!({"kind":"deviceIoctl","deviceName":"FixtureDrv","operation":"read","code":0x8000_2009_u32,"input":[0,0,0,0],"outputBytes":4,"read":{"offset":0}}),
+        ] {
+            assert!(!serde_json::from_value::<InlineRule>(invalid).unwrap().valid());
+        }
+    }
+}

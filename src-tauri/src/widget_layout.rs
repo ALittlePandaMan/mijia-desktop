@@ -206,17 +206,22 @@ pub struct Pin {
     pub camera_fit: Option<CameraFit>,
 }
 pub(crate) const PERIPHERAL_CARD_PREFIX: &str = "@peripheral:";
+pub(crate) const PLUGIN_CARD_PREFIX: &str = "@plugin:";
+
+pub(crate) fn is_plugin_card_id(did: &str) -> bool {
+    did.starts_with(PLUGIN_CARD_PREFIX) || did.starts_with(PERIPHERAL_CARD_PREFIX)
+}
 
 impl Pin {
     pub(crate) fn matches(&self, scope: &str, home: &str, did: &str) -> bool {
         self.scope == scope && self.did == did
-            && (did.starts_with(PERIPHERAL_CARD_PREFIX) || self.home_id == home)
+            && (is_plugin_card_id(did) || self.home_id == home)
     }
 
     #[cfg(feature = "desktop")]
     pub(crate) fn refresh_group(&self) -> &str {
         // Valid home IDs are never empty. Local plugins need no cloud inventory.
-        if self.did.starts_with(PERIPHERAL_CARD_PREFIX) { "" } else { &self.home_id }
+        if is_plugin_card_id(&self.did) { "" } else { &self.home_id }
     }
 
     pub fn label(&self) -> String {

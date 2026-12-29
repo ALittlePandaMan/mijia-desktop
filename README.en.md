@@ -44,8 +44,8 @@ On restricted networks, open **Settings → Network (设置 → 网络)** to con
 - **Device control.** Browse homes and rooms, check readings and control supported devices from their cards. Drag cards to reorder them. Models with extra shortcuts or readings can use a larger card.
 - **Desktop widgets.** Pin device cards to the desktop (full support on Windows, experimental support on macOS and Linux) and configure the grid, spacing and layout separately for each monitor. [Desktop widgets guide](docs/DESKTOP_WIDGETS.md)
 - **Multi-camera monitoring.** View cameras from one or more homes together in full screen. Supported models also offer playback, two-way audio, snapshots and recording. If playback fails, open **Diagnostics (脱敏诊断)** and select **Copy JSON (复制 JSON)**. [Video playback and compatibility](docs/VIDEO_PLAYBACK.md)
-- **MCP integration.** Ask a compatible AI assistant to control devices, read sensors or run scenes. Xiaomi Home's cloud service matches devices and processes commands. [MCP setup](docs/MCP.md)
-- **Plugin store.** Find, install and manage independent plugins.
+- **MCP integration.** Ask a compatible AI assistant to control Xiaomi Home and enabled plugin devices, read sensors, or run scenes through ten fixed tools. Xiaomi Home's cloud service matches and executes MiJia commands. [MCP setup](docs/MCP.md)
+- **Plugin platform (Plugin API v3).** Install independent plugins from the store, GitHub Release links, or local ZIP packages to add peripherals, cross-ecosystem smart home bridges, and PC hardware controls across the home grid, desktop widgets, and MCP.
 
 ### Multi-camera view
 
@@ -55,10 +55,10 @@ The screenshots use simulated devices and synthetic camera footage.
 
 ## Plugins
 
-1. Open **Settings → Plugins → Store** (**设置 → 插件 → 商店**), then search for a plugin and install it. To install from a GitHub repository or release link, paste it into the search box and click **View plugin** (**查看插件**). To install a release ZIP, click **Local upload** (**本地上传**) and select `mijia-plugin.zip`.
-2. For a version outside the store catalog, review the requested permissions and enter the repository name or plugin ID shown. Enable the plugin under **Installed** (**已安装**). Click the gear button to configure it or manage versions.
+1. Open **Settings → Plugins → Store** (**设置 → 插件 → 商店**) to browse and install plugins compatible with your current system. You can also paste a public GitHub repository, Release tag, or direct `.zip` link into the search box and click **View plugin** (**查看插件**), click **Local upload** (**本地上传**) to import `mijia-plugin.zip`, or click **Local directory** (**本地目录**) for local hot-reload development.
+2. Enable the plugin under **Installed** (**已安装**), then click the gear button to pick a display room, open devices, hot-reload, or inspect logs. The client runs Plugin API v3 (sandboxed ESM or optional native Sidecar) and prompts legacy API v1/v2 packages to upgrade.
 
-Use the SDK and examples to build, package, and publish a plugin independently. Once the registry lists it, users can find it by name in the store. [Plugin development (Chinese)](docs/PLUGIN_DEVELOPMENT.md) · [Publishing and store listings (Chinese)](docs/PLUGIN_PUBLISHING.md)
+Use the SDK, offline CLI validator, and built-in reference plugins to build, test, and publish plugins independently. Once listed in the catalog, users can search for them in the store. [Plugin development (Chinese)](docs/PLUGIN_DEVELOPMENT.md) · [Detail blocks guide (Chinese)](docs/PLUGIN_CUSTOM_DETAIL.md) · [Publishing and store listings (Chinese)](docs/PLUGIN_PUBLISHING.md)
 
 ## Run from source
 

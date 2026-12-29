@@ -232,16 +232,16 @@ fn admit(
     bytes: &[u8],
 ) -> Option<(
     Vec<Target>,
-    std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
+    std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>,
 )> {
     let inventory = if grant.targets.iter().any(|target| target.device().is_some()) {
         gpu::inventory()
     } else {
         Vec::new()
     };
-    let package_decoded = mijia_plugin_contract::package::Package::decode(bytes, None).ok()?;
-    let classes = package_decoded
-        .manifest
+    let manifest: mijia_hardware_broker::types::BrokerManifest =
+        serde_json::from_slice(bytes).ok()?;
+    let classes = manifest
         .devices
         .iter()
         .find(|model| model.id == grant.model)
@@ -269,12 +269,12 @@ fn authorize(
     grant: protocol::Grant,
     bytes: &[u8],
     inventory: &[gpu::GpuDevice],
-    machine: Option<&mijia_plugin_contract::system::Identity>,
+    machine: Option<&mijia_hardware_broker::types::Identity>,
 ) -> Option<(
     Vec<Target>,
-    std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>,
+    std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>,
 )> {
-    use mijia_plugin_contract::package::Package;
+    use mijia_hardware_broker::types::BrokerManifest;
     use sha2::{Digest, Sha256};
     if !(1..=64).contains(&grant.targets.len())
         || grant.digest != format!("{:x}", Sha256::digest(bytes))
@@ -282,9 +282,8 @@ fn authorize(
     {
         return None;
     }
-    let package = Package::decode(bytes, None).ok()?;
-    let system = package
-        .manifest
+    let manifest: BrokerManifest = serde_json::from_slice(bytes).ok()?;
+    let system = manifest
         .devices
         .iter()
         .find(|model| model.id == grant.model)?
@@ -296,12 +295,12 @@ fn authorize(
 
 #[cfg(windows)]
 fn authorize_targets(
-    system: &mijia_plugin_contract::system::System,
+    system: &mijia_hardware_broker::types::System,
     targets: &[Target],
     inventory: &[gpu::GpuDevice],
-    machine: Option<&mijia_plugin_contract::system::Identity>,
-) -> Option<std::collections::BTreeMap<String, mijia_plugin_contract::system::InlineRule>> {
-    use mijia_plugin_contract::{package::Operation, system::InlineRule};
+    machine: Option<&mijia_hardware_broker::types::Identity>,
+) -> Option<std::collections::BTreeMap<String, mijia_hardware_broker::types::InlineRule>> {
+    use mijia_hardware_broker::types::{InlineRule, Operation};
     let mut wmi_rules = std::collections::BTreeMap::new();
     let approved_wmi = machine.is_some_and(|identity| system.matches(identity));
     for target in targets {
@@ -355,29 +354,71 @@ fn authorize_targets(
 
 #[cfg(windows)]
 fn entry() -> Option<()> {
+    use mijia_hardware_broker::{protocol::v3::BrokerMode, recovery_v3, service};
+    use std::path::PathBuf;
     use windows_sys::Win32::System::LibraryLoader::{
         SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return None;
     }
-    let mut args = std::env::args().skip(1);
-    let mode = args.next()?;
-    let pid = args.next()?.parse::<u32>().ok()?;
-    if args.next().is_some() {
-        return None;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag] if flag == "--service" => service::run_windows_service().ok(),
+        [flag] if flag == "--probe-session0" => {
+            let report = service::probe_session0_drivers();
+            if let Ok(text) = serde_json::to_string_pretty(&report) {
+                println!("{text}");
+            }
+            Some(())
+        }
+        [flag, client_exe] if flag == "--install-service" => {
+            service::install_service(&PathBuf::from(client_exe)).ok()
+        }
+        [flag] if flag == "--stop-service" => service::stop_service().ok(),
+        [flag] if flag == "--remove-service" => service::remove_service().ok(),
+        [flag, pid_str] if flag == "--restore-v3" => {
+            let pid = pid_str.parse::<u32>().ok()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let res = runtime.block_on(recovery_v3::serve_v3_watchdog(pid));
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            res.ok()
+        }
+        [flag, id_str, pid_str] if flag == "--v3-session" || flag == "--interactive-worker" => {
+            let id = uuid::Uuid::parse_str(id_str).ok()?;
+            let pid = pid_str.parse::<u32>().ok()?;
+            let mode = if flag == "--interactive-worker" {
+                BrokerMode::InteractiveWorker
+            } else {
+                BrokerMode::Session
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let res = runtime.block_on(service::serve_v3_session(id, pid, mode));
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            res.ok()
+        }
+        [mode, pid_str] => {
+            let pid = pid_str.parse::<u32>().ok()?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
+            let result = if mode == "--restore" {
+                runtime.block_on(recovery::serve(pid))
+            } else {
+                runtime.block_on(serve(uuid::Uuid::parse_str(mode).ok()?, pid))
+            };
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            result.ok()
+        }
+        _ => None,
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let result = if mode == "--restore" {
-        runtime.block_on(recovery::serve(pid))
-    } else {
-        runtime.block_on(serve(uuid::Uuid::parse_str(&mode).ok()?, pid))
-    };
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    result.ok()
 }
 
 fn main() {
@@ -391,12 +432,8 @@ fn main() {
 #[cfg(all(windows, test))]
 mod tests {
     use super::*;
-    use mijia_plugin_contract::system::{GpuDevice, GpuFanControl, GpuVendor, Identity, Pci};
+    use mijia_hardware_broker::types::{GpuDevice, GpuFanControl, GpuVendor, Identity, Pci};
     use sha2::{Digest, Sha256};
-
-    fn package(environment: &str) -> Vec<u8> {
-        std::fs::read(std::env::var_os(environment).expect("fixture path")).expect("fixture ZIP")
-    }
 
     fn grant(bytes: &[u8], model: &str, targets: Vec<Target>) -> protocol::Grant {
         protocol::Grant {
@@ -407,9 +444,22 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the packaged GPU example"]
-    fn gpu_zip_authorizes_only_the_resolved_device_on_each_board() {
-        let bytes = package("MIJIA_TEST_GPU_PACKAGE");
+    fn gpu_manifest_authorizes_only_the_resolved_device_on_each_board() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "devices": [{
+                "id": "nvidia",
+                "system": {
+                    "match": [{ "gpu": "nvidia" }],
+                    "channels": {
+                        "fan-mode": { "control": "fan", "capability": "gpu", "operation": "write" }
+                    },
+                    "operations": {
+                        "fan-mode": { "kind": "gpuFan", "vendor": "nvidia", "control": "fanMode", "fan": 0 }
+                    }
+                }
+            }]
+        }))
+        .unwrap();
         for bus in [1, 3, 7] {
             let device = GpuDevice {
                 pci: Pci {

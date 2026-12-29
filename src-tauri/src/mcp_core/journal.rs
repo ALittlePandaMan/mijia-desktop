@@ -34,6 +34,8 @@ impl Default for Entry {
 pub struct Record {
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub assistant: Option<crate::cloud_assistant::execution::Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_control: Option<crate::plugin_v3::mcp_contract::PluginMcpJournalRecord>,
     pub scope: String,
     pub home: String,
     pub request_id: String,
@@ -157,6 +159,10 @@ impl Record {
 #[serde(tag = "event")]
 enum Event {
     Assistant {key:String,task:crate::cloud_assistant::execution::Task},
+    PluginControl {
+        key: String,
+        record: crate::plugin_v3::mcp_contract::PluginMcpJournalRecord,
+    },
     Resolve {
         record: Box<Record>,
     },
@@ -246,10 +252,10 @@ impl Journal {
             let event: Event = serde_json::from_str(&line).map_err(failure)?;
             Self::apply(&mut inner, event);
         }
-        if inner.records.values().any(|r|r.assistant.is_none()) {
+        if inner.records.values().any(|r|r.assistant.is_none() && r.plugin_control.is_none()) {
             let backup=path.with_file_name("requests-before-family-mcp-v1.jsonl");
             if !backup.exists(){std::fs::copy(&path,&backup).map_err(failure)?;}
-            let retired:Vec<_>=inner.records.values().filter(|r|r.assistant.is_none()).cloned().collect();
+            let retired:Vec<_>=inner.records.values().filter(|r|r.assistant.is_none() && r.plugin_control.is_none()).cloned().collect();
             for r in retired {Self::apply(&mut inner,Event::Expired{key:key(&r.scope,&r.request_id),fingerprint:r.fingerprint,home:r.home});}
         }
         let now = now_ms();
@@ -258,6 +264,13 @@ impl Journal {
             if record.task_status == "running" {
                 record.task_status = "interrupted".into();
                 if let Some(task)=record.assistant.as_mut(){task.phase="interrupted".into();task.error=Some("assistantProcessRestarted".into());if task.request_attempted{task.request_submitted=None;}}
+                if let Some(pc) = record.plugin_control.as_mut() {
+                    pc.state = if pc.attempted {
+                        crate::plugin_v3::mcp_contract::PluginMcpJournalState::Unconfirmed
+                    } else {
+                        crate::plugin_v3::mcp_contract::PluginMcpJournalState::Failed
+                    };
+                }
                 record.revision += 1;
                 for entry in &mut record.entries {
                     if matches!(entry.state.as_str(), "waiting" | "running") {
@@ -346,6 +359,12 @@ impl Journal {
     fn apply(inner: &mut Inner, event: Event) {
         match event {
             Event::Assistant{key,task}=>{if let Some(record)=inner.records.get_mut(&key){record.assistant=Some(task);record.revision+=1;}},
+            Event::PluginControl { key, record: pc } => {
+                if let Some(record) = inner.records.get_mut(&key) {
+                    record.plugin_control = Some(pc);
+                    record.revision += 1;
+                }
+            }
             Event::Resolve { record } => {
                 inner
                     .records
@@ -536,6 +555,98 @@ impl Journal {
         let mut inner=self.inner.lock().map_err(failure)?;
         if !inner.records.get(&key(scope,id)).is_some_and(|r|r.assistant.is_some()&&r.task_status=="running"){return Err(failure("missing or settled assistant job"))}
         Self::append(&mut inner,Event::Assistant{key:key(scope,id),task})
+    }
+
+    /// Write-ahead anti-replay admission for `plugin_control_device`.
+    /// - New `requestId` -> persists record (`Pending`) before execution and returns `Ok(None)`.
+    /// - Same `requestId` + same fingerprint -> returns `Ok(Some(existing))` (NEVER replays!).
+    /// - Same `requestId` + different fingerprint -> returns `Err(requestConflict)`.
+    pub fn admit_plugin_control(
+        &self,
+        scope: &str,
+        pc: crate::plugin_v3::mcp_contract::PluginMcpJournalRecord,
+    ) -> Result<Option<crate::plugin_v3::mcp_contract::PluginMcpJournalRecord>> {
+        let mut inner = self.inner.lock().map_err(failure)?;
+        let k = key(scope, &pc.request_id);
+        if let Some(existing) = inner.records.get(&k) {
+            if existing.fingerprint != pc.request_fingerprint {
+                return Err(AppError::new(
+                    "requestConflict",
+                    "相同 requestId 不能用于不同的控制参数。",
+                    false,
+                ));
+            }
+            return Ok(existing.plugin_control.clone());
+        }
+        if let Some(expired) = inner.expired.get(&k) {
+            if expired.fingerprint != pc.request_fingerprint {
+                return Err(AppError::new(
+                    "requestConflict",
+                    "相同 requestId 已被不同参数使用过。",
+                    false,
+                ));
+            }
+            return Err(AppError::new(
+                "requestAlreadyUsed",
+                "该 requestId 已执行过并归档，禁止重放。",
+                false,
+            ));
+        }
+        let rec = Record {
+            assistant: None,
+            plugin_control: Some(pc.clone()),
+            scope: scope.to_owned(),
+            home: pc.plugin_id.clone(),
+            request_id: pc.request_id.clone(),
+            fingerprint: pc.request_fingerprint.clone(),
+            directory_revision: String::new(),
+            target: json!({
+                "cardId": pc.card_id,
+                "operation": pc.operation,
+                "target": pc.target,
+            }),
+            on: false,
+            created_at: pc.created_at_ms,
+            deadline: pc.created_at_ms + 30_000,
+            targets: Vec::new(),
+            entries: Vec::new(),
+            issues: Vec::new(),
+            target_complete: true,
+            phase: "pluginControl".into(),
+            task_status: "running".into(),
+            revision: 1,
+            legacy: false,
+            legacy_result: None,
+            memory_status: None,
+            operation_memory: None,
+        };
+        Self::append(&mut inner, Event::Admit { record: Box::new(rec) })?;
+        Ok(None)
+    }
+
+    pub fn update_plugin_control(
+        &self,
+        scope: &str,
+        pc: crate::plugin_v3::mcp_contract::PluginMcpJournalRecord,
+        status: &str,
+    ) -> Result<()> {
+        let mut inner = self.inner.lock().map_err(failure)?;
+        let k = key(scope, &pc.request_id);
+        Self::append(
+            &mut inner,
+            Event::PluginControl {
+                key: k.clone(),
+                record: pc,
+            },
+        )?;
+        Self::append(
+            &mut inner,
+            Event::End {
+                key: k,
+                status: status.to_owned(),
+                legacy_result: None,
+            },
+        )
     }
     pub fn maintain(&self) -> Result<()> {
         let mut inner = self.inner.lock().map_err(failure)?;

@@ -79,8 +79,7 @@ mod monitor_window;
 mod touch_window;
 pub mod order;
 mod platform_paths;
-#[cfg(feature = "desktop")]
-mod plugins;
+pub mod plugin_v3;
 pub mod preferences;
 pub mod purifier;
 pub mod router;
@@ -819,7 +818,6 @@ mod desktop {
     async fn revoke_assistant_authorization(state:tauri::State<'_,AppState>)->Result<()>{state.revoke_assistant_authorization().await}
     #[tauri::command]
     async fn logout(state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<()> {
-        if let Some(plugins)=app.try_state::<crate::plugins::PluginHost>(){plugins.reset();}
         let result = state.logout().await;
         if let Some(widgets) = app.try_state::<std::sync::Arc<crate::desktop_widgets::Widgets>>() {
             let _ = widgets.reconcile().await;
@@ -1388,7 +1386,9 @@ mod desktop {
             let window = context.config_mut().app.windows.remove(0);
             (context, window)
         };
-        let builder=tauri::Builder::default().plugin(crate::notifications::plugin());
+        let builder=tauri::Builder::default()
+            .register_uri_scheme_protocol("plugin-asset", crate::plugin_v3::assets::protocol_handler)
+            .plugin(crate::notifications::plugin());
         builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _| {
                 if crate::notifications::activation(&args) {
@@ -1415,9 +1415,6 @@ mod desktop {
                         runtime.main_document_loading();
                     }
                     crate::camera_gallery::reset();
-                    if let Some(plugins) = webview.try_state::<crate::plugins::PluginHost>() {
-                        plugins.reset();
-                    }
                 }
             })
             .on_window_event(crate::app_runtime::Runtime::event)
@@ -1432,7 +1429,7 @@ mod desktop {
                     .map_err(|e| std::io::Error::other(e.message))?;
                 crate::app_update::Updates::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
-                crate::plugins::PluginHost::install(app.handle())
+                crate::plugin_v3::PluginV3Host::install(app.handle())
                     .map_err(|e| std::io::Error::other(e.message))?;
                 tauri::async_runtime::spawn_blocking(|| {
                     if let Err(error) = crate::media_storage::initialize() {
@@ -1453,8 +1450,33 @@ mod desktop {
                 Ok(())
             })
             .invoke_handler(crate::camera_mini::guard(crate::desktop_widgets::guard(detached_monitor::guard(tauri::generate_handler![
-                crate::plugins::plugins_action,
-                crate::plugins::plugin_image,
+                crate::plugin_v3::plugin_v3_host_status,
+                crate::plugin_v3::plugin_v3_list,
+                crate::plugin_v3::plugin_v3_link_dir,
+                crate::plugin_v3::plugin_v3_import_zip,
+                crate::plugin_v3::plugin_v3_pick_and_import_zip,
+                crate::plugin_v3::plugin_v3_reload,
+                crate::plugin_v3::plugin_v3_set_enabled,
+                crate::plugin_v3::plugin_v3_approve_sidecar,
+                crate::plugin_v3::plugin_v3_uninstall,
+                crate::plugin_v3::plugin_v3_logs,
+                crate::plugin_v3::plugin_v3_standard_services,
+                crate::plugin_v3::plugin_v3_set_standard_service_provider,
+                crate::plugin_v3::plugin_v3_get_mijia_grant,
+                crate::plugin_v3::plugin_v3_set_mijia_grant,
+                crate::plugin_v3::plugin_v3_mcp_high_risk_targets,
+                crate::plugin_v3::plugin_v3_issue_mcp_confirm_token,
+                crate::plugin_v3::plugin_v3_store_index,
+                crate::plugin_v3::plugin_v3_store_preview_url,
+                crate::plugin_v3::plugin_v3_store_install_url,
+                crate::plugin_v3::plugin_v3_cards_sync,
+                crate::plugin_v3::plugin_v3_card_action,
+                crate::plugin_v3::plugin_v3_render_detail,
+                crate::plugin_v3::plugin_v3_block_action,
+                crate::plugin_v3::plugin_v3_pick_dir,
+                crate::plugin_v3::plugin_v3_pick_file,
+                crate::plugin_v3::plugin_v3_hardware_service_status,
+                crate::plugin_v3::plugin_v3_install_hardware_service,
                 crate::camera_mini::open_camera_mini,
                 crate::camera_mini::return_camera_mini,
                 crate::camera_mini::camera_mini_info,
@@ -1481,6 +1503,8 @@ mod desktop {
                 crate::desktop_widgets::desktop_widget_snapshot,
                 crate::desktop_widgets::desktop_widget_control,
                 crate::desktop_widgets::desktop_widget_card_control,
+                crate::desktop_widgets::desktop_widget_plugin_action,
+                crate::desktop_widgets::desktop_widget_plugin_card_control,
                 crate::desktop_widgets::desktop_widget_switch_group,
                 crate::desktop_widgets::desktop_widget_open,
                 crate::camera_card_preview::camera_card_preview_open,

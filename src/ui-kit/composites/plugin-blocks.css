@@ -1,0 +1,493 @@
+/* Shared styles for Plugin API v3 general blocks (MiSans typography & theme tokens). */
+
+.plugin-block-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugin-block-header {
+  padding-inline: 14px;
+}
+
+.plugin-header-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+}
+
+.plugin-header-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--device-auxiliary-size, 12px);
+  background: var(--surface-subtle, #f2f4f7);
+  color: var(--text-secondary);
+}
+
+.plugin-block-card {
+  padding: 19px 15px 15px;
+}
+
+.plugin-dropdown-card > .dropdown-select {
+  margin-top: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--device-secondary-size, 14px);
+}
+
+.plugin-switches-card.plugin-switches-titled {
+  padding-top: 19px;
+}
+
+.plugin-switches-card.plugin-switches-titled > .control-heading {
+  margin-bottom: 6px;
+}
+
+/* Readings block wrapping grid so 4+ items never clip horizontally */
+.plugin-readings-host .plugin-reading-summary .reading-summary-grid {
+  grid-template-columns: repeat(var(--reading-columns, 3), minmax(0, 1fr));
+  row-gap: 14px;
+}
+
+.plugin-readings-host .reading-summary-value {
+  overflow-wrap: anywhere;
+}
+
+/* 1. Chart block (trend line / bar chart) */
+.plugin-chart-stage {
+  position: relative;
+  margin-top: 14px;
+  min-height: 176px;
+  width: 100%;
+}
+
+.plugin-chart-svg {
+  display: block;
+  width: 100%;
+  height: 176px;
+  overflow: visible;
+}
+
+.plugin-chart-grid {
+  stroke: var(--border-subtle);
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+}
+
+.plugin-chart-axis-text {
+  fill: var(--text-secondary);
+  font-size: 12px;
+}
+
+.plugin-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 10px;
+  font-size: var(--device-auxiliary-size, 12px);
+  color: var(--text-secondary);
+}
+
+.plugin-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-chart-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+/* 2. Wizard block (multi-step pairing / QR / OAuth flow) */
+.plugin-wizard-steps {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.plugin-wizard-step {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+}
+
+.plugin-wizard-step.is-done,
+.plugin-wizard-step.is-current {
+  background: rgb(10 210 199);
+}
+
+.plugin-wizard-body {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.plugin-wizard-step-title {
+  margin: 0;
+  font-size: var(--device-control-size, 16px);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-wizard-step-desc {
+  margin: 0;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.plugin-wizard-qr {
+  display: block;
+  margin: 8px auto 4px;
+  width: 168px;
+  height: 168px;
+  border-radius: 12px;
+  background: #fff;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+}
+
+/* 3. Checklist block (searchable & grouped multi-device selection) */
+.plugin-checklist-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 12px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--device-secondary-size, 14px);
+}
+
+.plugin-checklist-groups {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.plugin-checklist-group-title {
+  margin: 0 0 6px;
+  font-size: var(--device-auxiliary-size, 12px);
+  color: var(--text-secondary);
+}
+
+.plugin-checklist-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.plugin-checklist-row:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.plugin-checklist-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plugin-checklist-label {
+  font-size: var(--device-control-size, 16px);
+  color: var(--text-primary);
+}
+
+.plugin-checklist-subtitle {
+  font-size: var(--device-auxiliary-size, 12px);
+  color: var(--text-secondary);
+}
+
+.plugin-checklist-empty {
+  margin: 12px 0 4px;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+}
+
+/* 4. Scoped file-picker block (never exposes raw disk path) */
+.plugin-file-picker-meta {
+  margin: 8px 0 12px;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.plugin-file-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plugin-file-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-primary);
+}
+
+/* 5. Status banner & progress bar blocks */
+.plugin-status-banner {
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-left: 4px solid rgb(85 142 255);
+}
+
+.plugin-status-banner[data-tone='warning'] {
+  border-left-color: rgb(255 188 57);
+}
+
+.plugin-status-banner[data-tone='error'] {
+  border-left-color: rgb(235 87 87);
+}
+
+.plugin-status-banner-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plugin-status-banner-title {
+  font-size: var(--device-control-size, 16px);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.plugin-status-banner-message {
+  margin: 0;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.plugin-progress-track {
+  position: relative;
+  margin-top: 12px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.plugin-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: rgb(85 142 255);
+  transition: width 160ms ease;
+}
+
+.plugin-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: plugin-progress-slide 1.2s ease-in-out infinite;
+}
+
+.plugin-progress-detail {
+  margin: 8px 0 0;
+  font-size: var(--device-auxiliary-size, 12px);
+  color: var(--text-secondary);
+}
+
+@keyframes plugin-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+/* Shared inline primary pill action button matching AGENTS.md RGB (10,210,199) / (171,240,236) white text */
+.plugin-pill-button {
+  min-height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: var(--device-secondary-size, 14px);
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.plugin-pill-button.is-primary {
+  background: rgb(10 210 199);
+  color: #fff;
+}
+
+.plugin-pill-button.is-primary:disabled {
+  background: rgb(171 240 236);
+  color: #fff;
+  cursor: default;
+}
+
+/* Input & color block helpers inside detail page */
+.plugin-text-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 12px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--device-control-size, 16px);
+}
+
+.plugin-color-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.plugin-color-preset {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.plugin-color-preset.is-selected {
+  box-shadow: 0 0 0 2px var(--surface-card), 0 0 0 4px rgb(85 142 255);
+}
+
+.plugin-color-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--device-secondary-size, 14px);
+  color: var(--text-primary);
+}
+
+.plugin-color-picker-wrap input[type='color'] {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 2px;
+  background: var(--surface-subtle);
+  cursor: pointer;
+}
+
+/* Switch list rows */
+.plugin-switch-rows {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.plugin-switch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  font-size: var(--device-control-size, 16px);
+  color: var(--text-primary);
+}
+
+/* Segmented block wrapper (crisp light & dark theme surface contrast) */
+.plugin-segmented-group {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+  padding: 4px;
+  margin-top: 12px;
+  border-radius: 12px;
+  background: var(--surface-subtle, #f2f4f7);
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
+}
+
+.plugin-segmented-tab {
+  min-height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary, #536572);
+  font: inherit;
+  font-size: var(--device-secondary-size, 14px);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.plugin-segmented-tab.selected {
+  background: var(--surface-card, #fff);
+  color: var(--text-primary, #1a2530);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .plugin-segmented-group {
+  background: var(--surface-subtle, #2b3034);
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+[data-theme="dark"] .plugin-segmented-tab.selected {
+  background: var(--surface-raised, #343a40);
+  color: var(--text-primary, #edf0f2);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+/* Stepper block */
+.plugin-stepper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.plugin-stepper-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.plugin-stepper-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.plugin-stepper-value {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}

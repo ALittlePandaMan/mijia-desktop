@@ -37,7 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.98.1
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
@@ -86,16 +86,20 @@ jobs:
         run: node scripts/check-production-boundary.mjs --dist
       - name: Run offline Rust regressions
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }}
-      - name: Build and verify the standalone plugin package
+      - name: Verify hardware broker and Plugin API v3 CLI
         shell: pwsh
         run: |
-          cargo test --manifest-path plugins/contract/Cargo.toml --locked
+          cargo test --manifest-path src-tauri/hardware-broker/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path plugins/Cargo.toml --workspace --locked
+          cargo test --manifest-path src-tauri/plugin-cli/Cargo.toml --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:MIJIA_TEST_PLUGIN_ZIP = Join-Path $env:RUNNER_TEMP 'mijia-plugin.zip'
-          python plugins/package.py example-tool --output $env:MIJIA_TEST_PLUGIN_ZIP
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/flydigi-bs2-pro-v3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib --target ${{ matrix.target }} plugins::tests::independent_tool_zip_runs_without_host_registration -- --ignored --exact
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/flydigi-bs2-pro-v3 --fixture plugins/flydigi-bs2-pro-v3/fixtures/offline-full.fixture.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- check plugins/pc-hardware-control-v3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --manifest-path src-tauri/plugin-cli/Cargo.toml --locked -- test plugins/pc-hardware-control-v3 --fixture plugins/pc-hardware-control-v3/fixtures/offline-full.fixture.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Rust source and retained test sources without running tests
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets --target ${{ matrix.target }}

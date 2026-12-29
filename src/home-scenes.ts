@@ -10,9 +10,145 @@ export interface HomeScene {id:string;name:string;roomIds:string[];icon:string|n
 export interface HomeSceneReport {homeId:string;generation:number;scenes:HomeScene[]}
 export interface SceneRoom {id:string;name:string;devices:Device[]}
 export type EnvironmentMetric='temperature'|'humidity';
-export interface EnvironmentReading {device:Device;temperature:number|null;humidity:number|null;history?:SensorHistory;error?:AppError;sources?:Partial<Record<EnvironmentMetric,string>>}
+export interface EnvironmentReading {
+ device:Device;
+ temperature:number|null;
+ humidity:number|null;
+ history?:SensorHistory;
+ error?:AppError;
+ sources?:Partial<Record<EnvironmentMetric,string>>;
+ /** Whether panel inspection confirmed readable temperature/humidity capability (undefined before panel settles). */
+ capable?:boolean;
+ /** True when verified battery telemetry reports 0% or empty status. */
+ batteryDepleted?:boolean;
+ /** True when all observed readings are stale (>24h old reported values with no live or recent history). */
+ stale?:boolean;
+}
 export function thermometer(device:Device):boolean {
  return miotCategory(device.specType)==='temperature-humidity-sensor'||['miaomiaoce.sensor_ht.t1','miaomiaoce.sensor_ht.t2'].includes(device.model);
+}
+const ENVIRONMENT_CANDIDATE_CATEGORIES=new Set([
+ 'temperature-humidity-sensor','thermometer','weather-sensor',
+ 'air-monitor','air-quality-sensor','air-quality-monitor',
+ 'fan','ceiling-fan','air-purifier','humidifier','dehumidifier',
+ 'air-fresh','fresh-air','ventilator','heater','air-conditioner','thermostat',
+]);
+const ENVIRONMENT_CANDIDATE_FAMILIES=new Set([
+ 'sensor_ht','fan','airp','airpurifier','humidifier','derh','airfresh','heater','aircondition','airc','airrtc',
+]);
+/** Devices that may carry verified temperature/humidity readings in Scenes (online devices only). */
+export function environmentCandidate(device:Device):boolean {
+ if(!device.online||device.unsupportedReason||device.controlServiceId!=null||device.groupMembers?.length)return false;
+ if(thermometer(device))return true;
+ const category=miotCategory(device.specType);
+ if(category)return ENVIRONMENT_CANDIDATE_CATEGORIES.has(category);
+ const family=device.model.split('.')[1]??'';
+ return ENVIRONMENT_CANDIDATE_FAMILIES.has(family);
+}
+export function panelBatteryDepleted(panel:DevicePanel):boolean {
+ if(panel.unsupportedReason)return false;
+ for(const service of panel.services){
+  if(!['battery','single-use-battery','battery-service','ble-battery'].includes(service.name))continue;
+  for(const prop of service.properties){
+   if(prop.pending||!prop.access.includes('read'))continue;
+   const {value}=propertyReading(prop);
+   if(prop.name==='battery-level'||prop.name==='ble-battery-level'){
+    if(typeof value==='number'&&Number.isFinite(value)&&value<=0)return true;
+   }
+   if(prop.name==='status'&&typeof value==='number'&&prop.valueList?.length){
+    const label=prop.valueList.find(v=>v.value===value)?.description?.toLowerCase()??'';
+    if(label.includes('empty')||label.includes('exhaust')||label.includes('no battery'))return true;
+   }
+  }
+ }
+ return false;
+}
+export function consumableBatteryDepleted(consumables:import('./scene-consumables').ConsumablesReport|undefined,did:string):boolean {
+ if(!consumables)return false;
+ return consumables.items.some(item=>
+  item.did===did&&item.kind==='battery'&&item.reading!=null&&
+  (item.reading.status==='empty'||(item.reading.unit==='percent'&&item.reading.value!=null&&item.reading.value<=0))
+ );
+}
+function panelEnvironmentBinding(panel:DevicePanel,metric:EnvironmentMetric){
+ if(panel.unsupportedReason)return;
+ const names=metric==='humidity'?['relative-humidity','humidity']:['temperature'];
+ for(const name of ['temperature-humidity-sensor','environment']){
+  const bindings=panel.services.filter(s=>s.name===name).flatMap(s=>s.properties
+    .filter(p=>names.includes(p.name)&&p.access.includes('read')).map(p=>({s,p})));
+  if(!bindings.length)continue;
+  if(bindings.length!==1)return;
+  const {s,p}=bindings[0];
+  if(!Number.isSafeInteger(s.siid)||s.siid<=0||s.siid!==p.siid||!Number.isSafeInteger(p.piid)||p.piid<=0||
+    panel.services.filter(other=>other.siid===s.siid).length!==1||s.properties.filter(other=>other.piid===p.piid).length!==1||
+    p.pending||p.valueList?.length||deviceUnit(p.unit)!==(metric==='humidity'?'%':'℃'))return;
+  return p;
+ }
+}
+export function panelHasEnvironmentCapability(panel:DevicePanel):boolean {
+ return !!panelEnvironmentBinding(panel,'temperature')||!!panelEnvironmentBinding(panel,'humidity');
+}
+function propertyReportedStale(p:import('./types').Property):boolean {
+ const reported=p.lastReported;
+ if(!reported)return false;
+ if(typeof reported.updatedAt==='number'&&typeof reported.retrievedAt==='number'&&
+    Number.isFinite(reported.updatedAt)&&Number.isFinite(reported.retrievedAt)&&
+    reported.updatedAt>0&&reported.retrievedAt>reported.updatedAt){
+  return reported.retrievedAt-reported.updatedAt>24*3600;
+ }
+ return false;
+}
+export function historyHasRecentMeasurement(history:SensorHistory|undefined,metric?:EnvironmentMetric,now=Date.now()):boolean {
+ if(!history)return false;
+ const cutoff=Math.min(history.end,localHour(now/1000)+3600);
+ const floor=Math.max(history.start,(Number.isFinite(history.end)?history.end:now/1000)-24*3600);
+ for(const channel of history.channels){
+  if(metric&&channel.name!==metric)continue;
+  for(const point of channel.points){
+   if(!validHistoryPoint(channel,point,cutoff))continue;
+   if(channel.name==='temperature'&&(point.low< -80||point.high>100))continue;
+   if(pointBucket(point)>=floor)return true;
+  }
+ }
+ return false;
+}
+/** Picks at most one active, connected, non-dead-battery device per room (the first eligible device in room/device order). */
+export function selectRoomEnvironmentReadings(
+ devices:readonly Device[],
+ rooms:readonly Room[],
+ readings:ReadonlyMap<string,EnvironmentReading>,
+ consumables?:import('./scene-consumables').ConsumablesReport,
+ metric?:EnvironmentMetric,
+ now=Date.now(),
+):EnvironmentReading[] {
+ const knownRooms=new Set(rooms.map(r=>r.id));
+ const roomKey=(d:Device)=>knownRooms.has(d.roomId)?d.roomId:'?';
+ const seenRooms=new Set<string>();
+ const selected:EnvironmentReading[]=[];
+ for(const device of devices){
+  if(!environmentCandidate(device))continue;
+  if(consumableBatteryDepleted(consumables,device.did))continue;
+  const reading=readings.get(device.did);
+  if(!reading||reading.device.model!==device.model||reading.device.specType!==device.specType)continue;
+  if(reading.capable===false||reading.batteryDepleted)continue;
+  // Wait for non-thermometer appliances (fans, purifiers, etc.) to confirm sensor capability from panel.
+  if(!thermometer(device)&&reading.capable!==true)continue;
+  const merged:EnvironmentReading={...reading,device};
+  if(metric){
+   const hasLegend=!!environmentLegend(merged,metric,now);
+   const hasCurve=historyHasRecentMeasurement(merged.history,metric,now);
+   if(reading.stale&&!hasCurve)continue;
+   // If panel already settled without this metric and no recent curve exists, skip so another device in the same room can supply it.
+   if(reading.capable===true&&!hasLegend&&!hasCurve)continue;
+  }else if(reading.stale&&!historyHasRecentMeasurement(merged.history,undefined,now)){
+   continue;
+  }
+  const key=roomKey(device);
+  if(seenRooms.has(key))continue;
+  seenRooms.add(key);
+  selected.push(merged);
+ }
+ return selected;
 }
 export function sceneRooms(devices:readonly Device[],rooms:readonly Room[],cards:readonly HomeCardEntry[],kind:'light'|'curtain'):SceneRoom[]{
  const byCard=new Map<string,HomeCardEntry>();for(const card of cards)if(!byCard.has(card.did))byCard.set(card.did,card);
@@ -41,21 +177,12 @@ export function sceneShortcutGroups(scenes:readonly HomeScene[],rooms:readonly R
  return [{id:'@home',name:'全屋',scenes:global},...rooms.map(room=>({...room,scenes:groups.get(room.id)??[]})),{id:'@unassigned',name:'未分配',scenes:unassigned}].filter(group=>group.scenes.length>0);
 }
 function environmentSample(panel:DevicePanel,metric:EnvironmentMetric) {
- if(panel.unsupportedReason)return;
- const names=metric==='humidity'?['relative-humidity','humidity']:['temperature'];
- for(const name of ['temperature-humidity-sensor','environment']){
-  const bindings=panel.services.filter(s=>s.name===name).flatMap(s=>s.properties
-    .filter(p=>names.includes(p.name)&&p.access.includes('read')).map(p=>({s,p})));
-  if(!bindings.length)continue;
-  if(bindings.length!==1)return;
-  const {s,p}=bindings[0];
-  if(!Number.isSafeInteger(s.siid)||s.siid<=0||s.siid!==p.siid||!Number.isSafeInteger(p.piid)||p.piid<=0||
-    panel.services.filter(other=>other.siid===s.siid).length!==1||s.properties.filter(other=>other.piid===p.piid).length!==1||
-    p.pending||p.valueList?.length||deviceUnit(p.unit)!==(metric==='humidity'?'%':'℃'))return;
-  const {value,source}=propertyReading(p);
-  if(!validReading(p,value)||(metric==='temperature'&&(value< -80||value>100)))return;
-  return {value,source};
- }
+ const p=panelEnvironmentBinding(panel,metric);
+ if(!p)return;
+ const {value,source}=propertyReading(p);
+ if(!validReading(p,value)||(metric==='temperature'&&(value< -80||value>100)))return;
+ if(source==='reported'&&propertyReportedStale(p))return;
+ return {value,source};
 }
 export function latestEnvironment(panel:DevicePanel,metric:EnvironmentMetric):number|null {
  return environmentSample(panel,metric)?.value??null;
@@ -209,7 +336,7 @@ export class HomeScenesState {
  }
  async loadEnvironment(devices:readonly Device[]):Promise<void>{
   if(!this.context)return;
-  const targets=devices.filter(thermometer);
+  const targets=devices.filter(d=>environmentCandidate(d)&&!consumableBatteryDepleted(this.usage.consumables,d.did));
   const identity=(d:Device)=>JSON.stringify([d.did,d.model,d.specType]);
   const keys=new Set(targets.map(identity));
   const unchanged=targets.length===this.environmentDevices.length&&this.environmentDevices.every(d=>keys.has(identity(d)));
@@ -232,11 +359,17 @@ export class HomeScenesState {
   this.environmentRun=controller;
   const now=Date.now(),nextHour=(Math.floor(now/3600000)+1)*3600000;
   const due=(key:string)=>(this.environmentDue.get(key)?.at??0)<=now;
-  const work=targets.filter(d=>due(identity(d)+'panel')||due(identity(d)+'history'));
+  const work=targets.filter(d=>due(identity(d)+'panel')||(due(identity(d)+'history')&&this.environment.get(d.did)?.capable!==false&&!this.environment.get(d.did)?.batteryDepleted));
   const schedule=()=>{
    clearTimeout(this.environmentTimer);
    let at=nextHour;
-   for(const d of targets)for(const part of ['panel','history'])at=Math.min(at,this.environmentDue.get(identity(d)+part)?.at??nextHour);
+   for(const d of targets){
+    const rec=this.environment.get(d.did);
+    at=Math.min(at,this.environmentDue.get(identity(d)+'panel')?.at??nextHour);
+    if(rec?.capable!==false&&!rec?.batteryDepleted){
+     at=Math.min(at,this.environmentDue.get(identity(d)+'history')?.at??nextHour);
+    }
+   }
    this.environmentTimer=setTimeout(()=>void this.loadEnvironment(this.environmentDevices),Math.max(0,at-Date.now()));
   };
   if(!work.length){schedule();return;}
@@ -248,7 +381,7 @@ export class HomeScenesState {
    notified=true;
    queueMicrotask(()=>{notified=false;if(!signal.aborted)this.changed();});
   };
-  // Reserve the legend slots up front so slow devices don't change series colours.
+  // Reserve slots up front so slow dedicated sensors keep stable order.
   for(const device of targets)if(!this.environment.has(device.did))
    this.environment.set(device.did,{device,temperature:null,humidity:null});
   notify();
@@ -271,11 +404,23 @@ export class HomeScenesState {
      const failed=result.channels.filter(c=>!c.complete&&c.retryable);
      again=!retry&&failed.length>0;
      if(failed.length===1)retryMetric=failed[0].name;
-     this.environment.set(device.did,{...old,history:mergeEnvironmentHistory(old.history,result,only),error:undefined});
+     const merged=mergeEnvironmentHistory(old.history,result,only);
+     this.environment.set(device.did,{...old,history:merged,error:undefined});
     }else if('services' in result&&(!device.specType||result.specType===device.specType)){
+     const capable=panelHasEnvironmentCapability(result);
+     const batteryDepleted=panelBatteryDepleted(result);
      const t=environmentSample(result,'temperature'),h=environmentSample(result,'humidity');
-     this.environment.set(device.did,{...old,temperature:t?.value??null,humidity:h?.value??null,
-      sources:{temperature:t?.source,humidity:h?.source}});
+     const tp=panelEnvironmentBinding(result,'temperature'),hp=panelEnvironmentBinding(result,'humidity');
+     const stale=capable&&t===undefined&&h===undefined&&((!!tp&&propertyReportedStale(tp))||(!!hp&&propertyReportedStale(hp)));
+     this.environment.set(device.did,{
+      ...old,
+      temperature:batteryDepleted?null:(t?.value??null),
+      humidity:batteryDepleted?null:(h?.value??null),
+      sources:batteryDepleted?undefined:{temperature:t?.source,humidity:h?.source},
+      capable,
+      batteryDepleted,
+      stale,
+     });
     }else throw {kind:'staleContext',message:''};
    }catch(reason){
     if(signal.aborted)return;
@@ -303,7 +448,19 @@ export class HomeScenesState {
   const worker=async()=>{
    while(cursor<work.length&&!signal.aborted&&!halt){
     const device=work[cursor++];
-    await Promise.all([read(device,'panel'),read(device,'history')]);
+    if(thermometer(device)){
+     await Promise.all([read(device,'panel'),read(device,'history')]);
+    }else{
+     // Non-thermometer appliances (fans, purifiers, etc.): inspect panel first,
+     // and only query cloud history if the device actually exposes temp/humidity and has battery.
+     await read(device,'panel');
+     const rec=this.environment.get(device.did);
+     if(!signal.aborted&&!halt&&rec?.capable&&!rec.batteryDepleted&&!rec.stale){
+      await read(device,'history');
+     }else if(!signal.aborted){
+      this.environmentDue.set(identity(device)+'history',{at:nextHour,retry:false});
+     }
+    }
    }
   };
   return this.environmentRead=Promise.all([worker(),worker(),worker()]).then(()=>{

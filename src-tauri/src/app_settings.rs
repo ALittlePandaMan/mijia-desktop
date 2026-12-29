@@ -260,6 +260,9 @@ fn migrate(bytes: &[u8]) -> Result<(serde_json::Value, bool)> {
             "lanEnabled",
             "lanPort",
             "interface",
+            "exposePlugins",
+            "pluginL1Allowed",
+            "pluginHwAllowed",
         ] {
             changed |= mcp.remove(key).is_some();
         }

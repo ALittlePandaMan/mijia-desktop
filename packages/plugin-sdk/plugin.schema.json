@@ -1,0 +1,349 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mijia-desktop.local/schemas/plugin-v3.schema.json",
+  "title": "Mijia Desktop Plugin API v3 Manifest",
+  "description": "Frozen Phase 0 schema paired 1:1 with src-tauri/src/plugin_v3/manifest.rs. Distinguishes basic user-mode telemetry (`telemetry`) from Windows x64 installer-only deep telemetry service (`telemetryService` -> `telemetry.service`).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id", "name", "version", "minHost", "platforms", "runtime"],
+  "properties": {
+    "apiVersion": {
+      "const": 3,
+      "description": "Must be 3 for Plugin API v3."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+      "description": "Globally unique lowercase plugin identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "homepage": {
+      "type": "string",
+      "format": "uri",
+      "maxLength": 300
+    },
+    "license": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "minHost": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "icon": {
+      "type": "string",
+      "pattern": "^assets/(?!.*\\.\\.)[^\\\\:]+\\.(?:png|webp|jpg|jpeg)$",
+      "description": "Safe relative bitmap path under assets/. SVG is forbidden."
+    },
+    "platforms": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/platformSelector"
+      },
+      "description": "Required non-empty list of supported OS or exact <os>-<arch> targets."
+    },
+    "runtime": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "entry"],
+          "properties": {
+            "kind": { "const": "js" },
+            "entry": {
+              "type": "string",
+              "pattern": "^(?!/)(?!.*\\.\\.)[^\\\\:]+\\.m?js$",
+              "description": "Bundled standard ESM entry file (.mjs or .js)."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "executable"],
+          "properties": {
+            "kind": { "const": "sidecar" },
+            "executable": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "windows-x64": { "$ref": "#/$defs/sidecarBinary" },
+                "windows-arm64": { "$ref": "#/$defs/sidecarBinary" },
+                "macos-x64": { "$ref": "#/$defs/sidecarBinary" },
+                "macos-arm64": { "$ref": "#/$defs/sidecarBinary" },
+                "linux-x64": { "$ref": "#/$defs/sidecarBinary" },
+                "linux-arm64": { "$ref": "#/$defs/sidecarBinary" }
+              }
+            },
+            "elevation": {
+              "type": "string",
+              "enum": ["user", "admin"],
+              "default": "user"
+            },
+            "hardwareRecoveryHook": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      ]
+    },
+    "permissions": {
+      "$ref": "#/$defs/permissionsSpec",
+      "description": "Required capabilities enforced at install time."
+    },
+    "optionalPermissions": {
+      "$ref": "#/$defs/permissionsSpec",
+      "description": "Optional capabilities checked at runtime via ctx.capabilities.has(...)."
+    }
+  },
+  "$defs": {
+    "platformSelector": {
+      "type": "string",
+      "enum": [
+        "windows",
+        "macos",
+        "linux",
+        "windows-x64",
+        "windows-arm64",
+        "macos-x64",
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64"
+      ]
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "safeRelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?!/)(?!.*\\.\\.)[^\\\\:]+$"
+    },
+    "sidecarLibrary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/safeRelativePath" },
+        "sha256": { "$ref": "#/$defs/sha256Hex" }
+      }
+    },
+    "sidecarBinary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "$ref": "#/$defs/safeRelativePath" },
+        "sha256": { "$ref": "#/$defs/sha256Hex" },
+        "libraries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sidecarLibrary" }
+        }
+      }
+    },
+    "permissionsSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "net": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "public": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["domains"],
+              "properties": {
+                "domains": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1, "maxLength": 253 }
+                }
+              }
+            },
+            "lan": {
+              "oneOf": [
+                { "type": "boolean" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["cidrs"],
+                  "properties": {
+                    "cidrs": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 3, "maxLength": 64 }
+                    }
+                  }
+                }
+              ]
+            },
+            "loopback": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ports"],
+              "properties": {
+                "ports": {
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+                }
+              }
+            }
+          }
+        },
+        "crypto": { "type": "boolean" },
+        "ble": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "serviceUuids": { "type": "array", "items": { "type": "string", "minLength": 4, "maxLength": 64 } },
+                "namePrefixes": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 } }
+              }
+            }
+          ]
+        },
+        "hid": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["devices"],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["vendorId"],
+                    "properties": {
+                      "vendorId": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                      "productId": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                      "usagePage": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                      "usage": { "type": "integer", "minimum": 0, "maximum": 65535 }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "serial": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["devices"],
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["vendorId", "productId"],
+                    "properties": {
+                      "vendorId": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                      "productId": { "type": "integer", "minimum": 0, "maximum": 65535 }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "hardware": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "display": {
+              "type": "boolean",
+              "description": "L1 main-process user-mode display refresh rate and DDC/CI control."
+            },
+            "gpu": {
+              "type": "boolean",
+              "description": "L2 hardware-broker GPU power/temperature/fan control."
+            },
+            "fans": {
+              "type": "boolean",
+              "description": "L2 hardware-broker motherboard/laptop PWM fan control."
+            },
+            "wmi": {
+              "type": "boolean",
+              "description": "L2 hardware-broker OEM WMI channel control."
+            }
+          }
+        },
+        "telemetry": {
+          "type": "boolean",
+          "description": "Basic host telemetry (supported across all platforms; on Windows portable uses user-mode sensors without deep telemetry.service)."
+        },
+        "telemetryService": {
+          "type": "boolean",
+          "description": "Deep LHM/PawnIO telemetry service (`telemetry.service`), available ONLY on Windows x64 installer builds."
+        },
+        "mijia": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "read": { "type": "boolean" },
+                "write": { "type": "boolean" },
+                "scenes": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "notify": { "type": "boolean" },
+        "storage": { "type": "boolean" },
+        "files": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "accept": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                "maxBytes": { "type": "integer", "minimum": 1, "maximum": 33554432 }
+              }
+            }
+          ]
+        },
+        "services": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provide": { "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 128 } },
+            "use": { "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 128 } }
+          }
+        },
+        "desktopWidgets": { "type": "boolean" }
+      }
+    }
+  }
+}

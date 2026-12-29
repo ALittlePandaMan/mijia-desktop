@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: https: http://*.fds.api.mi-img.com http://*.fds.api.xiaomi.com; media-src 'self' blob: https://cnbj2.fds.api.xiaomi.com; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: https: http://*.fds.api.mi-img.com http://*.fds.api.xiaomi.com plugin-asset: http://plugin-asset.localhost https://plugin-asset.localhost; media-src 'self' blob: https://cnbj2.fds.api.xiaomi.com; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

@@ -106,10 +106,8 @@ try {
             window.finishHome = resolve;
           });
         }
-        if (command === 'plugins_action') {
-          if (args.action.type === 'inventory' || args.action.type === 'open') return { installed: [], broken: [] };
-          if (args.action.type === 'catalog' || args.action.type === 'checkUpdates') return [];
-        }
+        if (command === 'plugin_v3_list') return [];
+        if (command === 'plugin_v3_cards_sync') return { revision: 0, cards: [] };
         return Object.hasOwn(mocks, command) ? structuredClone(mocks[command]) : null;
       },
     };

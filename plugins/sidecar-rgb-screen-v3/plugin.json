@@ -1,0 +1,33 @@
+{
+  "apiVersion": 3,
+  "id": "mijia.sidecar-rgb-screen",
+  "name": "水冷副屏与灯效 (L3 Sidecar)",
+  "version": "1.0.0",
+  "description": "离线标杆 L3 原生 Sidecar 插件：基于 8 字节定长头混合二进制帧（0x01 JSON-RPC + 0x02 60Hz 二进制流 + 0x03 SHM）与 hardwareRecoveryHook。",
+  "author": "Mijia Desktop",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/rgb-screen.png",
+  "platforms": ["windows-x64"],
+  "runtime": {
+    "kind": "sidecar",
+    "executable": {
+      "windows-x64": {
+        "path": "bin/mijia-sidecar-rgb-screen-windows-x64.exe",
+        "sha256": "a45167648f5f6b598a016251bcebb94e524455f7e7394b3f12b45d98819f9c26"
+      }
+    },
+    "elevation": "user",
+    "hardwareRecoveryHook": true
+  },
+  "permissions": {
+    "files": {
+      "accept": [".png", ".jpg", ".webp"],
+      "maxBytes": 16777216
+    }
+  },
+  "optionalPermissions": {
+    "storage": true,
+    "telemetry": true
+  }
+}

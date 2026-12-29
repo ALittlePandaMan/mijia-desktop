@@ -31,8 +31,6 @@ const entries=[
  ['scripts/check-card-templates.mjs','.tools/card-templates-browser-results.json'],
  ['scripts/check-local-first.mjs','.tools/local-first-browser-results.json'],
  ['scripts/check-settings-style.mjs',path.join(out,'settings-style/results.json'),path.join(out,'settings-style')],
- ['scripts/check-plugins-ui.mjs',path.join(out,'plugins-ui.json'),String(port)],
- ['scripts/check-plugin-updates-ui.mjs',path.join(out,'plugin-updates-ui.json'),String(port)],
  ['scripts/check-desktop-grid.mjs','.tools/desktop-grid-browser-results.json'],
  ['scripts/perf/check-widget-browser.mjs',path.join(out,'widget-browser.json'),path.join(out,'widget-browser.json')],
  ['scripts/perf/check-lifecycle-browser.mjs',path.join(out,'lifecycle-browser.json'),String(port),'http://127.0.0.1:1421',path.join(out,'lifecycle-browser.json')],
@@ -61,19 +59,10 @@ for(const [script,resultPath,...args]of entries){
  }
  const run=await new Promise(resolve=>{const child=spawn(process.execPath,[script,...args],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,FEEDBACK_CDP:String(port),SETTINGS_CDP:String(port),MIJIA_FIXTURE_TARGET:targetId}});let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);const timer=setTimeout(()=>child.kill(),180000);child.on('close',code=>{clearTimeout(timer);resolve({code,output});});});
  const name=script.split('/').at(-1).replace('.mjs','');await fs.writeFile(path.join(out,`${name}.log`),run.output);
- const pluginCheck=name==='check-plugins-ui'||name==='check-plugin-updates-ui';
  let report;try{
-   report=pluginCheck?JSON.parse(run.output.trim().split('\n').at(-1)):JSON.parse(await fs.readFile(resultPath,'utf8'));
+   report=JSON.parse(await fs.readFile(resultPath,'utf8'));
    await fs.writeFile(path.join(out,`${name}.json`),JSON.stringify(report,null,2));
  }catch{}
- if(pluginCheck){
-   const count=Number.isInteger(report?.checks)&&report.checks>0?report.checks:0;
-   const item={script,exitCode:run.code,checks:count,passed:run.code===0?count:0,complete:run.code===0&&count>0};
-   results.push(item);console.log(JSON.stringify(item));
-   if(!item.complete)console.error(run.output.slice(-16000));
-   await fs.writeFile(path.join(out,'results.json'),JSON.stringify({mockOnly:true,deviceWrites:0,results},null,2));
-   continue;
- }
  const checks=report?.checks??[];const item={script,exitCode:run.code,checks:checks.length,passed:checks.filter(c=>c.passed).length,complete:run.code===0&&checks.length>0&&checks.every(c=>c.passed)};results.push(item);console.log(JSON.stringify(item));
  if(!item.complete){console.error(JSON.stringify({script,failures:checks.filter(c=>!c.passed)}));console.error(run.output.slice(-16000));}
  await fs.writeFile(path.join(out,'results.json'),JSON.stringify({mockOnly:true,deviceWrites:0,results},null,2));

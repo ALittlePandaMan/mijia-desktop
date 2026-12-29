@@ -269,8 +269,8 @@ impl Runtime {
                 }
             }
             *rt.power.lock().unwrap() = None;
-            if let Some(plugins) = app.try_state::<crate::plugins::PluginHost>() {
-                plugins.stop_automation();
+            if let Some(v3) = app.try_state::<Arc<crate::plugin_v3::PluginV3Host>>() {
+                v3.shutdown().await;
             }
             rt.mcp.stop().await;
             crate::camera_mini::shutdown(&app).await;

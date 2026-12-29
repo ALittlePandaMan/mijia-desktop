@@ -1,0 +1,31 @@
+{
+  "apiVersion": 3,
+  "id": "flydigi.bs2-pro",
+  "name": "飞智 BS2 Pro",
+  "version": "3.0.0",
+  "description": "BLE 散热器与主机温度联动插件。",
+  "author": "Mijia Desktop Community",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/cooler.webp",
+  "platforms": ["windows"],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "ble": {
+      "serviceUuids": ["0000ffe0-0000-1000-8000-00805f9b34fb"],
+      "namePrefixes": ["BS2"]
+    },
+    "telemetry": true,
+    "storage": true,
+    "desktopWidgets": true
+  },
+  "optionalPermissions": {
+    "telemetryService": true,
+    "services": {
+      "provide": ["flydigi.bs2-pro.thermal", "standard.fan-advisor"]
+    }
+  }
+}

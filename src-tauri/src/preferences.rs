@@ -505,8 +505,11 @@ impl PreferenceStore {
         let mut document = self.load(scope)?;
         match change {
             PreferenceChange::SetCardSize { room_id, did, size } => {
+                let plugin_v3_card = is_plugin_v3_layout_id(&did)
+                    && (room_id == "*" || room_id == "?" || rooms.contains(&room_id));
                 if !valid_id(&room_id) || !valid_id(&did)
-                    || !devices.iter().any(|d| d.did == did && in_card_room(d, &room_id, rooms))
+                    || (!plugin_v3_card
+                        && !devices.iter().any(|d| d.did == did && in_card_room(d, &room_id, rooms)))
                 {
                     return Err(AppError::stale());
                 }
@@ -538,7 +541,11 @@ impl PreferenceStore {
                     })
                     || card_sizes
                         .keys()
-                        .any(|id| !valid_id(id) || is_peripheral_layout_id(id) || !device_ids.contains(id))
+                        .any(|id| {
+                            !valid_id(id)
+                                || (is_peripheral_layout_id(id) && !is_plugin_v3_layout_id(id))
+                                || !device_ids.contains(id)
+                        })
                     || scenes.as_ref().is_some_and(|s| {
                         !valid_ids(&s.scene_ids) || !valid_ids(&s.hidden_scene_ids)
                     })
@@ -753,10 +760,21 @@ fn valid_camera_quality(quality: &str) -> bool {
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
-fn is_peripheral_layout_id(id: &str) -> bool {
-    id.strip_prefix("@peripheral:").is_some_and(|hash| {
-        hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+fn is_plugin_v3_layout_id(id: &str) -> bool {
+    id.strip_prefix("@plugin:").is_some_and(|rest| {
+        let Some((plugin_id, device_id)) = rest.split_once(':') else {
+            return false;
+        };
+        !device_id.contains(':')
+            && crate::plugin_v3::manifest::is_valid_plugin_id(plugin_id)
+            && crate::plugin_v3::protocol::is_valid_device_id(device_id)
     })
+}
+fn is_peripheral_layout_id(id: &str) -> bool {
+    is_plugin_v3_layout_id(id)
+        || id.strip_prefix("@peripheral:").is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 fn valid_common(macs: &[String]) -> bool {
     macs.len() <= 5

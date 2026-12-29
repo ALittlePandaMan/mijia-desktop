@@ -132,6 +132,19 @@ export function curveCard(control:CurveSpec, state:CurveState,session?:object):C
   return dot;
  });
  chart.append(...dots);
+ chart.addEventListener('pointermove',event=>{
+  if(!state.blocked||card.dataset.interacting||x.length===0)return;
+  const bounds=chart.getBoundingClientRect();
+  if(bounds.width<=0)return;
+  const ratio=Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width));
+  const targetX=x[0]+ratio*(x.at(-1)!-x[0]);
+  let nearest=0,best=Infinity;
+  for(let i=0;i<x.length;i++){
+   const dist=Math.abs(x[i]-targetX);
+   if(dist<best){best=dist;nearest=i;}
+  }
+  if(nearest!==active)draw(nearest);
+ },{signal:events.signal});
  const ticks=element('div','plugin-curve-axis',...x.map((coordinate,index)=>{
   const tick=element('span','',coordinate+(xUnit?' '+xUnit:''));
   tick.style.left=xPercent(index)+'%';

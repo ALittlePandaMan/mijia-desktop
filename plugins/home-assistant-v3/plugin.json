@@ -1,0 +1,30 @@
+{
+  "apiVersion": 3,
+  "id": "mijia.home-assistant",
+  "name": "Home Assistant 桥接",
+  "version": "0.1.0",
+  "description": "零修改宿主接入 Home Assistant 局域网实例，批量同步灯光、开关、温湿度与空调实体，支持全平台跨系统运行。",
+  "author": "Mijia Desktop",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/home-assistant.png",
+  "platforms": [
+    "windows",
+    "macos",
+    "linux"
+  ],
+  "runtime": {
+    "kind": "js",
+    "entry": "dist/index.mjs"
+  },
+  "permissions": {
+    "net": {
+      "lan": true
+    },
+    "storage": true
+  },
+  "optionalPermissions": {
+    "telemetry": true,
+    "desktopWidgets": true
+  }
+}

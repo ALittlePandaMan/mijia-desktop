@@ -1,0 +1,54 @@
+{
+  "apiVersion": 3,
+  "id": "pc.native-cooler-screen",
+  "name": "水冷副屏原生驱动",
+  "version": "1.2.0",
+  "description": "Multi-arch Windows native sidecar with recovery hook.",
+  "author": "Mijia Desktop Community",
+  "license": "MIT",
+  "minHost": "0.1.10",
+  "icon": "assets/screen.png",
+  "platforms": ["windows"],
+  "runtime": {
+    "kind": "sidecar",
+    "executable": {
+      "windows-x64": {
+        "path": "bin/screen-helper-x64.exe",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "libraries": [
+          {
+            "path": "bin/usb-x64.dll",
+            "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+          }
+        ]
+      },
+      "windows-arm64": {
+        "path": "bin/screen-helper-arm64.exe",
+        "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      }
+    },
+    "elevation": "user",
+    "hardwareRecoveryHook": true
+  },
+  "permissions": {
+    "hid": {
+      "devices": [
+        {
+          "vendorId": 1155,
+          "productId": 22352,
+          "usagePage": 65280
+        }
+      ]
+    },
+    "hardware": {
+      "display": true
+    },
+    "files": {
+      "accept": [".png", ".jpg", ".webp"],
+      "maxBytes": 16777216
+    }
+  },
+  "optionalPermissions": {
+    "telemetry": true
+  }
+}

@@ -2,8 +2,9 @@
 .settings-page .settings-content:has(.plugin-store-empty:not([hidden])) {min-height:100%}
 .settings-page .settings-section:has(.plugin-store-empty:not([hidden])),
 .plugins-panel:has(.plugin-store-empty:not([hidden])),
+.plugins-panel>.settings-groups:has(.plugin-store-empty:not([hidden])),
 .plugins-panel .plugin-store:has(>.plugin-store-empty:not([hidden])) {flex:1}
-.plugins-panel .plugin-store-empty {display:grid;place-items:center;flex:1}
+.plugins-panel .plugin-store-empty:not([hidden]) {display:grid;place-items:center;flex:1}
 .plugins-panel .plugin-toolbar,
 .plugins-panel .plugin-store-heading {
  display:flex;
@@ -124,10 +125,12 @@
 .plugins-panel .plugin-catalog-release {flex:none;white-space:nowrap}
 .plugins-panel .plugin-catalog-release::before {content:'·';margin-inline-end:7px}
 .plugins-panel .plugin-category {
+ flex:none;
  padding:1px 7px;
  border-radius:5px;
  background:var(--settings-subtle);
  font-size:11px;
+ white-space:nowrap;
 }
 .plugins-panel .plugin-catalog-pill {
  display:inline-flex;
@@ -169,41 +172,89 @@
 .plugins-panel .plugin-row .settings-row-copy {overflow-wrap:anywhere}
 .plugins-panel .plugin-detail {font-size:13px}
 .plugins-panel .plugin-message {margin:0;padding:12px 20px}
-.plugins-panel .plugin-dialog {
+.plugins-panel .plugin-store-filter-toggle {
+ display:inline-flex;
+ align-items:center;
+ gap:8px;
+ color:var(--settings-secondary);
+ font-size:12px;
+ white-space:nowrap;
+}
+.plugins-panel .plugin-inline-reason {
+ max-width:260px;
+ color:var(--status-error,#b42318);
+ font-size:12px;
+ line-height:1.45;
+ overflow-wrap:anywhere;
+}
+.plugins-panel .plugin-row-incompatible {opacity:.72}
+.plugins-panel .plugin-dialog,
+dialog.plugin-dialog {
  box-sizing:border-box;
  width:min(460px,calc(100% - 32px));
  max-height:calc(100% - 40px);
  margin:auto;
  padding:0;
  overflow:auto;
- border:1px solid var(--settings-border);
- border-radius:var(--settings-card-radius);
- background:var(--settings-card-bg);
- color:var(--settings-text);
+ border:1px solid var(--settings-border,var(--border-subtle,#e5e9ef));
+ border-radius:var(--settings-card-radius,11px);
+ background:var(--settings-card-bg,var(--surface-card,#fff));
+ color:var(--settings-text,var(--text-primary,#202936));
  font:inherit;
  box-shadow:0 14px 48px #0003;
 }
-.plugins-panel .plugin-dialog::backdrop {background:rgb(0 0 0 / .34)}
+.plugins-panel .plugin-logs-dialog,
+dialog.plugin-logs-dialog {width:min(560px,calc(100% - 32px))}
+.plugins-panel .plugin-logs-list,
+dialog.plugin-dialog .plugin-logs-list {
+ display:grid;
+ gap:6px;
+ max-height:min(360px,50vh);
+ overflow:auto;
+ padding:10px 12px;
+ border:1px solid var(--settings-border,var(--border-subtle,#e5e9ef));
+ border-radius:8px;
+ background:var(--settings-subtle,var(--surface-subtle,#f0f3f7));
+ font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:12px;
+ line-height:1.5;
+}
+.plugins-panel .plugin-log-entry,
+dialog.plugin-dialog .plugin-log-entry {overflow-wrap:anywhere}
+.plugins-panel .plugin-dialog::backdrop,
+dialog.plugin-dialog::backdrop {background:rgb(0 0 0 / .34)}
 .plugins-panel .plugin-dialog-header,
-.plugins-panel .plugin-dialog-footer {
+.plugins-panel .plugin-dialog-footer,
+dialog.plugin-dialog .plugin-dialog-header,
+dialog.plugin-dialog .plugin-dialog-footer {
  display:flex;
  align-items:center;
  gap:10px;
  padding:12px 20px;
 }
-.plugins-panel .plugin-dialog-header {
+.plugins-panel .plugin-dialog-header,
+dialog.plugin-dialog .plugin-dialog-header {
  justify-content:space-between;
  border-bottom:1px solid var(--settings-border);
 }
-.plugins-panel .plugin-dialog-title {margin:0;font-size:18px;line-height:25px;font-weight:600}
-.plugins-panel .plugin-dialog-header .plugin-icon-action {border-radius:50%}
-.plugins-panel .plugin-dialog-body {display:grid;gap:12px;padding:18px 20px 8px}
-.plugins-panel .plugin-dialog-body p {margin:0;overflow-wrap:anywhere}
-.plugins-panel .plugin-dialog-summary {font-size:14px;line-height:1.6}
-.plugins-panel .plugin-dialog-secondary {font-size:13px;color:var(--settings-secondary)}
-.plugins-panel .plugin-dialog-footer {justify-content:flex-end;padding-bottom:18px}
-.plugins-panel .plugin-dialog .plugin-danger-action {background:#b42318;border-color:#b42318;color:white}
-.plugins-panel .plugin-dialog .plugin-danger-action:hover:where(:not([data-direct-input] *)):not(:disabled) {background:#952017;border-color:#952017}
+.plugins-panel .plugin-dialog-title,
+dialog.plugin-dialog .plugin-dialog-title {margin:0;font-size:18px;line-height:25px;font-weight:600}
+.plugins-panel .plugin-dialog-header .plugin-icon-action,
+dialog.plugin-dialog .plugin-dialog-header .plugin-icon-action {border-radius:50%}
+.plugins-panel .plugin-dialog-body,
+dialog.plugin-dialog .plugin-dialog-body {display:grid;gap:12px;padding:18px 20px 8px}
+.plugins-panel .plugin-dialog-body p,
+dialog.plugin-dialog .plugin-dialog-body p {margin:0;overflow-wrap:anywhere}
+.plugins-panel .plugin-dialog-summary,
+dialog.plugin-dialog .plugin-dialog-summary {font-size:14px;line-height:1.6}
+.plugins-panel .plugin-dialog-secondary,
+dialog.plugin-dialog .plugin-dialog-secondary {font-size:13px;color:var(--settings-secondary)}
+.plugins-panel .plugin-dialog-footer,
+dialog.plugin-dialog .plugin-dialog-footer {justify-content:flex-end;padding-bottom:18px}
+.plugins-panel .plugin-dialog .plugin-danger-action,
+dialog.plugin-dialog .plugin-danger-action {background:#b42318;border-color:#b42318;color:white}
+.plugins-panel .plugin-dialog .plugin-danger-action:hover:where(:not([data-direct-input] *)):not(:disabled),
+dialog.plugin-dialog .plugin-danger-action:hover:where(:not([data-direct-input] *)):not(:disabled) {background:#952017;border-color:#952017}
 .plugins-panel .plugin-version-choices {min-inline-size:0;margin:0;padding:0;border:0}
 .plugins-panel .plugin-version-choices legend {margin-bottom:8px;color:var(--settings-secondary);font-size:13px}
 .plugins-panel .plugin-version-options {border:1px solid var(--settings-border);border-radius:var(--settings-card-radius)}
@@ -249,7 +300,8 @@
  overflow-wrap:anywhere;
 }
 .plugins-panel .plugin-install-source .plugin-brand-icon {border-radius:var(--settings-card-radius);object-fit:contain}
-.plugins-panel .plugin-install-warning {
+.plugins-panel .plugin-install-warning,
+dialog.plugin-dialog .plugin-install-warning {
  display:flex;
  align-items:center;
  gap:9px;
@@ -258,8 +310,10 @@
  background:color-mix(in srgb,#dc9a22 17%,var(--settings-card-bg));
  font-size:14px;
 }
-.plugins-panel .plugin-install-warning .icon {flex:none;width:19px;height:19px}
-.plugins-panel .plugin-install-risks {
+.plugins-panel .plugin-install-warning .icon,
+dialog.plugin-dialog .plugin-install-warning .icon {flex:none;width:19px;height:19px}
+.plugins-panel .plugin-install-risks,
+dialog.plugin-dialog .plugin-install-risks {
  display:grid;
  gap:8px;
  margin:0;
@@ -268,13 +322,15 @@
  font-size:13px;
  line-height:1.55;
 }
-.plugins-panel .plugin-install-label {
+.plugins-panel .plugin-install-label,
+dialog.plugin-dialog .plugin-install-label {
  display:grid;
  gap:8px;
  font-size:14px;
  overflow-wrap:anywhere;
 }
-.plugins-panel .plugin-install-input {
+.plugins-panel .plugin-install-input,
+dialog.plugin-dialog .plugin-install-input {
  min-width:0;
  min-height:38px;
  padding:7px 10px;
@@ -284,7 +340,22 @@
  color:var(--settings-text);
  font:inherit;
 }
-.plugins-panel .plugin-install-input:focus-visible {outline:2px solid var(--settings-focus);outline-offset:2px}
+.plugins-panel .plugin-install-input:focus-visible,
+dialog.plugin-dialog .plugin-install-input:focus-visible {outline:2px solid var(--settings-focus);outline-offset:2px}
+.plugins-panel .plugin-sha-box,
+dialog.plugin-dialog .plugin-sha-box {display:grid;gap:4px}
+.plugins-panel .plugin-sha-code,
+dialog.plugin-dialog .plugin-sha-code {
+ display:block;
+ padding:6px 8px;
+ border-radius:6px;
+ background:var(--settings-subtle,var(--surface-subtle,#f0f3f7));
+ color:var(--settings-text,var(--text-primary,#202936));
+ font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-size:11px;
+ line-height:1.45;
+ word-break:break-all;
+}
 @container (max-width:510px) {
  .plugins-panel :is(.plugin-catalog-row,.plugin-installed-row) {
   display:grid;
