@@ -15,50 +15,51 @@ enum Socket {
 
 /// Only the authenticated inventory supplies a destination. A matching subnet
 /// permits discovery, but does not identify a camera on an overlapping LAN.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct LocalTarget {
     address: SocketAddrV4,
-    source: Ipv4Addr,
     #[cfg(windows)]
-    interface: Option<super::lan::Interface>,
+    interfaces: Vec<super::lan::Interface>,
 }
 
 impl LocalTarget {
     pub(super) fn resolve(host: Option<Ipv4Addr>) -> std::result::Result<Self, LanStatus> {
         let host = host.filter(Ipv4Addr::is_private).ok_or(LanStatus::MissingHost)?;
         #[cfg(windows)]
-        let interface = {
+        let interfaces = {
             let routes = super::lan::discover(host).ok_or(LanStatus::NoRoute)?;
             if !routes.same_subnet {
                 return Err(LanStatus::OffSubnet);
             }
-            if routes.ambiguous {
-                return Err(LanStatus::Ambiguous);
+            if routes.probe_interfaces.is_empty() {
+                return Err(LanStatus::NoRoute);
             }
-            routes.unique().ok_or(LanStatus::NoRoute)?
+            routes.probe_interfaces
         };
         Ok(Self {
             address: SocketAddrV4::new(host, 32108),
             #[cfg(windows)]
-            source: interface.source,
-            #[cfg(windows)]
-            interface: Some(interface),
-            #[cfg(not(windows))]
-            source: Ipv4Addr::UNSPECIFIED,
+            interfaces,
         })
     }
 
-    fn send(self, socket: &UdpSocket, peer: SocketAddr, data: &[u8]) -> std::io::Result<()> {
-        #[cfg(windows)]
-        if let Some(interface) = self.interface {
-            return interface.send_on_link(socket, *self.address.ip(), peer.port(), data);
-        }
-        socket.send_to(data, peer).map(|_| ())
-    }
-
-    fn tcp(self, peer: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+    fn tcp(
+        #[cfg(windows)] interface: Option<super::lan::Interface>,
+        peer: SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<TcpStream> {
         let socket = BoundSocket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
-        socket.bind(&SocketAddr::from((self.source, 0)).into())?;
+        #[cfg(windows)]
+        let source = if let Some(iface) = interface {
+            use std::os::windows::io::AsRawSocket;
+            let _ = iface.pin_raw_unicast_if(socket.as_raw_socket() as usize);
+            iface.source
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        #[cfg(not(windows))]
+        let source = Ipv4Addr::UNSPECIFIED;
+        socket.bind(&SocketAddr::from((source, 0)).into())?;
         socket.connect_timeout(&peer.into(), timeout)?;
         Ok(socket.into())
     }
@@ -172,6 +173,21 @@ fn retryable(error: &std::io::Error) -> bool {
             | std::io::ErrorKind::Interrupted
     )
 }
+
+fn udp_retryable(error: &std::io::Error) -> bool {
+    if retryable(error) {
+        return true;
+    }
+    // On Windows, unconnected UDP sockets report ICMP Port Unreachable from
+    // unrelated LAN hosts hit by broadcast discovery as WSAECONNRESET (10054).
+    #[cfg(windows)]
+    if error.kind() == std::io::ErrorKind::ConnectionReset
+        || error.raw_os_error() == Some(windows_sys::Win32::Networking::WinSock::WSAECONNRESET)
+    {
+        return true;
+    }
+    false
+}
 impl Connection {
     pub fn finish_stop(&mut self) {
         self.flush_command();
@@ -213,18 +229,63 @@ impl Connection {
         budget: Duration,
         stop: &AtomicBool,
     ) -> Result<Self> {
-        let udp = UdpSocket::bind((target.source, 0))
-            .map_err(|_| err("videoNetwork", "无法创建视频连接。"))?;
-        udp.set_read_timeout(Some(Duration::from_millis(100)))
-            .map_err(|_| super::AppError::protocol())?;
+        struct Probe {
+            socket: UdpSocket,
+            #[cfg(windows)]
+            interface: Option<super::lan::Interface>,
+        }
+        impl Probe {
+            fn send(&self, peer: SocketAddr, data: &[u8]) -> std::io::Result<()> {
+                #[cfg(windows)]
+                if let (Some(interface), SocketAddr::V4(v4)) = (self.interface, peer) {
+                    return interface.send_on_link(&self.socket, *v4.ip(), v4.port(), data);
+                }
+                self.socket.send_to(data, peer).map(|_| ())
+            }
+        }
+        #[cfg(windows)]
+        let mut probes: Vec<Probe> = if target.interfaces.is_empty() && target.address.ip().is_loopback() {
+            vec![Probe {
+                socket: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                    .map_err(|_| err("videoNetwork", "无法创建视频连接。"))?,
+                interface: None,
+            }]
+        } else {
+            target
+                .interfaces
+                .iter()
+                .filter_map(|&interface| {
+                    let socket = UdpSocket::bind((interface.source, 0)).ok()?;
+                    Some(Probe {
+                        socket,
+                        interface: Some(interface),
+                    })
+                })
+                .collect()
+        };
+        #[cfg(not(windows))]
+        let mut probes: Vec<Probe> = vec![Probe {
+            socket: UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+                .map_err(|_| err("videoNetwork", "无法创建视频连接。"))?,
+        }];
+        if probes.is_empty() {
+            return Err(err("videoNetwork", "无法创建视频连接。"));
+        }
+        let slice_timeout = Duration::from_millis((100 / probes.len() as u64).max(20));
+        for probe in &probes {
+            probe
+                .socket
+                .set_read_timeout(Some(slice_timeout))
+                .map_err(|_| super::AppError::protocol())?;
+        }
         let mut peer = SocketAddr::V4(target.address);
         let mut request = vec![0xf1, 0x30, 0, 0];
         let deadline = Instant::now() + budget;
         let mut next_send = Instant::now();
-        let mut probes = 0;
-        let mut punched = false;
+        let mut probes_sent = 0;
+        let mut punched_index: Option<usize> = None;
         let mut buffer = [0u8; 65535];
-        let tcp = loop {
+        let (winner_index, tcp) = loop {
             if stop.load(Ordering::Acquire) {
                 return Err(super::AppError::stale());
             }
@@ -235,53 +296,92 @@ impl Connection {
                 ));
             }
             if Instant::now() >= next_send {
-                target.send(&udp, peer, &request)
-                    .map_err(|_| err("videoNetwork", "视频握手发送失败。"))?;
-                // One directed discovery on the selected link only, after unicast.
-                #[cfg(windows)]
-                if !punched && probes == 1 {
-                    if let Some(interface) = target.interface {
-                        let _ = interface.send_discovery(&udp, target.address.port(), &request);
+                let mut sent_ok = false;
+                if let Some(idx) = punched_index {
+                    sent_ok = probes[idx].send(peer, &request).is_ok();
+                } else {
+                    for probe in &probes {
+                        sent_ok |= probe.send(peer, &request).is_ok();
+                        // One directed + limited discovery on each verified link after initial unicast.
+                        #[cfg(windows)]
+                        if probes_sent == 1 {
+                            if let Some(interface) = probe.interface {
+                                sent_ok |= interface
+                                    .send_discovery(&probe.socket, target.address.port(), &request)
+                                    .is_ok();
+                            }
+                        }
                     }
                 }
-                probes += 1;
-                next_send = Instant::now() + if probes <= 2 {
+                if !sent_ok {
+                    return Err(err("videoNetwork", "视频握手发送失败。"));
+                }
+                probes_sent += 1;
+                next_send = Instant::now() + if probes_sent <= 2 {
                     Duration::from_millis(350)
                 } else {
                     Duration::from_secs(1)
                 };
             }
-            match udp.recv_from(&mut buffer) {
-                Ok((len, address))
-                    if address.ip() == std::net::IpAddr::V4(*target.address.ip())
-                        && len >= 16
-                        && buffer[0] == 0xf1
-                        && usize::from(u16::from_be_bytes([buffer[2], buffer[3]])) == len - 4 =>
-                {
-                    if !punched && buffer[1] == 0x41 {
-                        if expected.is_some_and(|uid| buffer[..len].get(4..24) != Some(&uid[..])) {
-                            return Err(err("videoLanMismatch", "局域网摄像机身份不匹配。"));
+            let mut matched = None;
+            let indices: Vec<usize> = match punched_index {
+                Some(idx) => vec![idx],
+                None => (0..probes.len()).collect(),
+            };
+            for idx in indices {
+                match probes[idx].socket.recv_from(&mut buffer) {
+                    Ok((len, address))
+                        if address.ip() == std::net::IpAddr::V4(*target.address.ip())
+                            && len >= 16
+                            && buffer[0] == 0xf1
+                            && usize::from(u16::from_be_bytes([buffer[2], buffer[3]]))
+                                == len - 4 =>
+                    {
+                        if punched_index.is_none() && buffer[1] == 0x41 {
+                            if expected
+                                .is_some_and(|uid| buffer[..len].get(4..24) != Some(&uid[..]))
+                            {
+                                return Err(err("videoLanMismatch", "局域网摄像机身份不匹配。"));
+                            }
+                            peer = address;
+                            request = buffer[..len].to_vec();
+                            punched_index = Some(idx);
+                            next_send = Instant::now();
+                            break;
+                        } else if punched_index == Some(idx)
+                            && address == peer
+                            && matches!(buffer[1], 0x42 | 0x43)
+                        {
+                            matched = Some((idx, buffer[1] == 0x43));
+                            break;
                         }
-                        peer = address;
-                        request = buffer[..len].to_vec();
-                        punched = true;
-                        next_send = Instant::now();
-                    } else if punched && address == peer && matches!(buffer[1], 0x42 | 0x43) {
-                        break buffer[1] == 0x43;
                     }
+                    Ok(_) => {}
+                    Err(error) if udp_retryable(&error) => {}
+                    Err(_) => return Err(err("videoNetwork", "视频握手读取失败。")),
                 }
-                Ok(_) => {}
-                Err(error) if retryable(&error) => {}
-                Err(_) => return Err(err("videoNetwork", "视频握手读取失败。")),
+            }
+            if let Some(done) = matched {
+                break done;
             }
         };
         if stop.load(Ordering::Acquire) {
             return Err(super::AppError::stale());
         }
+        let winner = probes.swap_remove(winner_index);
+        drop(probes);
         let socket = if tcp {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let stream = target.tcp(peer, remaining.min(Duration::from_secs(3)))
-                .map_err(|_| err("videoNetwork", "无法连接摄像机视频端口。"))?;
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_secs(2))
+                .min(Duration::from_secs(3));
+            let stream = LocalTarget::tcp(
+                #[cfg(windows)]
+                winner.interface,
+                peer,
+                remaining,
+            )
+            .map_err(|_| err("videoNetwork", "无法连接摄像机视频端口。"))?;
             stream
                 .set_read_timeout(Some(Duration::from_millis(200)))
                 .map_err(|_| super::AppError::protocol())?;
@@ -290,9 +390,15 @@ impl Connection {
                 .map_err(|_| super::AppError::protocol())?;
             Socket::Tcp(stream, Vec::new())
         } else {
-            udp.set_read_timeout(Some(Duration::from_millis(200)))
+            #[cfg(windows)]
+            if let Some(interface) = winner.interface {
+                let _ = interface.pin_unicast_if(&winner.socket);
+            }
+            winner
+                .socket
+                .set_read_timeout(Some(Duration::from_millis(200)))
                 .map_err(|_| super::AppError::protocol())?;
-            Socket::Udp(udp, peer)
+            Socket::Udp(winner.socket, peer)
         };
         Ok(Self {
             socket,
@@ -388,7 +494,7 @@ impl Connection {
                         Ok(Some(data))
                     }
                     Ok(_) => Ok(None),
-                    Err(error) if retryable(&error) => Ok(None),
+                    Err(error) if udp_retryable(&error) => Ok(None),
                     Err(_) => Err(err("videoNetwork", "视频连接已中断。")),
                 }
             }
@@ -521,9 +627,8 @@ mod tests {
         socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let target = LocalTarget {
             address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port()),
-            source: Ipv4Addr::LOCALHOST,
             #[cfg(windows)]
-            interface: None,
+            interfaces: Vec::new(),
         };
         (target, socket)
     }
@@ -740,5 +845,19 @@ mod tests {
         assert!(Channel::default()
             .push(None, &[0xff, 0xff, 0xff, 0xff], &mut VecDeque::new(), 2)
             .is_err());
+    }
+
+    #[test]
+    fn udp_retryable_ignores_connection_reset_on_windows_without_relaxing_tcp() {
+        let reset = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "icmp unreachable");
+        assert!(!retryable(&reset));
+        #[cfg(windows)]
+        assert!(udp_retryable(&reset));
+        #[cfg(not(windows))]
+        assert!(!udp_retryable(&reset));
+        assert!(udp_retryable(&std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timeout"
+        )));
     }
 }

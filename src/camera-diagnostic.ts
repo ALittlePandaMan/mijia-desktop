@@ -92,6 +92,8 @@ function parseNetwork(value:unknown):CameraNetworkDiagnostic|undefined {
   firewallEnabled:flag('firewallEnabled'),
   firewallBlockRule:flag('firewallBlockRule'),
   outboundDefaultBlocked:flag('outboundDefaultBlocked'),
+  inboundDefaultBlocked:flag('inboundDefaultBlocked'),
+  inboundAllowRule:flag('inboundAllowRule'),
  };
 }
 
@@ -170,7 +172,13 @@ export function cameraDiagnosticMessage(kind:string,value:unknown):string|undefi
    if(kind==='videoTutkDiscoveryMismatch')return '收到摄像机应答，但无法识别 TUTK 发现格式。';
   }
   if(kind==='videoConnectTimeout'){
-   if(network?.phase==='discovery'&&network.targetReplies===0)return '等待摄像机 UDP 发现应答超时。';
+   if(network?.phase==='discovery'&&network.targetReplies===0){
+    if(network.firewallBlockRule===true)return '局域网摄像机连接超时，Windows 防火墙存在拦截规则，请在防火墙中放行「米家Desktop」后重试。';
+    if(network.arpReachable===true&&network.firewallEnabled===true&&network.inboundDefaultBlocked===true&&network.inboundAllowRule===false){
+     return '局域网摄像机连接超时，Windows 防火墙可能拦截了摄像机回包，请在防火墙中允许「米家Desktop」的局域网访问后重试。';
+    }
+    return '等待摄像机 UDP 发现应答超时。';
+   }
    return network?.phase==='handshake'?'摄像机视频握手超时。':'连接摄像机超时。';
   }
   if(kind==='videoNetwork'||kind==='network')return '摄像机视频网络连接异常。';
@@ -220,7 +228,7 @@ function positiveByte(value:unknown):number|undefined {
 function cloudReadReport(read:CameraMediaEvidence['cloudRead']){
  if(!read)return;
  const phase=['http','received','connect','response','body','timeout','size'].find(item=>item===read.phase);
- const attempts=count(read.attempts,3),elapsed=count(read.elapsedMs,0xffffffff),status=count(read.httpStatus,599);
+ const attempts=count(read.attempts,6),elapsed=count(read.elapsedMs,0xffffffff),status=count(read.httpStatus,599);
  if(!phase||!attempts||elapsed===undefined)return;
  return {phase,attempts,elapsed_ms:elapsed,http_status:status!==undefined&&status>=100?status:undefined};
 }
@@ -260,6 +268,8 @@ function transportReport(value:CameraMediaEvidence|undefined,diagnostic:CameraDi
   firewall_enabled:network.firewallEnabled,
   firewall_block_rule:network.firewallBlockRule,
   outbound_default_blocked:network.outboundDefaultBlocked,
+  inbound_default_blocked:network.inboundDefaultBlocked,
+  inbound_allow_rule:network.inboundAllowRule,
  }:undefined;
  if(!cloud&&value?.transport!=='tcp'&&value?.transport!=='udp')return network?{type:network.transport,route:network.route,tutk_version:diagnostic?.tutkVersion,...detail}:undefined;
  const route=value.route;

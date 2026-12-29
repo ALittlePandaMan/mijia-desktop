@@ -195,7 +195,14 @@ pub(super) enum Profile {
 
 pub(super) fn profile(model: &str, firmware: Option<&str>) -> Option<Profile> {
     match model {
-        "chuangmi.camera.v2" if matches!(firmware, Some("3.3.6" | "3.4.5")) => {
+        "chuangmi.camera.v2"
+            if firmware.is_some_and(|v| {
+                v == "3.3.6"
+                    || v.starts_with("3.3.6_")
+                    || v == "3.4.5"
+                    || v.starts_with("3.4.5_")
+            }) =>
+        {
             Some(Profile::ChuangmiV2)
         }
         "chuangmi.camera.xiaobai" => Some(Profile::Xiaobai),
@@ -447,6 +454,9 @@ mod tests {
         assert_eq!(profile("chuangmi.camera.v3", None), None);
         assert_eq!(profile("mijia.camera.v3", None), None);
         assert_eq!(profile("chuangmi.camera.v2", Some("4.0.9")), None);
+        assert_eq!(profile("chuangmi.camera.v2", Some("3.3.6")), Some(Profile::ChuangmiV2));
+        assert_eq!(profile("chuangmi.camera.v2", Some("3.3.6_0012")), Some(Profile::ChuangmiV2));
+        assert_eq!(profile("chuangmi.camera.v2", Some("3.4.5_0010")), Some(Profile::ChuangmiV2));
         let fixture = profile("chuangmi.camera.xiaobai", None).unwrap();
         let mut info = [0; 32];
         let nonce = [5; 8];

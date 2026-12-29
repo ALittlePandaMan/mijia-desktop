@@ -360,3 +360,26 @@ it('allows only wake phases in the local camera report',async()=>{
     acknowledged:['acknowledged','renegotiated'].includes(phase),renegotiated:phase==='renegotiated'});
  }
 });
+
+it('surfaces Windows firewall diagnostics and accepts up to 6 cloudRead attempts',async()=>{
+ const blocked=normalizeError({kind:'videoConnectTimeout',retryable:true,message:'raw',
+  cameraDiagnostic:{stage:'transport',protocolId:1,network:{transport:'udp',route:'lan',
+   phase:'discovery',targetReplies:0,firewallEnabled:true,firewallBlockRule:true,
+   inboundDefaultBlocked:true,inboundAllowRule:false}}});
+ expect(cameraViewMessage(blocked,'fallback')).toContain('防火墙存在拦截规则');
+ const reportBlocked=await cameraReport({},{timings:{requested:0},error:blocked});
+ expect(reportBlocked.transport).toMatchObject({
+  firewall_enabled:true,firewall_block_rule:true,inbound_default_blocked:true,inbound_allow_rule:false,
+ });
+
+ const missingAllow=normalizeError({kind:'videoConnectTimeout',retryable:true,message:'raw',
+  cameraDiagnostic:{stage:'transport',protocolId:1,network:{transport:'udp',route:'lan',
+   phase:'discovery',targetReplies:0,arpReachable:true,firewallEnabled:true,
+   inboundDefaultBlocked:true,inboundAllowRule:false}}});
+ expect(cameraViewMessage(missingAllow,'fallback')).toContain('Windows 防火墙');
+
+ const cloudEvidence={transport:'https',route:'cloud',protocolId:1,videoOnly:true,
+  cloudRead:{phase:'http',httpStatus:404,attempts:6,elapsedMs:5200}} as const;
+ const cloudRep=await cameraReport({},{timings:{requested:0},evidence:cloudEvidence});
+ expect(cloudRep.transport).toMatchObject({cloud_read:{phase:'http',http_status:404,attempts:6,elapsed_ms:5200}});
+});

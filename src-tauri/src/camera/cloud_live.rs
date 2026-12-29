@@ -237,7 +237,7 @@ pub(super) fn no_direct_path(error: &AppError) -> bool {
                 "videoTransportUnavailable"
             ) | (
                 Phase::Discovery,
-                Path::OnLink | Path::Ambiguous,
+                Path::OnLink | Path::Ambiguous | Path::Unknown,
                 "videoConnectTimeout" | "videoNetwork"
             )
         )
@@ -249,9 +249,10 @@ fn request(
     panel: &DevicePanel,
     wire_quality: u8,
 ) -> Result<Request> {
-    // MISS SD = 1, but this MIoT action uses 2 for 640x360.
+    // MISS SD = 1 maps to HLS 640x360 (2); Auto (0) and HD (2) map to HLS Auto (0)
+    // so choosing HD on mijia.camera.v3 never disables remote CS2 or cloud HLS fallback.
     let quality = match wire_quality {
-        0 => 0,
+        0 | 2 => 0,
         1 => 2,
         _ => return Err(unavailable()),
     };

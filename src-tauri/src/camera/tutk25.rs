@@ -240,6 +240,7 @@ const MAX_SEQ_DISTANCE: u16 = 4096;
 struct Assembly {
     pending: VecDeque<Fragments>,
     next_sequence: Option<u16>,
+    dropped_ack: Option<u16>,
     bytes: usize,
     fragments: usize,
     discarded: u64,
@@ -264,6 +265,29 @@ fn seq_before(left: u16, right: u16) -> bool {
 impl Assembly {
     fn has_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Highest contiguous fragment sequence at the head of the queue when no
+    /// leading gap exists, plus the number of contiguous fragments received for
+    /// that head frame. Enables sliding-window ACKs during 40+ fragment
+    /// keyframes so the camera does not stall after filling its send window.
+    fn contiguous_ack(&self) -> Option<(u16, usize)> {
+        let first = self.pending.front()?;
+        if self.next_sequence.is_some_and(|next| next != first.origin) {
+            return None;
+        }
+        let mut contiguous = 0usize;
+        while first.parts.contains_key(&contiguous) {
+            contiguous += 1;
+        }
+        if contiguous == 0 {
+            return None;
+        }
+        Some((first.origin.wrapping_add((contiguous - 1) as u16), contiguous))
+    }
+
+    fn take_dropped_ack(&mut self) -> Option<u16> {
+        self.dropped_ack.take()
     }
 
     fn add(&mut self, command: &[u8]) -> Option<(u16, Vec<u8>)> {
@@ -375,6 +399,7 @@ impl Assembly {
                 let frame = self.take_first()?;
                 let next = frame.origin.wrapping_add(frame.count as u16);
                 self.next_sequence = Some(next);
+                self.dropped_ack = None;
                 self.discontinuity |= gap;
                 self.reordered += u64::from(frame.reordered);
                 // Session 25 places the MISS header after the encrypted frame.
@@ -389,7 +414,9 @@ impl Assembly {
                 return None;
             }
             let lost = self.take_first()?;
-            self.next_sequence = Some(lost.origin.wrapping_add(lost.count as u16));
+            let next = lost.origin.wrapping_add(lost.count as u16);
+            self.next_sequence = Some(next);
+            self.dropped_ack = Some(next.wrapping_sub(1));
             self.discarded += lost.parts.len() as u64;
             if lost.is_video {
                 self.discontinuity = true;
@@ -433,10 +460,14 @@ impl Assembly {
     }
 }
 
+const LEGACY_PENDING_FRAMES: usize = 4;
+
 #[derive(Default)]
 struct LegacyAssembly {
-    pending: Option<LegacyFrame>,
+    pending: VecDeque<LegacyFrame>,
+    last_sequence: Option<u16>,
     discarded: u64,
+    discontinuity: bool,
 }
 
 struct LegacyFrame {
@@ -449,84 +480,144 @@ struct LegacyFrame {
 
 impl LegacyAssembly {
     fn frame(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        let result = self.decode(data);
-        if result.is_err() {
-            self.pending = None;
-            self.discarded += 1;
+        if let Some(audio) = self.insert(data) {
+            return Some(audio);
         }
-        result.ok().flatten()
+        self.ready()
     }
 
-    fn decode(&mut self, body: &[u8]) -> std::result::Result<Option<Vec<u8>>, ()> {
+    fn ready(&mut self) -> Option<Vec<u8>> {
+        while let Some(front) = self.pending.front() {
+            if front.bytes < front.total {
+                return None;
+            }
+            let frame = self.pending.pop_front()?;
+            self.last_sequence = Some(frame.sequence);
+            if !frame
+                .parts
+                .keys()
+                .enumerate()
+                .all(|(expected, &actual)| usize::from(actual) == expected)
+            {
+                self.discarded += 1;
+                self.discontinuity = true;
+                continue;
+            }
+            let mut assembled = Vec::with_capacity(frame.total);
+            for part in frame.parts.into_values() {
+                assembled.extend_from_slice(&part);
+            }
+            let mut normalized = Vec::with_capacity(frame.total);
+            normalized.extend_from_slice(&assembled[frame.payload_size..]);
+            normalized.extend_from_slice(&assembled[..frame.payload_size]);
+            return Some(normalized);
+        }
+        None
+    }
+
+    fn insert(&mut self, body: &[u8]) -> Option<Vec<u8>> {
         const HEADER: usize = 24;
         if body.len() < HEADER {
-            return Err(());
+            self.discarded += 1;
+            return None;
         }
         let info_size = usize::from(LE16(&body[14..16]));
         if info_size != FRAME_HEADER {
-            return Err(());
+            self.discarded += 1;
+            return None;
         }
         let data = &body[HEADER..];
         if body[1] == 4 {
+            // Audio packets are independent of in-flight video reassembly; a
+            // truncated audio packet must never clear pending video fragments.
             if data.len() < info_size + 8 {
-                return Err(());
+                self.discarded += 1;
+                return None;
             }
-            return Ok(Some(data.to_vec()));
+            return Some(data.to_vec());
         }
         let sequence = LE16(&body[4..6]);
         let index = LE16(&body[12..14]);
         let payload_size = u32::from_le_bytes(body[8..12].try_into().unwrap()) as usize;
-        let total = payload_size.checked_add(info_size).ok_or(())?;
+        let Some(total) = payload_size.checked_add(info_size) else {
+            self.discarded += 1;
+            return None;
+        };
         if !(FRAME_HEADER + 8..=MAX_FRAME).contains(&total)
             || data.is_empty()
             || usize::from(index) >= MAX_FRAGMENTS
         {
-            return Err(());
-        }
-        if self.pending.as_ref().is_some_and(|frame| frame.sequence != sequence) {
-            self.pending = None;
             self.discarded += 1;
+            return None;
         }
-        let frame = self.pending.get_or_insert_with(|| LegacyFrame {
-            sequence,
-            total,
-            payload_size,
-            bytes: 0,
-            parts: BTreeMap::new(),
-        });
+        if self
+            .last_sequence
+            .is_some_and(|last| !seq_before(last, sequence))
+        {
+            self.discarded += 1;
+            return None;
+        }
+        let position = self
+            .pending
+            .iter()
+            .position(|frame| !seq_before(frame.sequence, sequence))
+            .unwrap_or(self.pending.len());
+        if self.pending.front().is_some_and(|first| {
+            position == 0
+                && seq_before(sequence, first.sequence)
+                && first.sequence.wrapping_sub(sequence) > MAX_SEQ_DISTANCE
+        }) {
+            self.discarded += 1;
+            return None;
+        }
+        let existing = self
+            .pending
+            .get(position)
+            .is_some_and(|frame| frame.sequence == sequence);
+        let target_pos = if existing {
+            position
+        } else {
+            if self.pending.len() >= LEGACY_PENDING_FRAMES {
+                self.pending.pop_front();
+                self.discarded += 1;
+                self.discontinuity = true;
+                position.saturating_sub(1)
+            } else {
+                position
+            }
+        };
+        if !existing {
+            self.pending.insert(
+                target_pos,
+                LegacyFrame {
+                    sequence,
+                    total,
+                    payload_size,
+                    bytes: 0,
+                    parts: BTreeMap::new(),
+                },
+            );
+        }
+        let frame = &mut self.pending[target_pos];
         if frame.total != total || frame.payload_size != payload_size {
-            return Err(());
+            self.pending.remove(target_pos);
+            self.discarded += 1;
+            self.discontinuity = true;
+            return None;
         }
         if frame.parts.contains_key(&index) {
             // Duplicate UDP retransmit: ignore without discarding the frame.
-            return Ok(None);
+            return None;
         }
         if frame.bytes + data.len() > total {
-            return Err(());
+            self.pending.remove(target_pos);
+            self.discarded += 1;
+            self.discontinuity = true;
+            return None;
         }
         frame.bytes += data.len();
         frame.parts.insert(index, data.to_vec());
-        if frame.bytes < total {
-            return Ok(None);
-        }
-        let frame = self.pending.take().ok_or(())?;
-        if !frame
-            .parts
-            .keys()
-            .enumerate()
-            .all(|(expected, &actual)| usize::from(actual) == expected)
-        {
-            self.discarded += 1;
-            return Ok(None);
-        }
-        let mut assembled = Vec::with_capacity(total);
-        for part in frame.parts.into_values() {
-            assembled.extend_from_slice(&part);
-        }
-        let mut normalized = Vec::with_capacity(total);
-        normalized.extend_from_slice(&assembled[payload_size..]);
-        normalized.extend_from_slice(&assembled[..payload_size]);
-        Ok(Some(normalized))
+        None
     }
 }
 
@@ -573,6 +664,7 @@ pub(super) struct Connection {
     received_control: u16,
     previous_packet: u16,
     received_packet: u16,
+    acked_any: bool,
     received_bytes: u64,
     packets: u64,
     first_packet: Option<Instant>,
@@ -719,7 +811,7 @@ impl Connection {
             Ok(mut connection) => {
                 connection.network = network;
                 #[cfg(windows)]
-                {
+                if connection.health_interface.is_none() {
                     connection.health_interface = primary_iface;
                 }
                 Ok(connection)
@@ -924,11 +1016,35 @@ impl Connection {
         if stop.load(Ordering::Acquire) {
             return Err(AppError::stale());
         }
-        let socket = probes.swap_remove(index).socket;
+        let winning = probes.swap_remove(index);
+        let socket = winning.socket;
+        #[cfg(windows)]
+        let winning_interface = winning.interface;
         drop(probes);
+        #[cfg(windows)]
+        if let Some(interface) = winning_interface {
+            let _ = interface.pin_unicast_if(&socket);
+        }
         socket.connect(peer).map_err(|_| connection_error("videoNetwork"))?;
         socket.send(&discovery(2)).map_err(|_| connection_error("videoNetwork"))?;
-        Self::start_peer(socket, sid, version, dialect, network.same_subnet, stop, deadline, None)
+        // Give client_start its own bounded timeout so late discovery retries do
+        // not starve the handshake window.
+        let handshake_deadline = Instant::now() + Duration::from_secs(3);
+        let mut connection = Self::start_peer(
+            socket,
+            sid,
+            version,
+            dialect,
+            network.same_subnet,
+            stop,
+            handshake_deadline,
+            None,
+        )?;
+        #[cfg(windows)]
+        {
+            connection.health_interface = winning_interface;
+        }
+        Ok(connection)
     }
 
     #[allow(dead_code)]
@@ -967,6 +1083,7 @@ impl Connection {
             received_control: 0,
             previous_packet: 0,
             received_packet: 0,
+            acked_any: false,
             received_bytes: 0,
             packets: 0,
             first_packet: None,
@@ -997,11 +1114,11 @@ impl Connection {
             connection.client_start(username, password, stop, deadline)?;
             connection.client_start_ms = Some(client_start.elapsed().as_millis() as u64);
         }
-        // Normal session polling uses bounded per-operation timeouts. No
-        // handshake expiry is carried into later counter ACKs.
+        // Normal session polling uses bounded 50ms read timeouts so mid-frame
+        // sliding-window ACKs and expired-frame cleanup are never starved.
         connection
             .socket
-            .set_read_timeout(Some(Duration::from_millis(200)))
+            .set_read_timeout(Some(Duration::from_millis(50)))
             .map_err(|_| connection_error("videoNetwork"))?;
         Ok(connection)
     }
@@ -1148,24 +1265,54 @@ impl Connection {
         Ok(packet)
     }
 
+    fn advance_received_packet(&mut self, seq: u16) -> bool {
+        if !self.acked_any || seq_before(self.received_packet, seq) {
+            self.received_packet = seq;
+            self.acked_any = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn next(&mut self) -> Result<Option<(u8, Vec<u8>)>> {
         if let Some(frame) = self.assembly.ready(Instant::now()) {
             return self.accept_frame(frame);
         }
+        if let Some(dropped) = self.assembly.take_dropped_ack() {
+            self.advance_received_packet(dropped);
+            if let Some((contiguous, _)) = self.assembly.contiguous_ack() {
+                self.advance_received_packet(contiguous);
+            }
+            self.acknowledge()?;
+        }
+        if let Some(frame) = self.legacy.ready() {
+            return Ok(Some((2, frame)));
+        }
         let Some(message) = self.read()? else {
+            if self.version != 18 && self.assembly.has_pending() {
+                if let Some((contiguous, _)) = self.assembly.contiguous_ack() {
+                    self.advance_received_packet(contiguous);
+                }
+                if self.last_ack.elapsed() >= Duration::from_millis(50) {
+                    self.acknowledge()?;
+                }
+            }
             return Ok(None);
         };
         self.handle(message)
     }
 
     fn accept_frame(&mut self, (sequence, frame): (u16, Vec<u8>)) -> Result<Option<(u8, Vec<u8>)>> {
-        self.received_packet = sequence;
+        self.advance_received_packet(sequence);
         self.acknowledge()?;
         Ok(Some((2, frame)))
     }
 
     pub(super) fn take_media_discontinuity(&mut self) -> bool {
-        std::mem::take(&mut self.assembly.discontinuity)
+        let assembly = std::mem::take(&mut self.assembly.discontinuity);
+        let legacy = std::mem::take(&mut self.legacy.discontinuity);
+        assembly || legacy
     }
 
     fn handle(&mut self, mut message: Vec<u8>) -> Result<Option<(u8, Vec<u8>)>> {
@@ -1192,8 +1339,28 @@ impl Connection {
                 match self.assembly.add(command) {
                     Some(frame) => self.accept_frame(frame),
                     None => {
-                        if self.assembly.has_pending()
-                            && self.last_ack.elapsed() >= Duration::from_millis(80)
+                        let mut should_ack = false;
+                        if let Some(dropped) = self.assembly.take_dropped_ack() {
+                            self.advance_received_packet(dropped);
+                            should_ack = true;
+                        }
+                        if let Some((contiguous, count)) = self.assembly.contiguous_ack() {
+                            let stride_reached = if self.acked_any {
+                                seq_before(self.received_packet, contiguous)
+                                    && contiguous.wrapping_sub(self.received_packet) >= 8
+                            } else {
+                                count >= 8
+                            };
+                            let time_reached = self.last_ack.elapsed() >= Duration::from_millis(60);
+                            if (stride_reached || time_reached || should_ack)
+                                && self.advance_received_packet(contiguous)
+                            {
+                                should_ack = true;
+                            }
+                        }
+                        if should_ack
+                            || (self.assembly.has_pending()
+                                && self.last_ack.elapsed() >= Duration::from_millis(60))
                         {
                             self.acknowledge()?;
                         }
@@ -1761,6 +1928,76 @@ mod tests {
         let frame = result.expect("reordered legacy TUTK/18 frame must assemble");
         assert_eq!(&frame[..32], &header);
         assert_eq!(legacy.discarded, 0);
+    }
+
+    #[test]
+    fn large_keyframe_advances_contiguous_ack_and_expired_drop_exposes_ack() {
+        let mut assembly = Assembly::default();
+        let now = Instant::now();
+        // 40-fragment keyframe starting at seq 100
+        for i in 0..16u16 {
+            let piece = fragment(1, 100 + i, 40, i, false, &[0xaa; 40]);
+            assembly.insert(&piece, now);
+            assert_eq!(assembly.contiguous_ack(), Some((100 + i, (i + 1) as usize)));
+        }
+        // Gap at index 16: fragment 17 must NOT advance contiguous_ack beyond 115
+        assembly.insert(&fragment(1, 117, 40, 17, false, &[0xaa; 40]), now);
+        assert_eq!(assembly.contiguous_ack(), Some((115, 16)));
+        // Filling the gap jumps contiguous_ack across 16 and 17
+        assembly.insert(&fragment(1, 116, 40, 16, false, &[0xaa; 40]), now);
+        assert_eq!(assembly.contiguous_ack(), Some((117, 18)));
+        // Expiring the incomplete frame produces dropped_ack = 139 (100 + 40 - 1)
+        assert!(assembly.ready(now + REORDER_WAIT).is_none());
+        assert_eq!(assembly.take_dropped_ack(), Some(139));
+        assert!(assembly.discontinuity);
+    }
+
+    #[test]
+    fn legacy_tutk18_survives_cross_frame_reorder_and_bad_audio_and_flags_drop_discontinuity() {
+        let mut legacy = LegacyAssembly::default();
+        let make_parts = |seq: u16, fill: u8| -> (Vec<Vec<u8>>, [u8; 32]) {
+            let (encrypted, header, _) = fixture_frame(u32::from(seq), 4, &[fill; 160]);
+            let payload_size = (encrypted.len() - header.len()) as u32;
+            let parts = encrypted
+                .chunks(100)
+                .enumerate()
+                .map(|(index, part)| {
+                    let mut body = vec![0; 24];
+                    body[0] = 1;
+                    body[1] = 3;
+                    body[4..6].copy_from_slice(&seq.to_le_bytes());
+                    body[8..12].copy_from_slice(&payload_size.to_le_bytes());
+                    body[12..14].copy_from_slice(&(index as u16).to_le_bytes());
+                    body[14..16].copy_from_slice(&(header.len() as u16).to_le_bytes());
+                    body.extend_from_slice(part);
+                    body
+                })
+                .collect();
+            (parts, header)
+        };
+        let (f1, h1) = make_parts(10, 0x11);
+        let (f2, h2) = make_parts(11, 0x22);
+        assert_eq!(f1.len(), 2);
+        assert_eq!(f2.len(), 2);
+        // Start frame 10, inject malformed audio, deliver all of frame 11 before finishing frame 10.
+        assert!(legacy.frame(&f1[0]).is_none());
+        let bad_audio = [1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        assert!(legacy.frame(&bad_audio).is_none());
+        assert!(legacy.frame(&f2[0]).is_none());
+        assert!(legacy.frame(&f2[1]).is_none());
+        // Finishing frame 10 emits frame 10, then ready() emits frame 11 with zero discontinuity.
+        let out1 = legacy.frame(&f1[1]).expect("frame 10 should complete");
+        assert_eq!(&out1[..32], &h1);
+        let out2 = legacy.ready().expect("frame 11 should drain right after frame 10");
+        assert_eq!(&out2[..32], &h2);
+        assert!(!legacy.discontinuity);
+
+        // Overflowing pending queue evicts the incomplete oldest frame and sets discontinuity.
+        for seq in 12..=(12 + LEGACY_PENDING_FRAMES as u16) {
+            let (parts, _) = make_parts(seq, 0x33);
+            assert!(legacy.frame(&parts[0]).is_none());
+        }
+        assert!(legacy.discontinuity);
     }
 
     pub(super) fn packet(kind: u8, body: &[u8]) -> Vec<u8> {

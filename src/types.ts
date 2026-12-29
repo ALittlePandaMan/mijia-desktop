@@ -225,6 +225,8 @@ export interface CameraNetworkDiagnostic {
   firewallEnabled?: boolean;
   firewallBlockRule?: boolean;
   outboundDefaultBlocked?: boolean;
+  inboundDefaultBlocked?: boolean;
+  inboundAllowRule?: boolean;
 }
 
 export interface DeviceContext {

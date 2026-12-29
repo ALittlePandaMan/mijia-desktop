@@ -84,16 +84,39 @@ fn prefer_tutk_lan<T>(
 }
 
 // An authenticated discovery or punch reply identifies generation 18 before
-// any handshake. It does not authorize DaFang's private start commands.
+// any handshake, OR a verified ipc009 fails TUTK/18 LAN handshake/auth timeout.
+// Never fall back after an explicit videoAuthRejected denial.
 // Only an already prepared, owned, awake HLS request can be used here.
 pub(super) fn ipc009_cloud_fallback(model: &str, firmware: Option<&str>, error: &AppError) -> bool {
-    use crate::error::CameraTransportPhase::{Discovery, Punch};
-    model == "chuangmi.camera.ipc009" && firmware == Some("4.0.9_0409")
+    use crate::error::CameraTransportPhase::{Authentication, Discovery, Handshake, Punch};
+    if model != "chuangmi.camera.ipc009" {
+        return false;
+    }
+    let Some(d) = error.camera_diagnostic.as_ref() else {
+        return false;
+    };
+    if d.protocol_id != Some(1) || !matches!(d.stage, CameraStage::Transport) {
+        return false;
+    }
+    let Some(n) = d.network.as_ref() else {
+        return false;
+    };
+    if firmware == Some("4.0.9_0409")
         && error.kind == "videoProtocolUnsupported"
-        && error.camera_diagnostic.as_ref().is_some_and(|d| d.protocol_id == Some(1)
-            && matches!(d.stage, CameraStage::Transport)
-            && d.network.as_ref().is_some_and(|n| matches!((n.route, n.phase), ("lan", Discovery) | ("punch", Punch))
-                && n.observed_version == Some(18) && n.unidentified_headers == 0))
+        && matches!((n.route, n.phase), ("lan", Discovery) | ("punch", Punch))
+        && n.observed_version == Some(18)
+        && n.unidentified_headers == 0
+    {
+        return true;
+    }
+    super::profiles::firmware_eligibility(model, firmware) == Some(true)
+        && n.route == "lan"
+        && n.observed_version == Some(18)
+        && matches!(
+            (n.phase, error.kind.as_str()),
+            (Handshake, "videoConnectTimeout" | "videoNetwork")
+                | (Authentication, "videoAuthTimeout" | "videoNetwork")
+        )
 }
 
 #[test]
@@ -121,7 +144,12 @@ fn ipc009_only_falls_back_before_any_handshake_on_the_observed_firmware() {
     assert!(!gate("4.0.9_0409", "videoAuthRejected", punch.clone()));
     let mut handshake = lan.clone();
     handshake.phase = Handshake;
-    assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", handshake));
+    assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", handshake.clone()));
+    assert!(gate("4.0.9_0409", "videoConnectTimeout", handshake.clone()));
+    let mut auth = lan.clone();
+    auth.phase = crate::error::CameraTransportPhase::Authentication;
+    assert!(gate("4.0.9_0409", "videoAuthTimeout", auth.clone()));
+    assert!(!gate("4.0.9_0409", "videoAuthRejected", auth));
     punch.route = "relay";
     assert!(!gate("4.0.9_0409", "videoProtocolUnsupported", punch));
 }

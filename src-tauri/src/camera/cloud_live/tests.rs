@@ -565,7 +565,21 @@ fn fallback_only_precedes_a_direct_handshake() {
     )));
     network.target_replies = 0;
     network.phase = Phase::Handshake;
-    assert!(!no_direct_path(&error("videoConnectTimeout", network)));
+    assert!(!no_direct_path(&error("videoConnectTimeout", network.clone())));
+    network.phase = Phase::Discovery;
+    network.path = Path::Unknown;
+    network.same_subnet = None;
+    assert!(no_direct_path(&error("videoConnectTimeout", network)));
+}
+
+#[tokio::test]
+async fn v3_hd_quality_maps_to_auto_hls_attribute() {
+    let cloud = Arc::new(fixture_cloud(|_, _| panic!("unexpected request")));
+    // quality 0 (auto) and 2 (HD) both map to wire_quality 0 so mijia.camera.v3
+    // HD streams do not disable remote CS2 / cloud HLS fallback.
+    assert!(request(&cloud, &device(), &panel(), 0).is_ok());
+    assert!(request(&cloud, &device(), &panel(), 1).is_ok());
+    assert!(request(&cloud, &device(), &panel(), 2).is_ok());
 }
 
 #[test]

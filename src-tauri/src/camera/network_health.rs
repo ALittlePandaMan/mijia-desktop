@@ -40,7 +40,12 @@ fn collect(
     deadline: Instant,
     mut publish: impl FnMut(CameraNetworkHealth),
 ) {
-    let mut health = reader.firewall(deadline);
+    // Reserve at least 150ms for SendARP so large Windows Firewall rule tables
+    // cannot starve LAN ARP reachability checks.
+    let fw_deadline = deadline
+        .checked_sub(Duration::from_millis(150))
+        .unwrap_or(deadline);
+    let mut health = reader.firewall(fw_deadline);
     publish(health.clone());
     if let Some(source) = local.filter(|_| Instant::now() < deadline) {
         health.arp_reachable = reader.arp(host, source);
@@ -201,6 +206,19 @@ impl Drop for RuleValue {
     }
 }
 
+fn normalize_rule_path(raw: &str) -> &str {
+    let trimmed = raw.trim().trim_matches('"');
+    trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| trimmed.strip_prefix(r"\\?\"))
+        .unwrap_or(trimmed)
+}
+
+fn is_wildcard_interface_types(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("all")
+}
+
 fn inspect_rules(
     policy: &INetFwPolicy2,
     active: i32,
@@ -209,7 +227,7 @@ fn inspect_rules(
     let Some(exe) = std::env::current_exe().ok() else {
         return (None, None);
     };
-    let Some(exe) = exe.to_str().map(|s| s.trim_start_matches(r"\?")) else {
+    let Some(exe) = exe.to_str().map(normalize_rule_path) else {
         return (None, None);
     };
     unsafe {
@@ -276,24 +294,22 @@ fn inspect_rules(
             if !is_block && !is_allow {
                 continue;
             }
+            let Ok(protocol) = rule.Protocol() else { continue };
+            if !matches!(protocol, 17 | 256) {
+                continue;
+            }
+            let Ok(direction) = rule.Direction() else { continue };
             let Ok(executable) = rule.ApplicationName() else { continue };
             let executable = executable.to_string();
-            let executable = executable
-                .trim()
-                .trim_matches('"')
-                .trim_start_matches(r"\?");
+            let executable = normalize_rule_path(&executable);
             if !executable.eq_ignore_ascii_case(exe) {
                 if executable.contains('%') {
                     if is_block {
                         scoped_block = true;
-                    } else {
+                    } else if direction == NET_FW_RULE_DIR_IN {
                         scoped_allow = true;
                     }
                 }
-                continue;
-            }
-            let Ok(protocol) = rule.Protocol() else { continue };
-            if !matches!(protocol, 17 | 256) {
                 continue;
             }
             let Ok(interfaces_raw) = rule.Interfaces() else { continue };
@@ -312,7 +328,7 @@ fn inspect_rules(
             };
             let covers_all = (rule_profiles & active) == active
                 && all_interfaces
-                && any(iface_types)
+                && is_wildcard_interface_types(&iface_types.to_string())
                 && svc.is_empty()
                 && any(local_ports)
                 && any(remote_ports)
@@ -324,19 +340,16 @@ fn inspect_rules(
                 } else {
                     scoped_block = true;
                 }
-            } else if is_allow {
-                let Ok(direction) = rule.Direction() else { continue };
-                if direction == NET_FW_RULE_DIR_IN {
-                    if covers_all {
-                        allowed_inbound = true;
-                    } else {
-                        scoped_allow = true;
-                    }
+            } else if is_allow && direction == NET_FW_RULE_DIR_IN {
+                if covers_all {
+                    allowed_inbound = true;
+                } else {
+                    scoped_allow = true;
                 }
             }
         }
+        (blocked.then_some(true), allowed_inbound.then_some(true))
     }
-    (None, None)
 }
 
 #[cfg(test)]
@@ -396,5 +409,51 @@ mod tests {
                 "arpReachable": false, "firewallEnabled": true,
             })
         );
+    }
+
+    #[test]
+    fn firewall_helpers_handle_extended_paths_all_interface_types_and_arp_budget() {
+        assert_eq!(
+            normalize_rule_path(r"\\?\C:\Program Files\MijiaDesktop\mijia-desktop.exe"),
+            r"C:\Program Files\MijiaDesktop\mijia-desktop.exe"
+        );
+        assert_eq!(
+            normalize_rule_path(r#" "\\?\C:\app\mijia.exe" "#),
+            r"C:\app\mijia.exe"
+        );
+        assert!(is_wildcard_interface_types("All"));
+        assert!(is_wildcard_interface_types("all"));
+        assert!(is_wildcard_interface_types("*"));
+        assert!(is_wildcard_interface_types(""));
+        assert!(!is_wildcard_interface_types("Wireless"));
+
+        struct SlowFirewall<'a>(&'a Cell<bool>);
+        impl Reader for SlowFirewall<'_> {
+            fn arp(&self, _: Ipv4Addr, _: Ipv4Addr) -> Option<bool> {
+                self.0.set(true);
+                Some(true)
+            }
+            fn firewall(&self, stop_at: Instant) -> CameraNetworkHealth {
+                // Respect the reserved sub-deadline so SendARP still gets budget.
+                while Instant::now() < stop_at {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                CameraNetworkHealth {
+                    firewall_enabled: Some(true),
+                    ..CameraNetworkHealth::default()
+                }
+            }
+        }
+        let arp_ran = Cell::new(false);
+        let mut results = Vec::new();
+        collect(
+            SlowFirewall(&arp_ran),
+            Ipv4Addr::new(192, 168, 1, 20),
+            Some(Ipv4Addr::new(192, 168, 1, 10)),
+            Instant::now() + Duration::from_millis(250),
+            |h| results.push(h),
+        );
+        assert!(arp_ran.get(), "SendARP must still execute after firewall sub-deadline");
+        assert_eq!(results.last().and_then(|h| h.arp_reachable), Some(true));
     }
 }

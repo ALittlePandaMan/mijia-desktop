@@ -17,10 +17,21 @@ use windows_sys::Win32::{
         Ndis::IfOperStatusUp,
     },
     Networking::WinSock::{
-        IpDadStatePreferred, WSAGetLastError, WSASendMsg, AF_INET, CMSGHDR, IN_ADDR, IN_ADDR_0,
-        IN_PKTINFO, IPPROTO_IP, IP_PKTINFO, SOCKADDR_IN, SOCKADDR_INET, WSABUF, WSAMSG,
+        setsockopt, IpDadStatePreferred, WSAGetLastError, WSASendMsg, AF_INET, CMSGHDR, IN_ADDR,
+        IN_ADDR_0, IN_PKTINFO, IPPROTO_IP, IP_PKTINFO, IP_UNICAST_IF, SOCKADDR_IN, SOCKADDR_INET,
+        WSABUF, WSAMSG,
     },
 };
+
+// IANA ifType 53 (`IF_TYPE_PROP_VIRTUAL`): Wintun / WireGuard / Tailscale / Clash TUN adapters.
+const IF_TYPE_PROP_VIRTUAL: u32 = 53;
+
+fn is_virtual_or_excluded_adapter(if_type: u32) -> bool {
+    matches!(
+        if_type,
+        IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_PPP | IF_TYPE_TUNNEL | IF_TYPE_PROP_VIRTUAL
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Interface {
@@ -46,6 +57,29 @@ impl Interface {
 
     fn broadcast(self) -> Ipv4Addr {
         Ipv4Addr::from(u32::from(self.source) | !self.mask())
+    }
+
+    pub(super) fn pin_unicast_if(self, socket: &UdpSocket) -> io::Result<()> {
+        self.pin_raw_unicast_if(socket.as_raw_socket() as usize)
+    }
+
+    pub(super) fn pin_raw_unicast_if(self, raw_socket: usize) -> io::Result<()> {
+        // On Windows IPv4, IP_UNICAST_IF expects the interface index in network byte order.
+        let index_be = self.index.to_be();
+        let rc = unsafe {
+            setsockopt(
+                raw_socket,
+                IPPROTO_IP as i32,
+                IP_UNICAST_IF as i32,
+                (&index_be as *const u32).cast(),
+                size_of::<u32>() as i32,
+            )
+        };
+        if rc != 0 {
+            Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) fn send_discovery(
@@ -249,10 +283,7 @@ pub(super) fn discover(target: Ipv4Addr) -> Option<Routes> {
         while let Some(adapter) = unsafe { current.as_ref() } {
             current = adapter.Next;
             if adapter.OperStatus != IfOperStatusUp
-                || matches!(
-                    adapter.IfType,
-                    IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_PPP | IF_TYPE_TUNNEL
-                )
+                || is_virtual_or_excluded_adapter(adapter.IfType)
             {
                 continue;
             }
@@ -319,11 +350,16 @@ mod tests {
         let result = unsafe { GetBestInterface(u32::from_ne_bytes(host.octets()), &mut index) };
         assert_eq!(result, 0);
         let link = interface(host.octets(), index, 8, 1);
+        link.pin_unicast_if(&sender).unwrap();
         link.send_on_link(&sender, host, receiver.local_addr().unwrap().port(), b"fixture").unwrap();
         let mut buf = [0; 16];
         let (len, from) = receiver.recv_from(&mut buf).unwrap();
         assert_eq!(from, sender.local_addr().unwrap());
         assert_eq!(&buf[..len], b"fixture");
+        assert!(is_virtual_or_excluded_adapter(IF_TYPE_PROP_VIRTUAL));
+        assert!(is_virtual_or_excluded_adapter(IF_TYPE_TUNNEL));
+        assert!(!is_virtual_or_excluded_adapter(6)); // Ethernet
+        assert!(!is_virtual_or_excluded_adapter(71)); // IEEE 802.11 Wi-Fi
     }
 
     #[test]

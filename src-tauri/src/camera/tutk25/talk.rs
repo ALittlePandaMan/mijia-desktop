@@ -92,7 +92,7 @@ impl Connection {
     }
 
     pub(in crate::camera) fn set_talk_active(&self, active: bool) -> Result<()> {
-        let ms = if active { 10 } else { 200 };
+        let ms = if active { 10 } else { 50 };
         self.socket
             .set_read_timeout(Some(Duration::from_millis(ms)))
             .map_err(|_| AppError::protocol())

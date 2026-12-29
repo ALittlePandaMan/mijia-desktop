@@ -1524,8 +1524,33 @@ impl Sessions {
                             return Err(connection.tutk_probe_complete(&worker_stop));
                         }
                     } else {
-                        authenticate(&mut connection, &config, &worker_stop, Duration::from_secs(15))
-                            .map_err(|error| connection.tutk_auth_failure(error, &worker_stop))?;
+                        if let Err(error) = authenticate(&mut connection, &config, &worker_stop, Duration::from_secs(15))
+                            .map_err(|error| connection.tutk_auth_failure(error, &worker_stop))
+                        {
+                            if connect::ipc009_cloud_fallback(
+                                &config.model,
+                                config.firmware.as_deref(),
+                                &error,
+                            ) {
+                                if let Some(request) = config.cloud_live.take() {
+                                    config.prior = error.camera_diagnostic;
+                                    drop(requests);
+                                    let diagnostics = evidence.insert(cloud_live::evidence());
+                                    diagnostics.initial_vendor = config.initial_vendor;
+                                    return request.play(cloud_live::Viewer {
+                                        tx: &tx,
+                                        stop: &worker_stop,
+                                        poll: &worker_poll,
+                                        started,
+                                        diagnostics,
+                                        prior: config.prior.clone(),
+                                        shared: shared.as_deref(),
+                                        startup: config.startup.as_mut(),
+                                    });
+                                }
+                            }
+                            return Err(error);
+                        }
                     }
                     (connection, route, None)
                 } else {
