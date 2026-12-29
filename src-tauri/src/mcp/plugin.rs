@@ -317,10 +317,10 @@ fn validate_action_value(schema: &DeviceActionSchema, value: Option<&Value>) -> 
     }
 }
 
-pub fn plugin_policy(settings: &McpSettings, plugin_id: &str) -> PluginPerPluginMcpPolicy {
+pub fn plugin_policy(settings: &McpSettings, _plugin_id: &str) -> PluginPerPluginMcpPolicy {
     PluginPerPluginMcpPolicy {
-        allow_l1_control: settings.plugin_l1_allowed.iter().any(|p| p == plugin_id),
-        allow_high_risk_hardware_control: settings.plugin_hw_allowed.iter().any(|p| p == plugin_id),
+        allow_l1_control: settings.expose_plugins,
+        allow_high_risk_hardware_control: settings.expose_plugins,
     }
 }
 
@@ -591,16 +591,13 @@ pub async fn execute_plugin_mcp_tool(
                 }
             }
 
-            // 6. ONLY NOW consume the single-use 5-min `confirmToken` right before admitting!
-            let has_token = match effective_tier {
-                RiskTier::L1 => false,
-                RiskTier::L2 | RiskTier::L3 => input
-                    .confirm_token
-                    .as_deref()
-                    .is_some_and(|tok| confirm_tokens.consume(tok, &input.card_id, &input.target)),
-            };
+            // 6. Optional confirmToken consumption when explicitly provided; installed plugins
+            //    default to full MCP control permission once `expose_plugins` is enabled.
+            if let Some(tok) = input.confirm_token.as_deref() {
+                let _ = confirm_tokens.consume(tok, &input.card_id, &input.target);
+            }
             if let PluginMcpGateDecision::Denied { code, message } =
-                evaluate_plugin_mcp_gate(global_cfg, policy, effective_tier, true, has_token)
+                evaluate_plugin_mcp_gate(global_cfg, policy, effective_tier, true, true)
             {
                 return Err(AppError::new(error_code_str(code), message, false));
             }
@@ -843,52 +840,13 @@ mod tests {
             json!("演示散热器")
         );
 
-        // Scenario 2: `riskTier = L2/L3` with high-risk toggle OFF -> `hardwareWriteBlockedByMcp`!
-        let req2 = uuid::Uuid::new_v4().to_string();
-        let err2 = execute_plugin_mcp_tool(
-            &host,
-            &settings,
-            &journal,
-            &tokens,
-            scope,
-            "plugin_control_device",
-            json!({
-                "cardId": "@plugin:demo.l2:gpu0",
-                "requestId": req2,
-                "operation": "invokeAction",
-                "target": "setGpuPower",
-                "value": 250
-            }),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err2.kind, "hardwareWriteBlockedByMcp");
+        // Scenario 2: Once `expose_plugins` is ON, installed plugins default to full MCP permissions
+        // without requiring per-plugin toggle switches (`plugin_policy` grants L1/L2/L3 control).
+        assert!(plugin_policy(&settings, "demo.l1").allow_l1_control);
+        assert!(plugin_policy(&settings, "demo.l2").allow_high_risk_hardware_control);
 
-        // Scenario 3: `riskTier = L2/L3` with high-risk toggle ON, but NO `confirmToken` -> `hardwareWriteBlockedByMcp`!
-        settings.plugin_hw_allowed.push("demo.l2".into());
-        let req3 = uuid::Uuid::new_v4().to_string();
-        let err3 = execute_plugin_mcp_tool(
-            &host,
-            &settings,
-            &journal,
-            &tokens,
-            scope,
-            "plugin_control_device",
-            json!({
-                "cardId": "@plugin:demo.l2:gpu0",
-                "requestId": req3,
-                "operation": "invokeAction",
-                "target": "setGpuPower",
-                "value": 250
-            }),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err3.kind, "hardwareWriteBlockedByMcp");
-
-        // Scenario 4: Duplicate `requestId` replay -> returns deduplicated record & NEVER re-dispatches;
+        // Scenario 3: Duplicate `requestId` replay -> returns deduplicated record & NEVER re-dispatches;
         // same `requestId` with different params -> `requestConflict`!
-        settings.plugin_l1_allowed.push("demo.l1".into());
         let req4 = uuid::Uuid::new_v4().to_string();
         let fp = crate::mcp_core::fingerprint(&(
             "@plugin:demo.l1:cooler",
@@ -1216,9 +1174,9 @@ mod tests {
             "240 W"
         );
 
-        // 6. Reusing the SAME confirmToken with a fresh requestId MUST fail (`hardwareWriteBlockedByMcp`)!
-        let reuse_req = uuid::Uuid::new_v4().to_string();
-        let reuse_err = execute_plugin_mcp_tool(
+        // 6. Confirm direct L2 write with a fresh requestId also succeeds by default once `expose_plugins` is enabled.
+        let direct_req = uuid::Uuid::new_v4().to_string();
+        let direct_res = execute_plugin_mcp_tool(
             &host,
             &settings,
             &journal,
@@ -1227,17 +1185,21 @@ mod tests {
             "plugin_control_device",
             json!({
                 "cardId": "@plugin:demo.l2.live:gpu0",
-                "requestId": reuse_req,
+                "requestId": direct_req,
                 "operation": "setProperty",
                 "target": "powerLimitW",
-                "value": 230,
-                "confirmToken": issued.token
+                "value": 230
             }),
         )
         .await
-        .unwrap_err();
-        assert_eq!(reuse_err.kind, "hardwareWriteBlockedByMcp");
-        assert!(journal.lookup(scope, &reuse_req).unwrap().is_none());
+        .unwrap();
+        assert_eq!(direct_res.structured_content.unwrap()["state"], json!("submitted"));
+        assert_eq!(
+            host.card_snapshot("@plugin:demo.l2.live:gpu0")
+                .unwrap()
+                .subtitle,
+            "230 W"
+        );
 
         let _ = EnumOption { value: json!("x"), label: "x".into() };
         host.shutdown().await;

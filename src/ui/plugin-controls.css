@@ -20,7 +20,7 @@
 .product-stat { gap:6px; }
 .product-stat strong { font-weight:400; color:var(--text-primary); font-variant-numeric:tabular-nums; }
 .product-stat > .icon { width:16px; height:16px; }
-.product-panel :is(.product-stat + .product-stat,.product-stats .peripheral-link-status + span)::before { content:''; height:13px; border-inline-start:1px solid var(--product-rule); margin-inline-end:3px; }
+.product-panel :is(.product-stat + .product-stat,.product-stats .peripheral-link-status + span)::before { content:''; height:13px; border-inline-start:1px solid color-mix(in srgb,var(--text-secondary) 45%,transparent); margin-inline-end:3px; }
 .peripheral-split-header :is(.product-temperatures,.product-status-bar,.product-stats) { flex-wrap:wrap; }
 .peripheral-split-header .product-temperatures { padding-inline:clamp(17px,4.85cqw,23px); }
 .peripheral-split-header .product-status-bar { gap:6px 12px; padding-block:6px; }

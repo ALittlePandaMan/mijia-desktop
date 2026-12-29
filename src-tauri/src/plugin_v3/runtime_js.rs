@@ -2702,8 +2702,31 @@ fn install_host_bridge<'js>(
         let f = Function::new(
             ctx.clone(),
             move |call_id: f64, method: String, params_json: String| -> String {
-                if let Err(code) = check_control_rate(&rl, &br) {
-                    return err_json(code, "控制面调用触发限流。");
+                let is_binary_io = matches!(
+                    method.as_str(),
+                    "hid.read"
+                        | "hid.write"
+                        | "hid.getFeatureReport"
+                        | "hid.sendFeatureReport"
+                        | "serial.read"
+                        | "serial.write"
+                        | "net.sendTcp"
+                        | "ble.read"
+                );
+                let rate_check = if is_binary_io {
+                    check_binary_rate(&rl, &br)
+                } else {
+                    check_control_rate(&rl, &br)
+                };
+                if let Err(code) = rate_check {
+                    return err_json(
+                        code,
+                        if is_binary_io {
+                            "数据面 I/O 调用触发限流。"
+                        } else {
+                            "控制面调用触发限流。"
+                        },
+                    );
                 }
                 let id = call_id.max(0.0) as u64;
                 let params: Value = serde_json::from_str(&params_json).unwrap_or(Value::Null);

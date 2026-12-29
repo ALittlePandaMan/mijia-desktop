@@ -975,6 +975,12 @@ pub enum BlockNode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decimals: Option<u8>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discrete: bool,
+        #[serde(default, rename = "valueLabels", skip_serializing_if = "Option::is_none")]
+        value_labels: Option<Vec<String>>,
+        #[serde(default, rename = "footerSwitch", skip_serializing_if = "Option::is_none")]
+        footer_switch: Option<SwitchBlockItem>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disabled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<String>,

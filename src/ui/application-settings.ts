@@ -4,7 +4,7 @@ import {dropdownSelect} from './dropdown';
 import {isTauri} from '@tauri-apps/api/core';
 import {api} from '../api';
 import type {ApplicationSettingsView,AppUpdateStatus,DesktopOptions} from '../application-settings';
-import {mcpHomeSelected,mcpPluginAllowed,selectMcpHome,setMcpPluginAllowed} from '../application-settings';
+import {mcpHomeSelected,selectMcpHome} from '../application-settings';
 import {
  pluginV3,
  type PluginV3IssuedMcpConfirmToken,
@@ -419,42 +419,10 @@ export class ApplicationSettingsController{
   action('mcp-copy-local','复制本机配置',()=>this.copy(),true);
   action('mcp-key-reset','重置访问密钥',async()=>{this.data=await api.mcpRotateKey();});
   address.append(element('span','settings-mcp-address-label','连接地址'),element('div','settings-mcp-address-value',url));connection.append(element('div','settings-mcp-fields',address,portField),actions);
-  connection.append(this.toggle('mcp-expose-plugins','向 MCP 暴露插件设备',settings.mcp.exposePlugins===true,value=>this.save(d=>{d.settings.mcp.exposePlugins=value;}),'默认关闭；开启后允许通过固定工具读取插件设备，L2/L3 底层硬件写入默认拦截并需二次确认。'));
+  connection.append(this.toggle('mcp-expose-plugins','向 MCP 暴露插件设备',settings.mcp.exposePlugins===true,value=>this.save(d=>{d.settings.mcp.exposePlugins=value;}),'默认关闭；开启后允许 MCP 读取并控制已启用的插件设备。'));
   if(data.mcpStatus.state==='error'&&data.mcpStatus.error)connection.append(element('p','settings-caption',data.mcpStatus.error.message));
   this.assistant.setAccount(data.scope);
-  const pluginAccess=element('div','settings-card');
-  if(!this.plugins.length){
-   pluginAccess.append(element('p','settings-empty','暂无已安装插件。'));
-  }else{
-   for(const plugin of this.plugins){
-    const name=(plugin.manifest&&typeof plugin.manifest.name==='string'?plugin.manifest.name:null)??plugin.id;
-    const perm=(plugin.manifest?.permissions??{}) as {hardware?:{gpu?:boolean;fans?:boolean;wmi?:boolean}};
-    const opt=(plugin.manifest?.optionalPermissions??{}) as {hardware?:{gpu?:boolean;fans?:boolean;wmi?:boolean}};
-    const hasHighRisk=Boolean(plugin.sidecar||perm.hardware?.gpu||perm.hardware?.fans||perm.hardware?.wmi||opt.hardware?.gpu||opt.hardware?.fans||opt.hardware?.wmi);
-    const l1Row=this.toggle(`mcp-plugin-l1-${plugin.id}`,`${name} · L1 控制`,mcpPluginAllowed(settings.mcp.pluginL1Allowed,plugin.id),
-     value=>this.save(d=>{d.settings.mcp.pluginL1Allowed=setMcpPluginAllowed(d.settings.mcp.pluginL1Allowed,plugin.id,value);}),
-     '允许 MCP 调用该插件的普通 L1 控制指令');
-    l1Row.querySelector<HTMLButtonElement>('button')!.disabled=settings.mcp.exposePlugins!==true;
-    pluginAccess.append(l1Row);
-    if(hasHighRisk){
-     const hwEnabled=mcpPluginAllowed(settings.mcp.pluginHwAllowed,plugin.id);
-     const hwControl=settingsSwitch(`${name} · L2/L3 硬件写入`,hwEnabled,
-      value=>this.save(d=>{d.settings.mcp.pluginHwAllowed=setMcpPluginAllowed(d.settings.mcp.pluginHwAllowed,plugin.id,value);}));
-     hwControl.dataset.focusKey=`mcp-plugin-hw-${plugin.id}`;
-     hwControl.disabled=settings.mcp.exposePlugins!==true;
-     const hwActions=element('div','mcp-plugin-hw-actions');
-     if(settings.mcp.exposePlugins===true&&hwEnabled){
-      const issueTokenBtn=button('签发确认令牌','settings-action',()=>{openMcpConfirmTokenModal(plugin.id,name);});
-      issueTokenBtn.dataset.focusKey=`mcp-plugin-hw-token-${plugin.id}`;
-      hwActions.append(issueTokenBtn);
-     }
-     hwActions.append(hwControl);
-     const hwRow=this.row(`${name} · L2/L3 硬件写入`,hwActions,'高危选项：开启后仍须配合 5 分钟有效二次确认令牌（confirmToken）才允许硬件写入');
-     pluginAccess.append(hwRow);
-    }
-   }
-  }
-  mcp.append(settingsGroup('本机服务',connection),settingsGroup('插件控制权限',pluginAccess),settingsGroup('智能家居助手',assistantAuthorization(this.assistant,!!data.scope)));
+  mcp.append(settingsGroup('本机服务',connection),settingsGroup('智能家居助手',assistantAuthorization(this.assistant,!!data.scope)));
   const families=element('section','settings-mcp-families');families.setAttribute('aria-label','控制的家庭');
   families.append(element('header','settings-mcp-family-heading',element('h2','settings-group-title','控制的家庭'),element('span','settings-list-count',`已选择 ${selectedCount} / ${realHomes.length}`)));
   const list=element('div','settings-card settings-mcp-family-list');

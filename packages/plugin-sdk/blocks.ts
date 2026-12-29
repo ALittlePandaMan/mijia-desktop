@@ -183,6 +183,9 @@ export const blocks = {
     step: number;
     unit?: string;
     decimals?: number;
+    discrete?: boolean;
+    valueLabels?: string[];
+    footerSwitch?: SwitchBlockItem;
     disabled?: boolean;
     action?: string;
   }): Extract<BlockNode, { type: 'slider' }> {
@@ -197,6 +200,9 @@ export const blocks = {
       step: opts.step,
       unit: opts.unit,
       decimals: opts.decimals,
+      discrete: opts.discrete ? true : undefined,
+      valueLabels: opts.valueLabels,
+      footerSwitch: opts.footerSwitch,
       disabled: opts.disabled ? true : undefined,
       action: opts.action,
     });

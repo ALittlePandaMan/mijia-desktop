@@ -499,12 +499,15 @@ function mountContinuousRangeBlock(
     tag: 'h3',
     className: 'native-slider-heading',
   });
+  const isDiscrete = (n: typeof current): boolean => n.type === 'slider' && Boolean(n.discrete);
   const input = rangeInput(
     initial.type === 'brightness'
       ? ''
       : initial.type === 'color-temp'
         ? 'native-slider color-temp-slider'
-        : 'native-slider',
+        : isDiscrete(initial)
+          ? 'native-slider native-discrete-slider'
+          : 'native-slider',
     initial.title,
     `plugin-range-${initial.blockId}`
   );
@@ -528,6 +531,45 @@ function mountContinuousRangeBlock(
   }
   root.append(trackWrap);
 
+  let footerRow: HTMLElement | undefined;
+  let footerToggle: ReturnType<typeof inlineSwitch> | undefined;
+  let footerLabelEl: HTMLElement | undefined;
+
+  const syncFooterSwitch = (n: typeof current) => {
+    const sw = n.type === 'slider' ? n.footerSwitch : undefined;
+    root.classList.toggle('peripheral-sleep-card', Boolean(sw));
+    if (!sw) {
+      footerRow?.remove();
+      footerRow = undefined;
+      footerToggle = undefined;
+      footerLabelEl = undefined;
+      return;
+    }
+    const toggleState = {
+      label: sw.label,
+      checked: sw.checked,
+      blocked: !!sw.disabled,
+      focusKey: `plugin-slider-switch-${n.blockId}-${sw.id}`,
+      change: (checked: boolean) => {
+        const latestSw = current.type === 'slider' ? current.footerSwitch ?? sw : sw;
+        const act = latestSw.action ?? latestSw.prop ?? latestSw.id;
+        void ctx.onAction(current.blockId, act, checked);
+      },
+    };
+    if (!footerToggle || !footerRow) {
+      footerToggle = inlineSwitch(toggleState);
+      footerRow = settingRow(sw.label, footerToggle.root, 'peripheral-setting-row');
+      footerRow.dataset.surfaceRow = 'text';
+      footerLabelEl = footerRow.querySelector<HTMLElement>('span') ?? undefined;
+      root.append(footerRow);
+    } else {
+      if (footerLabelEl) footerLabelEl.textContent = sw.label;
+      footerToggle.update(toggleState);
+      if (footerRow.parentElement !== root) root.append(footerRow);
+    }
+  };
+  syncFooterSwitch(initial);
+
   const unitOf = (n: typeof current): string | undefined => {
     if (n.type === 'slider') return n.unit;
     if (n.type === 'brightness' || n.type === 'curtain') return '%';
@@ -537,6 +579,17 @@ function mountContinuousRangeBlock(
     n.type === 'slider' ? n.decimals : 0;
   const boundsOf = (n: typeof current): readonly [number, number, number] =>
     n.type === 'curtain' ? [0, 100, 1] : [n.min, n.max, n.step > 0 ? n.step : 1];
+
+  const formatSliderValue = (n: typeof current, val: number | null): string => {
+    if (val === null || !Number.isFinite(val)) return missingReadingText;
+    if (n.type === 'slider' && Array.isArray(n.valueLabels) && n.valueLabels.length > 0) {
+      const idx = Math.round((val - n.min) / (n.step > 0 ? n.step : 1));
+      if (idx >= 0 && idx < n.valueLabels.length) {
+        return n.valueLabels[idx];
+      }
+    }
+    return formatNumeric(val, unitOf(n), decimalsOf(n));
+  };
 
   const paint = (el: HTMLInputElement, preview: boolean) => {
     const [min, max] = boundsOf(current);
@@ -551,7 +604,7 @@ function mountContinuousRangeBlock(
     if (current.type === 'curtain') {
       trackWrap.style.setProperty('--curtain-progress', fill);
     }
-    const text = formatNumeric(val, unitOf(current), decimalsOf(current));
+    const text = formatSliderValue(current, val);
     heading.setValue(text);
     setRangeReadout(el, val === null ? undefined : text);
   };
@@ -574,6 +627,10 @@ function mountContinuousRangeBlock(
       current = node as typeof current;
       heading.setTitle(current.title);
       input.setAttribute('aria-label', current.title);
+      if (current.type === 'slider') {
+        input.classList.toggle('native-discrete-slider', Boolean(current.discrete));
+      }
+      syncFooterSwitch(current);
       if (current.type === 'curtain') {
         const openingMap: Record<'left' | 'right' | 'double', CurtainOpening> = {
           left: 'single-left',

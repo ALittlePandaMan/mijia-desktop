@@ -536,6 +536,9 @@ export type BlockNode =
       step: number;
       unit?: string;
       decimals?: number;
+      discrete?: boolean;
+      valueLabels?: string[];
+      footerSwitch?: SwitchBlockItem;
       disabled?: boolean;
       action?: string;
     }

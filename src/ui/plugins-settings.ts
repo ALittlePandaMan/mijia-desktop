@@ -190,7 +190,7 @@ function pluginBadge(item?: PluginV3Summary): HTMLElement {
   }
 }
 
-function openUninstallModal(name: string, onConfirm: () => void): void {
+function openUninstallModal(host: HTMLElement, name: string, onConfirm: () => void): void {
   let close = () => {};
   const dismiss = iconAction('关闭', 'plugins-dialog-close', icon('close'), () => close());
   const cancel = command('取消', 'plugins-cancel', () => close());
@@ -224,7 +224,7 @@ function openUninstallModal(name: string, onConfirm: () => void): void {
   );
   dialog.setAttribute('aria-labelledby', title.id);
   dialog.setAttribute('aria-describedby', summary.id);
-  document.body.append(dialog);
+  host.append(dialog);
   close = () => {
     dialog.remove();
   };
@@ -235,7 +235,8 @@ export function openSidecarApprovalModal(
   item: PluginV3Summary,
   name: string,
   sidecar: PluginV3SidecarInfo,
-  onConfirm: (confirmedPluginId: string, approvalDigest: string) => void
+  onConfirm: (confirmedPluginId: string, approvalDigest: string) => void,
+  host: HTMLElement = document.body
 ): void {
   let close = () => {};
   const dismiss = iconAction('关闭', 'sidecar-dialog-close', icon('close'), () => close());
@@ -321,7 +322,7 @@ export function openSidecarApprovalModal(
   );
   dialog.setAttribute('aria-labelledby', title.id);
   dialog.dataset.sidecarApprovalDialog = item.id;
-  document.body.append(dialog);
+  host.append(dialog);
   close = () => {
     dialog.remove();
   };
@@ -347,7 +348,8 @@ export function openMijiaGrantModal(
   pluginId: string,
   name: string,
   initial: PluginV3MijiaGrant,
-  onSave: (next: PluginV3MijiaGrant) => void
+  onSave: (next: PluginV3MijiaGrant) => void,
+  host: HTMLElement = document.body
 ): void {
   let close = () => {};
   const dismiss = iconAction('关闭', 'mijia-grant-close', icon('close'), () => close());
@@ -427,7 +429,7 @@ export function openMijiaGrantModal(
   );
   dialog.setAttribute('aria-labelledby', title.id);
   dialog.dataset.mijiaGrantDialog = pluginId;
-  document.body.append(dialog);
+  host.append(dialog);
   close = () => {
     dialog.remove();
   };
@@ -478,8 +480,6 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   const storeListCard = element('div', 'settings-card plugin-list plugin-store-list');
   const storeEmptyEl = element('p', 'settings-empty plugin-message', '');
   storeEmptyEl.hidden = true;
-  const storeRetryEl = element('div', 'settings-error plugin-message');
-  storeRetryEl.hidden = true;
 
   const search = element('input');
   search.type = 'search';
@@ -502,8 +502,6 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   let loaded = false;
   let storeCatalog: PluginV3StoreCatalog | null = null;
   let storeLoading = false;
-  let storeError = '';
-  let showAllPlatforms = false;
   let urlPreview: PluginV3StoreUrlPreview | null = null;
   let previewLoading = false;
   const searchByTab: Record<'installed' | 'store', string> = { installed: '', store: '' };
@@ -559,7 +557,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
         .finally(() => {
           setBusy(false);
         });
-    });
+    }, page);
   };
 
   const importZipBtn = command('本地上传', 'plugins-import-zip', () => {
@@ -625,12 +623,6 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
   });
   linkDirBtn.prepend(settingsContentIcon('folder-open'));
 
-  const allPlatformsSwitch = settingsSwitch('显示全部平台插件', showAllPlatforms, (next) => {
-    showAllPlatforms = next;
-    renderStore();
-  });
-  allPlatformsSwitch.dataset.focusKey = 'plugins-show-all-platforms';
-
   const checkUrlBtn = command('查看插件', 'plugins-check-url', () => {
     void previewReleaseUrl();
   });
@@ -645,24 +637,12 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     'header',
     'plugin-store-heading',
     element('h2', 'settings-group-title', '收录目录'),
-    element(
-      'div',
-      'plugin-actions',
-      element(
-        'span',
-        'plugin-store-filter-toggle',
-        element('span', '', '全部平台'),
-        allPlatformsSwitch
-      ),
-      importZipBtn,
-      linkDirBtn
-    )
+    element('div', 'plugin-actions', importZipBtn, linkDirBtn)
   );
 
   storeSection.append(
     storeHeader,
     directSourceCard,
-    storeRetryEl,
     storePreviewCard,
     storeListCard,
     storeEmptyEl
@@ -670,11 +650,11 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
   function updateTabBar(): void {
     installedCountEl.textContent = String(items.length);
-    storeCountEl.textContent = storeCatalog
-      ? String(storeCatalog.plugins.length)
-      : storeLoading || storeError
-        ? '—'
-        : '0';
+    const compatibleStoreCount = storeCatalog
+      ? storeCatalog.plugins.filter((entry) => entry.compatible || Boolean(entry.updateBlockedReason))
+          .length
+      : 0;
+    storeCountEl.textContent = storeLoading ? '—' : String(compatibleStoreCount);
     tabsComp.update({
       value: activeTab,
       disabled: busy,
@@ -713,20 +693,18 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
   async function loadStore(force: boolean): Promise<void> {
     if (!api.storeIndex) {
-      storeError = '当前环境未配置插件商店源。';
       updateTabBar();
       renderStore();
       return;
     }
     if (storeLoading && !force) return;
     storeLoading = true;
-    storeError = '';
     updateTabBar();
     renderStore();
     try {
       storeCatalog = await api.storeIndex();
-    } catch (err) {
-      storeError = formatPluginActionError(err, '无法加载插件商店索引');
+    } catch {
+      storeCatalog = null;
     } finally {
       storeLoading = false;
       updateTabBar();
@@ -938,31 +916,20 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     const isLink = directPackageLink.test(rawQuery);
     directSourceCard.hidden = !isLink;
 
-    if (storeError) {
-      storeRetryEl.hidden = false;
-      storeRetryEl.replaceChildren(
-        element('span', '', storeError),
-        command('重试', 'plugins-refresh-store', () => void loadStore(true), busy)
-      );
-    } else {
-      storeRetryEl.hidden = true;
-      storeRetryEl.replaceChildren();
-    }
-
     const plugins = storeCatalog?.plugins ?? [];
     const query = rawQuery.toLocaleLowerCase();
     const visible = plugins.filter((entry) => {
+      // Only show plugins compatible with the current OS/arch (plus installed update-blocked warnings).
+      if (!entry.compatible && !entry.updateBlockedReason) {
+        return false;
+      }
       const matchesQuery =
         !query ||
         [entry.name, entry.id, entry.description, entry.author, entry.platformsLabel]
           .join(' ')
           .toLocaleLowerCase()
           .includes(query);
-      if (!matchesQuery) return false;
-      if (!showAllPlatforms && !query && !entry.compatible && !entry.updateBlockedReason) {
-        return false;
-      }
-      return true;
+      return matchesQuery;
     });
 
     if (visible.length) {
@@ -1169,7 +1136,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
 
   function triggerUninstall(item: PluginV3Summary, name: string): void {
     if (busy) return;
-    openUninstallModal(name, () => {
+    openUninstallModal(page, name, () => {
       setBusy(true);
       setError();
       void api
@@ -1282,23 +1249,29 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
               void api
                 .getMijiaGrant!(item.id)
                 .then((current) => {
-                  openMijiaGrantModal(item.id, name, current, (nextGrant) => {
-                    setBusy(true);
-                    setError();
-                    void api
-                      .setMijiaGrant!(item.id, nextGrant)
-                      .then(() => {
-                        showToast(document.body, `已更新 ${name} 的米家联动授权`, true);
-                      })
-                      .catch((err) => {
-                        const msg = formatPluginActionError(err, '保存米家联动授权失败');
-                        setError(msg);
-                        showToast(document.body, msg, false);
-                      })
-                      .finally(() => {
-                        setBusy(false);
-                      });
-                  });
+                  openMijiaGrantModal(
+                    item.id,
+                    name,
+                    current,
+                    (nextGrant) => {
+                      setBusy(true);
+                      setError();
+                      void api
+                        .setMijiaGrant!(item.id, nextGrant)
+                        .then(() => {
+                          showToast(document.body, `已更新 ${name} 的米家联动授权`, true);
+                        })
+                        .catch((err) => {
+                          const msg = formatPluginActionError(err, '保存米家联动授权失败');
+                          setError(msg);
+                          showToast(document.body, msg, false);
+                        })
+                        .finally(() => {
+                          setBusy(false);
+                        });
+                    },
+                    page
+                  );
                 })
                 .catch((err) => {
                   const msg = formatPluginActionError(err, '读取米家联动授权失败');

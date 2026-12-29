@@ -1448,7 +1448,9 @@ describe('PluginBlockTreeController', () => {
     (document.body as unknown as MiniNode).append(panel);
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    // Default filter hides incompatible uninstalled plugin while showing compatible + update-blocked warning.
+    // Store strictly hides plugins incompatible with current platform (no "all platforms" toggle),
+    // while showing compatible plugins and update-blocked warnings for already-installed plugins.
+    expect(panel.querySelector('[data-focus-key="plugins-show-all-platforms"]')).toBeNull();
     expect(panel.querySelector('[data-store-plugin-id="homeassistant.bridge"]')).not.toBeNull();
     expect(panel.querySelector('[data-store-plugin-id="flydigi.bs2-pro"]')).toBeNull();
 
@@ -1456,15 +1458,6 @@ describe('PluginBlockTreeController', () => {
     expect(blockedRow.querySelector('[data-store-install-button]')?.disabled).toBe(true);
     expect(blockedRow.querySelector('[data-inline-incompat-reason]')?.textContent).toContain(
       '已阻止更新并保留当前 v1.0.0'
-    );
-
-    // Toggle "显示全部平台插件" ON -> incompatible plugin appears with disabled install button + inline reason.
-    panel.querySelector('[data-focus-key="plugins-show-all-platforms"]')?.click();
-    const incompatRow = panel.querySelector('[data-store-plugin-id="flydigi.bs2-pro"]')!;
-    expect(incompatRow).not.toBeNull();
-    expect(incompatRow.querySelector('[data-store-install-button]')?.disabled).toBe(true);
-    expect(incompatRow.querySelector('[data-inline-incompat-reason]')?.textContent).toContain(
-      '仅支持 Windows (x64 / ARM64)'
     );
 
     // Paste GitHub Release URL into Store search bar and click "查看插件" -> preview card disables install button + inline reason.

@@ -1320,7 +1320,6 @@ export class App {
   private applyPeripheralChanges():void{
     if(!this.peripheralChangesPending||this.disposed||this.workPaused||this.starting)return;
     if(this.settingsOpen){
-      if(this.settingsView.category==='plugins'){this.peripheralChangesPending=false;this.render();}
       return;
     }
     if(this.context||this.accountOpen||this.monitorWall?.active||this.monitorRunning||this.cameraGallery||
