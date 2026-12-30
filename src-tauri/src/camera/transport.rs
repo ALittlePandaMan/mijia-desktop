@@ -32,7 +32,11 @@ impl LocalTarget {
                 return Err(LanStatus::OffSubnet);
             }
             if routes.probe_interfaces.is_empty() {
-                return Err(LanStatus::NoRoute);
+                return Err(if routes.ambiguous {
+                    LanStatus::Ambiguous
+                } else {
+                    LanStatus::NoRoute
+                });
             }
             routes.probe_interfaces
         };

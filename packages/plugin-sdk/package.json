@@ -1,11 +1,21 @@
 {
   "name": "@mijia-desktop/plugin-sdk",
   "version": "0.1.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Zero-dependency Plugin API v3 contracts, JSON Schema, and pure ESM UI block builders for Mijia Desktop.",
   "main": "./index.js",
   "types": "./index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "blocks.js",
+    "blocks.d.ts",
+    "plugin.schema.json",
+    "widget-icons.json",
+    "README.md",
+    "AGENTS.md"
+  ],
   "exports": {
     ".": {
       "types": "./index.d.ts",

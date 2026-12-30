@@ -182,6 +182,7 @@ const LAN_AUTH: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) enum LanStatus {
     Direct,
     MissingHost,
