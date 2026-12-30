@@ -1,4 +1,4 @@
-import type {Device,HomeCardEntry,HomeCardIntent,HomeCardStatus,Json} from './types';
+import type {Device,HomeCardEntry,HomeCardIntent,HomeCardStatus,HomeCardStatusField,Json} from './types';
 import {readOnlyCategory} from './device-capabilities';
 import {batteryOnlyCleaner,cleanerBatteryCaption} from './cleaner-battery';
 import {routerSpeedReading} from './router';
@@ -57,4 +57,34 @@ export function cardDisplay(card:HomeCardEntry,device:Device,value:Json|undefine
 }
 export function cardActive(card:HomeCardEntry|undefined,device:Device):boolean {
   return !!card&&device.online&&!batteryOnlyCleaner(device)&&card.highlight;
+}
+
+function numeric(field:HomeCardStatusField|undefined,min:number,max:number):number|undefined{
+  const value=field?.value;
+  return typeof value==='number'&&Number.isFinite(value)&&value>=min&&value<=max?value:undefined;
+}
+const endedState=/预约|待机|保温|完成|关机|空闲|停止|idle|standby|off|delay|appointment|finish|done|keep.?warm/i;
+function stateTextOf(field:HomeCardStatusField|undefined):string{
+  if(!field)return '';
+  const option=field.format.options.find(choice=>choice.value===field.value)?.text;
+  return [option,field.text].filter(Boolean).join(' ');
+}
+const workingState=/烹饪|煮|洗衣|洗涤|脱水|漂洗|烘干|干燥|运行中|运行中|工作中|正在|制水|制冰|净化中|扫地|拖地|busy|running|cooking|washing|drying/i;
+export function deviceCardWorking(device:Device,statuses:HomeCardStatus[]=[]):boolean {
+  if(batteryOnlyCleaner(device))return false;
+  const observed=statuses.find(status=>status.did===device.did);
+  if(!observed||!observed.fields?.length)return false;
+  const fields=observed.fields.filter(field=>field.live&&field.visible);
+  if(!fields.length)return false;
+  const stateText=[observed.text??'',...fields.map(field=>stateTextOf(field))].join(' ');
+  if(endedState.test(stateText))return false;
+  const remaining=fields.find(field=>field.format.label==='剩余时间');
+  const minutes=numeric(remaining,1,600),unit=remaining?.format.unit??'';
+  if(minutes!==undefined&&/分钟|hour|min|秒|second/i.test(unit))return true;
+  if(workingState.test(observed.text??''))return true;
+  return fields.some(field=>{
+    if(field.format.kind!=='boolean'||field.value!==true)return false;
+    const label=field.format.label.trim();
+    return label===''||/^(开关|电源|开|on|power|主开关)$/i.test(label);
+  });
 }

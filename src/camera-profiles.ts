@@ -5,3 +5,7 @@ export function cameraCardProfile(model:string){return profiles.sd.find(p=>p.mod
 export function cameraMediaProfile(model:string,firmwareEligible?:boolean){
  return profiles.media.find(p=>p.family==='miss'&&p.models.includes(model)&&(!p.minimumFirmware||firmwareEligible===true));
 }
+
+export function cameraCareSupported(model:string){
+ return profiles.media.some(p=>p.family==='miss'&&p.models.includes(model)&&(p.care||p.minimumFirmware==null));
+}

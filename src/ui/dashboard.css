@@ -1,0 +1,261 @@
+/* 首页数据看板：只用已有读数，界面颜色沿用主题变量。 */
+.dashboard { display:flex; flex-direction:column; gap:10px; padding:0 2px 4px; }
+.dashboard-head { display:flex; align-items:baseline; gap:8px; position:relative; }
+.dashboard-title { margin:0 auto 0 0; font-size:15px; font-weight:600; color:var(--text,#171717); }
+/* 「卡片」开关：勾掉哪张，看板上就不显示哪张。 */
+.dashboard-cards {
+  flex:none; padding:4px 10px; border-radius:999px; cursor:pointer;
+  font-size:12px; line-height:18px; color:var(--text-secondary,#8c959c);
+  background:transparent; border:1px solid var(--border,#e8e8e8);
+}
+.dashboard-cards:hover,.dashboard-cards.is-open { color:var(--text,#171717); border-color:var(--accent,#7aa7ff); }
+.dashboard-cards:focus-visible { outline:2px solid var(--accent,#7aa7ff); outline-offset:1px; }
+.dashboard-cards-menu {
+  position:absolute; right:0; top:calc(100% + 6px); z-index:30; min-width:132px;
+  padding:5px; border-radius:10px; background:var(--home-card,#fff);
+  border:1px solid var(--border,#e8e8e8); box-shadow:0 8px 22px #0002;
+}
+.dashboard-cards-item {
+  display:flex; align-items:center; gap:8px; width:100%; padding:6px 8px;
+  border:0; border-radius:6px; background:transparent; cursor:pointer; text-align:left;
+  font-size:12.5px; line-height:18px; color:var(--text,#171717);
+}
+.dashboard-cards-item:hover,.dashboard-cards-item:focus-visible { background:var(--surface-hover,#0000000d); outline:none; }
+.dashboard-cards-item[aria-checked=false] { color:var(--text-secondary,#8c959c); }
+.dashboard-cards-tick { width:12px; flex:none; text-align:center; color:var(--accent,#7aa7ff); }
+.dashboard-cards-empty { margin:0; padding:10px 2px; font-size:12.5px; color:var(--text-secondary,#8c959c); }
+.dashboard-cards-empty[hidden] { display:none; }
+.dashboard-refresh {
+  flex:none; padding:4px 10px; border-radius:999px; cursor:pointer;
+  font-size:12px; line-height:18px; color:var(--text-secondary,#8c959c);
+  background:transparent; border:1px solid var(--border,#e8e8e8);
+}
+.dashboard-refresh:hover { color:var(--text,#171717); border-color:var(--accent,#7aa7ff); }
+.dashboard-refresh:focus-visible { outline:2px solid var(--accent,#7aa7ff); outline-offset:1px; }
+.dashboard-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; }
+.dashboard-chip {
+  display:flex; align-items:baseline; gap:6px; flex-wrap:wrap;
+  padding:10px 12px; border-radius:var(--radius-card,14px);
+  background:var(--home-card,#fffffff0); border:1px solid var(--border,#e8e8e8);
+}
+.dashboard-chip-label { font-size:12px; color:var(--text-secondary,#8c959c); }
+.dashboard-chip strong { font-size:18px; line-height:22px; color:var(--text,#171717); font-variant-numeric:tabular-nums; }
+.dashboard-chip-extra { font-size:12px; color:var(--text-secondary,#8c959c); }
+button.dashboard-chip { cursor:pointer; font:inherit; text-align:left; color:inherit; }
+button.dashboard-chip:hover { border-color:var(--accent,#7aa7ff); }
+button.dashboard-chip:focus-visible { outline:2px solid var(--accent,#7aa7ff); outline-offset:1px; }
+/* 概览数字的悬停提示：深色气泡 + 小尖角，比系统 title 的方框贴近卡片观感。 */
+.dashboard-chip-tip {
+  position:fixed; z-index:70; max-width:260px;
+  padding:6px 10px; border-radius:9px; white-space:nowrap; pointer-events:none;
+  font-size:12px; line-height:18px; font-weight:500;
+  background:var(--tooltip-surface,#22272a); color:var(--tooltip-text,#f5f7f9);
+  border:1px solid rgb(255 255 255 / 10%);
+  box-shadow:0 6px 18px rgb(0 0 0 / 26%);
+  animation:dashboard-tip-in .12s ease-out both;
+}
+.dashboard-chip-tip::after {
+  content:''; position:absolute; left:var(--tip-arrow-x,50%); width:9px; height:9px;
+  background:inherit; border-radius:2px; transform:translateX(-50%) rotate(45deg);
+}
+.dashboard-chip-tip[data-side="up"]::after { bottom:-5px; }
+.dashboard-chip-tip[data-side="down"]::after { top:-5px; }
+@keyframes dashboard-tip-in {
+  from { opacity:0; transform:translateY(2px) scale(.97); }
+  to { opacity:1; transform:none; }
+}
+@media (prefers-reduced-motion:reduce) { .dashboard-chip-tip { animation:none; } }
+/* 点开统计数字后的设备清单 */
+.dashboard-sheet {
+  position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center;
+  padding:24px; background:rgb(0 0 0 / 42%);
+}
+.dashboard-sheet-panel {
+  /* 固定高度：各分类清单条数不同，面板高度若随内容变化，垂直居中后顶边（打开起点）每次都不一样。 */
+  display:flex; flex-direction:column; width:min(420px,100%); height:min(70vh,560px);
+  border-radius:16px; background:var(--surface,#fff); border:1px solid var(--border,#e8e8e8);
+  box-shadow:0 18px 48px rgb(0 0 0 / 22%); overflow:hidden;
+}
+.dashboard-sheet-head { display:flex; align-items:center; gap:8px; padding:14px 16px; border-bottom:1px solid var(--border,#e8e8e8); }
+.dashboard-sheet-title { margin:0; font-size:15px; font-weight:600; color:var(--text,#171717); }
+.dashboard-sheet-count { font-size:12px; color:var(--text-secondary,#8c959c); }
+.dashboard-sheet-close {
+  margin-left:auto; padding:4px 10px; border-radius:999px; cursor:pointer;
+  font-size:12px; color:var(--text-secondary,#8c959c);
+  background:transparent; border:1px solid var(--border,#e8e8e8);
+}
+.dashboard-sheet-close:hover { color:var(--text,#171717); border-color:var(--accent,#7aa7ff); }
+/* 在线 / 离线勾选：默认全选，勾掉哪一类就隐藏哪一类。 */
+.dashboard-sheet-filter { display:flex; gap:6px; padding:8px 12px 0; }
+.dashboard-sheet-filter-item {
+  display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border-radius:999px;
+  border:1px solid var(--border,#e8e8e8); background:transparent; cursor:pointer;
+  font-size:12px; line-height:18px; color:var(--text-secondary,#8c959c);
+}
+.dashboard-sheet-filter-item:hover { border-color:var(--accent,#7aa7ff); color:var(--text,#171717); }
+.dashboard-sheet-filter-item:focus-visible { outline:2px solid var(--accent,#7aa7ff); outline-offset:1px; }
+.dashboard-sheet-filter-item[aria-checked="true"] { color:var(--text,#171717); border-color:var(--accent,#7aa7ff); }
+.dashboard-sheet-filter-tick { width:11px; flex:none; text-align:center; color:var(--accent,#7aa7ff); }
+.dashboard-sheet-filter-label { font-variant-numeric:tabular-nums; }
+.dashboard-sheet-list { display:flex; flex-direction:column; flex:1; min-height:0; overflow-y:auto; padding:6px 4px 10px; }
+.dashboard-sheet-row { display:flex; align-items:center; gap:10px; padding:9px 12px; border-radius:10px; }
+.dashboard-sheet-row:hover { background:var(--surface-hover,#f5f7f9); }
+.dashboard-sheet-row-link { width:100%; border:0; background:transparent; font:inherit; text-align:left; cursor:pointer; }
+.dashboard-sheet-row-link:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:-2px; }
+.dashboard-sheet-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--text-tertiary,#a8b0b6); }
+.dashboard-sheet-row[data-rank="working"] .dashboard-sheet-dot { background:var(--status-success,#20845d); }
+.dashboard-sheet-row[data-rank="idle"] .dashboard-sheet-dot { background:var(--accent,#1f7ae0); }
+.dashboard-sheet-row[data-rank="offline"] .dashboard-sheet-dot { background:var(--text-tertiary,#a8b0b6); }
+.dashboard-sheet-row[data-online="false"] .dashboard-sheet-name { color:var(--text-secondary,#8c959c); }
+.dashboard-sheet-main { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.dashboard-sheet-name { display:flex; align-items:center; gap:6px; min-width:0; font-size:13px; color:var(--text,#171717); }
+.dashboard-sheet-name-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dashboard-sheet-tag { flex:none; display:inline-flex; align-items:center; height:15px; padding:0 5px; border-radius:999px; background:var(--surface-tint,#dbe7f0); color:var(--text-secondary,#3d627a); box-shadow:inset 0 0 0 1px #c2d7e6; font-size:9px; font-weight:600; line-height:1; letter-spacing:.02em; }
+:root[data-theme="dark"] .dashboard-sheet-tag { background:#2c4657; color:#a8cadd; box-shadow:inset 0 0 0 1px #3f6a80; }
+.dashboard-sheet-meta { font-size:11px; color:var(--text-secondary,#8c959c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dashboard-sheet-state { margin-left:auto; font-size:11px; color:var(--text-secondary,#8c959c); white-space:nowrap; }
+/* 离线设备行：铃铛在「离线」前面，自动外边距挪到铃铛上，状态文字贴最右。 */
+.dashboard-sheet-row.is-offline-alert .dashboard-sheet-alert { margin-left:auto; }
+.dashboard-sheet-row.is-offline-alert .dashboard-sheet-state { margin-left:0; }
+.dashboard-sheet-main-link { flex:1; min-width:0; padding:0; border:0; border-radius:6px; background:transparent; font:inherit; text-align:left; cursor:pointer; }
+.dashboard-sheet-main-link:hover .dashboard-sheet-name-text { text-decoration:underline; }
+.dashboard-sheet-main-link:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:2px; }
+.dashboard-sheet-switch { position:relative; flex:none; width:40px; height:22px; margin-left:auto; padding:0; border:0; border-radius:11px; background:var(--border,#d7dbe0); cursor:pointer; transition:background .15s; }
+.dashboard-sheet-switch::after { content:""; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.25); transition:transform .15s; }
+.dashboard-sheet-switch.checked { background:var(--accent,#1f7ae0); }
+.dashboard-sheet-switch.checked::after { transform:translateX(18px); }
+.dashboard-sheet-switch:disabled { opacity:.5; cursor:default; }
+.dashboard-sheet-alert { flex:none; display:flex; align-items:center; justify-content:center; width:26px; height:26px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--text-tertiary,#a8b0b6); cursor:pointer; }
+.dashboard-sheet-alert .icon { width:16px; height:16px; }
+.dashboard-sheet-alert[aria-checked="true"] { color:var(--accent,#1f7ae0); background:rgba(31,122,224,.12); }
+.dashboard-sheet-alert:hover { background:var(--surface-hover,#f5f7f9); }
+.dashboard-sheet-alert:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:2px; }
+/* 气泡时长切换条：摄像头清单头部，两档分段按钮。 */
+.dashboard-sheet-duration { display:flex; align-items:center; gap:10px; padding:8px 16px; border-bottom:1px solid var(--border,#e8e8e8); }
+.dashboard-sheet-duration-label { font-size:12px; color:var(--text-secondary,#8c959c); }
+.dashboard-sheet-duration-group { display:inline-flex; padding:2px; border-radius:999px; background:var(--surface-tint,#eef2f6); box-shadow:inset 0 0 0 1px var(--border,#e2e7ec); }
+.dashboard-sheet-duration-option { padding:3px 12px; border:0; border-radius:999px; background:transparent; cursor:pointer; font-size:12px; line-height:18px; color:var(--text-secondary,#8c959c); transition:background .15s,color .15s; }
+.dashboard-sheet-duration-option:hover { color:var(--text,#171717); }
+.dashboard-sheet-duration-option:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:1px; }
+.dashboard-sheet-duration-option.checked { background:var(--surface-card,#fff); color:var(--text,#171717); box-shadow:0 1px 2px rgba(0,0,0,.14); font-weight:600; }
+:root[data-theme="dark"] .dashboard-sheet-duration { border-color:var(--border,#363c40); }
+:root[data-theme="dark"] .dashboard-sheet-duration-group { background:#2a3034; box-shadow:inset 0 0 0 1px #363c40; }
+:root[data-theme="dark"] .dashboard-sheet-duration-option.checked { background:#3a4247; color:var(--text,#e8eaec); }
+.dashboard-sheet-empty { margin:0; padding:18px 16px; font-size:12px; color:var(--text-secondary,#8c959c); }
+:root[data-theme="dark"] .dashboard-sheet-panel { background:var(--surface-card,#202427); border-color:var(--border,#363c40); }
+:root[data-theme="dark"] .dashboard-sheet-row:hover { background:var(--surface-hover,#2a3034); }
+:root[data-theme="dark"] .dashboard-energy-row-link:hover { background:var(--surface-hover,#2a3034); }
+:root[data-theme="dark"] .dashboard-energy-toggle:hover { background:var(--surface-hover,#2a3034); color:var(--text,#e8eaec); }
+:root[data-theme="dark"] .dashboard-sheet-name { color:var(--text,#e8eaec); }
+:root[data-theme="dark"] .dashboard-sheet-alert[aria-checked="true"] { color:var(--accent,#7aa7ff); background:rgba(122,167,255,.16); }
+:root[data-theme="dark"] .dashboard-sheet-alert:hover { background:var(--surface-hover,#2a3034); }
+.dashboard-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(124px,1fr)); gap:6px; }
+.dashboard-card {
+  display:flex; flex-direction:column; gap:4px; min-height:82px;
+  padding:9px 11px; border-radius:var(--radius-card,12px);
+  background:var(--home-card,#fffffff0); border:1px solid var(--border,#e8e8e8);
+}
+.dashboard-card-head { display:flex; align-items:center; justify-content:space-between; }
+.dashboard-card-label { font-size:12px; color:var(--text-secondary,#8c959c); }
+.dashboard-card-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.dashboard-card-when { font-size:11px; color:var(--text-tertiary,#a8b0b6); font-variant-numeric:tabular-nums; }
+.dashboard-card-source { min-width:0; max-width:60%; font-size:11px; color:var(--text-tertiary,#a8b0b6); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 「示例」徽标：账号下没有设备为这张卡提供数据时，示例曲线旁边的小标签，提示不是真实读数。 */
+.dashboard-card-demo { flex:none; padding:0 6px; border-radius:999px; font-size:10px; line-height:16px; font-weight:600; letter-spacing:.02em; color:var(--text-secondary,#8c959c); background:var(--surface-tint,#eef2f6); box-shadow:inset 0 0 0 1px var(--border,#e2e7ec); }
+:root[data-theme="dark"] .dashboard-card-demo { color:#a8cadd; background:#2c4657; box-shadow:inset 0 0 0 1px #3f6a80; }
+.dashboard-card[data-stale="true"] .dashboard-card-value strong { color:var(--text-secondary,#8c959c); }
+.dashboard-card-value { margin:0; display:flex; align-items:baseline; gap:4px; }
+.dashboard-card-value strong { font-size:19px; line-height:22px; color:var(--text,#171717); font-variant-numeric:tabular-nums; }
+.dashboard-card-unit { font-size:12px; color:var(--text-secondary,#8c959c); }
+.dashboard-spark { position:relative; height:40px; margin-top:auto; }
+.dashboard-spark-curve { display:block; width:100%; height:100%; overflow:visible; }
+/* 线宽用 non-scaling-stroke：SVG 被横向拉伸铺满卡片，否则线会一边粗一边细。 */
+.dashboard-spark-line {
+ display:block; fill:none; stroke:currentColor; stroke-width:2.2;
+ stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke;
+}
+/* 起点白点：只是标记曲线从哪开始，不加光晕。 */
+.dashboard-spark-point {
+ position:absolute; width:6px; height:6px; margin:-3px 0 0 -3px; border-radius:50%;
+ background:#fff; pointer-events:none;
+}
+/* 每个类别一条独立的色带，扫一眼就知道这张卡说的是什么。 */
+.dashboard-card[data-metric="temperature"] .dashboard-spark { color:var(--chart-temperature,#e08a45); }
+.dashboard-card[data-metric="humidity"] .dashboard-spark { color:var(--chart-humidity,#4a9bdb); }
+.dashboard-card[data-metric="water"] .dashboard-spark { color:var(--chart-water,#2fa8b5); }
+.dashboard-card[data-metric="energy"] .dashboard-spark { color:var(--chart-energy,#8c7ae0); }
+.dashboard-spark-tip {
+ position:absolute; left:50%; top:-19px; transform:translateX(-50%);
+ padding:2px 6px; border-radius:5px; white-space:nowrap; pointer-events:none; z-index:3;
+ font-size:10px; line-height:1.5; font-variant-numeric:tabular-nums;
+ background:var(--tooltip-surface,#1f2427); color:var(--tooltip-text,#f5f7f9);
+ box-shadow:0 2px 8px rgb(0 0 0 / 22%);
+}
+.dashboard-spark[data-empty="true"] { display:flex; align-items:center; }
+.dashboard-spark-hint { font-size:11px; color:var(--text-secondary,#8c959c); }
+/* 用电统计和用水统计都比普通指标卡宽一格，放得下逐台分项。 */
+.dashboard-energy,
+.dashboard-card[data-metric="water"] { grid-column:span 2; }
+.dashboard-energy-sub { margin:0; font-size:12px; color:var(--text-secondary,#8c959c); font-variant-numeric:tabular-nums; }
+.dashboard-energy-list { display:flex; flex-direction:column; gap:2px; max-height:64px; overflow-y:auto; }
+.dashboard-energy-list[hidden] { display:none; }
+.dashboard-energy-toggle {
+  border:0; background:transparent; padding:2px 6px; margin:-2px -6px -2px 0;
+  font:inherit; font-size:11px; color:var(--text-secondary,#8c959c);
+  border-radius:6px; cursor:pointer;
+}
+.dashboard-energy-toggle::after { content:' ▾'; font-size:9px; }
+.dashboard-energy-toggle[aria-expanded="true"]::after { content:' ▴'; }
+.dashboard-energy-toggle:hover { background:var(--surface-hover,#f5f7f9); color:var(--text,#171717); }
+.dashboard-energy-toggle:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:-2px; }
+.dashboard-energy-row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-size:12px; }
+/* 这里不能用 `font:inherit`：简写会把上面 .dashboard-energy-row 的 12px 字号一起覆盖成父级大小，
+   折叠出来的设备行就会比「本月 xxx kWh」大一圈。只继承字体族与字重，字号保持 12px。 */
+.dashboard-energy-row-link { width:100%; border:0; background:transparent; font-family:inherit; font-weight:inherit; text-align:left; cursor:pointer; padding:2px 4px; margin:0 -4px; border-radius:6px; }
+.dashboard-energy-row-link:hover { background:var(--surface-hover,#f5f7f9); }
+.dashboard-energy-row-link:focus-visible { outline:2px solid var(--accent,#1f7ae0); outline-offset:-2px; }
+.dashboard-energy-name { color:var(--text-secondary,#8c959c); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dashboard-energy-value { color:var(--text,#171717); font-variant-numeric:tabular-nums; white-space:nowrap; }
+:root[data-theme="dark"] .dashboard-energy-value { color:var(--text,#e8eaec); }
+@media (max-width:840px){
+ .dashboard-grid { grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); }
+ .dashboard-energy,
+ .dashboard-card[data-metric="water"] { grid-column:span 2; }
+}
+:root[data-theme="dark"] .dashboard-card,
+:root[data-theme="dark"] .dashboard-chip { background:var(--surface-card,#202427); border-color:var(--border,#363c40); }
+@media (max-width:840px){ .dashboard-grid { grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); } }
+
+/* 温湿度卡片右上角的来源选择：点一下直接在该卡片上切换，不再进设置页。 */
+.dashboard-card-label { flex:none; }
+button.dashboard-card-source-button {
+  display:inline-flex; align-items:center; gap:2px; max-width:84px; min-width:0;
+  padding:2px 5px; margin:-2px -4px -2px 0; border:0; border-radius:6px;
+  background:transparent; font:inherit; font-size:11px; line-height:16px;
+  color:var(--text-tertiary,#a8b0b6); cursor:pointer;
+}
+.dashboard-card-source-button .dashboard-card-source-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dashboard-card-source-button::after { content:'▾'; flex:none; font-size:9px; opacity:.85; }
+.dashboard-card-source-button:hover,.dashboard-card-source-button[aria-expanded="true"] { background:var(--surface-hover,#0000000d); color:var(--text-secondary,#8c959c); }
+.dashboard-card-source-button:focus-visible { outline:2px solid var(--accent,#7aa7ff); outline-offset:1px; }
+:root[data-theme="dark"] .dashboard-card-source-button:hover,
+:root[data-theme="dark"] .dashboard-card-source-button[aria-expanded="true"] { background:var(--surface-hover,#2a3034); color:var(--text,#e8eaec); }
+.dashboard-climate-menu {
+  position:fixed; z-index:80; min-width:172px; max-width:240px; max-height:min(320px,60vh);
+  overflow-y:auto; padding:5px; border-radius:10px; background:var(--home-card,#fff);
+  border:1px solid var(--border,#e8e8e8); box-shadow:0 8px 22px #0002;
+}
+.dashboard-climate-item {
+  display:flex; align-items:center; gap:6px; width:100%; padding:6px 8px;
+  border:0; border-radius:6px; background:transparent; cursor:pointer; text-align:left;
+  font-size:12.5px; line-height:18px; color:var(--text,#171717);
+}
+.dashboard-climate-item:hover,.dashboard-climate-item:focus-visible { background:var(--surface-hover,#0000000d); outline:none; }
+.dashboard-climate-item.is-current { color:var(--accent,#1f7ae0); font-weight:600; }
+.dashboard-climate-tick { width:12px; flex:none; text-align:center; color:var(--accent,#7aa7ff); }
+.dashboard-climate-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dashboard-climate-note { flex:none; margin-left:auto; font-size:10px; color:var(--text-tertiary,#a8b0b6); }
+:root[data-theme="dark"] .dashboard-climate-menu { background:var(--surface-card,#202427); border-color:var(--border,#363c40); }
+:root[data-theme="dark"] .dashboard-climate-item { color:var(--text,#e8eaec); }
+:root[data-theme="dark"] .dashboard-climate-item:hover,
+:root[data-theme="dark"] .dashboard-climate-item:focus-visible { background:var(--surface-hover,#2a3034); }
