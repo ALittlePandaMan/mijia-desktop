@@ -25,12 +25,18 @@ rm -rf "$dest"
 mkdir -p "$dest"
 
 verify_sha256() {
- local expected="$1" file="$2"
- if command -v sha256sum >/dev/null 2>&1; then
-  printf '%s  %s\n' "$expected" "$file" | sha256sum -c
- else
-  printf '%s  %s\n' "$expected" "$file" | shasum -a 256 -c
- fi
+ node --input-type=module - "$1" "$2" <<'NODE'
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+
+const [, , expected, file] = process.argv;
+const digest = createHash('sha256');
+for await (const chunk of createReadStream(file)) digest.update(chunk);
+if (digest.digest('hex') !== expected) {
+  console.error('FFmpeg source SHA-256 mismatch');
+  process.exit(1);
+}
+NODE
 }
 
 archive="$work/ffmpeg-source.tar.xz"
