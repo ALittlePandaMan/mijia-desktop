@@ -16,10 +16,15 @@ export type ShortcutState = {
 
 const mounted=new WeakMap<HTMLButtonElement,{update:(state:ShortcutState)=>void;kind?:string}>();
 
+function syncAttribute(node:HTMLElement,name:string,value:string|null):void {
+  if(node.getAttribute(name)===value)return;
+  if(value===null)node.removeAttribute(name);
+  else node.setAttribute(name,value);
+}
+
 function paintStatus(status:HTMLElement,state:ShortcutState):void {
   status.classList.toggle('is-online',state.placeholder==='status'&&state.online);
-  if(state.placeholder==='status')status.setAttribute('aria-hidden','true');
-  else status.removeAttribute('aria-hidden');
+  syncAttribute(status,'aria-hidden',state.placeholder==='status'?'true':null);
 }
 
 export function createShortcut(state:ShortcutState):HTMLElement {
@@ -40,15 +45,15 @@ export function createShortcut(state:ShortcutState):HTMLElement {
     }
     control.classList.toggle('is-online',next.online);
     control.classList.toggle('is-on',!!next.on);
-    control.disabled=!next.enabled;
-    control.dataset.shortcutKind=next.kind??'';
-    control.dataset.shortcutState=next.selected==null?'unknown':next.selected?'on':'off';
-    control.setAttribute('aria-label',next.label??'');
-    control.setAttribute('aria-busy','false');
-    if(next.kind==='power')control.setAttribute('aria-pressed',next.selected==null?'mixed':String(next.selected));
-    else control.removeAttribute('aria-pressed');
-    if(next.description)control.setAttribute('aria-description',next.description);
-    else control.removeAttribute('aria-description');
+    const disabled=!next.enabled;
+    if(control.disabled!==disabled)control.disabled=disabled;
+    const kind=next.kind??'',selected=next.selected==null?'unknown':next.selected?'on':'off';
+    if(control.dataset.shortcutKind!==kind)control.dataset.shortcutKind=kind;
+    if(control.dataset.shortcutState!==selected)control.dataset.shortcutState=selected;
+    syncAttribute(control,'aria-label',next.label??'');
+    syncAttribute(control,'aria-busy','false');
+    syncAttribute(control,'aria-pressed',kind==='power'?(next.selected==null?'mixed':String(next.selected)):null);
+    syncAttribute(control,'aria-description',next.description||null);
   };
   mounted.set(control,{update,kind:state.kind});
   update(state);

@@ -267,7 +267,7 @@ class LiveCard {
   this.hoveredControl=next;
  }
  private activate=(intent:HomeCardIntent)=>{closeMenu();const view=this.view,raw=view?.card;if(this.interactive&&view?.device&&!view.error&&raw?.enabled){if(raw.group){this.switchGroup.write(intent==='on');return;}this.operations.write(view.device.did,intent,cardReportedIntent(raw));}};
- private caption(view:WidgetView){if(view.error)return '设备暂不可用';const device=view.device!;const intents:DisplayIntent[]=[...this.switchGroup.displayIntents,...this.templateControls.confirmedCaption(view.status?.revision),...this.templateControls.displayIntents];const op=this.operations.get(device.did),binding=view.card?.binding;if(op?.pending&&binding&&['on','off'].includes(String(op.target)))intents.push({fieldId:`${binding.siid}:${binding.piid}`,value:op.target==='on',order:op.displayOrder??0});return cardCaption(device,device.roomName,view.status?[view.status]:[],projectCardStatus(view.status??undefined,intents));}
+ private caption(view:WidgetView){if(view.error)return '设备暂不可用';const device=view.device!;const intents:DisplayIntent[]=[...this.switchGroup.displayIntents,...this.templateControls.confirmedCaption(view.status?.revision),...this.templateControls.displayIntents];const op=this.operations.get(device.did),binding=view.card?.binding;if(op?.pending&&binding&&['on','off'].includes(String(op.target)))intents.push({fieldId:`${binding.siid}:${binding.piid}`,value:op.target==='on',order:op.displayOrder??0});return cardCaption(device,device.roomName,view.status,projectCardStatus(view.status??undefined,intents));}
  private syncCamera():void{
   const card=this.card,view=this.view,device=view?.device;
   if(!card||!view||!device||cardSize(view.geometry.size)!=='large'||!monitorEligible(device)){

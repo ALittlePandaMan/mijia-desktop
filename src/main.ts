@@ -38,8 +38,8 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
-import {dateKey} from './history';
-import {nextClockHourExpiry,shiftUsageAnchor,type SceneUsageDetailReport,type UsageDetailPeriod,type UsageKind} from './scene-usage';
+import type {UsageKind} from './scene-usage';
+import {UsageDetailState} from './scene-usage-detail-state';
 import {SceneUsageDetailView,type SceneUsageDetailProps} from './ui/scene-usage-detail';
 import {deviceSurfaces} from './ui/device-surfaces';
 import {destroyComponents,retainComponents} from './ui-kit/component-tree';
@@ -75,7 +75,7 @@ import { PropertyOperations,type PropertyReply } from './property-operations';
 import {cardActive,cardCaption,cardDisplay,cardReportedIntent} from './home-cards';
 import {RouterState,routerPageEligible,routerRefreshInterval} from './router';
 import {updateHomeShortcut} from './ui/home-shortcut';
-import type {HomeCardEntry,HomeCardIntent,HomeCardReport} from './types';
+import type {HomeCardEntry,HomeCardIntent,HomeCardReport,HomeCardStatus} from './types';
 import { icon, officialIcon } from './icons';
 import { orderedRooms, projectDeviceOrder, visibleHomeDevices } from './home-order';
 import { cardSizeForRoom, localDevices, mergeRoomCardOrder, mergeVisibleOrder, moveDeviceIds, PreferenceOperations, type PreferenceChange } from './local-preferences';
@@ -408,7 +408,7 @@ export class App {
       session?.setAccess(device.online&&!device.sharedReadOnly,device.online);
       session?.setExternalIntents(this.cardPropertyIntents(device.did));
       updateCardControls(card,session?.presentation,(id,value)=>session?.write(id,value),!this.arrangement&&!this.drag.active,
-        this.homeCards?.statuses?.find(status=>status.did===device.did));
+        this.cardStatus(device.did));
       if(requested)settleCardTemplate(card);
       updateDeviceCaption(card,this.deviceCardCaption(device));
     }
@@ -432,14 +432,14 @@ export class App {
     this.switchGroupSession(result.card)?.receive(result);
   }
   private applyGroupCaption(card:HomeCardEntry):void{
-    const previous=this.homeCards?.statuses?.find(status=>status.did===card.did),status=confirmGroupCaption(previous,card);
+    const previous=this.cardStatus(card.did),status=confirmGroupCaption(previous,card);
     if(status===previous||!status||!this.homeCards)return;
     this.homeCards={...this.homeCards,cards:[...this.homeCards.cards.filter(entry=>entry.did!==card.did),card],statuses:[...(this.homeCards.statuses??[]).filter(entry=>entry.did!==card.did),status]};
   }
   private acceptUiSubmission(event:UiSubmission):void{
     if(!this.snapshot||this.snapshot.homeId!==event.homeId||this.session?.userId!==event.userId||this.session.region!==event.region)return;
     for(const did of event.dids){const device=this.snapshot.devices.find(d=>d.did===did);if(!device)continue;this.templateCards?.sessions.get(did)?.reflect(event.controlIds,event.value,event.sequence,event);
-      const raw=this.homeCards?.cards.find(c=>c.did===did);if(raw?.group)this.switchGroupSession(raw)?.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);
+      const raw=this.cardIndex.find(this.homeCards?.cards,did);if(raw?.group)this.switchGroupSession(raw)?.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);
       const property=this.confirmedPanels.get(did)?.services.flatMap(s=>s.properties).find(p=>p.siid===event.siid&&p.piid===event.piid);
       if(property||raw&&!raw.group&&raw.binding.siid===event.siid&&raw.binding.piid===event.piid){const key=this.operationKey(did,event.siid,event.piid);this.propertyContexts.set(key,{context:{homeId:event.homeId,generation:this.snapshot.generation,did},homeEpoch:this.homeEpoch});this.propertyOps.reflect(key,property?event.value:event.value===true||event.value===1,property?.value??raw?.selected??null,event.sequence,property?this.propertyDependencies(did,property):[],event);}
     }
@@ -457,13 +457,13 @@ export class App {
   }
   private acceptForeignCardIntent(did:string,intent:HomeCardIntent,origin?:string|null):void{
     if(externalIntentSupersedes('main',origin,intent,this.homeCardOps.get(did)?.target))this.homeCardOps.cancel(did,false);
-    const card=this.homeCards?.cards.find(c=>c.did===did);if(!card)return;
+    const card=this.cardIndex.find(this.homeCards?.cards,did);if(!card)return;
     const key=this.operationKey(did,card.binding.siid,card.binding.piid);
     if(externalIntentSupersedes('main',origin,intent,this.propertyOps.get(key)?.target))this.propertyOps.cancel(key,false);
   }
-  private acceptDesktopCard(did:string,card:HomeCardEntry|null|undefined,status:import('./types').HomeCardStatus|null|undefined):void{
+  private acceptDesktopCard(did:string,card:HomeCardEntry|null|undefined,status:HomeCardStatus|null|undefined):void{
     if(!this.homeCards)return;
-    const previous=this.homeCards.statuses?.find(s=>s.did===did);
+    const previous=this.cardStatus(did);
     if(status?.revision!=null&&previous?.revision!=null&&status.revision<previous.revision)return;
     if(card)this.homeCards={...this.homeCards,cards:[...this.homeCards.cards.filter(c=>c.did!==did),card]};
     if(status)this.homeCards={...this.homeCards,statuses:[...(this.homeCards.statuses??[]).filter(s=>s.did!==did),retainConfirmedStatus(previous,status)]};
@@ -720,25 +720,32 @@ export class App {
   private get dispenserReminders(): DispenserReminders {
     return this._dispenserReminders ??= new DispenserReminders({ read: this.transport.dispenserReminders, save: this.transport.changeDispenserReminder }, () => { if (this.currentDevice()?.model === dispenserModel) this.render(true); }, error => this.handleSessionError(error));
   }
+  private readonly acceptLivePanel = (context: DeviceContext, panel: DevicePanel) => {
+    if (!sameContext(context, this.context)) return;
+    this.acceptPanel(panel, this.propertyOps.version);
+    this.panelIsCached = false;
+    this.panelHasCachedState = false;
+  };
+
   private _dispenserSelfCheck?: DispenserSelfCheck;
   private get dispenserSelfCheck(): DispenserSelfCheck {
-    return this._dispenserSelfCheck ??= new DispenserSelfCheck({ run: this.transport.dispenserSelfCheck, confirm: this.transport.confirmDispenserSelfCheck, history: this.transport.dispenserSelfCheckRecords }, () => { if (this.dispenserView.page === 'selfcheck' && this._dispenserSelfCheck?.selected?.time === 0) this.dispenserView = { page: 'selfcheck-report' }; this.render(true); }, (context, panel) => { if (sameContext(context, this.context)) { this.acceptPanel(panel, this.propertyOps.version); this.panelIsCached = false; this.panelHasCachedState = false; } }, error => this.handleSessionError(error));
+    return this._dispenserSelfCheck ??= new DispenserSelfCheck({ run: this.transport.dispenserSelfCheck, confirm: this.transport.confirmDispenserSelfCheck, history: this.transport.dispenserSelfCheckRecords }, () => { if (this.dispenserView.page === 'selfcheck' && this._dispenserSelfCheck?.selected?.time === 0) this.dispenserView = { page: 'selfcheck-report' }; this.render(true); }, this.acceptLivePanel, error => this.handleSessionError(error));
   }
   private _dispenserSterilization?: DispenserSterilization;
   private get dispenserSterilization(): DispenserSterilization {
-    return this._dispenserSterilization ??= new DispenserSterilization({ run: this.transport.dispenserSterilization, read: this.transport.readProperties }, () => this.render(true), (context, panel) => { if (sameContext(context, this.context)) { this.acceptPanel(panel, this.propertyOps.version); this.panelIsCached = false; this.panelHasCachedState = false; } }, error => this.handleSessionError(error));
+    return this._dispenserSterilization ??= new DispenserSterilization({ run: this.transport.dispenserSterilization, read: this.transport.readProperties }, () => this.render(true), this.acceptLivePanel, error => this.handleSessionError(error));
   }
   private _dispenserCommands?: DispenserCommands;
   private get dispenserCommands(): DispenserCommands {
-    return this._dispenserCommands ??= new DispenserCommands({ change: this.transport.changeDispenser, read: this.transport.readProperties }, () => this.render(true), (context, panel) => { if (sameContext(context, this.context)) { this.acceptPanel(panel, this.propertyOps.version); this.panelIsCached = false; this.panelHasCachedState = false; } }, error => this.handleSessionError(error));
+    return this._dispenserCommands ??= new DispenserCommands({ change: this.transport.changeDispenser, read: this.transport.readProperties }, () => this.render(true), this.acceptLivePanel, error => this.handleSessionError(error));
   }
   private _fridgeCommands?: FridgeCommands;
   private get fridgeCommands(): FridgeCommands {
-    return this._fridgeCommands ??= new FridgeCommands({ change: this.transport.changeFridge, read: this.transport.readProperties }, () => this.render(true), (context, panel) => { if (sameContext(context, this.context)) { this.acceptPanel(panel, this.propertyOps.version); this.panelIsCached = false; this.panelHasCachedState = false; } }, error => { this.handleSessionError(error); });
+    return this._fridgeCommands ??= new FridgeCommands({ change: this.transport.changeFridge, read: this.transport.readProperties }, () => this.render(true), this.acceptLivePanel, error => { this.handleSessionError(error); });
   }
   private _airerCommands?: AirerCommands;
   private get airerCommands(): AirerCommands {
-    return this._airerCommands ??= new AirerCommands({ lift: this.transport.airerLift, night: this.transport.saveAirerNight, read: this.transport.readProperties }, () => this.render(true), (context, panel) => { if (sameContext(context, this.context)) { this.acceptPanel(panel, this.propertyOps.version); this.panelIsCached = false; this.panelHasCachedState = false; } }, error => { this.handleSessionError(error); });
+    return this._airerCommands ??= new AirerCommands({ lift: this.transport.airerLift, night: this.transport.saveAirerNight, read: this.transport.readProperties }, () => this.render(true), this.acceptLivePanel, error => { this.handleSessionError(error); });
   }
   private _specAirerCommands?: SpecAirerCommands;
   private get specAirerCommands(): SpecAirerCommands {
@@ -880,10 +887,14 @@ export class App {
   private pendingRoomTabRender?:HTMLElement;
   private pluginV3CardId?:string;
   private pluginV3Detail?:PluginV3DetailStageHandle;
-  private usageDetail?:{kind:UsageKind;period:UsageDetailPeriod;anchorDate?:string;loading:boolean;report?:SceneUsageDetailReport;error?:AppError;epoch:number};
   private usageDetailView?:SceneUsageDetailView;
-  private usageDetailCache=new Map<string,{expiresAt:number;report:SceneUsageDetailReport}>();
-  private usageDetailEpoch=0;
+  private readonly usageDetails=new UsageDetailState(
+    ()=>this.snapshot,
+    (...args)=>this.transport.homeSceneUsageDetail(...args),
+    ()=>this.usageDetailView?.update(this.usageDetailProps()),
+    error=>this.handleSessionError(error),
+  );
+  private get usageDetail(){return this.usageDetails.current;}
   private monitorSettingsReturn?:typeof this.settingsView;
   private monitorRunning=false;private monitorAllActive=false;private monitorStartEpoch=0;
   private monitorHome?:{id:string|null;catalog:MonitorCatalog};
@@ -1164,6 +1175,8 @@ export class App {
   private currentHome(): Home | undefined { return this.homes.find(home => home.id === this.selectedHomeId); }
   private readonly deviceIndex=new IdentityIndex<Device>();
   private readonly cardIndex=new IdentityIndex<HomeCardEntry>();
+  private readonly statusIndex=new IdentityIndex<HomeCardStatus>();
+  private cardStatus(did:string){return this.statusIndex.find(this.homeCards?.statuses,did);}
   private currentDevice(): Device | undefined { return this.deviceIndex.find(this.snapshot?.devices,this.context?.did); }
 
   private sessionCheck?:SessionView;
@@ -1932,7 +1945,7 @@ export class App {
       this.scenes.connect(snapshot);
       this.scenes.usage.connect(snapshot);
       if(manual&&!snapshot.cloudPause){
-        this.usageDetailCache.clear();
+        this.usageDetails.invalidate();
         this.scenes.usage.invalidate();
       }
       // Only inventory, task membership and local layout gate the first paint.
@@ -2268,7 +2281,7 @@ export class App {
       const previous=this.snapshot;this.snapshot = snapshot; this.homeBusy = false;
       this.scenes.usage.connect(snapshot);
       if(manual&&!snapshot.cloudPause){
-        this.usageDetailCache.clear();
+        this.usageDetails.invalidate();
         this.scenes.usage.invalidate();
       }
       if(snapshot.cloudPause)this.inventoryFailed(snapshot.cloudPause,false,automatic);
@@ -2715,6 +2728,9 @@ export class App {
     this.monitorWall?.close();this.monitorRunning=false;++this.monitorStartEpoch;this.monitorExitLatch=false;
     this.monitorHome=undefined;this.monitorHomeSwitching=false;
     this.propertyOps.reset();this.propertyContexts.clear();this.deviceSends.clear();this.confirmedPanels.clear();this.confirmedPanelVersions.clear();this.recentPanel.values.clear();for(const motion of this.curtainMotions.values())motion.reset();this.curtainMotions.clear();this.curtainMotion.reset();this.homeCardsPropertyReadVersion=0;this.operationNoticeRevision=0;
+    this.deviceIndex.clear();
+    this.cardIndex.clear();
+    this.statusIndex.clear();
     this.homeCards=undefined;this.homeCardsRequest=undefined;this.homeCardOps.reset();this.homeCardsReadVersion=0;
     this.homeCardsReadAt=0;this.homeInventoryReadAt=0;this.resourceInventoryPending=undefined;
     this.arrangement=undefined;document.body.classList.remove('home-is-arranging');
@@ -3284,19 +3300,14 @@ export class App {
     const key=roomTabOrderKey(this.session,this.selectedHomeId);
     const rooms=this.roomTabOrder.project(orderedRooms(this.currentHome()?.rooms??[],this.snapshot?.order),key);
     return {
-      kind:detail.kind,
-      period:detail.period,
-      anchorDate:detail.anchorDate,
-      loading:detail.loading,
-      report:detail.report,
-      error:detail.error,
+      ...detail,
       devices:this.snapshot?.devices??[],
       rooms,
       onClose:()=>this.closeUsageDetail(),
-      onSelectPeriod:period=>this.selectUsageDetailPeriod(period),
-      onStepPeriod:delta=>this.stepUsageDetailPeriod(delta),
-      onPickAnchor:anchorDate=>this.pickUsageDetailAnchor(anchorDate),
-      onRetry:()=>void this.loadUsageDetail(true),
+      onSelectPeriod:period=>this.usageDetails.select(period),
+      onStepPeriod:delta=>this.usageDetails.step(delta),
+      onPickAnchor:anchorDate=>this.usageDetails.pick(anchorDate),
+      onRetry:()=>this.usageDetails.retry(),
     };
   }
   private ensureUsageDetailStage():HTMLElement {
@@ -3310,11 +3321,9 @@ export class App {
     return this.usageDetailView.stage;
   }
   private disposeUsageDetail(clearCache=false):void {
-    ++this.usageDetailEpoch;
-    this.usageDetail=undefined;
+    this.usageDetails.close(clearCache);
     this.usageDetailView?.dispose();
     this.usageDetailView=undefined;
-    if(clearCache)this.usageDetailCache.clear();
   }
   private openUsageDetail(kind:UsageKind):void {
     if(!this.snapshot||!this.session?.loggedIn||this.arrangement)return;
@@ -3322,10 +3331,8 @@ export class App {
     this.accountMenuOpen=false;
     this.homeMenuOpen=false;
     this.clearPanel();
-    const epoch=++this.usageDetailEpoch;
-    this.usageDetail={kind,period:'week',anchorDate:undefined,loading:true,report:undefined,error:undefined,epoch};
+    this.usageDetails.open(kind);
     this.render();
-    void this.loadUsageDetail(false);
   }
   private closeUsageDetail():void {
     if(!this.usageDetail)return;
@@ -3333,66 +3340,6 @@ export class App {
     this.disposeUsageDetail(false);
     this.render();
     this.root.querySelector<HTMLElement>(`[data-focus-key="scene-usage-${kind}"]`)?.focus({preventScroll:true});
-  }
-  private selectUsageDetailPeriod(period:UsageDetailPeriod):void {
-    if(!this.usageDetail||this.usageDetail.period===period)return;
-    const epoch=++this.usageDetailEpoch;
-    this.usageDetail={...this.usageDetail,period,anchorDate:undefined,loading:true,report:undefined,error:undefined,epoch};
-    this.usageDetailView?.update(this.usageDetailProps());
-    void this.loadUsageDetail(false);
-  }
-  private stepUsageDetailPeriod(delta:-1|1):void {
-    const detail=this.usageDetail;
-    if(!detail||detail.loading)return;
-    const currentAnchor=detail.report?.anchorDate??detail.anchorDate??dateKey(new Date());
-    if(delta<0&&detail.report&&!detail.report.hasPrevious)return;
-    if(delta>0&&detail.report&&!detail.report.hasNext)return;
-    const nextAnchor=shiftUsageAnchor(detail.period,currentAnchor,delta);
-    if(nextAnchor===currentAnchor)return;
-    const epoch=++this.usageDetailEpoch;
-    this.usageDetail={...detail,anchorDate:nextAnchor,loading:true,error:undefined,epoch};
-    this.usageDetailView?.update(this.usageDetailProps());
-    void this.loadUsageDetail(false);
-  }
-  private pickUsageDetailAnchor(anchorDate:string):void {
-    const detail=this.usageDetail;
-    if(!detail||detail.loading)return;
-    const currentAnchor=detail.report?.anchorDate??detail.anchorDate;
-    if(anchorDate===currentAnchor)return;
-    const epoch=++this.usageDetailEpoch;
-    this.usageDetail={...detail,anchorDate,loading:true,error:undefined,epoch};
-    this.usageDetailView?.update(this.usageDetailProps());
-    void this.loadUsageDetail(false);
-  }
-  private async loadUsageDetail(force:boolean):Promise<void> {
-    const detail=this.usageDetail,snapshot=this.snapshot;
-    if(!detail||!snapshot)return;
-    const {kind,period,anchorDate,epoch}=detail;
-    const cacheKey=JSON.stringify([snapshot.homeId,snapshot.generation,kind,period,anchorDate??'current']);
-    const cached=!force?this.usageDetailCache.get(cacheKey):undefined;
-    if(cached&&Date.now()<cached.expiresAt){
-      if(this.usageDetail?.epoch!==epoch)return;
-      this.usageDetail={...detail,loading:false,report:cached.report,error:undefined};
-      this.usageDetailView?.update(this.usageDetailProps());
-      return;
-    }
-    this.usageDetail={...detail,loading:true,error:undefined};
-    this.usageDetailView?.update(this.usageDetailProps());
-    try{
-      const report=await this.transport.homeSceneUsageDetail(snapshot.homeId,snapshot.generation,kind,period,anchorDate);
-      if(this.usageDetail?.epoch!==epoch||this.snapshot?.homeId!==snapshot.homeId||this.snapshot.generation!==snapshot.generation)return;
-      if(report.homeId!==snapshot.homeId||report.generation!==snapshot.generation)return;
-      if(!report.incomplete)this.usageDetailCache.set(cacheKey,{expiresAt:nextClockHourExpiry(),report});
-      this.usageDetail={...this.usageDetail,loading:false,report,anchorDate:report.anchorDate,error:undefined};
-      this.usageDetailView?.update(this.usageDetailProps());
-    }catch(error){
-      if(this.usageDetail?.epoch!==epoch)return;
-      const failure=normalizeError(error);
-      this.handleSessionError(failure);
-      if(this.usageDetail?.epoch!==epoch)return;
-      this.usageDetail={...this.usageDetail,loading:false,error:failure};
-      this.usageDetailView?.update(this.usageDetailProps());
-    }
   }
   private updateHomeScenes():void{
     if(!this.snapshot||this.settingsOpen||this.homeContentLoading)return;
@@ -3514,7 +3461,7 @@ export class App {
       if(card.classList.contains('has-template-readings')){
         const session=this.templateCards?.sessions.get(device.did);
         updateCardControls(card,session?.presentation,(id,value)=>session?.write(id,value),!this.arrangement,
-          this.homeCards?.statuses?.find(status=>status.did===device.did));
+          this.cardStatus(device.did));
       }
       card.classList.toggle('is-active',cardActive(state,device));
       card.dataset.shortcutPending=String(!!operation?.pending);
@@ -3546,11 +3493,11 @@ export class App {
   }
 
   private deviceCardCaption(device:Device) {
-    const status=this.homeCards?.statuses?.find(s=>s.did===device.did),intents:DisplayIntent[]=this.cardPropertyIntents(device.did);
+    const status=this.cardStatus(device.did),intents:DisplayIntent[]=this.cardPropertyIntents(device.did);
     const template=this.templateCards?.sessions.get(device.did);
     intents.push(...this.switchGroups?.get(device.did)?.displayIntents??[],...template?.confirmedCaption(status?.revision)??[],...template?.displayIntents??[]);
     const room=device.roomName||this.currentHome()?.rooms.find(room=>room.id===device.roomId)?.name||'未分配房间';
-    return cardCaption(device,room,this.homeCards?.statuses,projectCardStatus(status,intents));
+    return cardCaption(device,room,status,projectCardStatus(status,intents));
   }
   private cardPropertyIntents(did:string):DisplayIntent[]{const prefix=did+'\n',out:DisplayIntent[]=[];for(const [key,op] of this.propertyOps?.entries()??[]){if(!op.pending||!key.startsWith(prefix))continue;const[,siid,piid]=parseOperationKey(key);if(key.slice(0,key.lastIndexOf('\n',key.lastIndexOf('\n')-1))===did)out.push({fieldId:`${siid}:${piid}`,value:op.target,order:op.displayOrder??0});}return out;}
   private visibleCardSize(did:string,view=this.preferences.view):CardSize{
@@ -3568,7 +3515,7 @@ export class App {
       });
     };
     const session=this.templateSession(device);
-    const card=deviceCardView({size:this.visibleCardSize(device.did),device,shortcut,pending:!!this.homeCardOps.get(device.did)?.pending,artwork:this.deviceArtwork(device),caption:this.deviceCardCaption(device),selected:this.context?.did===device.did,open,activate:intent=>this.activateHomeCard(device,intent),presentation:session?.presentation,status:this.homeCards?.statuses?.find(status=>status.did===device.did),activateControl:(id,value)=>{if(!this.arrangement&&!this.drag.active)session?.write(id,value);}});
+    const card=deviceCardView({size:this.visibleCardSize(device.did),device,shortcut,pending:!!this.homeCardOps.get(device.did)?.pending,artwork:this.deviceArtwork(device),caption:this.deviceCardCaption(device),selected:this.context?.did===device.did,open,activate:intent=>this.activateHomeCard(device,intent),presentation:session?.presentation,status:this.cardStatus(device.did),activateControl:(id,value)=>{if(!this.arrangement&&!this.drag.active)session?.write(id,value);}});
     this.trackCardPresentation(card);
     this.homeCardBindings.set(card,JSON.stringify(device));
     this.bindWorkspaceCard(card,device.did,open);

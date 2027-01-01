@@ -969,6 +969,14 @@ describe('PluginBlockTreeController', () => {
     expect(shortcutBtn.classList.contains('device-shortcut')).toBe(true);
     expect(shortcutBtn.classList.contains('is-on')).toBe(true);
     expect(shortcutBtn.disabled).toBe(false);
+    const writes = vi.spyOn(shortcutBtn, 'setAttribute');
+    const removals = vi.spyOn(shortcutBtn, 'removeAttribute');
+    updatePluginV3Card(card as unknown as HTMLElement, {
+      ...baseSnap, shortcut: { kind: 'power', action: 'toggle' }, revision: 3,
+    }, 'medium');
+    expect(card.querySelector('.device-status')).toBe(shortcutBtn);
+    expect(writes).not.toHaveBeenCalled();
+    expect(removals).not.toHaveBeenCalled();
   });
 
   it('projects the card shortcut immediately and silently restores the reported state on rejection', async () => {
@@ -1006,8 +1014,8 @@ describe('PluginBlockTreeController', () => {
     const send = vi.spyOn(pluginV3, 'blockAction').mockRejectedValue(new Error('rejected'));
     const handle = createPluginV3DetailStage(snap.cardId, store, vi.fn());
     try {
-      await new Promise(resolve => setTimeout(resolve, 0));
       const stage = handle.stage as unknown as MiniNode;
+      await vi.waitFor(() => expect(stage.querySelector('[data-block-id="pwr"] button')).not.toBeNull());
       const power = stage.querySelector('[data-block-id="pwr"] button')!;
       const aux = stage.querySelector('[data-block-id="aux"] button')!;
       power.click();
@@ -1066,8 +1074,10 @@ describe('PluginBlockTreeController', () => {
       blocks.section({ blockId: 'sec-rgb', title: 'RGB 灯光' }),
     ]);
 
+    const abandoned = createPluginV3DetailStage(snap.cardId, store, vi.fn());
+    abandoned.dispose();
     const handle = createPluginV3DetailStage(snap.cardId, store, vi.fn());
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
 
     const stage = handle.stage as unknown as MiniNode;
     const page = stage.querySelector('.device-page')!;

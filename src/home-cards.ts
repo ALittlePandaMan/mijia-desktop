@@ -22,8 +22,8 @@ function routerCaption(room:string, fields:NonNullable<HomeCardStatus['fields']>
   return {room,primary,extra:rates.join('  ')};
 }
 
-export function cardCaption(device:Device,room:string,statuses:HomeCardStatus[]=[],projected?:string):CardCaption {
-  const observed=statuses.find(status=>status.did===device.did);
+export function cardCaption(device:Device,room:string,statusRow?:HomeCardStatus|null,projected?:string):CardCaption {
+  const observed=statusRow?.did===device.did?statusRow:undefined;
   if(device.online && observed?.fields?.some(f=>f.format.routerMetric)) return routerCaption(room,observed.fields);
   if(device.online && device.model==='njcuk.enstor.ap01' && observed?.fields?.length) {
     const power=observed.fields.find(f=>f.id==='4:16' && f.visible && f.live && f.format.unit==='W');

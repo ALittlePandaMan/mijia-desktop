@@ -4,6 +4,14 @@ import {cameraCardProfile,cameraMediaProfile,cloudDoorbellProfile} from './camer
 import {isCloudDoorbell} from './doorbell';
 import {dedicatedPage} from './device-presentation-route';
 describe('shared camera storage profiles',()=>{
+ it('retains catalogue priority and firmware gates across all media profiles',()=>{
+  for(const model of new Set([...profiles.media.flatMap(p=>p.models),'unknown'])){
+   const matches=profiles.media.filter(p=>p.family==='miss'&&p.models.includes(model));
+   for(const eligible of [undefined,false,true]){
+    expect(cameraMediaProfile(model,eligible)).toBe(matches.find(p=>!p.minimumFirmware||eligible===true));
+   }
+  }
+ });
  it.each(profiles.cloudDoorbells.flatMap(p=>p.models))('%s routes to cloud history without an SD adapter',model=>{
   expect(isCloudDoorbell(model)).toBe(true);expect(dedicatedPage(model)).toBe('doorbell-cloud');expect(cameraCardProfile(model)).toBeUndefined();
  });

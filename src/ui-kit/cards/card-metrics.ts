@@ -10,10 +10,15 @@ export function cardMetrics(width:number,height:number,size:CardSize){
   status,shortcutInset,
   dot:clamp(5,Math.min(w*.025,h*.04),7),padX:small?10:pad,padY:small?8:pad};
 }
-const states=new WeakMap<HTMLElement,string>();
+type CellMetrics = {width:number; height:number; size:CardSize; metrics:ReturnType<typeof cardMetrics>};
+const states=new WeakMap<HTMLElement,CellMetrics>();
 /** Typography follows one medium cell, never the animated outer container. */
 export function applyCardMetrics(card:HTMLElement,width:number,height:number,size:CardSize,animate=false,actual?:{width:number;height:number}, fit?: (card:HTMLElement,bounds:CardControlBounds,animate:boolean)=>void){
- const metrics=cardMetrics(width,height,size),key=JSON.stringify(metrics),prior=states.get(card);
+ const prior=states.get(card);
+ const unchanged=prior?.width===width&&prior.height===height&&prior.size===size;
+ const metrics=unchanged?prior.metrics:cardMetrics(width,height,size);
+ // Bounds and fitted controls can change independently of cell typography.
+ if(unchanged&&size!=='large'&&!fit)return;
  const bounds=actual??cardDimensions(width,height,size);
  if(size==='large'){
   const targetWidth=`${bounds.width}px`;
@@ -22,8 +27,8 @@ export function applyCardMetrics(card:HTMLElement,width:number,height:number,siz
  const labelHeight=(metrics.title+metrics.room)*1.2+2;
  fit?.(card,{...bounds,trackHeight:metrics.status,bottomInset:metrics.shortcutInset,
   headerHeight:Math.max(metrics.art,labelHeight),compactHeaderHeight:Math.max(Math.min(metrics.art,32),labelHeight)},animate);
- if(prior===key)return;
- states.set(card,key);
+ if(unchanged)return;
+ states.set(card,{width,height,size,metrics});
  for(const [name,value]of Object.entries(metrics))card.style.setProperty(`--card-${name.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}`,`${value}px`);
 }
 export {cancelCardMotion as cancelCardMetrics} from './card-size-motion';

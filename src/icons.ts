@@ -8,7 +8,7 @@ import {officialIconAssets} from './mijia-icon-assets';
 import roundedCheck from './assets/rounded-check.svg?url';
 import githubMark from './assets/brand/github-mark.svg?url&no-inline';
 import settingsGear from './assets/brand/settings-gear.svg?url&no-inline';
-type IconArtwork = Omit<(typeof officialIconAssets)[string], 'member' | 'size'> & {size?: number[]};
+type IconArtwork = Omit<(typeof officialIconAssets)[string], 'size'> & {size?: number[]};
 let maskSerial=0;
 /** Display original static vendor imagery; never run vendor plugin JavaScript. */
 export function officialIcon(name:string,className=''):SVGSVGElement {

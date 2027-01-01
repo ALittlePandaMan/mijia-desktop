@@ -105,7 +105,7 @@ export class DemoStore {
   const on=kind==='fan'?s.fanOn:kind==='ac'?s.acOn:kind==='light'?s.lightOn:kind==='airer'?s.airerLight:undefined;if(on===undefined)return;return {did:id,kind:'power',selected:on,enabled:true,reason:null,visible:true,highlight:on,binding:{siid:kind==='airer'?3:2,piid:1},action:on?'off':'on',cardType:1};
  }
  toggle(id:DeviceId){const properties=this.panel(id).services.flatMap(s=>s.properties);if(demoDevice(id)!.kind==='curtain'){const s=this.states[id],p=properties.find(p=>p.name===(s.curtainMoving?'motor-control':'target-position'))!;this.write(id,p,s.curtainMoving?0:s.curtainPosition>0?0:100);return;}const p=properties.find(p=>p.name==='on');if(p)this.write(id,p,!p.value);}
- caption(id:DeviceId){const device=demoDevice(id)!,status=demoCardStatus(device,this.panel(id));return cardCaption(device,device.roomName??'未分配房间',status?[status]:[]);}
+ caption(id:DeviceId){const device=demoDevice(id)!,status=demoCardStatus(device,this.panel(id));return cardCaption(device,device.roomName??'未分配房间',status);}
  startWasher(id:DeviceId,draft:WasherDraft){
   if(demoDevice(id)?.kind!=='washer'||!draft||typeof draft.program!=='string'||!draft.values||typeof draft.values!=='object')return;
   const report=washerConfigSample(id),panel=this.panel(id),program=washerPrograms(report,panel).find(program=>program.name===draft.program);if(!program)return;

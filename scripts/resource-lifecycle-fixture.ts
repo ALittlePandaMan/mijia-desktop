@@ -542,10 +542,9 @@ async function run(){
  {const f=fixture(),stage=f.player.stage,video=f.player.video;f.player.backgroundPause();await wait();check('silent live stream stops once and permits suspension',f.calls.stop===1&&!f.player.blocksSuspension);f.player.backgroundPause();check('repeated idle heartbeat does not stop twice',f.calls.stop===1);f.player.backgroundResume();await wait();check('live resumes without replacing video or controls',f.calls.start===1&&f.player.stage===stage&&f.player.video===video);f.player.dispose();}
  {const f=fixture(),clip={start:0,duration:120,event:false,channel:0};Reflect.set(f.player,'clip',clip);Reflect.set(f.player,'clipOffset',25);Reflect.set(f.player,'playbackRate',4);Reflect.set(f.player,'clipPaused',true);Object.defineProperty(f.player.video,'currentTime',{configurable:true,value:11,writable:true});f.player.backgroundPause();await wait();f.player.backgroundResume();await wait();check('SD replay preserves position speed and paused state on the zero-based media clock',f.calls.clip[0]===clip&&f.calls.clip[1]===36&&f.calls.clip[2]===4&&f.calls.clip[3]===true);f.player.dispose();}
  {const f=fixture(),event={id:'mock-event'},timeline=Reflect.get(f.player,'cloudSequence');Reflect.set(f.player,'cloudEvent',event);f.player.video.playbackRate=2;
-  // The synthetic MP4 header never reaches a native decoder. Model a loaded
-  // video track here, leaving the zero-size fallback to the decoder tests.
-  Object.defineProperties(f.player.video,{videoWidth:{value:1280},videoHeight:{value:720}});
-  Object.defineProperty(f.player.video,'src',{writable:true,value:''});f.player.video.load=()=>queueMicrotask(()=>f.player.video.dispatchEvent(new Event('loadedmetadata')));
+  // This synthetic player dispatches metadata without actually decoding the stub MP4.
+  Object.defineProperties(f.player.video,{src:{writable:true,value:''},videoWidth:{value:1280},videoHeight:{value:720}});
+  f.player.video.load=()=>queueMicrotask(()=>f.player.video.dispatchEvent(new Event('loadedmetadata')));
   const data=new TextEncoder().encode('\0\0\0\x18ftypisom\0\0\0\0isom').buffer;
   await timeline.load({parts:[2],read:async()=>data,close:()=>{}},true);
   timeline.pause();f.player.video.dispatchEvent(new Event('pause'));

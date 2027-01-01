@@ -68,14 +68,21 @@ async function homeSelection(checks){
    ]}
   ]});
   const noticeCamera={did:'mock-camera',model:'chuangmi.camera.046c04',name:'模拟摄像机',online:true,roomId:'kitchen',roomName:'厨房',specType:'urn:miot-spec-v2:device:camera:0000A01C:fixture:1'};
-  const light={...outlet,did:'mock-light',model:'fixture.light.mock',name:'模拟灯',specType:'urn:miot-spec-v2:device:light:0000A001:fixture-mock:1',
-   icon:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
-  const pluginCard=deviceId=>({cardId:'@plugin:fixture.input:'+deviceId,pluginId:'fixture.input',deviceId,name:deviceId,
-   category:'peripheral',connection:'connected',subtitle:'USB',active:true,revision:window.pluginRevision});
-  window.pluginRevision=1;
-  window.pluginDevices=['mock-mouse','mock-keyboard'];
-  const device=params.has('pluginApp')?light:params.has('notice-camera')?noticeCamera:params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
-  const detailPanel=()=>device===light?{...light,services:[{...outletPanel().services[0],name:'light'}]}:device===noticeCamera?{...noticeCamera,services:[]}:device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const plugins=params.has('pluginApp');
+  if(plugins)outlet.icon='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const pluginCard=(deviceId,revision)=>({cardId:'@plugin:fixture:'+deviceId,deviceId,pluginId:'fixture',
+   name:deviceId,category:'other',connection:'connected',subtitle:'已连接',active:true,reloadEpoch:1,revision});
+  let pluginRevision=1;
+  const pluginInventory=new Map(plugins?['mouse','keyboard'].map(id=>[id,pluginCard(id,1)]):[]);
+  window.changePluginKeyboard=id=>{
+   ++pluginRevision;
+   const ops=[];
+   if(id){const card=pluginCard(id,pluginRevision);pluginInventory.set(id,card);ops.push({op:'upsert',card});}
+   else{pluginInventory.delete('keyboard');ops.push({op:'remove',cardId:'@plugin:fixture:keyboard'});}
+   emit('plugin-v3-card-delta',{pluginId:'fixture',revision:pluginRevision,ops});
+  };
+  const device=params.has('notice-camera')?noticeCamera:params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===noticeCamera?{...noticeCamera,services:[]}:device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   if(params.has('shared'))homes[1].shared=true;
   const sharedDevices=[
@@ -128,6 +135,10 @@ async function homeSelection(checks){
     case 'plugin:device-notifications|take_activation':{
      const next=window.mockNotification??null;window.mockNotification=null;return next;
     }
+    case 'plugin_v3_cards_sync':return {reset:true,revision:pluginRevision,cards:[...pluginInventory.values()],deltas:[]};
+    case 'plugin_v3_render_detail':
+     if(!plugins||args.cardId!=='@plugin:fixture:mouse')throw Error('Unexpected plugin detail');
+     return [{type:'section',blockId:'mouse-settings',title:'模拟鼠标设置'}];
     case 'camera_features':return {qualities:[{id:'sd',label:'标清'}],listen:false,talk:false,ptz:false,playback:false};
     case 'camera_power':return {awake:window.noticeAwake??true,supported:true,writable:false,reason:null};
     case 'desktop_bootstrap':return {reveal:true,startupMonitorTicket:null};
@@ -146,7 +157,6 @@ async function homeSelection(checks){
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
     }
-    case 'plugin_v3_cards_sync':return {reset:true,revision:pluginRevision,deltas:[],cards:params.has('pluginApp')?pluginDevices.map(pluginCard):[]};
     case 'home_scenes':return {...args,scenes:[]};
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
@@ -517,13 +527,13 @@ async function homeSelection(checks){
  await climateRecoveryChecks(c,open,record);
  await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
- await open('pluginApp&restore&account=mock-plugin','first');
+ await open('pluginApp&outlet&restore&account=mock-plugins','first');
  await until(c,`(() => {
-  const image=document.querySelector('[data-device-id=mock-light] img.device-product-image');
+  const image=document.querySelector('[data-device-id=mock-outlet] img.device-product-image');
   return !!document.querySelector('[data-room-id="@devices"]')&&image?.complete&&image.naturalWidth>0;
  })()`);
  await c.evaluate(`(() => {
-  const home=document.querySelector('.home-screen'),card=document.querySelector('[data-device-id=mock-light]');
+  const home=document.querySelector('.home-screen'),card=document.querySelector('[data-device-id=mock-outlet]');
   const image=card.querySelector('img.device-product-image');
   window.homeRetention={home,card,image,removed:0};
   new MutationObserver(records=>{
@@ -535,10 +545,9 @@ async function homeSelection(checks){
   setFixtureBackground(true);
  })()`);
  await c.evaluate(`(async()=>{
-  pluginDevices.pop();pluginRevision++;
-  emitFixtureEvent('application-settings-changed',null);
+  changePluginKeyboard();emitFixtureEvent('application-settings-changed');emitFixtureEvent('home-cards-invalidated','first');
   advanceFixtureTime(31_000);
-  window.wakeScanStart=mockCommands.filter(command=>command==='plugin_v3_cards_sync').length;
+  window.wakeSyncStart=mockCommands.filter(command=>command==='plugin_v3_cards_sync').length;
   window.pausedPropertyReads=mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length;
  })()`);
  await record('plugin and settings changes while covered keep the original home mounted',`(async()=>{
@@ -547,28 +556,35 @@ async function homeSelection(checks){
     mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length===pausedPropertyReads;
  })()`);
  await c.evaluate('setFixtureBackground(false)');
- await until(c,"mockCommands.filter(command=>command==='plugin_v3_cards_sync').length>wakeScanStart&&mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length>pausedPropertyReads");
- await record('resumed plugin scan on All Home preserves the home, ordinary card and loaded image',`(async()=>{
+ await until(c,"mockCommands.filter(command=>command==='plugin_v3_cards_sync').length>wakeSyncStart&&mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length>pausedPropertyReads");
+ await record('resumed plugin sync on All Home preserves the home, ordinary card and loaded image',`(async()=>{
   ${settle}
   const {home,card,image,removed}=homeRetention;
-  return home===document.querySelector('.home-screen')&&card===document.querySelector('[data-device-id=mock-light]')&&
+  return home===document.querySelector('.home-screen')&&card===document.querySelector('[data-device-id=mock-outlet]')&&
     image===card.querySelector('img.device-product-image')&&removed===0&&!home.querySelector('.peripheral-card');
  })()`);
  await c.evaluate("document.querySelector('[data-room-id=\"@devices\"]').click()");
- await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-mouse\"]')&&!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-keyboard\"]')");
+ await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture:mouse\"]')&&!document.querySelector('[data-layout-id=\"@plugin:fixture:keyboard\"]')");
  await c.evaluate(`(() => {
   window.peripheralHome=document.querySelector('.home-screen');
-  setFixtureBackground(true);pluginDevices.push('mock-keyboard-replugged');pluginRevision++;setFixtureBackground(false);
+  setFixtureBackground(true);changePluginKeyboard('keyboard-replugged');setFixtureBackground(false);
  })()`);
- await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-keyboard-replugged\"]')");
+ await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture:keyboard-replugged\"]')");
  await record('the device tab applies hotplug updates in place after resume',
   "peripheralHome===document.querySelector('.home-screen')");
- await c.evaluate("document.querySelector('[data-room-id=\"*\"]').click();document.querySelector('[data-device-id=mock-light] .device-card-open').click()");
+ await record('plugin renderer stays unloaded on ordinary and plugin grids',
+  "!mockCommands.includes('plugin_v3_render_detail')&&!performance.getEntriesByType('resource').some(r=>r.name.includes('/plugin-v3-detail.ts'))");
+ await c.evaluate(`document.querySelector('[data-layout-id="@plugin:fixture:mouse"] .device-card-open').click()`);
+ await until(c,"document.querySelector('.plugin-block-stack')?.textContent.includes('模拟鼠标设置')");
+ await record('first plugin detail is loaded once', "mockCommands.filter(cmd=>cmd==='plugin_v3_render_detail').length===1");
+ await c.evaluate("document.querySelector('.plugin-v3-detail-page .page-icon-button').click()");
+ await until(c,"!document.querySelector('.plugin-v3-detail-page')");
+ await c.evaluate("document.querySelector('[data-room-id=\"*\"]').click();document.querySelector('[data-device-id=mock-outlet] .device-card-open').click()");
  await until(c,"!!document.querySelector('.device-stage .device-page:not(.device-page-opening)')");
  await c.evaluate(`(async()=>{
   window.detailWithPlugin=document.querySelector('.device-stage .device-page');
   const backgroundHome=document.querySelector('.home-screen');
-  setFixtureBackground(true);emitFixtureEvent('application-settings-changed',null);pluginRevision++;
+  setFixtureBackground(true);emitFixtureEvent('application-settings-changed');changePluginKeyboard('extra');
   setFixtureBackground(false);
   window.homeWithDetail=backgroundHome;
  })()`);
