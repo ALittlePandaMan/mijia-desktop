@@ -130,14 +130,14 @@ pub async fn read_report(
     if !crate::camera::profiles::care(&device.model) {
         return Err(AppError::invalid("此型号的看家助手协议尚未核实。"));
     }
-    let (start, end) = range(date)?;
-    let mut cursor = end * 1000;
+    let (start_ms, mut cursor) = query_bounds(date)?;
+    let mut lower = page_start(start_ms, cursor);
     let mut all = Vec::new();
     let mut records = Vec::new();
     let mut complete = false;
     for _ in 0..20 {
-        let data = cloud.camera_events(device, start * 1000, cursor).await?;
-        let report = parse(&data, start, end)?;
+        let data = cloud.camera_events(device, lower, cursor).await?;
+        let report = parse(&data, lower / 1000, cursor / 1000)?;
         for mut event in report.events {
             if let Some(row) = data["thirdPartPlayUnits"]
                 .as_array()
@@ -156,12 +156,15 @@ pub async fn read_report(
                 all.push(event);
             }
         }
-        let next = next_cursor(&data, start * 1000, cursor)?;
-        if next.is_none() {
+        if let Some(next) = next_cursor(&data, lower, cursor)? {
+            cursor = next;
+        } else if lower > start_ms {
+            cursor = lower - 1;
+            lower = page_start(start_ms, cursor);
+        } else {
             complete = true;
             break;
         }
-        cursor = next.unwrap();
     }
     all.sort_by_key(|e| std::cmp::Reverse(e.time));
     let mut seen = std::collections::HashSet::new();
@@ -227,26 +230,40 @@ fn range_in_zone<Tz: chrono::TimeZone>(date: &str, tz: &Tz, now: u64) -> Result<
     use chrono::NaiveDate;
     let day =
         NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| AppError::invalid("日期无效。"))?;
-    let midnight = day
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| AppError::invalid("日期无效。"))?;
-    let start = tz
-        .from_local_datetime(&midnight)
-        .earliest()
-        .ok_or_else(|| AppError::invalid("日期无效。"))?
-        .timestamp();
-    let next_start = day
-        .succ_opt()
-        .and_then(|next| next.and_hms_opt(0, 0, 0))
-        .and_then(|dt| tz.from_local_datetime(&dt).earliest())
-        .map(|dt| dt.timestamp())
-        .unwrap_or_else(|| start.saturating_add(86400));
-    if start < 0 || start as u64 > now || now.saturating_sub(start as u64) > 31 * 86400 {
+    let today = tz.timestamp_opt(now as i64, 0).single()
+        .ok_or_else(|| AppError::invalid("日期无效。"))?.date_naive();
+    if !(0..31).contains(&today.signed_duration_since(day).num_days()) {
         return Err(AppError::invalid("请选择最近31天内的日期。"));
     }
-    let day_end = next_start.max(start).min(start.saturating_add(86400)) as u64;
-    Ok((start as u64, day_end.min(now)))
+    // A forward transition may skip local midnight itself.
+    let boundary = |date: NaiveDate| {
+        (0..1440).find_map(|minute| {
+            let dt = date.and_hms_opt(minute / 60, minute % 60, 0)?;
+            tz.from_local_datetime(&dt).earliest().map(|t| t.timestamp())
+        }).ok_or_else(|| AppError::invalid("日期无效。"))
+    };
+    let start = boundary(day)?;
+    let end = boundary(day.succ_opt().ok_or_else(AppError::protocol)?)?;
+    if start < 0 || start as u64 > now || end <= start {
+        return Err(AppError::invalid("日期无效。"));
+    }
+    Ok((start as u64, (end as u64).min(now)))
 }
+
+// API endpoints use inclusive milliseconds and accept at most 24h per request.
+pub(super) fn query_bounds(date: &str) -> Result<(u64, u64)> {
+    let now = models::epoch_secs();
+    let (start, end) = range_in_zone(date, &chrono::Local, now)?;
+    let today = chrono::DateTime::from_timestamp(now as i64, 0)
+        .ok_or_else(AppError::protocol)?.with_timezone(&chrono::Local).date_naive();
+    let completed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok() != Some(today);
+    Ok((start * 1000, end * 1000 - u64::from(completed)))
+}
+
+pub(super) fn page_start(start_ms: u64, cursor: u64) -> u64 {
+    cursor.saturating_sub(86_400_000 - 1).max(start_ms)
+}
+
 fn label(kind: &str) -> &'static str {
     if kind.contains("BabyCry") {
         "宝宝哭声"
@@ -393,6 +410,18 @@ mod tests {
             .unwrap()
             .timestamp() as u64;
         let utc_minus_5 = FixedOffset::west_opt(5 * 3600).unwrap();
+        assert!(range_in_zone("2026-10-06", &utc_minus_5, now).is_ok());
+        assert!(range_in_zone("2026-10-05", &utc_minus_5, now).is_err());
+        for hours in [23, 24, 25] {
+            let start = now * 1000;
+            let last = start + hours * 3_600_000 - 1;
+            let lower = page_start(start, last);
+            assert_eq!(last + 1 - lower, hours.min(24) * 3_600_000);
+            if lower > start {
+                assert_eq!(page_start(start, lower - 1), start);
+                assert_eq!(lower - start, 3_600_000);
+            }
+        }
         let (start, end) = range_in_zone("2026-11-05", &utc_minus_5, now).unwrap();
         assert_eq!(
             start,

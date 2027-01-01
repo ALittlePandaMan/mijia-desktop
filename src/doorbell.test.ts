@@ -1,11 +1,13 @@
-import {describe,it,expect} from 'vitest';
+import {afterEach,describe,it,expect,vi} from 'vitest';
 import {DoorbellState,doorbellBattery,filteredDoorbellEvents,type DoorbellCloudReport} from './doorbell';
 import type {DevicePanel} from './types';
 const context={homeId:'home',did:'doorbell',generation:1};
 const report=(date:string):DoorbellCloudReport=>({date,complete:true,retentionDays:3,availableFrom:null,playbackAvailable:false,reason:'',events:[{id:'a',time:1,kind:'逗留',type:'Pass:Stay',duration:null},{id:'b',time:2,kind:'按门铃',type:'Bell',duration:null}]});
 function deferred<T>(){let resolve!:(v:T)=>void;const promise=new Promise<T>(r=>resolve=r);return{promise,resolve};}
 describe('doorbell cloud state',()=>{
+ afterEach(()=>vi.useRealTimers());
  it('retains the storage boundary during date requests and resets it between households',async()=>{
+  vi.useFakeTimers().setSystemTime(new Date(2026,0,5,12));
   const pending=deferred<DoorbellCloudReport>();let calls=0;const state=new DoorbellState(async()=>++calls===1?{...report('2026-01-03'),availableFrom:new Date(2026,0,3,0,0,0,0).getTime()/1000}:pending.promise,()=>{},()=>{});
   state.bind(context,'a');await state.read('2026-01-03');expect(state.oldestDate).toBe('2026-01-03');const read=state.read('2026-01-04');expect(state.report).toBeUndefined();expect(state.oldestDate).toBe('2026-01-03');pending.resolve({...report('2026-01-04'),availableFrom:null});await read;expect(state.oldestDate).toBe('2026-01-03');state.bind({...context,homeId:'other'},'a');expect(state.oldestDate).not.toBe('2026-01-03');
  });

@@ -1,6 +1,6 @@
 import type {AppError,DeviceContext,DevicePanel} from './types';
 import {normalizeError,sameContext} from './logic';
-import {cameraDate} from './camera-time';
+import {cameraDate,cameraOldestDate} from './camera-time';
 import {propertyReading} from './panel-layout';
 import {cloudDoorbellProfile} from './camera-profiles';
 export function isCloudDoorbell(model:string):boolean{return !!cloudDoorbellProfile(model);}
@@ -12,7 +12,7 @@ export function filteredDoorbellEvents(report:DoorbellCloudReport|undefined,filt
 export class DoorbellState{
  report?:DoorbellCloudReport;error?:AppError;loading=false;date=cameraDate(Date.now()/1000);filter:DoorbellFilter='Default';view:'events'|'live'|'cloud'='events';selectedEvent?:DoorbellEvent;
  private context?:DeviceContext;private scope='';private epoch=0;private availableFrom:number|null=null;
- get oldestDate():string{return cameraDate(this.availableFrom??Date.now()/1000-31*86400);}
+ get oldestDate():string{return cameraOldestDate(this.availableFrom);}
  private images=new Map<string,Promise<string|undefined>>();private queue:{run:()=>void;cancel:()=>void}[]=[];private workers=0;
  constructor(private readReport:(c:DeviceContext,date:string)=>Promise<DoorbellCloudReport>,private changed:()=>void,private failed:(e:AppError)=>void,private readThumbnail?:(c:DeviceContext,date:string,id:string)=>Promise<string>){}
  bind(c:DeviceContext,scope:string):void{if(!sameContext(c,this.context)||scope!==this.scope){this.close();this.context={...c};this.scope=scope;}}

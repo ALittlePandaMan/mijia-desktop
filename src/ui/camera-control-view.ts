@@ -236,7 +236,8 @@ export function monitorHomePicker(){
   return true;
  }
  return {root,dismiss,setBlocked(blocked:boolean){
-  trigger.disabled=blocked||options.length<2;
+  const disabled=blocked||options.length<2;
+  if(trigger.disabled!==disabled)trigger.disabled=disabled;
   if(trigger.disabled)dismiss();
  },update(homes:readonly MonitorHome[],current:string|null,allowAll:boolean,select:(homeId:string|null)=>void){
   choose=select;

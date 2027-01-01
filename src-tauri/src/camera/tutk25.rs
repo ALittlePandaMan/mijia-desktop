@@ -254,6 +254,7 @@ struct Fragments {
     count: usize,
     bytes: usize,
     parts: BTreeMap<usize, Vec<u8>>,
+    contiguous: usize,
     arrived: Instant,
     reordered: bool,
 }
@@ -276,10 +277,7 @@ impl Assembly {
         if self.next_sequence.is_some_and(|next| next != first.origin) {
             return None;
         }
-        let mut contiguous = 0usize;
-        while first.parts.contains_key(&contiguous) {
-            contiguous += 1;
-        }
+        let contiguous = first.contiguous;
         if contiguous == 0 {
             return None;
         }
@@ -359,6 +357,7 @@ impl Assembly {
                     count,
                     bytes: 0,
                     parts: BTreeMap::new(),
+                    contiguous: 0,
                     arrived: now,
                     reordered,
                 },
@@ -371,6 +370,14 @@ impl Assembly {
         self.bytes += data.len();
         self.fragments += 1;
         part.parts.insert(index, data.to_vec());
+        // Never rescan acknowledged fragments on every UDP packet. Filling a
+        // hole also advances past any out-of-order pieces that followed it.
+        if index == part.contiguous {
+            part.contiguous += 1;
+            while part.contiguous < count && part.parts.contains_key(&part.contiguous) {
+                part.contiguous += 1;
+            }
+        }
     }
 
     fn take_first(&mut self) -> Option<Fragments> {
@@ -385,16 +392,27 @@ impl Assembly {
             let first = self.pending.front()?;
             let complete = first.parts.len() == first.count;
             let gap = self.next_sequence.is_some_and(|next| next != first.origin);
-            let oldest = self
-                .pending
-                .iter()
-                .map(|frame| frame.arrived)
-                .min()
-                .unwrap_or(now);
+            // Use the head frame's own deadline once it is the expected
+            // frame. Later queued frames cannot cut its recovery window short.
+            let oldest = if gap {
+                self.pending.iter().map(|frame| frame.arrived).min().unwrap_or(now)
+            } else {
+                first.arrived
+            };
             let expired = now.saturating_duration_since(oldest) >= REORDER_WAIT;
             let full = self.pending.len() > REORDER_FRAMES
                 || self.bytes > REORDER_BYTES
                 || self.fragments > 2 * MAX_FRAGMENTS;
+            if gap && expired && !full && !complete && first.contiguous > 0 {
+                // A whole preceding frame was missed. The sender may be waiting
+                // for this keyframe's first window to be ACKed. Skip only the
+                // gap and give the remaining fragments one bounded window.
+                self.next_sequence = Some(first.origin);
+                self.dropped_ack = Some(first.origin.wrapping_sub(1));
+                self.discontinuity = true;
+                self.pending.front_mut()?.arrived = now;
+                return None;
+            }
             if complete && (!gap || expired || full) && first.bytes >= FRAME_HEADER + 8 {
                 let frame = self.take_first()?;
                 let next = frame.origin.wrapping_add(frame.count as u16);
@@ -471,6 +489,7 @@ struct LegacyAssembly {
 }
 
 struct LegacyFrame {
+    since: Instant,
     sequence: u16,
     total: usize,
     payload_size: usize,
@@ -487,9 +506,20 @@ impl LegacyAssembly {
     }
 
     fn ready(&mut self) -> Option<Vec<u8>> {
+        self.ready_at(Instant::now())
+    }
+
+    fn ready_at(&mut self, now: Instant) -> Option<Vec<u8>> {
         while let Some(front) = self.pending.front() {
             if front.bytes < front.total {
-                return None;
+                if now.saturating_duration_since(front.since) < REORDER_WAIT {
+                    return None;
+                }
+                self.last_sequence = Some(front.sequence);
+                self.pending.pop_front();
+                self.discarded += 1;
+                self.discontinuity = true;
+                continue;
             }
             let frame = self.pending.pop_front()?;
             self.last_sequence = Some(frame.sequence);
@@ -507,10 +537,10 @@ impl LegacyAssembly {
             for part in frame.parts.into_values() {
                 assembled.extend_from_slice(&part);
             }
-            let mut normalized = Vec::with_capacity(frame.total);
-            normalized.extend_from_slice(&assembled[frame.payload_size..]);
-            normalized.extend_from_slice(&assembled[..frame.payload_size]);
-            return Some(normalized);
+            // Legacy video puts the fixed media header after the payload.
+            // Move it to the front without allocating a second full frame.
+            assembled.rotate_right(FRAME_HEADER);
+            return Some(assembled);
         }
         None
     }
@@ -578,7 +608,11 @@ impl LegacyAssembly {
             position
         } else {
             if self.pending.len() >= LEGACY_PENDING_FRAMES {
-                self.pending.pop_front();
+                if position == 0 {
+                    self.discarded += 1;
+                    return None;
+                }
+                self.last_sequence = self.pending.pop_front().map(|old| old.sequence);
                 self.discarded += 1;
                 self.discontinuity = true;
                 position.saturating_sub(1)
@@ -590,6 +624,7 @@ impl LegacyAssembly {
             self.pending.insert(
                 target_pos,
                 LegacyFrame {
+                    since: Instant::now(),
                     sequence,
                     total,
                     payload_size,
@@ -1228,6 +1263,13 @@ impl Connection {
         self.send(0, &body)
     }
 
+    fn acknowledge_media(&mut self) -> Result<()> {
+        // Sequence zero is legitimate after wrap. It is not a placeholder
+        // for a missing first fragment. Control acknowledgements are separate.
+        if !self.acked_any { return Ok(()); }
+        self.acknowledge()
+    }
+
     fn acknowledge(&mut self) -> Result<()> {
         let mut counters = [0u8; 24];
         counters[..4].copy_from_slice(&[9, 0, 0x0b, 0]);
@@ -1284,7 +1326,7 @@ impl Connection {
             if let Some((contiguous, _)) = self.assembly.contiguous_ack() {
                 self.advance_received_packet(contiguous);
             }
-            self.acknowledge()?;
+            self.acknowledge_media()?;
         }
         if let Some(frame) = self.legacy.ready() {
             return Ok(Some((2, frame)));
@@ -1295,7 +1337,7 @@ impl Connection {
                     self.advance_received_packet(contiguous);
                 }
                 if self.last_ack.elapsed() >= Duration::from_millis(50) {
-                    self.acknowledge()?;
+                    self.acknowledge_media()?;
                 }
             }
             return Ok(None);
@@ -1305,7 +1347,7 @@ impl Connection {
 
     fn accept_frame(&mut self, (sequence, frame): (u16, Vec<u8>)) -> Result<Option<(u8, Vec<u8>)>> {
         self.advance_received_packet(sequence);
-        self.acknowledge()?;
+        self.acknowledge_media()?;
         Ok(Some((2, frame)))
     }
 
@@ -1362,7 +1404,7 @@ impl Connection {
                             || (self.assembly.has_pending()
                                 && self.last_ack.elapsed() >= Duration::from_millis(60))
                         {
-                            self.acknowledge()?;
+                            self.acknowledge_media()?;
                         }
                         Ok(None)
                     }
@@ -1931,6 +1973,17 @@ mod tests {
     }
 
     #[test]
+    fn initial_gap_is_not_an_ack_for_wrapped_sequence_zero() {
+        let mut assembly = Assembly::default();
+        let now = Instant::now();
+        assembly.insert(&fragment(1, 0, 4, 1, false, &[0xaa; 40]), now);
+        assert_eq!(assembly.contiguous_ack(), None);
+        assembly.insert(&fragment(1, u16::MAX, 4, 0, false, &[0xaa; 40]), now);
+        assert_eq!(assembly.contiguous_ack(), Some((0, 2)));
+        assert!(seq_before(u16::MAX, 0));
+    }
+
+    #[test]
     fn large_keyframe_advances_contiguous_ack_and_expired_drop_exposes_ack() {
         let mut assembly = Assembly::default();
         let now = Instant::now();
@@ -1950,6 +2003,39 @@ mod tests {
         assert!(assembly.ready(now + REORDER_WAIT).is_none());
         assert_eq!(assembly.take_dropped_ack(), Some(139));
         assert!(assembly.discontinuity);
+    }
+
+    #[test]
+    fn missed_predecessor_unblocks_the_next_keyframe_without_acking_holes() {
+        let mut a = Assembly::default();
+        let now = Instant::now();
+        a.next_sequence = Some(65520);
+        let origin = 65530u16;
+        let piece = |i: u16| fragment(3, origin.wrapping_add(i), 96, i, i == 95, &[0x55; 70]);
+        for i in (0..8).chain([9, 10]) {
+            a.insert(&piece(i), now);
+        }
+        assert_eq!(a.contiguous_ack(), None);
+        assert!(a.ready(now + Duration::from_millis(50)).is_none());
+        assert_eq!(a.take_dropped_ack(), None);
+        let retry = now + REORDER_WAIT;
+        assert!(a.ready(retry).is_none());
+        assert_eq!(a.take_dropped_ack(), Some(origin - 1));
+        assert_eq!(a.contiguous_ack(), Some((1, 8)));
+        a.insert(&piece(8), retry);
+        assert_eq!(a.contiguous_ack(), Some((4, 11)));
+        for i in 11..96 {
+            a.insert(&piece(i), retry);
+        }
+        assert_eq!(a.ready(retry), Some((89, vec![0x55; 96 * 70])));
+        assert!(a.discontinuity);
+        assert_eq!((a.discarded, a.bytes, a.fragments), (0, 0, 0));
+
+        a.insert(&fragment(4, 100, 3, 0, false, &[0; 40]), retry);
+        assert!(a.ready(retry + REORDER_WAIT).is_none());
+        assert_eq!(a.contiguous_ack(), Some((100, 1)));
+        assert!(a.ready(retry + REORDER_WAIT * 2).is_none());
+        assert!(!a.has_pending());
     }
 
     #[test]
@@ -1991,6 +2077,18 @@ mod tests {
         let out2 = legacy.ready().expect("frame 11 should drain right after frame 10");
         assert_eq!(&out2[..32], &h2);
         assert!(!legacy.discontinuity);
+
+        let mut stalled = LegacyAssembly::default();
+        for part in [&f1[0], &f2[0], &f2[1]] {
+            assert!(stalled.frame(part).is_none());
+        }
+        let deadline = stalled.pending[0].since + REORDER_WAIT;
+        assert!(stalled.ready_at(deadline - Duration::from_millis(1)).is_none());
+        assert_eq!(&stalled.ready_at(deadline).unwrap()[..32], &h2);
+        assert!(stalled.discontinuity);
+        assert_eq!(stalled.discarded, 1);
+        assert!(stalled.frame(&f1[1]).is_none());
+        assert!(stalled.pending.is_empty());
 
         // Overflowing pending queue evicts the incomplete oldest frame and sets discontinuity.
         for seq in 12..=(12 + LEGACY_PENDING_FRAMES as u16) {
@@ -2101,6 +2199,34 @@ mod tests {
             peer.send_to(&exchange_wire(&packet(8, &input), false), client)
                 .unwrap();
             assert_eq!(receive(&peer).0[28], 9);
+
+            // Lose a full frame (1..=3), then model a sender that won't advance
+            // its window until the receiver acknowledges the first eight pieces.
+            let send_piece = |i: u16| {
+                let part = fragment(3, 4 + i, 16, i, i == 15, &[i as u8; 70]);
+                peer.send_to(&exchange_wire(&packet(8, &part), false), client)
+                    .unwrap();
+            };
+            let wait_for_ack = |expected| {
+                for _ in 0..32 {
+                    let ack = receive(&peer).0;
+                    assert_eq!(ack[28], 9);
+                    let sequence = LE16(&ack[38..40]);
+                    assert!(sequence <= expected, "ack crossed missing fragment");
+                    if sequence == expected {
+                        return;
+                    }
+                }
+                panic!("media window did not advance to {expected}");
+            };
+            for i in (0..8).chain([9]) {
+                send_piece(i);
+            }
+            wait_for_ack(11);
+            for i in [8].into_iter().chain(10..16) {
+                send_piece(i);
+            }
+            wait_for_ack(19);
         });
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut connection =
@@ -2109,7 +2235,7 @@ mod tests {
         auth.extend_from_slice(b"fixture-auth");
         connection.command(&auth).unwrap();
         let mut messages = Vec::new();
-        while messages.len() < 2 && started.elapsed() < Duration::from_secs(8) {
+        while messages.len() < 3 && started.elapsed() < Duration::from_secs(8) {
             if let Some(message) = connection.next().unwrap() {
                 messages.push(message);
             }
@@ -2118,9 +2244,14 @@ mod tests {
         assert_eq!(messages[0].0, 0);
         assert_eq!(&messages[0].1[..4], &0x101u32.to_be_bytes());
         assert_eq!(messages[1], (2, vec![0xcc; 48]));
+        // Session 25 transmits the 32-byte header at the end of fragment 15.
+        let mut recovered = vec![15; 32];
+        recovered.extend((0..15).flat_map(|i| [i; 70]));
+        recovered.extend([15; 38]);
+        assert_eq!(messages[2], (2, recovered));
         assert!(connection.received_bytes() > 0);
         let stats = connection.diagnostics(started, 0);
-        assert_eq!(stats.network_packets, 4);
+        assert_eq!(stats.network_packets, 20);
         assert_eq!(stats.reassembly_drops, 0);
     }
 
@@ -2135,6 +2266,7 @@ mod tests {
         for (model, fw, version) in [
             ("mijia.camera.v3", "4.1.8_0094", 25),
             ("chuangmi.camera.ipc019", "4.3.9_0448", 25),
+            ("chuangmi.camera.v2", "4.0.9_0420", 25),
             ("chuangmi.camera.ipc009", "4.0.9_0409", 18),
             ("isa.camera.df3", "5.5.1_1025", 18),
             ("isa.camera.isc5c1", "5.6.0", 18),
@@ -2246,6 +2378,36 @@ mod tests {
                         1
                     );
                 }
+                // Exercise the exact dialect selected from model + firmware through
+                // authentication, start and the first three encrypted media frames.
+                let mut sequence = 65533;
+                for frame in 1u32..=3 {
+                    let nonce = u64::from(frame).to_le_bytes();
+                    let mut media = nonce.to_vec();
+                    media.extend(crate::camera::crypt(&[frame as u8; 160], &key, &nonce).unwrap());
+                    let mut info = [0u8; FRAME_HEADER];
+                    info[..4].copy_from_slice(&(media.len() as u32).to_le_bytes());
+                    info[4..8].copy_from_slice(&4u32.to_le_bytes());
+                    info[16..24].copy_from_slice(&(u64::from(frame) * 40).to_le_bytes());
+                    media.extend(info);
+                    if version == 18 {
+                        let size = (media.len() - FRAME_HEADER) as u32;
+                        for (index, part) in media.chunks(111).enumerate().rev() {
+                            let mut body = vec![0; 24];
+                            body[..2].copy_from_slice(&[1, 3]);
+                            body[4..6].copy_from_slice(&(frame as u16).to_le_bytes());
+                            body[8..12].copy_from_slice(&size.to_le_bytes());
+                            body[12..14].copy_from_slice(&(index as u16).to_le_bytes());
+                            body[14..16].copy_from_slice(&(FRAME_HEADER as u16).to_le_bytes());
+                            body.extend_from_slice(part);
+                            send(&packet(8, &body));
+                        }
+                    } else {
+                        for part in fixture_fragments(&mut sequence, frame, &media).iter().rev() {
+                            send(&packet(8, part));
+                        }
+                    }
+                }
             });
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let stop = AtomicBool::new(false);
@@ -2253,7 +2415,7 @@ mod tests {
                 socket,
                 address,
                 "FIXTURE-UID",
-                version == 18,
+                supports_miss18(model, Some(fw)),
                 &stop,
                 Some(true),
                 |_, _| {},
@@ -2264,8 +2426,19 @@ mod tests {
             session
                 .start_video(model, &json!({"videoquality":1,"enableaudio":1}), 1, &key, &stop)
                 .unwrap();
+            for frame in 1u64..=3 {
+                let (channel, data) = loop {
+                    assert!(start.elapsed() < Duration::from_secs(4), "{model} frame {frame}");
+                    if let Some(pair) = session.next().unwrap() { break pair; }
+                };
+                assert_eq!(channel, 2);
+                assert_eq!(data[16..24], (frame * 40).to_le_bytes());
+                let plain = crate::camera::crypt(&data[40..], &key, &data[32..40]).unwrap();
+                assert_eq!(plain, [frame as u8; 160]);
+            }
             task.join().unwrap();
             let evidence = session.diagnostics(start, 0);
+            assert_eq!(evidence.reassembly_drops, 0);
             assert_eq!(
                 (
                     evidence.protocol_id,

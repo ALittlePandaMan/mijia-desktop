@@ -168,7 +168,7 @@ fn parse_page(
 
 pub(crate) async fn read_records(cloud: &Cloud, device: &Device, date: &str) -> Result<Records> {
     validate_device(device)?;
-    let (start, end) = super::events::range(date)?;
+    let (start_ms, mut cursor) = super::events::query_bounds(date)?;
     let retention = match cloud.doorbell_cloud_status(device).await {
         Ok(value) => retention_days(&device.model, &value),
         Err(e) if e.kind == "authExpired" => return Err(e),
@@ -176,28 +176,32 @@ pub(crate) async fn read_records(cloud: &Cloud, device: &Device, date: &str) -> 
     };
     let now = crate::models::epoch_secs();
     let available_from = retention.map(|days| now.saturating_sub(u64::from(days) * 86400));
-    if available_from.is_some_and(|from| end < from) {
+    if available_from.is_some_and(|from| cursor / 1000 < from) {
         return Err(AppError::invalid("此日期已超出门铃当前云存储的保留范围。"));
     }
     let account_key = hmac::Key::new(hmac::HMAC_SHA256, cloud.credentials.security.as_bytes());
     let seed = hmac::sign(&account_key, cloud.credentials.user_id.as_bytes());
     let key = hmac::Key::new(hmac::HMAC_SHA256, seed.as_ref());
-    let start_ms = start * 1000;
-    let mut cursor = end * 1000 - u64::from(end > start && (end < now || end == start + 86400));
+    let mut lower = super::events::page_start(start_ms, cursor);
     let mut records = Vec::new();
     let mut complete = false;
     for _ in 0..MAX_PAGES {
         let value = cloud
-            .doorbell_cloud_events(device, start_ms, cursor, PAGE_LIMIT)
+            .doorbell_cloud_events(device, lower, cursor, PAGE_LIMIT)
             .await?;
-        let (rows, more, next) = parse_page(&key, device, &value, start_ms, cursor)?;
+        let (rows, more, next) = parse_page(&key, device, &value, lower, cursor)?;
         records.extend(rows);
         if !more {
+            if lower > start_ms {
+                cursor = lower - 1;
+                lower = super::events::page_start(start_ms, cursor);
+                continue;
+            }
             complete = true;
             break;
         }
         cursor = next
-            .filter(|next| *next < cursor && *next >= start_ms)
+            .filter(|next| *next < cursor && *next >= lower)
             .ok_or_else(AppError::protocol)?;
     }
     records.sort_by_key(|r| std::cmp::Reverse(r.event.time));

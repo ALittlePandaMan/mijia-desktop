@@ -1,5 +1,6 @@
 //! Restricted CS2 LAN transport, derived from MIT go2rtc/Xiaomi Camera Viewer.
 use super::{connect::LanStatus, err, Result};
+use bytes::{Buf, BytesMut};
 use socket2::{Domain, Protocol, Socket as BoundSocket, Type};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -10,7 +11,7 @@ use std::{
 };
 enum Socket {
     Udp(UdpSocket, SocketAddr),
-    Tcp(TcpStream, Vec<u8>),
+    Tcp(TcpStream, BytesMut),
 }
 
 /// Only the authenticated inventory supplies a destination. A matching subnet
@@ -79,7 +80,7 @@ struct Channel {
     sequence: u16,
     early: BTreeMap<u16, Vec<u8>>,
     early_bytes: usize,
-    bytes: Vec<u8>,
+    bytes: BytesMut,
     discarded: u64,
 }
 impl Channel {
@@ -115,7 +116,7 @@ impl Channel {
         if sequence.is_some() {
             while let Some(next) = self.early.remove(&self.sequence) {
                 self.early_bytes = self.early_bytes.saturating_sub(next.len());
-                self.bytes.extend(next);
+                self.bytes.extend_from_slice(&next);
                 self.sequence = self.sequence.wrapping_add(1);
             }
         }
@@ -131,7 +132,7 @@ impl Channel {
     fn drain(&mut self, output: &mut VecDeque<(u8, Vec<u8>)>, channel: u8) -> Result<()> {
         if self.skip_remaining > 0 {
             let consumed = self.skip_remaining.min(self.bytes.len());
-            self.bytes.drain(..consumed);
+            self.bytes.advance(consumed);
             self.skip_remaining -= consumed;
         }
         let limit = if channel == 1 { 20 * 1024 * 1024 } else { MEDIA_LIMIT };
@@ -140,7 +141,7 @@ impl Channel {
             if channel == 2 && len > limit && len <= BUFFER_LIMIT - 4 {
                 // Report the gap exactly once, even when the body spans many reads.
                 let consumed = (4 + len).min(self.bytes.len());
-                self.bytes.drain(..consumed);
+                self.bytes.advance(consumed);
                 self.skip_remaining = 4 + len - consumed;
                 self.discarded = self.discarded.saturating_add(1);
                 return Err(super::oversized_media_packet());
@@ -152,13 +153,14 @@ impl Channel {
                 break;
             }
             output.push_back((channel, self.bytes[4..len + 4].to_vec()));
-            self.bytes.drain(..len + 4);
+            self.bytes.advance(len + 4);
         }
         Ok(())
     }
 }
 pub struct Connection {
     socket: Socket,
+    receive_buffer: Vec<u8>,
     channels: [Channel; 3],
     output: VecDeque<(u8, Vec<u8>)>,
     sequence: [u16; 4],
@@ -216,6 +218,7 @@ impl Connection {
             .map_err(|_| super::AppError::protocol())?;
         Ok(Self {
             socket: Socket::Udp(socket, peer),
+            receive_buffer: vec![0; u16::MAX as usize],
             channels: Default::default(),
             output: VecDeque::new(),
             sequence: [0; 4],
@@ -392,7 +395,7 @@ impl Connection {
             stream
                 .set_write_timeout(Some(Duration::from_secs(2)))
                 .map_err(|_| super::AppError::protocol())?;
-            Socket::Tcp(stream, Vec::new())
+            Socket::Tcp(stream, BytesMut::new())
         } else {
             #[cfg(windows)]
             if let Some(interface) = winner.interface {
@@ -406,6 +409,7 @@ impl Connection {
         };
         Ok(Self {
             socket,
+            receive_buffer: vec![0; u16::MAX as usize],
             channels: Default::default(),
             output: VecDeque::new(),
             sequence: [0; 4],
@@ -487,15 +491,13 @@ impl Connection {
         }
         .map_err(|_| super::AppError::protocol())
     }
-    fn receive(&mut self) -> Result<Option<Vec<u8>>> {
+    fn receive(&mut self, data: &mut [u8]) -> Result<Option<usize>> {
         match &mut self.socket {
             Socket::Udp(socket, peer) => {
-                let mut data = vec![0u8; 65535];
-                match socket.recv_from(&mut data) {
+                match socket.recv_from(data) {
                     Ok((len, address)) if address == *peer => {
                         self.received_bytes = self.received_bytes.saturating_add(len as u64);
-                        data.truncate(len);
-                        Ok(Some(data))
+                        Ok(Some(len))
                     }
                     Ok(_) => Ok(None),
                     Err(error) if udp_retryable(&error) => Ok(None),
@@ -507,8 +509,7 @@ impl Connection {
                     || buffer.len()
                         < 8 + u16::from_be_bytes(buffer[..2].try_into().unwrap()) as usize
                 {
-                    let mut data = [0u8; 65535];
-                    match socket.read(&mut data) {
+                    match socket.read(data) {
                         Ok(0) => return Err(err("videoNetwork", "摄像机已关闭视频连接。")),
                         Ok(len) => {
                             self.received_bytes = self.received_bytes.saturating_add(len as u64);
@@ -528,9 +529,9 @@ impl Connection {
                 if buffer.len() < 8 + len {
                     return Ok(None);
                 }
-                let packet = buffer[8..8 + len].to_vec();
-                buffer.drain(..8 + len);
-                Ok(Some(packet))
+                data[..len].copy_from_slice(&buffer[8..8 + len]);
+                buffer.advance(8 + len);
+                Ok(Some(len))
             }
         }
     }
@@ -565,9 +566,17 @@ impl Connection {
                 self.retry = Some((data, Instant::now(), count));
             }
         }
-        let Some(packet) = self.receive()? else {
-            return Ok(None);
-        };
+        // Reuse one receive buffer per session, including after timeouts and
+        // malformed packets. Expose only the bytes in this datagram.
+        let mut data = std::mem::take(&mut self.receive_buffer);
+        let result = self.receive(&mut data).and_then(|len| match len {
+            Some(len) => self.handle_packet(&data[..len], now),
+            None => Ok(None),
+        });
+        self.receive_buffer = data;
+        result
+    }
+    fn handle_packet(&mut self, packet: &[u8], now: Instant) -> Result<Option<(u8, Vec<u8>)>> {
         if packet.len() < 4 || packet[0] != 0xf1 {
             return Err(super::AppError::protocol());
         }
@@ -710,6 +719,22 @@ mod tests {
         assert!(channel.early.is_empty());
     }
     #[test]
+    fn udp_reader_reuses_storage_without_exposing_the_previous_packet_tail() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = client.local_addr().unwrap();
+        let mut conn = Connection::from_relay((client, peer.local_addr().unwrap())).unwrap();
+        let allocation = conn.receive_buffer.as_ptr();
+        for (seq, value) in [(0, 42), (1, 74)] {
+            peer.send_to(&[0xf1, 0xd0, 0, 9, 0xd1, 2, 0, seq, 0, 0, 0, 1, value], addr).unwrap();
+            assert_eq!(conn.next().unwrap(), Some((2, vec![value])));
+            peer.send_to(&[0xf1, 0xd0], addr).unwrap();
+            assert!(conn.next().is_err());
+            assert_eq!(conn.receive_buffer.as_ptr(), allocation);
+        }
+        assert_eq!(conn.received_bytes(), 30);
+    }
+    #[test]
     fn a_missing_control_transport_ack_does_not_kill_live_video() {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -752,6 +777,33 @@ mod tests {
     }
 
     #[test]
+    fn tcp_reads_split_headers_and_multiple_frames_without_moving_the_tail() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let mut connection = Connection::from_relay((udp, addr)).unwrap();
+        connection.socket = Socket::Tcp(client, BytesMut::new());
+        let mut wire = vec![];
+        for value in [4, 5, 6] {
+            wire.extend([0, 13, 0x68, 0, 0, 0, 0, 0]);
+            wire.extend([0xf1, 0xd0, 0, 9, 0xd1, 2, 0, value, 0, 0, 0, 1, value]);
+        }
+        peer.write_all(&wire[..3]).unwrap();
+        assert!(connection.next().unwrap().is_none());
+        peer.write_all(&wire[3..]).unwrap();
+        let mut frames = vec![];
+        for _ in 0..wire.len() {
+            if let Some(frame) = connection.next().unwrap() { frames.push(frame); }
+            if frames.len() == 3 { break; }
+        }
+        assert_eq!(frames, [(2, vec![4]), (2, vec![5]), (2, vec![6])]);
+        assert_eq!(connection.received_bytes(), wire.len() as u64);
+    }
+
+    #[test]
     fn the_tcp_keepalive_keeps_its_existing_length_header() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -760,7 +812,7 @@ mod tests {
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = udp.local_addr().unwrap();
         let mut connection = Connection::from_relay((udp, addr)).unwrap();
-        connection.socket = Socket::Tcp(client, Vec::new());
+        connection.socket = Socket::Tcp(client, BytesMut::new());
         connection.output.push_back((2, vec![42]));
         let now = connection.ping + Duration::from_secs(1);
         assert_eq!(connection.next_at(now).unwrap(), Some((2, vec![42])));

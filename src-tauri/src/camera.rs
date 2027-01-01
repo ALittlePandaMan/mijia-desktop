@@ -1901,9 +1901,11 @@ impl Sessions {
                                 playback_preview_limited = true;
                             }
                             Err(queue::SendError::Full) => {
+                                // A slow viewer has missed a preview frame, not changed
+                                // codecs. Rejoin on a keyframe without recreating the
+                                // decoder. Preserve any real pending format change.
                                 tx.discard_live_lens(lens_id);
-                                stream.needs_keyframe = true;
-                                stream.revision_pending = true;
+                                stream.note_transport_discontinuity();
                             }
                             Err(queue::SendError::Disconnected) => return Err(AppError::stale()),
                         }

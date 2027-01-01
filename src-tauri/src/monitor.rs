@@ -682,6 +682,7 @@ impl Registry {
                 }
                 // The media controller emits audio only after explicit Listen.
                 // The monitor group remains the sole event reader in both views.
+                let features = camera::media_control::device_features(&e.device);
                 rows.push(Row {
                     did: did.clone(),
                     revision: e.revision,
@@ -693,11 +694,11 @@ impl Registry {
                         .session
                         .as_ref()
                         .and_then(|id| e.stream.diagnostics(&e.home.id, generation, did, id)),
-                    qualities: camera::media_control::device_features(&e.device).qualities,
+                    qualities: features.qualities.clone(),
                     preferred_quality: camera::media_control::quality_id(
                         &e.device.model, e.device.firmware_version.as_deref(), e.preferred_quality.load(Ordering::Acquire),
                     ),
-                    features: camera::media_control::device_features(&e.device),
+                    features,
                 });
             }
         }

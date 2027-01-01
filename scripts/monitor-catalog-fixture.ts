@@ -459,6 +459,23 @@ async function run(packets:CameraEvent[]){
   monitorGroups().children.length===3&&![...monitorGroups().children[1].querySelectorAll('button')].some(button=>button.textContent==='重试'));
  saved.incomplete=false;delete saved.homes[1].error;saved.homes[1].devices=remoteDevices;await catalog.load(true);
  const {MonitorWall}=await import('../src/ui/monitor-wall');
+ const {Tile}=await import('../src/ui/monitor-tile');
+ const stable=new Tile({...device('stable'),online:true},()=>{},()=>{},{
+  fullscreenInWall:()=>false,command:async()=>{throw Error('unexpected command');},screenshot:async()=>null,open:()=>{},
+ });
+ const observer=new MutationObserver(()=>{});
+ try{
+  for(const state of ['connecting','waiting-frame','live']){
+   if(state==='live')stable.root.dataset.playing='true';
+   const row={did:'stable',revision:1,state,events:[]};
+   stable.update(row);
+   observer.observe(stable.root,{attributes:true,childList:true,characterData:true,subtree:true});
+   for(let tick=0;tick<20;tick++)stable.update({...row});
+   const mutations=observer.takeRecords();
+   observer.disconnect();
+   check('20 identical '+state+' snapshots avoid DOM writes'+(mutations.length?' '+mutations.length+' '+mutations[0].attributeName:''),!mutations.length);
+  }
+ }finally{observer.disconnect();stable.dispose();}
  const viewer=new MonitorWall(()=>{},()=>{}, {create:async(c,dids)=>{calls.push({command:'create',args:{c,dids}});return'mock-viewer';},read:async()=>selectedMonitorMembers(catalog.data!).map(({device})=>({did:device.did,revision:1,state:'offline',events:[]})),retry:async()=>{},stop:async()=>{calls.push({command:'stop'});}});
  root.replaceChildren(viewer.root);viewer.updateAll(catalog.data!);await wait();await wait();
  check('one wall uses one aggregate group',calls.filter(c=>c.command==='create').length===1&&viewer.root.querySelectorAll('.monitor-tile').length===1);

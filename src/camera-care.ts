@@ -1,4 +1,4 @@
-import {cameraDate} from './camera-time';
+import {cameraDate,cameraOldestDate,cameraShiftDate} from './camera-time';
 import {officialIcon,icon} from './icons';
 import {cameraDatePicker} from './ui/camera-date-picker';
 import {renderCameraWeek} from './ui/camera-week';
@@ -10,7 +10,7 @@ import {dropdownMenu} from './ui/dropdown';
 export interface CareEvent {id:string;time:number;kind:string;duration:number;thumbnailAvailable:boolean;playbackAvailable:boolean}
 export interface CareReport {events:CareEvent[];reason?:string}
 export function careDateLabel(date:string,now=Date.now()):string {
- const [year,month,day]=date.split('-').map(Number),today=cameraDate(now/1000),yesterday=cameraDate(now/1000-86400);
+ const [year,month,day]=date.split('-').map(Number),today=cameraDate(now/1000),yesterday=cameraShiftDate(today,-1);
  return `${month}月${day}日${date===today?' | 今天':date===yesterday?' | 昨天':year!==Number(today.slice(0,4))?` | ${year}年`:''}`;
 }
 /** The event browser owns bounded thumbnail work, never cloud credentials. */
@@ -46,7 +46,7 @@ export class CameraCare {
   const menu=button('','camera-care-filter-menu',open);menu.append(careFilterIcon());menu.setAttribute('aria-label','筛选事件类型');menu.setAttribute('aria-haspopup','menu');menu.setAttribute('aria-expanded','false');
   menu.addEventListener('keydown',event=>{if(event.key==='Escape'&&this.dismissFilter()){event.preventDefault();event.stopPropagation();}else if(['ArrowUp','ArrowDown'].includes(event.key)&&!this.closeFilter){event.preventDefault();open();}});
   filters.append(menu);this.toolbar.replaceChildren(element('div','camera-care-date',date),filters);
-  renderCameraWeek(this.week,this.date,key=>this.read(key),{oldest:cameraDate(Date.now()/1000-30*86400)});
+  renderCameraWeek(this.week,this.date,key=>this.read(key),{oldest:cameraOldestDate()});
  }
  private renderList():void {
   this.observer?.disconnect();for(const job of this.queue)this.requested.delete(job.event.id);this.queue=[];this.list.replaceChildren();

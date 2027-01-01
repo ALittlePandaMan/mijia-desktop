@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {cameraDate,cameraDayStart,cameraHour} from './camera-time';
+import {cameraDate,cameraDayStart,cameraHour,cameraShiftDate,cameraOldestDate} from './camera-time';
 const localSeconds=(y:number,m:number,d:number,h=0,min=0,s=0)=>new Date(y,m-1,d,h,min,s,0).getTime()/1000;
 describe('camera local calendar matches native event ranges',()=>{
  it('changes date at local midnight rather than hardcoded UTC+8',()=>{
@@ -18,4 +18,13 @@ describe('camera local calendar matches native event ranges',()=>{
   expect(cameraHour(localSeconds(2026,11,6,0,30,0))).toBe(0);
   expect(cameraHour(localSeconds(2026,11,5,23,59,59))).toBe(23);
  });
+});
+
+it('limits both calendars to 31 local dates and respects shorter retention',()=>{
+ const now=localSeconds(2026,11,1,23,30)*1000;
+ expect(cameraOldestDate(null,now)).toBe('2026-10-02');
+ expect(cameraOldestDate(localSeconds(2026,10,29),now)).toBe('2026-10-29');
+ expect(cameraShiftDate('2026-11-01',-1)).toBe('2026-10-31');
+ expect(cameraShiftDate('2026-03-08',1)).toBe('2026-03-09');
+ expect(cameraDate(cameraDayStart(cameraShiftDate('2026-11-01',1))-1)).toBe('2026-11-01');
 });

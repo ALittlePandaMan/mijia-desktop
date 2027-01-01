@@ -2945,31 +2945,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overseas_home_device_list_requests_third_party_devices() {
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
-        let capture = seen.clone();
-        let cloud = Cloud::new(Credentials {
-            user_id: "1".into(),
-            security: "AAECAwQFBgcICQoLDA0ODw==".into(),
-            service_token: "mock-only".into(),
-            region: "de".into(),
-            device_id: "fixture".into(),
-            service_id: "xiaomiio".into(),
-            c_user_id: "fixture".into(),
-        })
-        .unwrap()
-        .with_test_request(move |path, request| {
-            assert_eq!(path, "/v2/home/home_device_list");
-            *capture.lock().unwrap() = request;
-            Ok(json!({"device_info":[],"has_more":false}))
-        });
-        let home = parse_homes(&json!({"homelist":[{"id":10,"uid":1,"dids":[],"roomlist":[]}]}), "1")
+    async fn regional_inventory_keeps_third_party_devices_and_rooms_across_pages() {
+        for (region, sid, home_path, limit) in [
+            ("de", "xiaomiio", "/v2/homeroom/gethome", 300),
+            ("cn", "mijia", "/v2/homeroom/gethome_merged", 200),
+        ] {
+            let cloud = Cloud::new(Credentials {
+                user_id: "1".into(),
+                security: "AAECAwQFBgcICQoLDA0ODw==".into(),
+                service_token: "mock-only".into(),
+                region: region.into(),
+                device_id: "fixture".into(),
+                service_id: sid.into(),
+                c_user_id: "fixture".into(),
+            })
             .unwrap()
-            .remove(0);
-        assert!(cloud.real_device_inventory(&home).await.unwrap().devices.is_empty());
-        let body = seen.lock().unwrap().clone().unwrap();
-        assert_eq!(body["get_third_device"], json!(true));
-        assert_eq!(body["get_split_device"], json!(true));
-        assert_eq!(body["limit"], json!(300));
+            .with_test_request(move |path, request| match path {
+                p if p == home_path => Ok(json!({"homelist":[{
+                    "id":10,"uid":1,"dids":[],"roomlist":[{"id":20,"name":"Bedroom","dids":[]}]
+                }]})),
+                "/v2/home/home_device_list" => {
+                    let body = request.unwrap();
+                    assert_eq!(body["get_third_device"], json!(true));
+                    assert_eq!(body["get_split_device"], json!(true));
+                    assert_eq!(body["limit"], json!(limit));
+                    assert_eq!(body["home_id"], json!(10));
+                    assert_eq!(body["home_owner"], json!(1));
+                    if body["start_did"].is_null() {
+                        Ok(json!({
+                            "device_info":[{"did":"a","name":"A","model":"fixture.plug.test","isOnline":true}],
+                            "home_info":{"roomlist":[{"id":20,"dids":["a"]}]},
+                            "has_more":true,"max_did":"a"
+                        }))
+                    } else {
+                        assert_eq!(body["start_did"], "a");
+                        Ok(json!({
+                            "device_info":[{"did":"b","name":"B","model":"fixture.camera.test","room_id":20,"isOnline":1}],
+                            "has_more":false
+                        }))
+                    }
+                }
+                "/v2/home/device_list_page" => Ok(json!({"list":[],"has_more":false})),
+                "/v2/productconfig/single_pull" => Ok(json!([])),
+                _ => panic!("unexpected request {path}"),
+            });
+            let home = cloud.homes().await.unwrap().remove(0);
+            let devices = cloud.devices(&home, true).await.unwrap();
+            assert_eq!(devices.iter().map(|d| d.did.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+            assert!(devices.iter().all(|d| d.online && !d.hidden_on_home && d.room_name == "Bedroom"));
+        }
     }
 }

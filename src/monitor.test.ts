@@ -48,6 +48,18 @@ describe('monitor async group ownership',()=>{
   s.client.setPollingPaused(false);await tick();expect(s.rows).toHaveLength(2);expect(s.opened).toEqual([['a']]);expect(s.retry).toEqual([]);
   s.client.close();expect(s.stopped).toEqual(['group1']);
  });
+ it('drains queued live bursts without speeding up empty batches or opening a new session',async()=>{
+  const s=setup();
+  const row:MonitorRow={did:'a',revision:1,state:'live',events:Array.from({length:CAMERA_READ_BATCH},(_,i)=>({state:'media',lensId:i%2?10:0})),
+   diagnostics:{queuedBytes:4096,peakBytes:8192,recoveries:0}};
+  s.setReply([row]);s.client.open(context,['a']);await tick();
+  expect(s.rows).toHaveLength(1);
+  s.setReply([{...row,diagnostics:{...row.diagnostics!,queuedBytes:0}}]);
+  await vi.advanceTimersByTimeAsync(16);expect(s.rows).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(99);expect(s.rows).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);expect(s.rows).toHaveLength(3);
+  expect(s.opened).toEqual([['a']]);expect(s.retry).toEqual([]);s.client.close();
+ });
  it('drains a full borrowed replay batch sooner and restores the normal wall interval',async()=>{
   vi.useFakeTimers();
   const events=Array.from({length:CAMERA_READ_BATCH},()=>({state:'media'}));

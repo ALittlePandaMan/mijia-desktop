@@ -1,12 +1,12 @@
 import {mountModal} from '../ui-kit/overlays/modal';
-import {cameraDate} from '../camera-time';
+import {cameraDate,cameraOldestDate} from '../camera-time';
 import {button,element} from './dom';
 import './camera-date-picker.css';
 const closePickers=new WeakMap<HTMLElement,()=>void>();
 interface DatePickerOptions{host?:HTMLElement;max?:string;today?:string;title?:string;onClose?:()=>void}
 export function dismissCameraDatePicker(host:Element):boolean{const overlay=host.querySelector<HTMLElement>('.camera-calendar-overlay'),close=overlay&&closePickers.get(overlay);if(!close)return false;close();return true;}
 /** Bounded cloud-history month picker; no browser-native calendar surface. */
-export function cameraDatePicker(anchor:HTMLElement,value:string,choose:(date:string)=>void,min=cameraDate(Date.now()/1000-30*86400),options:DatePickerOptions={}):void{
+export function cameraDatePicker(anchor:HTMLElement,value:string,choose:(date:string)=>void,min=cameraOldestDate(),options:DatePickerOptions={}):void{
  const page=options.host??anchor.closest('.device-page')??anchor.parentElement;if(!page)return;dismissCameraDatePicker(page);
  const title=options.title??'选择日期',overlay=element('div','camera-calendar-overlay'),dialog=element('section','camera-calendar');
  const today=options.today??cameraDate(Date.now()/1000),max=options.max??today;let month=value.slice(0,7),restore=document.activeElement as HTMLElement|null,closed=false;

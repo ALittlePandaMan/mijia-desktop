@@ -8,3 +8,13 @@ export function cameraDayStart(date:string):number{
  const [year,month,day]=date.split('-').map(Number);
  return new Date(year,month-1,day,0,0,0,0).getTime()/1000;
 }
+
+export function cameraShiftDate(date:string,days:number):string{
+ const [y,m,d]=date.split('-').map(Number);
+ return new Date(Date.UTC(y,m-1,d+days)).toISOString().slice(0,10);
+}
+export function cameraOldestDate(availableFrom?:number|null,now=Date.now()):string{
+ const first=cameraShiftDate(cameraDate(now/1000),-30);
+ const retained=availableFrom==null?first:cameraDate(availableFrom);
+ return retained>first?retained:first;
+}

@@ -77,7 +77,12 @@ export class MonitorConnection {
     else {const delay=monitorRetryDelay(row.error??this.decoderFailures.get(row.did),row.state,this.attempts.get(row.did)??0);if(delay!==undefined&&!this.retries.has(row.did)&&!this.retrying.has(row.did))this.retries.set(row.did,setTimeout(()=>{this.retries.delete(row.did);this.retry(row.did);},delay));}
    }
    if(current()){
-    const backlog=fresh.some(row=>row.events.length>=CAMERA_READ_BATCH&&this.isAcceleratedReplay?.(row));
+    // Drain a burst from an existing local queue. A full batch by itself
+    // does not imply backlog and must not raise idle polling frequency.
+    const backlog=fresh.some(row=>row.events.length>=CAMERA_READ_BATCH&&(
+     this.isAcceleratedReplay?.(row)||
+     row.state==='live'&&(row.diagnostics?.queuedBytes??0)>0&&row.events.some(event=>event.state==='media')
+    ));
     this.schedulePoll(backlog?16:100);
    }
   }catch(error){if(current()){this.error(error);const delay=monitorRetryDelay(normalizeError(error),'error',this.readFailures++);if(delay!==undefined)this.schedulePoll(delay);}}

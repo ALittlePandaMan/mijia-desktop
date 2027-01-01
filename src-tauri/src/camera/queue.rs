@@ -67,13 +67,21 @@ impl Sender {
                 return Err(SendError::PlaybackLimited);
             }
             let bytes = event.data.as_ref().map_or(0, String::len);
-            let lens_full = event.lens_id.is_some()
+            let mut lens_full = event.state == "media" && event.lens_id.is_some()
                 && q.media
                     .iter()
                     .filter(|e| e.state == "media" && e.lens_id == event.lens_id)
                     .count()
                     >= 32;
-            if q.media.len() >= 64 || lens_full || q.bytes + bytes > MAX_BYTES {
+            // A live random-access picture can replace a stale prefix without
+            // waiting another GOP. Never evict audio, recordings or the other lens.
+            if !playback && event.state == "media" && event.keyframe == Some(true)
+                && bytes <= MAX_BYTES && (lens_full || q.media.len() >= 64 || q.bytes + bytes > MAX_BYTES)
+            {
+                q.discard_lens(event.lens_id.unwrap_or(0));
+                lens_full = false;
+            }
+            if lens_full || q.media.len() >= 64 || q.bytes + bytes > MAX_BYTES {
                 q.drops = q.drops.saturating_add(1);
                 if playback {
                     // Keep the playable prefix and deliver one marker after it.
@@ -100,16 +108,19 @@ impl Sender {
     }
     pub fn discard_live_lens(&self, lens_id: u8) {
         if let Ok(mut q) = self.0.lock() {
-            let previous = q.media.len();
-            q.media
-                .retain(|e| e.state != "media" || e.lens_id.unwrap_or(0) != lens_id);
-            q.drops = q.drops.saturating_add((previous - q.media.len()) as u64);
-            q.bytes = q
-                .media
-                .iter()
-                .map(|e| e.data.as_ref().map_or(0, String::len))
-                .sum();
-            q.recoveries += 1;
+            q.discard_lens(lens_id);
+        }
+    }
+}
+impl Queue {
+    fn discard_lens(&mut self, lens_id: u8) {
+        let previous = self.media.len();
+        self.media.retain(|e| e.state != "media" || e.lens_id.unwrap_or(0) != lens_id);
+        let removed = previous - self.media.len();
+        if removed > 0 {
+            self.drops = self.drops.saturating_add(removed as u64);
+            self.bytes = self.media.iter().filter_map(|e| e.data.as_ref()).map(String::len).sum();
+            self.recoveries += 1;
         }
     }
 }
@@ -205,6 +216,33 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().lens_id, Some(0));
         assert!(rx.try_recv().is_err());
         assert_eq!(rx.diagnostics().unwrap().recoveries, 1);
+    }
+    #[test]
+    fn a_live_keyframe_replaces_only_the_saturated_lens_without_losing_the_new_gop() {
+        let (tx, rx) = channel();
+        let frame = |lens_id, keyframe, timestamp| Event {
+            lens_id: Some(lens_id), keyframe: Some(keyframe), timestamp: Some(timestamp),
+            data: Some("frame".into()), stream_revision: 8, ..Event::state("media")
+        };
+        for i in 0..32 {
+            tx.try_send_video(frame(10, i == 0, i), false).unwrap();
+        }
+        tx.try_send_video(frame(0, true, 30), false).unwrap();
+        tx.try_send(Event::state("audio")).unwrap();
+        tx.try_send(Event::state("recorded")).unwrap();
+        tx.try_send_video(frame(10, true, 32), false).unwrap();
+        tx.try_send_video(frame(10, false, 33), false).unwrap();
+        assert_eq!(tx.drops(), 32);
+        let stats = rx.diagnostics().unwrap();
+        assert_eq!((stats.queued_bytes, stats.recoveries), (15, 1));
+        assert_eq!(rx.try_recv().unwrap().state, "recorded");
+        assert_eq!(rx.try_recv().unwrap().lens_id, Some(0));
+        assert_eq!(rx.try_recv().unwrap().state, "audio");
+        for i in [32, 33] {
+            let e = rx.try_recv().unwrap();
+            assert_eq!((e.timestamp, e.keyframe, e.stream_revision), (Some(i), Some(i == 32), 8));
+        }
+        assert!(rx.try_recv().is_err());
     }
     #[test]
     fn limited_playback_keeps_a_complete_prefix_and_one_scoped_marker() {

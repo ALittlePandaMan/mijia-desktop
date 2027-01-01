@@ -5,7 +5,7 @@ import {cameraDatePicker,dismissCameraDatePicker} from './ui/camera-date-picker'
 import {deviceLoading} from './ui/device-loading';
 import {officialIcon} from './icons';
 import type {CameraClip} from './camera-types';
-import {cameraDate,cameraDayStart,cameraHour} from './camera-time';
+import {cameraDate,cameraDayStart,cameraHour,cameraShiftDate} from './camera-time';
 
 const clipKey=(clip:CameraClip)=>`${clip.channel}:${clip.start}`;
 /** SD dates, time ruler and hourly album use only entries from this camera's index. */
@@ -72,8 +72,8 @@ export class CameraBrowser{
  hasThumbnail(clip:CameraClip):boolean{return this.thumbnails.has(clipKey(clip));}
  thumbnailUnavailable(clip:CameraClip):void{const preview=this.list.querySelector<HTMLElement>('[data-cover-key="'+clipKey(clip)+'"]');if(preview&&!preview.querySelector('img'))preview.setAttribute('aria-busy','false');}
  thumbnail(clip:CameraClip,data:string):void{this.thumbnails.set(clipKey(clip),data);while(this.thumbnails.size>72)this.thumbnails.delete(this.thumbnails.keys().next().value!);const preview=this.list.querySelector<HTMLElement>(`[data-cover-key="${clipKey(clip)}"]`);if(preview&&!preview.querySelector('img')){const image=element('img');image.src=data;image.alt='';preview.prepend(image);preview.removeAttribute('aria-busy');}}
- private bound(time:number):number{const day=cameraDayStart(this.date.value);return Math.max(day,Math.min(time,day+86400-1,Date.now()/1000));}
- private shift(days:number):void{const key=cameraDate(cameraDayStart(this.date.value)+days*86400+12*3600);if(key>cameraDate(Date.now()/1000))return;this.selectDate(key);}
+ private bound(time:number):number{const day=cameraDayStart(this.date.value);return Math.max(day,Math.min(time,cameraDayStart(cameraShiftDate(this.date.value,1))-1,Date.now()/1000));}
+ private shift(days:number):void{const key=cameraShiftDate(this.date.value,days);if(key>cameraDate(Date.now()/1000))return;this.selectDate(key);}
  private selectDate(value:string):void{if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||value>cameraDate(Date.now()/1000))return;this.date.value=value;const clips=this.dayClips(),clip=clips.at(-1);this.cursor=clip?clip.start:cameraDayStart(value)+12*3600;this.render();if(!this.album){if(clip)this.play(clip);else this.empty();}}
  private dayClips():CameraClip[]{return this.clips.filter(c=>cameraDate(c.start)===this.date.value);}
  private seekCursor():void{const clip=this.clips.find(c=>this.cursor>=c.start&&this.cursor<c.start+c.duration);if(clip){this.notice.textContent='';this.play(clip,Math.floor(this.cursor-clip.start));}else this.notice.textContent='此时间没有存储卡录像。';}
