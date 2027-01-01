@@ -7,19 +7,12 @@ import { element } from './dom';
 import { PluginBlockTreeController, resolvePluginIcon } from './plugin-blocks';
 import type { PluginDetailShell, PluginV3DetailStageHandle } from './plugin-v3-host';
 
+// The controller is retired on account changes and removal. A reopened drawer
+// can reuse blocks only for the exact snapshot that produced them.
 const detailTreeCache = new WeakMap<
-  PluginV3CardsStore,
-  Map<string, { reloadEpoch: number; nodes: BlockNode[] }>
+  ReturnType<PluginV3CardsStore['controls']>,
+  { snapshot: PluginCardSnapshot; nodes: BlockNode[] }
 >();
-
-function getDetailCache(store: PluginV3CardsStore): Map<string, { reloadEpoch: number; nodes: BlockNode[] }> {
-  let map = detailTreeCache.get(store);
-  if (!map) {
-    map = new Map();
-    detailTreeCache.set(store, map);
-  }
-  return map;
-}
 
 type HeaderBlockNode = Extract<BlockNode, { type: 'header' }>;
 
@@ -102,6 +95,7 @@ export function bindPluginDetail(
     onAction: async (blockId, action, value, fileHandle) => {
       try {
         const raw = cardsStore.get(cardId);
+        if (disposed || !raw || (raw.reloadEpoch ?? 0) !== currentReloadEpoch) return;
         const node = sourceNodes.find(n => n.blockId === blockId);
         const field = raw && node && binding(node, raw);
         if (raw && node && field && !fileHandle && 'prop' in node &&
@@ -273,9 +267,8 @@ export function bindPluginDetail(
     }
   };
 
-  const storeCache = getDetailCache(cardsStore);
-  const cached = storeCache.get(cardId);
-  if (cached && cached.reloadEpoch === currentReloadEpoch && cached.nodes.length > 0) {
+  const cached = initialSnap && detailTreeCache.get(cardsStore.controls(initialSnap));
+  if (cached && cached.snapshot === initialSnap && cached.nodes.length > 0) {
     applyBlockNodes(cached.nodes);
   }
 
@@ -311,14 +304,14 @@ export function bindPluginDetail(
         }
         if (Array.isArray(raw)) {
           const allNodes = raw as BlockNode[];
-          storeCache.set(cardId, { reloadEpoch: currentReloadEpoch, nodes: allNodes });
+          detailTreeCache.set(cardsStore.controls(latest), { snapshot: latest, nodes: allNodes });
           applyBlockNodes(allNodes);
         } else {
           loadingIndicator.hidden = true;
         }
       })
       .catch((err) => {
-        if (disposed) return;
+        if (disposed || cardsStore.get(cardId) !== snap) return;
         loadingIndicator.hidden = true;
         const record = err as { kind?: string; code?: string; message?: string } | null;
         const code = record?.kind ?? record?.code ?? '';
@@ -356,11 +349,14 @@ export function bindPluginDetail(
     }
     currentReloadEpoch = latest.reloadEpoch ?? 0;
     const epochChanged = tree.setReloadEpoch(currentReloadEpoch);
-    if (epochChanged && lastHeroNode) {
-      syncHeroArtwork(lastHeroNode.artwork);
-    }
-    if (epochChanged) sourceNodes = [];
-    else if (sourceNodes.length) applyBlockNodes(sourceNodes);
+    if (epochChanged) {
+      // Never leave a previous plugin generation's actionable controls mounted.
+      applyBlockNodes([]);
+      statusHint.hidden = true;
+      loadingIndicator.hidden = false;
+      if (headerTitle) headerTitle.textContent = latest.name;
+      page.setAttribute('aria-label', latest.name);
+    } else if (sourceNodes.length) applyBlockNodes(sourceNodes);
     scheduleFetch(epochChanged);
   });
 

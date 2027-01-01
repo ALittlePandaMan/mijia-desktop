@@ -1034,6 +1034,38 @@ describe('PluginBlockTreeController', () => {
     }
   });
 
+  it('retires old controls immediately on reload and ignores a late failed render', async () => {
+    const snap: PluginCardSnapshot = {
+      cardId: '@plugin:sample.light:room', pluginId: 'sample.light', deviceId: 'room',
+      name: '灯', category: 'light', connection: 'connected', subtitle: '关', active: false,
+      reloadEpoch: 1, revision: 1,
+    };
+    const store = new PluginV3CardsStore();
+    const push = (revision: number) => store.acceptDelta({ revision, pluginId: snap.pluginId,
+      ops: [{ op: 'upsert', card: { ...snap, revision, reloadEpoch: revision } }] });
+    push(1);
+    let fail: (err: Error) => void = () => {};
+    const render = vi.spyOn(pluginV3, 'renderDetail')
+      .mockResolvedValueOnce([blocks.powerCard({ blockId: 'old', prop: 'power', label: '电源', on: false })])
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValue([blocks.section({ blockId: 'new', title: '新设置' })]);
+    const handle = createPluginV3DetailStage(snap.cardId, store, vi.fn());
+    try {
+      const stage = handle.stage as unknown as MiniNode;
+      await vi.waitFor(() => expect(stage.querySelector('[data-block-id="old"]')).not.toBeNull());
+      handle.refresh();
+      push(2);
+      expect(stage.querySelector('[data-block-id="old"]')).toBeNull();
+      fail(new Error('stale'));
+      await vi.waitFor(() => expect(stage.querySelector('[data-block-id="new"]')).not.toBeNull());
+      expect(stage.querySelector('.settings-error')?.textContent).not.toContain('stale');
+    } finally {
+      handle.dispose();
+      store.dispose();
+      render.mockRestore();
+    }
+  });
+
   it('mounts hero header blocks inside native product-panel shell without duplicate titles', async () => {
     const snap: PluginCardSnapshot = {
       cardId: '@plugin:flydigi.bs2-pro:bs2-pro',

@@ -18,6 +18,44 @@ function sampleCard(rev: number, subtitle: string): PluginCardSnapshot {
 }
 
 describe('PluginV3CardsStore', () => {
+  it('keeps the full inventory when a patch wins the race with startup sync', async () => {
+    const calls: number[] = [];
+    const card = sampleCard(1, '初始');
+    const second = { ...card, cardId: '@plugin:demo:two', deviceId: 'two' };
+    const patch: PluginCardDelta = { revision: 3, pluginId: card.pluginId, ops: [
+      { op: 'patch', patch: { cardId: card.cardId, subtitle: '最新' } },
+    ]};
+    const transport: CardsSyncTransport = {
+      listenDelta: async () => () => {},
+      sync: async rev => {
+        calls.push(rev);
+        return rev === 0 ? { reset: true, revision: 2, cards: [card, second], deltas: [] }
+          : { reset: false, revision: 3, deltas: [patch] };
+      },
+    };
+    const store = new PluginV3CardsStore(transport);
+    const loading = store.sync();
+    store.acceptDelta(patch);
+    await loading;
+    expect(calls).toEqual([0, 2]);
+    expect(store.get(card.cardId)?.subtitle).toBe('最新');
+    expect(store.get(second.cardId)).toEqual(second);
+    store.dispose();
+  });
+
+  it('releases a late subscription and ignores queued replies after disposal', async () => {
+    let released = 0;
+    const store = new PluginV3CardsStore({
+      listenDelta: async () => () => { released++; },
+      sync: async () => ({ reset: true, revision: 1, cards: [sampleCard(1, '旧')], deltas: [] }),
+    });
+    const work = [store.start(), store.sync()];
+    store.dispose();
+    await Promise.all(work);
+    expect(released).toBe(1);
+    expect(store.cards()).toHaveLength(0);
+  });
+
   it('applies incremental deltas and self-heals revision gaps after 30s sleep', async () => {
     let listener: ((d: PluginCardDelta) => void) | undefined;
     let syncCalls: number[] = [];

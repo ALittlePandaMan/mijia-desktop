@@ -2714,6 +2714,7 @@ export class App {
     else void this.loadHomes();
   }
   private resetLocalView(preserveSettings=false):void{
+    this.pluginV3Detail?.dispose();this.pluginV3Detail=undefined;
     this.pluginV3Cards.resetControls();
     this.clearMonitorSettingsReorder();
     this.closeDeviceMenu();

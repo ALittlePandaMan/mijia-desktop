@@ -242,6 +242,7 @@ export class PluginV3CardsStore {
   private map = new Map<string, PluginCardSnapshot>();
   private rev = 0;
   private syncing = false;
+  private disposed = false;
   private resyncPending = false;
   private listeners = new Set<() => void>();
   private unlisten?: () => void;
@@ -297,13 +298,17 @@ export class PluginV3CardsStore {
   }
 
   async start(): Promise<void> {
+    if (this.disposed) return;
     if (!this.unlisten) {
-      this.unlisten = await this.transport.listenDelta((delta) => this.acceptDelta(delta));
+      const unlisten = await this.transport.listenDelta((delta) => this.acceptDelta(delta));
+      if (this.disposed || this.unlisten) return unlisten();
+      this.unlisten = unlisten;
     }
     await this.sync();
   }
 
   dispose(): void {
+    this.disposed = true;
     this.unlisten?.();
     this.unlisten = undefined;
     this.resetControls();
@@ -312,13 +317,14 @@ export class PluginV3CardsStore {
 
   /** Accepts a live pushed (possibly coalesced) delta; triggers `sync()` only on true revision gaps. */
   acceptDelta(delta: PluginCardDelta): void {
-    if (delta.revision <= this.rev) return;
+    if (this.disposed || delta.revision <= this.rev) return;
     const fromRev =
       delta.fromRevision !== undefined
         ? Math.min(delta.fromRevision, delta.revision)
         : delta.revision;
-    if (this.rev > 0 && fromRev > this.rev + 1) {
-      void this.sync();
+    // A first delta may race the initial snapshot. A patch cannot create an unseen card.
+    if (fromRev > this.rev + 1) {
+      void this.sync().catch(() => {});
       return;
     }
     this.map = applyCardDelta(this.map, delta);
@@ -328,6 +334,7 @@ export class PluginV3CardsStore {
 
   /** Called on startup, revision gap, or waking from 30s background idle/sleep. */
   async sync(): Promise<void> {
+    if (this.disposed) return;
     if (this.syncing) {
       this.resyncPending = true;
       return;
@@ -335,7 +342,7 @@ export class PluginV3CardsStore {
     this.syncing = true;
     try {
       const response = await this.transport.sync(this.rev);
-      if (response.revision < this.rev) return;
+      if (this.disposed || response.revision < this.rev) return;
       if (response.reset) {
         this.map = new Map((response.cards ?? []).map((card) => [card.cardId, card]));
         this.rev = response.revision;
@@ -358,7 +365,7 @@ export class PluginV3CardsStore {
       this.syncing = false;
       if (this.resyncPending) {
         this.resyncPending = false;
-        void this.sync();
+        void this.sync().catch(() => {});
       }
     }
   }
