@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock,
     },
     time::Duration,
@@ -68,6 +68,7 @@ struct Tracker {
 
 static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
 static SAVE_PENDING: AtomicBool = AtomicBool::new(false);
+static SAVE_REVISION: AtomicU64 = AtomicU64::new(0);
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 fn tracker() -> &'static Mutex<Tracker> {
@@ -88,8 +89,12 @@ fn load_saved() -> Option<MainWindowPlacement> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn persist_saved(placement: &MainWindowPlacement) {
+fn persist_saved(placement: &MainWindowPlacement, revision: u64) {
     let Ok(_guard) = FILE_LOCK.lock() else { return };
+    // A delayed background write must not undo a more recent close or move.
+    if SAVE_REVISION.load(Ordering::Acquire) != revision {
+        return;
+    }
     let Some(path) = storage_path() else { return };
     if let Ok(bytes) = serde_json::to_vec(placement) {
         let _ = crate::app_settings::atomic_write(&path, &bytes);
@@ -273,9 +278,8 @@ fn capture_main(window: &WebviewWindow) -> Option<MainWindowPlacement> {
     }
     let work = monitor.work_area();
     let display = monitor.name().cloned().unwrap_or_default();
-    let maximized = window.is_maximized().unwrap_or(false);
-    let mut guard = tracker().lock().ok()?;
-    if maximized {
+    if window.is_maximized().ok()? {
+        let guard = tracker().lock().ok()?;
         // Keep the last non-maximized normal bounds so unmaximizing after restart
         // restores the user's preferred window size instead of full work area.
         let mut normal = guard.last_normal.clone().unwrap_or(MainWindowPlacement {
@@ -303,20 +307,23 @@ fn capture_main(window: &WebviewWindow) -> Option<MainWindowPlacement> {
         display,
         monitor_x: Some(work.position.x),
         monitor_y: Some(work.position.y),
-        x: (pos.x - work.position.x) as f64 / scale,
-        y: (pos.y - work.position.y) as f64 / scale,
+        x: (f64::from(pos.x) - f64::from(work.position.x)) / scale,
+        y: (f64::from(pos.y) - f64::from(work.position.y)) / scale,
         width: size.width as f64 / scale,
         height: size.height as f64 / scale,
         maximized: false,
     };
-    guard.last_normal = Some(placement.clone());
+    // A Tauri geometry getter can wait for the window thread. Never hold the
+    // tracker during a query: CloseRequested also captures on that thread.
+    tracker().lock().ok()?.last_normal = Some(placement.clone());
     Some(placement)
 }
 
 pub(crate) fn save_now(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else { return };
     if let Some(placement) = capture_main(&window) {
-        persist_saved(&placement);
+        let revision = SAVE_REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+        persist_saved(&placement, revision);
     }
 }
 
@@ -327,8 +334,19 @@ pub(crate) fn schedule_save(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
-        SAVE_PENDING.store(false, Ordering::Release);
-        save_now(&app);
+        // Capture on the event loop, ordered with moves and CloseRequested.
+        // Keep periodic file writes off the event loop.
+        let handle = app.clone();
+        if app.run_on_main_thread(move || {
+            SAVE_PENDING.store(false, Ordering::Release);
+            let Some(window) = handle.get_webview_window("main") else { return };
+            if let Some(placement) = capture_main(&window) {
+                let revision = SAVE_REVISION.fetch_add(1, Ordering::AcqRel) + 1;
+                tauri::async_runtime::spawn_blocking(move || persist_saved(&placement, revision));
+            }
+        }).is_err() {
+            SAVE_PENDING.store(false, Ordering::Release);
+        }
     });
 }
 
@@ -346,6 +364,15 @@ mod tests {
             scale,
             primary,
         }
+    }
+
+    #[test]
+    fn startup_can_explicitly_restore_maximized_main_without_toggling() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        assert_eq!(config["windows"], serde_json::json!(["main"]));
+        assert!(config["permissions"].as_array().unwrap().iter()
+            .any(|permission| permission == "core:window:allow-maximize"));
     }
 
     #[test]

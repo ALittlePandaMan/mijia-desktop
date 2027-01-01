@@ -569,6 +569,9 @@ mod tests {
                         let label = host.open_request(&app, all_homes, true, None).await?.ok_or_else(unavailable)?;
                         let window = app.get_webview_window(&label).ok_or_else(unavailable)?;
                         window.show().map_err(|_| unavailable())?;
+                        let expected = main.current_monitor().map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+                        let actual = window.current_monitor().map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+                        assert_eq!(expected.position(), actual.position());
                         let title_height = crate::monitor_window::title_height_pixels(window.scale_factor().map_err(|_| unavailable())?);
                         let initial = window.inner_size().map_err(|_| unavailable())?;
                         assert!((initial.width as i32 * 9 - (initial.height as i32 - title_height) * 16).abs() <= 8);
