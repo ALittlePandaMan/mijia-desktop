@@ -100,14 +100,14 @@ function propertyReportedStale(p:import('./types').Property):boolean {
 }
 export function historyHasRecentMeasurement(history:SensorHistory|undefined,metric?:EnvironmentMetric,now=Date.now()):boolean {
  if(!history)return false;
- const cutoff=Math.min(history.end,localHour(now/1000)+3600);
- const floor=Math.max(history.start,(Number.isFinite(history.end)?history.end:now/1000)-24*3600);
+ const cutoff=Math.min(history.end,now/1000);
+ const floor=Math.max(history.start,now/1000-24*3600);
  for(const channel of history.channels){
   if(metric&&channel.name!==metric)continue;
   for(const point of channel.points){
    if(!validHistoryPoint(channel,point,cutoff))continue;
    if(channel.name==='temperature'&&(point.low< -80||point.high>100))continue;
-   if(pointBucket(point)>=floor)return true;
+   if(point.time>=floor&&pointBucket(point)>=floor)return true;
   }
  }
  return false;
@@ -129,18 +129,20 @@ export function selectRoomEnvironmentReadings(
   if(!environmentCandidate(device))continue;
   if(consumableBatteryDepleted(consumables,device.did))continue;
   const reading=readings.get(device.did);
-  if(!reading||reading.device.model!==device.model||reading.device.specType!==device.specType)continue;
+  if(!reading||reading.device.did!==device.did||reading.device.model!==device.model||reading.device.specType!==device.specType)continue;
   if(reading.capable===false||reading.batteryDepleted)continue;
   // Wait for non-thermometer appliances (fans, purifiers, etc.) to confirm sensor capability from panel.
   if(!thermometer(device)&&reading.capable!==true)continue;
   const merged:EnvironmentReading={...reading,device};
+  if(merged.history&&(merged.history.did!==device.did||merged.history.model!==device.model||
+    !historyHasRecentMeasurement(merged.history,metric,now)))merged.history=undefined;
   if(metric){
    const hasLegend=!!environmentLegend(merged,metric,now);
-   const hasCurve=historyHasRecentMeasurement(merged.history,metric,now);
+   const hasCurve=!!merged.history;
    if(reading.stale&&!hasCurve)continue;
-   // If panel already settled without this metric and no recent curve exists, skip so another device in the same room can supply it.
-   if(reading.capable===true&&!hasLegend&&!hasCurve)continue;
-  }else if(reading.stale&&!historyHasRecentMeasurement(merged.history,undefined,now)){
+   // An empty reserved slot must never displace a measured sibling.
+   if(!hasLegend&&!hasCurve)continue;
+  }else if(reading.stale&&!merged.history){
    continue;
   }
   const key=roomKey(device);
@@ -250,7 +252,7 @@ export function environmentLegend(reading:EnvironmentReading,metric:EnvironmentM
    if(point.low!==point.high||!validHistoryPoint(channel,point,cutoff)||
       (metric==='temperature'&&(point.low< -80||point.high>100)))continue;
    const time=pointBucket(point);
-   if(time<start||point.time<history.start)continue;
+   if(time<start||point.time<start)continue;
    if(!latest||time>pointBucket(latest)||(time===pointBucket(latest)&&point.time>latest.time))latest=point;
   }
   const failed=!!reading.error||channel.complete===false||!!channel.error;

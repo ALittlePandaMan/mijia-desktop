@@ -7,6 +7,8 @@ use super::*;
 pub struct HomeCardStatus {
     pub did: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outlet_power: Option<String>,
     pub revision: u64,
     pub read_started_at: u64,
     pub fields: Vec<StatusField>,
@@ -62,8 +64,13 @@ pub(super) struct DisplayPlan {
     pub(super) device: Device,
     pub(super) group: Option<super::switch_group::GroupPlan>,
     items: Vec<TextItem>,
+    outlet_meter: Option<Box<OutletMeter>>,
     switch_states: Vec<Property>,
     language: Value,
+}
+struct OutletMeter {
+    property: Property,
+    conversion: crate::energy::meter::Conversion,
 }
 struct TextItem {
     correction: Option<&'static crate::reading_units::Correction>,
@@ -90,6 +97,7 @@ pub(super) async fn compile(
         shortcut: None,
         group: None,
         items: vec![],
+        outlet_meter: None,
         switch_states: vec![],
         language: Value::Null,
     };
@@ -124,7 +132,7 @@ pub(super) async fn compile(
         return Ok(result);
     }
     let relay = device.spec_type.as_deref().is_some_and(relay_category);
-    if !relay && device.spec_type.as_deref().is_some_and(|urn| {
+    if !relay && device.spec_type.as_deref().and_then(urn_name) != Some("outlet") && device.spec_type.as_deref().is_some_and(|urn| {
         urn_name(urn)
             .and_then(|name| category_entry(config, name))
             .is_none_or(|entry| {
@@ -157,6 +165,7 @@ pub(super) async fn compile(
         .collect();
     result.shortcut = compile_panel(config, device, &panel)?;
     result.items = compile_items(config, device, &panel);
+    result.outlet_meter = outlet_meter(device, &panel);
     if !result.items.is_empty() && device.online {
         if let Some(urn) = panel.spec_type {
             match resources.language(cloud, urn).await {
@@ -171,6 +180,27 @@ pub(super) async fn compile(
 fn live_summary(device:&Device, urn:Option<&str>)->bool {
     urn.and_then(urn_name)==Some("router") || device.model=="njcuk.enstor.ap01"
         || urn.is_none() && device.model.contains(".router.")
+}
+
+fn outlet_meter(device: &Device, panel: &DevicePanel) -> Option<Box<OutletMeter>> {
+    let urn = panel.spec_type.as_deref()?;
+    if urn_name(urn) != Some("outlet") || panel.did != device.did || panel.model != device.model
+        || device.spec_type.as_deref().is_some_and(|spec| spec != urn)
+        || panel.route_did.is_some() || device.split_route.is_some() || device.control_service_id.is_some()
+        || device.unsupported_reason.is_some() || panel.unsupported_reason.is_some()
+    {
+        return None;
+    }
+    let mut candidates = panel.services.iter().flat_map(|s| &s.properties).filter_map(|p| {
+        let meter = crate::energy::meter::display(panel, p)??;
+        (meter.unit == "W").then_some((p, meter))
+    });
+    let (property, meter) = candidates.next()?;
+    if candidates.next().is_some() { return None; }
+    Some(Box::new(OutletMeter {
+        property: property.clone(),
+        conversion: meter,
+    }))
 }
 
 fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) -> Vec<TextItem> {
@@ -274,6 +304,10 @@ fn compile_items(config: &ConfigBundle, device: &Device, panel: &DevicePanel) ->
                 }
             }
             let meter = crate::energy::meter::display(panel, &primary);
+            // The outlet title has its own live reading, outside projected relay captions.
+            if urn_name(urn) == Some("outlet") && meter.flatten().is_some_and(|m| m.unit == "W") {
+                return None;
+            }
             if meter.is_some() && (device.split_route.is_some() || device.control_service_id.is_some()) {
                 return None;
             }
@@ -317,6 +351,11 @@ pub(super) async fn read(cloud: &Cloud, home:&str, plans: &[std::sync::Arc<Displ
                 params.push(param);
             }
         };
+        if let Some(meter) = &plan.outlet_meter {
+            let address = key(&plan.device, &meter.property);
+            live_only.insert(address.clone());
+            queue(address);
+        }
         for property in &plan.switch_states { queue(key(&plan.device, property)); }
         if let Some(group) = &plan.group {
             for address in group.keys(&plan.device) { queue(address); }
@@ -384,9 +423,17 @@ pub(super) fn describe(plan: &DisplayPlan, readings: &Readings) -> Option<HomeCa
         return None;
     }
     let fields = describe_fields(plan, readings);
+    let outlet_power = plan.outlet_meter.as_ref().map(|meter| {
+        let address = key(&plan.device, &meter.property);
+        readings.statuses.get(&address)
+            .filter(|_| readings.live.contains(&address))
+            .and_then(|value| meter_text(&meter.property, meter.conversion, value))
+            .unwrap_or_else(|| "—".into())
+    });
     if let Some(text) = switch_state_text(plan, readings) {
         return Some(HomeCardStatus {
             did: plan.device.did.clone(),
+            outlet_power,
             text,
             revision: 0,
             read_started_at: 0,
@@ -407,7 +454,8 @@ pub(super) fn describe(plan: &DisplayPlan, readings: &Readings) -> Option<HomeCa
     let text = if text.is_empty() && live_summary(&plan.device, plan.device.spec_type.as_deref()) {
         "在线".to_owned()
     } else { text };
-    (!text.is_empty() || !fields.is_empty()).then(|| HomeCardStatus {
+    (!text.is_empty() || !fields.is_empty() || outlet_power.is_some()).then(|| HomeCardStatus {
+        outlet_power,
         did: plan.device.did.clone(),
         text,
         revision: 0,
@@ -780,6 +828,18 @@ fn decimal_places_for(unit: &str, p: &Property) -> usize {
     by_unit.max(by_step)
 }
 
+fn meter_text(p: &Property, meter: crate::energy::meter::Conversion, value: &Value) -> Option<String> {
+    let raw = value.as_f64()?;
+    if raw < 0.0 || !crate::spec::valid_scalar(&p.format, value)
+        || p.value_range.as_ref().is_some_and(|r| r.len() >= 2 && (raw < r[0] || raw > r[1]))
+    {
+        return None;
+    }
+    let number = raw / meter.divisor;
+    let decimals = decimal_places_for(meter.unit, p);
+    number.is_finite().then(|| format!("{}{}", format_decimal(number, decimals), meter.unit))
+}
+
 fn numeric(item: &TextItem, value: &Value) -> Option<String> {
     if item.unavailable { return None; }
     let p = &item.gate.primary;
@@ -801,10 +861,7 @@ fn numeric(item: &TextItem, value: &Value) -> Option<String> {
         return rule.convert(p,value).map(|n|format!("{}{}",format_decimal(n, decimals),rule.symbol));
     }
     if let Some(meter) = item.meter {
-        if number < 0. || !crate::spec::valid_scalar(&p.format, value) { return None; }
-        number /= meter.divisor;
-        let decimals = decimal_places_for(meter.unit, p);
-        return number.is_finite().then(|| format!("{}{}", format_decimal(number, decimals), meter.unit));
+        return meter_text(p, meter, value);
     }
     // MR01HL publishes a string but returns the connected count as a JSON integer.
     let legacy_count = item.gate.device.model == "isa.router.mr01hl"
@@ -857,6 +914,7 @@ mod tests {
                 .cloned()
                 .collect(),
             items: compile_items(&config(), &device, &panel),
+            outlet_meter: outlet_meter(&device, &panel),
             shortcut: compile_panel(&config(), &device, &panel).unwrap(),
             device,
             language,
@@ -885,6 +943,44 @@ mod tests {
         assert_eq!(format_for(&item,&Value::Null).divisor, Some(100.));
         panel.services.iter_mut().find(|s|s.siid==5).unwrap().properties.push(primary.clone());
         assert!(crate::energy::meter::display(&panel,&primary).unwrap().is_none());
+    }
+
+    #[test]
+    fn outlet_caption_keeps_switches_and_only_live_unambiguous_watts() {
+        let fixtures: Value = serde_json::from_str(include_str!("fixtures/outlet-power-models.json")).unwrap();
+        let mut verified = 0;
+        for row in fixtures.as_array().unwrap() {
+            let model = row["model"].as_str().unwrap();
+            let panel = published(&row["instance"].to_string(), model);
+            let display = plan(panel.clone(), Value::Null);
+            let Some(item) = &display.outlet_meter else { continue };
+            verified += 1;
+            assert!(!item.property.access.iter().any(|a| a == "write"));
+            assert!(!display.items.iter().any(|i| i.meter.is_some_and(|m| m.unit == "W")));
+            let mut split = display.device.clone();
+            split.control_service_id = Some(2);
+            assert!(outlet_meter(&split, &panel).is_none());
+            if model != "chuangmi.plug.212a01" { continue; }
+            let mut values = readings(&display, &[(2,1,json!(true)), (5,6,json!(1600))]);
+            let caption = describe(&display, &values).unwrap();
+            assert_eq!(caption.text, "开");
+            assert_eq!(caption.outlet_power.as_deref(), Some("16W"));
+            assert!(!caption.fields.iter().any(|f| f.id == "5:6"));
+            values.live.remove(&key(&display.device,&item.property));
+            assert_eq!(describe(&display,&values).unwrap().outlet_power.as_deref(), Some("—"));
+            for (raw, expected) in [(0, "0W"), (-1, "—"), (99999999, "—")] {
+                let values = readings(&display, &[(2,1,json!(false)), (5,6,json!(raw))]);
+                let result = describe(&display, &values).unwrap();
+                assert_eq!(result.text, "关");
+                assert_eq!(result.outlet_power.as_deref(), Some(expected));
+            }
+            let mut duplicate = panel.clone();
+            let service = duplicate.services.iter_mut().find(|s|s.siid == 5).unwrap();
+            service.properties.push(item.property.clone());
+            assert!(outlet_meter(&display.device, &duplicate).is_none());
+        }
+        assert!(verified >= 79);
+        println!("verified outlet wire bindings: {verified}");
     }
 
     #[test]

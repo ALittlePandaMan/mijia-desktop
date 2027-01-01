@@ -229,10 +229,14 @@ try {
     const {HomeScenesView}=await import('/src/ui/home-scenes-page.ts');
     const {historyChart}=await import('/src/ui/history-chart.ts');
     const {sensorHistorySlots}=await import('/src/history.ts');
-    const device={did:'test',name:'温湿度计',roomName:'客厅',model:'fixture',specType:'urn:miot-spec-v2:device:temperature-humidity-sensor:fixture'};
-    const end=1700006400;
+    const device={did:'test',online:true,name:'温湿度计',roomName:'客厅',model:'fixture',specType:'urn:miot-spec-v2:device:temperature-humidity-sensor:fixture'};
+    const end=Math.floor(Date.now()/3600000)*3600;
     const points=[[-4,-2],[0,0],null,[3,4],[6,7]].flatMap((pair,i)=>pair?[{time:end-3600*(4-i),gateway:false,low:pair[0],high:pair[1]}]:[]);
-    const history={did:device.did,model:device.model,start:end-86400,end,channels:[{name:'temperature',unit:'℃',points}]};
+    // A measured humidity range qualifies for the chart but has no scalar legend reading.
+    const history={did:device.did,model:device.model,start:end-86400,end,channels:[
+      {name:'temperature',unit:'℃',points},
+      {name:'humidity',unit:'%',points:[{time:end-3600,gateway:false,low:40,high:52}]}
+    ]};
     const environment=new Map([[device.did,{device,history,temperature:0,humidity:null}]]);
     const view=new HomeScenesView();
     const state={environment,environmentRevision:1,usage:{show(){},hide(){}},loadEnvironment(){},hideEnvironment(){}};

@@ -4,6 +4,13 @@ import type {Device,HomeCardEntry,HomeCardStatusField} from './types';
 const device:Device={did:'d',name:'Outlet',model:'fixture.only',online:true,roomId:'r',roomName:'Room'};
 const card:HomeCardEntry={did:'d',kind:'power',selected:false,visible:true,highlight:false,enabled:true,reason:null,binding:{siid:2,piid:1},action:'on',cardType:1};
 describe('official homepage state presentation',()=>{
+  it('keeps outlet watts beside the title and the relay projection in the room line',()=>{
+    const source={did:device.did,text:'开',outletPower:'0W'};
+    expect(cardCaption(device,'厨房',[source],'关')).toEqual({line:'厨房 | 关',outletPower:'0W'});
+    expect(cardCaption(device,'厨房',[{...source,outletPower:'—'}])).toEqual({line:'厨房 | 开',outletPower:'—'});
+    expect(cardCaption({...device,online:false},'厨房',[source])).toBe('厨房 | 离线');
+    expect(cardCaption(device,'厨房',[{...source,did:'other'}])).toBe('厨房');
+  });
   it('keeps switch captions to actual relay states, including cached mode migration',()=>{
     const sw={...device,model:'yeelink.switch.ylsw6'};
     expect(cardCaption(sw,'厨房',[{did:device.did,text:'无线开关 1路 · 灵动开关 2路'}])).toBe('厨房');

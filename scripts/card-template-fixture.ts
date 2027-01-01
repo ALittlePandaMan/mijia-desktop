@@ -19,6 +19,10 @@ if(new URLSearchParams(location.search).has('missing-first')){
 }
 const groupCard:HomeCardEntry={did:'g',kind:'power',selected:false,enabled:true,visible:true,highlight:false,reason:null,binding:{siid:2,piid:1},action:'on',cardType:1,group:{id:'mock-normal-only',revision:1,members:[{id:'2:1',selected:false},{id:'3:1',selected:true}]}};
 if(localFirst)devices.push({did:'g',name:'客厅开关',model:'mock.switch',specType:'urn:miot-spec-v2:device:switch:mock:1',online:true,roomId:'mock-room',roomName:'客厅'});
+if(captionMode){
+ devices.push({did:'plug',name:'书房电脑旁边的智能插座',model:'chuangmi.plug.212a01',specType:'urn:miot-spec-v2:device:outlet:fixture:1',online:true,roomId:'mock-room',roomName:'客厅'});
+ captionStatuses.set('plug',{did:'plug',text:'开',revision:1,outletPower:'16W'});
+}
 const curtainPositionMode=new URLSearchParams(location.search).get('curtain-position');
 const curtainOpening:CurtainOpening=curtainPositionMode==='left'?'single-left':curtainPositionMode==='right'?'single-right':'double';
 if(curtainPositionMode)presentations.set('a',{did:'a',templateId:'curtain-position-only',revision:1,headerControl:null,rows:[['position']],controls:[{id:'position',kind:'slider',appearance:'curtain-position',curtainOpening,label:'目标位置',value:50,enabled:true,reason:null,options:[],range:{min:0,max:100,step:5,unit:'%'}}]});
@@ -158,6 +162,11 @@ function updateStatus(did:string,controlId:string,value:Json){if(!captionMode)re
 const card=(id:string)=>root.querySelector<HTMLElement>(`[data-device-id="${id}"]`)!;
 Object.assign(window,{templateFixture:{
  snapshot:()=>({desktop,opens,legacyWrites,drags,writes,reads,stateReads,executed,groupWrites,regions:[...regions].map(([id,r])=>({id,...r})),cards:devices.map(d=>{const n=card(d.did),r=n?.getBoundingClientRect();return{id:d.did,size:n?.dataset.cardSize,template:n?.classList.contains('has-card-template'),width:r?.width,height:r?.height,controls:n?.querySelectorAll('.card-control').length};})}),
+ outletReading(outletPower?:string){
+  captionStatuses.set('plug',{did:'plug',text:'开',revision:++revision,outletPower});
+  if(desktop)emit('desktop-widget-host-state',frame());
+  else{owner.homeCards.statuses=devices.map(d=>status(d.did));owner.updateCardPresentationViews();}
+ },
  sensorReading(next:SensorFixtureState){
   sensorState=next;
   const presentation=sensorPresentation(++revision);

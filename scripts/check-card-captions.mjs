@@ -12,6 +12,23 @@ const load=async desktop=>{await c.call('Page.navigate',{url:`http://127.0.0.1:1
 try{
  await c.call('Emulation.setFocusEmulationEnabled',{enabled:true});await c.call('Emulation.setDeviceMetricsOverride',{width:1100,height:1100,deviceScaleFactor:1,mobile:false});
  for(const desktop of[false,true]){const p=desktop?'desktop':'main';await load(desktop);
+  await until(c,'!!document.querySelector("[data-device-id=plug] .outlet-power")');
+  check(p+' separates live watts from relay and preserves the device title',await c.evaluate(`(()=>{
+   const root=document.querySelector('[data-device-id=plug]'),name=root.querySelector('h3'),power=root.querySelector('.outlet-power');
+   window.outletName=name;
+   return name.textContent==='书房电脑旁边的智能插座'&&power.textContent===' | 16W'&&name.nextElementSibling===power&&root.querySelector('.device-room').textContent==='客厅 | 开';
+  })()`));
+  await c.evaluate('templateFixture.setSize("plug","small");templateFixture.outletReading("0W")');
+  await delay(350);
+  check(p+' compact title preserves measured zero and does not clip the power',await c.evaluate(`(()=>{
+   const card=document.querySelector('[data-device-id=plug]'),power=card.querySelector('.outlet-power');
+   return outletName===card.querySelector('h3')&&power.textContent===' | 0W'&&power.getBoundingClientRect().right<=card.querySelector('.device-card-label').getBoundingClientRect().right+1;
+  })()`));
+  await c.evaluate('templateFixture.outletReading("—")');
+  await until(c,'document.querySelector("[data-device-id=plug] .outlet-power")?.textContent===" | —"');
+  await c.evaluate('templateFixture.outletReading()');
+  await until(c,'!document.querySelector("[data-device-id=plug] .outlet-heading")');
+  check(p+' clears unavailable bindings without replacing the title',await c.evaluate('document.querySelector("[data-device-id=plug] h3")===outletName'));
   check(`${p} starts from confirmed ordered switch descriptions`,(await caption('g'))==='客厅 | 关 开 开');
   const group='[data-device-id=g] .device-shortcut';await click(group);check(`${p} all-on caption changes in the interaction frame`,(await caption('g'))==='客厅 | 开 开 开');
   await click(group);check(`${p} all-off keeps the protected third key on`,(await caption('g'))==='客厅 | 关 关 开');

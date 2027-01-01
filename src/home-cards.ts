@@ -4,7 +4,7 @@ import {batteryOnlyCleaner,cleanerBatteryCaption} from './cleaner-battery';
 import {routerSpeedReading} from './router';
 import {missingReadingText} from './logic';
 
-export type CardCaption = string | {room:string; primary:string; extra:string};
+export type CardCaption = string | {room:string; primary:string; extra:string} | {line:string;outletPower:string};
 
 function routerCaption(room:string, fields:NonNullable<HomeCardStatus['fields']>):CardCaption {
   const read = (key:'count'|'download'|'upload') => fields.find(f=>f.visible && f.live && f.format.routerMetric===key);
@@ -39,7 +39,8 @@ export function cardCaption(device:Device,room:string,statuses:HomeCardStatus[]=
   // Suppress only that obsolete switch caption until actual on/off reads arrive.
   if((device.specType?.split(':')[3]==='switch'||/\.switch\./.test(device.model))&&/^(?:无线开关|灵动开关)/.test(status??''))status=undefined;
   if((device.specType?.split(':')[3]==='switch'||/\.switch\./.test(device.model))&&/^[开关]{2,}$/.test(status??''))status=[...status!].join(' ');
-  return [room,status].filter(Boolean).join(' | ');
+  const line=[room,status].filter(Boolean).join(' | ');
+  return device.online && observed?.outletPower ? {line,outletPower:observed.outletPower} : line;
 }
 
 /** Online is connectivity, never power. Unknown readings remain unselected. */

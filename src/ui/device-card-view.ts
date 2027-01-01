@@ -14,6 +14,21 @@ export { deviceCardFrame };
 export function updateDeviceCaption(card:HTMLElement,caption:CardCaption):void {
  const line=card.querySelector<HTMLElement>('.device-room');
  if(!line)return;
+ const title=line.previousElementSibling;
+ if(typeof caption!=='string' && 'outletPower' in caption){
+  const text=' | '+caption.outletPower;
+  if(title?.matches('h3')){
+   const row=element('div','outlet-heading');
+   title.before(row);
+   row.append(title,element('span','outlet-power',text));
+  }else if(title?.matches('.outlet-heading')){
+   const value=title.lastElementChild;
+   if(value&&value.textContent!==text)value.textContent=text;
+  }
+  caption=caption.line;
+ }else if(title?.matches('.outlet-heading')&&title.firstElementChild){
+  title.replaceWith(title.firstElementChild);
+ }
  if(typeof caption==='string'){
   if(line.childElementCount || line.textContent!==caption)line.textContent=caption;
   line.classList.remove('router-summary');

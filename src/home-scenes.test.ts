@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {HomeScenesState,environmentCandidate,sceneRooms,sceneShortcutGroups,selectRoomEnvironmentReadings,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
+import {HomeScenesState,environmentCandidate,sceneRooms,sceneShortcutGroups,historyHasRecentMeasurement,selectRoomEnvironmentReadings,environmentSeries,environmentLegend,latestEnvironment,type SceneTransport, type HomeSceneReport} from './home-scenes';
 import type {Device,HomeCardEntry,DevicePanel,SensorHistory} from './types';
 const device=(did:string,category:string,extra:Partial<Device>={}):Device=>({did,name:did,model:'test.model',online:true,roomId:'r',roomName:'客厅',specType:`urn:miot-spec-v2:device:${category}:0000:test:1`,...extra});
 const card=(did:string,extra:Partial<HomeCardEntry>={}):HomeCardEntry=>({did,kind:'power',selected:false,enabled:true,reason:null,visible:true,highlight:false,binding:{siid:2,piid:1},action:'on',cardType:1,...extra});
@@ -351,6 +351,26 @@ describe('environment sensor filtering and per-room first-device selection',()=>
   expect(tempSelected.map(r=>r.device.did)).toEqual(['healthy']);
   expect(humSelected.map(r=>r.device.did)).toEqual(['healthy']);
   s.reset();
+ });
+
+ it('selects per metric without reserving a failed or pending thermometer over a valid zero',()=>{
+  const a=device('a','temperature-humidity-sensor'),b=device('b','temperature-humidity-sensor');
+  const rooms=[{id:'r',name:'客厅'}],now=Date.now(),old=now/1000-48*3600;
+  const history:SensorHistory={did:'a',model:a.model,start:old-3600,end:old,fetchedAt:old,warnings:[],
+   channels:[{name:'temperature',unit:'℃',complete:true,retryable:false,error:null,completeness:'complete',
+    points:[{time:old,low:0,high:0,gateway:false}]}]};
+  expect(historyHasRecentMeasurement(history,'temperature',now)).toBe(false);
+  const readings=new Map([['a',{device:a,temperature:null,humidity:51,history}],['b',{device:b,temperature:0,humidity:0}]]);
+  expect(selectRoomEnvironmentReadings([a,b],rooms,readings,undefined,'temperature',now).map(r=>r.device.did)).toEqual(['b']);
+  const selected=selectRoomEnvironmentReadings([a,b],rooms,readings,undefined,'humidity',now);
+  expect(selected.map(r=>r.device.did)).toEqual(['a']);
+  expect(selected[0].history).toBeUndefined();
+  const fresh=now/1000-3600;
+  const other={...history,did:'b',end:now/1000,channels:[{...history.channels[0],points:[{time:fresh,low:5,high:5,gateway:false}]}]};
+  expect(historyHasRecentMeasurement(other,'temperature',now)).toBe(true);
+  const mismatched=new Map([['a',{device:a,temperature:0,humidity:0,history:other}]]);
+  expect(selectRoomEnvironmentReadings([a],rooms,mismatched,undefined,'temperature',now)[0].history).toBeUndefined();
+  expect(mismatched.get('a')?.history).toBe(other);
  });
 
  it('defaults to the first capable online device per room (e.g. fan + thermometer in living room) and skips fans without sensors',async()=>{

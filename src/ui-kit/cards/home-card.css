@@ -33,6 +33,9 @@
 .device-status .status-dot { width: 5px; height: 5px; background:#9ba4aa; }
 .device-status.is-online .status-dot { background:#18b69b; }
 .device-card-label { min-width: 0; }
+.outlet-heading { display:flex; align-items:baseline; min-width:0; }
+.outlet-heading h3 { min-width:0; }
+.outlet-power { flex:none; white-space:pre; font-size:var(--card-room,12px); font-weight:500; line-height:1.2; font-variant-numeric:tabular-nums; }
 :is(.device-card h3,.device-card-title,.home-monitor-card-title) { display:block; color:inherit; font-size: 16px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device-room { margin-top: 2px; color:var(--text-secondary,#8c959c); font-size:var(--card-room,12px); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Use this card's own width AND height. A wide, shallow card must not inherit
