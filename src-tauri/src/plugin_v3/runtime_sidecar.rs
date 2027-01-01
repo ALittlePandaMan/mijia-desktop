@@ -722,6 +722,56 @@ impl SpawnedProcess {
     }
 }
 
+// Unix descendants may outlive the leader and keep an inherited descriptor
+// open. Never depend solely on EOF to wake a worker during teardown.
+#[cfg(unix)]
+struct CancelPipe(File, tokio_util::sync::CancellationToken);
+
+#[cfg(unix)]
+impl CancelPipe {
+    fn new(file: File, cancel: tokio_util::sync::CancellationToken) -> Result<Self, SidecarError> {
+        use std::os::fd::AsRawFd;
+        let fd = file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(SidecarError::new("pluginStartFailed", "无法配置 Sidecar 管道。"));
+        }
+        Ok(Self(file, cancel))
+    }
+
+    fn transfer(&mut self, events: libc::c_short, mut op: impl FnMut(&mut File) -> io::Result<usize>) -> io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd { fd: self.0.as_raw_fd(), events, revents: 0 };
+        while !self.1.is_cancelled() {
+            match op(&mut self.0) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if unsafe { libc::poll(&mut fd, 1, 100) } < 0 {
+                        let e = io::Error::last_os_error();
+                        if e.kind() != io::ErrorKind::Interrupted { return Err(e); }
+                    }
+                }
+                other => return other,
+            }
+        }
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+#[cfg(unix)]
+impl Read for CancelPipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.transfer(libc::POLLIN, |pipe| pipe.read(buf))
+    }
+}
+
+#[cfg(unix)]
+impl Write for CancelPipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.transfer(libc::POLLOUT, |pipe| pipe.write(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
 struct ProcessCustody {
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
@@ -779,26 +829,24 @@ impl ProcessCustody {
         }
         #[cfg(unix)]
         {
-            extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            const SIGTERM: i32 = 15;
-            const SIGKILL: i32 = 9;
-            if self.child.is_some() {
-                let pgid = -(self.pid as i32);
-                unsafe {
-                    let _ = kill(pgid, SIGTERM);
-                }
-                if !self.wait_exit(500) {
-                    unsafe {
-                        let _ = kill(pgid, SIGKILL);
+            if let Some(mut child) = self.child.take() {
+                let group = -(self.pid as i32);
+                // A successful wait on the leader says nothing about inherited pipes.
+                unsafe { libc::kill(group, libc::SIGTERM); }
+                let end = Instant::now() + Duration::from_millis(500);
+                loop {
+                    let _ = child.try_wait();
+                    if unsafe { libc::kill(group, 0) } < 0
+                        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                        break;
                     }
-                    if let Some(mut c) = self.child.take() {
-                        let _ = c.wait();
+                    if Instant::now() >= end {
+                        unsafe { libc::kill(group, libc::SIGKILL); }
+                        break;
                     }
-                } else {
-                    self.child = None;
+                    std::thread::sleep(Duration::from_millis(20));
                 }
+                let _ = child.wait();
             }
         }
     }
@@ -877,12 +925,11 @@ impl SidecarShared {
 
         if self
             .out_tx
-            .send(OutboundFrame {
+            .try_send(OutboundFrame {
                 frame_type: FrameType::ControlJson,
                 flags: 0,
                 payload,
             })
-            .await
             .is_err()
         {
             self.pending_rpcs.lock().unwrap().remove(&id);
@@ -1104,6 +1151,7 @@ impl SidecarPluginHandle {
             }
         }
 
+        self.shared.scope.token().cancel();
         self.shared.fail_pending_all("Sidecar 正在关闭。");
         {
             let mut st = self.shared.status.lock().unwrap();
@@ -1308,6 +1356,13 @@ pub async fn spawn_sidecar_plugin(
         out_tx,
         custody: Mutex::new(custody),
     });
+
+    #[cfg(unix)]
+    let (stdin_file, stdout_file, stderr_file) = (
+        CancelPipe::new(stdin_file, shared.scope.token())?,
+        CancelPipe::new(stdout_file, shared.scope.token())?,
+        CancelPipe::new(stderr_file, shared.scope.token())?,
+    );
 
     // Writer thread: encodes 8-byte fixed header + payload directly onto Sidecar stdin.
     let writer_logs = shared.logs.clone();
@@ -2605,6 +2660,25 @@ mod tests {
     use crate::plugin_v3::manifest::{
         PackageKind, PermissionsSpec, PlatformSelector, SidecarLibrary,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn teardown_after_leader_exit_closes_pipes_held_by_term_ignoring_child() {
+        use std::{os::unix::process::CommandExt, process::{Command, Stdio}};
+        let mut leader = Command::new("sh")
+            .args(["-c", "trap '' TERM; sleep 10 & echo ready"])
+            .process_group(0).stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = BufReader::new(leader.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        let mut group = ProcessCustody { pid: leader.id(), child: Some(leader) };
+        assert!(group.wait_exit(1000));
+        let start = Instant::now();
+        group.terminate_tree();
+        assert_eq!(out.read(&mut [0]).unwrap(), 0);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn classifies_windows_defender_and_access_denied_into_security_software_error() {

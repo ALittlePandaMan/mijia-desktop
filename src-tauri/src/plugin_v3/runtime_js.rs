@@ -1250,9 +1250,8 @@ impl JsPluginHandle {
         }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(WorkerCommand::CardAction { payload, reply: tx })
-            .await
-            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+            .try_send(WorkerCommand::CardAction { payload, reply: tx })
+            .map_err(|_| "插件运行线程繁忙或已退出。".to_owned())?;
         tokio::time::timeout(Duration::from_secs(5), rx)
             .await
             .map_err(|_| "插件卡片操作超时。".to_owned())?
@@ -1265,9 +1264,8 @@ impl JsPluginHandle {
         }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(WorkerCommand::BlockAction { payload, reply: tx })
-            .await
-            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+            .try_send(WorkerCommand::BlockAction { payload, reply: tx })
+            .map_err(|_| "插件运行线程繁忙或已退出。".to_owned())?;
         tokio::time::timeout(Duration::from_secs(15), rx)
             .await
             .map_err(|_| "插件积木操作超时。".to_owned())?
@@ -1280,12 +1278,11 @@ impl JsPluginHandle {
         }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(WorkerCommand::RenderDetail {
+            .try_send(WorkerCommand::RenderDetail {
                 device_id,
                 reply: tx,
             })
-            .await
-            .map_err(|_| "插件运行线程已退出。".to_owned())?;
+            .map_err(|_| "插件运行线程繁忙或已退出。".to_owned())?;
         tokio::time::timeout(Duration::from_secs(5), rx)
             .await
             .map_err(|_| "插件详情渲染超时。".to_owned())?
@@ -1294,23 +1291,32 @@ impl JsPluginHandle {
 
     pub async fn shutdown(&self) -> ScopeSnapshot {
         let (tx, rx) = oneshot::channel();
-        if self.cmd_tx.send(WorkerCommand::Shutdown { reply: tx }).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
-        } else {
-            self.scope.dispose();
+        let stopped = tokio::time::timeout(Duration::from_secs(3), async {
+            self.cmd_tx.send(WorkerCommand::Shutdown { reply: tx }).await.ok()?;
+            rx.await.ok()
+        }).await;
+        if !matches!(stopped, Ok(Some(_))) {
+            // Interrupt QuickJS without erasing the resource list needed for cleanup.
+            self.scope.token().cancel();
         }
         let handle = self.thread.lock().unwrap().take();
         if let Some(handle) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
+            join_worker(handle).await;
         }
         self.scope.snapshot()
     }
 }
 
-/// Spawns a QuickJS-NG plugin on its own dedicated OS thread + private `current_thread` Tokio runtime.
+async fn join_worker(handle: JoinHandle<()>) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while !handle.is_finished() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+}
+
 pub async fn spawn_js_plugin(
     manifest: PluginManifestV3,
     plugin_root: PathBuf,
@@ -1387,20 +1393,14 @@ pub async fn spawn_js_plugin(
         }),
         Ok(Ok(Err(err))) => {
             drop(cmd_tx);
-            scope.dispose();
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
+            scope.token().cancel();
+            join_worker(handle).await;
             Err(err)
         }
         _ => {
             drop(cmd_tx);
-            scope.dispose();
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
+            scope.token().cancel();
+            join_worker(handle).await;
             Err(format!("Plugin '{worker_id}' setup timed out or aborted."))
         }
     }
@@ -1751,6 +1751,8 @@ async fn run_plugin_worker(
             break;
         }
 
+        pending_actions.retain(|_, reply| !reply.is_closed());
+        pending_service_invokes.retain(|_, reply| !reply.is_closed());
         // Wait for next RPC reply, inbound event (BLE notify / timer), or host command.
         tokio::select! {
             biased;
@@ -1792,10 +1794,16 @@ async fn run_plugin_worker(
                     WorkerCommand::CardAction { payload, reply } => {
                         let action_id = next_action_id;
                         next_action_id += 1;
+                        if reply.is_closed() { continue; }
                         let (vtx, vrx) = oneshot::channel();
                         pending_actions.insert(action_id, vtx);
                         tokio::spawn(async move {
-                            let mapped = match vrx.await {
+                            let mut reply = reply;
+                            let result = tokio::select! {
+                                _ = reply.closed() => return,
+                                value = vrx => value,
+                            };
+                            let mapped = match result {
                                 Ok(Ok(_)) => Ok(()),
                                 Ok(Err(e)) => Err(e),
                                 Err(_) => Err("操作未完成。".into()),
@@ -1813,10 +1821,16 @@ async fn run_plugin_worker(
                     WorkerCommand::BlockAction { payload, reply } => {
                         let action_id = next_action_id;
                         next_action_id += 1;
+                        if reply.is_closed() { continue; }
                         let (vtx, vrx) = oneshot::channel();
                         pending_actions.insert(action_id, vtx);
                         tokio::spawn(async move {
-                            let mapped = match vrx.await {
+                            let mut reply = reply;
+                            let result = tokio::select! {
+                                _ = reply.closed() => return,
+                                value = vrx => value,
+                            };
+                            let mapped = match result {
                                 Ok(Ok(_)) => Ok(()),
                                 Ok(Err(e)) => Err(e),
                                 Err(_) => Err("操作未完成。".into()),
@@ -2967,9 +2981,9 @@ fn drain_settled_js_promises(
             .flatten()
     });
     if let Some(raw) = results_json {
-        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
-            for item in items {
-                let Some(id) = item["id"].as_u64() else { continue };
+        if let Ok(items) = serde_json::from_str::<Vec<(u64, String)>>(&raw) {
+            for (id, encoded) in items {
+                let item: Value = serde_json::from_str(&encoded).unwrap_or(Value::Null);
                 if let Some(tx) = pending_actions.remove(&id) {
                     if item["ok"].as_bool() == Some(true) {
                         let _ = tx.send(Ok(item["value"].clone()));
@@ -5182,7 +5196,23 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   let pluginSet = false;
   let bootOutcome = null;
   let disposeSettled = true;
+  // Encode each result during the budgeted JS turn. Drain only primitive
+  // strings, so one cyclic result or throwing toJSON cannot discard a batch.
   const actionOutcomes = [];
+  const encodeOutcome = JSON.stringify;
+  const appendOutcome = Array.prototype.push.bind(actionOutcomes);
+  const joinOutcomes = Array.prototype.join.bind(actionOutcomes);
+  const settleAction = (outcome) => {
+    const id = outcome.id;
+    let json;
+    try {
+      json = encodeOutcome(outcome);
+      if (typeof json !== 'string') throw new Error();
+    } catch {
+      json = '{"ok":false,"error":"Invalid plugin result"}';
+    }
+    appendOutcome('[' + id + ',' + encodeOutcome(json) + ']');
+  };
 
   defineProtectedHook('__mijiaSetPlugin', (obj) => {
     if (!pluginSet) {
@@ -5216,8 +5246,8 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
 
   const trackAction = (id, promise) => {
     Promise.resolve(promise)
-      .then((value) => actionOutcomes.push({ id, ok: true, value: value === undefined ? null : value }))
-      .catch((err) => actionOutcomes.push({
+      .then((value) => settleAction({ id, ok: true, value: value === undefined ? null : value }))
+      .catch((err) => settleAction({
         id,
         ok: false,
         code: (err && err.code) || 'PLUGIN_ERROR',
@@ -5230,7 +5260,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
     const methods = providedServices.get(req.serviceName);
     const fn = methods && methods[req.method];
     if (typeof fn !== 'function') {
-      actionOutcomes.push({
+      settleAction({
         id,
         ok: false,
         code: 'INVALID_PARAMS',
@@ -5245,7 +5275,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
       const out = fn(req.params, meta);
       trackAction(id, out);
     } catch (err) {
-      actionOutcomes.push({
+      settleAction({
         id,
         ok: false,
         code: (err && err.code) || 'SERVICE_ERROR',
@@ -5259,7 +5289,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   defineProtectedHook('__mijiaDispatchCardAction', (id, payloadJson) => {
     const plugin = pluginRef;
     if (!plugin || typeof plugin.onCardAction !== 'function') {
-      actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onCardAction.' });
+      settleAction({ id, ok: false, error: 'Plugin does not implement onCardAction.' });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.onCardAction(JSON.parse(payloadJson))));
@@ -5268,7 +5298,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   defineProtectedHook('__mijiaDispatchBlockAction', (id, payloadJson) => {
     const plugin = pluginRef;
     if (!plugin || typeof plugin.onBlockAction !== 'function') {
-      actionOutcomes.push({ id, ok: false, error: 'Plugin does not implement onBlockAction.' });
+      settleAction({ id, ok: false, error: 'Plugin does not implement onBlockAction.' });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.onBlockAction(JSON.parse(payloadJson))));
@@ -5277,7 +5307,7 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
   defineProtectedHook('__mijiaDispatchRenderDetail', (id, deviceId) => {
     const plugin = pluginRef;
     if (!plugin || typeof plugin.renderDetail !== 'function') {
-      actionOutcomes.push({ id, ok: true, value: [] });
+      settleAction({ id, ok: true, value: [] });
       return;
     }
     trackAction(id, Promise.resolve().then(() => plugin.renderDetail(deviceId)));
@@ -5285,7 +5315,9 @@ const BOOTSTRAP_POLYFILLS_AND_CTX: &str = r#"
 
   defineProtectedHook('__mijiaDrainActionOutcomes', () => {
     if (!actionOutcomes.length) return null;
-    return JSON.stringify(actionOutcomes.splice(0, actionOutcomes.length));
+    const payload = '[' + joinOutcomes(',') + ']';
+    actionOutcomes.length = 0;
+    return payload;
   });
 
   defineProtectedHook('__mijiaRunDispose', (skipHostCancel = false) => {
@@ -5541,6 +5573,34 @@ mod tests {
         assert_eq!(backend.active_connection_count(), 0);
         assert_eq!(backend.active_subscription_count(), 0);
         assert!(registry.all_cards().is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_results_are_isolated_and_disposal_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("dist")).unwrap();
+        fs::write(dir.path().join("dist/index.mjs"), r#"
+            export default {
+              setup() {},
+              renderDetail(id) {
+                if (id === 'cycle') { const a = {}; a.a = a; return a; }
+                if (id === 'big') return 1n;
+                if (id === 'throw') return { toJSON() { throw Error('bad'); } };
+                return [42];
+              }
+            };"#).unwrap();
+        let handle = spawn_js_plugin(
+            test_manifest("demo.bad-results"), dir.path().to_path_buf(),
+            HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10"),
+            Arc::new(MockPluginBackend::from_fixture(MockFixtureData::default())),
+            Arc::new(DeviceStateRegistry::new()), Arc::new(|_| {}), Arc::new(|_, _| {}),
+        ).await.unwrap();
+        for id in ["cycle", "big", "throw"] {
+            let (invalid, valid) = tokio::join!(handle.render_detail(id.into()), handle.render_detail("ok".into()));
+            assert_eq!(invalid.unwrap_err(), "Invalid plugin result");
+            assert_eq!(valid.unwrap(), json!([42]));
+        }
+        assert!(handle.shutdown().await.is_zero_leaks());
     }
 
     #[tokio::test]
@@ -6279,7 +6339,7 @@ mod tests {
         assert!(coalesced.ops.len() >= 56);
         assert!(coalesced.from_revision.unwrap_or(0) <= coalesced.revision);
 
-        // Mutate a light via cardAction and verify incremental Patch delta updates card state cleanly.
+        // An empty service response must leave the measured 80% unchanged.
         handle
             .dispatch_card_action(CardActionPayload {
                 device_id: "ha-light-room_01".into(),
@@ -6293,7 +6353,7 @@ mod tests {
                 .card_snapshot("@plugin:mijia.home-assistant:ha-light-room_01")
                 .unwrap()
                 .subtitle,
-            "开 | 35%"
+            "开 | 80%"
         );
 
         let snap = handle.shutdown().await;

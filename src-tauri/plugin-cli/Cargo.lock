@@ -1400,6 +1400,7 @@ dependencies = [
  "flate2",
  "image",
  "keyring",
+ "libc",
  "md-5",
  "mijia-hardware-broker",
  "rand 0.8.8",

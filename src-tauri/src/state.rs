@@ -453,7 +453,13 @@ impl AppState {
 
     /// Desktop widgets have an independent home selection and share the account and write queue.
     pub(crate) async fn fork_home(&self, home_id: String) -> Result<Self> {
+        self.fork_session_home(home_id, None).await
+    }
+    pub(crate) async fn fork_session_home(&self, home_id: String, expected: Option<&Arc<Cloud>>) -> Result<Self> {
         let fork = self.shared_context(false, None).await?;
+        if let Some(cloud) = expected {
+            fork.check_plugin_session(cloud).await?;
+        }
         if fork.inner.lock().await.homes.is_empty() {
             fork.list_homes().await?;
         }
@@ -475,6 +481,12 @@ impl AppState {
         inner.check(home, inner.generation)?;
         Ok(inner.devices.clone())
     }
+    pub(crate) async fn check_plugin_session(&self, expected: &Arc<Cloud>) -> Result<()> {
+        let current = self.cloud().await?;
+        if !Arc::ptr_eq(&current, expected) { return Err(AppError::stale()); }
+        Ok(())
+    }
+
     pub(crate) async fn account_scope(&self) -> Result<String> {
         let cloud = self.cloud().await?;
         Ok(PreferenceStore::scope(
@@ -4497,6 +4509,19 @@ mod tests {
         let replaced = expired_session_error("cn", "mijia", async { Ok(()) }).await;
         assert_eq!(replaced.kind, AppError::stale().kind);
         assert!(!requires_reauthentication(&replaced));
+    }
+
+    #[tokio::test]
+    async fn plugin_fork_rejects_changed_login_before_inventory_or_submission() {
+        let (inner, old, _) = light_modes_context();
+        let root = AppState::with_session(Some(old.clone()), None).unwrap();
+        *root.inner.lock().await = inner;
+        root.check_plugin_session(&old).await.unwrap();
+        let replacement = Arc::new(Cloud::new(old.credentials.copy_secret()).unwrap());
+        root.inner.lock().await.cloud = Some(replacement.clone());
+        assert!(root.fork_session_home("shared".into(), Some(&old)).await.is_err());
+        root.inner.lock().await.auth_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(root.check_plugin_session(&replacement).await.is_err());
     }
 
     #[tokio::test]

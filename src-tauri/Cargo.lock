@@ -2687,6 +2687,7 @@ dependencies = [
  "hidapi",
  "image",
  "keyring",
+ "libc",
  "md-5",
  "mijia-hardware-broker",
  "minisign-verify",

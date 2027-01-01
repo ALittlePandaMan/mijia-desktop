@@ -1178,7 +1178,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
             setBusy(false);
           });
       },
-      busy || incompatible
+      busy || incompatible || !item.enabled
     );
     const logsBtn = command('查看日志', `${item.id}-logs`, () => openLogs(item.id, name), busy);
     const uninstallBtn = command(

@@ -501,8 +501,10 @@ pub async fn execute_plugin_mcp_tool(
             )
         }
         "plugin_control_device" => {
-            let input: PluginControlDeviceArgs = serde_json::from_value(args.clone())
+            let mut input: PluginControlDeviceArgs = serde_json::from_value(args.clone())
                 .map_err(|_| AppError::invalid("MCP 参数无效。"))?;
+            input.request_id = uuid::Uuid::parse_str(&input.request_id)
+                .map_err(|_| AppError::invalid("需要有效 UUID"))?.to_string();
             // 1. Check global `expose_plugins` gate FIRST before device/journal lookup.
             if !global_cfg.expose_plugins {
                 return Err(AppError::new(
@@ -630,7 +632,9 @@ pub async fn execute_plugin_mcp_tool(
                 target: input.target.clone(),
                 risk_tier: effective_tier,
                 request_fingerprint: fp,
-                attempted: false,
+                // Admission and the dispatch barrier share one durable append. An interruption
+                // after this point must be treated as an uncertain submission.
+                attempted: true,
                 state: PluginMcpJournalState::Pending,
                 created_at_ms: created,
                 deadline_ms: created + 30_000,
@@ -653,7 +657,6 @@ pub async fn execute_plugin_mcp_tool(
 
             // 7. Dispatch action into PluginV3Host (`onCardAction` receives target + value).
             let mut settled = draft;
-            settled.attempted = true;
             let dispatch_res = host
                 .dispatch_card_action(&input.card_id, input.target.clone(), input.value.clone())
                 .await;
@@ -661,7 +664,7 @@ pub async fn execute_plugin_mcp_tool(
             match dispatch_res {
                 Ok(()) => {
                     settled.state = PluginMcpJournalState::Submitted;
-                    let _ = journal.update_plugin_control(account_scope, settled.clone(), "completed");
+                    journal.update_plugin_control(account_scope, settled, "completed")?;
                     response::bounded(
                         json!({
                             "requestId": input.request_id,
@@ -677,10 +680,18 @@ pub async fn execute_plugin_mcp_tool(
                     )
                 }
                 Err(err) => {
-                    settled.state = PluginMcpJournalState::Failed;
+                    let rejected = matches!(err.kind.as_str(), "pluginNotRunning" | "invalidParams");
                     settled.error_code = Some(classify_dispatch_error_code(&err));
-                    let _ = journal.update_plugin_control(account_scope, settled, "failed");
-                    Err(err)
+                    if rejected {
+                        settled.attempted = false;
+                        settled.state = PluginMcpJournalState::Failed;
+                        journal.update_plugin_control(account_scope, settled, "failed")?;
+                        Err(err)
+                    } else {
+                        settled.state = PluginMcpJournalState::Unconfirmed;
+                        journal.update_plugin_control(account_scope, settled, "interrupted")?;
+                        Err(AppError::new("pluginControlUnconfirmed", "插件操作结果未确认，请勿重复提交。", false))
+                    }
                 }
             }
         }
@@ -822,7 +833,7 @@ mod tests {
 
         // Scenario 3: Duplicate `requestId` replay -> returns deduplicated record & NEVER re-dispatches;
         // same `requestId` with different params -> `requestConflict`!
-        let req4 = uuid::Uuid::new_v4().to_string();
+        let req4 = "a1234567-1111-4111-8111-abcdef012345".to_owned();
         let fp = crate::mcp_core::fingerprint(&(
             "@plugin:demo.l1:cooler",
             PluginControlOperation::InvokeAction,
@@ -859,7 +870,7 @@ mod tests {
             "plugin_control_device",
             json!({
                 "cardId": "@plugin:demo.l1:cooler",
-                "requestId": req4,
+                "requestId": req4.to_uppercase(),
                 "operation": "invokeAction",
                 "target": "setMode",
                 "value": "quiet"
@@ -914,9 +925,16 @@ mod tests {
             Some(PluginV3ErrorCode::CircuitOpen)
         );
 
+        let mut pending = journal.lookup(scope, &req4).unwrap().unwrap().plugin_control.unwrap();
+        pending.state = PluginMcpJournalState::Pending;
+        pending.request_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+        journal.admit_plugin_control(scope, pending.clone()).unwrap();
         // Re-open journal from disk to confirm plugin records survive restart (not retired as legacy!).
         let reopened = Journal::open(dir.path().join("mcp/requests-v1.jsonl")).unwrap();
         assert!(reopened.lookup(scope, &req4).unwrap().is_some());
+        let recovered = reopened.lookup(scope, &pending.request_id.to_lowercase()).unwrap().unwrap();
+        assert_eq!(recovered.plugin_control.unwrap().state, PluginMcpJournalState::Unconfirmed);
+        assert!(reopened.admit_plugin_control(scope, pending).unwrap().is_some());
     }
 
     #[tokio::test]

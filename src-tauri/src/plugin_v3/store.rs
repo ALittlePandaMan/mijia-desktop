@@ -629,6 +629,9 @@ impl PluginV3Store {
         let Some(rec) = self.state.plugins.get_mut(plugin_id) else {
             return Err(PluginStoreError::new("DEVICE_NOT_FOUND", "插件未安装或未挂载。"));
         };
+        if !rec.enabled {
+            return Err(PluginStoreError::new("PERMISSION_DENIED", "插件已停用。"));
+        }
         rec.reload_epoch += 1;
         let epoch = rec.reload_epoch;
         self.save()?;

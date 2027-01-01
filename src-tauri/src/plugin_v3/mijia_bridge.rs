@@ -407,28 +407,22 @@ impl MijiaBridgeGuard {
         &self,
         state: &crate::state::AppState,
         home_id: &str,
-    ) -> Result<(Arc<crate::state::AppState>, String, u64), BackendError> {
-        let scope = state
-            .account_scope()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
-        self.sync_account_scope(Some(&scope)).await;
-
-        let key = (scope.clone(), home_id.to_owned());
-        {
-            let forks = self.forked_homes.lock().await;
-            if let Some(existing) = forks.get(&key) {
+        scope: &str,
+        cloud: &Arc<crate::cloud::Cloud>,
+    ) -> Result<(Arc<crate::state::AppState>, u64), BackendError> {
+        state.check_plugin_session(cloud).await.map_err(map_app_err)?;
+        let key = (scope.to_owned(), home_id.to_owned());
+        let cached = self.forked_homes.lock().await.get(&key).cloned();
+        if let Some(existing) = cached {
+            if existing.check_plugin_session(cloud).await.is_ok() {
                 if let Ok((h, generation)) = existing.context_identity().await {
-                    if h == home_id {
-                        return Ok((existing.clone(), scope, generation));
-                    }
+                    if h == home_id { return Ok((existing, generation)); }
                 }
             }
         }
-
         let fork = Arc::new(
             state
-                .fork_home(home_id.to_owned())
+                .fork_session_home(home_id.to_owned(), Some(cloud))
                 .await
                 .map_err(map_app_err)?,
         );
@@ -436,17 +430,10 @@ impl MijiaBridgeGuard {
             .context_identity()
             .await
             .map_err(map_app_err)?;
-        // Verify account did not switch while forking!
-        let current_scope = state
-            .account_scope()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "账号已登出，句柄已吊销。"))?;
-        if current_scope != scope {
-            self.sync_account_scope(Some(&current_scope)).await;
-            return Err(BackendError::new("PERMISSION_DENIED", "账号已切换，句柄已吊销。"));
-        }
+        state.check_plugin_session(cloud).await.map_err(map_app_err)?;
+        fork.check_plugin_session(cloud).await.map_err(map_app_err)?;
         self.forked_homes.lock().await.insert(key, fork.clone());
-        Ok((fork, scope, generation))
+        Ok((fork, generation))
     }
 
     /// Executes a controlled MIoT property read via `AppState::fork_home(home_id)` & `Cloud.backoff (manual=false)`.
@@ -464,23 +451,19 @@ impl MijiaBridgeGuard {
                 format!("单次读取属性数量必须在 1–{MIJIA_MAX_READ_BATCH} 之间。"),
             ));
         }
-        let scope = state
-            .account_scope()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        let cloud = state.cloud().await.map_err(map_app_err)?;
+        let scope = state.account_scope().await.map_err(map_app_err)?;
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
         self.sync_account_scope(Some(&scope)).await;
         self.authorize_read_for_scope(Some(&scope), plugin_id, home_id)?;
 
         // Fast-fail BEFORE touching the network if Cloud.backoff is cooling down (`manual = false`)!
-        let cloud = state
-            .cloud()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
         check_backoff_non_manual(&cloud.backoff)?;
 
-        let (fork, scope, _generation) = self.forked_home(state, home_id).await?;
+        let (fork, _) = self.forked_home(state, home_id, &scope, &cloud).await?;
         let devices = fork.context_devices().await.map_err(map_app_err)?;
         let mut params = Vec::with_capacity(requests.len());
+        let mut expected = BTreeSet::new();
         for req in &requests {
             let dev = devices
                 .iter()
@@ -491,29 +474,26 @@ impl MijiaBridgeGuard {
                         format!("家庭 {home_id} 中未找到设备 {}。", req.did),
                     )
                 })?;
+            expected.insert((dev.control_did(), req.siid, req.piid));
             params.push(serde_json::json!({
                 "did": dev.control_did(),
                 "siid": req.siid,
                 "piid": req.piid,
             }));
         }
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
+        let grant = self.grant_for_scope(Some(&scope), plugin_id);
+        if !grant.allow_read || !grant.home_allowed(home_id) {
+            return Err(BackendError::new("PERMISSION_DENIED", "家庭授权已更改。"));
+        }
         let raw_rows = Box::pin(cloud.read(params)).await.map_err(map_app_err)?;
-        if state.account_scope().await.ok().as_deref() != Some(scope.as_str()) {
-            self.sync_account_scope(None).await;
-            return Err(BackendError::new("PERMISSION_DENIED", "账号已切换，句柄已吊销。"));
-        }
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
 
-        let mut out = Vec::with_capacity(raw_rows.len());
-        for row in raw_rows {
-            out.push(MijiaPropertyReadResult {
-                did: row["did"].as_str().unwrap_or("").to_owned(),
-                siid: row["siid"].as_u64().unwrap_or(0) as u32,
-                piid: row["piid"].as_u64().unwrap_or(0) as u32,
-                value: row.get("value").cloned().unwrap_or(Value::Null),
-                code: row["code"].as_i64().unwrap_or(-1),
-            });
+        let grant = self.grant_for_scope(Some(&scope), plugin_id);
+        if !grant.allow_read || !grant.home_allowed(home_id) {
+            return Err(BackendError::new("PERMISSION_DENIED", "家庭授权已更改。"));
         }
-        Ok(out)
+        Ok(requested_properties(raw_rows, &expected))
     }
 
     /// Executes a controlled MIoT property write via `AppState::fork_home(home_id)` and a boxed
@@ -531,26 +511,27 @@ impl MijiaBridgeGuard {
         causal: Option<CausalContext>,
     ) -> Result<MijiaWriteOutcome, BackendError> {
         let target_node = format!("mijia:prop:{home_id}:{did}:{siid}.{piid}");
-        let scope = state
-            .account_scope()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        let cloud = state.cloud().await.map_err(map_app_err)?;
+        let scope = state.account_scope().await.map_err(map_app_err)?;
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
         self.sync_account_scope(Some(&scope)).await;
         let next_causal =
             self.authorize_write_for_scope(Some(&scope), plugin_id, home_id, &target_node, causal)?;
 
-        let cloud = state
-            .cloud()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
         if let Err(err) = check_backoff_non_manual(&cloud.backoff) {
             return Err(err);
         }
 
-        let (fork, scope, generation) = self.forked_home(state, home_id).await?;
+        let (fork, generation) = self.forked_home(state, home_id, &scope, &cloud).await?;
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
+        let grant = self.grant_for_scope(Some(&scope), plugin_id);
+        if !grant.allow_write || !grant.home_allowed(home_id) {
+            return Err(BackendError::new("PERMISSION_DENIED", "家庭授权已更改。"));
+        }
         let home_owned = home_id.to_owned();
         let did_owned = did.to_owned();
         let fork_inner = fork.clone();
+        let session = &cloud;
         // Boxed future into `AppState::with_control_intent` per AGENTS.md Windows stack discipline!
         let res = fork
             .with_control_intent(
@@ -558,6 +539,11 @@ impl MijiaBridgeGuard {
                 generation,
                 did,
                 Box::pin(async move {
+                    state.check_plugin_session(session).await?;
+                    let grant = self.grant_for_scope(Some(&scope), plugin_id);
+                    if !grant.allow_write || !grant.home_allowed(&home_owned) {
+                        return Err(crate::error::AppError::new("permissionDenied", "家庭授权已更改。", false));
+                    }
                     fork_inner
                         .set_property(home_owned, generation, did_owned, siid, piid, value)
                         .await
@@ -565,10 +551,7 @@ impl MijiaBridgeGuard {
             )
             .await;
 
-        if state.account_scope().await.ok().as_deref() != Some(scope.as_str()) {
-            self.sync_account_scope(None).await;
-            return Err(BackendError::new("PERMISSION_DENIED", "账号已切换，句柄已吊销。"));
-        }
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
         match res {
             Ok(_) => Ok(MijiaWriteOutcome {
                 accepted: true,
@@ -594,22 +577,22 @@ impl MijiaBridgeGuard {
         scene_id: &str,
         causal: Option<CausalContext>,
     ) -> Result<MijiaWriteOutcome, BackendError> {
-        let scope = state
-            .account_scope()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
+        let cloud = state.cloud().await.map_err(map_app_err)?;
+        let scope = state.account_scope().await.map_err(map_app_err)?;
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
         self.sync_account_scope(Some(&scope)).await;
         let next_causal =
             self.authorize_scene_for_scope(Some(&scope), plugin_id, home_id, scene_id, causal)?;
 
-        let cloud = state
-            .cloud()
-            .await
-            .map_err(|_| BackendError::new("PERMISSION_DENIED", "当前未登录米家账号。"))?;
         check_backoff_non_manual(&cloud.backoff)?;
 
-        let (fork, scope, generation) = self.forked_home(state, home_id).await?;
-        let request_id = format!("p3-{}", uuid::Uuid::new_v4().simple());
+        let (fork, generation) = self.forked_home(state, home_id, &scope, &cloud).await?;
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
+        let grant = self.grant_for_scope(Some(&scope), plugin_id);
+        if !grant.allow_scenes || !grant.home_allowed(home_id) {
+            return Err(BackendError::new("PERMISSION_DENIED", "家庭授权已更改。"));
+        }
+        let request_id = scene_request_id();
         let res = Box::pin(fork.run_home_scene(
             home_id.to_owned(),
             generation,
@@ -618,10 +601,7 @@ impl MijiaBridgeGuard {
         ))
         .await;
 
-        if state.account_scope().await.ok().as_deref() != Some(scope.as_str()) {
-            self.sync_account_scope(None).await;
-            return Err(BackendError::new("PERMISSION_DENIED", "账号已切换，句柄已吊销。"));
-        }
+        state.check_plugin_session(&cloud).await.map_err(map_app_err)?;
         match res {
             Ok(()) => Ok(MijiaWriteOutcome {
                 accepted: true,
@@ -636,6 +616,33 @@ impl MijiaBridgeGuard {
             Err(err) => Err(map_app_err(err)),
         }
     }
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn requested_properties(
+    rows: Vec<Value>,
+    expected: &BTreeSet<(&str, u32, u32)>,
+) -> Vec<MijiaPropertyReadResult> {
+    rows.into_iter().filter_map(|row| {
+        let did = row["did"].as_str()?;
+        let siid = u32::try_from(row["siid"].as_u64()?).ok()?;
+        let piid = u32::try_from(row["piid"].as_u64()?).ok()?;
+        if !expected.contains(&(did, siid, piid)) {
+            return None;
+        }
+        Some(MijiaPropertyReadResult {
+            did: did.to_owned(),
+            siid,
+            piid,
+            value: row.get("value").cloned().unwrap_or(Value::Null),
+            code: row["code"].as_i64().unwrap_or(-1),
+        })
+    }).collect()
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn scene_request_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 #[cfg(feature = "desktop")]
@@ -659,6 +666,28 @@ mod tests {
     use super::*;
     use crate::error::AppError;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn read_results_stay_within_requested_properties() {
+        let rows = vec![
+            serde_json::json!({"did":"other","siid":2,"piid":1}),
+            serde_json::json!({"did":"a","siid":2,"piid":2}),
+            serde_json::json!({"did":"a","siid":4294967298u64,"piid":1}),
+            serde_json::json!({"did":"a","siid":2,"piid":1,"code":0,"value":0}),
+        ];
+        let result = requested_properties(rows, &BTreeSet::from([("a", 2, 1)]));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].value, 0);
+    }
+
+    #[test]
+    fn plugin_scene_identity_passes_scene_queue_once() {
+        let id = scene_request_id();
+        let mut seen = VecDeque::new();
+        crate::home_scenes::take_request(&mut seen, &id).unwrap();
+        assert!(crate::home_scenes::take_request(&mut seen, &id).is_err());
+        assert_eq!(seen.len(), 1);
+    }
 
     #[test]
     fn red_team_backoff_client_withdrawn_fails_fast_with_zero_network_calls_and_quotas_enforced() {

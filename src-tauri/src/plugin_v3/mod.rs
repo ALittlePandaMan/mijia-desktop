@@ -96,13 +96,6 @@ enum RunningPlugin {
 }
 
 impl RunningPlugin {
-    fn plugin_id(&self) -> &str {
-        match self {
-            Self::Js(h) => h.plugin_id(),
-            Self::Sidecar(h) => h.plugin_id(),
-        }
-    }
-
     fn status(&self) -> PluginRuntimeStatus {
         match self {
             Self::Js(h) => h.status(),
@@ -281,6 +274,17 @@ impl CoalescedDeltaBuffer {
     }
 }
 
+// Only operations on the same generation hold this read guard. Removing a
+// slot stops new dispatches before shutdown waits for its own in-flight calls.
+type RuntimeSlot = Arc<tokio::sync::RwLock<Option<RunningPlugin>>>;
+
+async fn retire(slot: RuntimeSlot) {
+    let handle = slot.write().await.take();
+    if let Some(handle) = handle {
+        let _ = handle.shutdown().await;
+    }
+}
+
 /// Plugin API v3 Host Manager.
 pub struct PluginV3Host {
     platform: HostPlatform,
@@ -288,7 +292,8 @@ pub struct PluginV3Host {
     store: Mutex<PluginV3Store>,
     registry: Arc<DeviceStateRegistry>,
     backend: Arc<dyn PluginBackend>,
-    running: tokio::sync::Mutex<HashMap<String, RunningPlugin>>,
+    running: tokio::sync::Mutex<HashMap<String, RuntimeSlot>>,
+    lifecycle: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
     faults: Arc<Mutex<HashMap<String, PluginRuntimeStatus>>>,
     delta_buffer: Arc<Mutex<CoalescedDeltaBuffer>>,
@@ -324,6 +329,7 @@ impl PluginV3Host {
             registry: Arc::new(DeviceStateRegistry::new()),
             backend,
             running: tokio::sync::Mutex::new(HashMap::new()),
+            lifecycle: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
             faults: Arc::new(Mutex::new(HashMap::new())),
             delta_buffer: Arc::new(Mutex::new(CoalescedDeltaBuffer::default())),
@@ -448,7 +454,8 @@ impl PluginV3Host {
                 let status = if matches!(entry.status, PluginRuntimeStatus::IncompatiblePlatform { .. }) {
                     entry.status
                 } else if let Some(handle) = running.get(&id) {
-                    handle.status()
+                    handle.try_read().ok().and_then(|h| h.as_ref().map(RunningPlugin::status))
+                        .unwrap_or(PluginRuntimeStatus::Stopped)
                 } else if let Some(fault) = faults.get(&id) {
                     fault.clone()
                 } else {
@@ -501,7 +508,19 @@ impl PluginV3Host {
         })
     }
 
+    async fn runtime(&self, id: &str) -> crate::error::Result<tokio::sync::OwnedRwLockReadGuard<Option<RunningPlugin>, RunningPlugin>> {
+        let missing = || crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true);
+        let slot = self.running.lock().await.get(id).cloned().ok_or_else(missing)?;
+        tokio::sync::OwnedRwLockReadGuard::try_map(slot.read_owned().await, Option::as_ref)
+            .map_err(|_| missing())
+    }
+
     pub async fn start_plugin(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.start_locked(plugin_id).await
+    }
+
+    async fn start_locked(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<()> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(crate::error::AppError::new(
                 "pluginHostShuttingDown",
@@ -517,6 +536,9 @@ impl PluginV3Host {
                 .find(|e| e.record.id == plugin_id)
                 .ok_or_else(|| crate::error::AppError::invalid("插件未安装或未挂载。"))?
         };
+        if !entry.record.enabled {
+            return Err(crate::error::AppError::new("PERMISSION_DENIED", "插件已停用。", false));
+        }
         if let Some(err) = entry.compatibility_error {
             let se = store::PluginStoreError::from_compat(err);
             return Err(crate::error::AppError::new(&se.code, &se.message, false));
@@ -528,7 +550,7 @@ impl PluginV3Host {
         // Tear down previous generation cleanly first (guaranteed EffectScope zero leaks + shadow cleanup).
         // NEVER wipe `mijia_bridge` grants here — grants persist across reload/restart and are
         // cleared only in `uninstall_plugin()` or isolated automatically by `account_scope`.
-        self.stop_plugin(plugin_id).await;
+        self.stop_locked(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
         self.registry
             .set_plugin_reload_epoch(plugin_id, entry.record.reload_epoch);
@@ -615,12 +637,13 @@ impl PluginV3Host {
             if self.shutting_down.load(Ordering::Acquire) {
                 Some(running_handle)
             } else {
-                running.insert(plugin_id.to_owned(), running_handle);
+                running.insert(plugin_id.to_owned(), Arc::new(tokio::sync::RwLock::new(Some(running_handle))));
                 None
             }
         };
         if let Some(handle) = rejected_handle {
             let _ = handle.shutdown().await;
+            self.stop_locked(plugin_id).await;
             return Err(crate::error::AppError::new(
                 "pluginHostShuttingDown",
                 "插件宿主正在关闭。",
@@ -637,12 +660,17 @@ impl PluginV3Host {
     }
 
     pub async fn stop_plugin(&self, plugin_id: &str) {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_locked(plugin_id).await;
+    }
+
+    async fn stop_locked(&self, plugin_id: &str) {
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().remove(plugin_id);
 
         let handle = self.running.lock().await.remove(plugin_id);
         if let Some(handle) = handle {
-            let _ = handle.shutdown().await;
+            retire(handle).await;
         }
         self.backend.service_seam().unregister_plugin(plugin_id);
         if let Some(delta) = self.registry.remove_plugin(plugin_id) {
@@ -655,6 +683,7 @@ impl PluginV3Host {
         self: &Arc<Self>,
         dir: PathBuf,
     ) -> crate::error::Result<PluginV3Summary> {
+        let _lifecycle = self.lifecycle.lock().await;
         let (record, manifest) = self
             .store
             .lock()
@@ -662,14 +691,16 @@ impl PluginV3Host {
             .link_directory(&dir, &self.platform)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if record.enabled {
-            self.start_plugin(&record.id).await?;
+            self.start_locked(&record.id).await?;
+        } else {
+            self.stop_locked(&record.id).await;
         }
         let status = self
             .running
             .lock()
             .await
             .get(&record.id)
-            .map(RunningPlugin::status)
+            .and_then(|slot| slot.try_read().ok()?.as_ref().map(RunningPlugin::status))
             .unwrap_or(PluginRuntimeStatus::Stopped);
         let sidecar = build_sidecar_security_info(
             &manifest,
@@ -702,6 +733,7 @@ impl PluginV3Host {
         bytes: &[u8],
         expected_sha256: Option<&str>,
     ) -> crate::error::Result<PluginV3Summary> {
+        let _lifecycle = self.lifecycle.lock().await;
         let (record, manifest) = self
             .store
             .lock()
@@ -709,14 +741,16 @@ impl PluginV3Host {
             .import_zip_verified(bytes, &self.platform, expected_sha256)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if record.enabled {
-            self.start_plugin(&record.id).await?;
+            self.start_locked(&record.id).await?;
+        } else {
+            self.stop_locked(&record.id).await;
         }
         let status = self
             .running
             .lock()
             .await
             .get(&record.id)
-            .map(RunningPlugin::status)
+            .and_then(|slot| slot.try_read().ok()?.as_ref().map(RunningPlugin::status))
             .unwrap_or(PluginRuntimeStatus::Stopped);
         let sidecar = build_sidecar_security_info(
             &manifest,
@@ -813,6 +847,7 @@ impl PluginV3Host {
         confirmed_plugin_id: &str,
         expected_sha256: &str,
     ) -> crate::error::Result<PluginV3Summary> {
+        let _lifecycle = self.lifecycle.lock().await;
         if confirmed_plugin_id.trim() != plugin_id {
             return Err(crate::error::AppError::new(
                 "PERMISSION_DENIED",
@@ -856,7 +891,7 @@ impl PluginV3Host {
             .approve_sidecar(plugin_id, current_digest.clone())
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
 
-        if let Err(err) = self.start_plugin(plugin_id).await {
+        if let Err(err) = self.start_locked(plugin_id).await {
             // Keep approval persisted only when spawn didn't fail digest validation;
             // disable running flag so UI reflects actual stopped/faulted state.
             let _ = self.store.lock().unwrap().set_enabled(plugin_id, false);
@@ -875,7 +910,7 @@ impl PluginV3Host {
             .lock()
             .await
             .get(plugin_id)
-            .map(RunningPlugin::status)
+            .and_then(|slot| slot.try_read().ok()?.as_ref().map(RunningPlugin::status))
             .unwrap_or(PluginRuntimeStatus::Stopped);
         let sidecar = build_sidecar_security_info(
             &manifest,
@@ -895,13 +930,14 @@ impl PluginV3Host {
     }
 
     pub async fn reload_plugin(self: &Arc<Self>, plugin_id: &str) -> crate::error::Result<u64> {
+        let _lifecycle = self.lifecycle.lock().await;
         let epoch = self
             .store
             .lock()
             .unwrap()
             .bump_reload_epoch(plugin_id)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
-        self.start_plugin(plugin_id).await?;
+        self.start_locked(plugin_id).await?;
         Ok(epoch)
     }
 
@@ -910,6 +946,7 @@ impl PluginV3Host {
         plugin_id: &str,
         enabled: bool,
     ) -> crate::error::Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
         if enabled {
             // Check L3 sidecar approval BEFORE marking enabled in store.
             let entry = {
@@ -954,18 +991,19 @@ impl PluginV3Host {
             .set_enabled(plugin_id, enabled)
             .map_err(|e| crate::error::AppError::new(&e.code, &e.message, false))?;
         if enabled {
-            if let Err(err) = self.start_plugin(plugin_id).await {
+            if let Err(err) = self.start_locked(plugin_id).await {
                 let _ = self.store.lock().unwrap().set_enabled(plugin_id, false);
                 return Err(err);
             }
         } else {
-            self.stop_plugin(plugin_id).await;
+            self.stop_locked(plugin_id).await;
         }
         Ok(())
     }
 
     pub async fn uninstall_plugin(&self, plugin_id: &str) -> crate::error::Result<()> {
-        self.stop_plugin(plugin_id).await;
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_locked(plugin_id).await;
         self.faults.lock().unwrap().remove(plugin_id);
         self.backend.mijia_bridge().remove_plugin(plugin_id);
         self.backend.storage_clear_plugin(plugin_id).await;
@@ -981,7 +1019,7 @@ impl PluginV3Host {
             .lock()
             .await
             .get(plugin_id)
-            .map(RunningPlugin::logs)
+            .and_then(|slot| slot.try_read().ok()?.as_ref().map(RunningPlugin::logs))
             .unwrap_or_default()
     }
 
@@ -997,10 +1035,7 @@ impl PluginV3Host {
         let (plugin_id, device_id) = rest
             .split_once(':')
             .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
-        let guard = self.running.lock().await;
-        let handle = guard
-            .get(plugin_id)
-            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        let handle = self.runtime(plugin_id).await?;
         handle
             .dispatch_card_action(CardActionPayload {
                 device_id: device_id.to_owned(),
@@ -1019,10 +1054,7 @@ impl PluginV3Host {
             .split_once(':')
             .ok_or_else(|| crate::error::AppError::invalid("无效的插件卡片 ID 格式。"))?;
         let raw = {
-            let guard = self.running.lock().await;
-            let handle = guard.get(plugin_id).ok_or_else(|| {
-                crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true)
-            })?;
+            let handle = self.runtime(plugin_id).await?;
             handle
                 .render_detail(device_id.to_owned())
                 .await
@@ -1099,10 +1131,7 @@ impl PluginV3Host {
                 .as_ref()
                 .and_then(|v| serde_json::from_value::<backend::ScopedFileHandleMeta>(v.clone()).ok())
         });
-        let guard = self.running.lock().await;
-        let handle = guard
-            .get(plugin_id)
-            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        let handle = self.runtime(plugin_id).await?;
         handle
             .dispatch_block_action(BlockActionPayload {
                 device_id: device_id.to_owned(),
@@ -1158,10 +1187,7 @@ impl PluginV3Host {
     ) -> crate::error::Result<backend::ScopedFileHandleMeta> {
         let (plugin_id, clamped_accept, clamped_max) =
             self.resolve_clamped_files_request(card_id, accept, max_bytes)?;
-        let guard = self.running.lock().await;
-        let handle = guard
-            .get(&plugin_id)
-            .ok_or_else(|| crate::error::AppError::new("pluginNotRunning", "插件当前未运行。", true))?;
+        let handle = self.runtime(&plugin_id).await?;
         let meta = self
             .backend
             .file_open_scoped(&plugin_id, path, &clamped_accept, clamped_max)
@@ -1178,20 +1204,15 @@ impl PluginV3Host {
     }
 
     pub async fn shutdown(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
         self.shutting_down.store(true, Ordering::Release);
         #[cfg(feature = "desktop")]
         self.watchers.lock().unwrap().clear();
 
-        let handles: Vec<RunningPlugin> = self
-            .running
-            .lock()
-            .await
-            .drain()
-            .map(|(_, h)| h)
-            .collect();
-        for handle in handles {
-            let pid = handle.plugin_id().to_owned();
-            let _ = handle.shutdown().await;
+        let handles = std::mem::take(&mut *self.running.lock().await);
+        for (pid, slot) in handles {
+            retire(slot).await;
+            self.backend.service_seam().unregister_plugin(&pid);
             let _ = self.registry.remove_plugin(&pid);
         }
         let _ = cleanup_orphan_shadow_dirs(&self.data_dir);
@@ -1961,6 +1982,7 @@ mod golden_fixtures {
                     artwork: None,
                     connection: CardConnectionState::Connected,
                     subtitle: "在线".into(),
+                    projection_parts: vec![],
                     active: true,
                     shortcut: None,
                     large_presentation: None,
@@ -2147,6 +2169,14 @@ mod golden_fixtures {
                 .subtitle,
             "ok"
         );
+        let id = "demo.mijia.persist";
+        host2.set_enabled(id, false).await.unwrap();
+        let epoch = host2.store.lock().unwrap().get_record(id).unwrap().reload_epoch;
+        assert!(host2.reload_plugin(id).await.is_err());
+        assert!(host2.start_plugin(id).await.is_err());
+        assert_eq!(host2.store.lock().unwrap().get_record(id).unwrap().reload_epoch, epoch);
+        assert!(host2.runtime(id).await.is_err());
+        assert!(host2.card_snapshot("@plugin:demo.mijia.persist:bridge").is_none());
         host2.shutdown().await;
     }
 

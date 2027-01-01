@@ -209,7 +209,10 @@ fn failure(_: impl std::fmt::Display) -> AppError {
     )
 }
 fn key(scope: &str, id: &str) -> String {
-    format!("{scope}\n{id}")
+    match uuid::Uuid::parse_str(id) {
+        Ok(uuid) => format!("{scope}\n{uuid}"),
+        Err(_) => format!("{scope}\n{id}"),
+    }
 }
 impl Journal {
     pub fn open(path: PathBuf) -> Result<Self> {
@@ -265,11 +268,11 @@ impl Journal {
                 record.task_status = "interrupted".into();
                 if let Some(task)=record.assistant.as_mut(){task.phase="interrupted".into();task.error=Some("assistantProcessRestarted".into());if task.request_attempted{task.request_submitted=None;}}
                 if let Some(pc) = record.plugin_control.as_mut() {
-                    pc.state = if pc.attempted {
-                        crate::plugin_v3::mcp_contract::PluginMcpJournalState::Unconfirmed
-                    } else {
-                        crate::plugin_v3::mcp_contract::PluginMcpJournalState::Failed
-                    };
+                    // v3 journals before write-ahead dispatch also persisted attempted=false
+                    // while a command was in flight. No interrupted operation is safe to replay.
+                    if matches!(pc.state, crate::plugin_v3::mcp_contract::PluginMcpJournalState::Pending) {
+                        pc.state = crate::plugin_v3::mcp_contract::PluginMcpJournalState::Unconfirmed;
+                    }
                 }
                 record.revision += 1;
                 for entry in &mut record.entries {
@@ -356,7 +359,23 @@ impl Journal {
         Self::apply(inner, event);
         Ok(())
     }
-    fn apply(inner: &mut Inner, event: Event) {
+    fn apply(inner: &mut Inner, mut event: Event) {
+        // Older logs can use a different spelling of the same UUID in every event.
+        match &mut event {
+            Event::Admit { record } | Event::Resolve { record } => {
+                if let Ok(uuid) = uuid::Uuid::parse_str(&record.request_id) {
+                    record.request_id = uuid.to_string();
+                    if let Some(pc) = &mut record.plugin_control {
+                        pc.request_id = record.request_id.clone();
+                    }
+                }
+            }
+            Event::Assistant { key: k, .. } | Event::Entry { key: k, .. }
+            | Event::End { key: k, .. } | Event::Expired { key: k, .. }
+            | Event::PluginControl { key: k, .. } => {
+                if let Some((scope, id)) = k.rsplit_once('\n') { *k = key(scope, id); }
+            }
+        }
         match event {
             Event::Assistant{key,task}=>{if let Some(record)=inner.records.get_mut(&key){record.assistant=Some(task);record.revision+=1;}},
             Event::PluginControl { key, record: pc } => {
@@ -423,6 +442,9 @@ impl Journal {
         if inner.poisoned {
             if let Some(r) = record.as_mut().filter(|r| r.task_status == "running") {
                 r.task_status = "interrupted".into();
+                if let Some(pc) = r.plugin_control.as_mut() {
+                    pc.state = crate::plugin_v3::mcp_contract::PluginMcpJournalState::Unconfirmed;
+                }
                 for e in &mut r.entries {
                     if matches!(e.state.as_str(), "waiting" | "running") {
                         e.state = if e.attempted {
@@ -576,7 +598,9 @@ impl Journal {
                     false,
                 ));
             }
-            return Ok(existing.plugin_control.clone());
+            return existing.plugin_control.clone().map(Some).ok_or_else(|| {
+                AppError::new("requestConflict", "请求 ID 已用于其他任务。", false)
+            });
         }
         if let Some(expired) = inner.expired.get(&k) {
             if expired.fingerprint != pc.request_fingerprint {
