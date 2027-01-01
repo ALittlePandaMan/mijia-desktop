@@ -493,7 +493,7 @@
       "value": 50,
       "expectCard": {
         "cardId": "@plugin:mijia.home-assistant:ha-light-room_01",
-        "subtitle": "开 | 50%"
+        "subtitle": "开 | 80%"
       }
     },
     {
@@ -502,8 +502,8 @@
       "action": "toggle",
       "expectCard": {
         "cardId": "@plugin:mijia.home-assistant:ha-light-room_01",
-        "subtitle": "关 | 50%",
-        "active": false
+        "subtitle": "开 | 80%",
+        "active": true
       }
     },
     {
@@ -513,7 +513,7 @@
       "value": 22,
       "expectCard": {
         "cardId": "@plugin:mijia.home-assistant:ha-climate-ac_01",
-        "subtitle": "开 | 22°C"
+        "subtitle": "开 | 24°C"
       }
     }
   ]

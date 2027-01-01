@@ -40,12 +40,35 @@ function decodeJson(bytes) {
   return text ? JSON.parse(text) : null;
 }
 
+function brightnessPercent(raw) {
+  return Number.isFinite(raw) && raw >= 0 && raw <= 255
+    ? (raw === 0 ? 0 : Math.max(1, Math.round(raw * 100 / 255))) : null;
+}
+
+function targetTemperature(raw) {
+  return Number.isFinite(raw) && raw >= 16 && raw <= 30 ? raw : null;
+}
+
+function numericArgument(value, key, min, max) {
+  if (value && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).length === 1 && Object.prototype.hasOwnProperty.call(value, key)) {
+    value = value[key];
+  }
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error('Invalid HA value');
+  return value;
+}
+
+function binaryState(domain, state) {
+  return (domain !== 'light' && domain !== 'switch') ||
+    ['on', 'off', 'unavailable', 'unknown'].includes(state);
+}
+
 function buildDescriptor(entry) {
   const { deviceId, domain, name, attributes } = entry;
   const artwork = 'assets/home-assistant.png';
   if (domain === 'light') {
-    const supportsBrightness = typeof attributes.brightness === 'number';
-    return {
+    const supportsBrightness = entry.brightnessCapable;
+    const descriptor = {
       deviceId,
       name,
       category: 'light',
@@ -76,7 +99,8 @@ function buildDescriptor(entry) {
           description: '设置灯光亮度百分比',
           inputSchema: {
             type: 'object',
-            properties: { brightness: { type: 'number', minimum: 1, maximum: 100 } },
+            required: ['brightness'],
+            properties: { brightness: { type: 'integer', minimum: 1, maximum: 100 } },
             additionalProperties: false,
           },
           riskTier: 'L1',
@@ -104,6 +128,11 @@ function buildDescriptor(entry) {
           : undefined,
       },
     };
+    if (!supportsBrightness) {
+      delete descriptor.properties.brightness;
+      delete descriptor.actions.setBrightness;
+    }
+    return descriptor;
   }
 
   if (domain === 'switch') {
@@ -172,7 +201,8 @@ function buildDescriptor(entry) {
           description: '设定空调目标温度',
           inputSchema: {
             type: 'object',
-            properties: { temperature: { type: 'number', minimum: 16, maximum: 30 } },
+            required: ['temperature'],
+            properties: { temperature: { type: 'integer', minimum: 16, maximum: 30 } },
             additionalProperties: false,
           },
           riskTier: 'L1',
@@ -232,28 +262,30 @@ function publishEntityState(entry) {
 
   if (domain === 'light') {
     const on = state === 'on';
-    const rawBri = typeof attributes.brightness === 'number' ? attributes.brightness : on ? 255 : 0;
-    const pct = Math.max(1, Math.min(100, Math.round((rawBri / 255) * 100)));
-    hostCtx.devices.publishState(deviceId, {
-      connection,
-      properties: { power: on, brightness: pct },
-    });
+    const properties = { power: unavailable ? null : on };
+    if (entry.brightnessCapable) {
+      const pct = brightnessPercent(attributes.brightness);
+      // A zero is off, not a writable 1% minimum.
+      properties.brightness = unavailable || pct === 0 ? null : pct;
+    }
+    hostCtx.devices.publishState(deviceId, { connection, properties });
     return;
   }
   if (domain === 'switch') {
     hostCtx.devices.publishState(deviceId, {
       connection,
-      properties: { power: state === 'on' },
+      properties: { power: unavailable ? null : state === 'on' },
     });
     return;
   }
   if (domain === 'climate') {
     const on = state !== 'off' && !unavailable;
-    const targetTemp = Number(attributes.temperature ?? 24);
-    const currentTemp = Number(attributes.current_temperature ?? targetTemp);
+    const targetTemp = unavailable ? null : targetTemperature(attributes.temperature);
+    const currentTemp = !unavailable && Number.isFinite(attributes.current_temperature)
+      ? attributes.current_temperature : null;
     hostCtx.devices.publishState(deviceId, {
       connection,
-      properties: { power: on, targetTemp, currentTemp },
+      properties: { power: unavailable ? null : on, targetTemp, currentTemp },
     });
     return;
   }
@@ -308,7 +340,11 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+let generation = 0;
+let syncId = 0;
 async function syncEntitiesFromLan() {
+  const request = ++syncId;
+  const started = generation;
   const resp = await hostCtx.net.fetch(`${baseUrl}/api/states`, {
     method: 'GET',
     headers: authHeaders(),
@@ -319,6 +355,7 @@ async function syncEntitiesFromLan() {
     publishBridgeSummary(false);
     throw new Error(`Home Assistant /api/states returned HTTP ${resp.status}`);
   }
+  if (request !== syncId) return;
   const list = decodeJson(resp.body);
   if (!Array.isArray(list)) {
     throw new Error('Home Assistant /api/states did not return an array');
@@ -332,7 +369,7 @@ async function syncEntitiesFromLan() {
     if (!raw || typeof raw.entity_id !== 'string') continue;
     const entityId = raw.entity_id;
     const dot = entityId.indexOf('.');
-    if (dot <= 0) continue;
+    if (dot <= 0 || !/^[a-z]+\.[a-z0-9_]+$/.test(entityId)) continue;
     const domain = entityId.slice(0, dot);
     if (!['light', 'switch', 'sensor', 'climate'].includes(domain)) continue;
     if (selectedEntityIds && !selectedEntityIds.has(entityId)) continue;
@@ -344,15 +381,18 @@ async function syncEntitiesFromLan() {
         ? attributes.friendly_name.trim()
         : entityId;
     const prev = entities.get(deviceId);
+    if (prev && prev.entityId !== entityId) throw new Error('Duplicate HA device ID');
     const entry = {
+      generation: started,
+      brightnessCapable: domain === 'light' && (brightnessPercent(attributes.brightness) !== null ||
+        (!!prev?.brightnessCapable && ['off', 'unavailable', 'unknown'].includes(raw.state))),
       entityId,
       deviceId,
       domain,
       name,
-      state: String(raw.state ?? 'unknown'),
+      state: binaryState(domain, raw.state) ? String(raw.state ?? 'unknown') : 'unknown',
       attributes: { ...attributes },
     };
-    entities.set(deviceId, entry);
     activeDeviceIds.add(deviceId);
 
     const neededOps = prev ? 1 : 2;
@@ -366,13 +406,17 @@ async function syncEntitiesFromLan() {
       opsInWindow += neededOps;
     }
 
-    if (!prev) {
+    if (request !== syncId) return;
+    if (prev && (prev.pendingWrite || prev.generation > started)) continue;
+    if (!prev || prev.brightnessCapable !== entry.brightnessCapable) {
       hostCtx.devices.register(buildDescriptor(entry));
     }
+    entities.set(deviceId, entry);
     publishEntityState(entry);
   }
   for (const existingId of [...entities.keys()]) {
-    if (!activeDeviceIds.has(existingId)) {
+    const existing = entities.get(existingId);
+    if (!activeDeviceIds.has(existingId) && !existing.pendingWrite && existing.generation <= started) {
       entities.delete(existingId);
       hostCtx.devices.remove(existingId);
     }
@@ -381,16 +425,38 @@ async function syncEntitiesFromLan() {
   publishBridgeSummary(true);
 }
 
-async function callHaService(domain, service, payload) {
-  const resp = await hostCtx.net.fetch(`${baseUrl}/api/services/${domain}/${service}`, {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
-    timeoutMs: 5000,
-  });
-  if (resp.status < 200 || resp.status >= 300) {
-    throw new Error(`HA service ${domain}.${service} failed with HTTP ${resp.status}`);
+async function callHaService(entry, service, args = {}) {
+  const domain = entry.domain;
+  const payload = { ...args, entity_id: entry.entityId };
+  const request = entry.generation = ++generation;
+  entry.pendingWrite = request;
+  let resp;
+  try {
+    resp = await hostCtx.net.fetch(`${baseUrl}/api/services/${domain}/${service}`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+      timeoutMs: 5000,
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`HA service ${domain}.${service} failed with HTTP ${resp.status}`);
+    }
+  } finally {
+    if (entry.pendingWrite === request) entry.pendingWrite = undefined;
   }
+  // HTTP 2xx acknowledges the service call. Only a matching HA state report
+  // can change the registry. Empty responses wait for the next regular sync.
+  if (entities.get(entry.deviceId) !== entry || request !== entry.generation) return;
+  entry.generation = ++generation;
+  const rows = decodeJson(resp.body);
+  if (!Array.isArray(rows)) return;
+  const matches = rows.filter(row => row && row.entity_id === entry.entityId);
+  if (matches.length !== 1 || typeof matches[0].state !== 'string') return;
+  const row = matches[0];
+  if (!binaryState(domain, row.state)) return;
+  entry.state = row.state;
+  entry.attributes = row.attributes || {};
+  publishEntityState(entry);
 }
 
 export default {
@@ -482,16 +548,15 @@ export default {
         title: entry.name,
         artwork: 'assets/home-assistant.png',
         connection: {
-          label: entry.state === 'unavailable' ? '离线' : '已连接',
-          online: entry.state !== 'unavailable',
+          label: ['unknown','unavailable'].includes(entry.state) ? '离线' : '已连接',
+          online: !['unknown','unavailable'].includes(entry.state),
           transport: 'Home Assistant',
         },
       },
     ];
     if (entry.domain === 'light') {
       const on = entry.state === 'on';
-      const rawBri = typeof entry.attributes.brightness === 'number' ? entry.attributes.brightness : 255;
-      const pct = Math.max(1, Math.min(100, Math.round((rawBri / 255) * 100)));
+      const pct = brightnessPercent(entry.attributes.brightness);
       blocks.push(
         {
           type: 'power-card',
@@ -500,17 +565,19 @@ export default {
           prop: 'power',
           on,
           action: 'toggle',
-        },
-        {
+        }
+      );
+      if (entry.brightnessCapable) blocks.push({
           type: 'brightness',
           blockId: `${deviceId}-brightness`,
           title: '亮度',
           prop: 'brightness',
-          value: pct,
+          value: pct === 0 ? null : pct,
           min: 1,
           max: 100,
           step: 1,
-          disabled: !on,
+          // The brightness service is turn_on with an absolute level.
+          disabled: ['unknown', 'unavailable'].includes(entry.state),
           action: 'setBrightness',
         }
       );
@@ -530,7 +597,7 @@ export default {
           blockId: `${deviceId}-power`,
           label: '电源',
           prop: 'power',
-          on: entry.state !== 'off',
+          on: !['unknown','unavailable','off'].includes(entry.state),
           action: 'toggle',
         },
         {
@@ -538,7 +605,7 @@ export default {
           blockId: `${deviceId}-temp`,
           title: '目标温度',
           prop: 'targetTemp',
-          value: Number(entry.attributes.temperature ?? 24),
+          value: targetTemperature(entry.attributes.temperature),
           min: 16,
           max: 30,
           step: 1,
@@ -563,6 +630,9 @@ export default {
         ],
       });
     }
+    if (['unknown','unavailable'].includes(entry.state)) {
+      for (const block of blocks) if (block.action) block.disabled = true;
+    }
     return blocks;
   },
 
@@ -574,35 +644,25 @@ export default {
     const entry = entities.get(deviceId);
     if (!entry) throw new Error(`Unknown HA entity device: ${deviceId}`);
 
-    if (action === 'toggle') {
-      const nextOn = entry.domain === 'climate' ? entry.state === 'off' : entry.state !== 'on';
-      const service = nextOn ? 'turn_on' : 'turn_off';
-      await callHaService(entry.domain, service, { entity_id: entry.entityId });
-      entry.state = nextOn ? (entry.domain === 'climate' ? 'cool' : 'on') : 'off';
-      publishEntityState(entry);
-      return;
+    if (!['light','switch','climate'].includes(entry.domain) ||
+        ['unavailable','unknown'].includes(entry.state)) throw new Error('HA device unavailable');
+    if (action === 'toggle' || action === 'power') {
+      if (typeof value === 'boolean') return callHaService(entry, value ? 'turn_on' : 'turn_off');
+      if (action === 'toggle' && (value == null ||
+          (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0))) {
+        return callHaService(entry, 'toggle');
+      }
+      throw new Error('Invalid HA power');
     }
-    if (action === 'setBrightness' && entry.domain === 'light') {
-      const pct = Math.max(1, Math.min(100, Math.round(Number(value))));
-      const bri255 = Math.max(1, Math.min(255, Math.round((pct / 100) * 255)));
-      await callHaService('light', 'turn_on', {
-        entity_id: entry.entityId,
-        brightness: bri255,
-      });
-      entry.state = 'on';
-      entry.attributes.brightness = bri255;
-      publishEntityState(entry);
-      return;
+    if ((action === 'setBrightness' || action === 'brightness') && entry.brightnessCapable) {
+      const pct = numericArgument(value, 'brightness', 1, 100);
+      return callHaService(entry, 'turn_on', { brightness: Math.round(pct * 255 / 100) });
     }
-    if (action === 'setTargetTemp' && entry.domain === 'climate') {
-      const temp = Math.max(16, Math.min(30, Math.round(Number(value))));
-      await callHaService('climate', 'set_temperature', {
-        entity_id: entry.entityId,
-        temperature: temp,
-      });
-      entry.attributes.temperature = temp;
-      publishEntityState(entry);
+    if ((action === 'setTargetTemp' || action === 'targetTemp') && entry.domain === 'climate') {
+      const temperature = numericArgument(value, 'temperature', 16, 30);
+      return callHaService(entry, 'set_temperature', { temperature });
     }
+    throw new Error('Unsupported HA operation');
   },
 
   async onBlockAction({ deviceId, action, value }) {
