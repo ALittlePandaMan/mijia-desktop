@@ -1,4 +1,13 @@
 import type {CameraEvent} from './camera-types';
+/** Only DOM diagnostics are sampled. Decoder, recording and quality clocks still see every frame. */
+export class CameraFrameNoticeClock {
+ private next=0;
+ publish(count:number,changed:boolean,now=performance.now()):boolean{
+  if(!changed&&count>2&&now<this.next)return false;
+  this.next=now+1000;
+  return true;
+ }
+}
 export interface CameraRecordingPoint {atTimestamp?:number;mediaGeneration?:number}
 /** Match source timestamps to the zero-based media clock produced by the TS remuxer. */
 export class CameraFrameClock {

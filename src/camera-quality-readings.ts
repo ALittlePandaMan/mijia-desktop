@@ -3,7 +3,7 @@ import {lowStreamObserved,type CameraDecodedSize,type CameraQualitySizes} from '
 import type {CameraFeatures} from './camera-types';
 
 type LensSizes=Map<number,Record<string,CameraDecodedSize>>;
-type Sample={key:string;size:CameraDecodedSize;count:number};
+type Sample={stream:string;size:CameraDecodedSize;count:number};
 const devices=new Map<string,LensSizes>();
 const maxDevices=128;
 const allowed=new Set(['sd','hd','uhd']);
@@ -36,9 +36,9 @@ export class CameraQualityReadings {
  cancel():void{this.pending=undefined;this.clearFrames();}
  observe(lens:number,size:CameraDecodedSize,stream:string,quality?:string):boolean {
   if(this.pending||!quality||quality!==this.quality||!allowed.has(quality)||!Number.isInteger(size.width)||!Number.isInteger(size.height)||size.width<=0||size.height<=0||size.width>32768||size.height>32768)return false;
-  const key=JSON.stringify([stream,quality,size.width,size.height]),previous=this.samples.get(lens);
-  if(previous?.key===key){if(previous.count>=3||++previous.count!==3)return false;}
-  else{this.samples.set(lens,{key,size:{width:size.width,height:size.height},count:1});return false;}
+  const previous=this.samples.get(lens);
+  if(previous&&previous.stream===stream&&previous.size.width===size.width&&previous.size.height===size.height){if(previous.count>=3||++previous.count!==3)return false;}
+  else{this.samples.set(lens,{stream,size:{width:size.width,height:size.height},count:1});return false;}
   const measured=previous.size;
   const sizes=this.saved.get(lens)??{};
   if(sizes[quality]?.width===measured.width&&sizes[quality]?.height===measured.height)return false;

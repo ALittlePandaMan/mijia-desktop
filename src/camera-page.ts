@@ -16,7 +16,7 @@ import {CameraLensPlayer,captureCameraLayout,captureCameraLens} from './camera-l
 import {CameraMediaGate} from './camera-media-gate';
 import {decodeCameraPacket} from './camera-packet';
 import {CameraReplayBuffer,replayBufferedAhead} from './camera-replay-buffer';
-import {CameraFrameClock,type CameraRecordingPoint} from './camera-frame-clock';
+import {CameraFrameClock,CameraFrameNoticeClock,type CameraRecordingPoint} from './camera-frame-clock';
 import {primaryCameraLens,rememberCameraLens} from './camera-lens-preferences';
 import type {api} from './api';
 import{button,element}from './ui/dom';
@@ -61,6 +61,7 @@ type CameraView='live'|'playback'|'care';
 const recordingFailures=new Set(['recordingCodecChanged','recordingLimit','recordingBackpressure','mediaSaveFailed','recordingEmpty']);
 /** One owner keeps video, overlays and audio alive across state polling. */
 export class CameraPlayer{
+ private frameNotices=new CameraFrameNoticeClock();
  private frames=new CameraFrameWatchdog(()=>{
   if(this.browserView==='live'&&!this.clip&&!this.cloudEvent&&!this.player?.awaitingFirstFrame&&!this.primaryPresentationHidden){
    const message='此镜头暂未返回画面';
@@ -336,7 +337,7 @@ export class CameraPlayer{
   const lens=this.features?.lenses?.find(l=>l.id!==0);
   if(this.secondary?.lensId!==lens?.id){this.secondary?.dispose();this.secondary?.viewport.remove();this.secondary=undefined;
    this.secondaryTools=undefined;
-   if(lens){this.secondary=new CameraLensPlayer(lens.id,stats=>{this.clearHandoffFrame(lens.id);this.observeQuality(lens.id,stats,String(this.secondary?.streamRevision??-1),this.secondary?.liveQuality);this.updateQualityLabels();if(this.miniReturnArmed&&stats.width&&stats.height)this.returnMiniOnFrame();this.stage.dispatchEvent(new CustomEvent<CameraFrameNotice>('camera-frame',{detail:{lensId:lens.id,count:stats.count}}));},issue=>{this.attempt.fail(issue,lens.id);this.clearHandoffFrame(lens.id);this.lensUnavailable(lens.id);});
+   if(lens){this.secondary=new CameraLensPlayer(lens.id,stats=>{this.clearHandoffFrame(lens.id);const changed=this.observeQuality(lens.id,stats,String(this.secondary?.streamRevision??-1),this.secondary?.liveQuality);if(changed||stats.announce)this.updateQualityLabels();if(this.miniReturnArmed&&stats.width&&stats.height)this.returnMiniOnFrame();if(stats.announce)this.stage.dispatchEvent(new CustomEvent<CameraFrameNotice>('camera-frame',{detail:{lensId:lens.id,count:stats.count}}));},issue=>{this.attempt.fail(issue,lens.id);this.clearHandoffFrame(lens.id);this.lensUnavailable(lens.id);});
     this.secondary.playback.changed=this.attempt.changed;
     setMediaContext(this.secondary.video,()=>this.context);this.secondary.video.setAttribute('aria-label',lens.label+'实时画面');this.secondary.viewport.tabIndex=0;this.secondary.viewport.setAttribute('aria-label',lens.label+'视频及播放工具');this.secondaryTools=new CameraLiveToolbar([
     {source:this.powerButton,press:()=>{void this.changePower();}},
@@ -356,7 +357,7 @@ export class CameraPlayer{
    void primaryCameraLens(context,this.features?.lenses?.map(l=>l.id)??[0]).then(id=>{if(sameContext(context,this.context)&&version===this.lensChoiceVersion&&!this.recording&&!this.recordingPending){this.selectedLens=id;this.renderLenses();}}).catch(e=>this.showError(e));
   }
  }
- private swapLens():void{if(!this.monitorPresentation||!this.secondary||this.recording||this.operation||this.recordingPending||this.browserView!=='live')return;this.selectedLens=this.selectedLens===0?this.secondary.lensId:0;++this.lensChoiceVersion;this.renderLenses();if(this.context&&this.source.miniLens===undefined)void rememberCameraLens({...this.context},this.selectedLens).catch(e=>this.showError(e));}
+ private swapLens():void{if(!this.monitorPresentation||!this.secondary||this.recording||this.operation||this.recordingPending||this.browserView!=='live')return;this.selectedLens=this.selectedLens===0?this.secondary.lensId:0;++this.lensChoiceVersion;this.renderLenses();this.stage.dispatchEvent(new Event('camera-lens-change'));if(this.context&&this.source.miniLens===undefined)void rememberCameraLens({...this.context},this.selectedLens).catch(e=>this.showError(e));}
  private failPrimary(message:string,issue?:AppError,allowRecovery=issue?.retryable===true):void{
   if(this.clip){
    if(this.replayResult)return;
@@ -713,12 +714,9 @@ export class CameraPlayer{
  private monitorHidden=false;
  private monitorPanes:[boolean,boolean]=[true,true];
  private primaryPresentationHidden=false;
- setMonitorHidden(hidden:boolean):void {
-  if(this.monitorHidden===hidden)return;
-  this.monitorHidden=hidden;this.syncLensPresentation();
- }
- setMonitorPanes(primary:boolean,secondary:boolean):void {
-  this.monitorPanes=[primary,secondary];this.syncLensPresentation();
+ setMonitorPanes(primary:boolean,secondary:boolean,hidden:boolean):void {
+  if(this.monitorHidden===hidden&&this.monitorPanes[0]===primary&&this.monitorPanes[1]===secondary)return;
+  this.monitorHidden=hidden;this.monitorPanes=[primary,secondary];this.syncLensPresentation();
  }
  private syncLensPresentation():void {
   const split=this.splitMonitorHost;
@@ -726,14 +724,14 @@ export class CameraPlayer{
   const offPage=!!split&&!this.monitorPanes[0];
   this.secondary?.setPresentationHidden(hidden||!!split&&!this.monitorPanes[1]);
   this.player?.setPresentationHidden(hidden||offPage);
-  const primaryHidden=offPage||this.backgrounded&&!this.source.monitor;
+  const primaryHidden=hidden||offPage;
   if(primaryHidden===this.primaryPresentationHidden)return;
   this.primaryPresentationHidden=primaryHidden;
   if(primaryHidden){
    this.frames.reset();
    if(this.frameRequest!==undefined)cancelMediaFrame(this.video,this.frameRequest);
    this.frameRequest=undefined;
-  }else if(this.player){this.player.resumeAfterMove();this.watchFrames(this.epoch);}
+  }else if(this.player||this.cloudEvent){this.player?.resumeAfterMove();this.watchFrames(this.epoch);}
   else if(this.primaryRecovery.waitingForManualFrame)this.frames.data();
  }
  private monitorPreviewPaused=false;
@@ -963,7 +961,8 @@ export class CameraPlayer{
    if(!this.clip&&!this.cloudEvent&&!this.monitorHidden&&!this.player?.waitingForDecoder){this.frames.data();this.frames.frame();}
    this.clearHandoffFrame(0);
    this.primaryUnpresentedReattaches=0;
-   this.stage.dataset.decodedFrames=String(metadata.presentedFrames);
+   const announce=this.frameNotices.publish(metadata.presentedFrames,sizeChanged||this.stage.dataset.videoState!=='playing'||this.stage.dataset.decodedFrames==='0');
+   if(announce)this.stage.dataset.decodedFrames=String(metadata.presentedFrames);
    let readyChanged=false;
    if(!this.switchingMedia&&!this.replayResult&&(this.browserView==='live'||this.browserView==='care'||!!this.clip||!!this.cloudEvent)){
     if(this.modeTimer)clearTimeout(this.modeTimer);this.modeTimer=undefined;
@@ -977,7 +976,7 @@ export class CameraPlayer{
    }
    if(readyChanged||sizeChanged)this.updateButtons();else if(qualityChanged)this.updateQualityLabels();
    if(this.miniReturnArmed)this.returnMiniOnFrame();
-   this.stage.dispatchEvent(new CustomEvent<CameraFrameNotice>('camera-frame',{detail:{lensId:0,count:metadata.presentedFrames}}));
+   if(announce)this.stage.dispatchEvent(new CustomEvent<CameraFrameNotice>('camera-frame',{detail:{lensId:0,count:metadata.presentedFrames}}));
    this.watchFrames(epoch);
   });
  }

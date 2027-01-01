@@ -356,6 +356,7 @@ export class MonitorWall {
   this.resumeRoster();this.updateLensViews();this.updatePagination();this.updateSplitMenu();
  }
  private scopeTileFocus(active?:HTMLElement):void{
+  for(const tile of this.tiles.values())tile.setWallFocus(active);
   for(const view of this.grid.querySelectorAll<HTMLElement>(':scope > .monitor-tile'))view.inert=view.hasAttribute('data-off-page')||active!==undefined&&view!==active;
  }
  private toggleFullscreenInWall(tile:Tile,view:HTMLElement):boolean{

@@ -264,6 +264,14 @@ async function checkWarmPlayback(MonitorWall:typeof import('../src/ui/monitor-wa
   choose(6);
   for(let attempt=0;attempt<50&&visible().length!==6;attempt++)await wait();
   const expanded=visible().length===6;
+  adoptFullscreen(true);
+  const fullscreen=tiles()[0].querySelector<HTMLButtonElement>('[aria-label="画面全屏"]')!;
+  fullscreen.click();
+  check('single fullscreen suppresses covered video surfaces without replacing the six streams',
+   tiles()[0].hasAttribute('data-wall-fullscreen')&&tiles().slice(1).every(tile=>getComputedStyle(tile).visibility==='hidden')&&current());
+  fullscreen.click();adoptFullscreen(false);
+  check('exiting fullscreen restores the original grid and its live media',
+   visible().length===6&&tiles().every(tile=>getComputedStyle(tile).visibility==='visible')&&current());
   choose(1);
   for(let attempt=0;attempt<50&&visible().length!==1;attempt++)await wait();
   check('switching between one and six cameras keeps all media sources running',expanded&&visible().length===1&&buffered()&&current());

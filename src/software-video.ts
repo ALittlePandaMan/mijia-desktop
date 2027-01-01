@@ -106,6 +106,7 @@ function viewportSize(video:HTMLVideoElement,format:Options['format'],starting=f
 
 class Renderer{
  private gl:WebGLRenderingContext|null;private context:CanvasRenderingContext2D|null=null;private texture?:WebGLTexture;private textureLimit=0;
+ private textureWidth=0;private textureHeight=0;
  constructor(private canvas:HTMLCanvasElement){
   this.gl=canvas.getContext('webgl',{alpha:false,antialias:false,preserveDrawingBuffer:true});
   if(this.gl){try{const g=this.gl,program=g.createProgram()!;
@@ -132,9 +133,19 @@ class Renderer{
  draw(frame:Frame,buffer:ArrayBuffer):void{
   if(this.gl&&(this.gl.isContextLost()||frame.width>this.textureLimit||frame.height>this.textureLimit))this.useCanvas();
   const c=this.canvas;if(c.width!==frame.width||c.height!==frame.height){c.width=frame.width;c.height=frame.height;}
-  c.dataset.sourceWidth=String(frame.sourceWidth);c.dataset.sourceHeight=String(frame.sourceHeight);
-  c.dataset.droppedFrames=String(frame.droppedFrames??0);
-  if(this.gl&&!this.gl.isContextLost()){const g=this.gl;g.viewport(0,0,c.width,c.height);g.bindTexture(g.TEXTURE_2D,this.texture!);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,c.width,c.height,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array(buffer));g.drawArrays(g.TRIANGLE_STRIP,0,4);}
+  const width=String(frame.sourceWidth),height=String(frame.sourceHeight),drops=String(frame.droppedFrames??0);
+  if(c.dataset.sourceWidth!==width)c.dataset.sourceWidth=width;
+  if(c.dataset.sourceHeight!==height)c.dataset.sourceHeight=height;
+  if(c.dataset.droppedFrames!==drops)c.dataset.droppedFrames=drops;
+  if(this.gl&&!this.gl.isContextLost()){
+   const g=this.gl,pixels=new Uint8Array(buffer);
+   if(this.textureWidth!==c.width||this.textureHeight!==c.height){
+    g.viewport(0,0,c.width,c.height);g.bindTexture(g.TEXTURE_2D,this.texture!);
+    g.texImage2D(g.TEXTURE_2D,0,g.RGBA,c.width,c.height,0,g.RGBA,g.UNSIGNED_BYTE,pixels);
+    this.textureWidth=c.width;this.textureHeight=c.height;
+   }else g.texSubImage2D(g.TEXTURE_2D,0,0,0,c.width,c.height,g.RGBA,g.UNSIGNED_BYTE,pixels);
+   g.drawArrays(g.TRIANGLE_STRIP,0,4);
+  }
   else if(this.context)this.context.putImageData(new ImageData(new Uint8ClampedArray(buffer),c.width,c.height),0,0);
   else throw Error('视频绘制中断。');
  }

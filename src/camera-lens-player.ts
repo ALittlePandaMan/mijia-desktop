@@ -1,7 +1,8 @@
 import {mediaView,mediaSource,requestMediaFrame,cancelMediaFrame,softwareSurface} from './media-surface';
 import {nativeVideoPlayer,nativeVideoSupported,type NativeVideoPlayer} from './native-video';
 import {cameraViewMessage,DECODER_WAITING,playbackIssue} from './playback-error';
-import {CameraFrameClock,type CameraRecordingPoint} from './camera-frame-clock';
+import {CameraFrameWatchdog} from './camera-frame-watchdog';
+import {CameraFrameClock,CameraFrameNoticeClock,type CameraRecordingPoint} from './camera-frame-clock';
 import {CameraLensRecovery} from './camera-lens-recovery';
 import {PlaybackTrace} from './camera-playback-trace';
 import {decodeCameraPacket} from './camera-packet';
@@ -10,7 +11,7 @@ import type {AppError} from './types';
 import {cameraConnectDots} from './ui/camera-control-view';
 import {button,element} from './ui/dom';
 
-interface CameraLensFrameStats {count:number;width:number;height:number}
+interface CameraLensFrameStats {count:number;width:number;height:number;announce:boolean}
 type LensStatus='waiting-frame'|'decoder-wait'|'playing'|'stopped'|'error';
 const BUFFER_LIMIT=4*1024*1024;
 const FRAME_TIMEOUT=15000;
@@ -35,14 +36,20 @@ export class CameraLensPlayer {
  private lastRecordingPoint:CameraRecordingPoint={};
  private epoch=0;
  private request?:number;
- private timeout?:ReturnType<typeof setTimeout>;
+ private notices=new CameraFrameNoticeClock();
+ private missing=new CameraFrameWatchdog(()=>{
+  if(!this.disposed&&!this.presentationHidden&&!this.player?.awaitingFirstFrame){
+   const manualWait=this.recovery.waitingForManualFrame&&!this.player;
+   this.fail({kind:'videoFrameTimeout',message:'暂未收到可播放的视频帧。',retryable:true},!manualWait);
+  }
+ },FRAME_TIMEOUT);
  private presentationHidden=false;
  private statusVisible=true;
  private disposed=false;
  private hasFrame=false;
  private unpresentedReattaches=0;
  private warned=false;
- private stats:CameraLensFrameStats={count:0,width:0,height:0};
+ private stats:CameraLensFrameStats={count:0,width:0,height:0,announce:false};
 
  constructor(readonly lensId:number,private onFrame:(stats:CameraLensFrameStats)=>void=()=>{},
   private onError:(issue:AppError)=>void=()=>{},private preview=false,public recovery=new CameraLensRecovery()) {
@@ -113,7 +120,7 @@ export class CameraLensPlayer {
   if(this.disposed)return;
   this.clearDecoder();this.revision=-1;this.hasFrame=false;this.unpresentedReattaches=0;this.warned=false;
   this.lastRecordingPoint={};
-  this.stats={count:0,width:0,height:0};
+  this.stats={count:0,width:0,height:0,announce:false};
   this.viewport.dataset.decodedFrames='0';delete this.viewport.dataset.videoWidth;delete this.viewport.dataset.videoHeight;
   if(stoppedMessage)this.show('stopped',stoppedMessage);
   else this.show('waiting-frame','等待画面…');
@@ -179,32 +186,32 @@ export class CameraLensPlayer {
    if(this.player?.canPresent===false||metadata.width<=0||metadata.height<=0||metadata.presentedFrames<=0){this.watchFrame(epoch);return;}
    this.hasFrame=true;this.unpresentedReattaches=0;this.warned=false;
    this.lastRecordingPoint=this.clock.at(mediaView(this.video).currentTime);
-   this.stats={count:this.stats.count+1,width:mediaView(this.video).videoWidth,height:mediaView(this.video).videoHeight};
-   this.viewport.dataset.decodedFrames=String(this.stats.count);
-   this.viewport.dataset.videoWidth=String(this.stats.width);this.viewport.dataset.videoHeight=String(this.stats.height);
-   if(this.stats.width>0&&this.stats.height>0)this.viewport.style.aspectRatio=`${this.stats.width}/${this.stats.height}`;
+   const {videoWidth:width,videoHeight:height}=mediaView(this.video),count=this.stats.count+1;
+   const resized=width!==this.stats.width||height!==this.stats.height;
+   const announce=this.notices.publish(count,resized||this.viewport.dataset.videoState!=='playing');
+   this.stats={count,width,height,announce};
+   if(announce)this.viewport.dataset.decodedFrames=String(count);
+   if(resized){
+    this.viewport.dataset.videoWidth=String(width);this.viewport.dataset.videoHeight=String(height);
+    if(width>0&&height>0)this.viewport.style.aspectRatio=`${width}/${height}`;
+   }
    if(this.viewport.dataset.videoState!=='playing')this.show('playing');
    this.armMissing(epoch);this.onFrame(this.stats);this.watchFrame(epoch);
   });
  }
 
  private armMissing(epoch:number):void {
-  if(this.timeout)clearTimeout(this.timeout);this.timeout=undefined;
+  if(epoch!==this.epoch)return;
   const manualWait=this.recovery.waitingForManualFrame&&!this.player;
-  if((!this.hasFrame&&!manualWait)||this.presentationHidden||this.waitingForDecoder)return;
-  this.timeout=setTimeout(()=>{
-   this.timeout=undefined;
-   if(epoch===this.epoch&&!this.disposed&&!this.player?.awaitingFirstFrame){
-    this.fail({kind:'videoFrameTimeout',message:'暂未收到可播放的视频帧。',retryable:true},!manualWait);
-   }
-  },FRAME_TIMEOUT);
+  if((!this.hasFrame&&!manualWait)||this.presentationHidden||this.waitingForDecoder){this.missing.reset();return;}
+  this.missing.data();this.missing.frame();
  }
 
  private clearDecoder():void {
   ++this.epoch;
   this.quality=undefined;
   this.clock.reset();
-  if(this.timeout)clearTimeout(this.timeout);this.timeout=undefined;
+  this.missing.reset();
   if(this.request!==undefined)cancelMediaFrame(this.video,this.request);this.request=undefined;
   const player=this.player;this.player=undefined;
   player?.destroy();

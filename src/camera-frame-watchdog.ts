@@ -1,10 +1,18 @@
 /** Transport packets can continue arriving even when MSE produces no frames. */
 export class CameraFrameWatchdog {
  private timer?:ReturnType<typeof setTimeout>;
- private armed=false;
+ private deadline=0;
  constructor(private stalled:()=>void,private timeoutMs=25000){}
- data():void{if(!this.armed){this.armed=true;this.arm();}}
- frame():void{if(this.armed)this.arm();}
- private arm():void{if(this.timer!==undefined)clearTimeout(this.timer);this.timer=setTimeout(()=>{this.timer=undefined;this.armed=false;this.stalled();},this.timeoutMs);}
- reset():void{if(this.timer!==undefined)clearTimeout(this.timer);this.timer=undefined;this.armed=false;}
+ data():void{
+  if(this.timer!==undefined)return;
+  this.deadline=performance.now()+this.timeoutMs;
+  this.timer=setTimeout(this.check,this.timeoutMs);
+ }
+ frame():void{if(this.timer!==undefined)this.deadline=performance.now()+this.timeoutMs;}
+ private check=()=>{
+  const remaining=this.deadline-performance.now();
+  if(remaining>0){this.timer=setTimeout(this.check,Math.ceil(remaining));return;}
+  this.timer=undefined;this.stalled();
+ };
+ reset():void{if(this.timer!==undefined)clearTimeout(this.timer);this.timer=undefined;}
 }

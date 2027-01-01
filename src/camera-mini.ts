@@ -106,8 +106,11 @@ async function start(){
   restoreSound=false;
   if(!tile.page.audioControls.listening)void tile.page.toggleSound();
  };
+ // The native window stays hidden until its first frame completes the handoff.
+ const visibility=()=>{if(ready&&!closed)tile.setResourcePaused(false,document.hidden);};
+ document.addEventListener('visibilitychange',visibility);
  tile.page.stage.addEventListener('camera-live-role',sound);
- tile.page.stage.addEventListener('camera-frame',()=>{
+ const syncFrame=()=>{
   if(!tile.page.primaryFramePresented||closed)return;
   const video=mediaView(tile.page.primaryVideo);
   const aspect=video.videoWidth/video.videoHeight;
@@ -117,9 +120,11 @@ async function start(){
   if(ready||pending)return;
   pending=true;
   void invoke<boolean>('camera_mini_ready',{sessionId}).then(listening=>{
-   ready=true;restoreSound=listening;sound();
+   ready=true;restoreSound=listening;sound();visibility();
   }).catch(()=>native('close')).catch(notice);
- });
+ };
+ tile.page.stage.addEventListener('camera-lens-change',syncFrame);
+ tile.page.stage.addEventListener('camera-frame',syncFrame);
  const play=(quality:string)=>{
   tile.update({did:device.did,state:'connecting',revision,events:[],preferredQuality:quality,features,qualities:features.qualities});
  };
@@ -128,7 +133,7 @@ async function start(){
   void tile.page.stopTalk();
   showToast(mount,'未能结束通话或保存录像，请检查后重试。',false);
  });
- window.addEventListener('pagehide',()=>{closed=true;touch.dispose();unlisten();tile.dispose();},{once:true});
- play(info.quality);
+ window.addEventListener('pagehide',()=>{closed=true;document.removeEventListener('visibilitychange',visibility);touch.dispose();unlisten();tile.dispose();},{once:true});
+ play(info.quality);visibility();
 }
 void start().catch(()=>{void native('close').catch(()=>{});});

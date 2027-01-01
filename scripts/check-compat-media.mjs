@@ -69,8 +69,20 @@ try{
   await client.evaluate("compatFixture.viewport.style.width='1280px';compatFixture.viewport.style.height='720px';document.dispatchEvent(new Event('fullscreenchange'))");
   await delay(150);
   await check(`${render} window and DPI changes keep the original worker and source-sized output`,"compatFixture.calls.filter(c=>c.command==='camera_decode_open').length===1&&compatFixture.calls.find(c=>c.command==='camera_decode_open').args.preserveSource===true&&!compatFixture.calls.some(c=>c.command==='camera_decode_viewport')&&compatFixture.viewport.querySelector('canvas').width===2560&&compatFixture.state.leases===1");
+  const webgl=await client.evaluate(`(() => {
+   const canvas=compatFixture.viewport.querySelector('canvas');
+   if(canvas.dataset.renderer!=='software-webgl')return false;
+   const gl=canvas.getContext('webgl'),uploads=window.textureUploads={};
+   for(const name of ['texImage2D','texSubImage2D']){
+    const original=gl[name].bind(gl);uploads[name]=0;
+    gl[name]=(...args)=>{uploads[name]++;return original(...args);};
+   }
+   return true;
+  })()`);
   await client.evaluate('compatFixture.send(2.75,2560,1440,false,2560,1440)');
   await until(client,"compatFixture.viewport.querySelector('canvas').width===2560&&compatFixture.acknowledged()");
+  if(webgl)await check('same-size software frames upload pixels without redefining the WebGL texture',
+   'textureUploads.texImage2D===0&&textureUploads.texSubImage2D===1');
   await client.evaluate("compatFixture.viewport.style.width='640px';compatFixture.viewport.style.height='360px'");
   await delay(150);
   await client.call('Emulation.clearDeviceMetricsOverride');
