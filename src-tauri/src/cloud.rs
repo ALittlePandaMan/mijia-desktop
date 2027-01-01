@@ -1094,7 +1094,7 @@ impl Cloud {
         Ok(inventory.devices.devices.iter().filter(|device| crate::monitor::eligible(device)).cloned().collect())
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) async fn notification_members(&self, home: &Home, homes: &[Home]) -> Result<Vec<Device>> {
         let inventory = if home.is_shared_devices() {
             Box::pin(self.shared_directory.read(self, Some(homes))).await?.devices.clone()

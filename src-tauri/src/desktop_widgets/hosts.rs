@@ -616,7 +616,7 @@ impl Widgets {
     async fn create_host_window(&self, name: String, viewport: Viewport) -> Result<WebviewWindow> {
         let app = self.app.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
+        self.app.run_on_main_thread(move || {
             let result = tauri::WebviewWindowBuilder::new(
                 &app,
                 &name,

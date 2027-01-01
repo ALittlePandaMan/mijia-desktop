@@ -5,7 +5,7 @@
 //! desktop app is open or minimized to the system tray.
 use super::{
     delivery::{self, Outbox},
-    mqtt::Mqtt,
+    mqtt::{Mqtt, NotificationTransport},
     native,
     settings::{scope, File, Selection},
     worker,
@@ -25,7 +25,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::task::JoinHandle;
+use tauri::async_runtime::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Deserialize)]
@@ -107,15 +107,16 @@ pub fn exclusive(_kind: &str) -> io::Result<()> {
 }
 
 pub fn worker_exists() -> bool {
-    RUNNER
-        .try_lock()
-        .ok()
-        .is_some_and(|guard| guard.as_ref().is_some_and(|r| !r.handle.is_finished()))
+    RUNNER.try_lock().ok().is_some_and(|guard| {
+        guard
+            .as_ref()
+            .is_some_and(|r| !r.handle.inner().is_finished())
+    })
 }
 
 pub async fn query(request: Request) -> Result<Reply> {
     let guard = RUNNER.lock().await;
-    let Some(running) = guard.as_ref().filter(|r| !r.handle.is_finished()) else {
+    let Some(running) = guard.as_ref().filter(|r| !r.handle.inner().is_finished()) else {
         return Err(AppError::stale());
     };
     let shared = &running.shared;
@@ -126,7 +127,8 @@ pub async fn query(request: Request) -> Result<Reply> {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|b| (b.retry_after(), b.withdrawn()))
+                .and_then(|gate| gate.pause())
+                .map(|error| (error.retry_after_seconds, error.kind == "clientWithdrawn"))
                 .unwrap_or((None, false));
             Ok(Reply {
                 status: shared.status().into(),
@@ -166,7 +168,7 @@ pub async fn ensure() -> Result<()> {
     }
     let mut guard = RUNNER.lock().await;
     if let Some(running) = guard.as_ref() {
-        if !running.handle.is_finished() && running.shared.scope == file.active {
+        if !running.handle.inner().is_finished() && running.shared.scope == file.active {
             running.shared.changes.notify_one();
             return Ok(());
         }
@@ -195,7 +197,9 @@ pub async fn ensure() -> Result<()> {
 pub async fn save_route<T>(save: impl FnOnce() -> Result<T>) -> Result<T> {
     let had_runner = {
         let guard = RUNNER.lock().await;
-        guard.as_ref().is_some_and(|r| !r.handle.is_finished())
+        guard
+            .as_ref()
+            .is_some_and(|r| !r.handle.inner().is_finished())
     };
     if had_runner {
         let _ = stop(PathBuf::new()).await;
