@@ -567,6 +567,29 @@ impl L2HardwareManager {
 // Real Authenticated Named Pipe Client Bridge (`BrokerV3Client`, Windows Desktop)
 // ============================================================================
 
+// Keep the complete ASCII digest in the PE for packaging and older portable updaters.
+#[cfg(all(feature = "desktop", windows))]
+fn lock_bundled_broker(path: &std::path::Path) -> std::io::Result<Vec<std::fs::File>> {
+    static EXPECTED: &str = env!("MIJIA_BROKER_BUILD_SHA256");
+    lock_verified_broker(path, std::hint::black_box(EXPECTED))
+}
+
+#[cfg(all(feature = "desktop", windows))]
+fn lock_verified_broker(
+    path: &std::path::Path,
+    expected: &str,
+) -> std::io::Result<Vec<std::fs::File>> {
+    use mijia_hardware_broker::peer;
+    use std::io::ErrorKind;
+    // Keep all path components locked through ShellExecuteExW.
+    let mut locks = peer::open_locked(path)?;
+    let binary = locks.last_mut().ok_or(ErrorKind::InvalidData)?;
+    if binary.metadata()?.len() > 32 * 1024 * 1024 || peer::sha256_locked_file(binary)? != expected {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(locks)
+}
+
 #[cfg(all(feature = "desktop", windows))]
 pub use win32_broker_client::BrokerV3Client;
 
@@ -683,6 +706,8 @@ mod win32_broker_client {
                 "未找到同目录的 mijia-hardware-broker.exe。",
             ));
         }
+        let _locks = lock_bundled_broker(&broker_exe)
+            .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "硬件控制组件校验失败。"))?;
         let verb: Vec<u16> = "runas\0".encode_utf16().collect();
         let file: Vec<u16> = broker_exe.as_os_str().encode_wide().chain([0]).collect();
         let params_str = format!("--v3-session {pipe_id} {self_pid}");
@@ -1236,6 +1261,9 @@ pub fn install_hardware_service_via_uac(platform: &HostPlatform) -> crate::error
             "未找到同目录的 mijia-hardware-broker.exe。",
         ));
     }
+    let _locks = lock_bundled_broker(&broker_exe).map_err(|_| {
+        crate::error::AppError::new("pluginBrokerIntegrity", "硬件控制组件校验失败。", false)
+    })?;
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let file: Vec<u16> = broker_exe.as_os_str().encode_wide().chain([0]).collect();
     let params_str = format!("--install-service \"{}\"", client_exe.display());
@@ -1287,6 +1315,23 @@ pub fn install_hardware_service_via_uac(_platform: &HostPlatform) -> crate::erro
 mod tests {
     use super::*;
     use crate::plugin_v3::manifest::TargetPlatform;
+
+    #[cfg(all(feature = "desktop", windows))]
+    #[test]
+    fn broker_must_match_and_remain_locked_until_launch() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mijia-hardware-broker.exe");
+        let fixture = b"offline broker fixture";
+        std::fs::write(&exe, fixture).unwrap();
+        let expected = format!("{:x}", Sha256::digest(fixture));
+        let locks = lock_verified_broker(&exe, &expected).unwrap();
+        assert!(std::fs::write(&exe, b"changed").is_err());
+        drop(locks);
+        std::fs::write(&exe, b"changed").unwrap();
+        assert!(lock_verified_broker(&exe, &expected).is_err());
+        assert!(lock_bundled_broker(&exe).is_err());
+    }
 
     #[test]
     fn resolves_session_mode_for_portable_and_debug_and_service_for_release_installer() {
