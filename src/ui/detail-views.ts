@@ -1,3 +1,12 @@
+import { compilePanelDocument as compileFullPanelDocument } from '../ui-schema';
+import { dailyPanel } from '../daily-scope';
+
+export { compileFullPanelDocument };
+export { genericFallbackPanel } from '../daily-scope';
+export { renderControl } from './controls';
+export { disposeHistoryCharts } from './history-chart';
+export const compilePanelDocument=(options:Parameters<typeof compileFullPanelDocument>[0])=>compileFullPanelDocument({...options,panel:dailyPanel(options.panel)});
+
 export * as sharedDeviceViews from './device-presenters';
 export { curtainView } from './curtain-view';
 export { renderPanelDocument } from './schema-renderer';

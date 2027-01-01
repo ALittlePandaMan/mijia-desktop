@@ -23,5 +23,21 @@ export default defineConfig({
     host: '127.0.0.1',
     watch: { ignored: ['**/src-tauri/**', '**/plugins/target/**', '**/plugins/dist/**', '**/research/**', '**/.tools/**', '**/deliverables/**', '**/licenses/**', '**/*.apk'] },
   },
-  build: { target: 'es2022',rollupOptions:{output:{assetFileNames},input:{main:'index.html',widget:'widget.html',monitor:'monitor.html',cameraMini:'camera-mini.html'}} },
+  build: {
+    target: 'es2022',
+    rollupOptions: {
+      input: {main:'index.html',widget:'widget.html',monitor:'monitor.html',cameraMini:'camera-mini.html'},
+      output: {
+        assetFileNames,
+        // Keep shared dependencies in Rollup's own chunks so the widget and monitor
+        // never import main-window device logic or the lazy chart renderer.
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (id.includes('/node_modules/zrender/')) return 'chart-renderer';
+          if (/\/src\/(airer|bathroom|cooking|dispenser|fridge|fryer|kitchen-controls|vacuum|washer)(-[\w-]+)?\.(ts|json)$/.test(id))
+            return 'appliance-models';
+        },
+      },
+    },
+  },
 });

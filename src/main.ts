@@ -35,7 +35,7 @@ import {FeedbackGuideController} from './ui/feedback-guide';
 import type {GuideContext} from './feedback-guide-state';
 import {isTauri,invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {getCurrentWebviewWindow} from '@tauri-apps/api/webviewWindow';
+import {getCurrentWindow} from '@tauri-apps/api/window';
 import {nativeFullscreen,adoptFullscreen,setNativeFullscreen} from './desktop-fullscreen';
 import {dismissOnBackdrop} from './ui/dialog-dismiss';
 import type {UsageKind} from './scene-usage';
@@ -51,7 +51,6 @@ import {televisionPageEligible,type TelevisionCommand} from './television';
 import {SpecVacuumState,VacuumState,vacuumModel} from './vacuum';
 import {specVacuumMapEligible,vacuumPageEligible} from './vacuum-spec';
 import {CurtainMotion} from './curtain-motion';
-import {dailyPanel,genericFallbackPanel} from './daily-scope';
 import {classifyDeviceDiagnostic} from './device-diagnostics';
 import {actionFooter,footerButton} from './ui-kit/layout/action-footer';
 import {cardStack,controlRegion} from './ui-kit/layout/detail';
@@ -151,10 +150,9 @@ import { preserveDeviceArtwork } from './ui/preserve-device-artwork';
 import {type LightColorTab} from './light-color';
 import {absoluteBrightness,lightChannelBindings,lightPowerWithoutReading,lightingCategory} from './light-bindings';
 import type {AccountProfile} from './types';
-import { renderControl, type ControlNode } from './ui/controls';
-import { compilePanelDocument as compileFullPanelDocument, type DeviceUiResources, type PanelDocument } from './ui-schema';
+import type { ControlNode } from './ui/controls';
+import type { DeviceUiResources, PanelDocument } from './ui-schema';
 import type { PanelLayout } from './panel-layout';
-import { disposeHistoryCharts } from './ui/history-chart';
 import {setCurveMotionScope} from './ui/curve-motion';
 import { detailEnergySelection, hasMeter } from './energy';
 import type { EnergyReport,EnergySelection } from './types';
@@ -187,7 +185,6 @@ function rememberRegion(region: string): void {
   try { localStorage.setItem(LOGIN_REGION_KEY, region); } catch { /* ignore storage restrictions */ }
 }
 
-const compilePanelDocument=(options:Parameters<typeof compileFullPanelDocument>[0])=>compileFullPanelDocument({...options,panel:dailyPanel(options.panel)});
 
 interface CardPresentationState {scope:string;sessions:Map<string,CardControlSession>;observed:Set<HTMLElement>;visible:Set<HTMLElement>;observer?:IntersectionObserver;timer?:ReturnType<typeof setTimeout>;requestKey:string;pending:boolean;again:boolean}
 function remainingRefreshDelay(lastReadAt:number,interval:number):number{
@@ -959,7 +956,7 @@ export class App {
 
   async start(startupMonitorTicket:Promise<string|null>=Promise.resolve(null)): Promise<void> {
     this.render();
-    if(isTauri()&&getCurrentWebviewWindow().label==='main'){
+    if(isTauri()&&getCurrentWindow().label==='main'){
       this.feedbackGuide=new FeedbackGuideController({
         root:this.root,context:()=>this.feedbackGuideContext(),
         closeAccountMenu:()=>{
@@ -981,7 +978,7 @@ export class App {
       this.disposed=true;this.activeRoomTransition?.cancel();this.activeRoomTransition=undefined;this.pendingRoomTransition=undefined;this.pendingRoomSwitch=false;disposeRoomTransition();this.feedbackGuide?.dispose();this.feedback?.close();this.pluginV3Detail?.dispose();this.pluginV3Detail=undefined;this.pluginV3Cards.dispose();this.application.dispose();this.disposeCardPresentations();this.lifetime.abort();++this.loginEpoch;++this.homeEpoch;
       this.cancelHomeInventoryRead();
       for(const timer of [this.loginTimer,this.homeRefreshTimer,this.panelRefreshTimer,this.stateTimer,this.idleHeartbeat,this.uiResourcesRefreshTimer])clearTimeout(timer);
-      this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();disposeHistoryCharts();
+      this.monitorWall?.close();this.clearPanel();this.resetLocalView();this.devicePreviewCache.clear();cachedDetailViews?.disposeHistoryCharts();
     },{once:true});
     if(isTauri()){
       const registered=await Promise.allSettled([
@@ -1540,7 +1537,7 @@ export class App {
     this.renderedHistoryKey = historyKey;
     setCurveMotionScope(`${this.context?.homeId??''}/${this.context?.did??''}/${historyKey}`);
     this.renderedContext = this.context ? { ...this.context } : undefined;
-    disposeHistoryCharts();
+    cachedDetailViews?.disposeHistoryCharts();
     const devicesOpen=this.deviceRoomOpen&&!this.settingsOpen&&!this.accountOpen;
     const reuseControls=keepDevice&&previousHistoryKey===historyKey;
     this.renderedComponentScope=deviceScope;
@@ -3861,7 +3858,7 @@ export class App {
             const device=this.currentDevice(),history=this.root.querySelector('.sensor-history-card');
             if(device&&history&&panelLayout(device,this.panel)==='temperature-humidity-sensor'){
               const next=detailViews().sharedDeviceViews.renderTemperatureHumidityHistory.call(this.presenterHost());
-              disposeHistoryCharts(history);
+              cachedDetailViews?.disposeHistoryCharts(history);
               history.replaceWith(next);
             }
           }
@@ -3975,7 +3972,7 @@ export class App {
       return deviceUnavailableStage(washer?.name??'设备','设备详情加载失败。请关闭详情后重新打开，若仍无法加载，请重启软件。',()=>this.closePanel(),'返回家庭');
     if(!cachedDetailViews)return deviceOpeningStage(washer?.name??'设备',()=>this.closePanel());
     const {
-      sharedDeviceViews, renderCategoryPage, irRemotePage, televisionPage, vacuumPage, speakerPage,
+      compilePanelDocument, sharedDeviceViews, renderCategoryPage, irRemotePage, televisionPage, vacuumPage, speakerPage,
       bathHeaterPage, bathroomHeatingPage, standardBathHeaterPage, toiletPage, fryerPage,
       ceilingFanPage, standardCeilingFanPage, doorbellPage, routerPage, washerPage, washerRuntimePage,
       purifierPage, airerPage, standardAirerPage, scalePage, fridgePage, standardFridgePage,
@@ -4495,6 +4492,7 @@ export class App {
   }
 
   private renderGenericFallbackContent(device: Device, panel: DevicePanel): HTMLElement {
+    const {genericFallbackPanel,compileFullPanelDocument}=detailViews();
     const fallbackPanel = genericFallbackPanel(panel);
     const genericDoc = compileFullPanelDocument({
       device,
@@ -5212,7 +5210,7 @@ export class App {
   private control(node: ControlNode, device: Device, allowed?:(property:Property)=>boolean): HTMLElement {
     const context=this.context?{...this.context}:undefined,epoch=this.panelEpoch;
     const current=()=>epoch===this.panelEpoch&&sameContext(context,this.context);
-    const control = renderControl(node, { device, busy:this.panelIsCached, write: (property, value) => { if(current()&&allowed?.(property)!==false)void this.setBoundProperty(property, value, device.did); }, error: error => { if(current()){this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render();} },interactionEnded:()=>{if(current())this.render(true);} });
+    const control = detailViews().renderControl(node, { device, busy:this.panelIsCached, write: (property, value) => { if(current()&&allowed?.(property)!==false)void this.setBoundProperty(property, value, device.did); }, error: error => { if(current()){this.panelNotice = { tone: 'error', title: normalizeError(error).message }; this.render();} },interactionEnded:()=>{if(current())this.render(true);} });
     control.dataset.boundDeviceId = device.did;
     return control;
   }
