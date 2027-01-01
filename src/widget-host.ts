@@ -14,6 +14,7 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {desktopWidgets,widgetSizeAvailable,externalIntentSupersedes,type WidgetView,type HostCard,type HostFrame,type WidgetInputRegion} from './desktop-widgets';
 import {deviceCardView,updateDeviceCaption} from './ui/device-card-view';
+import {PluginCardOperations} from './plugin-card-operations';
 import {pluginAssetUrl,type PluginCardSnapshot} from './plugin-card-snapshot';
 import {deviceCardFrame} from './ui/device-card-view';
 import {icon,resolveShortcutIconName} from './icons';
@@ -92,6 +93,7 @@ class LiveCard {
   if(!this.shown){this.drag.reduceMotion();this.needsRender=true;return;}
   this.syncCamera();
   this.syncHover();
+  if(this.view?.pluginCard){this.render();return;}
   if(this.card){this.templateControls.setActive(this.shown&&this.interactive&&!this.view?.error&&cardSize(this.view?.geometry.size)==='large'&&!this.gesturing);updateCardControls(this.card,this.templateControls.presentation,(id,value)=>this.templateControls.write(id,value),this.interactive&&!this.gesturing&&!this.view?.error,this.view?.status);}
  }
  get gesturing(){return this.kind!==undefined||this.preview;}
@@ -100,6 +102,7 @@ class LiveCard {
  get cameraFit():'cover'|'contain'{return this.view?.cameraFit==='contain'?'contain':'cover';}
  readbackFailure(event:UiReadbackFailure){const view=this.view;if(view?.homeId!==event.homeId||!view.device||!event.dids.includes(view.device.did))return;for(const field of event.fields){this.templateControls.rejectNative(field.id,field.sequence);this.switchGroup.rejectNative(field.id,field.sequence);if(`${view.card?.binding.siid}:${view.card?.binding.piid}`===field.id)this.operations.rejectNative(view.device.did,field.sequence);}}
  submission(event:UiSubmission):void{const view=this.view;if(!view?.device||view.homeId!==event.homeId||!event.dids.includes(view.device.did))return;this.templateControls.reflect(event.controlIds,event.value,event.sequence,event);if(view.card?.group)this.switchGroup.reflect(`${event.siid}:${event.piid}`,event.value===true||event.value===1,event.sequence);else if(view.card?.binding.siid===event.siid&&view.card.binding.piid===event.piid)this.operations.reflect(view.device.did,event.value===true||event.value===1?'on':'off',cardReportedIntent(view.card),event.sequence);}
+ private readonly pluginControls=new PluginCardOperations(()=>this.render());
  private preview=false;
  private sequence=-1;private kind?:'move';private x=0;private y=0;
  private surface=element('div','widget-surface');
@@ -204,6 +207,7 @@ class LiveCard {
   const observed=next.view.status?retainConfirmedStatus(previous??undefined,next.view.status):next.view.status;
   const group=next.view.groupIntent;
   this.view={...next.view,status:(group?.readback?confirmGroupCaption(observed??undefined,group.card):observed)??null};
+  this.pluginControls.accept(next.view.pluginCard??undefined);
   const device=next.view.device,error=next.view.error;
   const readable=!!device?.online&&!['authExpired','staleContext','permissionDenied'].includes(error?.kind??'');
   this.templateControls.setAccess(readable&&!device?.sharedReadOnly,readable);
@@ -287,7 +291,8 @@ class LiveCard {
   // A drag can enter a still-idle monitor before its visibility event.
   // Paint the mirror without waking previews, controls or hit testing.
   if(!this.shown&&!this.gesturing)return;
-  const pluginCard=this.view?.pluginCard;
+  const pluginRaw=this.view?.pluginCard;
+  const pluginCard=pluginRaw&&this.pluginControls.display(pluginRaw);
   if(pluginCard&&this.view){
    const size=cardSize(this.view.geometry.size);
    const hostOs=/mac/i.test(navigator.platform)?'macos':/linux/i.test(navigator.platform)?'linux':'windows';
@@ -324,7 +329,7 @@ class LiveCard {
      graphicKey:iconName,
      press:()=>{
       const cur=this.view?.pluginCard;
-      if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void desktopWidgets.pluginAction(this.id,act).catch(()=>{this.render();});
+      if(this.interactive&&!this.drag.suppressOpen&&!menu&&cur?.connection==='connected')void this.pluginControls.shortcut(value=>desktopWidgets.pluginAction(this.id,act,value));
      },
     };
    };
@@ -356,11 +361,14 @@ class LiveCard {
    }
    this.card.dataset.cardSize=size;
    const online=pluginCard.connection==='connected';
-   const largePres=size==='large'?pluginLargeCardPresentation(pluginCard):undefined;
+   const largePres=size==='large'?pluginLargeCardPresentation(pluginCard,value=>{
+    const latest=this.view?.pluginCard;
+    if(this.card&&latest)updateDeviceCaption(this.card,this.pluginControls.display(latest,value).subtitle);
+   }):undefined;
    updateCardControls(this.card,largePres,(id,value)=>{
     const cur=this.view?.pluginCard;
     if(this.interactive&&!this.gesturing&&!menu&&cur?.connection==='connected'){
-     void desktopWidgets.pluginCardControl(this.id,id,value).catch(()=>{this.render();});
+     if(typeof value==='number')void this.pluginControls.write('value',value,v=>desktopWidgets.pluginCardControl(this.id,id,v));
     }
    },this.interactive&&!this.gesturing&&online);
    this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
@@ -387,7 +395,7 @@ class LiveCard {
   const size=cardSize(view.geometry.size);this.card.dataset.cardSize=size;updateCardControls(this.card,this.templateControls.presentation,(id,value)=>this.templateControls.write(id,value),this.interactive&&!this.gesturing&&!view.error,view.status);this.applyMetrics(this.card,size);this.syncCamera();this.syncHover();this.scheduleRegions();
   if(view.error)this.card.setAttribute('aria-description',view.error.message);else this.card.removeAttribute('aria-description');
  }
- dispose(){this.dead=true;this.shown=false;this.camera?.dispose();++this.regionEpoch;clearTimeout(this.regionRetry);cancelAnimationFrame(this.regionFrame);this.resizeAnimation?.cancel();if(this.card){cancelCardMetrics(this.card);cancelCardControls(this.card);}this.switchGroup.dispose();this.templateControls.dispose();this.operations.reset();this.drag.dispose();this.press.clear();this.root.remove();}
+ dispose(){this.dead=true;this.pluginControls.reset();this.shown=false;this.camera?.dispose();++this.regionEpoch;clearTimeout(this.regionRetry);cancelAnimationFrame(this.regionFrame);this.resizeAnimation?.cancel();if(this.card){cancelCardMetrics(this.card);cancelCardControls(this.card);}this.switchGroup.dispose();this.templateControls.dispose();this.operations.reset();this.drag.dispose();this.press.clear();this.root.remove();}
 }
 
 function apply(next:HostFrame){

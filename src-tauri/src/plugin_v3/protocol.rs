@@ -565,6 +565,9 @@ pub struct PluginCardSnapshot {
     pub artwork: Option<String>,
     pub connection: CardConnectionState,
     pub subtitle: String,
+    // Only the fields already visible on the card may be re-rendered locally.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projection_parts: Vec<CardTextPart>,
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<CardShortcutBinding>,

@@ -1279,7 +1279,7 @@ export class App {
       const cardSizeValue=this.deviceRoomOpen?'medium':this.visibleCardSize(snap.cardId);
       const prev=existing?.get(snap.cardId);
       if(prev&&prev.dataset.pluginV3Card==='true'){
-        updatePluginV3Card(prev,snap,cardSizeValue);
+        updatePluginV3Card(prev,snap,cardSizeValue,this.pluginV3Cards.controls(snap));
         cards.push(prev);
         continue;
       }
@@ -1294,7 +1294,7 @@ export class App {
           this.pluginV3CardId=opened.cardId;
           this.render();
         });
-      },cardSizeValue);
+      },cardSizeValue,this.pluginV3Cards.controls(snap));
       const indicator=element('span','device-select-indicator',officialIcon('home:selected'));
       indicator.setAttribute('aria-hidden','true');card.append(indicator);
       this.bindWorkspaceCard(card,snap.cardId,()=>card.click(),true);
@@ -2701,6 +2701,7 @@ export class App {
     else void this.loadHomes();
   }
   private resetLocalView(preserveSettings=false):void{
+    this.pluginV3Cards.resetControls();
     this.clearMonitorSettingsReorder();
     this.closeDeviceMenu();
     this.deviceRoomOpen=false;this.pluginV3CardId=undefined;
@@ -2760,7 +2761,7 @@ export class App {
       for(const [card,size] of changes){
         if(card.dataset.pluginV3Card==='true'){
           const snap=this.pluginV3Cards.get(card.dataset.deviceId!);
-          if(snap)updatePluginV3Card(card,snap,size);
+          if(snap)updatePluginV3Card(card,snap,size,this.pluginV3Cards.controls(snap));
           continue;
         }
         if(size!=='large'||!this.templateCards)continue;

@@ -101,6 +101,7 @@ export interface PluginCardSnapshot {
   artwork?: string;
   connection: CardConnectionState;
   subtitle: string;
+  projectionParts?: CardTextPart[];
   active: boolean;
   shortcut?: CardShortcutBinding;
   largePresentation?: CardLargePresentationBinding;

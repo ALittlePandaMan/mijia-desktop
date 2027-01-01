@@ -971,6 +971,61 @@ describe('PluginBlockTreeController', () => {
     expect(shortcutBtn.disabled).toBe(false);
   });
 
+  it('projects the card shortcut immediately and silently restores the reported state on rejection', async () => {
+    const snap: PluginCardSnapshot = {
+      cardId: '@plugin:sample.light:lamp', pluginId: 'sample.light', deviceId: 'lamp',
+      name: '灯', category: 'light', connection: 'connected', subtitle: '关', active: false,
+      shortcut: { kind: 'power', prop: 'power', action: 'toggle' },
+      projectionParts: [{ prop: 'power' }], revision: 1,
+    };
+    const spy = vi.spyOn(pluginV3, 'cardAction').mockRejectedValue(new Error('offline'));
+    try {
+      const card = renderPluginV3Card(snap, vi.fn()) as unknown as MiniNode;
+      card.querySelector('.device-status')!.click();
+      expect(card.classList.contains('is-active')).toBe(true);
+      expect(card.querySelector('.device-status')!.classList.contains('is-on')).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(spy).toHaveBeenCalledWith(snap.cardId, 'toggle', true);
+      expect(card.classList.contains('is-active')).toBe(false);
+      expect(snap.active).toBe(false);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('shares property-only detail projections with the card and leaves unedited readings intact', async () => {
+    const snap: PluginCardSnapshot = {
+      cardId: '@plugin:sample.light:room', pluginId: 'sample.light', deviceId: 'room',
+      name: '灯', category: 'light', connection: 'connected', subtitle: '关', active: false,
+      shortcut: { kind: 'power', prop: 'power' }, revision: 1,
+    };
+    const store = new PluginV3CardsStore();
+    store.acceptDelta({ revision: 1, pluginId: snap.pluginId, ops: [{ op: 'upsert', card: snap }] });
+    const render = vi.spyOn(pluginV3, 'renderDetail').mockResolvedValue([
+      blocks.powerCard({ blockId: 'pwr', prop: 'power', label: '电源', on: false }),
+      blocks.powerCard({ blockId: 'aux', prop: 'indicator', label: '指示灯', on: true }),
+    ]);
+    const send = vi.spyOn(pluginV3, 'blockAction').mockRejectedValue(new Error('rejected'));
+    const handle = createPluginV3DetailStage(snap.cardId, store, vi.fn());
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const stage = handle.stage as unknown as MiniNode;
+      const power = stage.querySelector('[data-block-id="pwr"] button')!;
+      const aux = stage.querySelector('[data-block-id="aux"] button')!;
+      power.click();
+      expect(store.controls(snap).display(snap).active).toBe(true);
+      expect(power.classList.contains('is-on')).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(send).toHaveBeenCalledExactlyOnceWith(snap.cardId, 'pwr', 'power', true);
+      expect(power.classList.contains('is-on')).toBe(false);
+      expect(aux.classList.contains('is-on')).toBe(true);
+      expect(stage.querySelector('.settings-error')?.hidden).toBe(true);
+    } finally {
+      handle.dispose();
+      store.dispose();
+      render.mockRestore();
+      send.mockRestore();
+    }
+  });
+
   it('mounts hero header blocks inside native product-panel shell without duplicate titles', async () => {
     const snap: PluginCardSnapshot = {
       cardId: '@plugin:flydigi.bs2-pro:bs2-pro',

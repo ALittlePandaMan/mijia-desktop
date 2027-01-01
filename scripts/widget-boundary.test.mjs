@@ -16,11 +16,16 @@ test('plugin-card-snapshot and plugin-v3 stay lightweight and safe for desktop w
  assert.doesNotMatch(snapSource,/import\s*\(/,'plugin-card-snapshot.ts must not dynamically import modules');
  const v3Source=fs.readFileSync('src/plugin-v3.ts','utf8');
  const v3Imports=[...v3Source.matchAll(/\b(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)].map(m=>m[1]);
- assert.deepEqual(v3Imports.sort(),['./plugin-card-snapshot','@tauri-apps/api/core','@tauri-apps/api/event']);
+ assert.deepEqual(v3Imports.sort(),['./plugin-card-operations','./plugin-card-snapshot','@tauri-apps/api/core','@tauri-apps/api/event']);
+ const operations=fs.readFileSync('src/plugin-card-operations.ts','utf8');
+ const imports=[...operations.matchAll(/\b(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g)].map(m=>m[1]);
+ assert.deepEqual(imports.sort(),['./plugin-card-snapshot','./property-operations']);
  const graph=new Map([
   ['/src/widget.ts',{importedIds:['/src/plugin-card-snapshot.ts','/src/plugin-v3.ts'],dynamicallyImportedIds:[]}],
   ['/src/plugin-card-snapshot.ts',{importedIds:[],dynamicallyImportedIds:[]}],
-  ['/src/plugin-v3.ts',{importedIds:['/src/plugin-card-snapshot.ts'],dynamicallyImportedIds:[]}],
+  ['/src/plugin-v3.ts',{importedIds:['/src/plugin-card-snapshot.ts','/src/plugin-card-operations.ts'],dynamicallyImportedIds:[]}],
+  ['/src/plugin-card-operations.ts',{importedIds:['/src/plugin-card-snapshot.ts','/src/property-operations.ts'],dynamicallyImportedIds:[]}],
+  ['/src/property-operations.ts',{importedIds:[],dynamicallyImportedIds:[]}],
  ]);
- assert.equal(checkWidgetDependencies('/src/widget.ts',id=>graph.get(id)),3);
+ assert.equal(checkWidgetDependencies('/src/widget.ts',id=>graph.get(id)),5);
 });

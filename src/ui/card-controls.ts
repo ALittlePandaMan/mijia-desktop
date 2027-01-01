@@ -6,7 +6,7 @@ import {updateCardControls as paint,type CardReading} from '../ui-kit/cards/card
 export {fitCardControls,cancelCardControls,expectCardTemplate,settleCardTemplate} from '../ui-kit/cards/card-controls';
 
 /** Converts a Plugin API v3 snapshot's `largePresentation` + `largeState` into the shared `HomeCardPresentation`. */
-export function pluginLargeCardPresentation(snap:PluginCardSnapshot):HomeCardPresentation|undefined{
+export function pluginLargeCardPresentation(snap:PluginCardSnapshot,previewCaption?:(value?:number)=>void):HomeCardPresentation|undefined{
  const lp=snap.largePresentation;
  if(!lp)return undefined;
  const ls=snap.largeState;
@@ -59,6 +59,7 @@ export function pluginLargeCardPresentation(snap:PluginCardSnapshot):HomeCardPre
    kind,
    appearance,
    absoluteInput:true,
+   ...(previewCaption?{previewCaption}:{}),
    label:lp.label??snap.name,
    value,
    enabled:online,

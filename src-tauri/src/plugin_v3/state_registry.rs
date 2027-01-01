@@ -487,6 +487,26 @@ fn build_snapshot(
         .as_ref()
         .and_then(|lp| build_large_state(lp, properties, &descriptor.properties));
 
+    // Preserve literal and enum formatting without exposing the device's raw
+    // property map. Opaque plugin subtitle overrides are never interpolated.
+    use super::protocol::{CardShortcutKind, CardTextPart};
+    let power = binding.shortcut.as_ref().filter(|sc| sc.kind == CardShortcutKind::Power)
+        .and_then(|sc| sc.prop.as_deref()).filter(|prop| Some(*prop) == binding.active_prop.as_deref());
+    let numeric = binding.large_presentation.as_ref()
+        .filter(|lp| lp.kind != CardLargePresentationKind::Readings)
+        .and_then(|lp| lp.prop.as_deref());
+    let projection_parts = if (power.is_none() && numeric.is_none())
+        || card_override.is_some_and(|o| o.subtitle.is_some()) {
+        vec![]
+    } else {
+        binding.subtitle.iter().map(|part| match part {
+            CardTextPart::Prop { prop, .. }
+                if Some(prop.as_str()) == power || Some(prop.as_str()) == numeric => part.clone(),
+            _ => CardTextPart::Literal {
+                literal: derive_card_subtitle(std::slice::from_ref(part), properties, &descriptor.properties),
+            },
+        }).collect()
+    };
     Some(PluginCardSnapshot {
         card_id: card_id.to_owned(),
         plugin_id: plugin_id.to_owned(),
@@ -500,6 +520,7 @@ fn build_snapshot(
             .or_else(|| binding.artwork.clone()),
         connection: resolved_connection,
         subtitle,
+        projection_parts,
         active,
         shortcut: binding.shortcut.clone(),
         large_presentation: binding.large_presentation.clone(),
@@ -596,6 +617,9 @@ fn build_large_state(
 }
 
 fn diff_snapshot(prev: &PluginCardSnapshot, next: &PluginCardSnapshot) -> Option<CardOp> {
+    if prev.projection_parts != next.projection_parts {
+        return Some(CardOp::Upsert { card: next.clone() });
+    }
     let mut patch = PluginCardPatch {
         card_id: next.card_id.clone(),
         ..Default::default()
@@ -849,6 +873,12 @@ mod tests {
             .card_snapshot("@plugin:flydigi.bs2-pro:bs2-pro")
             .unwrap();
         assert_eq!(snap5v.large_state.as_ref().unwrap().max, Some(2700.0));
+        let wire = serde_json::to_value(&snap5v).unwrap();
+        let parts = wire["projectionParts"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0]["literal"].is_string());
+        assert!(parts[1]["literal"].is_string());
+        assert_eq!(parts[2]["prop"], "rpm");
         assert!(matches!(&delta.ops[0], CardOp::Patch { patch } if patch.large_state.is_some()));
 
         // 9V supply -> dynamic max updates to 3300.

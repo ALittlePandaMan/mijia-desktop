@@ -11,6 +11,7 @@ type Activate=(id:string,value:CardValue)=>void;
 export type CardGraphic = (purpose:'power'|'minus'|'plus'|'light'|'sun')=>Node;
 export interface CardControl {
  absoluteInput?:boolean;
+ previewCaption?:(value?:number)=>void;
  id:string;
  kind:'toggle'|'action'|'choices'|'stepper'|'slider'|'reading';
  appearance?:'temperature'|'white-brightness'|'rgb-brightness'|'curtain-position'|'sensor-reading';
@@ -151,7 +152,10 @@ function createControl(graphic:CardGraphic,header=false):ControlNode{
     }else if(brightness)root.append(brightnessSurface(range,model.appearance==='rgb-brightness'?'rgb':'white',[graphic('light'),graphic('sun')]));
     else if(!curtain)root.append(range);
     const slider=range;
-    gesture=bindRangeInteraction(slider,root,{preview:()=>showRange(),commit:()=>send(Number(slider.value))});
+    gesture=bindRangeInteraction(slider,root,{
+      preview:fromInput=>{showRange();model.previewCaption?.(fromInput?Number(slider.value):undefined);},
+      commit:()=>send(Number(slider.value)),
+     });
     if(curtain)root.append(curtainSliderSurface(slider,gesture.allowed,model.curtainOpening));
    }
   }

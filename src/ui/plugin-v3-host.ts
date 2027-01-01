@@ -9,6 +9,7 @@ import './peripheral-room.css';
 import './plugin-controls.css';
 import type { BlockNode } from '../../packages/plugin-sdk/index.d.ts';
 import { icon, resolveShortcutIconName } from '../icons';
+import { PluginCardOperations } from '../plugin-card-operations';
 import { pluginAssetUrl, type PluginCardSnapshot } from '../plugin-card-snapshot';
 import {
   pluginV3,
@@ -66,6 +67,7 @@ function createPluginArtwork(snap: PluginCardSnapshot): HTMLElement {
   return art;
 }
 
+const cardControls = new WeakMap<HTMLElement, PluginCardOperations>();
 const cardSnapshotStore = new WeakMap<HTMLElement, PluginCardSnapshot>();
 const detailTreeCache = new WeakMap<
   PluginV3CardsStore,
@@ -110,11 +112,8 @@ function pluginShortcutState(
     press: () => {
       const card = getCard();
       const latest = (card ? cardSnapshotStore.get(card) : undefined) ?? snap;
-      if (latest.connection !== 'connected') return;
-      // Per AGENTS.md: device control failures roll back silently to confirmed state.
-      void pluginV3.cardAction(latest.cardId, action).catch(() => {
-        if (card) rollbackPluginV3Card(card);
-      });
+      if (!card || latest.connection !== 'connected') return;
+      void cardControls.get(card)?.shortcut(value => pluginV3.cardAction(latest.cardId, action, value));
     },
   };
 }
@@ -122,9 +121,13 @@ function pluginShortcutState(
 export function updatePluginV3Card(
   card: HTMLElement,
   snap: PluginCardSnapshot,
-  size: CardSize = 'medium'
+  size: CardSize = 'medium',
+  controls = cardControls.get(card) ?? new PluginCardOperations(() => rollbackPluginV3Card(card))
 ): void {
+  cardControls.set(card, controls);
   cardSnapshotStore.set(card, snap);
+  controls.accept(snap);
+  snap = controls.display(snap);
   const heading = card.querySelector('h3');
   if (heading && heading.textContent !== snap.name) heading.textContent = snap.name;
   updateDeviceCaption(card, snap.subtitle);
@@ -144,15 +147,17 @@ export function updatePluginV3Card(
     updateShortcut(sc, pluginShortcutState(snap, () => card));
   }
 
-  const largePres = size === 'large' ? pluginLargeCardPresentation(snap) : undefined;
+  const largePres = size === 'large' ? pluginLargeCardPresentation(snap, value => {
+    const raw = cardSnapshotStore.get(card);
+    if (raw) updateDeviceCaption(card, controls.display(raw, value).subtitle);
+  }) : undefined;
   updateCardControls(
     card,
     largePres,
     (id, value) => {
       const latest = cardSnapshotStore.get(card) ?? snap;
       if (latest.connection !== 'connected') return;
-      // Per AGENTS.md: device control failures roll back silently to confirmed state.
-      void pluginV3.cardAction(latest.cardId, id, value).catch(() => rollbackPluginV3Card(card));
+      if (typeof value === 'number') void controls.write('value', value, v => pluginV3.cardAction(latest.cardId, id, v));
     },
     online
   );
@@ -161,9 +166,9 @@ export function updatePluginV3Card(
 export function renderPluginV3Card(
   snap: PluginCardSnapshot,
   open: (snap: PluginCardSnapshot) => void,
-  size: CardSize = 'medium'
+  size: CardSize = 'medium',
+  controls?: PluginCardOperations
 ): HTMLElement {
-  const online = snap.connection === 'connected';
   let card!: HTMLElement;
   card = deviceCardFrame({
     id: snap.cardId,
@@ -179,22 +184,7 @@ export function renderPluginV3Card(
   card.classList.add('peripheral-card');
   card.dataset.pluginV3Card = 'true';
   card.dataset.layoutId = snap.cardId;
-  card.dataset.cardSize = size;
-  card.classList.toggle('is-active', snap.active && online);
-  card.classList.toggle('offline', snap.connection === 'disconnected');
-  cardSnapshotStore.set(card, snap);
-
-  const largePres = size === 'large' ? pluginLargeCardPresentation(snap) : undefined;
-  updateCardControls(
-    card,
-    largePres,
-    (id, value) => {
-      const latest = cardSnapshotStore.get(card) ?? snap;
-      if (latest.connection !== 'connected') return;
-      void pluginV3.cardAction(latest.cardId, id, value).catch(() => rollbackPluginV3Card(card));
-    },
-    online
-  );
+  updatePluginV3Card(card, snap, size, controls);
   return card;
 }
 
@@ -289,6 +279,15 @@ export function createPluginV3DetailStage(
   statusHint.hidden = true;
   const loadingIndicator = deviceLoading(initialSnap?.name ?? '插件设备');
 
+  let sourceNodes: BlockNode[] = [];
+  const binding = (node: BlockNode, snap: PluginCardSnapshot) => {
+    if (node.type === 'power-card' && node.prop && node.prop === snap.shortcut?.prop &&
+        snap.shortcut.kind === 'power' && (node.action ?? node.prop) === (snap.shortcut.action ?? snap.shortcut.prop)) return 'power';
+    if ((node.type === 'brightness' || node.type === 'slider' || node.type === 'curtain' || node.type === 'stepper') &&
+        node.prop && node.prop === snap.largePresentation?.prop &&
+        (node.action ?? node.prop) === (snap.largePresentation.action ?? snap.largePresentation.prop)) return 'value';
+  };
+
   const tree = new PluginBlockTreeController({
     pluginId,
     reloadEpoch: currentReloadEpoch,
@@ -296,7 +295,16 @@ export function createPluginV3DetailStage(
     onPickFile: (accept, maxBytes) => pluginV3.pickFile(cardId, accept, maxBytes),
     onAction: async (blockId, action, value, fileHandle) => {
       try {
-        await pluginV3.blockAction(cardId, blockId, action, value, fileHandle);
+        const raw = cardsStore.get(cardId);
+        const node = sourceNodes.find(n => n.blockId === blockId);
+        const field = raw && node && binding(node, raw);
+        if (raw && node && field && !fileHandle && 'prop' in node &&
+            action === (('action' in node ? node.action : undefined) ?? node.prop) &&
+            (field === 'power' && typeof value === 'boolean' || field === 'value' && typeof value === 'number')) {
+          await cardsStore.controls(raw).write(field, value, v => pluginV3.blockAction(cardId, blockId, action, v));
+        } else {
+          await pluginV3.blockAction(cardId, blockId, action, value, fileHandle);
+        }
       } catch {
         // Per AGENTS.md: device control failures roll back silently to confirmed state.
       } finally {
@@ -444,7 +452,22 @@ export function createPluginV3DetailStage(
     heroStatusBar.hidden = leftNodes.length === 0 && rightNodes.length === 0;
   };
 
-  const applyBlockNodes = (allNodes: BlockNode[]) => {
+  const applyBlockNodes = (nodes: BlockNode[]) => {
+    sourceNodes = nodes;
+    const raw = cardsStore.get(cardId);
+    const controls = raw && cardsStore.controls(raw);
+    const display = raw && controls?.display(raw);
+    const allNodes = raw && controls && display && display !== raw ? nodes.map((node): BlockNode => {
+      const field = binding(node, raw);
+      if (!field || !controls.pending(field)) return node;
+      if (field === 'power' && node.type === 'power-card') return { ...node, on: display.active };
+      if (field === 'value' && (node.type === 'brightness' || node.type === 'slider' ||
+          node.type === 'curtain' || node.type === 'stepper')) {
+        const target = display.largeState?.value;
+        if (typeof target === 'number') return { ...node, value: target };
+      }
+      return node;
+    }) : nodes;
     loadingIndicator.hidden = true;
     if (isHeroHeaderBlock(allNodes[0])) {
       applyHeroHeader(allNodes[0]);
@@ -482,6 +505,10 @@ export function createPluginV3DetailStage(
         if (disposed) return;
         statusHint.hidden = true;
         const latest = cardsStore.get(cardId);
+        if (!latest || snap?.reloadEpoch !== latest.reloadEpoch || snap?.revision !== latest.revision) {
+          fetchAgain = !!latest;
+          return;
+        }
         if (latest) {
           lastRevision = latest.revision;
           currentReloadEpoch = latest.reloadEpoch ?? 0;
@@ -537,6 +564,8 @@ export function createPluginV3DetailStage(
     if (epochChanged && lastHeroNode) {
       syncHeroArtwork(lastHeroNode.artwork);
     }
+    if (epochChanged) sourceNodes = [];
+    else if (sourceNodes.length) applyBlockNodes(sourceNodes);
     scheduleFetch(epochChanged);
   });
 

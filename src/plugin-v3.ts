@@ -4,6 +4,7 @@
  * Shared cleanly with main window & desktop widgets; strictly zero heavy dependencies
  * (no ECharts, zrender, mpegts, or detail block renderers).
  */
+import { PluginCardOperations } from './plugin-card-operations';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -266,7 +267,32 @@ export class PluginV3CardsStore {
     };
   }
 
+  private readonly operations = new Map<string, PluginCardOperations>();
+
+  controls(snap: PluginCardSnapshot): PluginCardOperations {
+    let controls = this.operations.get(snap.cardId);
+    if (!controls) {
+      controls = new PluginCardOperations(() => this.notify());
+      this.operations.set(snap.cardId, controls);
+      controls.accept(snap);
+    }
+    return controls;
+  }
+
+  resetControls(): void {
+    for (const controls of this.operations.values()) controls.reset();
+    this.operations.clear();
+  }
+
   private emit(): void {
+    for (const [id, controls] of this.operations) {
+      controls.accept(this.map.get(id));
+      if (!this.map.has(id)) this.operations.delete(id);
+    }
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener();
   }
 
@@ -280,6 +306,7 @@ export class PluginV3CardsStore {
   dispose(): void {
     this.unlisten?.();
     this.unlisten = undefined;
+    this.resetControls();
     this.listeners.clear();
   }
 
@@ -308,6 +335,7 @@ export class PluginV3CardsStore {
     this.syncing = true;
     try {
       const response = await this.transport.sync(this.rev);
+      if (response.revision < this.rev) return;
       if (response.reset) {
         this.map = new Map((response.cards ?? []).map((card) => [card.cardId, card]));
         this.rev = response.revision;
