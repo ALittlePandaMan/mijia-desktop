@@ -407,6 +407,15 @@ impl HardwareLeaseTable {
         Ok(self.by_actuator.remove(&actuator).unwrap().key)
     }
 
+    pub fn release_key(&mut self, key: &HardwareLeaseKey) {
+        let actuator = (key.bus, key.physical_id.clone());
+        if self.by_actuator.get(&actuator).is_some_and(|r| &r.key == key) {
+            if let Some(rec) = self.by_actuator.remove(&actuator) {
+                self.by_lease_id.remove(&rec.lease_id);
+            }
+        }
+    }
+
     pub fn release_all_for_plugin(&mut self, plugin_id: &str) -> Vec<ActiveLeaseRecord> {
         let keys: Vec<(HardwareBusKind, String)> = self
             .by_actuator

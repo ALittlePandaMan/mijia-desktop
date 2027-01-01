@@ -605,6 +605,7 @@ mod native {
 
     #[derive(Clone, Copy)]
     struct FanStatus {
+        count: u8,
         manual: bool,
         bounds: Bounds,
     }
@@ -656,6 +657,8 @@ mod native {
                 }
             }
             Some(FanStatus {
+                // Broker protocol and plugin API accept fan indices 0 through 15.
+                count: count.min(16) as u8,
                 manual: mode == 1,
                 bounds,
             })
@@ -701,6 +704,7 @@ mod native {
                 }
             }
             Some(FanStatus {
+                count: 1,
                 manual: current.kind & 0x100 != 0,
                 bounds,
             })
@@ -723,6 +727,13 @@ mod native {
             GpuVendor::Amd => adl_fan(device, fan, set),
             GpuVendor::Any => None,
         }
+    }
+
+    // The v3 inventory has one bounds field, representing fan zero. Writes
+    // still re-read and validate the selected channel through fan_status.
+    pub fn fan_inventory(device: &GpuDevice) -> Option<(u8, Bounds, bool)> {
+        let status = fan_status(device, 0, None)?;
+        Some((status.count, status.bounds, status.manual))
     }
 
     pub fn fan_read(
@@ -833,7 +844,7 @@ mod native {
 
 #[cfg(windows)]
 pub use native::{
-    cooling_available, fan_manual, fan_read, fan_restore, fan_write, inventory, power, read,
+    cooling_available, fan_inventory, fan_manual, fan_read, fan_restore, fan_write, inventory, power, read,
 };
 
 #[cfg(test)]

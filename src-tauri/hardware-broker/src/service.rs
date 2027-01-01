@@ -58,14 +58,14 @@ use windows_sys::Win32::{
     Security::{
         Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-            SE_FILE_OBJECT, SDDL_REVISION_1,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
         },
         DuplicateTokenEx, GetSecurityDescriptorDacl, SecurityImpersonation, SetTokenInformation,
         TokenPrimary, TokenSessionId, DACL_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
         TOKEN_DUPLICATE, TOKEN_QUERY,
     },
-    Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE},
+    Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
     System::{
         LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
         RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
@@ -83,9 +83,9 @@ use windows_sys::Win32::{
             SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
         },
         Threading::{
-            CreateProcessAsUserW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+            CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
             TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION,
-            PROCESS_TERMINATE, STARTUPINFOW,
+            STARTUPINFOW,
         },
     },
     UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND},
@@ -166,7 +166,10 @@ pub trait InteractiveTrampoline: Send + Sync {
 /// `WTSQueryUserToken` / `DuplicateTokenEx` + `SetTokenInformation(TokenSessionId)` +
 /// `CreateProcessAsUserW` launching same-binary `mijia-hardware-broker.exe --interactive-worker`.
 #[derive(Default)]
-pub struct Win32Session0Trampoline;
+pub struct Win32Session0Trampoline {
+    // Keep the original process object alive through handshake and cleanup.
+    worker: Mutex<Option<OwnedHandle>>,
+}
 
 impl InteractiveTrampoline for Win32Session0Trampoline {
     fn spawn_interactive_worker(&self, pipe_id: uuid::Uuid) -> io::Result<u32> {
@@ -267,7 +270,7 @@ impl InteractiveTrampoline for Win32Session0Trampoline {
         let child_pid = pi.dwProcessId;
         unsafe {
             CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
+            *self.worker.lock().unwrap() = Some(OwnedHandle::from_raw_handle(pi.hProcess));
         }
         Ok(child_pid)
     }
@@ -287,13 +290,37 @@ pub fn decide_trampoline_fallback(
     Ok(Some(SpawnedInteractiveWorker { pipe_id, pid }))
 }
 
+async fn shutdown_worker<W: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut W,
+    last_sequence: u32,
+    reason: &str,
+) -> io::Result<()> {
+    let sequence = last_sequence.saturating_add(1);
+    tokio::time::timeout(Duration::from_millis(1500), async {
+        protocol::write(
+            wire,
+            &BrokerCommandV3::Shutdown {
+                sequence,
+                reason: reason.into(),
+            },
+        )
+        .await?;
+        let reply: BrokerReplyV3 = protocol::read(wire).await?;
+        if reply.sequence != sequence || !reply.accepted {
+            return Err(io::Error::other("worker restoration not confirmed"));
+        }
+        Ok(())
+    })
+    .await?
+}
+
 /// Transparently forwards authenticated client `BrokerCommandV3` frames to an `--interactive-worker`
 /// stream and returns each `BrokerReplyV3` back to the client, honoring `shutdown` & `PowerEvent`.
 pub async fn proxy_v3_stream<C, W>(
     mut client_wire: C,
     mut worker_wire: W,
-    shutdown: Arc<Notify>,
-    mut power_rx: broadcast::Receiver<PowerEvent>,
+    shutdown: Arc<StopSignal>,
+    power_rx: &mut broadcast::Receiver<PowerEvent>,
 ) -> io::Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin,
@@ -308,38 +335,11 @@ where
                 tokio::select! {
                     biased;
                     _ = shutdown.notified() => {
-                        let _ = protocol::write(
-                            &mut worker_wire,
-                            &BrokerCommandV3::Shutdown {
-                                sequence: last_seq.saturating_add(1),
-                                reason: "serviceStopOrPreshutdown".into(),
-                            },
-                        )
-                        .await;
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(1500),
-                            protocol::read::<BrokerReplyV3>(&mut worker_wire),
-                        )
-                        .await;
-                        return Ok(());
+                        return shutdown_worker(&mut worker_wire, last_seq, "serviceStopOrPreshutdown").await;
                     }
                     ev = power_rx.recv() => {
-                        if matches!(ev, Ok(PowerEvent::Suspend)) {
-                            // Forward clean shutdown/restore barrier to interactive worker on suspend.
-                            let _ = protocol::write(
-                                &mut worker_wire,
-                                &BrokerCommandV3::Shutdown {
-                                    sequence: last_seq.saturating_add(1),
-                                    reason: "powerSuspend".into(),
-                                },
-                            )
-                            .await;
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(1500),
-                                protocol::read::<BrokerReplyV3>(&mut worker_wire),
-                            )
-                            .await;
-                            return Ok(());
+                        if !matches!(ev, Ok(PowerEvent::Resume)) {
+                            return shutdown_worker(&mut worker_wire, last_seq, "powerSuspend").await;
                         }
                     }
                     res = &mut read_fut => break res,
@@ -356,10 +356,18 @@ where
         let is_shutdown = matches!(cmd, BrokerCommandV3::Shutdown { .. });
         protocol::write(&mut worker_wire, &cmd).await?;
         let reply: BrokerReplyV3 =
-            tokio::time::timeout(Duration::from_secs(6), protocol::read(&mut worker_wire)).await??;
+            tokio::time::timeout(Duration::from_secs(6), protocol::read(&mut worker_wire))
+                .await??;
+        if reply.sequence != last_seq {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         protocol::write(&mut client_wire, &reply).await?;
         if is_shutdown {
-            return Ok(());
+            return if reply.accepted {
+                Ok(())
+            } else {
+                Err(io::Error::other("worker restoration not confirmed"))
+            };
         }
     }
 }
@@ -404,33 +412,39 @@ async fn connect_trampoline_worker(
             Err(e) => return Err(e),
         }
     };
-    peer::verify_server_pipe_owner(client.as_raw_handle(), None)
+    let pid = peer::verify_server_pipe_owner(client.as_raw_handle(), None)
         .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+    if pid != worker.pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let worker_hs = build_self_trampoline_handshake(plugin_id)?;
     protocol::write(&mut client, &worker_hs).await?;
     let reply: BrokerReplyV3 =
         tokio::time::timeout(Duration::from_secs(5), protocol::read(&mut client)).await??;
-    if !reply.accepted {
+    if reply.sequence != 0 || !reply.accepted {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     Ok(client)
 }
 
-fn wait_or_terminate_worker_pid(pid: u32, timeout_ms: u32) {
-    let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
-    if handle.is_null() {
-        return;
-    }
+fn wait_for_worker(process: OwnedHandle, timeout_ms: u32) -> io::Result<()> {
+    let handle = process.as_raw_handle();
     let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
     if wait != WAIT_OBJECT_0 {
         unsafe {
             let _ = TerminateProcess(handle, 1);
             let _ = WaitForSingleObject(handle, 1000);
         }
+        return Err(io::ErrorKind::TimedOut.into());
     }
-    unsafe {
-        let _ = CloseHandle(handle);
+    let mut status = 0;
+    if unsafe { GetExitCodeProcess(handle, &mut status) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    if status != 0 {
+        return Err(io::Error::other("worker cleanup failed"));
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -506,6 +520,7 @@ pub fn install_service(client_exe_path: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid client executable"))?
         .to_owned();
 
+    stop_service()?;
     let manifest = peer::BrokerManifestV3 {
         schema_version: 1,
         client_executable: client_name,
@@ -518,9 +533,7 @@ pub fn install_service(client_exe_path: &Path) -> io::Result<()> {
         serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?,
     )?;
     std::fs::rename(&tmp, &manifest_path)?;
-    let _ = apply_protected_manifest_acl(&manifest_path);
-
-    let _ = stop_service();
+    apply_protected_manifest_acl(&manifest_path)?;
 
     let scm_raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_ALL_ACCESS) };
     if scm_raw.is_null() {
@@ -551,7 +564,7 @@ pub fn install_service(client_exe_path: &Path) -> io::Result<()> {
             )
         };
         if changed == 0 {
-            let _ = unsafe {
+            let changed = unsafe {
                 ChangeServiceConfigW(
                     handle.0,
                     SERVICE_NO_CHANGE,
@@ -566,6 +579,9 @@ pub fn install_service(client_exe_path: &Path) -> io::Result<()> {
                     ptr::null(),
                 )
             };
+            if changed == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         handle
     } else {
@@ -616,70 +632,93 @@ pub fn install_service(client_exe_path: &Path) -> io::Result<()> {
 }
 
 /// Stops `MijiaDesktopHardwareControl` and waits up to 10s until `SERVICE_STOPPED`.
-pub fn stop_service() -> io::Result<()> {
-    let scm_raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-    if scm_raw.is_null() {
-        return Ok(());
+fn open_control_service(access: u32) -> io::Result<Option<ScHandle>> {
+    let raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
     }
-    let scm = ScHandle(scm_raw);
-    let svc_name = peer::wide(peer::SERVICE_NAME);
-    let svc_raw = unsafe {
-        OpenServiceW(
-            scm.0,
-            svc_name.as_ptr(),
-            SERVICE_STOP | SERVICE_QUERY_STATUS,
-        )
-    };
-    if svc_raw.is_null() {
-        return Ok(());
+    let scm = ScHandle(raw);
+    let name = peer::wide(peer::SERVICE_NAME);
+    let svc = unsafe { OpenServiceW(scm.0, name.as_ptr(), access) };
+    if !svc.is_null() {
+        return Ok(Some(ScHandle(svc)));
     }
-    let svc = ScHandle(svc_raw);
-    let mut status = SERVICE_STATUS::default();
-    let _ = unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status) };
+    let error = io::Error::last_os_error();
+    if error.raw_os_error()
+        == Some(windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST as i32)
+    {
+        Ok(None)
+    } else {
+        Err(error)
+    }
+}
 
+pub fn stop_service() -> io::Result<()> {
+    let Some(svc) = open_control_service(SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+        return Ok(());
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut requested = false;
+    let mut observed_active = false;
     while Instant::now() < deadline {
-        let mut proc_status = SERVICE_STATUS_PROCESS::default();
-        let mut needed = 0u32;
+        let mut status = SERVICE_STATUS_PROCESS::default();
+        let mut needed = 0;
         if unsafe {
             QueryServiceStatusEx(
                 svc.0,
                 SC_STATUS_PROCESS_INFO,
-                (&mut proc_status as *mut SERVICE_STATUS_PROCESS).cast(),
-                std::mem::size_of_val(&proc_status) as u32,
+                (&mut status as *mut SERVICE_STATUS_PROCESS).cast(),
+                std::mem::size_of_val(&status) as u32,
                 &mut needed,
             )
-        } != 0
-            && proc_status.dwCurrentState == SERVICE_STOPPED
+        } == 0
         {
-            return Ok(());
+            return Err(io::Error::last_os_error());
+        }
+        if status.dwCurrentState == SERVICE_STOPPED {
+            return if observed_active && status.dwWin32ExitCode != 0 {
+                Err(io::Error::from_raw_os_error(status.dwWin32ExitCode as i32))
+            } else {
+                Ok(())
+            };
+        }
+        observed_active = true;
+        if !requested
+            && status.dwCurrentState != SERVICE_STOP_PENDING
+            && status.dwCurrentState != SERVICE_START_PENDING
+        {
+            let mut reply = SERVICE_STATUS::default();
+            if unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut reply) } == 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error()
+                    != Some(windows_sys::Win32::Foundation::ERROR_SERVICE_NOT_ACTIVE as i32)
+                {
+                    return Err(e);
+                }
+            }
+            requested = true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
+    Err(io::ErrorKind::TimedOut.into())
 }
 
-/// Stops and removes `MijiaDesktopHardwareControl` and deletes `hardware-broker.manifest.json`.
 pub fn remove_service() -> io::Result<()> {
-    let _ = stop_service();
-    let scm_raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
-    if !scm_raw.is_null() {
-        let scm = ScHandle(scm_raw);
-        let svc_name = peer::wide(peer::SERVICE_NAME);
-        let svc_raw = unsafe { OpenServiceW(scm.0, svc_name.as_ptr(), SERVICE_ALL_ACCESS) };
-        if !svc_raw.is_null() {
-            let svc = ScHandle(svc_raw);
-            let _ = unsafe { DeleteService(svc.0) };
+    stop_service()?;
+    if let Some(svc) = open_control_service(SERVICE_ALL_ACCESS)? {
+        if unsafe { DeleteService(svc.0) } == 0 {
+            return Err(io::Error::last_os_error());
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_file_name(peer::BROKER_MANIFEST_FILE));
+    let path = std::env::current_exe()?.with_file_name(peer::BROKER_MANIFEST_FILE);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 // ============================================================================
-// Pluggable Hardware Driver & Watchdog Client Abstraction (100% offline testable)
+// Hardware driver abstraction
 // ============================================================================
 
 /// Pluggable synchronous hardware driver invoked ONLY inside `spawn_blocking`.
@@ -738,11 +777,9 @@ fn with_bus_lock<T>(
     bus: HardwareBusKind,
     op: impl FnOnce() -> Result<T, BrokerErrorCodeV3>,
 ) -> Result<T, BrokerErrorCodeV3> {
-    let _guard = bus_win32::acquire_ordered_global(
-        required_mutexes_for_bus(bus),
-        BUS_MUTEX_TIMEOUT_MS,
-    )
-    .map_err(|e: BusLockError| e.broker_error_code())?;
+    let _guard =
+        bus_win32::acquire_ordered_global(required_mutexes_for_bus(bus), BUS_MUTEX_TIMEOUT_MS)
+            .map_err(|e: BusLockError| e.broker_error_code())?;
     op()
 }
 
@@ -758,8 +795,7 @@ impl HardwareDriverV3 for NativeHardwareDriverV3 {
             let bounds =
                 gpu::power(control, device, None).ok_or(BrokerErrorCodeV3::DriverUnavailable)?;
             validate_write_bounds(watts, bounds.min, bounds.max, bounds.step, power_suspended)?;
-            gpu::power(control, device, Some(watts))
-                .ok_or(BrokerErrorCodeV3::DriverUnavailable)?;
+            gpu::power(control, device, Some(watts)).ok_or(BrokerErrorCodeV3::DriverUnavailable)?;
             Ok(Some(Value::from(watts)))
         })
     }
@@ -798,7 +834,9 @@ impl HardwareDriverV3 for NativeHardwareDriverV3 {
                     validate_write_bounds(val, 1, 100, 1, power_suspended)?;
                     gpu::fan_write(device, fan, Some(val))
                         .ok_or(BrokerErrorCodeV3::DriverUnavailable)?;
-                    Ok(Some(serde_json::json!({ "mode": "manual", "percent": val })))
+                    Ok(Some(
+                        serde_json::json!({ "mode": "manual", "percent": val }),
+                    ))
                 }
                 _ => Err(BrokerErrorCodeV3::InvalidTarget),
             }
@@ -898,15 +936,48 @@ where
 // Unified v3 Request Server (`--service`, `--v3-session`, `--interactive-worker`)
 // ============================================================================
 
+#[derive(Default)]
+pub struct StopSignal {
+    stopping: AtomicBool,
+    wake: Notify,
+}
+impl StopSignal {
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.wake.notify_waiters();
+    }
+    async fn notified(&self) {
+        let wait = self.wake.notified();
+        if !self.stopping.load(Ordering::Acquire) {
+            wait.await;
+        }
+    }
+}
+
 struct ServiceControlState {
     status_handle: Mutex<isize>,
-    shutdown: Arc<Notify>,
+    shutdown: Arc<StopSignal>,
     power_tx: broadcast::Sender<PowerEvent>,
 }
 
 static SERVICE_STATE: OnceLock<ServiceControlState> = OnceLock::new();
 
-fn report_scm_status(handle: SERVICE_STATUS_HANDLE, state: u32, checkpoint: u32, wait_hint_ms: u32) {
+fn report_scm_status(
+    handle: SERVICE_STATUS_HANDLE,
+    state: u32,
+    checkpoint: u32,
+    wait_hint_ms: u32,
+) {
+    report_scm_result(handle, state, checkpoint, wait_hint_ms, 0)
+}
+
+fn report_scm_result(
+    handle: SERVICE_STATUS_HANDLE,
+    state: u32,
+    checkpoint: u32,
+    wait_hint_ms: u32,
+    exit_code: u32,
+) {
     if handle.is_null() {
         return;
     }
@@ -919,7 +990,7 @@ fn report_scm_status(handle: SERVICE_STATUS_HANDLE, state: u32, checkpoint: u32,
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
         dwControlsAccepted: controls_accepted,
-        dwWin32ExitCode: 0,
+        dwWin32ExitCode: exit_code,
         dwServiceSpecificExitCode: 0,
         dwCheckPoint: checkpoint,
         dwWaitHint: wait_hint_ms,
@@ -942,7 +1013,7 @@ unsafe extern "system" fn service_ctrl_handler(
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_PRESHUTDOWN => {
             report_scm_status(handle, SERVICE_STOP_PENDING, 1, 5_000);
-            state.shutdown.notify_waiters();
+            state.shutdown.stop();
             0
         }
         SERVICE_CONTROL_POWEREVENT => {
@@ -980,20 +1051,36 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     {
         Ok(rt) => rt,
         Err(_) => {
-            report_scm_status(handle, SERVICE_STOPPED, 0, 0);
+            report_scm_result(
+                handle,
+                SERVICE_STOPPED,
+                0,
+                0,
+                windows_sys::Win32::Foundation::ERROR_GEN_FAILURE,
+            );
             return;
         }
     };
     report_scm_status(handle, SERVICE_RUNNING, 0, 0);
-    let _ = rt.block_on(run_v3_service_loop());
-    report_scm_status(handle, SERVICE_STOPPED, 0, 0);
+    let result = rt.block_on(run_v3_service_loop());
+    report_scm_result(
+        handle,
+        SERVICE_STOPPED,
+        0,
+        0,
+        if result.is_ok() {
+            0
+        } else {
+            windows_sys::Win32::Foundation::ERROR_GEN_FAILURE
+        },
+    );
 }
 
 pub fn run_windows_service() -> io::Result<()> {
     let (power_tx, _) = broadcast::channel(16);
     let _ = SERVICE_STATE.set(ServiceControlState {
         status_handle: Mutex::new(0),
-        shutdown: Arc::new(Notify::new()),
+        shutdown: Arc::new(StopSignal::default()),
         power_tx,
     });
     let mut svc_name = peer::wide(peer::SERVICE_NAME);
@@ -1032,28 +1119,14 @@ async fn run_v3_service_loop() -> io::Result<()> {
     let power_suspended = Arc::new(AtomicBool::new(false));
     let mut watchdog = WatchdogV3::start().ok();
 
-    let (unified_power_tx, _) = broadcast::channel::<PowerEvent>(16);
-    {
-        let mut scm_rx = state.power_tx.subscribe();
-        let tx = unified_power_tx.clone();
-        tokio::spawn(async move {
-            while let Ok(ev) = scm_rx.recv().await {
-                let _ = tx.send(ev);
-            }
-        });
-    }
-    if let Some(sig) = power_signals.as_ref() {
-        let mut sig_rx = sig.subscribe();
-        let tx = unified_power_tx.clone();
-        tokio::spawn(async move {
-            while let Ok(ev) = sig_rx.recv().await {
-                let _ = tx.send(ev);
-            }
-        });
-    }
-
-    let mut outer_power_rx = unified_power_tx.subscribe();
+    // One receiver survives handshakes and connection teardown. Never reprocess a
+    // resume buffered by a second subscriber, or combine duplicate SCM/OS events.
+    let mut outer_power_rx = power_signals
+        .as_ref()
+        .map(BrokerPowerSignals::subscribe)
+        .unwrap_or_else(|| state.power_tx.subscribe());
     let shutdown = state.shutdown.clone();
+    let mut stop_result = Ok(());
     let driver: Arc<dyn HardwareDriverV3> = Arc::new(NativeHardwareDriverV3);
 
     loop {
@@ -1062,26 +1135,27 @@ async fn run_v3_service_loop() -> io::Result<()> {
             biased;
             _ = shutdown.notified() => break,
             ev = outer_power_rx.recv() => {
-                apply_power_event(ev.ok(), &power_epoch, &power_suspended);
+                apply_power_event(Some(ev.unwrap_or(PowerEvent::Suspend)), &power_epoch, &power_suspended);
             }
             accepted = server.connect() => {
                 if accepted.is_ok() {
                     if probe.needs_interactive_trampoline {
-                        if let Ok(Some(worker)) =
-                            decide_trampoline_fallback(&probe, &Win32Session0Trampoline)
-                        {
-                            let _ = handle_trampoline_proxy_connection(
+                        let trampoline = Win32Session0Trampoline::default();
+                        if let Ok(Some(worker)) = decide_trampoline_fallback(&probe, &trampoline) {
+                            let result = handle_trampoline_proxy_connection(
                                 server,
                                 &expected_client,
                                 &manifest.client_sha256,
                                 &worker,
                                 shutdown.clone(),
-                                unified_power_tx.subscribe(),
+                                &mut outer_power_rx,
                             ).await;
-                            wait_or_terminate_worker_pid(
-                                worker.pid,
-                                WATCHDOG_GRACEFUL_EXIT_TIMEOUT_MS as u32,
-                            );
+                            let cleanup = trampoline.worker.into_inner().unwrap()
+                                .ok_or_else(|| io::Error::other("missing worker handle"))
+                                .and_then(|process| wait_for_worker(process, WATCHDOG_GRACEFUL_EXIT_TIMEOUT_MS as u32));
+                            if shutdown.stopping.load(Ordering::Acquire) {
+                                stop_result = result.and(cleanup);
+                            }
                         }
                     } else {
                         let _ = handle_v3_pipe_connection(
@@ -1092,7 +1166,7 @@ async fn run_v3_service_loop() -> io::Result<()> {
                             &power_epoch,
                             &power_suspended,
                             shutdown.clone(),
-                            unified_power_tx.subscribe(),
+                            &mut outer_power_rx,
                             watchdog.as_mut().map(|w| w as &mut (dyn WatchdogClientV3 + 'static)),
                             driver.clone(),
                             Duration::from_secs(2),
@@ -1104,9 +1178,9 @@ async fn run_v3_service_loop() -> io::Result<()> {
     }
 
     if let Some(wd) = watchdog.take() {
-        let _ = wd.graceful_shutdown("serviceStopOrPreshutdown").await;
+        wd.graceful_shutdown("serviceStopOrPreshutdown").await?;
     }
-    Ok(())
+    stop_result
 }
 
 async fn handle_trampoline_proxy_connection(
@@ -1114,8 +1188,8 @@ async fn handle_trampoline_proxy_connection(
     expected_client_exe: &Path,
     expected_sha256: &str,
     worker: &SpawnedInteractiveWorker,
-    shutdown: Arc<Notify>,
-    power_rx: broadcast::Receiver<PowerEvent>,
+    shutdown: Arc<StopSignal>,
+    power_rx: &mut broadcast::Receiver<PowerEvent>,
 ) -> io::Result<()> {
     let verified = peer::verify_pipe_client(
         client_wire.as_raw_handle(),
@@ -1125,12 +1199,17 @@ async fn handle_trampoline_proxy_connection(
     )
     .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
 
-    let handshake: BrokerHandshakeV3 =
-        tokio::time::timeout(Duration::from_secs(5), protocol::read(&mut client_wire)).await??;
+    let handshake: BrokerHandshakeV3 = tokio::select! {
+        _ = shutdown.notified() => return Ok(()),
+        result = tokio::time::timeout(Duration::from_secs(5), protocol::read(&mut client_wire)) => result??,
+    };
     if handshake.protocol_version != PROTOCOL_VERSION_V3
+        || handshake.mode != BrokerMode::Service
         || handshake.client_pid != verified.pid
         || handshake.client_session_id != verified.session_id
-        || !handshake.client_sha256.eq_ignore_ascii_case(&verified.sha256)
+        || !handshake
+            .client_sha256
+            .eq_ignore_ascii_case(&verified.sha256)
         || handshake.validate().is_err()
     {
         let _ = protocol::write(
@@ -1162,11 +1241,7 @@ async fn handle_trampoline_proxy_connection(
 }
 
 /// Runs a portable/dev session or interactive worker v3 Named Pipe server.
-pub async fn serve_v3_session(
-    id: uuid::Uuid,
-    parent_pid: u32,
-    mode: BrokerMode,
-) -> io::Result<()> {
+pub async fn serve_v3_session(id: uuid::Uuid, parent_pid: u32, mode: BrokerMode) -> io::Result<()> {
     let expected_parent_name = match mode {
         BrokerMode::InteractiveWorker => "mijia-hardware-broker.exe",
         BrokerMode::Session | BrokerMode::Service => "mijia-desktop.exe",
@@ -1183,13 +1258,9 @@ pub async fn serve_v3_session(
 
     let power_epoch = Arc::new(AtomicU64::new(0));
     let power_suspended = Arc::new(AtomicBool::new(false));
-    let power_signals = BrokerPowerSignals::register().ok();
-    let (_fallback_tx, fallback_rx) = broadcast::channel::<PowerEvent>(4);
-    let power_rx = power_signals
-        .as_ref()
-        .map(BrokerPowerSignals::subscribe)
-        .unwrap_or(fallback_rx);
-    let shutdown = Arc::new(Notify::new());
+    let power_signals = BrokerPowerSignals::register()?;
+    let mut power_rx = power_signals.subscribe();
+    let shutdown = Arc::new(StopSignal::default());
     let mut watchdog = WatchdogV3::start().ok();
     let driver: Arc<dyn HardwareDriverV3> = Arc::new(NativeHardwareDriverV3);
 
@@ -1202,15 +1273,17 @@ pub async fn serve_v3_session(
         &power_epoch,
         &power_suspended,
         shutdown,
-        power_rx,
-        watchdog.as_mut().map(|w| w as &mut (dyn WatchdogClientV3 + 'static)),
+        &mut power_rx,
+        watchdog
+            .as_mut()
+            .map(|w| w as &mut (dyn WatchdogClientV3 + 'static)),
         driver,
         Duration::from_secs(2),
     )
     .await;
 
     if let Some(wd) = watchdog.take() {
-        let _ = wd.graceful_shutdown("sessionClosed").await;
+        wd.graceful_shutdown("sessionClosed").await?;
     }
     res
 }
@@ -1225,8 +1298,7 @@ fn apply_power_event(
             power_suspended.store(true, Ordering::Release);
         }
         Some(PowerEvent::Resume) => {
-            power_epoch.fetch_add(1, Ordering::AcqRel);
-            power_suspended.store(false, Ordering::Release);
+            crate::recovery_v3::resume_once(power_suspended, power_epoch);
         }
         None => {}
     }
@@ -1242,8 +1314,8 @@ pub async fn handle_v3_pipe_connection(
     expected_sha256: Option<&str>,
     power_epoch: &Arc<AtomicU64>,
     power_suspended: &Arc<AtomicBool>,
-    shutdown: Arc<Notify>,
-    power_rx: broadcast::Receiver<PowerEvent>,
+    shutdown: Arc<StopSignal>,
+    power_rx: &mut broadcast::Receiver<PowerEvent>,
     watchdog: Option<&mut (dyn WatchdogClientV3 + 'static)>,
     driver: Arc<dyn HardwareDriverV3>,
     monitor_interval: Duration,
@@ -1256,12 +1328,17 @@ pub async fn handle_v3_pipe_connection(
     )
     .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
 
-    let handshake: BrokerHandshakeV3 =
-        tokio::time::timeout(Duration::from_secs(5), protocol::read(&mut wire)).await??;
+    let handshake: BrokerHandshakeV3 = tokio::select! {
+        _ = shutdown.notified() => return Ok(()),
+        result = tokio::time::timeout(Duration::from_secs(5), protocol::read(&mut wire)) => result??,
+    };
     if handshake.protocol_version != PROTOCOL_VERSION_V3
+        || handshake.mode != mode
         || handshake.client_pid != verified.pid
         || handshake.client_session_id != verified.session_id
-        || !handshake.client_sha256.eq_ignore_ascii_case(&verified.sha256)
+        || !handshake
+            .client_sha256
+            .eq_ignore_ascii_case(&verified.sha256)
         || handshake.validate().is_err()
     {
         let _ = protocol::write(
@@ -1302,6 +1379,14 @@ pub async fn handle_v3_pipe_connection(
     .await
 }
 
+#[derive(Clone)]
+struct ArmedFans {
+    device: GpuDevice,
+    indices: std::collections::BTreeSet<u8>,
+    restoring: bool,
+}
+type FanPlans = BTreeMap<HardwareLeaseKey, ArmedFans>;
+
 /// Core post-handshake v3 connection loop (shared by real Named Pipes and offline tests).
 /// Handles `Write`, `Heartbeat`, `ReleaseLease`, `ReleasePlugin`, `Shutdown`,
 /// `shutdown.notified()` (SCM stop/preshutdown), S0ix `PowerEvent`, and 2s thermal monitoring.
@@ -1310,8 +1395,8 @@ pub async fn serve_authenticated_v3_stream<S>(
     mut wire: S,
     power_epoch: &Arc<AtomicU64>,
     power_suspended: &Arc<AtomicBool>,
-    shutdown: Arc<Notify>,
-    mut power_rx: broadcast::Receiver<PowerEvent>,
+    shutdown: Arc<StopSignal>,
+    power_rx: &mut broadcast::Receiver<PowerEvent>,
     mut watchdog: Option<&mut (dyn WatchdogClientV3 + 'static)>,
     driver: Arc<dyn HardwareDriverV3>,
     monitor_interval: Duration,
@@ -1321,7 +1406,7 @@ where
 {
     let mut leases = HardwareLeaseTable::default();
     let mut contention = BusContentionTracker::default();
-    let mut armed_fans: BTreeMap<HardwareLeaseKey, (GpuDevice, u8)> = BTreeMap::new();
+    let mut armed_fans: FanPlans = BTreeMap::new();
     let mut thermal_guard = ThermalAndSensorGuard::default();
     let mut expected_seq = 0u32;
 
@@ -1330,6 +1415,7 @@ where
     monitor.tick().await;
 
     let mut clean_shutdown_requested = false;
+    let result: io::Result<()> = async {
 
     loop {
         let next_cmd = {
@@ -1359,8 +1445,9 @@ where
                                 .await;
                             }
                             Ok(PowerEvent::Resume) => {
-                                power_epoch.fetch_add(1, Ordering::AcqRel);
-                                power_suspended.store(false, Ordering::Release);
+                                if !crate::recovery_v3::resume_once(power_suspended, power_epoch) {
+                                    continue;
+                                }
                                 restore_all_armed(
                                     &mut leases,
                                     &mut armed_fans,
@@ -1372,7 +1459,7 @@ where
                                 .await;
                             }
                             Err(broadcast::error::RecvError::Lagged(_)) => {
-                                power_epoch.fetch_add(1, Ordering::AcqRel);
+                                power_suspended.store(true, Ordering::Release);
                                 restore_all_armed(
                                     &mut leases,
                                     &mut armed_fans,
@@ -1383,16 +1470,13 @@ where
                                 )
                                 .await;
                             }
-                            Err(broadcast::error::RecvError::Closed) => {}
+                            Err(broadcast::error::RecvError::Closed) => break None,
                         }
                     }
                     // Periodic 2s read-only thermal & sensor watchdog poll for active manual fans.
                     _ = monitor.tick(), if !armed_fans.is_empty() => {
-                        let snapshot: Vec<(HardwareLeaseKey, GpuDevice, u8)> = armed_fans
-                            .iter()
-                            .map(|(k, (d, f))| (k.clone(), d.clone(), *f))
-                            .collect();
-                        for (lease_key, device, fan) in snapshot {
+                        for (lease_key, plan) in armed_fans.clone() {
+                            let device = plan.device;
                             let drv = driver.clone();
                             let dev_for_sample = device.clone();
                             let sample = tokio::task::spawn_blocking(move || {
@@ -1400,35 +1484,14 @@ where
                             })
                             .await
                             .unwrap_or_default();
-                            if let Some(reason) =
-                                thermal_guard.evaluate(&lease_key.physical_id, sample)
-                            {
-                                restore_single_lease(
-                                    &lease_key,
-                                    Some((&device, fan)),
-                                    watchdog.as_deref_mut(),
-                                    &driver,
-                                    reason,
-                                )
-                                .await;
-                                armed_fans.remove(&lease_key);
-                                thermal_guard.reset(&lease_key.physical_id);
-                                // Release expired lease from table cleanly.
-                                let matching: Vec<String> = leases
-                                    .release_all_for_plugin(&lease_key.plugin_id)
-                                    .into_iter()
-                                    .filter(|r| r.key != lease_key)
-                                    .map(|r| {
-                                        let _ = leases.acquire(
-                                            r.lease_id.clone(),
-                                            r.key,
-                                            r.power_epoch,
-                                            r.last_heartbeat,
-                                        );
-                                        r.lease_id
-                                    })
-                                    .collect();
-                                let _ = matching;
+                            let reason = if plan.restoring {
+                                Some(RestoreTriggerReason::PluginUnloaded)
+                            } else { thermal_guard.evaluate(&lease_key.physical_id, sample) };
+                            if let Some(reason) = reason {
+                                if restore_single_lease(&lease_key, &mut armed_fans, watchdog.as_deref_mut(), &driver, reason).await {
+                                    thermal_guard.reset(&lease_key.physical_id);
+                                    leases.release_key(&lease_key);
+                                }
                             }
                         }
                     }
@@ -1528,6 +1591,10 @@ where
                     } else {
                         false
                     };
+                    if lease_ok && !wd_ok {
+                        restore_single_lease(&lease, &mut armed_fans, watchdog.as_deref_mut(), &driver, RestoreTriggerReason::LeaseHeartbeatTimeout).await;
+                        leases.release_key(&lease);
+                    }
                     BrokerReplyV3 {
                         sequence,
                         accepted: lease_ok && wd_ok,
@@ -1539,22 +1606,10 @@ where
                 protocol::write(&mut wire, &reply).await?;
             }
             BrokerCommandV3::ReleaseLease { sequence, lease } => {
-                let fan_info = armed_fans.remove(&lease);
-                thermal_guard.reset(&lease.physical_id);
-                let ok = restore_single_lease(
-                    &lease,
-                    fan_info.as_ref().map(|(d, f)| (d, *f)),
-                    watchdog.as_deref_mut(),
-                    &driver,
-                    RestoreTriggerReason::PluginUnloaded,
-                )
-                .await;
-                let others = leases.release_all_for_plugin(&lease.plugin_id);
-                for rec in others {
-                    if rec.key != lease {
-                        let _ =
-                            leases.acquire(rec.lease_id, rec.key, rec.power_epoch, rec.last_heartbeat);
-                    }
+                let ok = restore_single_lease(&lease, &mut armed_fans, watchdog.as_deref_mut(), &driver, RestoreTriggerReason::PluginUnloaded).await;
+                if ok {
+                    thermal_guard.reset(&lease.physical_id);
+                    leases.release_key(&lease);
                 }
                 protocol::write(
                     &mut wire,
@@ -1571,38 +1626,13 @@ where
                 sequence,
                 plugin_id,
             } => {
-                let released = leases.release_all_for_plugin(&plugin_id);
                 let mut all_ok = true;
-                for rec in released {
-                    let fan_info = armed_fans.remove(&rec.key);
-                    thermal_guard.reset(&rec.key.physical_id);
-                    all_ok &= restore_single_lease(
-                        &rec.key,
-                        fan_info.as_ref().map(|(d, f)| (d, *f)),
-                        watchdog.as_deref_mut(),
-                        &driver,
-                        RestoreTriggerReason::PluginUnloaded,
-                    )
-                    .await;
-                }
-                // Also catch any armed fans belonging to plugin_id even if lease table cleared.
-                let leftover: Vec<HardwareLeaseKey> = armed_fans
-                    .keys()
-                    .filter(|k| k.plugin_id == plugin_id)
-                    .cloned()
-                    .collect();
-                for key in leftover {
-                    let fan_info = armed_fans.remove(&key);
+                let keys: Vec<_> = armed_fans.keys().filter(|k| k.plugin_id == plugin_id).cloned().collect();
+                for key in keys {
+                    all_ok &= restore_single_lease(&key, &mut armed_fans, watchdog.as_deref_mut(), &driver, RestoreTriggerReason::PluginUnloaded).await;
                     thermal_guard.reset(&key.physical_id);
-                    all_ok &= restore_single_lease(
-                        &key,
-                        fan_info.as_ref().map(|(d, f)| (d, *f)),
-                        watchdog.as_deref_mut(),
-                        &driver,
-                        RestoreTriggerReason::PluginUnloaded,
-                    )
-                    .await;
                 }
+                leases.release_all_for_plugin(&plugin_id);
                 protocol::write(
                     &mut wire,
                     &BrokerReplyV3 {
@@ -1628,9 +1658,9 @@ where
                     &mut wire,
                     &BrokerReplyV3 {
                         sequence,
-                        accepted: true,
+                        accepted: armed_fans.is_empty(),
                         value: None,
-                        error_code: None,
+                        error_code: (!armed_fans.is_empty()).then_some(BrokerErrorCodeV3::DriverUnavailable),
                     },
                 )
                 .await;
@@ -1640,6 +1670,8 @@ where
         }
     }
 
+    Ok(())
+    }.await;
     let reason = if clean_shutdown_requested {
         RestoreTriggerReason::GracefulShutdown
     } else {
@@ -1654,69 +1686,67 @@ where
         reason,
     )
     .await;
+    result?;
+    if !armed_fans.is_empty() {
+        return Err(io::Error::other("pending hardware restore"));
+    }
     Ok(())
 }
 
 async fn restore_single_lease(
     lease: &HardwareLeaseKey,
-    fan_info: Option<(&GpuDevice, u8)>,
+    plans: &mut FanPlans,
     watchdog: Option<&mut (dyn WatchdogClientV3 + 'static)>,
     driver: &Arc<dyn HardwareDriverV3>,
     reason: RestoreTriggerReason,
 ) -> bool {
-    if let Some(wd) = watchdog {
-        return wd
-            .send_watchdog_command(WatchdogCommandV3::RestoreNow {
-                lease: lease.clone(),
-                reason,
-            })
-            .await
-            .unwrap_or(false);
-    }
-    if let Some((device, fan)) = fan_info {
+    let Some(plan) = plans.get_mut(lease) else {
+        return true;
+    };
+    plan.restoring = true;
+    let ok = if let Some(wd) = watchdog {
+        wd.send_watchdog_command(WatchdogCommandV3::RestoreNow {
+            lease: lease.clone(),
+            reason,
+        })
+        .await
+        .unwrap_or(false)
+    } else {
         let drv = driver.clone();
-        let dev = device.clone();
-        return tokio::task::spawn_blocking(move || drv.restore_gpu_fan(&dev, fan))
-            .await
-            .unwrap_or(false);
+        let plan = plan.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut ok = true;
+            for fan in plan.indices {
+                ok &= drv.restore_gpu_fan(&plan.device, fan);
+            }
+            ok
+        })
+        .await
+        .unwrap_or(false)
+    };
+    if ok {
+        plans.remove(lease);
     }
-    true
+    ok
 }
 
 async fn restore_all_armed(
     leases: &mut HardwareLeaseTable,
-    armed_fans: &mut BTreeMap<HardwareLeaseKey, (GpuDevice, u8)>,
+    armed_fans: &mut FanPlans,
     thermal_guard: &mut ThermalAndSensorGuard,
     mut watchdog: Option<&mut (dyn WatchdogClientV3 + 'static)>,
     driver: &Arc<dyn HardwareDriverV3>,
     reason: RestoreTriggerReason,
 ) {
-    let released_leases = leases.release_all();
-    for rec in released_leases {
-        let fan_info = armed_fans.remove(&rec.key);
-        thermal_guard.reset(&rec.key.physical_id);
-        let _ = restore_single_lease(
-            &rec.key,
-            fan_info.as_ref().map(|(d, f)| (d, *f)),
-            watchdog.as_deref_mut(),
-            driver,
-            reason,
-        )
-        .await;
-    }
-    let remaining: Vec<(HardwareLeaseKey, (GpuDevice, u8))> =
-        std::mem::take(armed_fans).into_iter().collect();
-    for (key, (dev, fan)) in remaining {
-        thermal_guard.reset(&key.physical_id);
-        let _ = restore_single_lease(&key, Some((&dev, fan)), watchdog.as_deref_mut(), driver, reason)
-            .await;
+    leases.release_all();
+    for key in armed_fans.keys().cloned().collect::<Vec<_>>() {
+        if restore_single_lease(&key, armed_fans, watchdog.as_deref_mut(), driver, reason).await {
+            thermal_guard.reset(&key.physical_id);
+        }
     }
 }
 
-/// Enforces strict binding between a `HardwareLeaseKey` (`bus` + `physical_id`) and the
-/// concrete `HardwareTargetV3` being written so a lease on device A can never authorize writes
-/// to device B or across hardware buses.
-pub fn lease_matches_target(lease: &HardwareLeaseKey, target: &HardwareTargetV3) -> bool {
+fn lease_matches_target(lease: &HardwareLeaseKey, target: &HardwareTargetV3) -> bool {
     let pid = lease.physical_id.trim();
     match target {
         HardwareTargetV3::GpuPower { device, .. }
@@ -1777,16 +1807,13 @@ async fn handle_v3_write(
     suspended: bool,
     leases: &mut HardwareLeaseTable,
     contention: &mut BusContentionTracker,
-    armed_fans: &mut BTreeMap<HardwareLeaseKey, (GpuDevice, u8)>,
+    armed_fans: &mut FanPlans,
     thermal_guard: &mut ThermalAndSensorGuard,
     mut watchdog: Option<&mut (dyn WatchdogClientV3 + 'static)>,
     driver: &Arc<dyn HardwareDriverV3>,
 ) -> BrokerReplyV3 {
     let seq = req.sequence;
-    if !req.target.valid()
-        || !req.lease.valid()
-        || !lease_matches_target(&req.lease, &req.target)
-    {
+    if !req.target.valid() || !req.lease.valid() || !lease_matches_target(&req.lease, &req.target) {
         return BrokerReplyV3 {
             sequence: seq,
             accepted: false,
@@ -1855,16 +1882,38 @@ async fn handle_v3_write(
             control,
         } => match (control, numeric) {
             (GpuFanControl::FanMode, Some(0)) => {
-                armed_fans.remove(&req.lease);
-                thermal_guard.reset(&req.lease.physical_id);
-                let ok = restore_single_lease(
-                    &req.lease,
-                    Some((&device, fan)),
-                    watchdog,
-                    driver,
-                    RestoreTriggerReason::PluginUnloaded,
-                )
-                .await;
+                let ok = if armed_fans
+                    .get(&req.lease)
+                    .is_some_and(|p| p.indices.contains(&fan))
+                {
+                    let restored = if let Some(wd) = watchdog.as_deref_mut() {
+                        wd.send_watchdog_command(WatchdogCommandV3::RestoreFan {
+                            lease: req.lease.clone(),
+                            fan,
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if let Some(plan) = armed_fans.get_mut(&req.lease) {
+                        if restored {
+                            plan.indices.remove(&fan);
+                            if plan.indices.is_empty() {
+                                armed_fans.remove(&req.lease);
+                                thermal_guard.reset(&req.lease.physical_id);
+                            }
+                        } else {
+                            plan.restoring = true;
+                        }
+                    }
+                    restored
+                } else {
+                    let drv = driver.clone();
+                    tokio::task::spawn_blocking(move || drv.restore_gpu_fan(&device, fan))
+                        .await
+                        .unwrap_or(false)
+                };
                 if ok {
                     Ok(Some(serde_json::json!({ "mode": "auto" })))
                 } else {
@@ -1886,39 +1935,55 @@ async fn handle_v3_write(
                 // HARD SAFETY GATE: Watchdog MUST be present and armed FIRST (even for direct
                 // FanTargetPercent) BEFORE touching the GPU driver or acquiring any Win32 bus mutex!
                 // Fail-closed: if `watchdog` is unavailable (`None`), NEVER allow manual fan override.
-                let mut newly_armed = false;
-                if !armed_fans.contains_key(&req.lease) {
-                    let Some(wd) = watchdog.as_deref_mut() else {
-                        return BrokerReplyV3 {
-                            sequence: seq,
-                            accepted: false,
-                            value: None,
-                            error_code: Some(BrokerErrorCodeV3::DriverUnavailable),
-                        };
-                    };
-                    let plan = HardwareRestorePlan {
-                        lease: req.lease.clone(),
-                        power_epoch: cur_epoch,
-                        actions: vec![HardwareRestoreAction::RestoreGpuFanAuto {
+                let rejected = |code| BrokerReplyV3 {
+                    sequence: seq,
+                    accepted: false,
+                    value: None,
+                    error_code: Some(code),
+                };
+                let Some(wd) = watchdog.as_deref_mut() else {
+                    return rejected(BrokerErrorCodeV3::DriverUnavailable);
+                };
+                let previous = armed_fans.get(&req.lease);
+                let mut tracking = previous.cloned().unwrap_or_else(|| ArmedFans {
+                    device: device.clone(),
+                    indices: Default::default(),
+                    restoring: false,
+                });
+                if tracking.restoring || tracking.device != device {
+                    return rejected(BrokerErrorCodeV3::LeaseConflict);
+                }
+                tracking.indices.insert(fan);
+                let plan = HardwareRestorePlan {
+                    lease: req.lease.clone(),
+                    power_epoch: cur_epoch,
+                    actions: tracking
+                        .indices
+                        .iter()
+                        .map(|&fan| HardwareRestoreAction::RestoreGpuFanAuto {
                             device: device.clone(),
                             fan,
-                        }],
-                    };
-                    let arm_ok = wd
-                        .send_watchdog_command(WatchdogCommandV3::Arm { plan })
-                        .await
-                        .unwrap_or(false);
-                    if !arm_ok {
-                        return BrokerReplyV3 {
-                            sequence: seq,
-                            accepted: false,
-                            value: None,
-                            error_code: Some(BrokerErrorCodeV3::DriverUnavailable),
-                        };
-                    }
-                    armed_fans.insert(req.lease.clone(), (device.clone(), fan));
-                    newly_armed = true;
+                        })
+                        .collect(),
+                };
+                let cmd = if previous.is_some() {
+                    WatchdogCommandV3::UpdatePlan { plan }
+                } else {
+                    WatchdogCommandV3::Arm { plan }
+                };
+                if !wd.send_watchdog_command(cmd).await.unwrap_or(false) {
+                    restore_single_lease(
+                        &req.lease,
+                        armed_fans,
+                        watchdog.as_deref_mut(),
+                        driver,
+                        RestoreTriggerReason::LeaseHeartbeatTimeout,
+                    )
+                    .await;
+                    leases.release_key(&req.lease);
+                    return rejected(BrokerErrorCodeV3::LeaseConflict);
                 }
+                armed_fans.insert(req.lease.clone(), tracking);
 
                 // Bus mutex acquisition happens strictly inside spawn_blocking (zero cross-await!).
                 let drv = driver.clone();
@@ -1929,13 +1994,11 @@ async fn handle_v3_write(
                 .await
                 .unwrap_or(Err(BrokerErrorCodeV3::DriverUnavailable));
 
-                if write_res.is_err() && newly_armed {
-                    armed_fans.remove(&req.lease);
-                    thermal_guard.reset(&req.lease.physical_id);
-                    let _ = restore_single_lease(
+                if write_res.is_err() {
+                    restore_single_lease(
                         &req.lease,
-                        Some((&device, fan)),
-                        watchdog,
+                        armed_fans,
+                        watchdog.as_deref_mut(),
                         driver,
                         RestoreTriggerReason::PluginUnloaded,
                     )
@@ -2113,11 +2176,24 @@ mod tests {
 
     #[derive(Default)]
     struct MockWatchdogRestore {
+        fan_indices: Mutex<Vec<Vec<u8>>>,
         restored: Mutex<Vec<(HardwareLeaseKey, RestoreTriggerReason)>>,
     }
 
     impl RestoreExecutor for MockWatchdogRestore {
         fn execute_plan(&self, plan: &HardwareRestorePlan, reason: RestoreTriggerReason) -> bool {
+            self.fan_indices.lock().unwrap().push(
+                plan.actions
+                    .iter()
+                    .filter_map(|action| {
+                        if let HardwareRestoreAction::RestoreGpuFanAuto { fan, .. } = action {
+                            Some(*fan)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
+            );
             self.restored
                 .lock()
                 .unwrap()
@@ -2145,6 +2221,24 @@ mod tests {
             bus: HardwareBusKind::Gpu,
             physical_id: "pci:0000:01:00.0:GPU-MOCK-0001".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn stop_is_sticky_and_duplicate_resume_does_not_change_generation() {
+        let signal = StopSignal::default();
+        signal.stop();
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_millis(50), signal.notified())
+                .await
+                .unwrap();
+        }
+        let epoch = Arc::new(AtomicU64::new(0));
+        let suspended = Arc::new(AtomicBool::new(false));
+        for event in [PowerEvent::Suspend, PowerEvent::Resume, PowerEvent::Resume] {
+            apply_power_event(Some(event), &epoch, &suspended);
+        }
+        assert_eq!(epoch.load(Ordering::Acquire), 1);
+        assert!(!suspended.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2223,8 +2317,8 @@ mod tests {
         });
         let power_epoch = Arc::new(AtomicU64::new(0));
         let power_suspended = Arc::new(AtomicBool::new(false));
-        let shutdown = Arc::new(Notify::new());
-        let (_srv_ptx, srv_prx) = broadcast::channel(8);
+        let shutdown = Arc::new(StopSignal::default());
+        let (_srv_ptx, mut srv_prx) = broadcast::channel(8);
 
         let srv_driver = driver.clone();
         let srv_epoch = power_epoch.clone();
@@ -2241,7 +2335,7 @@ mod tests {
                 &srv_epoch,
                 &srv_susp,
                 srv_shutdown,
-                srv_prx,
+                &mut srv_prx,
                 Some(&mut wd_client),
                 srv_driver,
                 Duration::from_millis(40),
@@ -2290,8 +2384,41 @@ mod tests {
         .await
         .unwrap();
         let rep2: BrokerReplyV3 = protocol::read(&mut client_tx_rx).await.unwrap();
-        assert!(rep2.accepted, "Heartbeat must be accepted by armed Watchdog");
+        assert!(
+            rep2.accepted,
+            "Heartbeat must be accepted by armed Watchdog"
+        );
 
+        for (sequence, fan, auto) in [(3, 1, false), (4, 2, false), (5, 1, true)] {
+            protocol::write(
+                &mut client_tx_rx,
+                &BrokerCommandV3::Write {
+                    request: BrokerRequestV3 {
+                        sequence,
+                        lease: lease.clone(),
+                        power_epoch: 0,
+                        target: HardwareTargetV3::GpuFan {
+                            device: sample_gpu(),
+                            fan,
+                            control: if auto {
+                                GpuFanControl::FanMode
+                            } else {
+                                GpuFanControl::FanTargetPercent
+                            },
+                        },
+                        value: Value::from(if auto { 0 } else { 65 }),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            assert!(
+                protocol::read::<BrokerReplyV3>(&mut client_tx_rx)
+                    .await
+                    .unwrap()
+                    .accepted
+            );
+        }
         // 3. Spike GPU core temperature to 95°C -> 40ms thermal guard triggers EmergencyThermal RestoreNow!
         driver.temp_c.store(95, Ordering::Release);
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -2304,12 +2431,16 @@ mod tests {
                 .any(|(k, r)| *k == lease && *r == RestoreTriggerReason::EmergencyThermal),
             "ThermalAndSensorGuard must trigger Watchdog RestoreNow at 95C"
         );
+        assert_eq!(
+            *restore_log.fan_indices.lock().unwrap(),
+            vec![vec![1], vec![0, 2]]
+        );
 
         // 4. Clean Shutdown finishes both server and Watchdog cleanly.
         protocol::write(
             &mut client_tx_rx,
             &BrokerCommandV3::Shutdown {
-                sequence: 3,
+                sequence: 6,
                 reason: "done".into(),
             },
         )
@@ -2358,8 +2489,8 @@ mod tests {
         });
         let power_epoch = Arc::new(AtomicU64::new(0));
         let power_suspended = Arc::new(AtomicBool::new(false));
-        let shutdown = Arc::new(Notify::new());
-        let (srv_ptx, srv_prx) = broadcast::channel(8);
+        let shutdown = Arc::new(StopSignal::default());
+        let (srv_ptx, mut srv_prx) = broadcast::channel(8);
 
         let srv_epoch = power_epoch.clone();
         let srv_susp = power_suspended.clone();
@@ -2375,7 +2506,7 @@ mod tests {
                 &srv_epoch,
                 &srv_susp,
                 srv_shutdown,
-                srv_prx,
+                &mut srv_prx,
                 Some(&mut wd_client),
                 driver,
                 Duration::from_secs(2),
@@ -2409,7 +2540,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(protocol::read::<BrokerReplyV3>(&mut client_wire).await.unwrap().accepted);
+        assert!(
+            protocol::read::<BrokerReplyV3>(&mut client_wire)
+                .await
+                .unwrap()
+                .accepted
+        );
 
         // 1. Trigger S0ix Suspend while client is idle -> immediately restores & rejects writes!
         srv_ptx.send(PowerEvent::Suspend).unwrap();
@@ -2445,7 +2581,7 @@ mod tests {
         assert_eq!(rep2.error_code, Some(BrokerErrorCodeV3::PowerSuspended));
 
         // 3. Trigger SERVICE_CONTROL_STOP while client_wire is still open -> must exit immediately!
-        shutdown.notify_waiters();
+        shutdown.stop();
         tokio::time::timeout(Duration::from_millis(500), srv_task)
             .await
             .expect("connection loop must exit immediately on shutdown without hanging on read")
@@ -2455,11 +2591,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lost_power_observer_requires_a_matching_positive_worker_ack() {
+        for (sequence, accepted) in [(1, false), (2, true), (1, true)] {
+            let (_client, proxy) = tokio::io::duplex(1024);
+            let (worker, mut peer) = tokio::io::duplex(1024);
+            let (events, mut power) = broadcast::channel(1);
+            drop(events);
+            let stop = Arc::new(StopSignal::default());
+            let task = tokio::spawn(async move {
+                proxy_v3_stream(proxy, worker, stop, &mut power).await
+            });
+            let command: BrokerCommandV3 = protocol::read(&mut peer).await.unwrap();
+            assert!(matches!(command, BrokerCommandV3::Shutdown { sequence: 1, .. }));
+            protocol::write(
+                &mut peer,
+                &BrokerReplyV3 {
+                    sequence,
+                    accepted,
+                    value: None,
+                    error_code: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(task.await.unwrap().is_ok(), accepted && sequence == 1);
+        }
+    }
+
+    #[tokio::test]
     async fn trampoline_proxy_forwards_commands_and_shuts_down_worker_on_service_stop() {
         let (mut client_wire, proxy_client_side) = tokio::io::duplex(8192);
         let (proxy_worker_side, worker_wire) = tokio::io::duplex(8192);
-        let proxy_shutdown = Arc::new(Notify::new());
-        let (_ptx, prx) = broadcast::channel(4);
+        let proxy_shutdown = Arc::new(StopSignal::default());
+        let (_ptx, mut prx) = broadcast::channel(4);
 
         let driver = Arc::new(MockDriver {
             writes: Mutex::new(Vec::new()),
@@ -2468,8 +2632,8 @@ mod tests {
         });
         let worker_epoch = Arc::new(AtomicU64::new(0));
         let worker_susp = Arc::new(AtomicBool::new(false));
-        let worker_shutdown = Arc::new(Notify::new());
-        let (_wptx, wprx) = broadcast::channel(4);
+        let worker_shutdown = Arc::new(StopSignal::default());
+        let (_wptx, mut wprx) = broadcast::channel(4);
 
         let drv_clone = driver.clone();
         let worker_task = tokio::spawn(async move {
@@ -2478,7 +2642,7 @@ mod tests {
                 &worker_epoch,
                 &worker_susp,
                 worker_shutdown,
-                wprx,
+                &mut wprx,
                 None,
                 drv_clone,
                 Duration::from_secs(2),
@@ -2489,7 +2653,7 @@ mod tests {
 
         let ps = proxy_shutdown.clone();
         let proxy_task = tokio::spawn(async move {
-            proxy_v3_stream(proxy_client_side, proxy_worker_side, ps, prx)
+            proxy_v3_stream(proxy_client_side, proxy_worker_side, ps, &mut prx)
                 .await
                 .unwrap();
         });
@@ -2517,7 +2681,7 @@ mod tests {
         assert_eq!(driver.writes.lock().unwrap().as_slice(), ["power:280"]);
 
         // Service stop cleanly shuts down both proxy AND interactive worker!
-        proxy_shutdown.notify_waiters();
+        proxy_shutdown.stop();
         tokio::time::timeout(Duration::from_millis(500), proxy_task)
             .await
             .expect("proxy exits cleanly on shutdown")
@@ -2529,8 +2693,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn self_trampoline_handshake_uses_own_identity_and_passes_interactive_worker_verification()
-    {
+    async fn self_trampoline_handshake_uses_own_identity_and_passes_interactive_worker_verification(
+    ) {
         let exe = std::env::current_exe().unwrap();
         let hs = build_self_trampoline_handshake("mijia.pc-hardware-control")
             .expect("self trampoline handshake must build");
@@ -2560,8 +2724,8 @@ mod tests {
         server.connect().await.unwrap();
         let power_epoch = Arc::new(AtomicU64::new(0));
         let power_suspended = Arc::new(AtomicBool::new(false));
-        let shutdown = Arc::new(Notify::new());
-        let (_ptx, prx) = broadcast::channel(4);
+        let shutdown = Arc::new(StopSignal::default());
+        let (_ptx, mut prx) = broadcast::channel(4);
         let driver: Arc<dyn HardwareDriverV3> = Arc::new(MockDriver::default());
         let srv_task = tokio::spawn({
             let shutdown = shutdown.clone();
@@ -2575,7 +2739,7 @@ mod tests {
                     &power_epoch,
                     &power_suspended,
                     shutdown,
-                    prx,
+                    &mut prx,
                     None,
                     driver,
                     Duration::from_secs(2),
@@ -2584,8 +2748,11 @@ mod tests {
             }
         });
         let reply = client_task.await.unwrap();
-        assert!(reply.accepted, "InteractiveWorker must accept self-signed service handshake");
-        shutdown.notify_waiters();
+        assert!(
+            reply.accepted,
+            "InteractiveWorker must accept self-signed service handshake"
+        );
+        shutdown.stop();
         let _ = tokio::time::timeout(Duration::from_millis(500), srv_task).await;
     }
 
@@ -2595,8 +2762,8 @@ mod tests {
         let driver = Arc::new(MockDriver::default());
         let power_epoch = Arc::new(AtomicU64::new(0));
         let power_suspended = Arc::new(AtomicBool::new(false));
-        let shutdown = Arc::new(Notify::new());
-        let (_ptx, prx) = broadcast::channel(4);
+        let shutdown = Arc::new(StopSignal::default());
+        let (_ptx, mut prx) = broadcast::channel(4);
 
         let srv_driver = driver.clone();
         let srv_task = tokio::spawn({
@@ -2609,7 +2776,7 @@ mod tests {
                     &power_epoch,
                     &power_suspended,
                     shutdown,
-                    prx,
+                    &mut prx,
                     None, // Watchdog missing!
                     srv_driver,
                     Duration::from_secs(2),
@@ -2659,8 +2826,8 @@ mod tests {
         let driver = Arc::new(MockDriver::default());
         let power_epoch = Arc::new(AtomicU64::new(0));
         let power_suspended = Arc::new(AtomicBool::new(false));
-        let shutdown = Arc::new(Notify::new());
-        let (_ptx, prx) = broadcast::channel(4);
+        let shutdown = Arc::new(StopSignal::default());
+        let (_ptx, mut prx) = broadcast::channel(4);
 
         let srv_driver = driver.clone();
         let srv_task = tokio::spawn({
@@ -2673,7 +2840,7 @@ mod tests {
                     &power_epoch,
                     &power_suspended,
                     shutdown,
-                    prx,
+                    &mut prx,
                     None,
                     srv_driver,
                     Duration::from_secs(2),

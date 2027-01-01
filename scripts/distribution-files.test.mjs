@@ -169,6 +169,17 @@ test('common installer hooks only clean up notifications and x64 opts in to tele
  assert.match(hwMacros,/--stop-service/);
  assert.match(hwMacros,/--remove-service/);
  assert.match(hwMacros,/--install-service/);
+ const macro=name=>hwMacros.split('!macro '+name+'\n')[1].split('!macroend')[0];
+ const detect=macro('DetectHardwareControlService');
+ assert.match(detect,/ReadRegStr .*"ImagePath"[\s\S]*\$0 == '"\$\{HW_CONTROL_BROKER_EXE\}" --service'/);
+ const before=macro('StopHardwareControlService');
+ assert.match(before,/!insertmacro DetectHardwareControlService[\s\S]*\$HardwareControlOptIn == "1"[\s\S]*--stop-service[\s\S]*\$\{GetOptions\} \$CMDLINE "\/INSTALL_HARDWARE_CONTROL="/);
+ assert.match(macro('RemoveHardwareControlService'),/!insertmacro DetectHardwareControlService[\s\S]*\$HardwareControlOptIn == "1"[\s\S]*--remove-service/);
+ const steps=hwMacros.split('nsExec::ExecToStack').slice(1);
+ assert.equal(steps.length,3);
+ for(const step of steps){
+  assert.match(step.split('!macroend')[0],/Pop \$0\s+Pop \$1\s+\$\{If\} \$0 != "0"\s+SetErrorLevel 2\s+Abort/);
+ }
 });
 
 test('decoder manifest verification validates Windows PE, Linux ELF, and macOS Mach-O binaries',()=>{

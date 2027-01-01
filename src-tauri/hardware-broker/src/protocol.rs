@@ -408,6 +408,10 @@ pub mod v3 {
             #[serde(rename = "powerEpoch")]
             power_epoch: u64,
         },
+        RestoreFan {
+            lease: HardwareLeaseKey,
+            fan: u8,
+        },
         RestoreNow {
             lease: HardwareLeaseKey,
             reason: RestoreTriggerReason,

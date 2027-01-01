@@ -41,9 +41,7 @@ use windows_sys::Win32::{
             PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
             DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
         },
-        Threading::{
-            WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, INFINITE,
-        },
+        Threading::{WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, INFINITE},
     },
     UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
@@ -183,11 +181,12 @@ pub struct NativeRestoreExecutor;
 
 impl RestoreExecutor for NativeRestoreExecutor {
     fn execute_plan(&self, plan: &HardwareRestorePlan, _reason: RestoreTriggerReason) -> bool {
-        let _bus_guard = bus_win32::acquire_ordered_global(
+        let Ok(_bus_guard) = bus_win32::acquire_ordered_global(
             required_mutexes_for_bus(plan.lease.bus),
             BUS_MUTEX_TIMEOUT_MS,
-        )
-        .ok();
+        ) else {
+            return false;
+        };
         let mut all_ok = true;
         for action in &plan.actions {
             match action {
@@ -230,9 +229,8 @@ impl ThermalAndSensorGuard {
         sensor_channel: &str,
         sample: ThermalTelemetrySample,
     ) -> Option<RestoreTriggerReason> {
-        let any_present = sample.gpu_core_c.is_some()
-            || sample.gpu_hotspot_c.is_some()
-            || sample.cpu_c.is_some();
+        let any_present =
+            sample.gpu_core_c.is_some() || sample.gpu_hotspot_c.is_some() || sample.cpu_c.is_some();
         if !any_present {
             let count = self
                 .consecutive_misses
@@ -266,7 +264,7 @@ impl ThermalAndSensorGuard {
 /// explicit `WatchdogCommandV3::DisarmAndExit` with 2,000ms bounded join + forced kill fallback.
 pub struct WatchdogV3 {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: ChildStdout,
 }
 
@@ -301,18 +299,22 @@ impl WatchdogV3 {
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         Ok(Self {
             child,
-            input,
+            input: Some(input),
             output,
         })
     }
 
     pub async fn send_command(&mut self, command: WatchdogCommandV3) -> io::Result<bool> {
-        tokio::time::timeout(Duration::from_secs(4), async {
-            protocol::write(&mut self.input, &command).await?;
-            self.input.flush().await?;
+        // An interrupted frame cannot be reused for a later acknowledgement.
+        let mut input = self.input.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let result = tokio::time::timeout(Duration::from_secs(4), async {
+            protocol::write(&mut input, &command).await?;
+            input.flush().await?;
             protocol::read::<bool>(&mut self.output).await
         })
-        .await?
+        .await??;
+        self.input = Some(input);
+        Ok(result)
     }
 
     /// Graceful shutdown handshake (Section 4.2 item 4):
@@ -322,7 +324,7 @@ impl WatchdogV3 {
         let cmd = WatchdogCommandV3::DisarmAndExit {
             reason: reason.into(),
         };
-        let _ = self.send_command(cmd).await;
+        let confirmed = self.send_command(cmd).await.unwrap_or(false);
         drop(self.input);
         match tokio::time::timeout(
             Duration::from_millis(WATCHDOG_GRACEFUL_EXIT_TIMEOUT_MS),
@@ -330,11 +332,12 @@ impl WatchdogV3 {
         )
         .await
         {
-            Ok(Ok(_status)) => Ok(()),
+            Ok(Ok(status)) if confirmed && status.success() => Ok(()),
+            Ok(Ok(_)) => Err(io::Error::other("restoration not confirmed")),
             _ => {
                 let _ = self.child.kill().await;
                 let _ = self.child.wait().await;
-                Ok(())
+                Err(io::ErrorKind::TimedOut.into())
             }
         }
     }
@@ -363,6 +366,57 @@ pub fn spawn_process_exit_waiter(process_handle: OwnedHandle) -> oneshot::Receiv
 struct ArmedPlanEntry {
     plan: HardwareRestorePlan,
     last_heartbeat: Instant,
+    restoring: Option<RestoreTriggerReason>,
+}
+
+// Retain failed restores, and never allow a heartbeat or new write to replace one.
+fn restore_entry(
+    executor: &dyn RestoreExecutor,
+    armed: &mut BTreeMap<HardwareLeaseKey, ArmedPlanEntry>,
+    key: &HardwareLeaseKey,
+    reason: RestoreTriggerReason,
+) -> bool {
+    let Some(entry) = armed.get_mut(key) else {
+        return false;
+    };
+    let reason = *entry.restoring.get_or_insert(reason);
+    if !executor.execute_plan(&entry.plan, reason) {
+        return false;
+    }
+    armed.remove(key);
+    true
+}
+
+fn restore_all(
+    executor: &dyn RestoreExecutor,
+    armed: &mut BTreeMap<HardwareLeaseKey, ArmedPlanEntry>,
+    reason: RestoreTriggerReason,
+    restored: &mut std::collections::VecDeque<HardwareLeaseKey>,
+) {
+    for key in armed.keys().cloned().collect::<Vec<_>>() {
+        if restore_entry(executor, armed, &key, reason) {
+            remember_restore(restored, key);
+        }
+    }
+}
+
+fn remember_restore(
+    restored: &mut std::collections::VecDeque<HardwareLeaseKey>,
+    key: HardwareLeaseKey,
+) {
+    restored.push_back(key);
+    if restored.len() > 32 {
+        restored.pop_front();
+    }
+}
+
+pub(crate) fn resume_once(suspended: &AtomicBool, epoch: &AtomicU64) -> bool {
+    if suspended.swap(false, Ordering::AcqRel) {
+        epoch.fetch_add(1, Ordering::AcqRel);
+        true
+    } else {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,131 +447,141 @@ pub async fn run_watchdog_v3_loop(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
 
-    let restore_all = |armed: &mut BTreeMap<HardwareLeaseKey, ArmedPlanEntry>,
-                       reason: RestoreTriggerReason| {
-        let entries = std::mem::take(armed);
-        for (_, entry) in entries {
-            let _ = executor.execute_plan(&entry.plan, reason);
-        }
-    };
-
-    loop {
-        tokio::select! {
-            biased;
-            // Trigger #3: Broker process handle signaled (millisecond crash/kill recovery!)
-            _ = &mut broker_exited => {
-                restore_all(&mut armed, RestoreTriggerReason::BrokerProcessExited);
-                break;
-            }
-            // Trigger #6a: Power S0ix suspend / resume
-            ev = power_rx.recv() => {
-                match ev {
-                    Ok(PowerEvent::Suspend) => {
-                        power_suspended.store(true, Ordering::Release);
-                        restore_all(&mut armed, RestoreTriggerReason::PowerSuspendOrShutdown);
-                    }
-                    Ok(PowerEvent::Resume) => {
-                        power_epoch.fetch_add(1, Ordering::AcqRel);
-                        power_suspended.store(false, Ordering::Release);
-                        restore_all(&mut armed, RestoreTriggerReason::PowerSuspendOrShutdown);
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        power_epoch.fetch_add(1, Ordering::AcqRel);
-                        restore_all(&mut armed, RestoreTriggerReason::PowerSuspendOrShutdown);
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {}
-                }
-            }
-            // Trigger #6b: PCI / display adapter topology change
-            _ = &mut topology_rx => {
-                restore_all(&mut armed, RestoreTriggerReason::TopologyChanged);
-                break;
-            }
-            // Trigger #2: Single-plugin 5s lease heartbeat expiration
-            _ = ticker.tick() => {
-                let now = Instant::now();
-                let expired_keys: Vec<HardwareLeaseKey> = armed
-                    .iter()
-                    .filter(|(_, entry)| now.saturating_duration_since(entry.last_heartbeat) > heartbeat_timeout)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in expired_keys {
-                    if let Some(entry) = armed.remove(&key) {
-                        let _ = executor.execute_plan(&entry.plan, RestoreTriggerReason::LeaseHeartbeatTimeout);
-                    }
-                }
-            }
-            // Control commands from Broker
-            cmd = protocol::read::<WatchdogCommandV3>(&mut input) => {
-                let cmd = match cmd {
-                    Ok(c) => c,
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                        restore_all(&mut armed, RestoreTriggerReason::BrokerProcessExited);
-                        break;
-                    }
-                    Err(_) => {
-                        restore_all(&mut armed, RestoreTriggerReason::BrokerProcessExited);
-                        break;
-                    }
-                };
-                match cmd {
-                    WatchdogCommandV3::Arm { plan } | WatchdogCommandV3::UpdatePlan { plan } => {
-                        let suspended = power_suspended.load(Ordering::Acquire);
-                        let cur_epoch = power_epoch.load(Ordering::Acquire);
-                        let accepted = !suspended
-                            && plan.lease.valid()
-                            && plan.power_epoch == cur_epoch
-                            && armed.len() < 32;
-                        if accepted {
-                            armed.insert(
-                                plan.lease.clone(),
-                                ArmedPlanEntry {
-                                    plan,
-                                    last_heartbeat: Instant::now(),
-                                },
-                            );
-                        }
-                        protocol::write(&mut output, &accepted).await?;
-                        output.flush().await?;
-                    }
-                    WatchdogCommandV3::Heartbeat { lease, power_epoch: req_epoch } => {
-                        let suspended = power_suspended.load(Ordering::Acquire);
-                        let cur_epoch = power_epoch.load(Ordering::Acquire);
-                        let accepted = if !suspended && req_epoch == cur_epoch {
-                            if let Some(entry) = armed.get_mut(&lease) {
-                                entry.last_heartbeat = Instant::now();
-                                true
-                            } else {
-                                false
+    // Remember successful timeout and power restores only for a subsequent release acknowledgement.
+    let mut restored = std::collections::VecDeque::new();
+    let mut stop_reason = RestoreTriggerReason::BrokerProcessExited;
+    let io_result: io::Result<()> = async {
+        'serve: loop {
+            // Pin a whole length-prefixed read across timer and power wakes.
+            let read = protocol::read::<WatchdogCommandV3>(&mut input);
+            tokio::pin!(read);
+            let command = loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut broker_exited => break 'serve,
+                    ev = power_rx.recv() => {
+                        match ev {
+                            Ok(PowerEvent::Suspend) => power_suspended.store(true, Ordering::Release),
+                            Ok(PowerEvent::Resume) => {
+                                if !resume_once(&power_suspended, &power_epoch) { continue; }
                             }
-                        } else {
-                            false
-                        };
-                        protocol::write(&mut output, &accepted).await?;
-                        output.flush().await?;
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                power_suspended.store(true, Ordering::Release);
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                stop_reason = RestoreTriggerReason::PowerSuspendOrShutdown;
+                                break 'serve;
+                            }
+                        }
+                        restore_all(executor.as_ref(), &mut armed, RestoreTriggerReason::PowerSuspendOrShutdown, &mut restored);
                     }
-                    WatchdogCommandV3::RestoreNow { lease, reason } => {
-                        let ok = if let Some(entry) = armed.remove(&lease) {
-                            executor.execute_plan(&entry.plan, reason)
-                        } else {
+                    _ = &mut topology_rx => {
+                        stop_reason = RestoreTriggerReason::TopologyChanged;
+                        break 'serve;
+                    }
+                    _ = ticker.tick() => {
+                        let now = Instant::now();
+                        let expired: Vec<_> = armed.iter()
+                            .filter(|(_, e)| e.restoring.is_some() || now.saturating_duration_since(e.last_heartbeat) >= heartbeat_timeout)
+                            .map(|(k, _)| k.clone()).collect();
+                        for key in expired {
+                            if restore_entry(executor.as_ref(), &mut armed, &key, RestoreTriggerReason::LeaseHeartbeatTimeout) {
+                                remember_restore(&mut restored, key);
+                            }
+                        }
+                    }
+                    cmd = &mut read => match cmd {
+                        Ok(cmd) => break cmd,
+                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break 'serve,
+                        Err(e) => return Err(e),
+                    },
+                }
+            };
+            let updating = matches!(command, WatchdogCommandV3::UpdatePlan { .. });
+            let accepted = match command {
+                WatchdogCommandV3::Arm { plan } | WatchdogCommandV3::UpdatePlan { plan } => {
+                    let prior = armed.get(&plan.lease);
+                    let valid = if updating {
+                        prior.is_some_and(|e| e.restoring.is_none() && e.last_heartbeat.elapsed() < heartbeat_timeout)
+                    } else {
+                        prior.is_none() && armed.len() < 32
+                    };
+                    let ok = valid && !power_suspended.load(Ordering::Acquire)
+                        && plan.lease.valid() && !plan.actions.is_empty()
+                        && plan.power_epoch == power_epoch.load(Ordering::Acquire)
+                        && !armed.iter().any(|(key, e)| e.restoring.is_some()
+                            && key.physical_id == plan.lease.physical_id && key.bus == plan.lease.bus);
+                    if ok {
+                        restored.retain(|k| k != &plan.lease);
+                        armed.insert(plan.lease.clone(), ArmedPlanEntry {
+                            plan, last_heartbeat: Instant::now(), restoring: None,
+                        });
+                    }
+                    ok
+                }
+                WatchdogCommandV3::Heartbeat { lease, power_epoch: req_epoch } => {
+                    if let Some(entry) = armed.get_mut(&lease) {
+                        let ok = !power_suspended.load(Ordering::Acquire)
+                            && req_epoch == power_epoch.load(Ordering::Acquire)
+                            && entry.restoring.is_none() && entry.last_heartbeat.elapsed() < heartbeat_timeout;
+                        if ok { entry.last_heartbeat = Instant::now(); }
+                        ok
+                    } else { false }
+                }
+                WatchdogCommandV3::RestoreFan { lease, fan } => {
+                    if let Some(entry) = armed.get_mut(&lease) {
+                        let mut single = entry.plan.clone();
+                        let selected = |a: &HardwareRestoreAction| matches!(a, HardwareRestoreAction::RestoreGpuFanAuto { fan: idx, .. } if *idx == fan);
+                        single.actions.retain(selected);
+                        if single.actions.is_empty() { false }
+                        else if executor.execute_plan(&single, RestoreTriggerReason::PluginUnloaded) {
+                            entry.plan.actions.retain(|a| !selected(a));
+                            if entry.plan.actions.is_empty() { armed.remove(&lease); }
                             true
-                        };
-                        protocol::write(&mut output, &ok).await?;
-                        output.flush().await?;
-                    }
-                    WatchdogCommandV3::DisarmAndExit { reason: _ } => {
-                        // Safety guarantee: restore any remaining armed plans before cleanly exiting.
-                        restore_all(&mut armed, RestoreTriggerReason::GracefulShutdown);
-                        graceful_disarm = true;
-                        let _ = protocol::write(&mut output, &true).await;
-                        let _ = output.flush().await;
-                        break;
+                        } else {
+                            entry.restoring = Some(RestoreTriggerReason::PluginUnloaded);
+                            false
+                        }
+                    } else { false }
+                }
+                WatchdogCommandV3::RestoreNow { lease, reason } => {
+                    if let Some(index) = restored.iter().position(|k| k == &lease) {
+                        restored.remove(index);
+                        true
+                    } else {
+                        restore_entry(executor.as_ref(), &mut armed, &lease, reason)
                     }
                 }
-            }
+                WatchdogCommandV3::DisarmAndExit { .. } => {
+                    stop_reason = RestoreTriggerReason::GracefulShutdown;
+                    graceful_disarm = true;
+                    break 'serve;
+                }
+            };
+            protocol::write(&mut output, &accepted).await?;
+            output.flush().await?;
         }
-    }
+        Ok(())
+    }.await;
 
+    // EOF, broken replies, stop and parent death share the same final recovery barrier.
+    for attempt in 0..3 {
+        if armed.is_empty() {
+            break;
+        }
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        restore_all(executor.as_ref(), &mut armed, stop_reason, &mut restored);
+    }
+    io_result?;
+    if graceful_disarm {
+        protocol::write(&mut output, &armed.is_empty()).await?;
+        output.flush().await?;
+    }
+    if !armed.is_empty() {
+        return Err(io::Error::other("hardware restoration failed"));
+    }
     Ok(WatchdogRunSummary {
         graceful_disarm,
         final_power_epoch: power_epoch.load(Ordering::Acquire),
@@ -532,12 +596,9 @@ pub async fn serve_v3_watchdog(parent_pid: u32) -> io::Result<()> {
         peer::verified_parent_with_sync(parent_pid, "mijia-hardware-broker.exe", true)?;
     let exit_rx = spawn_process_exit_waiter(parent_handle);
 
-    let power_signals = BrokerPowerSignals::register().ok();
-    let (_fallback_power_tx, fallback_power_rx) = broadcast::channel(4);
-    let power_rx = power_signals
-        .as_ref()
-        .map(BrokerPowerSignals::subscribe)
-        .unwrap_or(fallback_power_rx);
+    // A standalone watchdog has no SCM power event fallback.
+    let power_signals = BrokerPowerSignals::register()?;
+    let power_rx = power_signals.subscribe();
 
     let (topo_tx, topo_rx) = oneshot::channel();
     let _display_changes = peer::DisplayChanges::register().ok();
@@ -628,6 +689,81 @@ mod tests {
                 fan: 0,
             }],
         }
+    }
+
+    #[tokio::test]
+    async fn split_arm_survives_tick_and_expired_plan_cannot_be_updated() {
+        let (mut tx, rx) = tokio::io::duplex(4096);
+        let (out, mut replies) = tokio::io::duplex(4096);
+        let (_exit, exit_rx) = oneshot::channel();
+        let (events, power) = broadcast::channel(4);
+        let (_topo, topology) = oneshot::channel();
+        let mock = Arc::new(MockRestoreExecutor::default());
+        let task = tokio::spawn(run_watchdog_v3_loop(
+            rx,
+            out,
+            exit_rx,
+            power,
+            topology,
+            mock.clone(),
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+        ));
+        let plan = sample_plan("mijia.pc-hw", "pci:0000:01:00.0:fan:0", 0);
+        let packet = serde_json::to_vec(&WatchdogCommandV3::Arm { plan: plan.clone() }).unwrap();
+        tx.write_u32_le(packet.len() as u32).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        tx.write_all(&packet).await.unwrap();
+        assert!(protocol::read::<bool>(&mut replies).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        protocol::write(
+            &mut tx,
+            &WatchdogCommandV3::UpdatePlan { plan: plan.clone() },
+        )
+        .await
+        .unwrap();
+        assert!(!protocol::read::<bool>(&mut replies).await.unwrap());
+        protocol::write(&mut tx, &WatchdogCommandV3::Arm { plan })
+            .await
+            .unwrap();
+        assert!(protocol::read::<bool>(&mut replies).await.unwrap());
+        // Losing the observer must restore the new plan even with a live command pipe.
+        drop(events);
+        let summary = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.remaining_armed, 0);
+        let log = mock.events.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].1, RestoreTriggerReason::PowerSuspendOrShutdown);
+    }
+
+    #[test]
+    fn failed_restore_retains_the_plan_until_success() {
+        struct FailsOnce(AtomicBool);
+        impl RestoreExecutor for FailsOnce {
+            fn execute_plan(&self, _: &HardwareRestorePlan, _: RestoreTriggerReason) -> bool {
+                self.0.swap(true, Ordering::AcqRel)
+            }
+        }
+        let mock = FailsOnce(AtomicBool::new(false));
+        let plan = sample_plan("mijia.pc-hw", "pci:0000:01:00.0:fan:0", 0);
+        let key = plan.lease.clone();
+        let mut plans = BTreeMap::from([(
+            key.clone(),
+            ArmedPlanEntry {
+                plan,
+                last_heartbeat: Instant::now(),
+                restoring: None,
+            },
+        )]);
+        let reason = RestoreTriggerReason::EmergencyThermal;
+        assert!(!restore_entry(&mock, &mut plans, &key, reason));
+        assert_eq!(plans[&key].restoring, Some(reason));
+        assert!(restore_entry(&mock, &mut plans, &key, reason));
+        assert!(!restore_entry(&mock, &mut plans, &key, reason));
     }
 
     #[tokio::test]
@@ -843,6 +979,21 @@ mod tests {
                 .unwrap();
             assert!(!protocol::read::<bool>(&mut rx_out).await.unwrap());
 
+            // SCM and watchdog receive power notifications independently.
+            // A broker release after the watchdog restored the fan is acknowledged once.
+            for expected in [true, false] {
+                protocol::write(
+                    &mut tx_in,
+                    &WatchdogCommandV3::RestoreNow {
+                        lease: plan.lease.clone(),
+                        reason: RestoreTriggerReason::PowerSuspendOrShutdown,
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(protocol::read::<bool>(&mut rx_out).await.unwrap(), expected);
+            }
+
             // Trigger Resume -> power_epoch advances to 1; old epoch 0 is rejected, new epoch 1 accepted!
             ptx.send(PowerEvent::Resume).unwrap();
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -853,7 +1004,15 @@ mod tests {
             assert!(!protocol::read::<bool>(&mut rx_out).await.unwrap());
 
             let plan_epoch1 = sample_plan("mijia.pc-hw", "pci:0000:01:00.0:fan:0", 1);
+            let lease = plan_epoch1.lease.clone();
             protocol::write(&mut tx_in, &WatchdogCommandV3::Arm { plan: plan_epoch1 })
+                .await
+                .unwrap();
+            assert!(protocol::read::<bool>(&mut rx_out).await.unwrap());
+
+            // A second resume notification for the same wake must not restore a new lease.
+            ptx.send(PowerEvent::Resume).unwrap();
+            protocol::write(&mut tx_in, &WatchdogCommandV3::Heartbeat { lease, power_epoch: 1 })
                 .await
                 .unwrap();
             assert!(protocol::read::<bool>(&mut rx_out).await.unwrap());

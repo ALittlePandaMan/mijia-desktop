@@ -44,6 +44,27 @@ impl HardwareBounds {
     }
 }
 
+#[cfg(all(feature = "desktop", windows))]
+fn fan_capabilities(
+    controls: Option<(u8, mijia_hardware_broker::gpu::Bounds, bool)>,
+    observed_percent: Option<i32>,
+) -> (u8, Option<HardwareBounds>, Option<bool>) {
+    match controls {
+        Some((count, bounds, manual)) => (
+            count,
+            Some(HardwareBounds {
+                min: bounds.min,
+                max: bounds.max,
+                step: bounds.step,
+                current: bounds.current,
+            }),
+            Some(manual),
+        ),
+        // A tachometer reading alone does not establish a writable range.
+        None => (u8::from(observed_percent.is_some()), None, None),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareGpuInfo {
@@ -334,6 +355,7 @@ impl L2HardwareManager {
         if self.power_suspended.load(Ordering::Acquire) {
             return Err(("POWER_SUSPENDED".into(), "系统已挂起，拒绝硬件写入。".into()));
         }
+        let by_act = self.leases_by_actuator.lock().unwrap();
         let cur_epoch = self.power_epoch.load(Ordering::Acquire);
         let actuator = self
             .leases_by_id
@@ -342,9 +364,9 @@ impl L2HardwareManager {
             .get(lease_id)
             .cloned()
             .ok_or_else(|| ("INVALID_PARAMS".to_owned(), "硬件租约不存在或已释放。".to_owned()))?;
-        let by_act = self.leases_by_actuator.lock().unwrap();
         let entry = by_act
             .get(&actuator)
+            .filter(|entry| entry.lease_id == lease_id)
             .ok_or_else(|| ("INVALID_PARAMS".to_owned(), "硬件租约已失效。".to_owned()))?;
         if entry.plugin_id != plugin_id {
             return Err(("LEASE_CONFLICT".into(), "无权操作其他插件持有的硬件租约。".into()));
@@ -355,45 +377,32 @@ impl L2HardwareManager {
         Ok((entry.bus.clone(), entry.physical_id.clone(), entry.power_epoch))
     }
 
-    pub fn lookup_lease_for_release(
+    // Keep the same lock order as acquisition and bulk release. Resolve and
+    // remove one exact lease atomically, even if its actuator is reused.
+    fn take_lease(
         &self,
         plugin_id: &str,
         lease_id: &str,
     ) -> Result<Option<(String, String)>, (String, String)> {
-        let actuator = {
-            let ids = self.leases_by_id.lock().unwrap();
-            match ids.get(lease_id).cloned() {
-                Some(a) => a,
-                None => return Ok(None),
-            }
+        let mut by_act = self.leases_by_actuator.lock().unwrap();
+        let mut ids = self.leases_by_id.lock().unwrap();
+        let Some(actuator) = ids.get(lease_id).cloned() else {
+            return Ok(None);
         };
-        let by_act = self.leases_by_actuator.lock().unwrap();
-        if let Some(entry) = by_act.get(&actuator) {
-            if entry.plugin_id != plugin_id {
-                return Err(("LEASE_CONFLICT".into(), "无权释放其他插件的硬件租约。".into()));
-            }
-            return Ok(Some((entry.bus.clone(), entry.physical_id.clone())));
+        let Some(entry) = by_act.get(&actuator).filter(|entry| entry.lease_id == lease_id) else {
+            ids.remove(lease_id);
+            return Ok(None);
+        };
+        if entry.plugin_id != plugin_id {
+            return Err(("LEASE_CONFLICT".into(), "无权释放其他插件的硬件租约。".into()));
         }
-        Ok(None)
+        by_act.remove(&actuator);
+        ids.remove(lease_id);
+        Ok(Some(actuator))
     }
 
     pub fn release_lease(&self, plugin_id: &str, lease_id: &str) -> Result<(), (String, String)> {
-        let actuator = {
-            let ids = self.leases_by_id.lock().unwrap();
-            match ids.get(lease_id).cloned() {
-                Some(a) => a,
-                None => return Ok(()),
-            }
-        };
-        let mut by_act = self.leases_by_actuator.lock().unwrap();
-        if let Some(entry) = by_act.get(&actuator) {
-            if entry.plugin_id != plugin_id {
-                return Err(("LEASE_CONFLICT".into(), "无权释放其他插件的硬件租约。".into()));
-            }
-        }
-        by_act.remove(&actuator);
-        self.leases_by_id.lock().unwrap().remove(lease_id);
-        Ok(())
+        self.take_lease(plugin_id, lease_id).map(|_| ())
     }
 
     pub fn release_all_for_plugin(&self, plugin_id: &str) -> usize {
@@ -526,7 +535,8 @@ impl L2HardwareManager {
                     let temperature_c = gpu::read(&dev, GpuMetric::Temperature, 0);
                     let power_watts = gpu::read(&dev, GpuMetric::PowerWatts, 0);
                     let fan_percent = gpu::read(&dev, GpuMetric::FanPercent, 0);
-                    let fan_manual = gpu::fan_manual(&dev, 0);
+                    let controls = gpu::fan_inventory(&dev);
+                    let (fan_count, fan_bounds, fan_manual) = fan_capabilities(controls, fan_percent);
                     HardwareGpuInfo {
                         physical_id,
                         vendor: vendor.to_owned(),
@@ -535,13 +545,8 @@ impl L2HardwareManager {
                         name: format!("{} GPU", vendor.to_ascii_uppercase()),
                         power_bounds,
                         temp_limit_bounds: None,
-                        fan_count: if fan_percent.is_some() { 1 } else { 0 },
-                        fan_bounds: fan_percent.map(|cur| HardwareBounds {
-                            min: 20,
-                            max: 100,
-                            step: 1,
-                            current: cur,
-                        }),
+                        fan_count,
+                        fan_bounds,
                         temperature_c,
                         hotspot_c: None,
                         power_watts,
@@ -758,10 +763,12 @@ mod win32_broker_client {
                     BackendError::new("LEASE_CONFLICT", "目标硬件执行器正由其他插件独占控制。")
                 }
                 Some(BrokerErrorCodeV3::DigestMismatch) => {
+                    self.l2.release_all();
                     *conn_guard = None;
                     BackendError::new("DIGEST_MISMATCH", "硬件代理安全校验或二进制摘要不匹配。")
                 }
                 Some(BrokerErrorCodeV3::SessionNotInteractive) => {
+                    self.l2.release_all();
                     *conn_guard = None;
                     BackendError::new(
                         "SESSION_NOT_INTERACTIVE",
@@ -905,6 +912,9 @@ mod win32_broker_client {
             .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "硬件代理握手超时。"))?
             .map_err(|_| BackendError::new("DRIVER_UNAVAILABLE", "硬件代理握手通信失败。"))
             .and_then(|reply| {
+                if reply.sequence != 0 {
+                    return Err(BackendError::new("DRIVER_UNAVAILABLE", "硬件代理握手序号无效。"));
+                }
                 if !reply.accepted {
                     let mut dummy = None;
                     return Err(self.map_broker_error(reply.error_code, None, &mut dummy));
@@ -914,7 +924,7 @@ mod win32_broker_client {
                     .as_ref()
                     .and_then(|v| v.get("powerEpoch"))
                     .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                    .ok_or_else(|| BackendError::new("DRIVER_UNAVAILABLE", "硬件代理电源周期无效。"))?;
                 Ok(ActiveBrokerConn {
                     wire,
                     mode,
@@ -933,7 +943,14 @@ mod win32_broker_client {
             let cmd = build(conn.next_seq, conn.broker_power_epoch);
             tokio::time::timeout(BROKER_IO_TIMEOUT, async {
                 protocol::write(&mut conn.wire, &cmd).await?;
-                protocol::read::<BrokerReplyV3>(&mut conn.wire).await
+                let reply = protocol::read::<BrokerReplyV3>(&mut conn.wire).await?;
+                if reply.sequence != conn.next_seq {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "wrong broker reply sequence",
+                    ));
+                }
+                Ok(reply)
             })
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))?
@@ -963,6 +980,9 @@ mod win32_broker_client {
             if conn_guard.is_none() {
                 *conn_guard = Some(self.open_and_handshake(plugin_id).await?);
             }
+            // The lease may have been invalidated while waiting for the pipe.
+            self.l2.verify_lease(plugin_id, lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
             let lease_key = HardwareLeaseKey {
                 plugin_id: plugin_id.to_owned(),
                 bus,
@@ -984,6 +1004,7 @@ mod win32_broker_client {
             let reply = match reply {
                 Ok(r) => r,
                 Err(_) => {
+                    self.l2.release_all();
                     *conn_guard = None;
                     return Err(BackendError::new(
                         "DRIVER_UNAVAILABLE",
@@ -1000,6 +1021,9 @@ mod win32_broker_client {
                     contention_banner: None,
                 })
             } else {
+                if matches!(reply.error_code, Some(BrokerErrorCodeV3::LeaseConflict)) {
+                    let _ = self.l2.release_lease(plugin_id, lease_id);
+                }
                 Err(self.map_broker_error(reply.error_code, Some(&phys), &mut conn_guard))
             }
         }
@@ -1016,6 +1040,8 @@ mod win32_broker_client {
             let bus = to_broker_bus_kind(&bus_str)?;
 
             let mut conn_guard = self.conn.lock().await;
+            self.l2.verify_lease(plugin_id, lease_id)
+                .map_err(|(code, msg)| BackendError::new(code, msg))?;
             let Some(conn) = conn_guard.as_mut() else {
                 // No elevated broker session opened yet (nothing armed on Watchdog); avoid spawning
                 // UAC on idle startup heartbeats before the user triggers an actual hardware write.
@@ -1046,8 +1072,12 @@ mod win32_broker_client {
                     }
                     Ok(host_epoch)
                 }
-                Ok(r) => Err(self.map_broker_error(r.error_code, Some(&phys), &mut conn_guard)),
+                Ok(r) => {
+                    let _ = self.l2.release_lease(plugin_id, lease_id);
+                    Err(self.map_broker_error(r.error_code, Some(&phys), &mut conn_guard))
+                }
                 Err(_) => {
+                    self.l2.release_all();
                     *conn_guard = None;
                     Err(BackendError::new(
                         "DRIVER_UNAVAILABLE",
@@ -1062,12 +1092,10 @@ mod win32_broker_client {
             plugin_id: &str,
             lease_id: &str,
         ) -> Result<(), BackendError> {
+            let mut conn_guard = self.conn.lock().await;
             let target_info = self
                 .l2
-                .lookup_lease_for_release(plugin_id, lease_id)
-                .map_err(|(code, msg)| BackendError::new(code, msg))?;
-            self.l2
-                .release_lease(plugin_id, lease_id)
+                .take_lease(plugin_id, lease_id)
                 .map_err(|(code, msg)| BackendError::new(code, msg))?;
 
             let Some((bus_str, phys)) = target_info else {
@@ -1076,7 +1104,6 @@ mod win32_broker_client {
             let Ok(bus) = to_broker_bus_kind(&bus_str) else {
                 return Ok(());
             };
-            let mut conn_guard = self.conn.lock().await;
             let Some(conn) = conn_guard.as_mut() else {
                 return Ok(());
             };
@@ -1085,16 +1112,23 @@ mod win32_broker_client {
                 bus,
                 physical_id: phys,
             };
-            if Self::send_command_raw(conn, |sequence, _| BrokerCommandV3::ReleaseLease {
+            match Self::send_command_raw(conn, |sequence, _| BrokerCommandV3::ReleaseLease {
                 sequence,
                 lease: lease_key,
-            })
-            .await
-            .is_err()
-            {
-                *conn_guard = None;
+            }).await {
+                Ok(r) if r.accepted => Ok(()),
+                Ok(r) => {
+                    let error = self.map_broker_error(r.error_code, None, &mut conn_guard);
+                    self.l2.release_all();
+                    *conn_guard = None;
+                    Err(error)
+                }
+                Err(_) => {
+                    self.l2.release_all();
+                    *conn_guard = None;
+                    Err(BackendError::new("DRIVER_UNAVAILABLE", "硬件恢复未确认。"))
+                }
             }
-            Ok(())
         }
 
         pub async fn release_all_for_plugin(&self, plugin_id: &str) {
@@ -1108,10 +1142,12 @@ mod win32_broker_client {
                 plugin_id: plugin_id.to_owned(),
             })
             .await
-            .is_err()
-            {
-                *conn_guard = None;
+            .is_ok_and(|reply| reply.accepted) {
+                return;
             }
+            // A lost or refused release must end the session so its watchdog can recover.
+            self.l2.release_all();
+            *conn_guard = None;
         }
 
         /// Gracefully releases all leases, sends `BrokerCommandV3::Shutdown` over the pipe,
@@ -1299,9 +1335,13 @@ mod tests {
             "POWER_SUSPENDED"
         );
         mgr.sync_power_state(2, false);
-        assert!(mgr
+        let replacement = mgr
             .acquire_lease("plugin.a", "gpu", "pci:0000:01:00.0:GPU-1")
-            .is_ok());
+            .unwrap();
+        assert_ne!(replacement.lease_id, lease.lease_id);
+        mgr.release_lease("plugin.a", &lease.lease_id).unwrap();
+        assert!(mgr.release_lease("plugin.b", &replacement.lease_id).is_err());
+        assert!(mgr.verify_lease("plugin.a", &replacement.lease_id).is_ok());
     }
 
     #[cfg(all(feature = "desktop", windows))]
@@ -1324,7 +1364,19 @@ mod tests {
             },
         };
         use std::sync::atomic::AtomicU8;
-        use tokio::sync::{broadcast, oneshot, Notify};
+        use tokio::sync::{broadcast, oneshot};
+        use mijia_hardware_broker::service::StopSignal;
+
+        #[test]
+        fn gpu_inventory_preserves_driver_count_and_bounds_without_guessing_from_rpm() {
+            let bounds = mijia_hardware_broker::gpu::Bounds { min: 35, max: 97, step: 1, current: 50 };
+            let (count, range, manual) = fan_capabilities(Some((3, bounds, false)), Some(0));
+            assert_eq!((count, manual), (3, Some(false)));
+            let range = range.unwrap();
+            assert_eq!((range.min, range.max, range.current), (35, 97, 50));
+            assert_eq!(fan_capabilities(None, Some(0)), (1, None, None));
+            assert_eq!(fan_capabilities(None, None), (0, None, None));
+        }
 
         #[derive(Default)]
         struct OfflineMockDriver {
@@ -1489,8 +1541,8 @@ mod tests {
             let srv_driver = driver.clone();
             let srv_epoch = Arc::new(AtomicU64::new(0));
             let srv_susp = Arc::new(AtomicBool::new(false));
-            let srv_shutdown = Arc::new(Notify::new());
-            let (_srv_ptx, srv_prx) = broadcast::channel::<PowerEvent>(8);
+            let srv_shutdown = Arc::new(StopSignal::default());
+            let (_srv_ptx, mut srv_prx) = broadcast::channel::<PowerEvent>(8);
 
             let srv_task = tokio::spawn(async move {
                 server_pipe.connect().await.unwrap();
@@ -1506,7 +1558,7 @@ mod tests {
                     &srv_epoch,
                     &srv_susp,
                     srv_shutdown,
-                    srv_prx,
+                    &mut srv_prx,
                     Some(&mut wd_client),
                     srv_driver,
                     Duration::from_secs(2),
@@ -1710,6 +1762,55 @@ mod tests {
             assert!(recorded.contains(&"wmi:root\\wmi/perf-mode:2".to_owned()));
             assert!(recorded.contains(&"fan:0:FanTargetPercent:65".to_owned()));
             assert!(recorded.contains(&"fan:0:FanTargetPercent:72".to_owned()));
+        }
+
+        #[tokio::test]
+        async fn refused_or_mismatched_release_ends_the_pipe_and_invalidates_other_leases() {
+            use mijia_hardware_broker::protocol::{self, v3::{
+                BrokerCommandV3, BrokerHandshakeV3, BrokerReplyV3, HardwareTargetV3,
+            }};
+            for (sequence, accepted) in [(2, false), (1, true)] {
+                let pipe_name = format!(r"\\.\pipe\mijia-release-{}", peer::random_uuid());
+                let mut server = peer::create_secured_pipe_server(&pipe_name, BrokerMode::Session).unwrap();
+                let mock = tokio::spawn(async move {
+                    server.connect().await.unwrap();
+                    let _: BrokerHandshakeV3 = protocol::read(&mut server).await.unwrap();
+                    let mut reply = BrokerReplyV3 {
+                        sequence: 0,
+                        accepted: true,
+                        value: Some(serde_json::json!({"powerEpoch": 0})),
+                        error_code: None,
+                    };
+                    protocol::write(&mut server, &reply).await.unwrap();
+                    let cmd: BrokerCommandV3 = protocol::read(&mut server).await.unwrap();
+                    assert!(matches!(cmd, BrokerCommandV3::Write { .. }));
+                    reply.sequence = 1;
+                    protocol::write(&mut server, &reply).await.unwrap();
+                    let cmd: BrokerCommandV3 = protocol::read(&mut server).await.unwrap();
+                    assert!(matches!(cmd, BrokerCommandV3::ReleaseLease { sequence: 2, .. }));
+                    reply.sequence = sequence;
+                    reply.accepted = accepted;
+                    protocol::write(&mut server, &reply).await.unwrap();
+                    assert!(protocol::read::<BrokerCommandV3>(&mut server).await.is_err());
+                });
+                let platform = HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Portable, "0.1.10");
+                let l2 = Arc::new(L2HardwareManager::with_debug_flag(platform, false));
+                let client = BrokerV3Client::for_test_pipe(l2.clone(), pipe_name, BrokerMode::Session, false, None);
+                let lease = l2.acquire_lease("demo.one", "gpu", "pci:0000:01:00.0:GPU-1").unwrap();
+                let other = l2.acquire_lease("demo.two", "gpu", "pci:0000:02:00.0:GPU-2").unwrap();
+                let target = HardwareTargetV3::GpuPower {
+                    device: GpuDevice {
+                        vendor: GpuVendor::Nvidia,
+                        pci: Pci { domain: 0, bus: 1, device: 0, function: 0 },
+                        instance: "GPU-1".into(),
+                    },
+                    control: Control::PowerLimitWatts,
+                };
+                client.write("demo.one", &lease.lease_id, target, Value::from(250)).await.unwrap();
+                assert!(client.release_lease("demo.one", &lease.lease_id).await.is_err());
+                assert!(l2.verify_lease("demo.two", &other.lease_id).is_err());
+                tokio::time::timeout(Duration::from_secs(2), mock).await.unwrap().unwrap();
+            }
         }
 
         #[tokio::test]
