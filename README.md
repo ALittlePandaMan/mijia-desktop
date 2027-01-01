@@ -1,6 +1,6 @@
 <h1 align="center">米家桌面版 · Mijia Desktop</h1>
 
-<p align="center">在 Windows 上按房间控制智能家居设备、固定桌面小组件，或同屏查看多路米家摄像头。</p>
+<p align="center">在电脑上按房间控制智能家居设备、固定桌面小组件，或同屏查看多路米家摄像头。</p>
 
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
 
@@ -35,7 +35,7 @@
 
 Linux 官方 DEB/RPM 和 macOS 应用包均支持应用内签名检查与更新（Linux 更新需管理员授权；macOS 因未公证，更新后可能需再次确认钥匙串权限或重新登录），并包含实验性的桌面卡片、应用运行期系统通知、全屏监控防息屏与内置 FFmpeg 兼容软解；Windows 硬件代理、遥测服务和退出后后台通知守护进程仍仅限 Windows，Linux 桌面卡片受桌面环境限制（GNOME Wayland 下窗口底层定位受限）。可用安装包以最新正式版页面为准。
 
-打开客户端后，用手机上的米家 App 扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
+打开客户端后，将 **服务器地区** 设为手机米家 App 使用的地区，再用手机扫码，确认登录并选择家庭。可用功能取决于设备型号、固件和账号权限。 [平台支持与数据说明](docs/PLATFORMS.md) · [应用内更新](docs/APP_UPDATES.md)
 
 [设备适配](docs/DEVICE_COVERAGE.md)
 
@@ -43,7 +43,7 @@ Linux 官方 DEB/RPM 和 macOS 应用包均支持应用内签名检查与更新�
 
 ## 核心功能
 
-- **设备管理**可按家庭和房间查看设备、读数和详情，也可直接通过卡片控制设备。可拖动卡片调整顺序。支持额外快捷项或读数的型号可设为大卡片。
+- **设备管理**可按家庭和房间查看设备、读数和详情，也可直接通过卡片控制设备。可在支持功率计量的插座卡片上查看当前功率。可拖动卡片调整顺序。支持额外快捷项或读数的型号可设为大卡片。
 - **米家桌面小组件**可以把常用设备卡片固定在桌面（Windows 正式支持，macOS 与 Linux 提供实验性适配）。每台显示器都能独立设置栅格、留白和布局。[桌面卡片指南](docs/DESKTOP_WIDGETS.md)
 - **米家监控**可全屏查看当前家庭或多个家庭的摄像头。支持的型号还可回看、对讲、截图和录像。播放失败时，可打开 **脱敏诊断** 并点击 **复制 JSON**。[视频播放与兼容性](docs/VIDEO_PLAYBACK.md)
 - **米家 MCP 集成**通过 Model Context Protocol 让兼容的 AI 助手控制米家与已启用插件的设备、查询读数或启动场景（固定十个工具，米家设备匹配和操作由米家云端处理）。[MCP 接入说明](docs/MCP.md)
@@ -58,7 +58,9 @@ Linux 官方 DEB/RPM 和 macOS 应用包均支持应用内签名检查与更新�
 ## 插件
 
 1. 打开 **设置 → 插件 → 商店**，浏览并安装适配当前系统的插件。也可以在搜索框粘贴公开 GitHub 仓库、Release 标签或 `.zip` 链接后点击 **查看插件**，或点击 **本地上传** 导入 `mijia-plugin.zip`（开发者可点击 **本地目录** 挂载源码并热重载）。
-2. 安装后在 **已安装** 启用插件，点击右侧齿轮图标设置设备显示房间、查看设备、热重载或查看日志。插件采用 Plugin API v3（纯 ESM 沙箱或可选原生 Sidecar），旧版 API v1/v2 插件包会提示升级。
+2. 安装后在 **已安装** 启用插件，点击右侧齿轮图标设置设备显示房间、查看设备、热重载或查看日志。
+
+从 0.1.10 或更早版本升级时，请重新安装对应的 Plugin API v3 插件。旧版 v1、v2 插件包无法运行。插件可包含原生程序，请只安装信任的插件。开启 MCP 服务后，已启用插件的设备默认可供助手查询与控制，米家家庭勾选范围不适用于插件设备。
 
 开发者可参考 SDK、离线 CLI 校验器与内置示例编写、测试并独立发布插件，提交收录后即可在商店搜索。 [插件开发](docs/PLUGIN_DEVELOPMENT.md) · [详情页积木](docs/PLUGIN_CUSTOM_DETAIL.md) · [发布与商店收录](docs/PLUGIN_PUBLISHING.md)
 
@@ -66,7 +68,7 @@ Linux 官方 DEB/RPM 和 macOS 应用包均支持应用内签名检查与更新�
 
 [![构建状态](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ALittlePandaMan/mijia-desktop/actions/workflows/ci.yml)
 
-米家 Windows 客户端基于 Tauri 2、Rust 和 TypeScript。安装 Git、Node.js、Rust 及 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)后，运行以下命令启动开发客户端。
+米家 Desktop 基于 Tauri 2、Rust 和 TypeScript。安装 Git、Node.js、Rust 及 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)后，运行以下命令启动开发客户端。
 
 ```bash
 git clone https://github.com/ALittlePandaMan/mijia-desktop.git

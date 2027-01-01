@@ -641,6 +641,7 @@ impl BigUint {
         res
     }
 
+    #[cfg(test)]
     fn add_mod(&self, other: &Self, modulus: &Self) -> Self {
         let s = self.add(other);
         if s.cmp_mag(modulus) != std::cmp::Ordering::Less {

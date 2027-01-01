@@ -20,8 +20,8 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-#[cfg(any(target_os = "linux", all(unix, test)))]
-use zeroize::Zeroize;
+#[cfg(any(target_os = "linux", test))]
+use zeroize::Zeroizing;
 
 #[cfg(any(target_os = "linux", test))]
 const DEB_MAGIC: &[u8] = b"!<arch>\n";
@@ -106,25 +106,29 @@ fn stage_package(
             continue;
         }
         let dir = base.join(format!("mijia-desktop-update-{}", uuid::Uuid::new_v4()));
-        if fs::create_dir(&dir).is_err() {
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&dir);
+        if created.is_err() {
             continue;
         }
+        let file = dir.join(format!("package.{}", format.extension()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        let file = dir.join(format!("package.{}", format.extension()));
-        let written = fs::File::create_new(&file).and_then(|mut handle| {
+        let written = options.open(&file).and_then(|mut handle| {
             handle.write_all(bytes)?;
             handle.sync_all()
         });
         if written.is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o644));
-            }
             return Ok(StagedPackage { dir, file });
         }
         let _ = fs::remove_dir_all(&dir);
@@ -168,12 +172,12 @@ struct InstallTools {
 impl Default for InstallTools {
     fn default() -> Self {
         Self {
-            pkexec: "pkexec".into(),
-            dpkg: "dpkg".into(),
-            rpm: "rpm".into(),
-            zenity: "zenity".into(),
-            kdialog: "kdialog".into(),
-            sudo: "sudo".into(),
+            pkexec: "/usr/bin/pkexec".into(),
+            dpkg: "/usr/bin/dpkg".into(),
+            rpm: "/usr/bin/rpm".into(),
+            zenity: "/usr/bin/zenity".into(),
+            kdialog: "/usr/bin/kdialog".into(),
+            sudo: "/usr/bin/sudo".into(),
         }
     }
 }
@@ -211,14 +215,12 @@ fn install_file(format: PackageFormat, package_path: &Path, tools: &InstallTools
         Err(_) => return Err(issue("无法启动系统授权程序，请从发布页手动更新。")),
     }
 
-    let mut password = prompt_sudo_password(tools)?;
-    let result = run_sudo_install(format, package_path, &password, tools);
-    password.zeroize();
-    result
+    let password = prompt_sudo_password(tools)?;
+    run_sudo_install(format, package_path, password, tools)
 }
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
-fn prompt_sudo_password(tools: &InstallTools) -> Result<String> {
+fn prompt_sudo_password(tools: &InstallTools) -> Result<Zeroizing<Vec<u8>>> {
     match Command::new(&tools.zenity)
         .args([
             "--password",
@@ -228,7 +230,7 @@ fn prompt_sudo_password(tools: &InstallTools) -> Result<String> {
         .stdin(Stdio::null())
         .output()
     {
-        Ok(output) => return parse_password_output(output.status.success(), &output.stdout),
+        Ok(output) => return parse_password_output(output.status.success(), output.stdout),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(issue("无法打开密码授权弹窗，请从发布页手动更新。")),
     }
@@ -238,7 +240,7 @@ fn prompt_sudo_password(tools: &InstallTools) -> Result<String> {
         .stdin(Stdio::null())
         .output()
     {
-        Ok(output) => parse_password_output(output.status.success(), &output.stdout),
+        Ok(output) => parse_password_output(output.status.success(), output.stdout),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(issue("未找到系统授权组件，请从发布页手动更新。"))
         }
@@ -247,14 +249,19 @@ fn prompt_sudo_password(tools: &InstallTools) -> Result<String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_password_output(success: bool, stdout: &[u8]) -> Result<String> {
+fn parse_password_output(success: bool, stdout: Vec<u8>) -> Result<Zeroizing<Vec<u8>>> {
+    // Move the original dialog output into the guard, including on cancellation.
+    let mut password = Zeroizing::new(stdout);
     if !success {
         return Err(issue("已取消管理员授权。"));
     }
-    let password = String::from_utf8_lossy(stdout)
-        .trim_end_matches(['\r', '\n'])
-        .to_string();
-    if password.is_empty() {
+    if password.last() == Some(&b'\n') {
+        password.pop();
+        if password.last() == Some(&b'\r') {
+            password.pop();
+        }
+    }
+    if password.is_empty() || password.iter().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
         return Err(issue("已取消管理员授权。"));
     }
     Ok(password)
@@ -264,7 +271,7 @@ fn parse_password_output(success: bool, stdout: &[u8]) -> Result<String> {
 fn run_sudo_install(
     format: PackageFormat,
     package_path: &Path,
-    password: &str,
+    password: Zeroizing<Vec<u8>>,
     tools: &InstallTools,
 ) -> Result<()> {
     let mut child = Command::new(&tools.sudo)
@@ -278,9 +285,9 @@ fn run_sudo_install(
         .spawn()
         .map_err(|_| issue("无法启动 sudo，请从发布页手动更新。"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "{password}");
-        let _ = stdin.flush();
+        let _ = stdin.write_all(&password).and_then(|()| stdin.write_all(b"\n"));
     }
+    drop(password);
     let output = child
         .wait_with_output()
         .map_err(|_| issue("安装包更新未完成，请重试。"))?;
@@ -355,9 +362,19 @@ mod tests {
         );
         assert_eq!(classify_pkexec_status(Some(1), false), PkexecOutcome::Failed);
         assert_eq!(classify_pkexec_status(None, false), PkexecOutcome::Failed);
-        assert_eq!(parse_password_output(true, b"secret\r\n").unwrap(), "secret");
-        assert!(parse_password_output(false, b"secret\n").is_err());
-        assert!(parse_password_output(true, b"\n").is_err());
+    }
+
+    #[test]
+    fn prompt_keeps_the_original_buffer_and_rejects_multiple_lines() {
+        let buffer = b" secret \r\n".to_vec();
+        let ptr = buffer.as_ptr();
+        let password = parse_password_output(true, buffer).unwrap();
+        assert_eq!(password.as_ptr(), ptr);
+        assert_eq!(password.as_slice(), b" secret ");
+        assert!(parse_password_output(false, b"secret\n".to_vec()).is_err());
+        for line in ["\n", "a\nb\n", "a\rb", "a\0b"] {
+            assert!(parse_password_output(true, line.as_bytes().to_vec()).is_err());
+        }
     }
 
     #[test]
@@ -371,6 +388,13 @@ mod tests {
             staged_dir = staged.dir.clone();
             assert!(staged.file.ends_with("package.deb"));
             assert_eq!(fs::read(&staged.file).unwrap(), deb);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for path in [&staged.file, &staged.dir] {
+                    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+                }
+            }
         }
         assert!(!staged_dir.exists());
     }
@@ -378,6 +402,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_install_honors_pkexec_cancel_and_falls_back_once_when_unavailable() {
+        let tools = InstallTools::default();
+        for tool in [tools.pkexec, tools.sudo, tools.zenity, tools.kdialog, tools.dpkg, tools.rpm] {
+            assert_eq!(Path::new(&tool).parent(), Some(Path::new("/usr/bin")));
+        }
         use std::os::unix::fs::PermissionsExt;
         fn script(dir: &Path, name: &str, body: &str) -> OsString {
             let path = dir.join(name);

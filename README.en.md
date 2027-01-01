@@ -35,13 +35,13 @@ Mijia Desktop supports **Windows 10 and 11 (x64)** and requires Microsoft Edge W
 
 Official Linux DEB/RPM packages and macOS `.app` builds support signed in-app update checks and updates (Linux requires administrator authorization; because macOS uses ad-hoc signing without notarization, updating may prompt for Keychain access or require signing in again), and include experimental desktop widgets, in-app system notifications while running or minimized to the tray, fullscreen monitor keep-awake and the bundled FFmpeg software decoder. The Windows hardware broker, telemetry service and post-exit background notification daemon remain Windows-only, and Linux desktop widget layering varies by desktop environment (GNOME Wayland restricts client window positioning). Choose a file listed on the latest release page.
 
-After launching the app, scan the QR code with the Xiaomi Home mobile app, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
+Set **Server region (服务器地区)** to match the Xiaomi Home mobile app, scan the QR code with your phone, confirm sign-in, and choose a home. Available controls depend on the device model, firmware, and account permissions. [Platform support and data](docs/PLATFORMS.md) · [In-app updates](docs/APP_UPDATES.md) · [Device coverage](docs/DEVICE_COVERAGE.md)
 
 On restricted networks, open **Settings → Network (设置 → 网络)** to configure Xiaomi Home sign-in and cloud requests. **System (跟随系统)** and **Direct (直接连接)** take effect immediately. For **Custom proxy (自定义代理)**, enter an HTTP or HTTPS proxy address with a port, add a username and password if needed, and select **Save (保存)** next to the address. The app stores proxy credentials in the system credential manager. Switching away from the custom proxy clears its settings, so you’ll need to re-enter them to use it again. Local devices still connect directly. You can open Settings from the system tray before signing in.
 
 ## Features
 
-- **Device control.** Browse homes and rooms, check readings and control supported devices from their cards. Drag cards to reorder them. Models with extra shortcuts or readings can use a larger card.
+- **Device control.** Browse homes and rooms, check readings and control supported devices from their cards. Supported metered outlets show current power on the card. Drag cards to reorder them. Models with extra shortcuts or readings can use a larger card.
 - **Desktop widgets.** Pin device cards to the desktop (full support on Windows, experimental support on macOS and Linux) and configure the grid, spacing and layout separately for each monitor. [Desktop widgets guide](docs/DESKTOP_WIDGETS.md)
 - **Multi-camera monitoring.** View cameras from one or more homes together in full screen. Supported models also offer playback, two-way audio, snapshots and recording. If playback fails, open **Diagnostics (脱敏诊断)** and select **Copy JSON (复制 JSON)**. [Video playback and compatibility](docs/VIDEO_PLAYBACK.md)
 - **MCP integration.** Ask a compatible AI assistant to control Xiaomi Home and enabled plugin devices, read sensors, or run scenes through ten fixed tools. Xiaomi Home's cloud service matches and executes MiJia commands. [MCP setup](docs/MCP.md)
@@ -56,7 +56,9 @@ The screenshots use simulated devices and synthetic camera footage.
 ## Plugins
 
 1. Open **Settings → Plugins → Store** (**设置 → 插件 → 商店**) to browse and install plugins compatible with your current system. You can also paste a public GitHub repository, Release tag, or direct `.zip` link into the search box and click **View plugin** (**查看插件**), click **Local upload** (**本地上传**) to import `mijia-plugin.zip`, or click **Local directory** (**本地目录**) for local hot-reload development.
-2. Enable the plugin under **Installed** (**已安装**), then click the gear button to pick a display room, open devices, hot-reload, or inspect logs. The client runs Plugin API v3 (sandboxed ESM or optional native Sidecar) and prompts legacy API v1/v2 packages to upgrade.
+2. Enable the plugin under **Installed** (**已安装**), then click the gear button to pick a display room, open devices, hot-reload, or inspect logs.
+
+When upgrading from 0.1.10 or earlier, install the matching Plugin API v3 packages. Older v1 and v2 packages cannot run. Plugins may include native programs, so install only plugins you trust. Enabling MCP lets the assistant query and control devices from enabled plugins by default. Xiaomi Home selections do not restrict plugin devices.
 
 Use the SDK, offline CLI validator, and built-in reference plugins to build, test, and publish plugins independently. Once listed in the catalog, users can search for them in the store. [Plugin development (Chinese)](docs/PLUGIN_DEVELOPMENT.md) · [Detail blocks guide (Chinese)](docs/PLUGIN_CUSTOM_DETAIL.md) · [Publishing and store listings (Chinese)](docs/PLUGIN_PUBLISHING.md)
 

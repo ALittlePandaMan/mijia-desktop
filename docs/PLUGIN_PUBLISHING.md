@@ -61,7 +61,7 @@ gh api repos/OWNER/REPO/releases/tags/v3.0.0 --jq '.assets[] | select(.name == "
       "releases": [
         {
           "version": "1.0.0",
-          "minHost": "0.1.10",
+          "minHost": "0.1.11",
           "runtimeKind": "js",
           "platforms": ["windows"],
           "requiredCapabilities": ["hid", "storage"],

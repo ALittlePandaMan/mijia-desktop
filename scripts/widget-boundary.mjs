@@ -1,5 +1,5 @@
 const cameraPreview = /\/src\/camera-card-live\.ts$/;
-const heavyweight = /\/(?:src\/(?:main(?:-entry)?|camera-page|ui\/history-engine|ui\/plugin-blocks|ui-kit\/composites\/(?:chart-card|wizard-modal|qr-encode|checklist-card|file-picker-card|status-banner))\.(?:ts|js)|node_modules\/(?:echarts|zrender)\/)/;
+const heavyweight = /\/(?:src\/(?:main(?:-entry)?|camera-page|ui\/history-engine|ui\/plugin-(?:blocks|range-blocks|v3-detail)|ui-kit\/composites\/(?:chart-card|wizard-modal|qr-encode|checklist-card|file-picker-card|status-banner))\.(?:ts|js)|node_modules\/(?:echarts|zrender)\/)/;
 const playback = /\/node_modules\/mpegts\.js\//;
 const normalized = id => id.replaceAll('\\','/');
 export function checkWidgetDependencies(entry,getInfo){

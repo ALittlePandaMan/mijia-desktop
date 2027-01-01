@@ -67,7 +67,7 @@ jobs:
       - name: Run frontend regressions
         run: npm test
       - name: Check distribution contents and the lightweight desktop entry
-        run: node --test scripts/widget-boundary.test.mjs scripts/distribution-files.test.mjs
+        run: node --test scripts/widget-boundary.test.mjs scripts/distribution-files.test.mjs scripts/home-assistant-bridge.test.mjs
       - name: Run offline browser regressions with mock IPC
         run: node scripts/check-browser.mjs
       - name: Preserve mock browser diagnostics on failure

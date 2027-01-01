@@ -2,9 +2,9 @@
 
 此文件由 `node scripts/generate-notices.mjs` 从当前 Cargo.lock、package-lock.json、Cargo metadata 及相同版本的本地软件包生成。声明许可表达式保持上游原样，不等同于许可证兼容性法律审计。机器可读清单、输入 SHA-256 和原文 SHA-256 见 [dependency-inventory.json](../licenses/dependency-inventory.json)。既有来源披露与许可选择见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-Rust：650 个第三方锁定软件包；Windows 目标 metadata 含 408 个。npm：103 个锁定软件包，其中 43 个与本地安装版本匹配。包含其他平台可选包及构建/测试工具，不表示全部进入 EXE。
+Rust：650 个锁定软件包（含仓库内依赖）；Windows 目标 metadata 含 408 个。npm：103 个锁定软件包，其中 43 个与本地安装版本匹配。包含其他平台可选包及构建/测试工具，不表示全部进入 EXE。
 
-原文缺口：`blake2b_simd@0.5.11`、`jni@0.22.4`、`jni-macros@0.22.4`、`mijia-hardware-broker@0.1.0`、`objc2-osa-kit@0.3.2`、`rustls-platform-verifier-android@0.2.0`、`winapi-i686-pc-windows-gnu@0.4.0`、`winapi-x86_64-pc-windows-gnu@0.4.0`。Windows MSVC 目标 metadata 中有 1 个包缺许可原文；本地已安装 npm 有 0 个包缺许可原文。另有 60 个未安装 npm 平台可选包仅记录声明。
+原文缺口：`blake2b_simd@0.5.11`、`jni@0.22.4`、`jni-macros@0.22.4`、`rustls-platform-verifier-android@0.2.0`、`winapi-i686-pc-windows-gnu@0.4.0`、`winapi-x86_64-pc-windows-gnu@0.4.0`。Windows MSVC 目标 metadata 中有 0 个包缺许可原文；本地已安装 npm 有 0 个包缺许可原文。另有 60 个未安装 npm 平台可选包仅记录声明。
 
 未安装的 npm 平台可选包仅记录 lockfile 的许可声明，明确标为“未安装”；没有从另一个包借用许可原文。脚本复制包根目录的 LICENSE/COPYING/COPYRIGHT/NOTICE 等文件及 license 目录；包内其他来源声明仍需在发布审查中核对。
 
@@ -260,7 +260,7 @@ Rust：650 个第三方锁定软件包；Windows 目标 metadata 含 408 个。n
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/lazy_static-1.5.1/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/lazy_static-1.5.1/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/lazy_static/1.5.1/download) |
 | libappindicator | 0.9.0 | Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/libappindicator-0.9.0/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/libappindicator-0.9.0/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/libappindicator/0.9.0/download) |
 | libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE-MIT](../licenses/cargo/libappindicator-sys-0.9.0/upstream/LICENSE-MIT)，[LICENSE-APACHE](../licenses/cargo/libappindicator-sys-0.9.0/upstream/LICENSE-APACHE)；[上游源码](https://crates.io/api/v1/crates/libappindicator-sys/0.9.0/download) |
-| libc | 0.2.191 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/libc-0.2.191/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/libc-0.2.191/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/libc/0.2.191/download) |
+| libc | 0.2.191 | MIT OR Apache-2.0 | normal / 包含 | [LICENSE-APACHE](../licenses/cargo/libc-0.2.191/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/libc-0.2.191/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/libc/0.2.191/download) |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT | transitive / 不包含 | [LICENSE-APACHE](../licenses/cargo/libdbus-sys-0.2.7/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/libdbus-sys-0.2.7/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/libdbus-sys/0.2.7/download) |
 | libloading | 0.7.4 | ISC | transitive / 不包含 | [LICENSE](../licenses/cargo/libloading-0.7.4/LICENSE)；[上游源码](https://crates.io/api/v1/crates/libloading/0.7.4/download) |
 | libredox | 0.1.25 | MIT | transitive / 不包含 | [LICENSE](../licenses/cargo/libredox-0.1.25/LICENSE)；[上游源码](https://crates.io/api/v1/crates/libredox/0.1.25/download) |
@@ -275,7 +275,7 @@ Rust：650 个第三方锁定软件包；Windows 目标 metadata 含 408 个。n
 | md-5 | 0.10.6 | MIT OR Apache-2.0 | normal / 包含 | [LICENSE-APACHE](../licenses/cargo/md-5-0.10.6/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/md-5-0.10.6/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/md-5/0.10.6/download) |
 | memchr | 2.8.3 | Unlicense OR MIT | transitive / 包含 | [COPYING](../licenses/cargo/memchr-2.8.3/COPYING)，[LICENSE-MIT](../licenses/cargo/memchr-2.8.3/LICENSE-MIT)，[UNLICENSE](../licenses/cargo/memchr-2.8.3/UNLICENSE)；[上游源码](https://crates.io/api/v1/crates/memchr/2.8.3/download) |
 | memoffset | 0.9.1 | MIT | transitive / 不包含 | [LICENSE](../licenses/cargo/memoffset-0.9.1/LICENSE)；[上游源码](https://crates.io/api/v1/crates/memoffset/0.9.1/download) |
-| mijia-hardware-broker | 0.1.0 | MIT | normal / 包含 | 未取得原文；[上游源码](https://crates.io/api/v1/crates/mijia-hardware-broker/0.1.0/download) |
+| mijia-hardware-broker | 0.1.0 | MIT | local / 包含 | [LICENSE](../LICENSE)；[仓库源码](../src-tauri/hardware-broker) |
 | mime | 0.3.17 | MIT OR Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/mime-0.3.17/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/mime-0.3.17/LICENSE-MIT)；[上游源码](https://crates.io/api/v1/crates/mime/0.3.17/download) |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 | transitive / 包含 | [LICENSE-APACHE](../licenses/cargo/minimal-lexical-0.2.1/LICENSE-APACHE)，[LICENSE-MIT](../licenses/cargo/minimal-lexical-0.2.1/LICENSE-MIT)，[LICENSE.md](../licenses/cargo/minimal-lexical-0.2.1/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/minimal-lexical/0.2.1/download) |
 | minisign-verify | 0.3.0 | MIT | normal / 包含 | [LICENSE](../licenses/cargo/minisign-verify-0.3.0/LICENSE)；[上游源码](https://crates.io/api/v1/crates/minisign-verify/0.3.0/download) |
@@ -317,7 +317,7 @@ Rust：650 个第三方锁定软件包；Windows 目标 metadata 含 408 个。n
 | objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-exception-helper-0.1.1/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-exception-helper/0.1.1/download) |
 | objc2-foundation | 0.3.2 | MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-foundation-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-foundation/0.3.2/download) |
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-io-surface-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-io-surface/0.3.2/download) |
-| objc2-osa-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | 未取得原文；[上游源码](https://crates.io/api/v1/crates/objc2-osa-kit/0.3.2/download) |
+| objc2-osa-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-osa-kit-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-osa-kit/0.3.2/download) |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-quartz-core-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-quartz-core/0.3.2/download) |
 | objc2-security | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-security-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-security/0.3.2/download) |
 | objc2-service-management | 0.3.2 | Zlib OR Apache-2.0 OR MIT | transitive / 不包含 | [LICENSE.md](../licenses/cargo/objc2-service-management-0.3.2/upstream/LICENSE.md)；[上游源码](https://crates.io/api/v1/crates/objc2-service-management/0.3.2/download) |

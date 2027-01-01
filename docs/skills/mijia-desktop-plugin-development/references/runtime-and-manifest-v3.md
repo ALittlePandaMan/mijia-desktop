@@ -15,7 +15,7 @@
   "description": "简洁说明支持的外设或平台",
   "author": "AuthorName",
   "license": "MIT",
-  "minHost": "0.1.10",
+  "minHost": "0.1.11",
   "icon": "assets/icon.png",
   "platforms": ["windows"],
   "runtime": {
@@ -99,13 +99,13 @@ cargo run --manifest-path ../mijia-desktop/src-tauri/plugin-cli/Cargo.toml --loc
 
 ```jsonc
 {
-  // 可选：指定模拟宿主平台，缺省为 windows-x64 / installer / 0.1.10
+  // 可选：指定模拟宿主平台，缺省为 windows-x64 / installer / CLI 所用的桌面客户端版本
   "hostPlatform": {
     "os": "windows",            // "windows" | "macos" | "linux"
     "arch": "x64",              // "x64" | "arm64"
     "target": "windows-x64",
     "packageKind": "portable",  // "installer" | "portable" | "app" | "deb" | "rpm" | "unknown"
-    "hostVersion": "0.1.10"
+    "hostVersion": "0.1.11"
   },
   // 离线 Mock 传输与初始状态（所有子字段均可选）
   "mock": {

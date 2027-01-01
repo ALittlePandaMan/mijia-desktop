@@ -4,6 +4,13 @@ import snapshot from '../data/github-stats.json';
 
 // English highlights follow the same public release list and dates as the Chinese notes.
 const highlights: Record<string, string[]> = {
+  '0.1.11': [
+    'Select the server region used by the Xiaomi Home mobile app before scanning the QR code. Camera and doorbell history now handles local dates across daylight saving changes.',
+    'See current power on supported outlet cards. Room transitions, temperature and humidity charts, and energy comparisons now handle changes in rooms and missing readings more consistently.',
+    'Improved local network discovery and playback on supported older cameras, reduced preview work for multiple streams, and refined H.265 fallback decoding and doorbell wake-up.',
+    'Plugin API v3 replaces v1 and v2. Install matching v3 packages in Settings → Plugins. With MCP enabled, assistants can list, read and control devices from enabled plugins.',
+    'Official macOS and Linux packages now support signed in-app updates. Experimental features include desktop widgets, notifications while the app is running, fullscreen keep-awake and FFmpeg software decoding.',
+  ],
   '0.1.10': [
     'Added clickable energy and water detail dialogs with week/month switching, date pickers and full device rankings. Refined responsive scene cards, split temperature and humidity sections, and added disposable-only battery classification and dot pagination for consumables.',
     'Expanded MIoT spec parsing, device capability coverage, tiered generic fallback panels and diagnostics. Restored live-first reads for online Bluetooth devices, preserved verified gateway reports for offline security devices, and unified numeric precision across fine units.',

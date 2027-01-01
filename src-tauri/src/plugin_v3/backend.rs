@@ -1095,6 +1095,7 @@ impl MockPluginBackend {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn mijia_backoff_gate(&self) -> &Arc<crate::cloud_backoff::Gate> {
         &self.mijia_backoff
     }

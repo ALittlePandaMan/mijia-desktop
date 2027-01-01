@@ -290,7 +290,7 @@ pub async fn run_fixture_test(plugin_dir: &Path, fixture_path: &Path) -> Result<
         .map_err(|e| format!("Invalid fixture JSON: {e}"))?;
 
     let host = fixture.host_platform.unwrap_or_else(|| {
-        HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, "0.1.10")
+        HostPlatform::new(TargetPlatform::WindowsX64, PackageKind::Installer, HostPlatform::current().host_version)
     });
     let backend = Arc::new(MockPluginBackend::from_fixture(fixture.mock));
     let registry = Arc::new(DeviceStateRegistry::new());

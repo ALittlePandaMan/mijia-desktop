@@ -6,6 +6,21 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {verifyInstalledExecutable, distributionDocuments, licenseDirectories, licenseFiles, telemetrySourceDirectory, copyDistributionFiles, copyWindowsHardwareBroker, verifyWindowsTelemetryPayload, windowsHardwareBroker} from './distribution-files.mjs';
 
+test('license inventory follows the release locks and includes local broker provenance', () => {
+  const records = JSON.parse(fs.readFileSync('licenses/dependency-inventory.json', 'utf8'));
+  const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  assert.equal(records.inputs.cargoLock, digest('src-tauri/Cargo.lock'));
+  assert.equal(records.inputs.packageLock, digest('package-lock.json'));
+  assert.equal(records.inputs.telemetryNuGetLock, digest('src-tauri/telemetry-service/packages.lock.json'));
+  for (const dep of [...records.cargo, ...records.npm]) {
+    for (const file of dep.texts) assert.equal(digest(file.path), file.sha256, file.path);
+    if (dep.sourceArchive) assert.equal(digest(dep.sourceArchive.path), dep.sourceArchive.sha256, dep.name);
+  }
+  const broker = records.cargo.find(p => p.name === 'mijia-hardware-broker');
+  assert.equal(broker.source, 'src-tauri/hardware-broker');
+  assert.deepEqual(broker.texts, [{path: 'LICENSE', sha256: digest('LICENSE')}]);
+});
+
 test('installer and portable share the exact public document list', () => {
   const resources = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).bundle.resources;
   assert.deepEqual(Object.keys(resources).sort(), [
@@ -125,7 +140,7 @@ test('NSIS may change only the first Tauri bundle type marker in the client',()=
 });
 
 test('six platforms include exactly twelve user downloads and ten matching updater targets',()=>{
- const version='0.1.10';
+ const {version}=JSON.parse(fs.readFileSync('package.json','utf8'));
  const files=Object.keys(targets).flatMap(platform=>releaseFiles(version,platform));
  assert.equal(files.length,23);
  assert.equal(new Set(files).size,23);

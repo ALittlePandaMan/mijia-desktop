@@ -15,8 +15,8 @@ const topics = {
     sections: [
       [['选择安装包', '先确认电脑的操作系统和处理器架构。Windows x64 可选择安装版或便携版。使用便携版时请将整个 ZIP 解压到同一目录，双击 mijia-desktop.exe。'],
        ['Choose your build', 'Check your operating system and processor first. On Windows x64, run the installer or extract the entire portable ZIP to one folder and open mijia-desktop.exe.']],
-      [['用手机扫码', '在电脑上点击「获取登录二维码」。打开手机米家 App，使用扫码功能扫描二维码，在手机上确认登录。二维码过期时，重新获取后再扫一次。'],
-       ['Sign in by QR code', 'Select 获取登录二维码 (Get QR code) on the computer. Scan it with the Xiaomi Home mobile app and approve the sign-in on your phone. Request a fresh code if it expires.']],
+      [['用手机扫码', '在电脑上将「服务器地区」设为手机米家 App 使用的地区，再点击「获取登录二维码」。打开手机米家 App，使用扫码功能扫描二维码，在手机上确认登录。二维码过期时，重新获取后再扫一次。'],
+       ['Sign in by QR code', 'Set 服务器地区 (Server region) to match your mobile app, then select 获取登录二维码 (Get QR code). Scan it with the Xiaomi Home mobile app and approve the sign-in on your phone. Request a fresh code if it expires.']],
       [['找到家庭和房间', '点击左上角的家庭名称切换家庭。在「全屋」查找设备，也可以按房间浏览。找不到设备时，先核对手机端的账号、家庭和共享权限。'],
        ['Find your home and room', 'Select the home name at the top left to switch homes. Browse 全屋 (All Home) or choose a room. If a device is missing, check the account, home and sharing permissions on your phone.']],
       [['整理设备卡片', '点击设备名称区域打开详情，右上角的快捷按钮可直接操作。右键或长按卡片可选择尺寸。支持大卡片的设备可直接调节亮度、温度或窗帘位置。'],
@@ -76,8 +76,8 @@ const topics = {
       ['Connect an AI assistant with MCP', 'Use Model Context Protocol to query Xiaomi Home sensors, control appliances and run scenes from a compatible AI assistant.'],
     ],
     sections: [
-      [['选择家庭', '使用米家 App 扫码登录后，在「设置 → MCP」查看助手连接状态并开启服务。当前和新发现的家庭默认勾选，可取消不需要的家庭。全部取消后，客户端不会提交助手操作。'],
-       ['Select homes', 'After QR sign-in, open 设置 → MCP (Settings → MCP), check the assistant connection and enable the service. Current and newly discovered homes are selected by default. Clear all selections to stop assistant submissions.']],
+      [['选择家庭', '使用米家 App 扫码登录后，在「设置 → MCP」查看助手连接状态并开启服务。当前和新发现的家庭默认勾选，可取消不需要的家庭。全部取消后，客户端不再提交米家助手操作。开启 MCP 后，已启用插件的设备默认对助手开放，家庭勾选仅适用于米家助手。'],
+       ['Select homes', 'After QR sign-in, open 设置 → MCP (Settings → MCP), check the assistant connection and enable the service. Current and newly discovered homes are selected by default. Clear all selections to stop Xiaomi Home assistant submissions. With MCP enabled, devices from enabled plugins are available by default and are independent of these home selections.']],
       [['配置本机连接', '在支持 Streamable HTTP 的助手中添加本机服务地址，将设置中提供的访问密钥作为 Bearer 凭据填写到 Authorization 请求头。请勿将密钥放在提示词、截图或公开配置里。'],
        ['Configure a local connection', 'Add the local server address to a client that supports Streamable HTTP. Set the Authorization header with the Bearer key from Settings. Keep the key out of chat prompts, screenshots and public configuration files.']],
       [['先试一次查询', '可以先问「客厅的温度是多少？」。设备匹配和操作由米家云端处理，目前支持已验证的中国区服务组合。客户端会传递所选家庭，云端是否严格隔离仍取决于服务端。'],

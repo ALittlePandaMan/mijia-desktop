@@ -6,7 +6,9 @@ Windows x64 为主平台，Windows ARM64、Linux 和 macOS 为实验平台。使
 
 Build 工作流在推送 `main` 或提交面向 `main` 的 Pull Request 时运行，也可手动启动。它检查前端、Rust、离线浏览器、MCP 参考及分发文件。正式版额外检查签名包与原生启动。`development` 保留在本地，并在本地验证组件库。自动化使用模拟账号和设备传输。
 
-先在 `codex/release-0.1.9` 分支运行 Release，保持 `publish=false`，核对六组包和汇总清单。将通过验证的提交推送至 `main`，等待 CI 通过后在该提交创建 `v<版本>` 标签。标签必须与项目版本完全一致。后续正式版本使用新标签。
+更新版本后运行 `npm run licenses`，核对清单中的锁文件摘要，再运行 `node --test scripts/distribution-files.test.mjs`。
+
+本次可在 `codex/release-0.1.11` 或 `main` 手动运行 Release，保持 `publish=false`，核对六组包、十份更新签名和汇总清单。独立预打包分支仅用于验证。正式发布前确认 `main` 上的最终提交已通过 CI 和预打包，再在该提交创建 `v<版本>` 标签。标签必须与项目版本完全一致。后续正式版本使用新标签。
 
 ## 分发内容
 

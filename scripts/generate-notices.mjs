@@ -67,6 +67,14 @@ function copyTexts(source, destination, declaredFile = null) {
 
 const cargoRecords = all.packages.filter(p => !all.workspace_members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)).map(p => {
   const source = path.dirname(p.manifest_path);
+  if (p.source == null && relative(source) === 'src-tauri/hardware-broker') {
+    return {
+      name: p.name, version: p.version, license: p.license,
+      dependencyKind: 'local', windowsMetadata: windowsIds.has(p.id),
+      source: 'src-tauri/hardware-broker',
+      texts: [{ path: 'LICENSE', sha256: hash(fs.readFileSync(path.join(root, 'LICENSE'))) }],
+    };
+  }
   const record = {
     name: p.name,
     version: p.version,
@@ -146,7 +154,7 @@ const textLinks = record => record.texts.length ? record.texts.map(f => `[${esca
 const lines = [
   '# 锁定依赖许可清单', '',
   '此文件由 `node scripts/generate-notices.mjs` 从当前 Cargo.lock、package-lock.json、Cargo metadata 及相同版本的本地软件包生成。声明许可表达式保持上游原样，不等同于许可证兼容性法律审计。机器可读清单、输入 SHA-256 和原文 SHA-256 见 [dependency-inventory.json](../licenses/dependency-inventory.json)。既有来源披露与许可选择见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。', '',
-  `Rust：${cargoRecords.length} 个第三方锁定软件包；Windows 目标 metadata 含 ${cargoRecords.filter(r => r.windowsMetadata).length} 个。npm：${npmRecords.length} 个锁定软件包，其中 ${npmRecords.filter(r => r.installed).length} 个与本地安装版本匹配。包含其他平台可选包及构建/测试工具，不表示全部进入 EXE。`, '',
+  `Rust：${cargoRecords.length} 个锁定软件包（含仓库内依赖）；Windows 目标 metadata 含 ${cargoRecords.filter(r => r.windowsMetadata).length} 个。npm：${npmRecords.length} 个锁定软件包，其中 ${npmRecords.filter(r => r.installed).length} 个与本地安装版本匹配。包含其他平台可选包及构建/测试工具，不表示全部进入 EXE。`, '',
   `原文缺口：${cargoRecords.filter(r => !r.texts.length).map(r => `\`${r.name}@${r.version}\``).join('、') || 'Cargo 无缺口'}。Windows MSVC 目标 metadata 中有 ${cargoRecords.filter(r => r.windowsMetadata && !r.texts.length).length} 个包缺许可原文；本地已安装 npm 有 ${npmRecords.filter(r => r.installed && !r.texts.length).length} 个包缺许可原文。另有 ${npmRecords.filter(r => !r.installed).length} 个未安装 npm 平台可选包仅记录声明。`, '',
   '未安装的 npm 平台可选包仅记录 lockfile 的许可声明，明确标为“未安装”；没有从另一个包借用许可原文。脚本复制包根目录的 LICENSE/COPYING/COPYRIGHT/NOTICE 等文件及 license 目录；包内其他来源声明仍需在发布审查中核对。', '',
   '个别发布包没有附带独立许可文件，其补充原文优先按 `.cargo_vcs_info.json` 的固定提交、同提交工作区根许可或 npm 对应发布提交取得；selectors 使用其源码声明的 MPL 2.0 官方原文。补充文件的来源 URL、依据、提交与 SHA-256 见 [supplemental-sources.json](../licenses/supplemental-sources.json)，生成时重新核对哈希；未取得原文的条目不会冒充已补齐。', '',
@@ -154,7 +162,7 @@ const lines = [
   '## Cargo 全部锁定依赖', '',
   '| 软件包 | 版本 | 声明许可 | 用途 / Windows metadata | 原文 / 源码 |',
   '|---|---|---|---|---|',
-  ...cargoRecords.map(r => `| ${escape(r.name)} | ${escape(r.version)} | ${escape(r.license)} | ${escape(r.dependencyKind)} / ${r.windowsMetadata ? '包含' : '不包含'} | ${textLinks(r)}；[上游源码](${r.source})${r.sourceArchive ? `；[仓库源码归档](../${r.sourceArchive.path})` : ''} |`), '',
+  ...cargoRecords.map(r => `| ${escape(r.name)} | ${escape(r.version)} | ${escape(r.license)} | ${escape(r.dependencyKind)} / ${r.windowsMetadata ? '包含' : '不包含'} | ${textLinks(r)}；${r.dependencyKind === 'local' ? '[仓库源码](../' + r.source + ')' : '[上游源码](' + r.source + ')'}${r.sourceArchive ? `；[仓库源码归档](../${r.sourceArchive.path})` : ''} |`), '',
   '## npm 全部锁定依赖', '',
   '| 软件包 | 版本 | 声明许可 | 用途 / 本地状态 | 原文 |',
   '|---|---|---|---|---|',
