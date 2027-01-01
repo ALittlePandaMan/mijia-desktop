@@ -12,25 +12,12 @@ pub struct DropPlan {
     pub changes: BTreeMap<String, Geometry>,
     pub valid: bool,
 }
-/// Keep old cross-home copies on disk without letting them occupy grid cells.
-pub(super) fn shadow_pins(layout: &Layout, screens: &[platform::Display]) -> HashSet<String> {
-    let mut preferred = BTreeMap::new();
-    let mut hidden = HashSet::new();
-    for pin in layout.pins.values().filter(|p| p.did.starts_with(PERIPHERAL_CARD_PREFIX)) {
-        let available = layout.display(&pin.geometry.monitor).enabled
-            && screens.iter().any(|s| s.id == pin.geometry.monitor);
-        let key = (&pin.scope, &pin.did);
-        let (active, id) = preferred.entry(key).or_insert((available, &pin.id));
-        if *id == &pin.id { continue; }
-        if available && !*active {
-            hidden.insert((*id).clone());
-            *active = true;
-            *id = &pin.id;
-        } else {
-            hidden.insert(pin.id.clone());
-        }
-    }
-    hidden
+/// V2 pins are kept for downgrade, but none can be rendered by the V3 host.
+pub(super) fn shadow_pins(layout: &Layout) -> HashSet<String> {
+    layout.pins.values()
+        .filter(|pin| pin.did.starts_with(PERIPHERAL_CARD_PREFIX))
+        .map(|pin| pin.id.clone())
+        .collect()
 }
 
 impl Widgets {
@@ -48,7 +35,7 @@ impl Widgets {
         scope: &str,
         screens: &[platform::Display],
     ) -> Result<Layout> {
-        let hidden = shadow_pins(&layout, screens);
+        let hidden = shadow_pins(&layout);
         for screen in screens
             .iter()
             .filter(|s| layout.display(&s.id).enabled)
@@ -136,7 +123,7 @@ impl Widgets {
     /// Disabled and disconnected screens keep their saved positions without fallback.
     pub(super) fn display_pins(&self, pins: Vec<Pin>, screens: &[platform::Display]) -> Vec<Pin> {
         let layout = self.store.lock().unwrap().layout.clone();
-        let hidden = shadow_pins(&layout, screens);
+        let hidden = shadow_pins(&layout);
         pins.into_iter().filter(|p| !hidden.contains(&p.id))
             .filter(|p| {
                 layout.display(&p.geometry.monitor).enabled
@@ -164,7 +151,7 @@ impl Widgets {
         let snapped = grid.geometry(&screen.id, a);
         let mut changes = BTreeMap::new();
         changes.insert(id.into(), snapped.clone());
-        let hidden = shadow_pins(layout, screens);
+        let hidden = shadow_pins(layout);
         if hidden.contains(id) { return Err(AppError::stale()); }
         let other: Vec<_> = layout
             .pins
@@ -303,7 +290,7 @@ impl Widgets {
         let Some(pin) = layout.pins.get(id) else {
             return vec![];
         };
-        let hidden = shadow_pins(layout, screens);
+        let hidden = shadow_pins(layout);
         let occupied: Vec<_> = layout
             .pins
             .values()
@@ -344,7 +331,7 @@ impl Widgets {
 
 fn empty_activation(layout:&Layout, monitor:&str, scope:&str, was_enabled:bool, requested:Option<bool>)->bool {
     !was_enabled && requested==Some(true) && layout.display(monitor).enabled
-        && !layout.pins.values().any(|p|p.scope==scope && p.geometry.monitor==monitor)
+        && !layout.pins.values().any(|p|p.scope==scope && !p.did.starts_with(PERIPHERAL_CARD_PREFIX) && p.geometry.monitor==monitor)
 }
 
 /// Read-only display metadata keeps native enumeration and identifiers intact.
@@ -503,10 +490,13 @@ mod tests {
         let mut l: Layout = serde_json::from_value(serde_json::to_value(l).unwrap()).unwrap();
         assert!(l.existing("user", "C", &did).is_some());
         assert_eq!(l.pins["b"].refresh_group(), "");
-        assert_eq!(shadow_pins(&l, &screens), HashSet::from(["a".into()]));
+        assert_eq!(shadow_pins(&l), HashSet::from(["a".into(), "b".into(), "c".into()]));
+        assert!(empty_activation(&l, "attached", "user", false, Some(true)));
+        put(&mut l, "real", "user", "A", g.clone());
         l.pins.get_mut("a").unwrap().geometry = g.clone();
         let mut l = Widgets::normalized(l, "user", &screens).unwrap();
         assert_eq!(l.pins["b"].geometry, g);
+        assert_eq!(l.pins.remove("real").unwrap().geometry, g);
         l.pins.retain(|_,p| !p.matches("user", "C", &did));
         assert_eq!(l.pins.len(), 1);
         assert!(l.pins.contains_key("c"));

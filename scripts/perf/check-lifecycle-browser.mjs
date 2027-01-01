@@ -68,8 +68,14 @@ async function homeSelection(checks){
    ]}
   ]});
   const noticeCamera={did:'mock-camera',model:'chuangmi.camera.046c04',name:'模拟摄像机',online:true,roomId:'kitchen',roomName:'厨房',specType:'urn:miot-spec-v2:device:camera:0000A01C:fixture:1'};
-  const device=params.has('notice-camera')?noticeCamera:params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
-  const detailPanel=()=>device===noticeCamera?{...noticeCamera,services:[]}:device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
+  const light={...outlet,did:'mock-light',model:'fixture.light.mock',name:'模拟灯',specType:'urn:miot-spec-v2:device:light:0000A001:fixture-mock:1',
+   icon:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};
+  const pluginCard=deviceId=>({cardId:'@plugin:fixture.input:'+deviceId,pluginId:'fixture.input',deviceId,name:deviceId,
+   category:'peripheral',connection:'connected',subtitle:'USB',active:true,revision:window.pluginRevision});
+  window.pluginRevision=1;
+  window.pluginDevices=['mock-mouse','mock-keyboard'];
+  const device=params.has('pluginApp')?light:params.has('notice-camera')?noticeCamera:params.has('kettle')?kettle:params.has('station')?station:params.has('climate')?climate:params.has('sensor')?sensor:params.has('outlet')?outlet:params.has('washer')?washer:undefined;
+  const detailPanel=()=>device===light?{...light,services:[{...outletPanel().services[0],name:'light'}]}:device===noticeCamera?{...noticeCamera,services:[]}:device===kettle?kettlePanel():device===station?stationPanel():device===climate?climatePanel():device===sensor?sensorPanel():device===outlet?outletPanel():washerPanel;
   const homes=(params.has('limited')?['first']:['first','second','third']).map(id=>({id,name:id,ownerId:userId,rooms:[{id:'kitchen',name:'厨房'}],shared:false}));
   if(params.has('shared'))homes[1].shared=true;
   const sharedDevices=[
@@ -140,6 +146,7 @@ async function homeSelection(checks){
      if(window.heldHome===value.homeId){window.heldHome=null;await new Promise(resolve=>window.finishHeldHome=resolve);}
      return value;
     }
+    case 'plugin_v3_cards_sync':return {reset:true,revision:pluginRevision,deltas:[],cards:params.has('pluginApp')?pluginDevices.map(pluginCard):[]};
     case 'home_scenes':return {...args,scenes:[]};
     case 'home_preferences':return {monitor:{enabled:false,excludedDeviceIds:[]},hideOffline:false,dragLocked:false,splitSwitches:false,hiddenDeviceIds:[],homeHiddenDeviceIds:[],roomOrders:{}};
     case 'washer_config':return {did:washer.did,model:washer.model,firmware:'2.2.5',fetchedAt:1,config:washerConfig};
@@ -510,7 +517,7 @@ async function homeSelection(checks){
  await climateRecoveryChecks(c,open,record);
  await routerRateChecks(c,open,record);
  if(!shortcutRetained)throw Error('wake replaced the home shortcut placeholder');
- await c.call('Page.navigate',{url:base+'/scripts/settings-style-fixture.html?pluginApp&ordinaryDevice&preinstalled'});
+ await open('pluginApp&restore&account=mock-plugin','first');
  await until(c,`(() => {
   const image=document.querySelector('[data-device-id=mock-light] img.device-product-image');
   return !!document.querySelector('[data-room-id="@devices"]')&&image?.complete&&image.naturalWidth>0;
@@ -525,23 +532,22 @@ async function homeSelection(checks){
       (removed.contains(home)||removed.contains(card)||removed.contains(image)))++homeRetention.removed;
    }
   }).observe(document.querySelector('#app'),{childList:true,subtree:true});
-  settingsFixture.windowVisible(false);
+  setFixtureBackground(true);
  })()`);
  await c.evaluate(`(async()=>{
-  settingsFixture.unplugKeyboard();settingsFixture.settingsChanged();settingsFixture.homePreferencesChanged();
-  const now=Date.now;
-  Date.now=()=>now()+31_000;
-  await settingsFixture.reloadPluginInventory();
-  window.wakeScanStart=settingsFixture.calls.filter(call=>call.args.action?.type==='scan').length;
-  window.pausedPropertyReads=settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length;
+  pluginDevices.pop();pluginRevision++;
+  emitFixtureEvent('application-settings-changed',null);
+  advanceFixtureTime(31_000);
+  window.wakeScanStart=mockCommands.filter(command=>command==='plugin_v3_cards_sync').length;
+  window.pausedPropertyReads=mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length;
  })()`);
  await record('plugin and settings changes while covered keep the original home mounted',`(async()=>{
   ${settle}
   return homeRetention.home.isConnected&&homeRetention.removed===0&&
-    settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length===pausedPropertyReads;
+    mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length===pausedPropertyReads;
  })()`);
- await c.evaluate('settingsFixture.windowVisible(true)');
- await until(c,"settingsFixture.calls.filter(call=>call.args.action?.type==='scan').length>wakeScanStart&&settingsFixture.calls.filter(call=>['refresh_devices','read_properties'].includes(call.command)).length>pausedPropertyReads");
+ await c.evaluate('setFixtureBackground(false)');
+ await until(c,"mockCommands.filter(command=>command==='plugin_v3_cards_sync').length>wakeScanStart&&mockCommands.filter(command=>['refresh_devices','read_properties'].includes(command)).length>pausedPropertyReads");
  await record('resumed plugin scan on All Home preserves the home, ordinary card and loaded image',`(async()=>{
   ${settle}
   const {home,card,image,removed}=homeRetention;
@@ -549,12 +555,12 @@ async function homeSelection(checks){
     image===card.querySelector('img.device-product-image')&&removed===0&&!home.querySelector('.peripheral-card');
  })()`);
  await c.evaluate("document.querySelector('[data-room-id=\"@devices\"]').click()");
- await until(c,"!!document.querySelector('[data-device-id=mock-mouse]')&&!document.querySelector('[data-device-id=mock-keyboard]')");
+ await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-mouse\"]')&&!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-keyboard\"]')");
  await c.evaluate(`(() => {
   window.peripheralHome=document.querySelector('.home-screen');
-  settingsFixture.windowVisible(false);settingsFixture.plugKeyboard();settingsFixture.windowVisible(true);
+  setFixtureBackground(true);pluginDevices.push('mock-keyboard-replugged');pluginRevision++;setFixtureBackground(false);
  })()`);
- await until(c,"!!document.querySelector('[data-device-id=mock-keyboard-replugged]')");
+ await until(c,"!!document.querySelector('[data-layout-id=\"@plugin:fixture.input:mock-keyboard-replugged\"]')");
  await record('the device tab applies hotplug updates in place after resume',
   "peripheralHome===document.querySelector('.home-screen')");
  await c.evaluate("document.querySelector('[data-room-id=\"*\"]').click();document.querySelector('[data-device-id=mock-light] .device-card-open').click()");
@@ -562,8 +568,8 @@ async function homeSelection(checks){
  await c.evaluate(`(async()=>{
   window.detailWithPlugin=document.querySelector('.device-stage .device-page');
   const backgroundHome=document.querySelector('.home-screen');
-  settingsFixture.windowVisible(false);settingsFixture.settingsChanged();await settingsFixture.reloadPluginInventory();
-  settingsFixture.windowVisible(true);
+  setFixtureBackground(true);emitFixtureEvent('application-settings-changed',null);pluginRevision++;
+  setFixtureBackground(false);
   window.homeWithDetail=backgroundHome;
  })()`);
  await record('unrelated plugin callbacks do not redraw open ordinary device details',`(async()=>{

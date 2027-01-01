@@ -5,6 +5,37 @@ mod input_regions;
 mod motion;
 
 mod platform;
+
+#[cfg(any(not(windows), test))]
+fn record_click_through<E>(
+    applied: &mut std::collections::HashMap<String, bool>,
+    label: &str,
+    ignore: bool,
+    result: std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    match result {
+        Ok(()) => { applied.insert(label.to_owned(), ignore); }
+        Err(e) => {
+            // The OS state is unknown. The next poll must retry even if the
+            // desired mode changes back to the previously cached value.
+            applied.remove(label);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cursor_mode_is_cached_only_after_success_and_retried_on_failure() {
+    let mut applied = std::collections::HashMap::new();
+    for ignore in [true, false, true] {
+        assert!(record_click_through(&mut applied, "host", ignore, Err(())).is_err());
+        assert!(!applied.contains_key("host"));
+        record_click_through(&mut applied, "host", ignore, Ok::<_, ()>(())).unwrap();
+        assert_eq!(applied["host"], ignore);
+    }
+}
+
 use hosts::{Drag, DragSnapshot, Host, HostFrame};
 pub fn wallpaper_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     #[cfg(windows)]
@@ -504,9 +535,8 @@ impl Widgets {
         let scope = self.app.state::<AppState>().account_scope().await.ok();
         let failure = self.store.lock().unwrap().failure.clone();
         let supported = platform::supported() && failure.is_none();
-        let screens = platform::displays();
         let layout = self.store.lock().unwrap().layout.clone();
-        let hidden = grid::shadow_pins(&layout, &screens);
+        let hidden = grid::shadow_pins(&layout);
         let pins = layout.pins.values()
             .filter(|p| Some(&p.scope) == scope.as_ref() && !hidden.contains(&p.id))
             .map(|p| PinIdentity {
@@ -856,7 +886,7 @@ impl Widgets {
         {
             let store = self.store.lock().unwrap();
             let grid = Self::grid_for(&store.layout, screen)?;
-            let hidden = grid::shadow_pins(&store.layout, &screens);
+            let hidden = grid::shadow_pins(&store.layout);
             let occupied: Vec<_> = store
                 .layout
                 .pins

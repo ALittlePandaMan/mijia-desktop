@@ -301,8 +301,7 @@ pub fn diagnostics(window: &WebviewWindow) -> serde_json::Value {
         .lock()
         .unwrap()
         .get(window.label())
-        .copied()
-        .unwrap_or(true);
+        .copied();
     serde_json::json!({
         "supported": supported(),
         "session": session,
@@ -314,16 +313,23 @@ pub fn diagnostics(window: &WebviewWindow) -> serde_json::Value {
     })
 }
 
+fn apply_click_through(window: &WebviewWindow, ignore: bool) -> Result<()> {
+    let result = window.set_ignore_cursor_events(ignore);
+    crate::desktop_widgets::record_click_through(
+        &mut state().click_through.lock().unwrap(),
+        window.label(),
+        ignore,
+        result,
+    ).map_err(error)
+}
+
 pub fn attach(window: &WebviewWindow) -> Result<()> {
     let _ = window.set_always_on_bottom(true);
     let _ = window.set_visible_on_all_workspaces(true);
     let _ = window.set_skip_taskbar(true);
-    let _ = window.set_ignore_cursor_events(true);
+    // Do not expose a full-screen host until cursor pass-through is confirmed.
+    apply_click_through(window, true)?;
     let s = state();
-    s.click_through
-        .lock()
-        .unwrap()
-        .insert(window.label().to_owned(), true);
     s.shown
         .lock()
         .unwrap()
@@ -382,16 +388,10 @@ pub fn set_targets(
             z,
         })
         .collect();
-    let has_targets = !targets.is_empty();
-    let s = state();
-    if has_targets {
-        s.targets.lock().unwrap().insert(label, targets);
-        ensure_poller();
-    } else {
-        s.targets.lock().unwrap().remove(&label);
-        let _ = window.set_ignore_cursor_events(true);
-        s.click_through.lock().unwrap().insert(label, true);
-    }
+    // Serialize both transitions through the poller. An older hover sample
+    // must never be the last OS update after the final card is removed.
+    state().targets.lock().unwrap().insert(label, targets);
+    ensure_poller();
 }
 
 pub fn set_regions(
@@ -435,6 +435,7 @@ fn ensure_poller() {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(33));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut retries = HashMap::<String, (bool, Instant)>::new();
         loop {
             tick.tick().await;
             if s.stopped.load(Ordering::Acquire) {
@@ -445,8 +446,8 @@ fn ensure_poller() {
                 let targets = s.targets.lock().unwrap();
                 targets
                     .iter()
-                    .filter(|(label, list)| {
-                        !list.is_empty() && shown.get(*label).copied().unwrap_or(false)
+                    .filter(|(label, _)| {
+                        shown.get(*label).copied().unwrap_or(false)
                     })
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect()
@@ -458,10 +459,8 @@ fn ensure_poller() {
             let Some(app) = app_handle() else {
                 break;
             };
-            let Ok(pos) = app.cursor_position() else {
-                continue;
-            };
-            if let Some(session) = &active_session {
+            let pos = app.cursor_position().ok();
+            if let (Some(session), Some(pos)) = (&active_session, &pos) {
                 *session.0.point.lock().unwrap() = (pos.x, pos.y);
             }
             let mut hovered: Option<(String, String)> = None;
@@ -469,7 +468,7 @@ fn ensure_poller() {
             for (label, list) in &active_hosts {
                 let top_hit = list
                     .iter()
-                    .filter(|target| target.contains(pos.x, pos.y))
+                    .filter(|target| pos.as_ref().is_some_and(|pos| target.contains(pos.x, pos.y)))
                     .max_by_key(|target| target.z);
                 if let Some(hit) = top_hit {
                     if hit.widget_id != "menu" {
@@ -477,22 +476,24 @@ fn ensure_poller() {
                     }
                 }
                 let should_ignore = top_hit.is_none() && drag_owner != Some(label.as_str());
-                let changed = {
-                    let mut map = s.click_through.lock().unwrap();
-                    let prev = map.get(label).copied().unwrap_or(true);
-                    if prev != should_ignore {
-                        map.insert(label.clone(), should_ignore);
-                        true
-                    } else {
-                        false
+                if s.click_through.lock().unwrap().get(label) != Some(&should_ignore) {
+                    if retries.get(label).is_some_and(|(wanted, until)| *wanted == should_ignore && Instant::now() < *until) {
+                        continue;
                     }
-                };
-                if changed {
-                    if let Some(window) = app.get_webview_window(label) {
-                        let _ = window.set_ignore_cursor_events(should_ignore);
+                    let applied = app.get_webview_window(label)
+                        .is_some_and(|w| apply_click_through(&w, should_ignore).is_ok());
+                    if !applied {
+                        retries.insert(label.clone(), (should_ignore, Instant::now() + Duration::from_millis(150)));
+                        continue;
                     }
                 }
+                retries.remove(label);
+                if list.is_empty() && should_ignore {
+                    let mut targets = s.targets.lock().unwrap();
+                    if targets.get(label).is_some_and(Vec::is_empty) { targets.remove(label); }
+                }
             }
+            retries.retain(|id, _| active_hosts.contains_key(id));
             *s.hover.lock().unwrap() = hovered;
         }
         s.poller_running.store(false, Ordering::Release);
@@ -502,7 +503,7 @@ fn ensure_poller() {
             !s.stopped.load(Ordering::Acquire)
                 && targets
                     .iter()
-                    .any(|(label, list)| !list.is_empty() && shown.get(label).copied().unwrap_or(false))
+                    .any(|(label, _)| shown.get(label).copied().unwrap_or(false))
         };
         if still_needed {
             ensure_poller();
@@ -547,11 +548,7 @@ pub fn begin_pointer(owner: &str, widget_id: &str) -> Option<PointerSession> {
     }
     drop(slot);
     if let Some(window) = app.get_webview_window(owner) {
-        let _ = window.set_ignore_cursor_events(false);
-        s.click_through
-            .lock()
-            .unwrap()
-            .insert(owner.to_owned(), false);
+        let _ = apply_click_through(&window, false);
     }
     ensure_poller();
     Some(session)
