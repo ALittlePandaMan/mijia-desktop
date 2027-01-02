@@ -6,8 +6,31 @@ use super::manifest::{
     MAX_SIDECAR_ZIP_BYTES, PLUGIN_API_VERSION,
 };
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 pub const REGISTRY_V3_SCHEMA_VERSION: u32 = 3;
+
+fn validate_icon_url(value: &str) -> Result<(), String> {
+    let parsed = Url::parse(value).map_err(|_| "iconUrl must be a valid URL".to_owned())?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("raw.githubusercontent.com")
+        || parsed.username() != ""
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !matches!(
+            parsed
+                .path_segments()
+                .and_then(|mut parts| parts.next_back())
+                .map(|name| name.to_ascii_lowercase()),
+            Some(name) if matches!(name.as_str(), "icon.png" | "icon.webp" | "icon.jpg" | "icon.jpeg")
+        )
+    {
+        return Err("iconUrl must be an HTTPS raw.githubusercontent.com bitmap URL".into());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +207,10 @@ impl RegistryV3Index {
                     plugin.id, plugin.latest
                 ));
             }
+            if let Some(icon_url) = plugin.icon_url.as_deref() {
+                validate_icon_url(icon_url)
+                    .map_err(|e| format!("plugin {} has invalid iconUrl: {e}", plugin.id))?;
+            }
             for release in &plugin.releases {
                 release.validate()?;
             }
@@ -275,5 +302,21 @@ mod tests {
         let mac_matches = index.filter_compatible(&mac_arm);
         assert_eq!(mac_matches.len(), 1);
         assert_eq!(mac_matches[0].id, "homeassistant.bridge");
+    }
+
+    #[test]
+    fn registry_accepts_only_pinned_github_bitmap_icons() {
+        assert!(validate_icon_url(
+            "https://raw.githubusercontent.com/example/plugin/v1/assets/icon.png"
+        )
+        .is_ok());
+        for value in [
+            "http://raw.githubusercontent.com/example/plugin/v1/assets/icon.png",
+            "https://example.com/icon.png",
+            "https://raw.githubusercontent.com/example/plugin/v1/assets/icon.svg",
+            "https://raw.githubusercontent.com/example/plugin/v1/assets/icon.png?cache=1",
+        ] {
+            assert!(validate_icon_url(value).is_err(), "{value}");
+        }
     }
 }

@@ -158,7 +158,7 @@ function pluginTitle(name: string, version: string, detail = false): HTMLElement
   );
 }
 
-function pluginBadge(item?: PluginV3Summary): HTMLElement {
+function pluginBadge(item?: PluginV3Summary, catalogIconUrl?: string): HTMLElement {
   const fallback = () =>
     element(
       'span',
@@ -167,7 +167,32 @@ function pluginBadge(item?: PluginV3Summary): HTMLElement {
     );
   const iconPath =
     item?.manifest && typeof item.manifest.icon === 'string' ? item.manifest.icon : '';
-  if (!item || !iconPath) return fallback();
+  if (!item || !iconPath) {
+    if (!catalogIconUrl) return fallback();
+    try {
+      const parsed = new URL(catalogIconUrl);
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'raw.githubusercontent.com') {
+        return fallback();
+      }
+      const img = element('img', 'settings-panel-symbol plugin-brand-icon');
+      img.alt = '';
+      img.draggable = false;
+      img.addEventListener(
+        'error',
+        () => {
+          img.replaceWith(fallback());
+        },
+        { once: true }
+      );
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.setAttribute('src', parsed.href);
+      img.src = parsed.href;
+      return img;
+    } catch {
+      return fallback();
+    }
+  }
   try {
     const src = pluginAssetUrl(item.id, iconPath, item.reloadEpoch, pluginHostOsName());
     const img = element('img', 'settings-panel-symbol plugin-brand-icon');
@@ -796,7 +821,7 @@ export function pluginsSettings(options: PluginsSettingsOptions = {}): HTMLEleme
     const row = element(
       'div',
       `settings-row plugin-list-row plugin-catalog-row${!entry.compatible ? ' plugin-row-incompatible' : ''}`,
-      pluginBadge(installedMatch),
+      pluginBadge(installedMatch, entry.iconUrl),
       copy,
       element('div', 'plugin-row-actions', inlineReason, actionControl)
     );

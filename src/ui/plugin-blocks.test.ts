@@ -1470,6 +1470,8 @@ describe('PluginBlockTreeController', () => {
             name: 'Home Assistant',
             description: '跨平台局域网桥接',
             author: 'community',
+            iconUrl:
+              'https://raw.githubusercontent.com/example/homeassistant/v1/assets/icon.png',
             runtimeKind: 'js' as const,
             categories: ['bridge'],
             latestVersion: '1.0.0',
@@ -1541,6 +1543,9 @@ describe('PluginBlockTreeController', () => {
     // while showing compatible plugins and update-blocked warnings for already-installed plugins.
     expect(panel.querySelector('[data-focus-key="plugins-show-all-platforms"]')).toBeNull();
     expect(panel.querySelector('[data-store-plugin-id="homeassistant.bridge"]')).not.toBeNull();
+    expect(
+      panel.querySelector('[data-store-plugin-id="homeassistant.bridge"] .plugin-brand-icon')?.getAttribute('src')
+    ).toBe('https://raw.githubusercontent.com/example/homeassistant/v1/assets/icon.png');
     expect(panel.querySelector('[data-store-plugin-id="flydigi.bs2-pro"]')).toBeNull();
 
     const blockedRow = panel.querySelector('[data-store-plugin-id="cross.downgrade"]')!;
